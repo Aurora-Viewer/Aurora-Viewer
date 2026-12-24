@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentwearables.cpp, newview/llagentwearables.h,
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llcofwearables.cpp, newview/llcofwearables.h,
+//   newview/llinventoryfunctions.cpp, newview/lloutfitgallery.cpp,
+//   newview/lloutfitgallery.h, newview/lloutfitslist.cpp,
+//   newview/lloutfitslist.h, newview/llpaneloutfitedit.cpp,
+//   newview/llpaneloutfitedit.h, newview/llpaneloutfitsinventory.cpp,
+//   newview/llpaneloutfitsinventory.h, newview/llpanelwearing.cpp,
+//   newview/llpanelwearing.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llsidepanelappearance.cpp, newview/llsidepanelappearance.h,
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h,
+//   newview/llwearableitemslist.cpp, newview/llwearableitemslist.h
+//     Copyright (C) 2010-2015, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Appearance floater, following LLSidepanelAppearance, LLPanelOutfitsInventory,
 //! LLOutfitGallery and LLPanelOutfitEdit (Firestorm indra/newview, LGPL 2.1).
 
@@ -23,7 +51,19 @@ mod perf_tests;
 pub(crate) mod portrait;
 mod selection;
 mod showcase;
+mod stamp;
+pub(crate) mod wearable_favorites;
 pub use clipboard::{PasteTo, Request as ClipboardRequest};
+
+/// The list on screen. The Legacy Viewer outfit editor can be opened from
+/// any browsing tab, and Add more shows the same inventory on every editor tab.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum ListView {
+    Browse(usize),
+    Showcase,
+    Edit(usize),
+    Add,
+}
 
 #[derive(Default)]
 pub struct AppearanceUi {
@@ -31,7 +71,7 @@ pub struct AppearanceUi {
     pictures_read: Option<Uuid>,
     /// The pictures found inside the outfits that have no thumbnail
     /// (`outfit_picture`), and the inventory generation they were found at.
-    fallback_pictures: (u64, HashMap<Uuid, Uuid>),
+    fallback_pictures: (u64, HashMap<Uuid, (Option<u64>, Uuid)>),
     pub(crate) json: json::State,
     pub tab: usize,
     pub fill_previews: bool,
@@ -41,6 +81,10 @@ pub struct AppearanceUi {
     pub editing: bool,
     edit_tab: usize,
     search: String,
+    /// The window was open (and expanded) at the last frame, and its
+    /// outfit filter is to take the keyboard (`show`).
+    was_open: bool,
+    focus_search: bool,
     outfit_selection: selection::Selection,
     reveal_outfit: Option<Uuid>,
     /// The current outfit to bring into view in the gallery or the list
@@ -70,8 +114,14 @@ pub struct AppearanceUi {
     save_in: Option<Uuid>,
     select_name: bool,
     adding: bool,
+    /// @showinv as `follow_showinv` last saw it, and the tab shown then: the
+    /// restriction's start is an event, and a tab it disables keeps the
+    /// window on the one it was showing.
+    showinv: bool,
+    showinv_tab: usize,
     add_search: String,
-    reverse_sort: bool,
+    /// The order of the outfits, kept in the settings (`app.rs`).
+    pub sort: crate::world::outfit_folders::Sort,
     pub pending: Option<(Uuid, bool)>,
     pub pending_actor: Uuid,
     pub saved_new: bool,
@@ -91,6 +141,7 @@ pub struct AppearanceUi {
     closed_groups: HashSet<Uuid>,
     closed_version: u64,
     pub wanted_images: HashSet<Uuid>,
+    pub wanted_outfit_portrait: Option<Uuid>,
     /// What `prepare` walked at the last inventory change.
     prepared: Option<Prepared>,
     /// The outfits shown, filtered and sorted, and what they came from.
@@ -101,10 +152,15 @@ pub struct AppearanceUi {
     /// The heights of the rows last drawn, for those left out.
     rows: RowHeights,
     selection_info: Option<SelectionInfo>,
+    /// When the outfits and the Current Outfit changed, for the caches
+    /// above (`stamp.rs`).
+    stamps: stamp::Stamps,
+    /// The Favorite Wearables window, which shares the rows and their menu.
+    pub(crate) wearable_favorites: wearable_favorites::State,
 }
 
 struct SelectionInfo {
-    generation: u64,
+    stamp: u64,
     ids: Vec<Uuid>,
     items: usize,
     ready: bool,
@@ -143,22 +199,20 @@ impl RowHeights {
 }
 
 /// The folders `prepare` keeps loaded, and per folder the link targets it
-/// found missing with the folder's version and item count at the time.
+/// found missing, with when the folder last changed (`Stamps::folder`).
 struct Prepared {
-    generation: u64,
-    /// The inventory's item count: when items go away, an original once
-    /// there may be missing in a folder that did not change.
-    items: usize,
+    stamp: (u64, u64),
+    filtering_contents: bool,
     folders: Vec<Uuid>,
-    missing: HashMap<Uuid, ((i32, usize), Vec<Uuid>)>,
+    missing: HashMap<Uuid, ((Option<u64>, Option<u64>), Vec<Uuid>)>,
 }
 
 /// The groups and outfits of My Outfits that match the filter, in display
 /// order, without what closed groups hide.
 struct Shown {
-    generation: u64,
+    stamp: u64,
     search: String,
-    reverse: bool,
+    sort: crate::world::outfit_folders::Sort,
     closed: u64,
     order: crate::world::outfit_folders::Order,
     /// The showcase lists the outfits of closed groups too: it has no
@@ -171,6 +225,20 @@ struct Shown {
 }
 
 impl AppearanceUi {
+    fn list_view(&self) -> ListView {
+        if self.editing {
+            if self.adding {
+                ListView::Add
+            } else {
+                ListView::Edit(self.edit_tab)
+            }
+        } else if self.tab == 0 && self.showcase {
+            ListView::Showcase
+        } else {
+            ListView::Browse(self.tab)
+        }
+    }
+
     pub fn open_outfit(&mut self, id: Uuid) {
         self.open(1, false);
         self.outfit_selection.single(id);
@@ -195,6 +263,37 @@ impl AppearanceUi {
     /// from the worn tab, the gallery.
     pub fn open_outfits(&mut self) {
         self.open(if self.tab < 2 { self.tab } else { 0 }, false);
+    }
+
+    /// @showinv, once per frame, as
+    /// RlvBehaviourToggleHandler<RLV_BHVR_SHOWINV>::onCommandToggle
+    /// (indra/newview/rlvhandler.cpp) and
+    /// LLPanelOutfitEdit::showAddWearablesPanel
+    /// (indra/newview/llpaneloutfitedit.cpp).
+    ///
+    /// When the restriction starts, and only then: the "My Outfits" list is
+    /// left for the worn tab if it is the one shown, and an open outfit
+    /// editor closes (LLSidepanelAppearance::showOutfitsInventoryPanel). The
+    /// gallery is not touched, and the editor may be opened again.
+    ///
+    /// While it lasts: the list's tab button is disabled, and a disabled
+    /// button refuses a selection made by the viewer too
+    /// (LLTabContainer::setTab, indra/llui/lltabcontainer.cpp), so a request
+    /// for the list keeps the tab shown before; the editor's list of items
+    /// to add never opens.
+    fn follow_showinv(&mut self, hidden: bool) {
+        let started = hidden && !self.showinv;
+        self.showinv = hidden;
+        if hidden {
+            if started {
+                self.editing = false;
+            }
+            if self.tab == 1 {
+                self.tab = if started || self.showinv_tab == 1 { 2 } else { self.showinv_tab };
+            }
+            self.adding = false;
+        }
+        self.showinv_tab = self.tab;
     }
 
     /// Scrolls the gallery or the list to the current outfit and selects
@@ -323,18 +422,25 @@ impl AppearanceUi {
     }
 
     fn selection_info(&mut self, inv: &crate::world::inventory::Inventory, ids: Vec<Uuid>) -> (usize, bool) {
+        self.stamps.update(inv);
+        let stamp = self.stamps.outfits();
         if let Some(info) = &self.selection_info
-            && info.generation == inv.generation
+            && info.stamp == stamp
             && info.ids == ids
         {
             return (info.items, info.ready);
         }
         let mut items = HashSet::new();
         let mut ready = !ids.is_empty();
+        let mut skipped = false;
         for id in &ids {
             ready &= model::loaded(inv, *id);
             for link in model::folder_links(inv, *id).into_iter().filter(|link| !link.folder) {
                 if inv.broken(&link.target) {
+                    continue;
+                }
+                if inv.can_skip_wear_original(&link.target) {
+                    skipped = true;
                     continue;
                 }
                 ready &= inv.items.contains_key(&link.target);
@@ -342,8 +448,9 @@ impl AppearanceUi {
             }
         }
         let count = items.len();
+        ready &= !skipped || count > 0;
         self.selection_info = Some(SelectionInfo {
-            generation: inv.generation,
+            stamp,
             ids,
             items: count,
             ready,
@@ -381,8 +488,8 @@ impl AppearanceUi {
     pub fn begin_save_as(&mut self, inv: &crate::world::inventory::Inventory) {
         let name = model::base(inv)
             .and_then(|id| inv.folders.get(&id))
-            .map(|f| aurora_i18n::tr!("status-new", value0 = f.info.name.to_string()))
-            .unwrap_or_else(|| aurora_i18n::tr!("ui-appearance-new-outfit").into());
+            .map(|f| crate::text_validation::new_variant_name_in(aurora_i18n::language(), &f.info.name))
+            .unwrap_or_else(|| crate::text_validation::default_name("ui-appearance-new-outfit").into());
         self.save_as = Some(crate::text_validation::generated_name(&name, 63));
         self.select_name = true;
         // beside the outfit it comes from: a variant goes in the same group
@@ -404,31 +511,52 @@ impl AppearanceUi {
         agent: Uuid,
         worn: &HashSet<Uuid>,
     ) -> Vec<aurora_net::NetCommand> {
-        // a failed read is asked again (`Inventory::items_failed` counts them)
-        for id in inv.take_item_retries() {
-            self.requested_items.remove(&id);
-        }
-        let changed = self.prepared.as_ref().is_none_or(|p| p.generation != inv.generation);
+        let filtering_contents = self.tab < 2 && !self.search.trim().is_empty();
+        let scope_changed = self.prepared.as_ref().is_none_or(|p| p.filtering_contents != filtering_contents);
+        self.stamps.update(inv);
+        let stamp = self.stamps.all();
+        let changed = scope_changed || self.prepared.as_ref().is_none_or(|p| p.stamp != stamp);
         if changed {
             let folders = model::prepare_folders(inv);
-            let mut known = self
-                .prepared
-                .take()
-                .filter(|p| inv.items.len() >= p.items)
-                .map(|p| p.missing)
-                .unwrap_or_default();
-            let mut missing = HashMap::with_capacity(folders.len());
-            for id in &folders {
-                let key = inv.folders.get(id).map_or((0, 0), |f| (f.info.version, f.items.len()));
+            let mut nested = HashSet::new();
+            if filtering_contents {
+                for &id in &folders {
+                    if inv
+                        .folders
+                        .get(&id)
+                        .is_some_and(|f| f.info.type_default == model::FT_OUTFIT && !f.children.is_empty())
+                    {
+                        nested.extend(crate::world::outfit_folders::contents_folders(inv, id).skip(1).map(|f| f.info.id));
+                    }
+                }
+                // Newly discovered descendants are queued once. A failed read can be retried
+                // when the user starts another search or refreshes the inventory.
+                use crate::world::inventory::FetchState;
+                for id in &nested {
+                    if inv
+                        .folders
+                        .get(id)
+                        .is_some_and(|f| f.state == FetchState::Unknown || (scope_changed && f.state == FetchState::Failed))
+                    {
+                        inv.request(*id);
+                    }
+                }
+            }
+            // a folder whose links and their originals did not change keeps
+            // its targets: wearing one item no longer walks every outfit
+            let mut known = self.prepared.take().map(|p| p.missing).unwrap_or_default();
+            let mut missing = HashMap::with_capacity(folders.len() + nested.len());
+            for id in folders.iter().chain(&nested) {
+                let key = self.stamps.folder(*id);
                 let targets = match known.remove(id) {
-                    Some((was, targets)) if was == key => targets,
+                    Some((was, targets)) if was == key && key != (None, None) => targets,
                     _ => model::missing_targets(inv, *id).collect(),
                 };
                 missing.insert(*id, (key, targets));
             }
             self.prepared = Some(Prepared {
-                generation: inv.generation,
-                items: inv.items.len(),
+                stamp,
+                filtering_contents,
                 folders,
                 missing,
             });
@@ -448,8 +576,14 @@ impl AppearanceUi {
                     .missing
                     .values()
                     .flat_map(|(_, targets)| targets)
-                    .filter(|id| !inv.items.contains_key(id) && !inv.missing_items.contains(id)),
+                    .filter(|id| !inv.items.contains_key(id)),
             );
+        }
+        missing.retain(|id| !inv.broken(id) && !inv.read_exhausted(id));
+        for id in &missing {
+            if inv.take_item_retry(id) {
+                self.requested_items.remove(id);
+            }
         }
         self.filter_requests(model::fetch_items(missing, agent))
     }
@@ -468,17 +602,19 @@ impl AppearanceUi {
         // the gallery shows a group's section before its subgroups'
         let order = if self.tab == 0 { Order::Gallery } else { Order::List };
         let showcase = self.showcase && self.tab == 0;
+        self.stamps.update(inv);
+        let stamp = self.stamps.outfits();
         let fresh = self.shown.as_ref().is_some_and(|shown| {
-            shown.generation == inv.generation
+            shown.stamp == stamp
                 && shown.search == self.search
-                && shown.reverse == self.reverse_sort
+                && shown.sort == self.sort
                 && shown.closed == self.closed_version
                 && shown.order == order
                 && shown.showcase == showcase
         });
         if !fresh {
             let needle = self.search.trim().to_lowercase();
-            let tree = tree(inv, &needle, self.reverse_sort, order);
+            let tree = tree(inv, &needle, self.sort, order);
             let total = tree.iter().filter(|e| !e.group).count();
             let mut entries = Vec::with_capacity(tree.len());
             let mut hidden_below = None;
@@ -493,9 +629,9 @@ impl AppearanceUi {
             let outfits: Vec<_> = entries.iter().filter(|e| !e.group).map(|e| e.id).collect();
             self.outfit_selection.retain(&outfits);
             self.shown = Some(Shown {
-                generation: inv.generation,
+                stamp,
                 search: self.search.clone(),
-                reverse: self.reverse_sort,
+                sort: self.sort,
                 closed: self.closed_version,
                 order,
                 showcase,
@@ -574,12 +710,24 @@ impl AppearanceUi {
         if !folder.info.thumbnail.is_nil() {
             return folder.info.thumbnail;
         }
-        let (generation, found) = &mut self.fallback_pictures;
-        if *generation != inv.generation {
-            *generation = inv.generation;
+        self.stamps.update(inv);
+        let stamp = self.stamps.outfits();
+        let (seen, found) = &mut self.fallback_pictures;
+        if *seen != stamp {
+            *seen = stamp;
             found.clear();
         }
-        *found.entry(outfit).or_insert_with(|| model::outfit_image(inv, outfit))
+        // an outfit outside My Outfits is not followed by the stamps: it is
+        // walked again at every change of the inventory
+        let key = (self.stamps.folder(outfit) == (None, None)).then_some(inv.generation);
+        match found.get(&outfit) {
+            Some((was, picture)) if *was == key => *picture,
+            _ => {
+                let picture = model::outfit_image(inv, outfit);
+                found.insert(outfit, (key, picture));
+                picture
+            }
+        }
     }
 
     pub fn refresh(&mut self, inv: &mut crate::world::inventory::Inventory) {
@@ -611,6 +759,9 @@ impl AppearanceUi {
     ) -> Vec<aurora_net::NetCommand> {
         self.requested_items.clear();
         self.prepared = None;
+        for id in model::prepare_folders(inv) {
+            inv.retry(id);
+        }
         self.prepare(inv, agent, worn)
     }
 }
@@ -773,12 +924,19 @@ fn not_worn_row(ui: &mut egui::Ui, p: &Palette, icon_name: &str, text: &str) {
     ui.painter().galley(pos, galley, p.muted_dim);
 }
 
-/// LLWearingContextMenu (llpanelwearing.cpp) on the worn `selected` items:
-/// Edit and Show original need one; Take off / Detach takes them all.
+/// LLWearingContextMenu (llpanelwearing.cpp, menu_wearing_tab.xml) on the
+/// worn `selected` items: Touch, Edit and Show original need one (Touch and
+/// Edit stay greyed for several, Show original is hidden); Take off / Detach
+/// and the favorites take them all. In the outfit editor (`edit`) the
+/// rows keep the COF menus' entries (menu_cof_attachment.xml,
+/// menu_cof_clothing.xml, menu_cof_body_part.xml): Touch / Edit and Take off
+/// / Detach only.
+#[allow(clippy::too_many_arguments)]
 fn item_menu(
     response: &egui::Response,
     p: &Palette,
     world: &World,
+    st: &mut AppearanceUi,
     locks: &crate::world::rlva::WearLocks,
     selected: &[Uuid],
     actions: &mut Vec<Action>,
@@ -787,25 +945,27 @@ fn item_menu(
     let inv = &world.inventory;
     menu::context_menu(response, p, |ui| {
         let items: Vec<&InvItem> = selected.iter().filter_map(|id| inv.items.get(id)).collect();
-        if let [it] = items.as_slice()
-            && matches!(it.asset_type, 5 | 13)
-            && menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("common-edit"))
-        {
-            super::context::request(ui.ctx(), super::context::CtxAction::EditWorn(it.id));
-        }
+        items::worn_touch_edit_menu(ui, p, world, &items);
         items::remove_item(ui, p, &items, locks, aurora_i18n::tr!("common-remove"), actions);
-        if !edit && let [it] = items.as_slice() {
-            // menu_wearing_tab.xml: Worn-only, disabled by RLV.EnableIfNot(showinv).
-            menu::separator(ui, p);
-            if menu::item_if(
+        if edit {
+            return;
+        }
+        items::favorites_menu(ui, p, st, &items, actions);
+        menu::separator(ui, p);
+        // Show original: disabled by RLV.EnableIfNot(showinv)
+        if let [it] = items.as_slice()
+            && menu::item_if(
                 ui,
                 p,
                 "external-link-filled",
                 aurora_i18n::tr!("ui-appearance-items-show-original"),
                 !world.rlva.has("showinv"),
-            ) {
-                actions.push(Action::ShowOriginal(it.id));
-            }
+            )
+        {
+            actions.push(Action::ShowOriginal(it.id));
+        }
+        if !st.editing && menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("ui-context-edit-outfit")) {
+            st.editing = true;
         }
     });
 }
@@ -1123,7 +1283,7 @@ fn outfit_list(
         // an outfit of a group stands below its header; every outfit row is
         // one child `Ui`, the one automatic id `skip_row` leaves
         let mut room = ui.available_rect_before_wrap();
-        room.min.x += entry.depth as f32 * ui.spacing().indent;
+        room.min.x += folders::indent(entry.depth, ui.spacing().indent, room.width());
         let open = ui
             .scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
                 let is_current = current == Some(*id);
@@ -1199,9 +1359,9 @@ fn outfit_list(
                                     st.outfit_selection.single(*id);
                                 }
                                 st.select_item(&response, *id, it.id, &order);
-                                items::double_click(&response, world, it, worn.contains_key(&it.id), actions);
+                                items::double_click(&response, world, it, worn.contains_key(&it.id), Some(*id), actions);
                                 let selected = st.selected_items(*id, it.id, &order);
-                                items::context_menu(&response, p, world, st, *id, it, &selected, actions);
+                                items::context_menu(&response, p, world, st, items::List::Outfit(*id), it, &selected, actions);
                             });
                             row_gap(ui);
                         } else {
@@ -1380,24 +1540,17 @@ fn worn_list(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceU
                 st.layers.row(it.id, it.flags & 0xff, &resp);
             }
             let removable = locks.can_remove(it.id);
-            items::double_click(&resp, world, it, true, actions);
+            items::double_click(&resp, world, it, true, None, actions);
             if edit {
                 if resp.clicked() {
                     clipboard::request_focus(ui.ctx());
                     st.selected_item = Some(it.id);
                 }
-                item_menu(&resp, p, world, &locks, &[it.id], actions, true);
+                item_menu(&resp, p, world, st, &locks, &[it.id], actions, true);
             } else {
                 st.select_item(&resp, WORN_SCOPE, it.id, &order);
-                item_menu(
-                    &resp,
-                    p,
-                    world,
-                    &locks,
-                    &st.selected_items(WORN_SCOPE, it.id, &order),
-                    actions,
-                    false,
-                );
+                let selected = st.selected_items(WORN_SCOPE, it.id, &order);
+                item_menu(&resp, p, world, st, &locks, &selected, actions, false);
             }
             // a body part has none of these buttons: no empty row under it
             if edit && st.selected_item == Some(it.id) && it.asset_type != 13 {
@@ -1650,14 +1803,15 @@ fn add_folder(
             if !matches!(it.asset_type, 5 | 6 | 13) || worn.contains(&it.id) {
                 continue;
             }
-            let response = row(ui, p, it, "", st.selected_item == Some(it.id), None);
-            widgets::reveal_search_selection(ui, &response, st.selected_item == Some(it.id));
+            let entry = model::wear_entry(inv, id, it.id);
+            let response = row(ui, p, it, "", st.selected_item == Some(entry), None);
+            widgets::reveal_search_selection(ui, &response, st.selected_item == Some(entry));
             row_gap(ui);
             if response.clicked() {
-                st.selected_item = Some(it.id);
+                st.selected_item = Some(entry);
             }
-            if response.double_clicked() && locks.wear(inv, it.id, 0).add {
-                actions.push(Action::Add(it.id));
+            if response.double_clicked() && locks.wear(inv, entry, 0).add {
+                actions.push(Action::Add(entry));
                 st.adding = false;
             }
         }
@@ -1682,6 +1836,17 @@ pub fn show(
     )
     .help(aurora_i18n::tr!("ui-appearance-choose-an-outfit-manage-worn-items-or-save-your"));
     floater.min_size = Vec2::new(390.0, 520.0);
+    let inventory_hidden = world.rlva.has("showinv");
+    st.follow_showinv(inventory_hidden);
+    // A window that opens (or is expanded) on the filter it kept hands it
+    // the keyboard, its text selected (`widgets::select_on_focus`), as the
+    // Inventory and Preferences focus their search on opening
+    // (`focus_search`, inventory/controls.rs and options.rs). An Aurora
+    // addition: the Legacy Viewer's outfit filter takes the keyboard on
+    // Ctrl+F only (LLSidepanelAppearance::handleKeyHere). The window shown
+    // again after mouselook or with the interface hidden is still open: it
+    // does not take it again.
+    st.focus_search = *open && !st.editing && (st.focus_search || (!st.was_open && !st.search.is_empty()));
     if *open {
         st.read_pictures(world);
     }
@@ -1770,6 +1935,8 @@ pub fn show(
                         super::context::request(ui.ctx(), super::context::CtxAction::EditWorn(shape));
                     }
                     if !st.editing {
+                        // It stays on the list only from the list, which
+                        // @showinv leaves: under it, it shows the gallery.
                         let can_locate = locatable(inv).is_some();
                         let locate = ui
                             .add_enabled_ui(can_locate, |ui| {
@@ -1793,26 +1960,56 @@ pub fn show(
         if !st.editing {
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 28.0 - ui.spacing().item_spacing.x).max(100.0);
-                widgets::search_text_edit(ui, p, &mut st.search, |edit| {
+                let field = widgets::search_text_edit(ui, p, &mut st.search, |edit| {
                     edit.hint_text(aurora_i18n::tr!("ui-appearance-filter-outfits"))
                         .align(egui::Align2::LEFT_CENTER)
                         .desired_width(width)
                         .min_size(Vec2::new(width, 28.0))
                 });
+                if st.focus_search && !ui.is_sizing_pass() && ui.is_enabled() {
+                    st.focus_search = false;
+                    field.request_focus();
+                }
                 icon_menu(
                     ui,
                     p,
                     "sort-ascending-2-filled",
                     aurora_i18n::tr!("ui-appearance-sort-outfits"),
                     |ui| {
-                        for (reverse, icon, label) in [
-                            (false, "sort-ascending-letters", aurora_i18n::tr!("ui-appearance-name-a-z")),
-                            (true, "sort-descending-letters", aurora_i18n::tr!("ui-appearance-name-z-a")),
+                        use crate::world::outfit_folders::SortBy;
+                        for (by, icon, label) in [
+                            (
+                                SortBy::NameAscending,
+                                "sort-ascending-letters",
+                                aurora_i18n::tr!("ui-appearance-name-a-z"),
+                            ),
+                            (
+                                SortBy::NameDescending,
+                                "sort-descending-letters",
+                                aurora_i18n::tr!("ui-appearance-name-z-a"),
+                            ),
+                            (SortBy::Newest, "clock-filled", aurora_i18n::tr!("ui-appearance-date-newest-first")),
+                            (SortBy::Oldest, "clock-filled", aurora_i18n::tr!("ui-appearance-date-oldest-first")),
                         ] {
-                            if menu::check(ui, p, icon, label, st.reverse_sort == reverse, true) {
-                                st.reverse_sort = reverse;
+                            if menu::check(ui, p, icon, label, st.sort.by == by, true) {
+                                st.sort.by = by;
                             }
                         }
+                        menu::separator(ui, p);
+                        menu::toggle(
+                            ui,
+                            p,
+                            "star-filled",
+                            aurora_i18n::tr!("ui-appearance-favorites-to-top"),
+                            &mut st.sort.favorites_first,
+                        );
+                        menu::toggle(
+                            ui,
+                            p,
+                            "photo-filled",
+                            aurora_i18n::tr!("ui-appearance-images-to-top"),
+                            &mut st.sort.images_first,
+                        );
                     },
                 );
             });
@@ -1822,8 +2019,12 @@ pub fn show(
                 p,
                 &mut st.tab,
                 &[
+                    // @showinv disables the "My Outfits" list alone
+                    // (RlvBehaviourToggleHandler<RLV_BHVR_SHOWINV>,
+                    // indra/newview/rlvhandler.cpp: enableTabButton on the
+                    // index of getMyOutfitsPanel); the gallery stays.
                     (aurora_i18n::tr!("ui-appearance-outfit-gallery"), true),
-                    (aurora_i18n::tr!("ui-appearance-outfits"), true),
+                    (aurora_i18n::tr!("ui-appearance-outfits"), !inventory_hidden),
                     (&worn, true),
                 ],
             );
@@ -1844,12 +2045,28 @@ pub fn show(
         // a guess too small (buttons wrapped in a narrow window, a long
         // message) made the window grow to fit them, the list take the new
         // room, and the window grow again at every frame.
-        let below_id = ui.scope_id().with("appearance_below_list");
+        let view = st.list_view();
+        let below_id = ui.scope_id().with(("appearance_below_list", view));
         let estimate = if st.editing || st.tab == 2 { 130.0 } else { 154.0 };
         let reserved = ui.ctx().data(|d| d.get_temp::<f32>(below_id)).unwrap_or(estimate);
+        // The list and its rows are laid out in the room the window has, and
+        // only that room is taken from it: the window follows its content,
+        // so a frame whose rows outgrew the measure (a section opening, its
+        // height growing at every frame of its animation) made the window
+        // that much taller for good, the list taking the new room (#6027).
+        // That frame is clipped and discarded instead. Only rows the list
+        // cannot make room for, at its least height, grow the window, from
+        // the frame that measured them (many temporary attachments, a large
+        // text scale).
+        let room = ui.available_rect_before_wrap();
+        let height = (room.height() - reserved).max(100.0);
+        let room = room.with_max_y(room.max.y.max(room.min.y + height + reserved));
+        let outer = ui;
+        let mut rows = outer.new_child(egui::UiBuilder::new().id_salt("appearance_list_rows").max_rect(room));
+        rows.shrink_clip_rect(room);
+        let ui = &mut rows;
         let list_top = ui.cursor().top();
-        let height = (ui.available_height() - reserved).max(100.0);
-        let showcase = st.showcase && !st.editing && st.tab == 0;
+        let showcase = view == ListView::Showcase;
         if showcase {
             // the framed list's height: its own and its margins
             showcase::show(ui, p, world, st, &entries, &outfits, base, &mut actions, images, height + 16.0);
@@ -1862,8 +2079,8 @@ pub fn show(
                     ui.set_width(ui.available_width());
                     let list_width = ui.available_width();
                     clipboard::list_focus(ui, egui::Rect::from_min_size(ui.cursor().min, Vec2::new(list_width, height)));
-                    egui::ScrollArea::vertical()
-                        .id_salt("appearance_list")
+                    crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt(("appearance_list", view))
                         .max_height(height)
                         .min_scrolled_height(height)
                         .auto_shrink([false, false])
@@ -1896,17 +2113,15 @@ pub fn show(
         }
         if st.editing {
             ui.horizontal(|ui| {
-                if widgets::flat_button(
-                    ui,
-                    p,
-                    if st.adding {
-                        aurora_i18n::tr!("ui-appearance-back-to-worn-items")
-                    } else {
-                        aurora_i18n::tr!("ui-appearance-add-more")
-                    },
-                )
-                .clicked()
-                {
+                let label = if st.adding {
+                    aurora_i18n::tr!("ui-appearance-back-to-worn-items")
+                } else {
+                    aurora_i18n::tr!("ui-appearance-add-more")
+                };
+                // LLPanelOutfitEdit::showAddWearablesPanel
+                // (indra/newview/llpaneloutfitedit.cpp): under @showinv the
+                // button stays enabled and its click opens nothing.
+                if widgets::flat_button(ui, p, label).clicked() && !inventory_hidden {
                     st.adding = !st.adding;
                     st.selected_item = None;
                 }
@@ -2066,7 +2281,9 @@ pub fn show(
                 // add lock on its folder.
                 let locks = world.rlva_wear_locks();
                 let unlocked = selection.iter().all(|id| locks.folder_allows(*id, true));
-                let ready = available && unlocked && st.selection_info(&world.inventory, selection).1;
+                let wear_ready =
+                    st.pending.is_none() && model::cof(&world.inventory).is_some_and(|cof| model::complete_for_wear(&world.inventory, cof));
+                let ready = wear_ready && unlocked && st.selection_info(&world.inventory, selection).1;
                 for (icon, label, kind, append) in [
                     ("plus", aurora_i18n::tr!("common-add"), ActionKind::Flat, true),
                     ("shirt-filled", aurora_i18n::tr!("common-wear"), ActionKind::Primary, false),
@@ -2078,12 +2295,18 @@ pub fn show(
             }
         });
         let below = buttons.response.rect.bottom() - list_top - height;
-        // egui's sizing pass of a new window measures them 2 points short
-        if !ui.is_sizing_pass() && (below - reserved).abs() > 0.5 {
+        // egui's sizing pass of a new window measures them 2 points short.
+        // Rows a fraction taller than reserved are taken at once, or their
+        // last fraction of a point stays clipped; rows shorter by less than
+        // half a point only leave a sliver.
+        if !ui.is_sizing_pass() && (below > reserved + 0.01 || below < reserved - 0.5) {
             ui.ctx().data_mut(|d| d.insert_temp(below_id, below));
             ui.ctx().request_discard("appearance rows below the list changed height");
         }
+        let used = rows.min_rect().intersect(room);
+        outer.advance_cursor_after_rect(used);
     });
+    st.was_open = *open && !widgets::floater_minimized(ctx, "appearance");
     if let Some(mut name) = st.save_as.clone() {
         let mut close = false;
         let response = crate::ui::widgets::Modal::new(egui::Id::unique("outfit_save_as")).show(ctx, |ui| {
@@ -2166,7 +2389,7 @@ fn save_in(ui: &mut egui::Ui, inv: &crate::world::inventory::Inventory, st: &mut
             .selected_text(chosen.map(|(id, depth)| name(id, depth)).unwrap_or_default())
             .show_ui(ui, |ui| {
                 for (id, depth) in &targets {
-                    let label = format!("{}{}", "   ".repeat(*depth), name(*id, *depth));
+                    let label = format!("{}{}", folders::menu_indent(*depth), name(*id, *depth));
                     if ui.selectable_label(chosen.is_some_and(|(c, _)| c == *id), label).clicked() {
                         st.save_in = Some(*id);
                     }
@@ -2244,9 +2467,174 @@ pub fn demo_showcase(inv: &mut crate::world::inventory::Inventory, st: &mut Appe
     st.outfit_selection.single(Uuid::from_u128(703));
 }
 
+/// `AURORA_DEMO_APPEARANCE_SIZE=<width>,<height>`: the Appearance window's
+/// size for the run, in points, the showcase's widening skipped (#4633: a
+/// height where the preview just overflows).
+pub fn demo_size(ctx: &egui::Context) {
+    let Ok(value) = std::env::var("AURORA_DEMO_APPEARANCE_SIZE") else {
+        return;
+    };
+    let Some(size) = parse_demo_size(&value) else {
+        log::warn!("AURORA_DEMO_APPEARANCE_SIZE: expected <width>,<height>, got {value:?}");
+        return;
+    };
+    widgets::size_floater(ctx, "appearance", size);
+    ctx.data_mut(|d| d.insert_persisted(egui::Id::unique("appearance_showcase_widened"), true));
+}
+
+fn parse_demo_size(value: &str) -> Option<Vec2> {
+    let (width, height) = value.split_once(',')?;
+    let size = Vec2::new(width.trim().parse().ok()?, height.trim().parse().ok()?);
+    (size.x.is_finite() && size.y.is_finite() && size.x > 0.0 && size.y > 0.0).then_some(size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_demo_size_reads_width_and_height() {
+        assert_eq!(parse_demo_size("1080, 1134"), Some(Vec2::new(1080.0, 1134.0)));
+        for bad in ["1080", "a,b", "0,500", "1080,-1", "inf,500"] {
+            assert_eq!(parse_demo_size(bad), None, "{bad}");
+        }
+    }
+
+    /// One frame of the window, `open` or not, beside another text field.
+    fn frame_beside(
+        ctx: &egui::Context,
+        world: &mut World,
+        st: &mut AppearanceUi,
+        other: &mut String,
+        mut open: bool,
+        events: Vec<egui::Event>,
+    ) {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.add(egui::TextEdit::singleline(other).id(egui::Id::unique("beside_appearance")));
+                show(
+                    ui.ctx(),
+                    &crate::theme::Theme::default().palette(),
+                    world,
+                    st,
+                    &mut open,
+                    41_748,
+                    &HashMap::new(),
+                );
+            },
+        );
+        // Headless tests do not submit texture uploads to a renderer.
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn outfits_reopened_on_a_kept_filter_take_the_keyboard_but_not_when_shown_again() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut world = wardrobe(0);
+        let mut st = AppearanceUi::default();
+        let mut other = String::new();
+        let typed = |text: &str| vec![egui::Event::Text(text.into())];
+        for _ in 0..3 {
+            frame_beside(&ctx, &mut world, &mut st, &mut other, true, Vec::new());
+        }
+        frame_beside(&ctx, &mut world, &mut st, &mut other, true, typed("w"));
+        assert!(st.search.is_empty(), "an empty filter does not take the keyboard");
+        // closed, then opened again on the filter it kept
+        st.search = "beach".into();
+        for open in [false, false, true, true, true] {
+            frame_beside(&ctx, &mut world, &mut st, &mut other, open, Vec::new());
+        }
+        let search = ctx.memory(|m| m.focused()).expect("the reopened filter has the keyboard");
+        frame_beside(&ctx, &mut world, &mut st, &mut other, true, typed("n"));
+        assert_eq!(st.search, "n", "its text was selected: the first character replaces it");
+        // the keyboard goes elsewhere, then nowhere (a click on the world)
+        st.search = "beach".into();
+        let beside = egui::Id::unique("beside_appearance");
+        ctx.memory_mut(|m| m.request_focus(beside));
+        frame_beside(&ctx, &mut world, &mut st, &mut other, true, typed("x"));
+        ctx.memory_mut(|m| m.surrender_focus(beside));
+        frame_beside(&ctx, &mut world, &mut st, &mut other, true, Vec::new());
+        // mouselook, or Alt+Shift+U twice: the window was open all along
+        widgets::hide_windows(&ctx, true, widgets::HideKeep::None);
+        for _ in 0..3 {
+            frame_beside(&ctx, &mut world, &mut st, &mut other, true, Vec::new());
+        }
+        widgets::hide_windows(&ctx, false, widgets::HideKeep::None);
+        for _ in 0..3 {
+            frame_beside(&ctx, &mut world, &mut st, &mut other, true, Vec::new());
+        }
+        assert!(
+            !ctx.memory(|m| m.has_focus(search)),
+            "shown again, the filter does not take the keyboard"
+        );
+        frame_beside(&ctx, &mut world, &mut st, &mut other, true, typed("w"));
+        assert_eq!(st.search, "beach", "a movement key does not type into the filter");
+        assert_eq!(other, "x");
+    }
+
+    /// RlvBehaviourToggleHandler<RLV_BHVR_SHOWINV>::onCommandToggle
+    /// (indra/newview/rlvhandler.cpp): when the restriction starts, the list
+    /// tab alone is left for the worn one and the outfit editor closes.
+    #[test]
+    fn rlva_showinv_start_leaves_the_list_tab_and_the_editor() {
+        for (tab, left_on) in [(0, 0), (1, 2), (2, 2)] {
+            let mut st = AppearanceUi {
+                tab,
+                editing: true,
+                adding: true,
+                ..Default::default()
+            };
+            st.follow_showinv(false);
+            assert_eq!((st.tab, st.editing, st.adding), (tab, true, true), "no restriction");
+            st.follow_showinv(true);
+            assert_eq!((st.tab, st.editing, st.adding), (left_on, false, false), "from tab {tab}");
+        }
+    }
+
+    /// What lasts with @showinv: the list tab refuses a selection
+    /// (LLTabContainer::setTab on a disabled button) and the list of items
+    /// to add stays closed (LLPanelOutfitEdit::showAddWearablesPanel); the
+    /// gallery and the editor open as before.
+    #[test]
+    fn rlva_showinv_keeps_the_gallery_and_the_editor_reachable() {
+        let mut st = AppearanceUi::restored(1);
+        st.follow_showinv(true);
+        assert_eq!(st.tab, 2);
+        // the gallery is selected and stays
+        st.tab = 0;
+        st.follow_showinv(true);
+        assert_eq!(st.tab, 0);
+        // a request for the list keeps the tab shown
+        st.open_outfit(Uuid::from_u128(7));
+        st.follow_showinv(true);
+        assert_eq!(st.tab, 0);
+        st.open(2, false);
+        st.follow_showinv(true);
+        st.open(1, false);
+        st.follow_showinv(true);
+        assert_eq!(st.tab, 2);
+        // the editor opens again, without its list of items to add
+        st.open(2, true);
+        st.adding = true;
+        st.follow_showinv(true);
+        assert_eq!((st.editing, st.adding), (true, false));
+        // the release changes nothing by itself, and the list is back
+        st.follow_showinv(false);
+        assert_eq!((st.tab, st.editing), (2, true));
+        st.open(1, false);
+        st.follow_showinv(false);
+        assert_eq!(st.tab, 1);
+        // a second start is an event again
+        st.editing = true;
+        st.follow_showinv(true);
+        assert_eq!((st.tab, st.editing), (2, false));
+    }
 
     #[test]
     fn outfit_previews_fit_or_fill_without_distortion_or_overflow() {
@@ -2276,6 +2664,26 @@ mod tests {
         let (_, landscape) = preview_rects(frame, egui::vec2(400.0, 180.0), true);
         assert!(landscape.min.x > 0.0);
         assert_eq!(landscape.min.y, 0.0);
+    }
+
+    #[test]
+    fn the_outfit_sort_defaults_to_name_and_is_saved() {
+        use crate::settings::Settings;
+        use crate::world::outfit_folders::{Sort, SortBy};
+        let old: Settings = serde_json::from_str("{}").expect("old settings");
+        assert_eq!(old.appearance_outfit_sort, Sort::default());
+        let sort = Sort {
+            by: SortBy::Newest,
+            favorites_first: true,
+            images_first: false,
+        };
+        let settings = Settings {
+            appearance_outfit_sort: sort,
+            ..Default::default()
+        };
+        let saved = serde_json::to_vec(&settings).expect("save settings");
+        let restored: Settings = serde_json::from_slice(&saved).expect("restore settings");
+        assert_eq!(restored.appearance_outfit_sort, sort);
     }
 
     #[test]
@@ -2339,6 +2747,50 @@ mod tests {
             st.editing = true;
             st.open_outfits();
             assert_eq!((st.tab, st.editing), (to, false), "from tab {from}");
+        }
+    }
+
+    #[test]
+    fn the_sort_menu_sets_each_order_and_both_toggles() {
+        use crate::world::outfit_folders::SortBy;
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let _icons = icons::Icons::load(&ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
+        let mut st = AppearanceUi::default();
+        for _ in 0..4 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let rect = ctx.memory(|m| m.area_rect(egui::Id::unique("appearance"))).expect("appearance");
+        // the sort button ends the row of the filter
+        let filter = label_position(&ctx, &mut world, &mut st, aurora_i18n::tr!("ui-appearance-filter-outfits"));
+        let button = egui::pos2(rect.right() - 28.0, filter.y);
+        let open = |ctx: &egui::Context, world: &mut World, st: &mut AppearanceUi| {
+            let none = egui::Modifiers::NONE;
+            modified_click(ctx, world, st, button, none, egui::PointerButton::Primary);
+            for _ in 0..4 {
+                draw(ctx, world, st, None);
+            }
+        };
+        for (label, by) in [
+            (aurora_i18n::tr!("ui-appearance-date-newest-first"), SortBy::Newest),
+            (aurora_i18n::tr!("ui-appearance-date-oldest-first"), SortBy::Oldest),
+            (aurora_i18n::tr!("ui-appearance-name-z-a"), SortBy::NameDescending),
+            (aurora_i18n::tr!("ui-appearance-name-a-z"), SortBy::NameAscending),
+        ] {
+            open(&ctx, &mut world, &mut st);
+            click_menu(&ctx, &mut world, &mut st, label);
+            assert_eq!(st.sort.by, by, "{label}");
+        }
+        for expected in [true, false] {
+            open(&ctx, &mut world, &mut st);
+            click_menu(&ctx, &mut world, &mut st, aurora_i18n::tr!("ui-appearance-favorites-to-top"));
+            assert_eq!(st.sort.favorites_first, expected);
+            open(&ctx, &mut world, &mut st);
+            click_menu(&ctx, &mut world, &mut st, aurora_i18n::tr!("ui-appearance-images-to-top"));
+            assert_eq!(st.sort.images_first, expected);
+            assert_eq!(st.sort.by, SortBy::NameAscending, "the toggles keep the order");
         }
     }
 
@@ -2772,7 +3224,8 @@ mod tests {
 
     /// `label_position` in an open menu: its row rather than a button of the
     /// same name that the menu covers. A menu is clipped to the screen, the
-    /// window's widgets to the window.
+    /// window's widgets to the window. The label must be the row's whole
+    /// text.
     fn menu_label_position(ctx: &egui::Context, world: &mut World, st: &mut AppearanceUi, label: &str) -> egui::Pos2 {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0));
         let input = egui::RawInput {
@@ -2783,8 +3236,18 @@ mod tests {
             .1
             .iter()
             .filter(|s| s.clip_rect.contains_rect(screen))
-            .find_map(|s| text_position(&s.shape, label))
+            .find_map(|s| menu_text_position(&s.shape, label))
             .expect(label)
+    }
+
+    /// `text_position` on the whole text of a menu row, so that "Edit" does
+    /// not find "Edit outfit" whichever is drawn first.
+    fn menu_text_position(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos + egui::vec2(3.0, 5.0)),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| menu_text_position(s, label)),
+            _ => None,
+        }
     }
 
     pub(super) fn draw_output(
@@ -2883,6 +3346,22 @@ mod tests {
     }
 
     #[test]
+    fn save_as_suggests_an_editable_name_for_an_existing_unicode_outfit() {
+        let mut inv = crate::world::inventory::Inventory::default();
+        model::seed_demo(&mut inv, Uuid::from_u128(1));
+        let id = model::base(&inv).expect("saved outfit");
+        inv.folders.get_mut(&id).expect("outfit folder").info.name = "花見コーデ".into();
+
+        let mut st = AppearanceUi::default();
+        st.begin_save_as(&inv);
+
+        let name = st.save_as.expect("Save as dialog");
+        assert!(!name.is_empty() && !name.contains('?'));
+        assert!(crate::text_validation::Policy::Ascii.accepts(&name));
+        assert_eq!(inv.folders[&id].info.name, "花見コーデ");
+    }
+
+    #[test]
     fn floater_stays_compact_and_save_as_rejects_empty_names() {
         let ctx = egui::Context::default();
         crate::theme::Theme::default().apply(&ctx, 1.0);
@@ -2958,6 +3437,77 @@ mod tests {
         }
     }
 
+    /// #6027: the Worn tab with Temporary attachments opened keeps its size,
+    /// the list making room for the section, and the section shows.
+    #[test]
+    fn worn_tab_keeps_its_size_with_temporary_attachments_open() {
+        for scale in [1.0, 1.1, 1.15, 1.25, 1.35] {
+            let (before, sizes, shown) = worn_tab_with_temporary_attachments_open(scale);
+            assert!(shown, "scale {scale}: the section's line is inside the window");
+            assert!(
+                sizes.windows(2).all(|w| w[0] == w[1]),
+                "scale {scale}: {before:?} -> {:?} … {:?}",
+                sizes[0],
+                sizes[59]
+            );
+            assert_eq!(
+                sizes[59],
+                before.size(),
+                "scale {scale}: opening the section leaves the window as it was"
+            );
+        }
+    }
+
+    /// The window's rect before, its sizes over the 60 frames after the
+    /// section is opened, and whether its empty line is then inside it.
+    fn worn_tab_with_temporary_attachments_open(scale: f32) -> (egui::Rect, Vec<Vec2>, bool) {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, scale);
+        let _icons = icons::Icons::load(&ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
+        let mut st = AppearanceUi {
+            tab: 2,
+            ..Default::default()
+        };
+        let area = |ctx: &egui::Context| ctx.memory(|m| m.area_rect(egui::Id::unique("appearance"))).expect("floater");
+        for _ in 0..10 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let before = area(&ctx);
+        let title = aurora_i18n::tr!("ui-appearance-temporary-items", count = 0).to_string();
+        let pos = label_position(&ctx, &mut world, &mut st, &title);
+        for pressed in [true, false] {
+            draw_input(
+                &ctx,
+                &mut world,
+                &mut st,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+        }
+        let mut sizes = Vec::new();
+        for _ in 0..60 {
+            draw(&ctx, &mut world, &mut st, None);
+            sizes.push(area(&ctx).size());
+        }
+        let label = aurora_i18n::tr!("ui-appearance-no-temporary-items").to_string();
+        let line = label_position(&ctx, &mut world, &mut st, &label);
+        let shown = area(&ctx).contains(line);
+        (before, sizes, shown)
+    }
+
     #[test]
     fn right_click_outfit_item_opens_a_persistent_menu() {
         let ctx = egui::Context::default();
@@ -3003,6 +3553,240 @@ mod tests {
             draw(&ctx, &mut world, &mut st, None);
         }
         assert!(egui::Popup::is_any_open(&ctx), "menu must remain open");
+    }
+
+    #[test]
+    fn worn_attachment_context_menu_offers_touch_edit_favorite_and_edit_outfit() {
+        let item = Uuid::from_u128(717);
+        for (label, expected) in [
+            (aurora_i18n::tr!("ui-context-touch").to_string(), "touch"),
+            (aurora_i18n::tr!("common-edit").to_string(), "edit"),
+            (aurora_i18n::tr!("common-add-to-favorites").to_string(), "favorite"),
+            (aurora_i18n::tr!("ui-context-edit-outfit").to_string(), "edit-outfit"),
+        ] {
+            let (ctx, mut world, mut st) = worn_objects(&[item]);
+            let _icons = icons::Icons::load(&ctx, None);
+            for _ in 0..4 {
+                draw(&ctx, &mut world, &mut st, None);
+            }
+            let name = world.inventory.items[&item].name.clone();
+            click_row(
+                &ctx,
+                &mut world,
+                &mut st,
+                &name,
+                egui::Modifiers::NONE,
+                egui::PointerButton::Secondary,
+            );
+            let actions = click_menu(&ctx, &mut world, &mut st, &label);
+            match expected {
+                "touch" => assert!(
+                    matches!(crate::ui::context::take_requests(&ctx).as_slice(), [crate::ui::context::CtxAction::TouchWorn(id)] if *id == item),
+                    "touch requests"
+                ),
+                "edit" => assert!(
+                    matches!(crate::ui::context::take_requests(&ctx).as_slice(), [crate::ui::context::CtxAction::EditWorn(id)] if *id == item),
+                    "edit requests"
+                ),
+                "favorite" => assert!(matches!(actions.as_slice(), [Action::Favorite(id)] if *id == item), "{actions:?}"),
+                "edit-outfit" => assert!(st.editing, "Edit outfit opens the editor"),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    /// A world where our avatar wears an object from each of `items`, with
+    /// the Worn tab drawn.
+    fn worn_objects(items: &[Uuid]) -> (egui::Context, World, AppearanceUi) {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = crate::demo::DEMO_AGENT;
+        model::seed_demo(&mut world.inventory, world.agent_id);
+        world.objects.upsert(1, crate::demo::action_avatar(false));
+        for (n, item) in items.iter().enumerate() {
+            let mut object = crate::demo::hud::object(2 + n as u8, false);
+            object.full_id = Uuid::from_u128(80_000 + item.as_u128());
+            object.name_values = format!("AttachItemID STRING RW SV {item}");
+            object.update_flags |= crate::ui::context::flags::HANDLE_TOUCH;
+            world.objects.upsert(1, object);
+            assert!(items::worn_items(&world).contains(item));
+        }
+        let mut st = AppearanceUi::default();
+        st.open(2, false);
+        for _ in 0..4 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        (ctx, world, st)
+    }
+
+    fn rlva_command(world: &mut World, message: String) {
+        let command = aurora_net::ChatMessage {
+            from_name: String::new(),
+            source_id: Uuid::from_u128(9000),
+            owner_id: world.agent_id,
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            region: None,
+            position: glam::Vec3::ZERO,
+            message,
+        };
+        assert!(world.rlva.receive(&command), "{}", command.message);
+    }
+
+    /// Clicks Edit in the menu of the row `name` and returns what it asked.
+    fn click_edit(ctx: &egui::Context, world: &mut World, st: &mut AppearanceUi, name: &str) -> Vec<crate::ui::context::CtxAction> {
+        click_row(ctx, world, st, name, egui::Modifiers::NONE, egui::PointerButton::Secondary);
+        click_menu(ctx, world, st, aurora_i18n::tr!("common-edit"));
+        let requests = crate::ui::context::take_requests(ctx);
+        if requests.is_empty() {
+            assert!(egui::Popup::is_any_open(ctx), "a greyed Edit keeps the menu open");
+            draw_input(
+                ctx,
+                world,
+                st,
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    }],
+                    ..Default::default()
+                },
+            );
+            for _ in 0..4 {
+                draw(ctx, world, st, None);
+            }
+        }
+        requests
+    }
+
+    /// get_is_item_editable (llinventoryfunctions.cpp): RlvActions::canEdit
+    /// greys Edit on a worn attachment under `@edit`, `@editattach` and
+    /// `@editobj:<id>`, and the release enables it again.
+    #[test]
+    fn worn_attachment_edit_is_greyed_under_rlva_edit_restrictions() {
+        let item = Uuid::from_u128(717);
+        let object = Uuid::from_u128(80_717);
+        for behaviour in ["edit".to_string(), "editattach".into(), format!("editobj:{object}")] {
+            let (ctx, mut world, mut st) = worn_objects(&[item]);
+            let _icons = icons::Icons::load(&ctx, None);
+            for _ in 0..4 {
+                draw(&ctx, &mut world, &mut st, None);
+            }
+            world.rlva.configure(true);
+            let name = world.inventory.items[&item].name.clone();
+            let edit = |requests: &[crate::ui::context::CtxAction]| matches!(requests, [crate::ui::context::CtxAction::EditWorn(id)] if *id == item);
+            assert!(
+                edit(&click_edit(&ctx, &mut world, &mut st, &name)),
+                "{behaviour}: Edit before the restriction"
+            );
+            rlva_command(&mut world, format!("@{behaviour}=n"));
+            assert!(
+                click_edit(&ctx, &mut world, &mut st, &name).is_empty(),
+                "@{behaviour} must grey Edit"
+            );
+            rlva_command(&mut world, format!("@{behaviour}=y"));
+            assert!(
+                edit(&click_edit(&ctx, &mut world, &mut st, &name)),
+                "{behaviour}: Edit after the release"
+            );
+        }
+    }
+
+    /// LLAgentWearables::isWearableModifiable: Edit is greyed on a worn
+    /// clothing item without the modify right, in the Worn tab and in the
+    /// outfit editor's rows.
+    #[test]
+    fn worn_clothing_edit_is_greyed_without_modify() {
+        use crate::world::inventory::actions::MODIFY;
+        let item = Uuid::from_u128(714);
+        for editor in [false, true] {
+            let (ctx, mut world, mut st) = worn_objects(&[]);
+            let _icons = icons::Icons::load(&ctx, None);
+            assert_eq!(world.inventory.items[&item].asset_type, 5, "a clothing item");
+            st.open(2, editor);
+            for _ in 0..4 {
+                draw(&ctx, &mut world, &mut st, None);
+            }
+            let name = world.inventory.items[&item].name.clone();
+            world.inventory.items.get_mut(&item).expect("item").owner_mask &= !MODIFY;
+            assert!(
+                click_edit(&ctx, &mut world, &mut st, &name).is_empty(),
+                "editor={editor}: a no-modify item must grey Edit"
+            );
+            world.inventory.items.get_mut(&item).expect("item").owner_mask |= MODIFY;
+            assert!(
+                matches!(click_edit(&ctx, &mut world, &mut st, &name).as_slice(), [crate::ui::context::CtxAction::EditWorn(id)] if *id == item),
+                "editor={editor}: Edit with the modify right"
+            );
+        }
+    }
+
+    /// LLWearingContextMenu::updateMenuItemsVisibility: with several worn
+    /// items selected, Touch (attachments alone) and Edit stay in the menu,
+    /// greyed.
+    #[test]
+    fn several_worn_items_show_touch_and_edit_greyed() {
+        let objects = [Uuid::from_u128(717), Uuid::from_u128(720)];
+        let clothing = [Uuid::from_u128(714), Uuid::from_u128(715)];
+        for (selected, touch) in [(objects, true), (clothing, false)] {
+            let (ctx, mut world, mut st) = worn_objects(&objects);
+            let _icons = icons::Icons::load(&ctx, None);
+            let kind = if touch { 6 } else { 5 };
+            assert!(selected.iter().all(|id| world.inventory.items[id].asset_type == kind));
+            for _ in 0..4 {
+                draw(&ctx, &mut world, &mut st, None);
+            }
+            let names = selected.map(|id| world.inventory.items[&id].name.clone());
+            click_row(
+                &ctx,
+                &mut world,
+                &mut st,
+                &names[0],
+                egui::Modifiers::NONE,
+                egui::PointerButton::Primary,
+            );
+            click_row(
+                &ctx,
+                &mut world,
+                &mut st,
+                &names[1],
+                egui::Modifiers::CTRL,
+                egui::PointerButton::Primary,
+            );
+            click_row(
+                &ctx,
+                &mut world,
+                &mut st,
+                &names[0],
+                egui::Modifiers::NONE,
+                egui::PointerButton::Secondary,
+            );
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0));
+            let in_menu = |world: &mut World, st: &mut AppearanceUi, label: &str| {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                draw_output(&ctx, world, st, input)
+                    .1
+                    .iter()
+                    .any(|s| s.clip_rect.contains_rect(screen) && menu_text_position(&s.shape, label).is_some())
+            };
+            let touch_label = aurora_i18n::tr!("ui-context-touch");
+            assert_eq!(in_menu(&mut world, &mut st, touch_label), touch, "Touch for attachments alone");
+            for label in [touch_label, aurora_i18n::tr!("common-edit")] {
+                if !in_menu(&mut world, &mut st, label) {
+                    continue;
+                }
+                assert!(click_menu(&ctx, &mut world, &mut st, label).is_empty(), "{label}");
+                assert!(crate::ui::context::take_requests(&ctx).is_empty(), "{label} is greyed for several");
+                assert!(egui::Popup::is_any_open(&ctx), "{label}: a greyed row keeps the menu open");
+            }
+        }
     }
 
     #[test]
@@ -3065,8 +3849,13 @@ mod tests {
                     actions.extend(draw(&ctx, &mut world, &mut st, None));
                 }
             }
+            let entry = if world.inventory.items[&item].asset_type == 5 {
+                second
+            } else {
+                item
+            };
             assert!(
-                matches!(&actions[..], [Action::WearItem { item: id, replace: false, point: 0 }] if *id == item),
+                matches!(&actions[..], [Action::WearItem { item: id, replace: false, point: 0 }] if *id == entry),
                 "{actions:?}"
             );
         }
@@ -3418,7 +4207,10 @@ mod tests {
         else {
             panic!("{actions:?}");
         };
-        assert_eq!(items.iter().copied().collect::<HashSet<_>>(), HashSet::from(targets));
+        assert_eq!(
+            items.iter().copied().collect::<HashSet<_>>(),
+            HashSet::from([Uuid::from_u128(990), targets[1]])
+        );
         assert!(model::plan(&world.inventory, actions[0].clone(), &HashMap::new()).is_ok());
         click_row(
             &ctx,
@@ -3657,7 +4449,10 @@ mod tests {
         for _ in 0..4 {
             draw(&ctx, &mut world, &mut st, None);
         }
-        let label = world.inventory.folders[&Uuid::from_u128(703)].info.name.clone();
+        // The first tile of the gallery: the names sort in the language's
+        // order, and a filter would show every list group open.
+        let outfit = st.shown_outfits(&world.inventory)[0];
+        let label = world.inventory.folders[&outfit].info.name.clone();
         let pos = label_position(&ctx, &mut world, &mut st, &label) + egui::vec2(10.0, -50.0);
         let mut actions = Vec::new();
         for _ in 0..2 {
@@ -3684,7 +4479,7 @@ mod tests {
         }
         assert!(actions.is_empty(), "double-click must not dispatch Wear: {actions:?}");
         assert_eq!(st.tab, 1);
-        assert_eq!(st.outfit_selection.focus, Some(Uuid::from_u128(703)));
+        assert_eq!(st.outfit_selection.focus, Some(outfit));
         for _ in 0..4 {
             draw(&ctx, &mut world, &mut st, None);
         }
@@ -3760,6 +4555,63 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn outfit_filter_fetches_cold_subfolders_and_matches_the_original() {
+        use crate::world::inventory::FetchState;
+        use aurora_net::inventory::FolderContents;
+        let mut world = wardrobe(0);
+        let agent = world.agent_id;
+        let inv = &mut world.inventory;
+        let outfit = Uuid::from_u128(704);
+        let child = Uuid::from_u128(9001);
+        let target = Uuid::from_u128(9002);
+        let mut folder = inv.folders[&outfit].info.clone();
+        folder.id = child;
+        folder.parent = outfit;
+        folder.type_default = -1;
+        inv.server_updated(vec![folder], vec![]);
+        let mut st = AppearanceUi::default();
+        let worn = HashSet::new();
+        st.prepare(inv, agent, &worn);
+        assert!(!inv.queue.contains(&(child, false)), "no search: no subtree read");
+        st.search = "renamed boots".into();
+        st.prepare(inv, agent, &worn);
+        assert!(inv.queue.contains(&(child, false)));
+        inv.queue.clear();
+        st.prepare(inv, agent, &worn);
+        assert!(inv.queue.is_empty(), "an idle frame does not repeat the request");
+
+        let mut link = inv.items[&inv.folders[&outfit].items[0]].clone();
+        link.id = Uuid::from_u128(9003);
+        link.parent = child;
+        link.asset_type = 24;
+        link.asset_id = target;
+        link.inv_type = -1;
+        link.name = "Original link name".into();
+        inv.apply(vec![FolderContents {
+            folder_id: child,
+            owner_id: agent,
+            version: 1,
+            folders: vec![],
+            items: vec![link],
+        }]);
+        assert_eq!(fetched(&st.prepare(inv, agent, &worn)), HashSet::from([target]));
+        assert!(fetched(&st.prepare(inv, agent, &worn)).is_empty());
+        assert!(st.shown_outfits(inv).is_empty(), "the target is still missing");
+
+        let mut original = inv.items[&Uuid::from_u128(719)].clone();
+        original.id = target;
+        original.name = "Renamed boots".into();
+        inv.add_items(vec![original]);
+        assert_eq!(st.shown_outfits(inv), vec![outfit]);
+        st.search = "original link name".into();
+        assert!(st.shown_outfits(inv).is_empty(), "Appearance displays the original's current name");
+        inv.folders.get_mut(&child).expect("child").state = FetchState::Failed;
+        inv.generation += 1;
+        st.prepare(inv, agent, &worn);
+        assert!(!inv.queue.contains(&(child, false)), "a failed subtree is not polled");
+    }
+
     /// A wardrobe of thousands of outfits used to have all its links walked
     /// and copied at every frame the window was open (25 ms a frame with
     /// 3,000 outfits). They are walked again only when the inventory changed.
@@ -3807,6 +4659,50 @@ mod tests {
     }
 
     #[test]
+    fn a_view_opened_during_cooldown_can_retry_without_a_new_folder_version() {
+        let mut world = wardrobe(0);
+        let agent = world.agent_id;
+        let inv = &mut world.inventory;
+        let target = Uuid::from_u128(723);
+        let unrelated = Uuid::from_u128(900);
+        assert!(inv.items.remove(&target).is_some());
+        inv.items_failed(&[unrelated]);
+        for _ in 0..crate::world::inventory::ITEM_FETCH_ATTEMPTS {
+            inv.items_failed(&[target]);
+        }
+
+        let mut st = AppearanceUi::default();
+        assert!(!fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target));
+        inv.expire_given_up(std::time::Instant::now() + crate::world::inventory::ITEM_GIVE_UP);
+        assert!(fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target));
+        assert!(inv.take_item_retry(&unrelated));
+    }
+
+    /// A read that fails again changes no folder and no record: the open
+    /// view still takes the retry each failure leaves, up to the last try.
+    #[test]
+    fn an_open_view_asks_again_after_each_failed_read() {
+        let mut world = wardrobe(0);
+        let agent = world.agent_id;
+        let inv = &mut world.inventory;
+        let target = Uuid::from_u128(723);
+        assert!(inv.items.remove(&target).is_some());
+        let mut st = AppearanceUi::default();
+        assert!(fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target));
+        for attempt in 1..crate::world::inventory::ITEM_FETCH_ATTEMPTS {
+            inv.items_failed(&[target]);
+            assert!(
+                fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target),
+                "asked again after failure {attempt}"
+            );
+        }
+        // the last try failed: unreadable until the next round
+        inv.items_failed(&[target]);
+        assert!(inv.read_exhausted(&target));
+        assert!(!fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target));
+    }
+
+    #[test]
     fn the_outfit_list_is_built_again_only_when_its_inputs_change() {
         let mut world = wardrobe(30);
         let inv = &mut world.inventory;
@@ -3827,7 +4723,7 @@ mod tests {
         let beach = st.shown_outfits(inv);
         assert_eq!(beach.len(), 3);
         assert!(beach.iter().all(|id| name(inv, id).contains("beach")));
-        st.reverse_sort = true;
+        st.sort.by = crate::world::outfit_folders::SortBy::NameDescending;
         let reversed = st.shown_outfits(inv);
         assert_eq!(reversed.iter().rev().copied().collect::<Vec<_>>(), beach);
     }
@@ -3860,6 +4756,179 @@ mod tests {
         hits.iter()
             .find(|(clip, pos)| clip.height() < window && clip.contains(*pos))
             .map(|(clip, pos)| (pos.y - clip.top(), clip.bottom() - pos.y))
+    }
+
+    fn visible_list_outfit(ctx: &egui::Context, world: &mut World, st: &mut AppearanceUi) -> Option<Uuid> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+            ..Default::default()
+        };
+        let shapes = draw_output(ctx, world, st, input).1;
+        let window_height = shapes.iter().map(|shape| shape.clip_rect.height()).fold(0.0, f32::max);
+        st.shown_outfits(&world.inventory).into_iter().find_map(|id| {
+            let folder = world.inventory.folders.get(&id)?;
+            if model::folder_links(&world.inventory, id).is_empty() {
+                return None;
+            }
+            shapes.iter().find_map(|shape| {
+                let pos = text_position(&shape.shape, &folder.info.name)?;
+                (shape.clip_rect.height() < window_height && shape.clip_rect.contains(pos)).then_some(id)
+            })
+        })
+    }
+
+    #[test]
+    fn inactive_tabs_and_filters_do_not_split_the_displayed_appearance_list() {
+        let mut st = AppearanceUi::default();
+        st.open(1, false);
+        let outfits = st.list_view();
+        st.open(1, true);
+        let clothing = st.list_view();
+        st.open(2, true);
+        assert_eq!(st.list_view(), clothing);
+        st.edit_tab = 1;
+        assert_ne!(st.list_view(), clothing);
+        st.adding = true;
+        let add = st.list_view();
+        st.edit_tab = 2;
+        st.add_search = "boots".into();
+        assert_eq!(st.list_view(), add);
+        st.open(1, false);
+        st.search = "boots".into();
+        assert_eq!(st.list_view(), outfits);
+        st.open(2, false);
+        assert_ne!(st.list_view(), outfits);
+        st.open(0, false);
+        let gallery = st.list_view();
+        st.showcase = true;
+        assert_ne!(st.list_view(), gallery);
+    }
+
+    #[test]
+    fn outfit_list_keeps_its_position_and_window_size_after_visiting_worn() {
+        outfit_list_round_trip("", false);
+    }
+
+    #[test]
+    fn filtered_outfits_keep_their_position_after_changing_editor_tabs() {
+        // The generated outfits match by their items, not their titles (#3350).
+        outfit_list_round_trip("clothing", true);
+    }
+
+    fn outfit_list_round_trip(filter: &str, visit_editor: bool) {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let _icons = icons::Icons::load(&ctx, None);
+        let mut world = wardrobe(120);
+        let mut st = AppearanceUi::default();
+        st.open(1, false);
+        st.search = filter.into();
+        for _ in 0..4 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+
+        for _ in 0..3 {
+            draw_input(
+                &ctx,
+                &mut world,
+                &mut st,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                    events: vec![
+                        egui::Event::PointerMoved(egui::pos2(300.0, 450.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, -600.0),
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Unknown,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+        }
+
+        // Let the wheel's smooth delta expire before choosing a particular row.
+        for _ in 0..120 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let outfit = visible_list_outfit(&ctx, &mut world, &mut st).expect("scrolled outfit is in sight");
+        assert!(
+            st.shown_outfits(&world.inventory)
+                .iter()
+                .position(|id| *id == outfit)
+                .unwrap_or_default()
+                > 10
+        );
+        st.outfit_selection.single(outfit);
+        st.reveal_outfit = Some(outfit);
+        // The accordion opens and scroll_to_me aligns its header. Pointer coordinates
+        // sampled mid-animation can hit another row by the time the button is released.
+        for _ in 0..120 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        assert_eq!(st.outfit_selection.focus, Some(outfit), "the outfit is selected");
+        assert!(
+            st.list_open.as_ref().is_some_and(|open| open.contains(&outfit)),
+            "the outfit is expanded"
+        );
+        let mut links = model::folder_links(&world.inventory, outfit);
+        items::sort_links(&world.inventory, &mut links);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+            ..Default::default()
+        };
+        let shapes = draw_output(&ctx, &mut world, &mut st, input).1;
+        let (item, pos) = links
+            .iter()
+            .find_map(|link| {
+                let it = world.inventory.items.get(&link.target)?;
+                shapes.iter().find_map(|shape| {
+                    let pos = text_position(&shape.shape, &it.name)?;
+                    shape.clip_rect.contains(pos).then_some((it.id, pos))
+                })
+            })
+            .expect("a visible item in the expanded outfit");
+        assert!(modified_click(&ctx, &mut world, &mut st, pos, egui::Modifiers::NONE, egui::PointerButton::Primary).is_empty());
+        assert!(st.item_selected(outfit, item), "item row click selects an item");
+        let first_visible = visible_list_outfit(&ctx, &mut world, &mut st).expect("outfit list remains scrolled");
+        assert_eq!(first_visible, outfit, "the expanded outfit is the first visible row");
+        let before_size = ctx
+            .memory(|m| m.area_rect(egui::Id::unique("appearance")))
+            .expect("appearance window")
+            .size();
+
+        st.open(2, false);
+        for _ in 0..4 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let worn_size = ctx
+            .memory(|m| m.area_rect(egui::Id::unique("appearance")))
+            .expect("appearance window")
+            .size();
+        if visit_editor {
+            st.open(2, true);
+            draw(&ctx, &mut world, &mut st, None);
+            st.edit_tab = 1;
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        st.open(1, false);
+        for _ in 0..4 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        assert_eq!(st.search, filter);
+
+        let after_visible = visible_list_outfit(&ctx, &mut world, &mut st).expect("outfit list remains visible");
+        let after_size = ctx
+            .memory(|m| m.area_rect(egui::Id::unique("appearance")))
+            .expect("appearance window")
+            .size();
+        assert_eq!(after_visible, first_visible, "top of the visible outfit list changed");
+        assert!(
+            (before_size.y - after_size.y).abs() < 1.0,
+            "window height changed: outfits {before_size:?}, worn {worn_size:?}, returned {after_size:?}"
+        );
     }
 
     /// The banner's locate button brings the current outfit into view and
@@ -4208,7 +5277,6 @@ mod tests {
             model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
             let id = Uuid::from_u128(target);
             let name = world.inventory.items[&id].name.clone();
-            let before = world.inventory.generation;
             let mut st = AppearanceUi::default();
             st.open(2, false);
             for _ in 0..5 {
@@ -4222,6 +5290,9 @@ mod tests {
                 egui::Modifiers::NONE,
                 egui::PointerButton::Secondary,
             );
+            // Read after the draws: opening the window asks for its folders,
+            // and each folder read changes the generation.
+            let before = world.inventory.generation;
             let actions = click_menu(&ctx, &mut world, &mut st, aurora_i18n::tr!("ui-appearance-items-show-original"));
             assert!(
                 matches!(actions.as_slice(), [Action::ShowOriginal(actual)] if *actual == id),
@@ -4241,7 +5312,9 @@ mod tests {
         let _icons = icons::Icons::load(&ctx, None);
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
-        let names: Vec<_> = [714, 715].map(|id| world.inventory.items[&Uuid::from_u128(id)].name.clone()).into();
+        // two worn clothing items (not the jacket: Japanese names it like the
+        // worn outfit, whose name heads the panel)
+        let names: Vec<_> = [714, 716].map(|id| world.inventory.items[&Uuid::from_u128(id)].name.clone()).into();
         let mut st = AppearanceUi::default();
         st.open(2, false);
         for _ in 0..5 {
@@ -4330,6 +5403,54 @@ mod tests {
             "the Worn-only command leaked into Edit outfit"
         );
     }
+
+    #[test]
+    fn outfit_editor_rows_keep_the_cof_menu_without_favorites_or_edit_outfit() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let _icons = icons::Icons::load(&ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
+        let name = world.inventory.items[&Uuid::from_u128(714)].name.clone();
+        let mut st = AppearanceUi::default();
+        st.open(2, true);
+        for _ in 0..5 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        click_row(
+            &ctx,
+            &mut world,
+            &mut st,
+            &name,
+            egui::Modifiers::NONE,
+            egui::PointerButton::Secondary,
+        );
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0));
+        let shapes = draw_output(
+            &ctx,
+            &mut world,
+            &mut st,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+        )
+        .1;
+        let in_menu = |label: &str| {
+            shapes
+                .iter()
+                .any(|s| s.clip_rect.contains_rect(screen) && text_position(&s.shape, label).is_some())
+        };
+        // menu_cof_clothing.xml: Edit and Take off only
+        assert!(in_menu(aurora_i18n::tr!("common-edit")), "the editor row keeps Edit");
+        for label in [
+            aurora_i18n::tr!("common-add-to-favorites"),
+            aurora_i18n::tr!("common-remove-from-favorites"),
+            aurora_i18n::tr!("ui-context-edit-outfit"),
+        ] {
+            assert!(!in_menu(label), "{label} leaked into Edit outfit");
+        }
+    }
     #[test]
     fn review_2376_show_original_obeys_showinv_and_recovers_when_released() {
         let ctx = egui::Context::default();
@@ -4379,6 +5500,61 @@ mod tests {
             matches!(actions.as_slice(), [Action::ShowOriginal(id)] if *id == target),
             "{actions:?}"
         );
+    }
+
+    /// RlvBehaviourToggleHandler<RLV_BHVR_SHOWINV>::onCommandToggle
+    /// (indra/newview/rlvhandler.cpp) disables the "My Outfits" tab button
+    /// alone: a click on the gallery tab opens the gallery, and a click on the
+    /// list tab changes nothing. The tab is read on the click's own frame:
+    /// the next `draw` would put a wrongly opened list back
+    /// (`follow_showinv`), and the test would pass either way. Once the
+    /// restriction is lifted, the same click opens the list.
+    #[test]
+    fn rlva_showinv_gallery_tab_is_clickable_and_outfits_tab_is_not() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let _icons = icons::Icons::load(&ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
+        world.rlva.configure(true);
+        let command = aurora_net::ChatMessage {
+            from_name: String::new(),
+            source_id: Uuid::from_u128(9000),
+            owner_id: Uuid::from_u128(1),
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            region: None,
+            position: glam::Vec3::ZERO,
+            message: "@showinv=n".into(),
+        };
+        assert!(world.rlva.receive(&command));
+        let mut st = AppearanceUi::default();
+        st.open(2, false);
+        for _ in 0..5 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let gallery = aurora_i18n::tr!("ui-appearance-outfit-gallery");
+        let list = aurora_i18n::tr!("ui-appearance-outfits");
+        let pos = label_position(&ctx, &mut world, &mut st, gallery);
+        modified_click(&ctx, &mut world, &mut st, pos, egui::Modifiers::NONE, egui::PointerButton::Primary);
+        assert_eq!(st.tab, 0, "the gallery tab opens under @showinv");
+        for _ in 0..4 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let pos = label_position(&ctx, &mut world, &mut st, list);
+        modified_click(&ctx, &mut world, &mut st, pos, egui::Modifiers::NONE, egui::PointerButton::Primary);
+        assert_eq!(st.tab, 0, "the list tab refuses the click under @showinv");
+        let clear = aurora_net::ChatMessage {
+            message: "@clear".into(),
+            ..command
+        };
+        assert!(world.rlva.receive(&clear));
+        for _ in 0..4 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let pos = label_position(&ctx, &mut world, &mut st, list);
+        modified_click(&ctx, &mut world, &mut st, pos, egui::Modifiers::NONE, egui::PointerButton::Primary);
+        assert_eq!(st.tab, 1, "the same click opens the list once @showinv is lifted");
     }
 
     #[test]
@@ -4431,16 +5607,27 @@ mod tests {
                     let pos = label_position(&ctx, &mut world, &mut st, label);
                     modified_click(&ctx, &mut world, &mut st, pos, egui::Modifiers::NONE, egui::PointerButton::Primary)
                 } else {
-                    if !egui::Popup::is_any_open(&ctx) {
-                        click_row(
-                            &ctx,
-                            &mut world,
-                            &mut st,
-                            &name,
-                            egui::Modifiers::NONE,
-                            egui::PointerButton::Secondary,
-                        );
+                    // RlvBehaviourToggleHandler<RLV_BHVR_SHOWINV>::onCommandToggle
+                    // (rlvhandler.cpp): the outfits tab is left for the worn
+                    // one, and the outfit's rows go with it
+                    if !enabled {
+                        assert_eq!(st.tab, 2, "@showinv leaves the outfits tab");
+                        continue;
                     }
+                    // the release leaves the window on the worn tab
+                    st.open_outfit(folder);
+                    st.reveal_outfit = None;
+                    for _ in 0..5 {
+                        draw(&ctx, &mut world, &mut st, None);
+                    }
+                    click_row(
+                        &ctx,
+                        &mut world,
+                        &mut st,
+                        &name,
+                        egui::Modifiers::NONE,
+                        egui::PointerButton::Secondary,
+                    );
                     click_menu(&ctx, &mut world, &mut st, label)
                 };
                 if enabled {
@@ -4450,9 +5637,6 @@ mod tests {
                     );
                 } else {
                     assert!(actions.is_empty(), "profile={profile}: a disabled command must not dispatch");
-                    if !profile {
-                        assert!(egui::Popup::is_any_open(&ctx), "clicking the disabled entry keeps its menu open");
-                    }
                 }
             }
         }

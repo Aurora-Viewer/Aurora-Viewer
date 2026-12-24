@@ -1,5 +1,36 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/llaisapi.cpp, newview/llaisapi.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llfloaterperms.cpp, newview/llfloaterperms.h,
+//   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
+//   llinventory/llpermissions.cpp, llinventory/llpermissions.h,
+//   llinventory/llpermissionsflags.h,
+//   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
+//   llinventory/llsaleinfo.cpp, llinventory/llsaleinfo.h,
+//   newview/llsettingsvo.cpp, newview/llsettingsvo.h,
+//   newview/llviewerinventory.cpp, newview/llviewermenufile.cpp,
+//   newview/llviewermenufile.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel UDP-Msg, inventory over
+//     UDP for OpenSim)
+//   [Firestorm] newview/llfloaterscriptrecover.cpp
+//     Copyright (c) 2011-2012, Kitty Barnett
+//     originally LGPL 2.1
+//   [Second Life viewer] newview/llappcorehttp.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Materials use CreateInventoryItem followed by UpdateMaterialAgentInventory,
-//! as LLMaterialEditor::createInventoryItem (Firestorm, originally LGPL 2.1).
+//! as LLMaterialEditor::createInventoryItem (indra/newview/llmaterialeditor.cpp, originally LGPL 2.1);
+//! the new item's name and rights go through AIS, or UpdateInventoryItem on a
+//! grid without it (update_inventory_item, indra/newview/llviewerinventory.cpp).
 //! The callback owns its request; unrelated inventory creations cannot finish it.
 
 use super::*;
@@ -15,8 +46,31 @@ pub(super) struct Imports {
     creates: HashMap<u32, Pending>,
     /// New environment settings items waiting for their inventory callback.
     settings: HashMap<u32, SettingsCreate>,
+    /// The mesh prices asked and the offers received, by request.
     meshes: Arc<Mutex<HashMap<Uuid, MeshOffer>>>,
+    mesh_slots: MeshSlots,
     pub balance: Option<i32>,
+}
+
+/// Mesh prices asked at once: a queue of meshes asks for all of its prices
+/// together, and the grid fails some of the requests that arrive in a burst
+/// (AV-4869). The Second Life viewer gives its uploads two connections
+/// (AP_UPLOADS, indra/newview/llappcorehttp.cpp).
+const MESH_QUOTES_AT_ONCE: usize = 2;
+/// Mesh prices waiting and offers held at once: each keeps its mesh until it
+/// is uploaded, and a queue is uploaded only once all of it has its price.
+/// An offer has no time limit here: the import window alone knows the queue,
+/// so it decides how long a price is good for (`Imports::expire_quotes`) and
+/// gives back those it drops (DiscardMeshQuote). A second clock would refuse
+/// a price the window still shows.
+const MESH_OFFERS: usize = 64;
+
+struct MeshSlots(Arc<tokio::sync::Semaphore>);
+
+impl Default for MeshSlots {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::Semaphore::new(MESH_QUOTES_AT_ONCE)))
+    }
 }
 
 struct CreationPermissions {
@@ -37,27 +91,81 @@ impl CreationPermissions {
     }
 }
 struct MeshOffer {
-    started: Instant,
+    /// When the price was asked: None while the request waits for its turn,
+    /// as only the time it takes counts.
+    started: Option<Instant>,
     upload: crate::inventory::mesh_upload::Request,
     offer: Option<crate::inventory::mesh_upload::Offer>,
+    /// Dropped with the entry: its request ends there, sent or not
+    /// (`price_mesh`), and leaves its turn to the next one.
+    _held: tokio::sync::oneshot::Sender<()>,
 }
 
 impl MeshOffer {
-    fn expired(&self) -> bool {
-        let seconds = if self.offer.is_some() {
-            300
-        } else {
-            u64::from(self.upload.timeout_secs) + 40
+    /// A price to ask, and what tells its request that it was taken back.
+    fn waiting(upload: crate::inventory::mesh_upload::Request) -> (Self, tokio::sync::oneshot::Receiver<()>) {
+        let (held, taken_back) = tokio::sync::oneshot::channel();
+        let waiting = Self {
+            started: None,
+            upload,
+            offer: None,
+            _held: held,
         };
-        self.started.elapsed() > Duration::from_secs(seconds)
+        (waiting, taken_back)
     }
 
-    fn quoted(&mut self, offer: crate::inventory::mesh_upload::Offer) {
-        // A slow fee transfer must not consume the user's confirmation time.
-        self.started = Instant::now();
-        self.offer = Some(offer);
+    /// A price asked and never answered.
+    fn expired(&self) -> bool {
+        // the permission, the price, and their other tries
+        let patience = Duration::from_secs(u64::from(self.upload.timeout_secs) + 40) * crate::inventory::mesh_upload::QUOTE_ROUNDS;
+        self.offer.is_none() && self.started.is_some_and(|started| started.elapsed() > patience)
     }
 }
+
+/// Asks a mesh's price once one of `slots` is free, and keeps the offer. A
+/// request taken back while it waits is never sent; one the server already
+/// has is dropped, as it spends nothing.
+async fn price_mesh(
+    slots: &tokio::sync::Semaphore,
+    offers: &Mutex<HashMap<Uuid, MeshOffer>>,
+    token: Uuid,
+    taken_back: tokio::sync::oneshot::Receiver<()>,
+    ask: impl Future<Output = Result<crate::inventory::mesh_upload::Offer, Error>>,
+) -> Result<crate::inventory::mesh_upload::Quote, Error> {
+    let priced = async {
+        let Ok(_slot) = slots.acquire().await else {
+            return Err(Error::Unavailable);
+        };
+        match offers.lock().get_mut(&token) {
+            Some(pending) => pending.started = Some(Instant::now()),
+            None => return Err(Error::PriceChanged(None)),
+        }
+        ask.await
+    };
+    let answer = tokio::select! {
+        biased;
+        _ = taken_back => return Err(Error::PriceChanged(None)),
+        answer = priced => answer,
+    };
+    let mut offers = offers.lock();
+    match answer {
+        Ok(offer) => {
+            let pending = offers.get_mut(&token).ok_or(Error::PriceChanged(None))?;
+            let quote = crate::inventory::mesh_upload::Quote {
+                token,
+                cost: offer.cost,
+                data: offer.data.clone(),
+            };
+            pending.offer = Some(offer);
+            Ok(quote)
+        }
+        Err(error) => {
+            offers.remove(&token);
+            Err(error)
+        }
+    }
+}
+
 /// LLSettingsVOBase::createInventoryItem: the item first, its asset once the
 /// callback names it (onInventoryItemCreated → updateInventoryItem).
 struct SettingsCreate {
@@ -86,11 +194,68 @@ const SETTINGS_NEXT_OWNER: u32 = 0x0008_0000 | 0x4000 | 0x2000;
 /// owner rights for a recovered script.
 const SCRIPT_RECOVERY_NEXT_OWNER: u32 = 0x0008_0000 | 0x2000;
 
+/// The capabilities of a material upload (LLObjectsMaterialItemCallback::fire,
+/// indra/newview/llmaterialeditor.cpp).
+#[derive(Debug, Default, PartialEq)]
+struct MaterialCaps {
+    /// UpdateMaterialAgentInventory, then FetchInventory2 to read the saved item.
+    upload: String,
+    fetch: String,
+    /// InventoryAPIv3 and FetchInventoryDescendents2 for the item's name and
+    /// rights; `None` on a grid without AIS (OpenSim), where they go over the
+    /// circuit instead.
+    ais: Option<(String, String)>,
+}
+
+impl MaterialCaps {
+    /// update_inventory_item (indra/newview/llviewerinventory.cpp, `[UDP-Msg]`)
+    /// picks AIS whenever the region offers InventoryAPIv3 (AISAPI::isAvailable),
+    /// UpdateInventoryItem otherwise. Only the material upload itself is required.
+    fn choose(upload: Option<String>, fetch: Option<String>, ais: Option<String>, descendants: Option<String>) -> Option<Self> {
+        let (upload, fetch) = upload.zip(fetch)?;
+        let ais = match ais {
+            Some(ais) => Some((ais, descendants?)),
+            None => None,
+        };
+        Some(Self { upload, fetch, ais })
+    }
+}
+
+/// The `[UDP-Msg]` branch of update_inventory_item(id, updates, NULL) that
+/// LLObjectsMaterialItemCallback::fire sends when the new material item's
+/// name or rights differ from the upload's: the server's item with the new
+/// name and rights, a null transaction and callback 0, as the Legacy Viewer
+/// sends it (LLViewerInventoryItem::packMessage). `None` when nothing changes.
+fn material_item_update(
+    agent: Uuid,
+    session: Uuid,
+    item: &InvItem,
+    name: &str,
+    rights: crate::inventory::upload::Permissions,
+) -> Option<UpdateInventoryItem> {
+    let named = InvItem {
+        name: name.to_owned(),
+        ..item.clone()
+    };
+    let update = permission_update(&named, rights, 0);
+    let changed = field_str(&update.name) != item.name
+        || (update.next_owner_mask, update.group_mask, update.everyone_mask) != (item.next_owner_mask, item.group_mask, item.everyone_mask);
+    if !changed {
+        return None;
+    }
+    let mut message = UpdateInventoryItem::default();
+    message.agent_data.agent_id = agent;
+    message.agent_data.session_id = session;
+    message.agent_data.transaction_id = Uuid::nil();
+    message.inventory_data.push(update);
+    Some(message)
+}
+
 struct Pending {
     started: Instant,
     request: Uuid,
     upload: Request,
-    caps: (String, String, String, String),
+    caps: MaterialCaps,
     legacy_asset: Option<Uuid>,
     permissions_applied: bool,
 }
@@ -251,7 +416,7 @@ impl Session<'_> {
             );
             return;
         };
-        if upload.validate().is_err() || self.asset_imports.meshes.lock().len() >= 8 {
+        if upload.validate().is_err() || self.asset_imports.meshes.lock().len() >= MESH_OFFERS {
             emit(
                 self.sh,
                 NetEvent::MeshQuoted {
@@ -261,39 +426,17 @@ impl Session<'_> {
             );
             return;
         }
-        let token = Uuid::new_v4();
-        self.asset_imports.meshes.lock().insert(
-            token,
-            MeshOffer {
-                started: Instant::now(),
-                upload: upload.clone(),
-                offer: None,
-            },
-        );
+        // the offer goes by its request's id, so that a draft changed before
+        // its price came can take the request back (discard_mesh_quote)
+        let (waiting, taken_back) = MeshOffer::waiting(upload.clone());
+        self.asset_imports.meshes.lock().insert(request, waiting);
         let offers = self.asset_imports.meshes.clone();
+        let slots = self.asset_imports.mesh_slots.0.clone();
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         tokio::spawn(async move {
-            let result = crate::inventory::mesh_upload::quote(&http, &cap, &permission, &upload).await;
-            let result = match result {
-                Ok(offer) => {
-                    let quote = crate::inventory::mesh_upload::Quote {
-                        token,
-                        cost: offer.cost,
-                        data: offer.data.clone(),
-                    };
-                    if let Some(pending) = offers.lock().get_mut(&token) {
-                        pending.quoted(offer);
-                        Ok(quote)
-                    } else {
-                        Err(Error::PriceChanged(None))
-                    }
-                }
-                Err(error) => {
-                    offers.lock().remove(&token);
-                    Err(error)
-                }
-            };
+            let ask = crate::inventory::mesh_upload::quote(&http, &cap, &permission, &upload);
+            let result = price_mesh(&slots, &offers, request, taken_back, ask).await;
             let _ = events.send(NetEvent::MeshQuoted { request, result });
         });
     }
@@ -310,9 +453,7 @@ impl Session<'_> {
         let owner = self.agent_id();
         tokio::spawn(async move {
             let result = if let Some(pending) = pending {
-                if pending.expired() {
-                    Err(Error::PriceChanged(None))
-                } else if let Some(offer) = pending.offer {
+                if let Some(offer) = pending.offer {
                     crate::inventory::mesh_upload::upload(&http, offer.uploader, owner, offer.cost, pending.upload).await
                 } else {
                     Err(Error::Invalid)
@@ -365,12 +506,13 @@ impl Session<'_> {
             });
             return;
         }
-        let caps = self
-            .main_cap("UpdateMaterialAgentInventory")
-            .zip(self.main_cap("FetchInventory2"))
-            .zip(self.main_cap("InventoryAPIv3"))
-            .zip(self.main_cap("FetchInventoryDescendents2"));
-        let Some((((cap, fetch), ais), descendants)) = caps else {
+        let caps = MaterialCaps::choose(
+            self.main_cap("UpdateMaterialAgentInventory"),
+            self.main_cap("FetchInventory2"),
+            self.main_cap("InventoryAPIv3"),
+            self.main_cap("FetchInventoryDescendents2"),
+        );
+        let Some(caps) = caps else {
             emit(
                 self.sh,
                 NetEvent::AssetUploaded {
@@ -422,7 +564,7 @@ impl Session<'_> {
                 started: Instant::now(),
                 request,
                 upload,
-                caps: (cap, fetch, ais, descendants),
+                caps,
                 legacy_asset: None,
                 permissions_applied: false,
             },
@@ -740,30 +882,44 @@ impl Session<'_> {
         let events = self.sh.events.clone();
         let owner = self.agent_id();
         let item = item.clone();
+        let valid = !item.id.is_nil() && item.parent == pending.upload.folder && item.asset_type == 57 && item.owner == owner;
+        // Without AIS the name and rights go over the circuit before the
+        // material, in the order of LLObjectsMaterialItemCallback::fire.
+        if valid
+            && pending.caps.ais.is_none()
+            && let Some(message) = material_item_update(owner, self.session_id(), &item, &pending.upload.name, pending.upload.permissions)
+        {
+            self.send_main(&message, true);
+        }
         tokio::spawn(async move {
             let request = pending.request;
             let result = async {
-                if item.id.is_nil() || item.parent != pending.upload.folder || item.asset_type != 57 || item.owner != owner {
+                if !valid {
                     return Err(Error::Response);
                 }
-                let (cap, fetch, ais, descendants) = pending.caps;
-                let rights = pending.upload.permissions;
-                let change = Mutation {
-                    operations: vec![Operation::Patch {
-                        id: item.id,
-                        folder: false,
-                        body: aurora_llsd::llsd_map! {
-                            "name" => pending.upload.name.as_str(), "desc" => pending.upload.description.as_str(),
-                            "permissions" => aurora_llsd::llsd_map! { "next_owner_mask" => rights.next_owner as i32,
-                                "group_mask" => rights.group as i32, "everyone_mask" => rights.everyone as i32 }
-                        },
-                    }],
-                    refresh: vec![item.parent],
-                    ..Default::default()
-                };
-                crate::inventory::operations::mutate(&http, &ais, &descendants, owner, change)
-                    .await
-                    .map_err(|_| Error::Verification)?;
+                let MaterialCaps { upload: cap, fetch, ais } = pending.caps;
+                // LLObjectsMaterialItemCallback::fire (indra/newview/llmaterialeditor.cpp)
+                // uploads the material whatever becomes of the name and rights
+                // update: an item left without its material would never load.
+                if let Some((ais, descendants)) = ais {
+                    let rights = pending.upload.permissions;
+                    let change = Mutation {
+                        operations: vec![Operation::Patch {
+                            id: item.id,
+                            folder: false,
+                            body: aurora_llsd::llsd_map! {
+                                "name" => pending.upload.name.as_str(), "desc" => pending.upload.description.as_str(),
+                                "permissions" => aurora_llsd::llsd_map! { "next_owner_mask" => rights.next_owner as i32,
+                                    "group_mask" => rights.group as i32, "everyone_mask" => rights.everyone as i32 }
+                            },
+                        }],
+                        refresh: vec![item.parent],
+                        ..Default::default()
+                    };
+                    if let Err(reason) = crate::inventory::operations::mutate(&http, &ais, &descendants, owner, change).await {
+                        log::warn!("material item name and rights not confirmed, its material is sent anyway: {reason}");
+                    }
+                }
                 let saved = crate::inventory::operations::save_content(&http, &cap, &fetch, owner, item.id, 57, pending.upload.data)
                     .await
                     .map_err(material_save_error)?;
@@ -822,6 +978,69 @@ impl Session<'_> {
 mod tests {
     use super::*;
 
+    /// A Properties change on a grid without AIS: the masks and the sale
+    /// info packed as LLViewerInventoryItem::packMessage does, and the
+    /// checksum following them (LLInventoryItem::getCRC32).
+    #[test]
+    fn a_properties_change_over_the_circuit_packs_its_masks_sale_and_checksum() {
+        use crate::inventory::operations::{Known, Operation, UdpEdit, udp_edits};
+        let item = InvItem {
+            id: Uuid::from_u128(1),
+            parent: Uuid::from_u128(2),
+            asset_type: 7,
+            inv_type: 7,
+            name: "Note".into(),
+            owner_mask: 0x7fff_ffff,
+            base_mask: 0x7fff_ffff,
+            next_owner_mask: 0x7fff_ffff,
+            ..Default::default()
+        };
+        let known = Known {
+            items: std::collections::HashMap::from([(item.id, item.clone())]),
+            ..Default::default()
+        };
+        let body = aurora_llsd::llsd_map! {
+            "name" => "Note", "desc" => "",
+            "permissions" => aurora_llsd::llsd_map! { "next_owner_mask" => 0x0008_2000, "group_mask" => 0x0000_4000, "everyone_mask" => 0x0000_8000 },
+            "sale_info" => aurora_llsd::llsd_map! { "sale_type" => 2, "sale_price" => 10 }
+        };
+        let edits = udp_edits(
+            &Operation::Patch {
+                id: item.id,
+                folder: false,
+                body,
+            },
+            &known,
+        )
+        .expect("fits the circuit");
+        let [UdpEdit::UpdateItem(edited)] = edits.as_slice() else {
+            panic!("{edits:?}");
+        };
+        let rights = crate::inventory::upload::Permissions {
+            next_owner: edited.next_owner_mask,
+            group: edited.group_mask,
+            everyone: edited.everyone_mask,
+        };
+        let sent = permission_update(edited, rights, 0);
+        assert_eq!(
+            (sent.next_owner_mask, sent.group_mask, sent.everyone_mask),
+            (0x0008_2000, 0x0000_4000, 0x0000_8000)
+        );
+        assert_eq!((sent.sale_type, sent.sale_price), (2, 10));
+        let before = permission_update(
+            &item,
+            crate::inventory::upload::Permissions {
+                next_owner: 0,
+                group: 0,
+                everyone: 0,
+            },
+            0,
+        );
+        // the group and everyone masks count, the next owner's does not
+        // (LLPermissions::getCRC32), the sale info as LLSaleInfo::getCRC32
+        assert_eq!(sent.crc, before.crc.wrapping_add(0x0000_4000 + 0x0000_8000 + 10 + 2 * 0x0707_3096));
+    }
+
     #[test]
     fn material_save_error_keeps_the_server_reason() {
         assert_eq!(
@@ -832,6 +1051,92 @@ mod tests {
                 messages: vec!["server rejected blend map".into()],
             })
         );
+    }
+
+    #[test]
+    fn material_rights_use_ais_when_offered_and_the_circuit_otherwise() {
+        let cap = |name: &str| Some(name.to_owned());
+        assert_eq!(
+            MaterialCaps::choose(cap("up"), cap("fetch"), cap("ais"), cap("desc")),
+            Some(MaterialCaps {
+                upload: "up".into(),
+                fetch: "fetch".into(),
+                ais: Some(("ais".into(), "desc".into())),
+            })
+        );
+        // OpenSim: no InventoryAPIv3, the upload still starts (#4253)
+        for descendants in [None, cap("desc")] {
+            assert_eq!(
+                MaterialCaps::choose(cap("up"), cap("fetch"), None, descendants),
+                Some(MaterialCaps {
+                    upload: "up".into(),
+                    fetch: "fetch".into(),
+                    ais: None,
+                })
+            );
+        }
+        assert_eq!(MaterialCaps::choose(None, cap("fetch"), cap("ais"), cap("desc")), None);
+        assert_eq!(MaterialCaps::choose(cap("up"), None, None, None), None);
+        assert_eq!(MaterialCaps::choose(cap("up"), cap("fetch"), cap("ais"), None), None);
+    }
+
+    #[test]
+    fn material_udp_update_renames_and_applies_rights_like_the_legacy_viewer() {
+        let (agent, session) = (Uuid::from_u128(5), Uuid::from_u128(6));
+        let item = InvItem {
+            id: Uuid::from_u128(1),
+            parent: Uuid::from_u128(2),
+            creator: agent,
+            owner: agent,
+            asset_type: 57,
+            inv_type: 26,
+            name: "Material".into(),
+            desc: "PBR".into(),
+            owner_mask: 0x7fff_ffff,
+            base_mask: 0x7fff_ffff,
+            next_owner_mask: 0x7fff_ffff,
+            created_at: 12,
+            ..Default::default()
+        };
+        let rights = crate::inventory::upload::Permissions {
+            next_owner: 0x8_2000,
+            group: 0,
+            everyone: PERM_COPY,
+        };
+        let message = material_item_update(agent, session, &item, "Brick", rights).unwrap();
+        assert_eq!(message.agent_data.agent_id, agent);
+        assert_eq!(message.agent_data.session_id, session);
+        assert_eq!(message.agent_data.transaction_id, Uuid::nil());
+        let [data] = message.inventory_data.as_slice() else {
+            panic!("one InventoryData block");
+        };
+        let renamed = InvItem {
+            name: "Brick".into(),
+            ..item.clone()
+        };
+        assert_eq!(*data, permission_update(&renamed, rights, 0));
+        assert_eq!((data.item_id, data.folder_id, data.callback_id), (item.id, item.parent, 0));
+        assert_eq!(data.transaction_id, Uuid::nil());
+        assert_eq!((data.type_, data.inv_type), (57, 26));
+        assert_eq!(
+            (field_str(&data.name), field_str(&data.description)),
+            ("Brick".to_owned(), "PBR".to_owned())
+        );
+        assert_eq!(
+            (data.next_owner_mask, data.group_mask, data.everyone_mask),
+            (0x8_2000, 0, PERM_COPY)
+        );
+
+        // fire only updates when the name or the rights differ
+        let applied = InvItem {
+            name: "Brick".into(),
+            next_owner_mask: 0x8_2000,
+            group_mask: 0,
+            everyone_mask: PERM_COPY,
+            ..item.clone()
+        };
+        assert!(material_item_update(agent, session, &applied, "Brick", rights).is_none());
+        assert!(material_item_update(agent, session, &applied, "Stone", rights).is_some());
     }
 
     #[test]
@@ -887,31 +1192,125 @@ mod tests {
         assert_eq!((update.next_owner_mask, update.group_mask, update.everyone_mask), (0x2000, 0, 0));
     }
 
+    fn mesh_upload() -> crate::inventory::mesh_upload::Request {
+        crate::inventory::mesh_upload::Request {
+            folder: Uuid::from_u128(1),
+            texture_folder: Uuid::from_u128(2),
+            name: "Mesh".into(),
+            description: String::new(),
+            query: Arc::new(vec![1]),
+            resources: Arc::new(vec![1]),
+            timeout_secs: 600,
+        }
+    }
+
     #[test]
-    fn mesh_import_parity_slow_quote_keeps_the_full_transfer_and_confirmation_windows() {
-        let mut pending = MeshOffer {
-            started: Instant::now() - Duration::from_secs(400),
-            upload: crate::inventory::mesh_upload::Request {
-                folder: Uuid::from_u128(1),
-                texture_folder: Uuid::from_u128(2),
-                name: "Mesh".into(),
-                description: String::new(),
-                query: Arc::new(vec![1]),
-                resources: Arc::new(vec![1]),
-                timeout_secs: 600,
-            },
-            offer: None,
-        };
+    fn mesh_import_parity_slow_quote_keeps_the_full_transfer_window_and_its_offer_waits_for_the_window() {
+        let (mut pending, _taken_back) = MeshOffer::waiting(mesh_upload());
+        assert!(!pending.expired(), "the time spent waiting for its turn does not count");
+        pending.started = Some(Instant::now() - Duration::from_secs(400));
         assert!(!pending.expired(), "a fee request can take the configured 600 seconds");
-        pending.quoted(crate::inventory::mesh_upload::Offer {
+        pending.upload.timeout_secs = 1;
+        assert!(pending.expired(), "a price never answered ends");
+        pending.offer = Some(crate::inventory::mesh_upload::Offer {
             uploader: String::new(),
             cost: 0,
             data: Llsd::Undef,
         });
-        assert!(!pending.expired(), "confirmation time starts when the quote arrives");
-        pending.started = Instant::now() - Duration::from_secs(301);
-        assert!(pending.expired());
+        assert!(!pending.expired(), "the import window alone says when a price is too old");
     }
+
+    /// A queue of meshes asks for its prices two at a time, and a request
+    /// taken back while it waits is never sent.
+    #[tokio::test]
+    async fn mesh_prices_are_asked_two_at_a_time_and_not_once_taken_back() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let slots = MeshSlots::default().0;
+        let offers = Arc::new(Mutex::new(HashMap::new()));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (asked, busy, peak) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let ids: Vec<_> = (1..=6).map(Uuid::from_u128).collect();
+        let mut tasks = Vec::new();
+        for (index, id) in ids.iter().copied().enumerate() {
+            let (waiting, taken_back) = MeshOffer::waiting(mesh_upload());
+            offers.lock().insert(id, waiting);
+            let (slots, offers, gate) = (slots.clone(), offers.clone(), gate.clone());
+            let (asked, busy, peak) = (asked.clone(), busy.clone(), peak.clone());
+            tasks.push(tokio::spawn(async move {
+                let ask = async {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    peak.fetch_max(busy.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    gate.acquire().await.expect("an open gate").forget();
+                    busy.fetch_sub(1, Ordering::SeqCst);
+                    // the second one fails: it gives its turn back all the same
+                    if index == 1 {
+                        return Err(Error::Rejected);
+                    }
+                    Ok(crate::inventory::mesh_upload::Offer {
+                        uploader: String::new(),
+                        cost: index as i32,
+                        data: Llsd::Undef,
+                    })
+                };
+                price_mesh(&slots, &offers, id, taken_back, ask).await
+            }));
+            // in the queue's order
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            crate::test_http::eventually(Duration::from_secs(5), || asked.load(Ordering::SeqCst) == 2).await,
+            "two prices are asked"
+        );
+        assert!(offers.lock()[&ids[5]].started.is_none(), "it waits for its turn");
+        offers.lock().remove(&ids[4]);
+        gate.add_permits(ids.len());
+        let mut results = Vec::new();
+        for task in tasks {
+            results.push(task.await.expect("price"));
+        }
+        assert_eq!(peak.load(Ordering::SeqCst), MESH_QUOTES_AT_ONCE);
+        assert_eq!(asked.load(Ordering::SeqCst), 5, "the one taken back is never sent");
+        assert!(matches!(results[1], Err(Error::Rejected)));
+        assert!(matches!(results[4], Err(Error::PriceChanged(None))));
+        for index in [0, 2, 3, 5] {
+            let quote = results[index].as_ref().expect("a price");
+            assert_eq!((quote.token, quote.cost), (ids[index], index as i32));
+        }
+        let mut held: Vec<_> = offers.lock().keys().copied().collect();
+        held.sort();
+        assert_eq!(held, [ids[0], ids[2], ids[3], ids[5]], "the offers go by their requests");
+    }
+
+    /// A request taken back while the server has it leaves its turn at once:
+    /// a server slow to answer does not hold the next prices.
+    #[tokio::test]
+    async fn a_mesh_price_taken_back_leaves_its_turn_at_once() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let slots = tokio::sync::Semaphore::new(1);
+        let offers = Mutex::new(HashMap::new());
+        let id = Uuid::from_u128(1);
+        let (waiting, taken_back) = MeshOffer::waiting(mesh_upload());
+        offers.lock().insert(id, waiting);
+        let asked = AtomicBool::new(false);
+        let ask = async {
+            asked.store(true, Ordering::SeqCst);
+            std::future::pending::<Result<crate::inventory::mesh_upload::Offer, Error>>().await
+        };
+        let take_back = async {
+            assert!(crate::test_http::eventually(Duration::from_secs(5), || asked.load(Ordering::SeqCst)).await);
+            assert_eq!(slots.available_permits(), 0);
+            offers.lock().remove(&id);
+        };
+        let both = async { tokio::join!(price_mesh(&slots, &offers, id, taken_back, ask), take_back) };
+        let (price, ()) = tokio::time::timeout(Duration::from_secs(10), both).await.expect("the request ends");
+        assert!(matches!(price, Err(Error::PriceChanged(None))));
+        assert_eq!(slots.available_permits(), 1);
+    }
+
     #[test]
     fn legacy_rights_update_preserves_identity_and_clamps_to_owned_permissions() {
         let item = InvItem {

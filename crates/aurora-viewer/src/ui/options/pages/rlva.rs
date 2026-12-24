@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › RLVa: the scripted restrictions (RestrainedLove API), their
 //! global switch, their options and the restrictions active in the session.
 //! The page opens on a notice: RLVa is still very experimental.
@@ -11,20 +22,23 @@ pub fn page(cx: &mut Cx) {
     cx.group(tr!("rlva-title"), |cx| {
         cx.keywords("RLVa RLV RestrainedLove")
             .toggle(tr!("rlva-enable"), tr!("rlva-enable-hint"), &field!(rlva_enabled));
-        cx.note(tr!("rlva-session-hint"));
-        cx.keywords("RLVa RLV console locks exceptions modifiers").row_with(
-            tr!("rlva-tools-title"),
-            tr!("rlva-tools-hint"),
-            &Nothing,
-            |ui, _, state, _| {
+        // once RLVa runs, a change waits for the next start (the Legacy
+        // Viewer's "(requires restart)" beside its checkbox)
+        cx.note(match (cx.st.rlva_waits, cx.s.rlva_enabled) {
+            (true, true) => tr!("rlva-toggle-enabled-restart"),
+            (true, false) => tr!("rlva-toggle-disabled-restart"),
+            (false, _) => tr!("rlva-restart-hint"),
+        });
+        cx.link_as("rlva.tools")
+            .keywords("RLVa RLV console locks exceptions modifiers")
+            .row_with(tr!("rlva-tools-title"), tr!("rlva-tools-hint"), &Nothing, |ui, _, state, _| {
                 if ui.button(tr!("rlva-tools-open")).clicked() {
                     state.rlva_tools.open = true;
                 }
                 false
-            },
-        );
+            });
         cx.greyed(!cx.s.rlva_enabled);
-        cx.toggle(tr!("rlva-ooc"), tr!("rlva-ooc-hint"), &field!(rlva.allow_ooc));
+        cx.toggle(tr!("rlva-ooc"), &read_at_login(tr!("rlva-ooc-hint")), &field!(rlva.allow_ooc));
         cx.toggle(tr!("rlva-ellipsis"), tr!("rlva-ellipsis-hint"), &field!(rlva.show_ellipsis));
         cx.toggle(
             tr!("rlva-redirect-typing"),
@@ -38,12 +52,12 @@ pub fn page(cx: &mut Cx) {
         );
         cx.toggle(
             tr!("rlva-experimental"),
-            tr!("rlva-experimental-hint"),
+            &read_at_login(tr!("rlva-experimental-hint")),
             &field!(rlva.experimental_commands),
         );
         cx.toggle(
             tr!("rlva-debug-commands"),
-            tr!("rlva-debug-commands-hint"),
+            &format!("{} {}", tr!("rlva-debug-commands-hint"), tr!("rlva-debug-commands-chat")),
             &field!(rlva.debug_commands),
         );
         cx.toggle(
@@ -52,13 +66,18 @@ pub fn page(cx: &mut Cx) {
             &field!(rlva.debug_hide_unset_duplicate),
         );
         cx.toggle(
+            tr!("rlva-debug-explicit-point"),
+            tr!("rlva-debug-explicit-point-hint"),
+            &field!(rlva.debug_deprecate_explicit_point),
+        );
+        cx.toggle(
             tr!("rlva-split-redirect"),
             tr!("rlva-split-redirect-hint"),
             &field!(rlva.split_redirect_chat),
         );
         cx.row(
             tr!("rlva-compatibility"),
-            tr!("rlva-compatibility-hint"),
+            &read_at_login(tr!("rlva-compatibility-hint")),
             &field!(rlva.compatibility_list),
             |ui, settings| {
                 ui.add(egui::TextEdit::singleline(&mut settings.rlva.compatibility_list).desired_width(180.0))
@@ -67,7 +86,7 @@ pub fn page(cx: &mut Cx) {
         );
         cx.toggle(
             tr!("rlva-env-locks"),
-            tr!("rlva-env-locks-hint"),
+            &read_at_login(tr!("rlva-env-locks-hint")),
             &field!(rlva.allow_environment_locks),
         );
         cx.toggle(
@@ -78,7 +97,7 @@ pub fn page(cx: &mut Cx) {
         cx.greyed(!cx.s.rlva_enabled || !cx.s.rlva.temporary_controllers);
         cx.combo(
             tr!("rlva-experience-maturity"),
-            tr!("rlva-experience-maturity-hint"),
+            &read_at_login(tr!("rlva-experience-maturity-hint")),
             &field!(rlva.experience_maturity),
             &[
                 (0, tr!("common-none")),
@@ -89,7 +108,7 @@ pub fn page(cx: &mut Cx) {
         );
         cx.row(
             tr!("rlva-blocked-experiences"),
-            tr!("rlva-blocked-experiences-hint"),
+            &read_at_login(tr!("rlva-blocked-experiences-hint")),
             &field!(rlva.blocked_experiences),
             |ui, settings| {
                 ui.add(egui::TextEdit::singleline(&mut settings.rlva.blocked_experiences).desired_width(180.0))
@@ -137,26 +156,31 @@ pub fn page(cx: &mut Cx) {
             });
         }
         cx.greyed(false);
-        cx.keywords("RLVa RLV RestrainedLove")
+        cx.link_as("rlva.active")
+            .keywords("RLVa RLV RestrainedLove")
             .below()
             .row_with(tr!("rlva-active"), "", &Nothing, |ui, _, st, _| {
                 ui.vertical(|ui| {
                     if st.rlva_restrictions.is_empty() {
                         ui.label(tr!("rlva-none"));
                     } else {
-                        egui::ScrollArea::vertical().id_salt("rlva-active").max_height(140.0).show_rows(
-                            ui,
-                            ui.spacing().interact_size.y,
-                            st.rlva_restrictions.len(),
-                            |ui, rows| {
+                        crate::ui::scroll_area::ScrollArea::vertical()
+                            .id_salt("rlva-active")
+                            .max_height(140.0)
+                            .show_rows(ui, ui.spacing().interact_size.y, st.rlva_restrictions.len(), |ui, rows| {
                                 for (source, command) in &st.rlva_restrictions[rows] {
                                     ui.label(format!("@{command}")).on_hover_text(source.to_string());
                                 }
-                            },
-                        );
+                            });
                     }
                 });
                 false
             });
     });
+}
+
+/// The hint of a setting RLVa reads when it starts (RlvSettings::initClass,
+/// indra/newview/rlvcommon.cpp): it says when a change applies.
+fn read_at_login(hint: &str) -> String {
+    format!("{hint} {}", aurora_i18n::tr!("rlva-read-at-login"))
 }

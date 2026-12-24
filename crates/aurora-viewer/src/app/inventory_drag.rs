@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llpermissions.cpp, llinventory/llpermissions.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @rez and @interact on drops)
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Behaviour reference: LLToolDragAndDrop::{pick,dad3dRezObjectOnLand,
 //! dad3dRezObjectOnObject,dad3dRezFromObjectOnLand,dad3dRezFromObjectOnObject,
 //! dropObject,willObjectAcceptInventory} and FSCommon::getGroupForRezzing
@@ -9,11 +28,14 @@ use super::*;
 pub(super) use crate::build::contents_drop::target_allowed;
 use crate::build::contents_drop::{self, Target, copyable};
 use crate::build::task_inventory::TransferRequest;
-use crate::ui::inventory::InvDrag;
 use crate::ui::inventory::task_drop::TaskDrag;
+use crate::ui::inventory::{InvDrag, NotecardDrag};
 use crate::world::inventory::{Inventory, actions as rules};
 use aurora_net::build::BuildCmd;
-use aurora_net::inventory::{InvItem, rez::RezInventory};
+use aurora_net::inventory::{
+    InvItem,
+    rez::{FromNotecard, RezInventory},
+};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -31,7 +53,8 @@ pub(super) struct InventoryDrag {
 
 impl InventoryDrag {
     /// The surface under the pointer (`pointer` in pixels), asked again
-    /// when the ray moves, every 100 ms and on release.
+    /// when the ray moves, every 100 ms and on release. On a HUD the point
+    /// is in HUD space: nothing rezzes there, only the prim counts.
     fn refresh_surface(
         &mut self,
         scene: &crate::scene::Scene,
@@ -42,12 +65,11 @@ impl InventoryDrag {
         released: bool,
     ) {
         if released || self.ray != Some(ray) || self.checked.is_none_or(|at| at.elapsed() >= Duration::from_millis(100)) {
-            // HUD attachments are avatar targets in Firestorm, never supports
-            // for rez. Block the drop rather than tracing through the HUD.
-            self.surface = if scene.hud_pick(world, pointer, false).is_some() {
-                None
-            } else {
-                scene.inventory_surface(world, ray, far, &mut self.candidates)
+            // LLViewerWindow::cursorIntersect looks at our HUDs before the
+            // world, and LLToolDragAndDrop::pick keeps them as objects.
+            self.surface = match scene.hud_drop_pick(world, pointer) {
+                Some((idx, point)) => Some((point, Some(idx))),
+                None => scene.inventory_surface(world, ray, far, &mut self.candidates),
             };
             self.ray = Some(ray);
             self.checked = Some(Instant::now());
@@ -61,23 +83,24 @@ pub(super) struct InventoryDrop {
     selected: bool,
 }
 
+/// A drop an RLVa restriction refuses: the cursor says so, nothing else
+/// does (ACCEPT_NO_LOCKED, lltooldraganddrop.cpp).
+const RLVA_LOCKED: &str = "rlva-locked";
+
 fn reason_text(reason: &str) -> &'static str {
     match reason {
-        "portal-bridge-required" => aurora_i18n::tr!("portal-bridge-required"),
         "portal-invalid" => aurora_i18n::tr!("portal-invalid"),
         "portal-landmark-unavailable" => aurora_i18n::tr!("portal-landmark-unavailable"),
         "rez-task-single" => aurora_i18n::tr!("rez-task-single"),
         "rez-task-denied" => aurora_i18n::tr!("rez-task-denied"),
+        "rez-notecard-unsaved" => aurora_i18n::tr!("rez-notecard-unsaved"),
         _ => contents_drop::reason_text(reason),
     }
 }
 
-fn portal_support(world: &World, surface: (Vec3, Option<usize>), ready: bool) -> Result<(), &'static str> {
+fn portal_support(world: &World, surface: (Vec3, Option<usize>)) -> Result<(), &'static str> {
     if let Some(idx) = surface.1 {
         contents_drop::surface_allowed(world, idx)?;
-    }
-    if !ready {
-        return Err("portal-bridge-required");
     }
     let center = surface.0 + Vec3::Z * crate::world::portals::HEIGHT;
     if !center.is_finite()
@@ -173,7 +196,7 @@ fn prepare(
         return Err("rez-no-surface");
     }
     if let Some(idx) = target {
-        target_allowed(world, idx, item, false)?;
+        support_allowed(world, idx, item, contents)?;
         if contents {
             let drop = contents_drop::plan(world, &[id], idx, ctrl, Target::World)?
                 .pop()
@@ -204,10 +227,51 @@ fn prepare(
             remove,
             source_folder,
             from_task: Uuid::nil(),
+            notecard: None,
         })),
         consume: remove.then_some(item.id),
         selected,
     })
+}
+
+/// `target_allowed` for an inventory item held over the prim `idx`: our own
+/// HUD takes contents, never an object to rez. Stricter than Firestorm,
+/// which sends that RezObject with a ray in HUD space.
+fn support_allowed(world: &World, idx: usize, item: &InvItem, contents: bool) -> Result<(), &'static str> {
+    if contents_drop::own_hud(world, idx) {
+        // `plan` asks the rest
+        return if contents { Ok(()) } else { Err("rez-hold-ctrl") };
+    }
+    target_allowed(world, idx, item, false)
+}
+
+/// The prim whose contents take the selection `ids` held over `target` (none
+/// over the land). LLToolDragAndDrop::pick asks every entry and one refusal
+/// refuses them all: a single object that @rez or @interact keeps
+/// (dad3dRezObjectOnObject, dad3dRezObjectOnLand) locks the whole selection.
+/// The other entries ask neither, and a folder does not either, whatever it
+/// holds (dad3dUpdateInventoryCategory). Asked every time, apart from the
+/// plan's cache: a restriction may come or go while the cargo is held.
+fn selection_target(
+    world: &World,
+    plan: &mut contents_drop::PlanCheck,
+    ids: &[Uuid],
+    target: Option<usize>,
+    ctrl: bool,
+) -> Result<usize, &'static str> {
+    if let Some(idx) = target.filter(|&idx| !contents_drop::own_hud(world, idx)) {
+        contents_drop::surface_allowed(world, idx)?;
+    }
+    let object = ids
+        .iter()
+        .any(|id| world.inventory.items.get(id).is_some_and(|item| item.asset_type == 6));
+    if object && !world.rlva_can_rez(target.filter(|_| ctrl)) {
+        return Err(RLVA_LOCKED);
+    }
+    // the land rezzes a single object
+    let idx = target.ok_or(if ctrl { "rez-no-surface" } else { "rez-hold-ctrl" })?;
+    plan.check(world, ids, idx, ctrl, Target::World)?;
+    Ok(idx)
 }
 
 /// The region under the world point `point`, and its offset.
@@ -285,7 +349,69 @@ fn prepare_task(
             remove: rules::task_agent_mask(&request.item, world.agent_id) & rules::COPY == 0,
             source_folder: item.parent,
             from_task: request.object,
+            notecard: None,
             item,
+        })),
+        consume: None,
+        selected,
+    })
+}
+
+/// Whether an object embedded in a notecard rezzes where it is held
+/// (dad3dRezObjectOnLand, dad3dRezObjectOnObject with SOURCE_NOTECARD): an
+/// object, on the land or on an object without Ctrl; with Ctrl the drop
+/// would go into the object's contents, which the Legacy Viewer refuses from
+/// a notecard (SL-22177).
+fn notecard_cargo(world: &World, item: &InvItem, target: Option<usize>, ctrl: bool) -> Result<(), &'static str> {
+    if item.asset_type != 6 {
+        return Err("rez-object-only");
+    }
+    if !world.movement_complete || world.objects.index_of_uuid(&world.agent_id).is_none() {
+        return Err("rez-incomplete");
+    }
+    if let Some(idx) = target {
+        contents_drop::surface_allowed(world, idx)?;
+        if ctrl {
+            return Err("rez-contents-denied");
+        }
+    }
+    Ok(())
+}
+
+/// RezObjectFromNotecard for an object embedded in a notecard (dropObject,
+/// SOURCE_NOTECARD): the notecard and the object that holds it name the
+/// item, which the simulator copies out of the notecard. RemoveItem when the
+/// agent may not copy it (allowCopyBy); nothing leaves the agent's inventory.
+#[allow(clippy::too_many_arguments)]
+fn prepare_notecard(
+    world: &World,
+    item: &InvItem,
+    from: FromNotecard,
+    eye: Vec3,
+    surface: (Vec3, Option<usize>),
+    ctrl: bool,
+    selected: bool,
+    under_land: bool,
+) -> Result<InventoryDrop, &'static str> {
+    let (point, target) = surface;
+    notecard_cargo(world, item, target, ctrl)?;
+    if !point.is_finite() || !eye.is_finite() {
+        return Err("rez-no-surface");
+    }
+    let (handle, offset) = region_at(world, point)?;
+    Ok(InventoryDrop {
+        command: BuildCmd::RezInventory(Box::new(RezInventory {
+            handle,
+            group: world.group_for_rez(under_land),
+            item: item.clone(),
+            ray_start: eye - offset,
+            ray_end: point - offset,
+            target: target.and_then(|idx| world.objects.get(idx)).map_or(Uuid::nil(), |o| o.full_id),
+            selected,
+            remove: !copyable(item, world.agent_id),
+            source_folder: Uuid::nil(),
+            from_task: Uuid::nil(),
+            notecard: Some(from),
         })),
         consume: None,
         selected,
@@ -302,10 +428,18 @@ impl App {
         ui::places::drag::ghost(ctx, &self.palette);
         let place_drag = egui::DragAndDrop::has_payload_of_type::<ui::places::drag::PlaceDrag>(ctx);
         let task_drag = egui::DragAndDrop::has_payload_of_type::<TaskDrag>(ctx);
-        if ui::inventory::drag::carried_count(ctx).is_none() && !place_drag && !task_drag {
+        let notecard_drag = egui::DragAndDrop::has_payload_of_type::<NotecardDrag>(ctx);
+        if ui::inventory::drag::carried_count(ctx).is_none() && !place_drag && !task_drag && !notecard_drag {
             self.inventory_drag.checked = None;
         }
-        let give = self.avatar_give_input(ctx, renderer);
+        // an item held over a place of the bars that makes it a button
+        // (`ui::toolbar::items`): the drop is theirs, the avatar behind gets
+        // nothing
+        let give = if ui::toolbar::items::claims(ctx) {
+            None
+        } else {
+            self.avatar_give_input(ctx, renderer)
+        };
         self.inventory_drag.giving = give.is_some();
         self.scene.mark_give_target(&self.world, give);
         if give.is_some() || !matches!(self.screen, Screen::World) || self.world.teleporting || self.exit_prompt.open {
@@ -317,8 +451,12 @@ impl App {
         }
         if task_drag {
             self.task_drag_input(ctx, renderer).into_iter().collect()
+        } else if notecard_drag {
+            self.notecard_drag_input(ctx, renderer).into_iter().collect()
         } else if egui::DragAndDrop::has_payload_of_type::<InvDrag>(ctx) || place_drag {
             self.item_drag_input(ctx, renderer).into_iter().collect()
+        } else if ui::toolbar::items::claims(ctx) {
+            Vec::new()
         } else {
             self.selection_drag_input(ctx, renderer)
         }
@@ -332,7 +470,7 @@ impl App {
         let Some(ids) = ui::inventory::drag::carried_ids(ctx) else {
             return Vec::new();
         };
-        if ctx.is_pointer_over_egui() {
+        if !ui::inventory::drag::over_world(ctx) {
             return Vec::new();
         }
         let Some((pos, released, ctrl)) = ctx.input(|i| {
@@ -357,15 +495,7 @@ impl App {
             released,
         );
         let target = self.inventory_drag.surface.and_then(|(_, idx)| idx);
-        let result = match target {
-            Some(idx) => self
-                .inventory_drag
-                .contents
-                .check(&self.world, &ids, idx, ctrl, Target::World)
-                .map(|_| idx),
-            // the land rezzes a single object
-            None => Err(if ctrl { "rez-no-surface" } else { "rez-hold-ctrl" }),
-        };
+        let result = selection_target(&self.world, &mut self.inventory_drag.contents, &ids, target, ctrl);
         self.inventory_drag.cursor = Some(if result.is_ok() {
             egui::CursorIcon::Copy
         } else {
@@ -397,6 +527,7 @@ impl App {
                     })
                     .collect()
             }
+            Err(RLVA_LOCKED) => Vec::new(),
             Err(reason) => {
                 self.inventory_ui.message = reason_text(reason).into();
                 self.world
@@ -411,7 +542,7 @@ impl App {
     /// the inventory folders keep the cargo (`task_drop::target`).
     fn task_drag_input(&mut self, ctx: &egui::Context, renderer: &Renderer) -> Option<InventoryDrop> {
         let cargo = egui::DragAndDrop::payload::<TaskDrag>(ctx)?;
-        if ctx.is_pointer_over_egui() {
+        if !ui::inventory::drag::over_world(ctx) {
             return None;
         }
         let (pos, released, ctrl) = ctx.input(|i| {
@@ -466,18 +597,104 @@ impl App {
         }
     }
 
+    /// The object a notecard's drag carries, and where it comes from: the
+    /// notecard, and the object whose contents hold it (nil for the
+    /// agent's inventory). The notecard must be saved with it: the
+    /// simulator only knows the saved items (stricter than the Legacy
+    /// Viewer, which sends the drag and lets the simulator fail).
+    fn notecard_cargo(&mut self, cargo: NotecardDrag) -> Result<(InvItem, FromNotecard), &'static str> {
+        let object = self
+            .task_notecards
+            .iter()
+            .find(|(_, d)| d.state.ui_id == cargo.editor)
+            .map_or(Uuid::nil(), |((object, _), _)| *object);
+        let st = self
+            .document_state(cargo.editor)
+            .filter(|st| st.preview == Some(cargo.notecard))
+            .ok_or("rez-incomplete")?;
+        let attachment = st
+            .preview_source
+            .as_ref()
+            .and_then(|source| source.attachment(cargo.marker))
+            .ok_or("rez-incomplete")?;
+        if st.save_pending || !attachment.saved {
+            return Err("rez-notecard-unsaved");
+        }
+        Ok((
+            attachment.item.clone(),
+            FromNotecard {
+                notecard: cargo.notecard,
+                object,
+            },
+        ))
+    }
+
+    /// An object dragged out of an open notecard: it rezzes on the land or
+    /// on an object (`prepare_notecard`).
+    fn notecard_drag_input(&mut self, ctx: &egui::Context, renderer: &Renderer) -> Option<InventoryDrop> {
+        let cargo = *egui::DragAndDrop::payload::<NotecardDrag>(ctx)?;
+        if !ui::inventory::drag::over_world(ctx) {
+            return None;
+        }
+        let (pos, released, ctrl) = ctx.input(|i| {
+            Some((
+                i.pointer.interact_pos()?,
+                i.pointer.button_released(egui::PointerButton::Primary),
+                i.modifiers.ctrl,
+            ))
+        })?;
+        let ppp = ctx.pixels_per_point();
+        let ray = renderer.cursor_ray(pos.x * ppp, pos.y * ppp)?;
+        self.inventory_drag.refresh_surface(
+            &self.scene,
+            &self.world,
+            self.settings.draw_distance,
+            ray,
+            (pos.x * ppp, pos.y * ppp),
+            released,
+        );
+        let surface = self.inventory_drag.surface;
+        let cargo = self.notecard_cargo(cargo);
+        let check = cargo
+            .as_ref()
+            .map_err(|reason| *reason)
+            .and_then(|(item, _)| notecard_cargo(&self.world, item, surface.ok_or("rez-no-surface")?.1, ctrl));
+        self.inventory_drag.cursor = Some(if check.is_ok() {
+            egui::CursorIcon::Copy
+        } else {
+            egui::CursorIcon::NotAllowed
+        });
+        if !released {
+            return None;
+        }
+        egui::DragAndDrop::clear_payload(ctx);
+        let result = check.and(cargo).and_then(|(item, from)| {
+            prepare_notecard(
+                &self.world,
+                &item,
+                from,
+                self.camera.position,
+                surface.ok_or("rez-no-surface")?,
+                ctrl,
+                self.build.open,
+                self.settings.build.rez_under_land_group,
+            )
+        });
+        log::debug!("notecard object drop on the world: ctrl={ctrl}, {:?}", result.as_ref().err());
+        match result {
+            Ok(drop) => Some(drop),
+            Err(reason) => {
+                self.world
+                    .system_notice(reason_text(reason), crate::world::notice_topics::Topic::Items);
+                None
+            }
+        }
+    }
+
     /// The linkset outlined while a drop would go into the prim `idx`'s
     /// contents (LLSelectMgr::highlightObjectAndFamily in dragOrDrop3D).
     fn contents_outline(&self, idx: usize) -> Option<usize> {
-        let mut current = idx;
-        for _ in 0..64 {
-            let o = self.world.objects.get(current)?;
-            if o.parent_id == 0 {
-                return Some(current);
-            }
-            current = self.world.objects.parent_of(o)?;
-        }
-        None
+        contents_drop::linkset(&self.world, idx).map(|(root, _)| root)
     }
 
     /// History and directory places carry locations, never items to rez or give.
@@ -497,13 +714,12 @@ impl App {
             (drag.position.x * ppp, drag.position.y * ppp),
             drag.released,
         );
-        let ready = self.demo || self.bridge_runtime.query_endpoint().is_some();
-        super::portals::landmark::preview(ctx, &self.palette, drag.position, drag.shift, ready);
+        super::portals::landmark::preview(ctx, &self.palette, drag.position);
         let result = self
             .inventory_drag
             .surface
             .ok_or("rez-no-surface")
-            .and_then(|surface| portal_support(&self.world, surface, ready).map(|()| surface.0));
+            .and_then(|surface| portal_support(&self.world, surface).map(|()| surface.0));
         self.inventory_drag.cursor = Some(if result.is_ok() {
             egui::CursorIcon::Copy
         } else {
@@ -513,7 +729,7 @@ impl App {
             egui::DragAndDrop::clear_payload(ctx);
             match result {
                 Ok(point) => {
-                    self.queue_location_portal(drag.target, point, drag.shift);
+                    self.queue_location_portal(drag.target, point);
                     self.inventory_ui.release_world_drag_focus(ctx);
                 }
                 Err(reason) => self.portal_drop_notice(reason),
@@ -535,9 +751,8 @@ impl App {
         let ray = renderer.cursor_ray(pos.x * ppp, pos.y * ppp)?;
         let started = Instant::now();
         let landmark = !ctrl && super::portals::landmark::cargo(&self.world.inventory, drag.item).is_some();
-        let portal_ready = self.demo || self.bridge_runtime.query_endpoint().is_some();
         if landmark {
-            super::portals::landmark::preview(ctx, &self.palette, pos, drag.shift, portal_ready);
+            super::portals::landmark::preview(ctx, &self.palette, pos);
         }
         let item = if landmark {
             super::portals::landmark::cargo(&self.world.inventory, drag.item).ok_or("portal-landmark-unavailable")
@@ -560,13 +775,21 @@ impl App {
             let contents = !landmark && surface.1.is_some() && (ctrl || item.asset_type != 6);
             // Avoid cloning inventory metadata in the frame loop.
             if let Some(idx) = surface.1 {
-                target_allowed(&self.world, idx, item, false)?;
+                // a landmark's portal has its own rule (`portal_support`)
+                support_allowed(&self.world, idx, item, contents || landmark)?;
+            }
+            // LLToolDragAndDrop::dad3dRezObjectOnLand and
+            // dad3dRezObjectOnObject: ACCEPT_NO_LOCKED, the drop is refused
+            // without a sound or a message.
+            // A landmark dropped on the world rezzes its portal: the same test.
+            if (landmark || item.asset_type == 6) && !self.world.rlva_can_rez(surface.1.filter(|_| contents)) {
+                return Err(RLVA_LOCKED);
             }
             if landmark {
                 if item.asset_id.is_nil() {
                     return Err("portal-landmark-unavailable");
                 }
-                portal_support(&self.world, surface, portal_ready)?;
+                portal_support(&self.world, surface)?;
                 Ok(egui::CursorIcon::Copy)
             } else if let Some(idx) = surface.1.filter(|_| contents) {
                 self.inventory_drag
@@ -594,7 +817,7 @@ impl App {
             match result {
                 Ok(_) => {
                     if let Some((point, _)) = self.inventory_drag.surface {
-                        self.queue_landmark_portal(drag.item, point, drag.shift);
+                        self.queue_landmark_portal(drag.item, point);
                         self.inventory_ui.release_world_drag_focus(ctx);
                     }
                 }
@@ -631,6 +854,7 @@ impl App {
                 self.inventory_ui.release_world_drag_focus(ctx);
                 Some(drop)
             }
+            Err(RLVA_LOCKED) => None,
             Err(reason) => {
                 self.inventory_ui.message = reason_text(reason).into();
                 self.world
@@ -653,8 +877,9 @@ impl App {
     /// DT_AVATAR → dad3dGiveInventory): `texture_library_drag_input` yields
     /// while they are the target.
     fn avatar_give_input(&mut self, ctx: &egui::Context, renderer: &Renderer) -> Option<usize> {
-        let ids = ui::inventory::drag::carried_ids(ctx)?;
-        if !matches!(self.screen, Screen::World) || self.world.teleporting || self.exit_prompt.open || ctx.is_pointer_over_egui() {
+        let ids = ui::inventory::drag::give_ids(ctx)?;
+        if !matches!(self.screen, Screen::World) || self.world.teleporting || self.exit_prompt.open || !ui::inventory::drag::over_world(ctx)
+        {
             return None;
         }
         let (pos, released) = ctx.input(|i| Some((i.pointer.interact_pos()?, i.pointer.button_released(egui::PointerButton::Primary))))?;
@@ -683,7 +908,8 @@ impl App {
         if released {
             egui::DragAndDrop::clear_payload(ctx);
             if allowed {
-                self.inventory_ui.dialog = Some(ui::inventory::EditDialog::Share(ids, to));
+                self.inventory_ui.dialog = Some(ui::inventory::EditDialog::Share(ids, vec![to]));
+                self.inventory_ui.share_in_session = None;
                 self.inventory_ui.release_world_drag_focus(ctx);
             } else {
                 self.world
@@ -694,12 +920,22 @@ impl App {
     }
 
     pub(super) fn apply_inventory_drop(&mut self, drop: InventoryDrop) {
+        // LLToolDragAndDrop::dropObject: its own test, before the rez sound,
+        // for the drops whose cursor did not refuse them.
+        if matches!(drop.command, BuildCmd::RezInventory(_)) && !self.world.rlva_can_rez(None) {
+            return;
+        }
         if drop.selected {
             self.build.edit_inventory_rez(&self.world);
         }
         let rez = matches!(drop.command, BuildCmd::RezInventory(_));
         if rez {
             self.build.forget_new_defaults();
+            // a rez dropped selected comes created-selected: the import
+            // window's anchor waits for it
+            if drop.selected {
+                self.build.expect_copies(&self.world, 1);
+            }
         }
         if let BuildCmd::RezInventory(item) = &drop.command {
             self.record_library_use(item.item.id);
@@ -793,6 +1029,18 @@ mod tests {
         let object = rez(prepare(&w, item(8100), eye, (point, Some(object(&w))), false, false, true).unwrap());
         assert!(object.remove);
         assert!(object.source_folder.is_nil());
+    }
+
+    #[test]
+    fn a_marketplace_purchase_rezzes_on_land_with_its_purchase_folder() {
+        let mut w = world();
+        crate::world::inventory::demo::seed_received(&mut w.inventory, w.agent_id);
+        let point = Vec3::new(140.0, 130.0, 32.0);
+        let drop = prepare(&w, item(8_300_002), point + Vec3::Z * 4.0, (point, None), false, false, true).unwrap();
+        assert!(drop.consume.is_none());
+        let request = rez(drop);
+        assert!(!request.remove);
+        assert_eq!(request.source_folder, item(8_300_001));
     }
 
     #[test]
@@ -916,6 +1164,122 @@ mod tests {
     }
 
     #[test]
+    fn an_object_of_a_notecard_rezzes_from_the_notecard_on_land_or_object() {
+        let mut w = world();
+        let point = Vec3::new(140.0, 130.0, 32.0);
+        let eye = point + Vec3::Z * 4.0;
+        let from = FromNotecard {
+            notecard: item(9600),
+            object: item(9601),
+        };
+        let mine = InvItem {
+            id: item(9602),
+            owner: w.agent_id,
+            owner_mask: rules::FULL,
+            everyone_mask: 0,
+            asset_type: 6,
+            inv_type: 6,
+            name: "Chair".into(),
+            ..Default::default()
+        };
+        // land, with the Build window open: selected, nothing consumed
+        let drop = prepare_notecard(&w, &mine, from, eye, (point, None), false, true, false).unwrap();
+        assert!(drop.consume.is_none() && drop.selected);
+        let land = rez(drop);
+        assert_eq!(land.notecard, Some(from));
+        assert_eq!(land.item.id, mine.id);
+        assert!(land.from_task.is_nil() && land.source_folder.is_nil());
+        assert!(!land.remove && land.target.is_nil());
+        assert_eq!(land.ray_end, point);
+        // Ctrl changes nothing on the land; an object without Ctrl, never
+        // into its contents with it (SL-22177)
+        assert!(prepare_notecard(&w, &mine, from, eye, (point, None), true, false, false).is_ok());
+        let target = Some(object(&w));
+        let on_object = rez(prepare_notecard(&w, &mine, from, eye, (point, target), false, false, false).unwrap());
+        assert_eq!(on_object.target, w.objects.get(object(&w)).unwrap().full_id);
+        assert_eq!(
+            prepare_notecard(&w, &mine, from, eye, (point, target), true, false, false).err(),
+            Some("rez-contents-denied")
+        );
+        // the copy right the agent holds (allowCopyBy): owner, group-owned,
+        // someone else's, a Library item, no copy, no transfer, no modify
+        let other = item(9603);
+        let cases = [
+            (mine.clone(), false),
+            (
+                InvItem {
+                    owner: item(9604),
+                    group_owned: true,
+                    group_id: item(9604),
+                    group_mask: rules::FULL,
+                    everyone_mask: 0,
+                    ..mine.clone()
+                },
+                true,
+            ),
+            (
+                InvItem {
+                    owner: other,
+                    everyone_mask: rules::COPY,
+                    ..mine.clone()
+                },
+                false,
+            ),
+            (
+                InvItem {
+                    owner: other,
+                    everyone_mask: 0,
+                    ..mine.clone()
+                },
+                true,
+            ),
+            (
+                InvItem {
+                    // the Library's account: anyone holds its everyone mask
+                    owner: item(9605),
+                    everyone_mask: rules::COPY | rules::TRANSFER,
+                    ..mine.clone()
+                },
+                false,
+            ),
+            (
+                InvItem {
+                    owner_mask: rules::MODIFY | rules::TRANSFER,
+                    ..mine.clone()
+                },
+                true,
+            ),
+            (
+                InvItem {
+                    owner_mask: rules::COPY | rules::MODIFY,
+                    ..mine.clone()
+                },
+                false,
+            ),
+            (
+                InvItem {
+                    owner_mask: rules::COPY | rules::TRANSFER,
+                    ..mine.clone()
+                },
+                false,
+            ),
+        ];
+        for (it, remove) in cases {
+            let r = rez(prepare_notecard(&w, &it, from, eye, (point, None), false, false, false).unwrap());
+            assert_eq!(r.remove, remove, "{it:?}");
+        }
+        // only an object, and only once the agent stands in the world
+        let script = InvItem {
+            asset_type: 10,
+            inv_type: 10,
+            ..mine.clone()
+        };
+        assert_eq!(notecard_cargo(&w, &script, None, false).err(), Some("rez-object-only"));
+        w.movement_complete = false;
+        assert_eq!(notecard_cargo(&w, &mine, None, false).err(), Some("rez-incomplete"));
+    }
+
+    #[test]
     fn consume_blocks_second_rez_and_server_update_restores_original() {
         let mut w = world();
         let original = w.inventory.items[&item(8109)].clone();
@@ -1029,6 +1393,165 @@ mod tests {
         assert!(prepare(&w, item(8100), Vec3::ZERO, (point, Some(target)), false, false, true).is_ok());
     }
 
+    /// Over our HUD an item goes into the contents; an object needs Ctrl and
+    /// never rezzes, and a portal has no place there.
+    #[test]
+    fn our_hud_takes_contents_and_is_no_support_to_rez() {
+        use crate::ui::context::flags::{OBJECT_MODIFY, OBJECT_YOU_OWNER};
+        let mut w = world();
+        let hud = object(&w);
+        let avatar = w.objects.index_of_uuid(&w.agent_id).unwrap();
+        let parent = w.objects.get(avatar).unwrap().key.local_id;
+        let o = w.objects.get_mut(hud).unwrap();
+        o.parent_id = parent;
+        o.state = 35u8.rotate_left(4);
+        o.owner_id = w.agent_id;
+        o.update_flags = OBJECT_MODIFY | OBJECT_YOU_OWNER;
+        let local = o.key.local_id;
+        // a point of the HUD space, in no region
+        let surface = (Vec3::new(0.0, -0.2, 0.1), Some(hud));
+        let eye = Vec3::new(140.0, 130.0, 32.0);
+        let drop = prepare(&w, item(8100), eye, surface, true, true, true).unwrap();
+        assert!(!drop.selected && drop.consume.is_none());
+        assert!(matches!(drop.command, BuildCmd::UpdateTaskInventory { local_id, ref item, .. }
+            if local_id == local && item.item_id == Uuid::from_u128(8100)));
+        assert_eq!(
+            prepare(&w, item(8100), eye, surface, false, true, true).err(),
+            Some("rez-hold-ctrl")
+        );
+        for ctrl in [false, true] {
+            let drop = prepare(&w, item(8103), eye, surface, ctrl, false, true).unwrap();
+            assert!(matches!(drop.command, BuildCmd::UpdateTaskInventory { local_id, .. } if local_id == local));
+            let drop = prepare(&w, item(8102), eye, surface, ctrl, false, true).unwrap();
+            assert!(matches!(drop.command, BuildCmd::RezScript { local_id, enabled, .. } if local_id == local && enabled != ctrl));
+        }
+        assert_eq!(portal_support(&w, surface), Err("rez-no-surface"));
+        // What is worn on the body still stands for its wearer.
+        w.objects.get_mut(hud).unwrap().state = 1u8.rotate_left(4);
+        for (ctrl, n) in [(true, 8100), (false, 8100), (true, 8103)] {
+            assert_eq!(prepare(&w, item(n), eye, surface, ctrl, false, true).err(), Some("rez-no-surface"));
+        }
+    }
+
+    /// @rez and @interact on a selection over the world: what refuses one of
+    /// its objects refuses it whole, and no other entry is asked.
+    #[test]
+    fn rlva_locks_a_selection_as_soon_as_it_holds_an_object() {
+        use crate::ui::context::flags::{OBJECT_MODIFY, OBJECT_YOU_OWNER};
+        let (notecard, script, boxed, folder) = (item(8103), item(8102), item(8100), item(77100));
+        let mut w = world();
+        let agent = w.agent_id;
+        let avatar = w.objects.index_of_uuid(&agent).unwrap();
+        let avatar_id = w.objects.get(avatar).unwrap().key.local_id;
+        let [prim, hud, child] = [970, 971, 972].map(|n| w.objects.index_of_uuid(&crate::demo::action_id(n)).unwrap());
+        let hud_id = w.objects.get(hud).unwrap().key.local_id;
+        // a rezzed prim, a HUD and a child prim of that HUD
+        for (idx, parent, state) in [(prim, 0, 0), (hud, avatar_id, 35u8.rotate_left(4)), (child, hud_id, 0)] {
+            let o = w.objects.get_mut(idx).unwrap();
+            (o.parent_id, o.state, o.owner_id) = (parent, state, agent);
+            o.update_flags = OBJECT_MODIFY | OBJECT_YOU_OWNER;
+        }
+        // a folder that holds an object
+        let mut copy = w.inventory.items[&boxed].clone();
+        (copy.id, copy.parent) = (item(77001), folder);
+        w.inventory.items.insert(copy.id, copy);
+        w.inventory.folders.insert(
+            folder,
+            crate::world::inventory::Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: folder,
+                    parent: w.inventory.root,
+                    name: "Folder".into(),
+                    type_default: -1,
+                    version: 1,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: vec![item(77001)],
+                state: crate::world::inventory::FetchState::Fetched,
+                library: false,
+            },
+        );
+        let objects = [notecard, boxed];
+        let rule = |w: &mut World, message: &str| {
+            assert!(w.rlva.receive(&aurora_net::ChatMessage {
+                from_name: "Restraint".to_owned(),
+                source_id: item(42),
+                owner_id: w.agent_id,
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: None,
+                position: Vec3::ZERO,
+                message: message.to_owned(),
+            }));
+        };
+
+        type Plan = contents_drop::PlanCheck;
+        // one cache for the whole test, as during a drag
+        let mut plan = Plan::default();
+        let free = |w: &World, plan: &mut Plan| {
+            let mut on = |target, ctrl| selection_target(w, plan, &objects, target, ctrl);
+            for idx in [prim, hud, child] {
+                assert_eq!(on(Some(idx), true), Ok(idx));
+                assert_eq!(on(Some(idx), false), Err("rez-hold-ctrl"));
+            }
+            assert_eq!(on(None, true), Err("rez-no-surface"));
+            assert_eq!(on(None, false), Err("rez-hold-ctrl"));
+        };
+        // what asks neither @rez nor @interact
+        let unasked = |w: &World, plan: &mut Plan| {
+            let mut on = |ids: &[Uuid], target, ctrl| selection_target(w, plan, ids, Some(target), ctrl);
+            for ctrl in [false, true] {
+                for idx in [prim, hud, child] {
+                    assert_eq!(on(&[notecard, script], idx, ctrl), Ok(idx));
+                }
+                assert_eq!(on(&objects, avatar, ctrl), Err("rez-no-surface"));
+            }
+            for ids in [&[folder][..], &[notecard, folder]] {
+                assert_eq!(on(ids, prim, true), Ok(prim), "the objects of a folder");
+                assert_eq!(on(ids, prim, false), Err("rez-hold-ctrl"));
+                assert_eq!(on(ids, hud, true), Err("rez-contents-denied"));
+            }
+        };
+        free(&w, &mut plan);
+        unasked(&w, &mut plan);
+        w.rlva.configure(true);
+        free(&w, &mut plan);
+        unasked(&w, &mut plan);
+
+        rule(&mut w, "@interact=n");
+        for ids in [&objects[..], &[boxed, notecard, folder], &[boxed, item(8110)]] {
+            for (target, ctrl) in [
+                (Some(prim), true),
+                (Some(prim), false),
+                (Some(hud), false),
+                (Some(child), false),
+                (None, true),
+                (None, false),
+            ] {
+                let answer = selection_target(&w, &mut plan, ids, target, ctrl);
+                assert_eq!(answer, Err(RLVA_LOCKED), "{target:?} ctrl={ctrl}");
+            }
+        }
+        for idx in [hud, child] {
+            assert_eq!(selection_target(&w, &mut plan, &objects, Some(idx), true), Ok(idx), "our HUD");
+        }
+        unasked(&w, &mut plan);
+
+        rule(&mut w, "@interact=y,rez=n");
+        for target in [Some(prim), Some(hud), Some(child), None] {
+            assert_eq!(selection_target(&w, &mut plan, &objects, target, false), Err(RLVA_LOCKED));
+        }
+        for idx in [prim, hud, child] {
+            let answer = selection_target(&w, &mut plan, &objects, Some(idx), true);
+            assert_eq!(answer, Ok(idx), "@rez lets a Ctrl drop through");
+        }
+        unasked(&w, &mut plan);
+
+        rule(&mut w, "@rez=y");
+        free(&w, &mut plan);
+    }
+
     #[test]
     fn a_single_item_other_than_an_object_goes_into_the_contents_without_ctrl() {
         let mut w = world();
@@ -1114,10 +1637,13 @@ mod tests {
                 grid_status: Default::default(),
                 currency_base_uri: String::new(),
                 opensim: Default::default(),
+                features_known: false,
                 currency_symbol: String::new(),
                 export_supported: false,
                 group_chat_post_links: false,
+                game_control: false,
                 max_link_children: None,
+                open_settings: None,
                 animated_object_max_tris: 0,
             },
         );

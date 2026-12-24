@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerinput.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 
 #[test]
@@ -140,7 +154,58 @@ fn water_walk_descent_keeps_support_and_uses_ground_crouch_states() {
 }
 
 #[test]
-fn water_walk_jump_keeps_motor_ownership_and_suppresses_automatic_flight_until_landing() {
+fn only_a_teleport_a_load_the_free_camera_or_autopilot_suspends_the_aids() {
+    // A window without the focus has none of these: its aids keep running
+    // (LLViewerWindow::handleFocusLost releases the held keys only).
+    assert!(!aids_suspended(false, false, false, false, true));
+    assert!(
+        !aids_suspended(false, false, false, false, false),
+        "losing the focus does not suspend the aids"
+    );
+    for focused in [true, false] {
+        for reason in 0..4 {
+            let mut pauses = [false; 4];
+            pauses[reason] = true;
+            let [teleporting, loading, free_camera, autopilot] = pauses;
+            assert!(
+                aids_suspended(teleporting, loading, free_camera, autopilot, focused),
+                "reason {reason}"
+            );
+        }
+    }
+}
+
+#[test]
+fn water_walk_keeps_its_support_behind_another_window_while_a_held_walk_stops() {
+    let now = Instant::now();
+    let prefs = Preferences {
+        water_walk: true,
+        ..Default::default()
+    };
+    let mut r = Runtime::default();
+    let mut f = frame();
+    f.position.z = 20.85;
+    f.on_ground = false;
+    // the window behind another one: not focused
+    f.suspended = aids_suspended(false, false, false, false, false);
+    let walking = MoveInput {
+        forward: true,
+        ..Default::default()
+    };
+    assert_eq!(r.update(&prefs, &f, &walking, now).motion.mode, 13);
+    assert_eq!(r.water_walk.signal(now).unwrap().0, crate::ao::State::Walking);
+    // LLViewerWindow::handleFocusLost: the held keys are released, nothing else.
+    for tick in 1..=200 {
+        let later = now + Duration::from_millis(50 * tick);
+        let step = r.update(&prefs, &f, &MoveInput::default(), later);
+        assert_eq!(step.motion.mode, 13, "support held at {tick}");
+        assert_eq!(r.state, State::WaterWalking);
+        assert_eq!(r.water_walk.signal(later).unwrap().0, crate::ao::State::Standing);
+    }
+}
+
+#[test]
+fn water_walk_jump_keeps_motor_ownership_until_landing_and_leaves_automatic_flight_free() {
     let now = Instant::now();
     let prefs = Preferences {
         water_walk: true,
@@ -172,14 +237,16 @@ fn water_walk_jump_keeps_motor_ownership_and_suppresses_automatic_flight_until_l
         assert_eq!(step.flying, Some(false));
         assert_eq!(r.state, State::WaterWalking);
         assert_eq!(r.water_walk.pose(), Some(pose));
-        assert!(!r.native_fly_allowed() && !r.allows_idle_anchor());
+        // A held Up still takes off once AutomaticFly's hold time is
+        // reached, as it does from a ground jump (#3827).
+        assert!(r.native_fly_allowed() && !r.allows_idle_anchor());
     }
     f.position.z = 20.85;
     f.velocity.z = 0.0;
     let landed = r.update(&prefs, &f, &up, now + Duration::from_millis(1000));
     assert_eq!(landed.motion, Motion::motor(13, 5.13, f.height));
     assert_eq!(r.water_walk.pose(), Some(crate::ao::State::Running));
-    assert!(!r.native_fly_allowed());
+    assert!(r.native_fly_allowed());
 }
 
 #[test]
@@ -216,7 +283,7 @@ fn water_walk_intermediate_height_jump_keeps_its_pose_until_the_arc_lands() {
         assert_eq!(step.motion, jump);
         assert_eq!(step.flying, Some(false));
         assert_eq!(runtime.water_walk.pose(), Some(pose));
-        assert!(!runtime.native_fly_allowed() && !runtime.allows_idle_anchor());
+        assert!(runtime.native_fly_allowed() && !runtime.allows_idle_anchor());
     }
     f.position.z = surface;
     f.velocity.z = 0.0;
@@ -571,11 +638,11 @@ fn surface_return_survives_crossing_flotation_while_falling_and_a_slow_ascent() 
 }
 
 #[test]
-fn automatic_surface_return_uses_the_same_goal_as_a_short_underwater_ascent_tap() {
+fn an_underwater_ascent_rises_only_while_held_and_keeps_the_depth_it_reaches() {
+    use crate::ao::State as Pose;
     let now = Instant::now();
     let prefs = prefs();
-    let mut automatic = Runtime::default();
-    let mut manual = Runtime::default();
+    let mut runtime = Runtime::default();
     let mut f = frame();
     f.position.z = 16.0;
     let down = MoveInput {
@@ -586,80 +653,62 @@ fn automatic_surface_return_uses_the_same_goal_as_a_short_underwater_ascent_tap(
         up: true,
         ..Default::default()
     };
-    manual.update(&prefs, &f, &down, now);
-    let auto_goal = automatic.update(&prefs, &f, &MoveInput::default(), now);
-    let manual_goal = manual.update(&prefs, &f, &up, now + Duration::from_millis(10));
-    assert_eq!(auto_goal.motion.mode, 8);
-    assert_eq!(manual_goal.motion, auto_goal.motion);
-    for (millis, height) in [(90, 16.0), (1000, 17.0), (6000, 18.0), (9000, 19.55)] {
-        f.position.z = height;
-        let at = now + Duration::from_millis(millis);
-        let auto_step = automatic.update(&prefs, &f, &MoveInput::default(), at);
-        let manual_step = manual.update(&prefs, &f, &MoveInput::default(), at);
-        assert_eq!(auto_step.motion, manual_step.motion);
-        assert_eq!(automatic.state, manual.state);
-    }
-    assert_eq!(automatic.state, State::Surface);
+    runtime.update(&prefs, &f, &down, now);
+    // Like descent: the motor's depth follows the held key (bridge.lsl mode
+    // 6), no surface goal is installed by a press.
+    let rising = runtime.update(&prefs, &f, &up, now + Duration::from_millis(10));
+    assert_eq!(rising.motion.mode, 6);
+    assert_eq!(runtime.swim_intent(&up), Some(Pose::SwimmingUp));
+    f.position.z = 17.0;
+    let released = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(400));
+    assert_eq!(released.motion.mode, 6, "the reached depth is held");
+    assert_ne!(released.flying, Some(true));
+    assert_eq!(runtime.state, State::Submerged);
+    assert_eq!(runtime.swim_intent(&MoveInput::default()), Some(Pose::UnderwaterFloating));
+    let later = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_secs(10));
+    assert_eq!(later.motion.mode, 6);
 }
 
 #[test]
 fn descent_cancels_a_surface_return_while_repeated_ascent_keeps_returning() {
     let now = Instant::now();
     let prefs = prefs();
-    for manual in [false, true] {
-        for up in [false, true] {
-            let mut runtime = Runtime::default();
-            let mut f = frame();
-            f.position.z = 16.0;
-            if manual {
-                runtime.update(
-                    &prefs,
-                    &f,
-                    &MoveInput {
-                        down: true,
-                        ..Default::default()
-                    },
-                    now,
-                );
-                runtime.update(
-                    &prefs,
-                    &f,
-                    &MoveInput {
-                        up: true,
-                        ..Default::default()
-                    },
-                    now + Duration::from_millis(10),
-                );
-            }
-            let returning = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(90));
-            assert_eq!(returning.motion.mode, 8);
-            let input = MoveInput {
-                up,
-                down: !up,
+    for up in [false, true] {
+        let mut runtime = Runtime::default();
+        let mut f = frame();
+        f.position.z = 16.0;
+        let returning = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(90));
+        assert_eq!(returning.motion.mode, 8);
+        let input = MoveInput {
+            up,
+            down: !up,
+            ..Default::default()
+        };
+        let interrupted = runtime.update(&prefs, &f, &input, now + Duration::from_millis(500));
+        assert_eq!(interrupted.motion.mode, if up { 8 } else { 6 }, "up={up}");
+        let released = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(590));
+        assert_eq!(
+            released.motion.mode,
+            if up { 8 } else { 6 },
+            "release retains the requested destination"
+        );
+        assert_ne!(released.flying, Some(true));
+        // Still approaching: a goal that stops getting closer is let go.
+        f.position.z = 17.0;
+        let idle = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_secs(5));
+        assert_eq!(idle.motion.mode, if up { 8 } else { 6 });
+        let restarted = runtime.update(
+            &prefs,
+            &f,
+            &MoveInput {
+                up: true,
                 ..Default::default()
-            };
-            let interrupted = runtime.update(&prefs, &f, &input, now + Duration::from_millis(500));
-            assert_eq!(interrupted.motion.mode, if up { 8 } else { 6 }, "manual={manual}, up={up}");
-            let released = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(590));
-            assert_eq!(
-                released.motion.mode,
-                if up { 8 } else { 6 },
-                "release retains the requested destination"
-            );
-            assert_ne!(released.flying, Some(true));
-            let idle = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_secs(5));
-            assert_eq!(idle.motion.mode, if up { 8 } else { 6 });
-            let restarted = runtime.update(
-                &prefs,
-                &f,
-                &MoveInput {
-                    up: true,
-                    ..Default::default()
-                },
-                now + Duration::from_secs(6),
-            );
-            assert_eq!(restarted.motion.mode, 8, "a later tap can request the surface again");
-        }
+            },
+            now + Duration::from_secs(6),
+        );
+        // A press resumes a return under way; once cancelled, ascent
+        // rises only while held.
+        assert_eq!(restarted.motion.mode, if up { 8 } else { 6 });
     }
 }
 
@@ -904,7 +953,7 @@ fn passage_keeps_one_action_and_offset_until_its_deadline_without_enabling_fligh
 }
 
 #[test]
-fn passage_cancels_on_sitting_focus_loss_or_a_movelock_hold() {
+fn passage_cancels_on_sitting_a_suspension_or_a_movelock_hold() {
     let now = Instant::now();
     for reason in 0..3 {
         let mut runtime = Runtime::default();
@@ -1273,7 +1322,7 @@ fn running_support_uses_the_avatar_contact_plane_on_platforms_and_respects_airbo
 }
 
 #[test]
-fn movement_focus_pause_keeps_the_original_flight_preference() {
+fn movement_pause_keeps_the_original_flight_preference() {
     let mut runtime = Runtime::default();
     let mut f = frame();
     let now = Instant::now();
@@ -1287,7 +1336,7 @@ fn movement_focus_pause_keeps_the_original_flight_preference() {
     runtime.update(&prefs(), &f, &MoveInput::default(), now);
     f.ground = Some(19.5);
     let dry = runtime.update(&prefs(), &f, &MoveInput::default(), now);
-    assert_eq!(dry.flying, Some(false), "focus loss must not turn a swimmer into a flyer on shore");
+    assert_eq!(dry.flying, Some(false), "a pause must not turn a swimmer into a flyer on shore");
 }
 
 #[test]
@@ -1377,7 +1426,7 @@ fn movement_exit_releases_the_climb_after_650ms_and_restores_ground_controls() {
 
 #[test]
 fn movement_bvh_swimming_removes_root_translation_and_closes_loop() {
-    let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../assets/character/avatar_skeleton.xml")).expect("skeleton");
+    let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
     let bvh = b"HIERARCHY ROOT hip { OFFSET 0 0 0 CHANNELS 6 Xposition Yposition Zposition Xrotation Zrotation Yrotation End Site { OFFSET 0 1 0 } } MOTION Frames: 4 Frame Time: 0.1 0 0 0 0 0 0 0 43 0 74 0 0 0 45 0 75 0 0 0 46 0 76 0 0";
     let animation = strokes::from_bvh(bvh, &skeleton).expect("QAvimator stroke");
     assert!(animation.looping && animation.base_priority == 4);
@@ -1538,7 +1587,36 @@ fn short_down_tap_completes_a_dive_after_release_and_keeps_the_new_depth() {
 }
 
 #[test]
-fn short_up_tap_underwater_returns_to_flotation_without_starting_flight() {
+fn up_held_after_a_dive_tap_rises_instead_of_finishing_the_dive() {
+    let now = Instant::now();
+    let mut runtime = Runtime::default();
+    let mut f = frame();
+    let prefs = prefs();
+    runtime.update(&prefs, &f, &MoveInput::default(), now);
+    let down = MoveInput {
+        down: true,
+        ..Default::default()
+    };
+    assert_eq!(runtime.update(&prefs, &f, &down, now + Duration::from_millis(10)).motion.mode, 7);
+    runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(90));
+    // Part way down the dive.
+    f.position.z = 18.8;
+    runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(120));
+    assert_eq!(runtime.state, State::Submerged);
+    assert_eq!(runtime.swim_intent(&MoveInput::default()), Some(crate::ao::State::SwimmingDown));
+    let up = MoveInput {
+        up: true,
+        ..Default::default()
+    };
+    let rising = runtime.update(&prefs, &f, &up, now + Duration::from_millis(150));
+    assert_eq!(rising.motion.mode, 6, "Up drops the dive goal");
+    assert_eq!(runtime.swim_intent(&up), Some(crate::ao::State::SwimmingUp));
+    let held = runtime.update(&prefs, &f, &up, now + Duration::from_millis(400));
+    assert_eq!(held.motion.mode, 6);
+}
+
+#[test]
+fn an_underwater_up_hold_to_the_surface_floats_without_starting_flight() {
     let now = Instant::now();
     let mut runtime = Runtime::default();
     let mut f = frame();
@@ -1561,17 +1639,17 @@ fn short_up_tap_underwater_returns_to_flotation_without_starting_flight() {
         ..Default::default()
     };
     let rising = runtime.update(&prefs, &f, &up, now + Duration::from_millis(10));
-    assert_eq!(rising.motion.mode, 8);
-    assert_eq!(runtime.state, State::Submerged, "resurfacing cannot declare arrival before moving");
+    assert_eq!(rising.motion.mode, 6);
+    assert_eq!(runtime.state, State::Submerged);
     assert!(rising.motion.valid());
-    let released = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(90));
-    assert_eq!(released.motion, rising.motion);
-    assert_ne!(released.flying, Some(true));
+    assert_ne!(rising.flying, Some(true));
     f.position.z = 20.0 - (f.height * 0.5 - 0.4) + prefs.float_height;
-    let arrived = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_secs(1));
+    let arrived = runtime.update(&prefs, &f, &up, now + Duration::from_secs(1));
     assert_eq!(arrived.motion.mode, 3);
     assert_eq!(runtime.state, State::Surface);
     assert_ne!(arrived.flying, Some(true));
+    let released = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(1100));
+    assert_eq!(released.motion.mode, 3, "holding through arrival is not a jump");
 }
 
 #[test]
@@ -1715,7 +1793,7 @@ fn an_automatic_water_exit_drops_the_old_flight_preference_before_platform_arriv
 #[test]
 fn a_water_origin_up_hold_cannot_become_native_flight_after_reaching_land() {
     let now = Instant::now();
-    for state in [State::Surface, State::Submerged, State::Leaving, State::WaterWalking] {
+    for state in [State::Surface, State::Submerged, State::Leaving] {
         let mut r = Runtime {
             state,
             ..Default::default()
@@ -1738,6 +1816,97 @@ fn a_water_origin_up_hold_cannot_become_native_flight_after_reaching_land() {
         r.update(&prefs(), &f, &MoveInput::default(), now + Duration::from_millis(1100));
         assert!(r.native_fly_allowed(), "a fresh ground press keeps ordinary AutomaticFly");
     }
+}
+
+#[test]
+fn a_held_up_while_walking_on_water_jumps_then_takes_off_like_on_land() {
+    // #3827: agent_jump (indra/newview/llviewerinput.cpp) jumps on the press
+    // and flies once the key is held past FLY_TIME. Walking on water keeps
+    // the tap's water jump and no longer latches the hold.
+    let now = Instant::now();
+    let prefs = Preferences {
+        water_walk: true,
+        ..Default::default()
+    };
+    let mut r = Runtime::default();
+    let mut f = frame();
+    f.position.z = 20.85;
+    f.on_ground = false;
+    r.update(&prefs, &f, &MoveInput::default(), now);
+    assert_eq!(r.state, State::WaterWalking);
+    let up = MoveInput {
+        up: true,
+        ..Default::default()
+    };
+    let jump = r.update(&prefs, &f, &up, now + Duration::from_millis(10)).motion;
+    assert_eq!(jump.mode, 13);
+    assert!(jump.parameters[2] > 0.0, "the press is a water jump");
+    for ms in [100, 300, 520] {
+        f.position.z = 21.4;
+        f.velocity.z = 1.0;
+        let step = r.update(&prefs, &f, &up, now + Duration::from_millis(ms));
+        assert_eq!(step.motion, jump, "the jump keeps its trajectory while held");
+        assert!(r.native_fly_allowed(), "the hold is not latched at {ms} ms");
+    }
+    // AutomaticFly took off (the app sets the flag before this update).
+    f.flying = true;
+    let flight = r.update(&prefs, &f, &up, now + Duration::from_millis(560));
+    assert_ne!(flight.flying, Some(false), "water walking lets go of a flying avatar");
+    assert_ne!(flight.motion.mode, 13);
+    assert!(!r.water_walk.active());
+    assert_eq!(r.state, State::Flight);
+    let still = r.update(&prefs, &f, &up, now + Duration::from_millis(600));
+    assert_ne!(still.flying, Some(false));
+    assert_eq!(r.state, State::Flight);
+}
+
+#[test]
+fn a_tapped_up_while_walking_on_water_only_jumps() {
+    let now = Instant::now();
+    let prefs = Preferences {
+        water_walk: true,
+        ..Default::default()
+    };
+    let mut r = Runtime::default();
+    let mut f = frame();
+    f.position.z = 20.85;
+    f.on_ground = false;
+    r.update(&prefs, &f, &MoveInput::default(), now);
+    let up = MoveInput {
+        up: true,
+        ..Default::default()
+    };
+    let jump = r.update(&prefs, &f, &up, now + Duration::from_millis(10));
+    assert_eq!(jump.motion.mode, 13);
+    assert_eq!(jump.flying, Some(false));
+    f.position.z = 21.6;
+    let released = r.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(200));
+    assert_eq!(released.motion, jump.motion, "a tap still plays the whole water jump");
+    assert_eq!(released.flying, Some(false));
+    assert_eq!(r.state, State::WaterWalking);
+}
+
+#[test]
+fn a_held_up_on_land_keeps_automatic_flight_and_a_swimmer_still_latches_it() {
+    let now = Instant::now();
+    let mut f = frame();
+    f.water = None;
+    let up = MoveInput {
+        up: true,
+        ..Default::default()
+    };
+    let mut ground = Runtime::default();
+    for ms in [0, 300, 600] {
+        ground.update(&prefs(), &f, &up, now + Duration::from_millis(ms));
+        assert!(ground.native_fly_allowed());
+        assert_eq!(ground.state, State::Ground);
+    }
+    let mut swimmer = Runtime {
+        state: State::Surface,
+        ..Default::default()
+    };
+    swimmer.update(&prefs(), &frame(), &up, now);
+    assert!(!swimmer.native_fly_allowed(), "a swimmer's Up stays the swim gesture's own");
 }
 
 #[test]
@@ -1816,16 +1985,8 @@ fn an_unreachable_water_target_expires_and_opposite_controls_can_cancel_takeoff(
         up: true,
         ..Default::default()
     };
-    runtime.update(
-        &prefs,
-        &f,
-        &MoveInput {
-            down: true,
-            ..Default::default()
-        },
-        now,
-    );
-    runtime.update(&prefs, &f, &up, now + Duration::from_millis(10));
+    // The automatic return after entering the water deep.
+    runtime.update(&prefs, &f, &MoveInput::default(), now);
     let rising = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(90));
     assert_eq!(rising.motion.mode, 8);
     let blocked = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_secs(10));
@@ -1939,7 +2100,8 @@ fn an_underwater_up_hold_arrives_in_surface_swimming_without_flight_jump_or_a_se
     );
     runtime.update(&prefs, &f, &held, now + Duration::from_millis(20));
     let rising = runtime.update(&prefs, &f, &held, now + Duration::from_secs(1));
-    assert_eq!(rising.motion.mode, 8);
+    assert_eq!(rising.motion.mode, 6, "the held key raises the motor's depth");
+    assert_eq!(runtime.swim_intent(&held), Some(Pose::SwimmingUp));
     assert_ne!(rising.flying, Some(true));
     f.position.z = 19.4;
     f.velocity.z = 0.8;
@@ -2179,4 +2341,101 @@ fn surface_double_ascent_requires_two_edges_and_expires_or_cancels_with_context(
         Some(Action::Jump),
         "an underwater return must not count as the first surface tap"
     );
+}
+
+#[test]
+fn a_dive_tap_stopped_by_the_seabed_releases_its_pose_and_motor() {
+    let now = Instant::now();
+    let prefs = prefs();
+    let mut runtime = Runtime::default();
+    let mut f = frame();
+    // 2.5 m of water: deep enough to swim, too shallow for the dive goal.
+    f.ground = Some(17.5);
+    f.on_ground = false;
+    f.position.z = 20.0 - (f.height * 0.5 - 0.4);
+    runtime.update(&prefs, &f, &MoveInput::default(), now);
+    let down = MoveInput {
+        down: true,
+        ..Default::default()
+    };
+    assert_eq!(runtime.update(&prefs, &f, &down, now + Duration::from_millis(10)).motion.mode, 7);
+    f.position.z = 17.5 + f.height * 0.5;
+    f.on_ground = true;
+    let pose = |runtime: &Runtime| runtime.swim_intent(&MoveInput::default());
+    let held = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(400));
+    assert_eq!(held.motion.mode, 7, "a released tap still completes its dive");
+    assert_eq!(pose(&runtime), Some(crate::ao::State::SwimmingDown));
+    let resting = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(1950));
+    assert_eq!(resting.motion.mode, 6, "the seabed ends the dive at its depth");
+    assert_eq!(runtime.state, State::Submerged);
+    assert_eq!(pose(&runtime), Some(crate::ao::State::UnderwaterFloating));
+}
+
+#[test]
+fn a_surface_return_blocked_under_a_ceiling_ends_although_the_body_bobs() {
+    let now = Instant::now();
+    let prefs = prefs();
+    let mut runtime = Runtime::default();
+    let mut f = frame();
+    f.on_ground = false;
+    f.position.z = 17.0;
+    assert_eq!(runtime.update(&prefs, &f, &MoveInput::default(), now).motion.mode, 8);
+    // A dock 1 m under the surface: the motor presses the body against it,
+    // which bobs 6 cm. Each bob used to renew the surface budget, up to 60 s.
+    let mut ended = None;
+    for tick in 1..=200u64 {
+        f.position.z = 18.5 + if tick % 10 < 5 { 0.0 } else { 0.06 };
+        f.velocity.z = if tick % 10 < 5 { 0.1 } else { -0.1 };
+        let step = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(10 + 50 * tick));
+        let rising = runtime.swim_intent(&MoveInput::default()) == Some(crate::ao::State::SwimmingUp);
+        assert_eq!(step.motion.mode == 8, rising, "tick {tick}");
+        if !rising {
+            ended.get_or_insert(tick * 50);
+        }
+    }
+    let ended = ended.expect("the blocked ascent ends");
+    assert!((1500..=2500).contains(&ended), "ended after {ended} ms");
+    assert_eq!(runtime.state, State::Submerged);
+}
+
+#[test]
+fn a_takeoff_under_a_ceiling_hands_back_to_swimming_and_moving_goals_never_stall() {
+    let now = Instant::now();
+    let prefs = prefs();
+    let up = MoveInput {
+        up: true,
+        ..Default::default()
+    };
+    let mut runtime = Runtime::default();
+    let mut f = frame();
+    f.on_ground = false;
+    f.position.z = 20.0 - (f.height * 0.5 - 0.4);
+    runtime.update(&prefs, &f, &MoveInput::default(), now);
+    runtime.update(&prefs, &f, &up, now + Duration::from_millis(10));
+    runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(60));
+    assert_eq!(runtime.update(&prefs, &f, &up, now + Duration::from_millis(150)).motion.mode, 10);
+    f.flying = true;
+    // A roof right above the water: the body never rises.
+    runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(1000));
+    assert_eq!(runtime.swim_intent(&MoveInput::default()), Some(crate::ao::State::WaterFlightExit));
+    let released = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(2700));
+    assert_ne!(released.motion.mode, 10);
+    assert!(!matches!(
+        runtime.swim_intent(&MoveInput::default()),
+        Some(crate::ao::State::WaterFlightExit | crate::ao::State::SwimmingUp)
+    ));
+
+    // A fast fall away from a surface goal is movement, not a stall.
+    let mut runtime = Runtime::default();
+    let mut f = frame();
+    f.on_ground = false;
+    f.ground = Some(-50.0);
+    f.position.z = 17.0;
+    assert_eq!(runtime.update(&prefs, &f, &MoveInput::default(), now).motion.mode, 8);
+    for tick in 1..=60u64 {
+        f.position.z = 17.0 - 0.3 * tick as f32;
+        f.velocity.z = -6.0;
+        let step = runtime.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(10 + 50 * tick));
+        assert_eq!(step.motion.mode, 8, "tick {tick}");
+    }
 }

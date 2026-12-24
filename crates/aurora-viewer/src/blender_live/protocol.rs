@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llselectmgr.cpp, newview/llselectmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/vjlocalmesh.cpp
+//     Copyright (C) 2022, Vaalith Jinn
+//     Authors: Vaalith Jinn
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Bounded, versioned rest-mesh snapshots. No file paths or simulator assets
 //! are accepted. Skinning uses the normal local mesh pipeline (VJLocalMeshObject,
 //! indra/newview/vjlocalmesh.cpp); the live transport is an Aurora extension.
@@ -10,7 +25,7 @@ use uuid::Uuid;
 #[path = "appearance.rs"]
 mod appearance;
 pub use super::geometry::PackedGeometry;
-pub use appearance::{Image, Material, PreparedImage, STAGING_BUSY};
+pub use appearance::{CachedImage, Image, Material, PreparedImage, STAGING_BUSY};
 
 pub const VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -26,6 +41,73 @@ pub struct Snapshot {
     pub meshes: Vec<Mesh>,
     #[serde(default)]
     pub images: Vec<Image>,
+    /// Blender's export warnings, per object (feature `object-warnings`).
+    #[serde(default)]
+    pub warnings: Vec<WireWarning>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireWarning {
+    #[serde(default)]
+    pub source_id: Option<Uuid>,
+    pub name: String,
+    pub kind: String,
+    pub reason: String,
+}
+
+/// At most this many warnings are kept; Blender sends one per object.
+pub const MAX_WARNINGS: usize = 64;
+const MAX_WARNING_TEXT: usize = 512;
+
+/// What Blender says about one of its objects: the card shows it, or a row
+/// for an object that is not in the revision. `reason` is Blender's own
+/// message, untranslated (it names a node, an image, a limit…).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectWarning {
+    pub source: Option<Uuid>,
+    pub name: String,
+    pub kind: WarningKind,
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WarningKind {
+    /// Its textures could not be read: it syncs in its plain colour.
+    Textures,
+    /// It is not in this revision: an export error, or over the transfer limit.
+    NotSent,
+}
+
+/// The warnings worth showing: a known kind, bounded text without control
+/// characters. A warning is information only, so a bad one is dropped
+/// instead of refusing the snapshot; a later plug-in's new kinds are skipped.
+fn object_warnings(wire: Vec<WireWarning>) -> Vec<ObjectWarning> {
+    let clean = |text: &str| -> String {
+        text.chars()
+            .take(MAX_WARNING_TEXT)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    };
+    wire.into_iter()
+        .take(MAX_WARNINGS)
+        .filter_map(|warning| {
+            let kind = match warning.kind.as_str() {
+                "textures" => WarningKind::Textures,
+                "not-sent" => WarningKind::NotSent,
+                _ => return None,
+            };
+            let name = clean(&warning.name);
+            (!name.is_empty()).then(|| ObjectWarning {
+                source: warning.source_id,
+                name,
+                kind,
+                reason: clean(&warning.reason),
+            })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -36,6 +118,10 @@ pub struct Mesh {
     pub source_id: Option<Uuid>,
     #[serde(default)]
     pub link: Option<Link>,
+    /// `lod-inputs`: 16 hex digits, a hash of what the add-on prepares the
+    /// source's lower levels from (`PreparedSource::import_digest`).
+    #[serde(default)]
+    pub lod_inputs: Option<String>,
     pub joints: Vec<String>,
     /// Column-major inverse binds in metres, in SL's Z-up coordinate frame.
     pub inverse_bind: Vec<[f32; 16]>,
@@ -69,10 +155,14 @@ pub struct Corner {
 #[derive(Clone)]
 pub struct Prepared {
     pub revision: u64,
+    /// The connection it came over (`Shared::session`): Blender numbers
+    /// revisions within one connection.
+    pub session: u64,
     pub meshes: Vec<PreparedMesh>,
     pub triangles: usize,
     pub images: Vec<PreparedImage>,
     pub sources: Vec<PreparedSource>,
+    pub warnings: Vec<ObjectWarning>,
 }
 
 #[derive(Clone)]
@@ -82,6 +172,15 @@ pub struct PreparedSource {
     pub link: Option<Link>,
     /// Immutable import input, shared with a draft when Upload is selected.
     pub scene: Arc<Scene>,
+    /// A hash of what Blender sent for this source (its encoded batches,
+    /// colours, materials and texture ids, name and link), made on the
+    /// transport thread: the window tells which object a revision changed
+    /// (`Live::changed`).
+    pub digest: u64,
+    /// What Blender prepares the source's lower levels from (each level's
+    /// settings, the mesh it takes and that mesh's edits), hashed by the
+    /// add-on: not part of the geometry, so not of `digest` either.
+    pub lod_inputs: Option<u64>,
 }
 
 /// Static object origins in the same baked coordinate frame as the vertices.
@@ -93,6 +192,16 @@ pub struct Link {
     pub offset: [f32; 3],
 }
 impl PreparedSource {
+    /// The digest the import window follows (`Imports::report_streamed`):
+    /// the geometry's, and what the lower levels are prepared from, so a
+    /// change to a level alone asks Blender for the levels again without
+    /// touching the preview or its thumbnail.
+    pub fn import_digest(&self) -> u64 {
+        use std::hash::BuildHasher;
+        self.lod_inputs.map_or(self.digest, |inputs| {
+            foldhash::fast::FixedState::with_seed(0).hash_one((self.digest, inputs))
+        })
+    }
     pub fn rigged(&self) -> bool {
         self.scene.models.iter().any(|model| model.skin.is_some())
     }
@@ -113,6 +222,44 @@ pub struct PreparedMesh {
     pub materials: Vec<Option<(Uuid, aurora_assets::material::PbrMaterial)>>,
 }
 
+/// Hashes every value of a surface's material into a source's digest.
+/// Destructured in full: a field added to `PbrMaterial` fails to build here
+/// until it is hashed too.
+fn hash_material(material: Option<&aurora_assets::material::PbrMaterial>, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    let Some(aurora_assets::material::PbrMaterial {
+        base_color_factor,
+        base_color_texture,
+        metallic_factor,
+        roughness_factor,
+        metallic_roughness_texture,
+        normal_texture,
+        emissive_factor,
+        emissive_texture,
+        alpha_mode,
+        alpha_cutoff,
+        double_sided,
+        transforms,
+    }) = material
+    else {
+        false.hash(hasher);
+        return;
+    };
+    true.hash(hasher);
+    base_color_factor.map(f32::to_bits).hash(hasher);
+    [metallic_factor, roughness_factor, alpha_cutoff].map(|f| f.to_bits()).hash(hasher);
+    emissive_factor.map(f32::to_bits).hash(hasher);
+    [base_color_texture, normal_texture, metallic_roughness_texture, emissive_texture].hash(hasher);
+    (*alpha_mode as u8).hash(hasher);
+    double_sided.hash(hasher);
+    for transform in transforms {
+        let aurora_assets::material::TextureTransform { offset, scale, rotation } = transform;
+        offset.map(f32::to_bits).hash(hasher);
+        scale.map(f32::to_bits).hash(hasher);
+        rotation.to_bits().hash(hasher);
+    }
+}
+
 pub fn prepare(bytes: &[u8], supported: &HashSet<String>) -> Result<Prepared, String> {
     prepare_staged(bytes, supported, None, &Default::default())
 }
@@ -121,7 +268,7 @@ pub fn prepare_staged(
     bytes: &[u8],
     supported: &HashSet<String>,
     pool: Option<&aurora_render::StagingPool>,
-    cache: &std::collections::HashMap<Uuid, PreparedImage>,
+    cache: &std::collections::HashMap<Uuid, CachedImage>,
 ) -> Result<Prepared, String> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err(aurora_i18n::tr!("blender-live-invalid-size").into());
@@ -135,6 +282,16 @@ pub fn prepare_staged(
     };
     let snapshot: Snapshot = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     prepare_snapshot(snapshot, supported, pool, cache)
+}
+
+/// The JSON of a LODS frame: as sent, or inflated when it starts with
+/// "ZLIB" (the "compressed-lods" feature), bounded like a compressed
+/// snapshot.
+pub(super) fn lods_body(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, String> {
+    match bytes.strip_prefix(b"ZLIB") {
+        Some(compressed) => inflate(compressed, MAX_DECODED_BYTES).map(std::borrow::Cow::Owned),
+        None => Ok(std::borrow::Cow::Borrowed(bytes)),
+    }
 }
 
 pub(super) fn inflate(bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
@@ -171,12 +328,13 @@ pub(super) fn prepare_snapshot(
     snapshot: Snapshot,
     supported: &HashSet<String>,
     pool: Option<&aurora_render::StagingPool>,
-    cache: &std::collections::HashMap<Uuid, PreparedImage>,
+    cache: &std::collections::HashMap<Uuid, CachedImage>,
 ) -> Result<Prepared, String> {
     if snapshot.protocol != VERSION || snapshot.meshes.len() > MAX_OBJECTS {
         return Err(aurora_i18n::tr!("blender-live-invalid-protocol").into());
     }
     let images = appearance::images(snapshot.images, pool, cache)?;
+    let warnings = object_warnings(snapshot.warnings);
     let mut total = 0usize;
     let mut total_indices = 0usize;
     let mut meshes = Vec::new();
@@ -205,6 +363,13 @@ pub(super) fn prepare_snapshot(
         if source.is_nil() || !source_ids.insert(source) {
             return Err(aurora_i18n::tr!("blender-live-invalid-source").into());
         }
+        let lod_inputs = match &mesh.lod_inputs {
+            None => None,
+            Some(text) if mesh.source_id.is_some() && text.len() == 16 && text.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                u64::from_str_radix(text, 16).ok()
+            }
+            Some(_) => return Err(aurora_i18n::tr!("blender-live-invalid-source").into()),
+        };
         let mut scene = Scene::default();
         let count = mesh.joints.len();
         if count > 110 || count != mesh.inverse_bind.len() {
@@ -371,7 +536,31 @@ pub(super) fn prepare_snapshot(
             name: mesh.name,
             link: mesh.link,
             scene: Arc::new(scene),
+            digest: 0,
+            lod_inputs,
         });
+    }
+    for source in &mut sources {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        let mut hasher = foldhash::fast::FixedState::with_seed(0).build_hasher();
+        source.name.hash(&mut hasher);
+        if let Some(link) = source.link {
+            link.parent.hash(&mut hasher);
+            link.offset.map(f32::to_bits).hash(&mut hasher);
+        }
+        for mesh in meshes.iter().filter(|mesh| mesh.source == source.id) {
+            mesh.data.hash(&mut hasher);
+            for color in &mesh.colors {
+                color.map(f32::to_bits).hash(&mut hasher);
+            }
+            // A repaint changes only an image id (a content hash) and a
+            // factor change only the material, so both are hashed; the
+            // material's own uuid is new on every snapshot and is left out.
+            for material in &mesh.materials {
+                hash_material(material.as_ref().map(|(_, value)| value), &mut hasher);
+            }
+        }
+        source.digest = hasher.finish();
     }
     for source in &sources {
         if let Some(link) = source.link
@@ -391,9 +580,11 @@ pub(super) fn prepare_snapshot(
     meshes.sort_by_key(|mesh| sources.iter().position(|source| source.id == mesh.source));
     Ok(Prepared {
         revision: snapshot.revision,
+        session: 0,
         meshes,
         triangles,
         images,
         sources,
+        warnings,
     })
 }

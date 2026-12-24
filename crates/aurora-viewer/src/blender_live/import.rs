@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmodelpreview.cpp, newview/llmodelpreview.h
+//     Copyright (C) 2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Request/freeze Blender LODs; never send a quote or an upload command.
 //! Material ordering follows LLModelPreview::matchMaterialOrder
 //! (indra/newview/llmodelpreview.cpp); missing surfaces become NoGeometry.
@@ -22,6 +33,12 @@ pub struct Bundle {
     pub high: protocol::PreparedSource,
     pub images: Vec<protocol::PreparedImage>,
     pub lods: [Arc<Scene>; 3],
+    /// `import-revision`: the snapshot revision of the scene the levels
+    /// were read from (the add-on captures it in the same tick); `None`
+    /// from older add-ons.
+    pub revision: Option<u64>,
+    /// The connection the levels came over (`Shared::session`).
+    pub session: u64,
 }
 
 #[derive(Default)]
@@ -55,6 +72,8 @@ struct Reply {
     #[serde(default)]
     images: Vec<protocol::Image>,
     error: Option<String>,
+    #[serde(default)]
+    revision: Option<u64>,
 }
 
 fn aligned_scene(low: &Scene, high: &Scene, slots: &[usize]) -> Result<Arc<Scene>, String> {
@@ -93,7 +112,8 @@ fn aligned_scene(low: &Scene, high: &Scene, slots: &[usize]) -> Result<Arc<Scene
 }
 
 pub fn decode(bytes: &[u8], expected: Request, supported: &HashSet<String>) -> Result<Bundle, String> {
-    if bytes.is_empty() || bytes.len() > protocol::MAX_BYTES {
+    // An inflated "compressed-lods" body may be larger than one frame.
+    if bytes.is_empty() || bytes.len() > protocol::MAX_DECODED_BYTES {
         return Err("Invalid Blender LOD payload size".into());
     }
     let reply: Reply = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
@@ -139,6 +159,7 @@ pub fn decode(bytes: &[u8], expected: Request, supported: &HashSet<String>) -> R
     if high.slots != (0..high.mesh.faces.len()).collect::<Vec<_>>() {
         return Err("Invalid High material mapping".into());
     }
+    let revision = reply.revision;
     let mut prepared = Vec::new();
     let mappings: Vec<_> = reply.levels.iter().map(|level| level.slots.clone()).collect();
     for level in reply.levels {
@@ -149,6 +170,7 @@ pub fn decode(bytes: &[u8], expected: Request, supported: &HashSet<String>) -> R
             revision: 1,
             meshes: vec![level.mesh],
             images: reply.images.clone(),
+            warnings: Vec::new(),
         };
         prepared.push(protocol::prepare_snapshot(snapshot, supported, None, &Default::default())?);
     }
@@ -163,6 +185,8 @@ pub fn decode(bytes: &[u8], expected: Request, supported: &HashSet<String>) -> R
         high: source,
         images: high.images,
         lods: lods.try_into().map_err(|_| "Missing lower LODs")?,
+        revision,
+        session: 0,
     })
 }
 
@@ -177,7 +201,7 @@ impl Live {
             status.connected && status.import_capable
         });
         if !capable {
-            self.import.message = aurora_i18n::tr!("blender-import-connect").into();
+            self.import.message = aurora_i18n::tr!("livemesh-import-connect").into();
             self.import.error = true;
             return;
         }
@@ -190,7 +214,7 @@ impl Live {
             *shared.import_request.lock() = Some(request);
             self.import.active = Some((request, Instant::now()));
             self.import.error = false;
-            self.import.message = aurora_i18n::tr!("blender-import-preparing").into();
+            self.import.message = aurora_i18n::tr!("livemesh-import-preparing").into();
         }
     }
     pub fn poll_import(&mut self) {
@@ -205,9 +229,9 @@ impl Live {
             match result {
                 Ok(bundle) => {
                     self.import.ready = Some(bundle);
-                    self.import.message = aurora_i18n::tr!("blender-import-ready").into();
+                    self.import.message = aurora_i18n::tr!("livemesh-import-ready").into();
                 }
-                Err(error) => self.import.message = aurora_i18n::tr!("blender-import-failed", error = error),
+                Err(error) => self.import.message = aurora_i18n::tr!("livemesh-import-failed", error = error),
             }
         } else if start.elapsed() > Duration::from_secs(180) || shared.is_none_or(|s| !s.status.lock().connected) {
             if let Some(shared) = shared {
@@ -216,7 +240,7 @@ impl Live {
             }
             self.import.active = None;
             self.import.error = true;
-            self.import.message = aurora_i18n::tr!("blender-import-timeout").into();
+            self.import.message = aurora_i18n::tr!("livemesh-import-timeout").into();
         }
     }
 }
@@ -231,7 +255,11 @@ mod tests {
         let shared = Arc::new(super::super::Shared::default());
         shared.status.lock().connected = true;
         let mut live = Live {
-            server: Some(super::super::Server { shared: shared.clone() }),
+            server: Some(super::super::Server {
+                shared: shared.clone(),
+                thread: None,
+                _token: None,
+            }),
             ..Default::default()
         };
         live.request_import(Uuid::from_u128(456));
@@ -268,6 +296,18 @@ mod tests {
             request,
             HashSet::from(["mPelvis".into()]),
         )
+    }
+
+    /// `import-revision`: the reply's revision reaches the bundle; an older
+    /// add-on's reply has none.
+    #[test]
+    fn blender_lods_carry_the_revision_they_were_read_from() {
+        let (mut value, request, supported) = fixture();
+        let plain = decode(&serde_json::to_vec(&value).expect("JSON"), request, &supported).expect("LODs");
+        assert_eq!(plain.revision, None);
+        value["revision"] = 41.into();
+        let named = decode(&serde_json::to_vec(&value).expect("JSON"), request, &supported).expect("LODs");
+        assert_eq!(named.revision, Some(41));
     }
 
     #[test]
@@ -324,7 +364,7 @@ mod tests {
     fn blender_lods_native_fixture_decodes_every_level_with_common_bind_palette() {
         let bytes = std::fs::read(std::env::var_os("AURORA_TEST_LODS_OUTPUT").expect("fixture path")).expect("fixture");
         let request = serde_json::from_slice::<Request>(&bytes).expect("request identity");
-        let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../assets/character/avatar_skeleton.xml")).expect("skeleton");
+        let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
         let names = skeleton.joints.iter().map(|joint| joint.name.clone()).collect();
         let bundle = decode(&bytes, request, &names).expect("native LODs");
         let counts: Vec<_> = bundle

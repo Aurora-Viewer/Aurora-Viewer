@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/deferredUtil.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     Copyright (c) 2018 Sascha Willems
+//     originally LGPL 2.1 only, with parts under the MIT licence
+//   llmath/llvolume.cpp, newview/lldrawable.cpp, newview/lldrawable.h,
+//   newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvovolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Order of the blended faces of a frame.
 //!
 //! The Legacy Viewer draws the blended faces of rigged meshes (worn rigged
@@ -110,6 +127,45 @@ impl FaceDepth {
 
     pub fn of(&self, bounds: FaceBounds) -> f32 {
         self.offset + bounds.center.dot(self.axis) - bounds.half.dot(self.front)
+    }
+}
+
+/// The depth a blended face is filed at for [`sort`] (`BlendEntry::distance`),
+/// seen from `eye` along `forward`: the main view's, or that of an impostor's
+/// picture. The faces of a rigged mesh, and every face while face sorting is
+/// off ([`face_sort_enabled`]), share `whole`, the distance of their
+/// skeleton's centre or of their object's. Any other face has its own depth:
+/// `own` ([`FaceDepth::of`]) where its bounds are known, its object's centre
+/// projected on the view otherwise.
+pub fn filed_at(eye: Vec3, forward: Vec3, shared: bool, whole: f32, own: impl FnOnce() -> Option<f32>, center: Vec3) -> f32 {
+    if shared {
+        whole
+    } else {
+        own().unwrap_or_else(|| (center - eye).dot(forward))
+    }
+}
+
+/// The height a face spans in the world, `(centre, half extent)` of its
+/// world AABB along Z, from its local bounds and the placement written to the
+/// GPU. Factored once per object, like [`FaceDepth`].
+pub struct FaceHeight {
+    axis: Vec3,
+    spread: Vec3,
+    offset: f32,
+}
+
+impl FaceHeight {
+    pub fn new(model: Mat4) -> Self {
+        let axis = Vec3::new(model.x_axis.z, model.y_axis.z, model.z_axis.z);
+        Self {
+            axis,
+            spread: axis.abs(),
+            offset: model.w_axis.z,
+        }
+    }
+
+    pub fn of(&self, bounds: FaceBounds) -> (f32, f32) {
+        (self.offset + bounds.center.dot(self.axis), bounds.half.dot(self.spread))
     }
 }
 
@@ -382,6 +438,113 @@ fn depth_mode_in(mode: Mode, old_now: bool) -> RiggedBlendDepth {
     }
 }
 
+fn draw_order(a: &BlendEntry, b: &BlendEntry, rigged_apart: bool) -> Ordering {
+    let group = |e: &BlendEntry| !(rigged_apart && e.rigged);
+    group(a)
+        .cmp(&group(b))
+        .then(b.distance.total_cmp(&a.distance))
+        .then(rig_cmp(a.rig, b.rig))
+        .then(a.object.cmp(&b.object))
+        .then(a.face.cmp(&b.face))
+        .then(a.cmd.first_index.cmp(&b.cmd.first_index))
+        .then(a.cmd.record.cmp(&b.cmd.record))
+}
+
+// Sort the leading fields of each entry as one integer. Its low 21 bits
+// carry the original index, so the entries themselves need only move
+// once. Larger lists keep the comparison sort.
+const INDEX_BITS: usize = 21;
+
+/// In order: the group, descending distance, then either a rig's
+/// skeleton, face detail, attachment point and root, or an ordinary
+/// face's object, face number and first index. A missing rig comes last
+/// at equal distance. The rest of the comparison is only needed on ties.
+fn order_key(entry: &BlendEntry, index: usize, rigged_apart: bool) -> u128 {
+    let group = !(rigged_apart && entry.rigged);
+    // Descending f32::total_cmp, including signed zeros and NaNs.
+    let bits = entry.distance.to_bits();
+    let depth = if entry.distance.is_sign_negative() {
+        bits
+    } else {
+        bits ^ 0x7fff_ffff
+    };
+    // The high 33 bits hold the group and distance. Bit 94 marks a
+    // missing rig. Each branch uses at most 73 further bits.
+    let head = (u128::from(group) << 127) | (u128::from(depth) << 95);
+    let tail = match entry.rig {
+        Some(r) => {
+            (u128::from(r.skeleton) << 62)
+                | (u128::from(!r.face_detail) << 61)
+                | (u128::from(!r.point) << 53)
+                | (u128::from(!r.root) << INDEX_BITS)
+        }
+        None => {
+            (1u128 << 94) | (u128::from(entry.object) << 62) | (u128::from(entry.face) << 54) | (u128::from(entry.cmd.first_index) << 22)
+        }
+    };
+    head | tail | index as u128
+}
+
+/// False leaves the input in its original order, for the regular sort.
+fn sort_keys(entries: &mut [BlendEntry], rigged_apart: bool) -> bool {
+    if !(128..=1 << INDEX_BITS).contains(&entries.len()) {
+        return false;
+    }
+    let compare = |a: &BlendEntry, b: &BlendEntry| draw_order(a, b, rigged_apart);
+    // A single linkset can share one prefix throughout. Use the plain
+    // comparison sort when both ends already have that prefix.
+    if order_key(&entries[0], 0, rigged_apart) == order_key(&entries[entries.len() - 1], 0, rigged_apart) {
+        return false;
+    }
+    if entries.is_sorted_by(|a, b| compare(a, b).is_lt()) {
+        return true;
+    }
+    if entries.is_sorted_by(|a, b| compare(a, b).is_gt()) {
+        entries.reverse();
+        return true;
+    }
+    let mut keys = Vec::new();
+    if keys.try_reserve_exact(entries.len()).is_err() {
+        return false;
+    }
+    keys.extend(entries.iter().enumerate().map(|(i, e)| order_key(e, i, rigged_apart)));
+    keys.sort_unstable();
+
+    let same = |a: &u128, b: &u128| a >> INDEX_BITS == b >> INDEX_BITS;
+    let source = |key: u128| key as usize & ((1 << INDEX_BITS) - 1);
+    let by_entry = |a: &u128, b: &u128| compare(&entries[source(*a)], &entries[source(*b)]);
+    for run in keys.chunk_by_mut(same) {
+        if run.len() > 1 && !run.is_sorted_by(|a, b| by_entry(a, b).is_lt()) {
+            run.sort_unstable_by(by_entry);
+            // Equal even down to the record: preserve the old unstable
+            // sort's tie order by giving it exactly the original input.
+            if !run.is_sorted_by(|a, b| by_entry(a, b).is_lt()) {
+                return false;
+            }
+        }
+    }
+    // The source indices are a permutation. Follow each cycle, marking
+    // positions already filled as their own source.
+    for i in 0..keys.len() {
+        if source(keys[i]) == i {
+            continue;
+        }
+        let first = entries[i];
+        let mut at = i;
+        loop {
+            let from = source(keys[at]);
+            keys[at] = at as u128;
+            if from == i {
+                entries[at] = first;
+                break;
+            }
+            entries[at] = entries[from];
+            at = from;
+        }
+    }
+    true
+}
+
 /// Sort `entries` into drawing order and return how many of them, at the
 /// start, are drawn writing depth: the rigged faces, skeleton by skeleton
 /// back to front, each in its `RigOrder`, then the others back to front
@@ -391,17 +554,9 @@ fn depth_mode_in(mode: Mode, old_now: bool) -> RiggedBlendDepth {
 /// object): the lists are gathered in parallel, in no fixed order, and an
 /// unstable tie would flicker.
 pub fn sort(entries: &mut [BlendEntry], rigged_apart: bool) -> usize {
-    entries.sort_unstable_by(|a, b| {
-        let group = |e: &BlendEntry| !(rigged_apart && e.rigged);
-        group(a)
-            .cmp(&group(b))
-            .then(b.distance.total_cmp(&a.distance))
-            .then(rig_cmp(a.rig, b.rig))
-            .then(a.object.cmp(&b.object))
-            .then(a.face.cmp(&b.face))
-            .then(a.cmd.first_index.cmp(&b.cmd.first_index))
-            .then(a.cmd.record.cmp(&b.cmd.record))
-    });
+    if !sort_keys(entries, rigged_apart) {
+        entries.sort_unstable_by(|a, b| draw_order(a, b, rigged_apart));
+    }
     if rigged_apart {
         entries.iter().take_while(|e| e.rigged).count()
     } else {
@@ -533,6 +688,30 @@ pub fn water_sides(center_z: f32, radius: f32, plane: Option<f32>) -> (bool, boo
     }
 }
 
+/// Slack on a face's own height, for the rounding of its placement: a face
+/// within it of the plane is drawn on both sides, each clipped to its own.
+const FACE_HEIGHT_SLACK: f32 = 0.01;
+
+/// [`water_sides`] for one face: by the height the face itself spans
+/// (`(centre, half extent)`, [`FaceHeight`]) when its vertices are known,
+/// within what the object's sphere allows, and by the sphere alone otherwise
+/// (rigged meshes, avatars, a geometry without its vertices). An object's
+/// sphere reaches under the plane long before its faces do: a wide panel
+/// standing above the water was drawn a second time before it, every
+/// fragment clipped. The image is the same either way, each draw being
+/// clipped to its side of the plane.
+pub fn water_sides_of(center_z: f32, radius: f32, face: Option<(f32, f32)>, plane: Option<f32>) -> (bool, bool) {
+    let sphere = water_sides(center_z, radius, plane);
+    let Some((z, half)) = face.filter(|(z, half)| z.is_finite() && half.is_finite()) else {
+        return sphere;
+    };
+    let own = water_sides(z, half.max(0.0) + FACE_HEIGHT_SLACK, plane);
+    match (sphere.0 && own.0, sphere.1 && own.1) {
+        (false, false) => sphere,
+        sides => sides,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,6 +768,25 @@ mod tests {
             sort(&mut entries, true);
             assert_eq!(records(&entries), expected);
         }
+    }
+
+    #[test]
+    fn a_face_is_filed_at_its_own_depth_unless_its_mesh_is_rigged() {
+        // an impostor's picture, taken along +X from 2.4 m before the
+        // avatar: a layer centred straight ahead, 2.6 m deep, and one
+        // centred a metre aside, 2.5 m deep, which is nearer in the picture
+        // though its centre is farther from the eye
+        let (eye, forward) = (Vec3::new(-2.4, 0.0, 0.0), Vec3::X);
+        let (ahead, aside) = (Vec3::new(0.2, 0.0, 0.0), Vec3::new(0.1, 1.0, 0.0));
+        let by_centre = |center: Vec3| filed_at(eye, forward, false, (center - eye).length(), || None, center);
+        assert!((by_centre(ahead) - 2.6).abs() < 1e-6);
+        assert!((by_centre(aside) - 2.5).abs() < 1e-6);
+        assert!(by_centre(aside) < by_centre(ahead), "the nearer layer is drawn last");
+        // its own depth where its bounds are known
+        assert_eq!(filed_at(eye, forward, false, 9.0, || Some(1.25), ahead), 1.25);
+        // a rigged mesh's faces, and every face with face sorting off: the
+        // distance of the whole, whatever the face's own
+        assert_eq!(filed_at(eye, forward, true, 9.0, || Some(1.25), ahead), 9.0);
     }
 
     #[test]
@@ -690,6 +888,52 @@ mod tests {
 
     fn records(e: &[BlendEntry]) -> Vec<u32> {
         e.iter().map(|e| e.cmd.record).collect()
+    }
+
+    #[test]
+    fn large_transparent_lists_preserve_rig_and_face_order() {
+        let depths = [0.0, -0.0, 3.0, -5.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -f32::NAN];
+        let entries: Vec<_> = (0..513u32)
+            .map(|i| {
+                let k = i.wrapping_mul(0x9e37_79b9);
+                let mut e = entry(i, depths[(k % 8) as usize], k & 16 != 0);
+                e.object = k % 5;
+                e.face = (k % 3) as u8;
+                e.cmd.first_index = k % 7;
+                if k & 32 != 0 {
+                    e.rig = Some(RigOrder {
+                        skeleton: if k & 64 != 0 { u32::MAX } else { 0 },
+                        point: if k & 128 != 0 { 0 } else { 255 },
+                        face_detail: k & 256 != 0,
+                        root: k % 2,
+                        local: !k,
+                    });
+                }
+                e
+            })
+            .collect();
+        for apart in [false, true] {
+            let mut reference = entries.clone();
+            reference.sort_unstable_by(|a, b| draw_order(a, b, apart));
+            let mut got = entries.clone();
+            assert!(sort_keys(&mut got, apart));
+            assert_eq!(records(&got), records(&reference));
+            got.reverse();
+            let rigged = sort(&mut got, apart);
+            assert_eq!(records(&got), records(&reference));
+            assert_eq!(rigged, reference.iter().take_while(|e| apart && e.rigged).count());
+
+            // A tie even on the last field must return the original input
+            // untouched for the comparison sort.
+            let mut tied = entries.clone();
+            tied[0].cmd.base_vertex = 1;
+            tied[511] = tied[0];
+            tied[511].cmd.base_vertex = 2;
+            let order = |e: &[BlendEntry]| e.iter().map(|f| (f.cmd.record, f.cmd.base_vertex)).collect::<Vec<_>>();
+            let before = order(&tied);
+            assert!(!sort_keys(&mut tied, apart));
+            assert_eq!(order(&tied), before);
+        }
     }
 
     #[test]
@@ -964,5 +1208,60 @@ mod tests {
         assert_eq!(water_sides(10.0, 2.0, h), (false, true), "below: before the water only");
         assert_eq!(water_sides(20.5, 2.0, h), (true, true), "crossing: both, clipped");
         assert_eq!(water_sides(10.0, 2.0, None), (true, false), "camera under water: as before");
+    }
+
+    /// A face is sorted by its own height where it is known: an object whose
+    /// sphere dips under the water does not send its faces above it before
+    /// the water.
+    #[test]
+    fn a_face_above_the_water_is_not_drawn_before_it_for_its_objects_sphere() {
+        let h = Some(20.0);
+        // a wide panel standing on the shore: sphere of 15 m centred at 30 m
+        assert_eq!(water_sides(30.0, 15.0, h), (true, true), "by the sphere: both sides");
+        assert_eq!(
+            water_sides_of(30.0, 15.0, Some((30.0, 4.0)), h),
+            (true, false),
+            "by its height: after only"
+        );
+        assert_eq!(
+            water_sides_of(30.0, 15.0, Some((12.0, 2.0)), h),
+            (false, true),
+            "a face of it under the water"
+        );
+        assert_eq!(
+            water_sides_of(30.0, 15.0, Some((20.5, 2.0)), h),
+            (true, true),
+            "a face crossing the plane"
+        );
+        // within the rounding of the placement: both sides, clipped
+        assert_eq!(water_sides_of(30.0, 15.0, Some((22.005, 2.0)), h), (true, true));
+        assert_eq!(water_sides_of(30.0, 15.0, Some((22.02, 2.0)), h), (true, false));
+        // no vertices known, or a height that is not a number: the sphere
+        assert_eq!(water_sides_of(30.0, 15.0, None, h), (true, true));
+        assert_eq!(water_sides_of(30.0, 15.0, Some((f32::NAN, 1.0)), h), (true, true));
+        assert_eq!(water_sides_of(30.0, 15.0, Some((30.0, f32::INFINITY)), h), (true, true));
+        // a height that contradicts the sphere never drops the face
+        assert_eq!(water_sides_of(30.0, 2.0, Some((10.0, 1.0)), h), (true, false));
+        assert_eq!(
+            water_sides_of(30.0, 15.0, Some((30.0, 4.0)), None),
+            (true, false),
+            "camera under water"
+        );
+    }
+
+    #[test]
+    fn a_faces_height_follows_its_placement() {
+        let bounds = FaceBounds {
+            center: Vec3::new(1.0, 0.0, 0.5),
+            half: Vec3::new(2.0, 0.1, 0.25),
+        };
+        // upright: the local Z extent, scaled and raised
+        let upright = Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, 4.0), glam::Quat::IDENTITY, Vec3::new(0.0, 0.0, 30.0));
+        let (z, half) = FaceHeight::new(upright).of(bounds);
+        assert!((z - 32.0).abs() < 1e-4 && (half - 1.0).abs() < 1e-4, "{z} {half}");
+        // laid on its side: the local X extent becomes the height
+        let side = Mat4::from_rotation_translation(glam::Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2), Vec3::new(0.0, 0.0, 30.0));
+        let (z, half) = FaceHeight::new(side).of(bounds);
+        assert!((z - 31.0).abs() < 1e-4 && (half - 2.0).abs() < 1e-3, "{z} {half}");
     }
 }

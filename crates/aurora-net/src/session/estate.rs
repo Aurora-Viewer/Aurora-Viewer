@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llestateinfomodel.cpp, newview/llestateinfomodel.h,
+//   newview/llfloatergodtools.cpp, newview/llfloaterregioninfo.cpp,
+//   newview/llfloaterregioninfo.h, newview/llfloaterregionrestartschedule.cpp,
+//   newview/llfloaterregionrestartschedule.h, newview/llfloatertelehub.cpp,
+//   newview/llfloatertelehub.h, newview/llfloatertopobjects.cpp,
+//   newview/llfloatertopobjects.h, newview/llpbrterrainfeatures.cpp,
+//   newview/llpbrterrainfeatures.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h
+//     Copyright (C) 2010-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, Aurora-Sim region settings)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Session side of the Region / Estate window (estate.rs): what
 //! LLFloaterRegionInfo::refreshFromRegion has each panel ask (the
 //! EstateOwnerMessage `getinfo` with a new invoice, the EstateAccess lists,
@@ -67,6 +86,16 @@ impl Session<'_> {
                         let strings = estate::estate_change_strings(&info);
                         self.send_estate_owner_message(addr, "estatechangeinfo", invoice, &strings, false);
                     }
+                }
+            }
+            EstateCommand::SetOpenRegionSettings { handle, settings } => {
+                // onClickOrs: a POST only when the region has the capability
+                match self
+                    .sim_for_handle(handle)
+                    .and_then(|addr| self.sim_cap(addr, crate::open_region::CAP))
+                {
+                    Some(url) => self.estate_post(url, settings.body(), "region settings"),
+                    None => log::info!("region settings: no {} capability", crate::open_region::CAP),
                 }
             }
             EstateCommand::SetTerrain { handle, terrain, sun } => {
@@ -523,7 +552,10 @@ impl Session<'_> {
 /// GET of a capability of the window: its LLSD, None on a failure.
 async fn fetch_llsd(http: &reqwest::Client, url: &str, what: Get) -> Option<Llsd> {
     match http.get(url).header("Accept", "application/llsd+xml").send().await {
-        Ok(r) if r.status().is_success() => r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()),
+        Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+            .await
+            .ok()
+            .and_then(|b| aurora_llsd::from_xml(&b).ok()),
         Ok(r) => {
             log::info!("region / estate {what:?}: HTTP {}", r.status().as_u16());
             None

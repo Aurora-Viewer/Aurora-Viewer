@@ -26,6 +26,74 @@ Aurora Viewer のログイン画面のニュース（日本語）。
 
 # Aurora Viewer のニュース
 
+## 2026-12-20 — Aurora 0.9.15：風に動く海、新雪、そして地平線の向こうへ
+0.9.14 から 500 以上の変更があり、その多くは安定性と速度のためのものです。360 以上の修正で、クラッシュやグラフィックカードの停止が減りました。「強化された水面のエフェクト」をオンにすると、海が風に合わせて動きます。雪は新雪のように積もって足あとが残り、オーロラは描き直され、新しい「遠景の地形」で陸地が地平線まで続きます。オブジェクトは急に現れず、ゆっくり表示されます。ワールドマップは地球儀になりました。設定はそのまま残ります。
+[詳しく見る](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.15)
+
+## 2026-12-20 — より速く、AMD・Intel・Mac でより安定
+草や植物の GPU 負荷は最大 75 %、半透明の面は最大 3 分の 1 減りました。テクスチャは、Rye さんが Alchemy ビューアのために書いた pnj2k で約 2.5 倍速くデコードされます。初回の起動は、高速な PC で最大 48 秒から 9〜16 秒になりました。内蔵 GPU ではフレームレートが約 20 % 上がり、Mac では Apple MetalFX が使えます。FSR と MetalFX のフレーム生成は、試験的なオプションです。設定のせいで画面が真っ黒になったときは、--safe を付けて起動してください。
+
+## 2026-12-20 — 新しいミニマップ、土地情報、インポートウィンドウ
+ミニマップは建物を地面に接する形で描き、フレンドは金色、上下にいる人は矢印で示します。土地情報は 3 ページになり、1 つのウィンドウでメッシュ、テクスチャ、マテリアル、サウンド、アニメーションをインポートできます。船、飛行機、車には計器が付きました。オブジェクトの発言を吹き出しで表示でき、壁の向こうの音は開いたドアから聞こえます。Windows では、DLSS Compiler/Updater が NVIDIA DLSS 対応のビューアを自分用にビルドします。
+[DLSS ガイド（英語）](https://github.com/Aurora-Viewer/Aurora-Viewer/blob/main/docs/DLSS.md)
+
+## 2026-12-20 — ありがとうございます
+ご協力ありがとうございます：anakima, baddawge, Bruica, circuskid, ClifHofmann, dash-sl, Diviniity, DJQuadRocks, emmelinedevere, etherealkeshii, Gaalrauch, Glychd, iGao, Izusl, KanikaBreed, kiss-spicoli, KuraiKitsune, LunarSerenade, Marakiinfinity, Memekiller, MilkIsPrettyGood, novamcdowell, Nowalski, nybyl, Odessa-Draekavik, p1u3o, pingledingle-tech, portghost-dev, PumpkinSpicePanda, RheaMercury, SmurfCat1234, taylb, trisskelia-sl, Varelion。pnj2k の Rye さん（Alchemy ビューア）と、地図のセクターの Veyrn Ashrynthal さんにも感謝します。
+
+## 2026-11-29 — Aurora 0.9.14：自分だけのインターフェース、新しいインベントリエクスプローラー、新しい調査
+4本のバーのボタン、ブロック、ドロワー、保存したインターフェースで、画面を自由に組み替えられ、元に戻すこともできます。幅を広げたインベントリは、タブ、分割表示、元に戻すを備え、ファイルマネージャーのように使えます。「調査」とエリアサーチは作り直され、3D ビューが付きました。0.9.14 より前のバージョンは 48 時間以内にアップデートが必要です。キャッシュは初回起動時に一度だけ消去され、自動で再構築されます。設定はそのまま残ります。
+[詳しく見る](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.14)
+
+## 2026-11-29 — 制作、アバター、ボイス
+LiveMesh が Maya 2022 以降に対応しました。新しいフィットラボでは、1着の服を複数の体で同時に確認できます。AO ウィンドウは作り直され、自分のアバターの 3D プレビューが付きました。アニメーションのキーは回転、位置、またはその両方を記録できます。ボイスはリージョンの境界を越えて聞こえるようになりました。Firestorm のテレポート履歴、ブラックリスト、メディアフィルタ、連絡先セットを取り込めます。
+
+## 2026-11-29 — 光、天気、クレジット
+太陽と月の光線（試験的）とモーションブラーが新しいオプションとして加わりました（初期設定はオフ）。Aurora の天気には、通りにたまる霧が加わりました。12月はログイン画面に雪が降ります。移植したファイルには元の作者の著作権表示が付き、全員を掲載したウェブページもできました。NVIDIA DLSS は任意の機能です。配布版には含まれず、自分でビルドしたビューアでのみ使えます。
+[クレジット一覧](https://aurora-viewer.org/attributions/)
+
+## 2026-11-29 — ありがとうございます
+ご協力ありがとうございます：1615424277, anakima, anpage, baddawge, capkz, circuskid, ClifHofmann, dash-sl, Diviniity, dzmitryj, emmelinedevere, etherealkeshii, Gaalrauch, Glychd, iGao, Izusl, KanikaBreed, KuraiKitsune, Marakiinfinity, Memekiller, Nowalski, nybyl, Odessa-Draekavik, p1u3o, PumpkinSpicePanda, SmurfCat1234, t-noami, tasia-ai, taylb, zdub0is
+
+## 2026-11-23 — Aurora 0.9.13：レイトレーシング、ビューアの外のウィンドウ、より速いテクスチャ
+Deluxe (RT) は、レイトレーシング対応のグラフィックカード向けの新しいグラフィックレベルです。太陽・月・ライトの影を光線で計算し、物が接する部分まで正確で、色ガラスは光に色を付け、光は部屋の中まで回り込みます。どのウィンドウもビューアの外、別の画面に出せます。Aurora 独自の JPEG 2000 デコーダ aurora-j2k で、テクスチャのデコードが速くなりました。0.9.13 より前のバージョンは 12 時間以内にアップデートが必要です。キャッシュは初回起動時に一度だけ消去され、自動で再構築されます。設定はそのまま引き継がれます。
+[詳しく見る](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.13)
+
+## 2026-11-23 — 制作、写真、アバター
+LiveMesh を一新し、ライブのサムネイル、クイックルック、ウェイトの曲げテスト、元に戻すボタンが加わりました。写真フィルタはドラッグできるカードになり、効果をプレビューできるカタログ付きです。フォトツールには「ライト」「被写界深度とグロー」タブが加わりました。ミニＡＯウィンドウは開いたままで再生中のアニメーションを表示し、ボイスチャットは別の出力デバイスを使え、自分の環境を区画ごとに保持できます。ソフトシャドウと惑星の曲率は、新しい試験的なオプションです。
+
+## 2026-11-23 — さらに Legacy Viewer らしく
+自分が出したオブジェクトの「インベントリに表示」、着用中のアイテムの「削除」、連絡先でフレンドと並ぶグループ、「レンダリング機能 › ＵＩ」、小さなカメラウィンドウ、Bento の待機ポーズ、そしてすべての分野を見直した RLVa。アップデートは Release ワークフローで署名されたものだけがインストールされます。AiAiCaptainn, anakima, anne-skydancer, baddawge, circuskid, ClifHofmann, Diviniity, etherealkeshii, Gaalrauch, Glychd, iGao, Izusl, KanikaBreed, KuraiKitsune, Marakiinfinity, Memekiller, MrBollie, Nowalski, Odessa-Draekavik, p1u3o, PumpkinSpicePanda, Ramius1701, RheaMercury に感謝します。
+
+## 2026-11-21 — Aurora 0.9.12：15 の言語、ゲームコントロール、ワールドのルック
+Aurora は 15 の言語に対応しました。英語・フランス語・日本語に加え、ドイツ語、スペイン語、イタリア語、ポーランド語、トルコ語、ロシア語、ウクライナ語、ノルウェー語、ポルトガル語、中国語が、コミュニティの翻訳をもとに加わりました。ゲームコントロールでは、LL ビューア 26.5 と同じく、ゲームコントローラーでアバター、カメラ、スクリプトを操作できます。写真のルックと LUT をワールドに常に適用でき、JuicyBomb さんの新しいルック 30 種も加わりました。0.9.12 より前のバージョンは 12 時間以内にアップデートが必要です。キャッシュは初回起動時に一度だけ消去され、自動で再構築されます。設定はそのまま引き継がれます。
+[詳しく見る](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.12)
+
+## 2026-11-21 — チャット、アバター、持ち物
+別の端末（モバイルアプリを含む）から送ったダイレクトメッセージが会話に表示されるようになりました。一度見たアバターは、リージョンから届くまでの間、ローカルのコピーからすぐに表示されます。持ち物にはギャラリー表示が、ノートカードには検索と置換が加わり、セカンドカメラのウィンドウで自分のアバターを常に表示できます。「Aurora の天気」ウィンドウは一新され、天気の設定がすべてここにまとまりました。ログイン画面から Second Life のアカウントを作成でき、Linux ではアップデートがその場でインストールされます。
+
+## 2026-11-21 — さらに Legacy Viewer らしく
+フォトツールのウィンドウ、アバターの位置からの音とメディア、ミュート中のマイクの切断、オブジェクト内のオブジェクトの権限設定、アクセシビリティの「ガラス効果を無効にする」、そして Legacy Viewer と同じ RLVa。anne-skydancer, circuskid, ClifHofmann, dash-sl, Gaalrauch, Glychd, Izusl, KanikaBreed, Marakiinfinity, Memekiller, Nowalski, Odessa-Draekavik, PumpkinSpicePanda、そして翻訳者の 00JackWild00, 1615424277, DDynamic-Evolution, deontodi-ctrl, SmurfCat1234, wolfosbournesl に感謝します。
+
+## 2026-11-18 — Aurora 0.9.11：本格的なディレクター、ゲームモード、360°写真
+ディレクターが本格的なマシニマ制作ツールになりました。用意されたショット、最大 4K のレンダリング、音声付きの動画、モンタージュ、写真モードのルックと LUT、カメラのハンドルに対応し、ffmpeg もワンクリックでダウンロードできます。ゲームモードでは、ゲーム中に Aurora が控えめになります。ワールドの描画を止めてビデオメモリと RAM をゲームに返し、チャットやサウンドはそのまま使えます。写真ウィンドウで 360° 写真を撮れます。0.9.11 より前のバージョンは 12 時間以内にアップデートが必要です。キャッシュは初回起動時に一度だけ消去され、自動で再構築されます。設定はそのまま引き継がれます。
+[詳しく見る](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.11)
+
+## 2026-11-18 — 写真、持ち物、チャット
+写真ウィンドウでは傾きをプリセットに保存でき、自分や他の人をカメラに向かせることができ、影とアンビエントオクルージョンも調整できます。360° 写真はパノラマとして開きます。持ち物は 2 つのパネルを並べて表示でき、お気に入りの着用物には画像付きの行と「着用」ボタンが付き、サウンドはローカルまたはワールド内で再生できます。包括フィルタで不要なチャットを隠したり、置き換えたり、返信したりできます。チャットバーは常に表示、入力中のみ表示、会話ウィンドウのみから選べ、チャットのキーも変更できます。
+
+## 2026-11-18 — さらに Legacy Viewer らしく
+ポーズスタンド、目標フレームレート（オートチューン）、プロキシ設定、外部エディタとのスクリプト同期、Legacy Viewer と Alchemy の保存済みポーズ、足りなかったインターフェースの音、そして多くの RLVa の修正。anne-skydancer, Bruica, chrzang, circuskid, ClifHofmann, dash-sl, Diviniity, emmelinedevere, Gaalrauch, Glychd, iGao, Izusl, KanikaBreed, lambskin, Marakiinfinity, Memekiller, MilkIsPrettyGood, Nowalski, nybyl, Odessa-Draekavik, RheaMercury, tasia-ai, vexxbyte, wolfosbournesl, Xevian、zdub0is に感謝します。
+
+## 2026-11-16 — Aurora 0.9.10：ディレクター、正しい順序の透明表示、さらに遠くまで届く天気
+ディレクターで、ワールドの中で撮影できます。カメラの視点をキーフレームとしてタイムラインに残し、ワールドだけを映すなめらかな一つのショットとして再生し、ご自身の ffmpeg で動画に録画できます。ガラス、カーテン、メッシュヘアの重なりが、ピクセルごとに正しい順序で描かれるようになりました（初期設定 › グラフィック › 透明な面の描画順）。「確率的」の選択肢は Anne Skydancer さんのおかげです。「Aurora の天気」はより遠くまで届き、雪も安定しました。キャッシュは初回起動時に一度だけ消去され、自動で再構築されます。設定はそのまま引き継がれます。
+[詳しく見る](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.10)
+
+## 2026-11-16 — チャット、人物、ワールド
+会話の記録と会話のオプションが Legacy Viewer と同じように使えます。人物 › コンタクトセットを一新し、ドラッグ＆ドロップとクイック仕分けに対応しました。チャット範囲外からの近くのチャットは薄く表示され、ブロックした住人のチャットは非表示、折りたたみ、グレー表示を選べます。名前タグに距離を表示でき、レーダーの印は好きな色にでき、ビーコンでライトボックス、リージョンの角、チャット範囲の球を表示できます。描画距離は最大 1024 m になりました。
+
+## 2026-11-16 — 建築、アバター、さらに Legacy Viewer らしく
+オブジェクトを Collada または OBJ で保存、「このテクスチャの面を選択」、ビルド › オプションのサブメニュー、マウスホイールで変えられる数値欄。アニメーション速度メニュー、動くワールドの音のドップラー効果、MMO風のマウスボタン（初期設定はオフ）、マウスルックの戦闘補助。キャッシュが使用中でも、アップデートが元に戻らなくなりました。anne-skydancer, circuskid, emmelinedevere, Gaalrauch, iGao, KanikaBreed, Marakiinfinity, Memekiller, Nowalski, Odessa-Draekavik、RheaMercury に感謝します。
+
 ## 2026-11-13 — Aurora 0.9.9：Aurora の天気、アバタースタジオ、Lua スクリプト
 「Aurora の天気」で、雨、雪、風、雷、オーロラが加わりました。水たまり、積もる雪、足跡も描かれます。天気は環境ウィンドウで自分で選ぶか、リージョンに任せることもできます（初期設定はオフ）。アバタースタジオは、アバターの着替え、ポーズ、撮影のための落ち着いた空間で、専用のアニメーションエディター（キーフレーム、タイムライン、ANIM と BVH の読み込み）も備えています。SLua スクリプトには、Lua の色分け、補完、ヘルプを備えた本格的なエディターが付きました。キャッシュは初回起動時に一度だけ消去され、自動で再構築されます。設定はそのまま引き継がれます。
 [詳しく見る](https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/v0.9.9)

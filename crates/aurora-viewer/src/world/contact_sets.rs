@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloateraddtocontactset.cpp,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fspanelcontactsets.cpp, newview/fspanelcontactsets.h
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/llavataractions.cpp, newview/llavataractions.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Selo Jacobus (SJ, contact set notice settings)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Contact sets, port of Firestorm's LGGContactSets
 //! (indra/newview/lggcontactsets.cpp, originally LGPL 2.1): named sets of
 //! friends (and non-friends, kept in the "extraAvs" list) with a color,
@@ -32,8 +55,8 @@ pub const DN_REMOVED: &str = "--- ---";
 
 /// Alpha of a non-friend's color (COLOR_DAMPENING).
 const COLOR_DAMPENING: f32 = 0.8;
-/// LLColor4::grey.
-const GREY: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
+/// LLColor4::grey, the default colour of a new account's sets.
+pub(crate) const GREY: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContactSet {
@@ -151,6 +174,7 @@ impl ContactSets {
             default_color: GREY,
             ..Default::default()
         };
+        crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
         match std::fs::read(&path) {
             Ok(bytes) => match aurora_llsd::from_xml(&bytes) {
                 Ok(v) => cs.import(&v),
@@ -258,15 +282,22 @@ impl ContactSets {
         self.generation += 1;
         self.rebuild_appearances();
         self.rebuild_chat_sections();
-        let Some(path) = &self.path else {
+        self.queue_save();
+    }
+
+    /// The sets as they are now, written whole by a save thread (saves.rs),
+    /// after the saves of the file asked before (an import's included): the
+    /// frame does not wait for the disk.
+    fn queue_save(&self) {
+        let Some(path) = self.path.clone() else {
             return;
         };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(e) = std::fs::write(path, aurora_llsd::to_xml(&self.export())) {
-            log::warn!("contact sets not saved ({e}): {}", path.display());
-        }
+        let xml = aurora_llsd::to_xml(&self.export());
+        crate::saves::replace(path.clone(), move || {
+            if let Err(e) = importing::write_file(&path, &xml) {
+                log::warn!("contact sets not saved ({e}): {}", path.display());
+            }
+        });
     }
 
     /// getAllContactSets (sorted by name, like the std::map).

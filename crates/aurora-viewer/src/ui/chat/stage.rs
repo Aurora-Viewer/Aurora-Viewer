@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llparticipantlist.cpp, newview/llparticipantlist.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The calls of a conversation in Aurora's workspace, between its head and
 //! its messages:
 //!
@@ -18,6 +34,7 @@ use crate::theme::Palette;
 use crate::ui::menu;
 use crate::world::World;
 use crate::world::calls::{Call, CallKind, CallState, InviteAnswer, PendingInvite};
+use crate::world::names::NameScope;
 use egui::{Color32, RichText};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -174,7 +191,7 @@ fn incoming(
 ) {
     let inv = &invite.invite;
     let name = if inv.from_name.is_empty() {
-        world.social.name_of(&inv.from)
+        world.social.name_in(NameScope::Roster, &inv.from)
     } else {
         inv.from_name.clone()
     };
@@ -410,7 +427,7 @@ fn person_tile(
     actions: &mut Vec<ConvAction>,
 ) {
     st.wanted_pics.insert(person.id);
-    let name = world.social.display_name_of(&person.id);
+    let name = world.social.display_name_in(NameScope::Roster, &person.id);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(PERSON_W, PERSON + 22.0), egui::Sense::hover());
     // ourselves: no volume to set
     let sense = if person.me { egui::Sense::hover() } else { egui::Sense::click() };
@@ -547,7 +564,7 @@ fn mini(
             let speakers: Vec<String> = everyone
                 .iter()
                 .filter(|m| m.speaking)
-                .map(|m| first_name(&world.social.display_name_of(&m.id)))
+                .map(|m| first_name(&world.social.display_name_in(NameScope::Roster, &m.id)))
                 .collect();
             let said = match speakers.as_slice() {
                 [] => world.session_title(&call.conversation()),
@@ -568,7 +585,7 @@ fn mini(
                 let r = egui::Rect::from_min_size(egui::pos2(stack.left() + i as f32 * 18.0, stack.top()), egui::Vec2::splat(24.0));
                 let ring = if m.speaking { p.success } else { p.navy };
                 ui.painter().circle_filled(r.center(), 14.0, ring);
-                let name = world.social.display_name_of(&m.id);
+                let name = world.social.display_name_in(NameScope::Roster, &m.id);
                 crate::ui::widgets::avatar_disc(ui, p, r, pics.get(&m.id), &name, m.waiting);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -638,7 +655,7 @@ fn ongoing(
                     .font(egui::FontId::new(12.0, crate::ui::fonts::semibold(ui.ctx())))
                     .color(p.ink),
             );
-            let name = world.social.display_name_of(&by);
+            let name = world.social.display_name_in(NameScope::Roster, &by);
             let minutes = since.elapsed().as_secs() / 60;
             let when = if minutes == 0 {
                 aurora_i18n::tr!("ui-chat-call-started-now", name = name.as_str()).to_owned()
@@ -770,4 +787,83 @@ fn flat_icon(ui: &mut egui::Ui, p: &Palette, name: &str, icon: &str, tip: &str) 
         if resp.hovered() { p.ink } else { p.muted },
     );
     resp.on_hover_text(tip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::calls::{CallChannel, CallMember};
+
+    fn member(id: Uuid) -> CallMember {
+        CallMember {
+            id,
+            level: 0.0,
+            speaking: false,
+            muted: false,
+        }
+    }
+
+    /// A voice conference with `listed` in its session and `in_voice` in
+    /// its channel (ourselves added to both).
+    fn conference(listed: &[Uuid], in_voice: &[Uuid]) -> (World, Uuid) {
+        let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        w.agent_id = Uuid::from_u128(1);
+        w.calls.voice_enabled = true;
+        w.start_conference(listed.to_vec());
+        let me = w.agent_id;
+        let call = w.calls.active.as_mut().expect("conference call");
+        let session = call.session;
+        call.channel = Some(CallChannel {
+            id: "demo".into(),
+            credentials: String::new(),
+        });
+        call.state = CallState::Connected;
+        call.members = std::iter::once(me).chain(in_voice.iter().copied()).map(member).collect();
+        let info = w.groups.sessions.entry(session).or_default();
+        info.participants = std::iter::once(me).chain(listed.iter().copied()).collect();
+        w.groups.out.clear();
+        (w, session)
+    }
+
+    /// Who the stage draws, and which of them as still rung.
+    fn drawn(w: &World) -> (Vec<Uuid>, Vec<Uuid>) {
+        let call = w.calls.active.as_ref().expect("conference call");
+        let people = people(w, call);
+        let ids = people.iter().map(|p| p.id).collect();
+        let waiting = people.iter().filter(|p| p.waiting).map(|p| p.id).collect();
+        (ids, waiting)
+    }
+
+    #[test]
+    fn a_resident_invited_again_is_drawn_and_counted_once() {
+        let (a, b) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        // in the call: re-invited (#4047, as Firestorm does), still one
+        // picture each, none rung
+        let (mut w, session) = conference(&[a, b], &[a, b]);
+        w.invite_to_conversation(session, vec![a]);
+        w.invite_to_conversation(session, vec![a]);
+        let (ids, waiting) = drawn(&w);
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert!(waiting.is_empty());
+        assert_eq!(w.groups.sessions[&session].participants.len(), 3);
+        // listed after logging out, out of the voice channel: drawn once, as
+        // rung, until they come back
+        let (mut w, session) = conference(&[a, b], &[a]);
+        w.invite_to_conversation(session, vec![b]);
+        w.invite_to_conversation(session, vec![b]);
+        let (ids, waiting) = drawn(&w);
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert_eq!(waiting, vec![b]);
+    }
+
+    #[test]
+    fn another_resident_invited_is_a_fourth_on_the_stage() {
+        // someone not in the conference yet: rung, then one more in the call
+        let (a, b, c) = (Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4));
+        let (mut w, session) = conference(&[a, b], &[a, b]);
+        w.invite_to_conversation(session, vec![c]);
+        let (ids, waiting) = drawn(&w);
+        assert_eq!(ids.len(), 4);
+        assert_eq!(waiting, vec![c]);
+    }
 }

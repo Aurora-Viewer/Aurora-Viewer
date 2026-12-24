@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloateraddtocontactset.cpp,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fspanelcontactsets.cpp
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/lggcontactsets.cpp
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The torn-off Contacts window shows what the docked tab shows (#961):
 //! People's friends tab in Aurora's look, the contact list otherwise.
 
@@ -254,4 +270,20 @@ fn the_torn_off_window_keeps_its_size() {
             |state, ctx, p| state.show(ctx, p),
         );
     }
+}
+
+/// Put back into Conversations by the user, the window outside is forgotten:
+/// torn off again, it opens inside.
+#[test]
+fn docked_back_it_opens_inside_the_next_time() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("contacts");
+    let mut settings = ContactsSettings {
+        torn_off: true,
+        ..Default::default()
+    };
+    crate::outside::want(&ctx, id, true);
+    super::dock_back(&ctx, &mut settings);
+    assert!(!settings.torn_off);
+    assert!(!crate::outside::wanted(&ctx, id));
 }

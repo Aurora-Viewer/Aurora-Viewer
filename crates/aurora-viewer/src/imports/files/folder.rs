@@ -1,15 +1,19 @@
-//! Folder imports retain mesh families and separately selectable glTF materials.
+//! Folder imports retain mesh families, separately selectable glTF materials,
+//! and materials made from loose map images (loose_material).
 use super::*;
 
-pub(in crate::imports) fn load(
+pub(in crate::imports) fn load(root: &Path, prefs: &Preferences, options: import_texture::Options, sound_limit: u32) -> Vec<Entry> {
+    load_within(root, prefs, options, sound_limit, Budget::default())
+}
+
+pub(in crate::imports) fn load_within(
     root: &Path,
     prefs: &Preferences,
     options: import_texture::Options,
     sound_limit: u32,
-    existing: usize,
-    mut retained: usize,
+    mut budget: Budget,
 ) -> Vec<Entry> {
-    let discovered = match folders::discover(root, 256.min(512usize.saturating_sub(existing))) {
+    let discovered = match folders::discover(root) {
         Ok(files) if !files.is_empty() => files,
         Ok(_) => {
             return vec![Entry::new(
@@ -21,37 +25,29 @@ pub(in crate::imports) fn load(
         Err(reason) => return vec![Entry::new(root.to_owned(), Err(reason), options)],
     };
     let paths: Vec<_> = discovered.iter().map(|(path, _)| path.clone()).collect();
-    let mut consumed = HashSet::new();
+    let scanned: Arc<Path> = root.into();
+    let (materials, mut consumed) = super::loose_material::extract_within(&paths, Some(&scanned), options, &mut budget);
+    let mut consumed: HashSet<_> = consumed.drain().map(|path| lods::identity(&path)).collect();
     let mut loaded_rows = Vec::new();
-    let mut count = existing;
+    // each material in the place of its first map
+    for (first, mut entry) in materials {
+        if let Some(index) = discovered.iter().position(|(path, _)| *path == first) {
+            entry.source_folders.clone_from(&discovered[index].1);
+            loaded_rows.push((index, vec![entry]));
+        }
+    }
     for index in lods::order(&paths, prefs) {
         let (path, relative) = &discovered[index];
         if consumed.contains(&lods::identity(path)) {
             continue;
         }
         let mut loaded = super::load_selected(path, Choice::Bulk, options, sound_limit, prefs, false, [true; 5])
-            .unwrap_or_else(|error| vec![Entry::new(path.clone(), Err(error.to_string()), options)]);
-        let size = loaded
-            .iter()
-            .filter_map(|entry| entry.source.as_ref())
-            .filter(|source| !matches!(source, Source::Mesh(_)))
-            .map(Source::retained_bytes)
-            .sum::<usize>();
-        if retained.saturating_add(size) > 1024 * 1024 * 1024 || count + loaded.len() > 512 {
-            loaded_rows.push((
-                index,
-                vec![Entry::new(
-                    path.clone(),
-                    Err(aurora_i18n::tr!("import-batch-limit").into()),
-                    options,
-                )],
-            ));
-            break;
-        }
-        retained += size;
-        count += loaded.len();
+            .unwrap_or_else(|error| vec![Entry::new(path.clone(), Err(load_error(error)), options)]);
         for entry in &mut loaded {
             entry.source_folders.clone_from(relative);
+            entry.scanned = Some(scanned.clone());
+            // each file's pixels go before the next one is decoded
+            budget.admit(entry);
             if let Some(Source::Mesh(draft)) = &entry.source {
                 let own = lods::identity(path);
                 for companion in draft.lods[..3]
@@ -70,7 +66,9 @@ pub(in crate::imports) fn load(
         loaded_rows.push((index, loaded));
     }
     loaded_rows.sort_by_key(|(index, _)| *index);
-    loaded_rows.into_iter().flat_map(|(_, rows)| rows).collect()
+    let entries: Vec<_> = loaded_rows.into_iter().flat_map(|(_, rows)| rows).collect();
+    log_loaded(&entries);
+    entries
 }
 
 #[cfg(test)]

@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/llinventoryfunctions.cpp, newview/llinventoryfunctions.h,
+//   newview/llpanelobjectinventory.cpp, llinventory/llpermissions.cpp,
+//   llinventory/llpermissions.h, llinventory/llpermissionsflags.h,
+//   llprimitive/llprimitive.h, newview/llselectmgr.cpp,
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory dropped into an object's contents: one entry, or a whole
 //! selection with its folders, from the world (dragged over an object) or
 //! onto the Contents tab. Port of LLToolDragAndDrop::{willObjectAcceptInventory,
@@ -54,7 +75,7 @@ pub enum Target {
 
 pub fn reason_text(reason: &str) -> &'static str {
     match reason {
-        "rez-marketplace" => aurora_i18n::tr!("rez-marketplace"),
+        "rez-marketplace" => aurora_i18n::tr!("rez-marketplace-listed-stock"),
         "rez-incomplete" => aurora_i18n::tr!("rez-incomplete"),
         "rez-object-only" => aurora_i18n::tr!("rez-object-only"),
         "rez-worn" => aurora_i18n::tr!("rez-worn"),
@@ -116,18 +137,22 @@ pub(crate) fn worn_refused(world: &World, idx: usize, item: &InvItem) -> bool {
     linkset(world, idx).is_some_and(|(_, worn)| worn) && (!worn_rights(item, world.agent_id) || attachment_locked(world, idx))
 }
 
+/// [`worn_refused`] for the Texture tab's paste: the inventory item a pasted
+/// id goes through (`texture_copy::Availability::item`), when it has one and
+/// the prim `idx` refuses it. Stricter than the Legacy Viewer, whose paste
+/// (FSPanelFace::onPasteTexture, then handleDropMaterialProtections) asks
+/// willObjectAcceptInventory of a no-copy item only: the paste applies the
+/// item as a drop does, so it asks what a drop asks.
+pub(crate) fn worn_paste_refused(world: &World, idx: usize, item: Option<Uuid>) -> Option<&InvItem> {
+    item.and_then(|id| world.inventory.items.get(&id))
+        .filter(|it| worn_refused(world, idx, it))
+}
+
 /// RLVa: whether the prim `idx` belongs to a worn object the user may not
 /// take off, which refuses every inventory drop (willObjectAcceptInventory,
 /// gRlvAttachmentLocks.isLockedAttachment on the root).
 pub(crate) fn attachment_locked(world: &World, idx: usize) -> bool {
-    let Some((root, true)) = linkset(world, idx) else {
-        return false;
-    };
-    world
-        .objects
-        .get(root)
-        .and_then(|o| world.rlva_attachment_item(o.full_id))
-        .is_some_and(|item| !world.rlva_can_remove(item, Uuid::nil()))
+    world.rlva_locked_attachment(idx)
 }
 
 /// What a refusal of `worn_refused` says: the immediate filter's reason for
@@ -161,9 +186,29 @@ pub(crate) fn linkset(world: &World, idx: usize) -> Option<(usize, bool)> {
     None
 }
 
+/// Whether the prim `idx` is on one of our own HUDs, which
+/// LLToolDragAndDrop::pick keeps as an object of its own (DT_OBJECT) where
+/// any other attachment stands for its wearer.
+pub(crate) fn own_hud(world: &World, idx: usize) -> bool {
+    world.objects.worn_on_hud(idx)
+        && linkset(world, idx)
+            .and_then(|(root, _)| world.objects.parent_of(world.objects.get(root)?))
+            .and_then(|wearer| world.objects.get(wearer))
+            .is_some_and(|wearer| wearer.full_id == world.agent_id)
+}
+
+/// A Ctrl drop into the contents of the prim `idx`: `target_allowed` with
+/// Ctrl, our own HUDs included (dad3dApplyToObject with MASK_CONTROL).
+pub fn contents_allowed(world: &World, idx: usize, item: &InvItem) -> Result<(), &'static str> {
+    if !own_hud(world, idx) {
+        surface_allowed(world, idx)?;
+    }
+    accepts(world, idx, item)
+}
+
 /// The world rules of an inventory drag over the prim `idx`: never an avatar,
-/// a tree or what an avatar wears (they are avatar targets in the Legacy
-/// Viewer). With Ctrl the item goes into the contents and the object must
+/// a tree or what an avatar wears (an avatar target in Firestorm, but for our
+/// HUDs, which take contents only: `contents_allowed`). With Ctrl the item goes into the contents and the object must
 /// accept it.
 pub fn target_allowed(world: &World, idx: usize, item: &InvItem, ctrl: bool) -> Result<(), &'static str> {
     surface_allowed(world, idx)?;
@@ -188,7 +233,8 @@ pub fn surface_allowed(world: &World, idx: usize) -> Result<(), &'static str> {
 
 /// willObjectAcceptInventory for the prim `idx`: a volume whose linkset you
 /// may modify, or that allows inventory drops (scripts always need Modify),
-/// and an item its owner may receive; never an attachment RLVa locks.
+/// and an item its owner may receive; never an attachment RLVa locks, nor the
+/// seat the agent is held on under @unsit or @sittp (ACCEPT_NO_LOCKED).
 pub fn accepts(world: &World, idx: usize, item: &InvItem) -> Result<(), &'static str> {
     let o = world.objects.get(idx).ok_or("rez-no-surface")?;
     let (root, attached) = linkset(world, idx).ok_or("rez-no-surface")?;
@@ -202,7 +248,7 @@ pub fn accepts(world: &World, idx: usize, item: &InvItem) -> Result<(), &'static
         || item.asset_type == AT_LSL_TEXT && root.update_flags & OBJECT_MODIFY == 0
         // the server does not support an item in the world and in inventory at once
         || attached && item.base_mask & UNRESTRICTED != UNRESTRICTED
-        || attached && attachment_locked(world, idx)
+        || world.rlva_contents_locked(idx)
     {
         return Err("rez-contents-denied");
     }
@@ -350,12 +396,18 @@ fn needs_ctrl(world: &World, id: Uuid) -> bool {
 /// to the linkset root, like the Legacy Viewer; objects, textures, materials
 /// and folders (which need Ctrl) go into the prim under the pointer. On the
 /// Contents tab everything goes into the object it lists.
+///
+/// One of our HUDs takes them as a world object does, folders excepted
+/// (dad3dUpdateInventoryCategory refuses every attachment).
 pub fn plan(world: &World, ids: &[Uuid], idx: usize, ctrl: bool, target: Target) -> Result<Vec<ContentsDrop>, &'static str> {
     let o = world.objects.get(idx).ok_or("rez-no-surface")?;
     let (root, attached) = linkset(world, idx).ok_or("rez-no-surface")?;
     if target == Target::World {
-        if attached || o.is_tree() {
+        if attached && !own_hud(world, idx) || o.is_tree() {
             return Err("rez-no-surface");
+        }
+        if attached && ids.iter().any(|id| world.inventory.folders.contains_key(id)) {
+            return Err("rez-contents-denied");
         }
         if !ctrl && ids.iter().any(|&id| needs_ctrl(world, id)) {
             return Err("rez-hold-ctrl");

@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llassettype.cpp, llcommon/llassettype.h,
+//   llinventory/llinventorytype.cpp, llinventory/llinventorytype.h,
+//   llinventory/llpermissionsflags.h, llprimitive/llprimitive.cpp,
+//   llprimitive/llprimitive.h, llmath/llquaternion.cpp, llmath/llquaternion.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/lltoolbrush.cpp,
+//   newview/lltoolbrush.h, newview/lltoolplacer.cpp, newview/lltoolplacer.h,
+//   newview/llviewermenu.cpp, newview/llviewermenu.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, OpenSim export permission)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Building and land editing: the commands of the build tools (selection,
 //! moves, new prims, links, terraforming) and the object properties the
 //! simulator sends back for selected objects.
@@ -260,6 +279,16 @@ pub enum BuildCmd {
         set: bool,
         mask: u32,
     },
+    /// The next owner rights of a prim the Create tool made, in one
+    /// ObjectPermissions of three blocks (Modify, Copy, Transfer), as
+    /// FSCommon::applyDefaultBuildPreferences sends it.
+    SetNewObjectNextOwner {
+        handle: RegionHandle,
+        local_id: u32,
+        modify: bool,
+        copy: bool,
+        transfer: bool,
+    },
     /// ObjectGroup.
     SetGroup {
         handle: RegionHandle,
@@ -406,6 +435,14 @@ pub enum BuildCmd {
         group_id: Uuid,
         item: Box<TaskItem>,
     },
+    /// CreateTaskInventoryItem: the region makes a new script or notecard in
+    /// the object `item.parent_id` (LLViewerObject::createInventoryItem);
+    /// the answer comes back as NetEvent::CapReply with the same `tag`.
+    CreateTaskItem {
+        handle: RegionHandle,
+        item: Box<TaskItem>,
+        tag: u64,
+    },
     ScriptReset {
         handle: RegionHandle,
         object_id: Uuid,
@@ -526,6 +563,7 @@ impl TaskItem {
             everyone_mask: self.everyone_mask,
             next_owner_mask: self.next_owner_mask,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: self.base_mask,
             owner_mask: self.owner_mask,
             last_owner: self.last_owner_id,
@@ -559,6 +597,7 @@ pub struct ObjectProps {
     pub sale_price: i32,
     pub category: u32,
     pub inventory_serial: i16,
+    pub item_id: Uuid,
     /// Inventory folder the object was rezzed from (full properties only;
     /// nil when unknown). Take sends it back there (handle_take).
     pub folder_id: Uuid,

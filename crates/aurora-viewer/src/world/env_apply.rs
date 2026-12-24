@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llfloatereditenvironmentbase.cpp,
+//   newview/llfloatereditenvironmentbase.h,
+//   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h,
+//   newview/llfloaterfixedenvironment.cpp,
+//   newview/llfloaterfixedenvironment.h, llui/lltrans.cpp, llui/lltrans.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Applying edited environment settings to the parcel or the region: the
 //! editors' "Apply To Parcel / Region" and the day cycle editor's commit
 //! (LLFloaterEditEnvironmentBase::doApplyEnvironment, LLFloaterFixedEnvironment::
@@ -71,19 +87,7 @@ pub fn day_around(current: &Llsd, frame: &SettingsDoc) -> Option<DayDoc> {
     }
     let mut day = DayDoc::from_llsd(current)?;
     let mut map = frame.llsd_ref().clone();
-    crate::weather::sky_mark::sync_to_name(&mut map);
-    // the sky's name goes, unless it carries Aurora Weather (its code is the
-    // weather this sky sets: weather/region.rs). A deliberate difference:
-    // LLSettingsDay::getSettings (indra/llinventory/llsettingsdaycycle.cpp)
-    // drops every frame's name, so the Legacy Viewer never sends one, and a
-    // day it saves again (a region's day edited there) loses its frames'
-    // codes: the weather goes, the day's own name and schedule stay, and
-    // applying the coded skies again with Aurora brings it back. Kept for the
-    // weather that changes through the day, one code per key frame (the
-    // day's name holds one code only).
-    if let Llsd::Map(m) = &mut map
-        && crate::weather::region::SkyWeather::from_name(frame.name()).is_none()
-    {
+    if let Llsd::Map(m) = &mut map {
         m.remove("name");
     }
     match frame.kind() {

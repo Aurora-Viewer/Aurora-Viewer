@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llparcel.cpp, llinventory/llparcel.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llfloaterland.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, teleport to landing
+//     point) and Whirly Fizzle (FS:WF, terraform checkbox)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Options" (LLPanelLandOptions::refresh / refreshSearch / onCommitAny /
 //! onClickSet / onClickClear, FIRE-10043 teleport to the landing point,
 //! FIRE-6604 terraform checkbox).
@@ -426,10 +442,11 @@ pub(super) fn show(
                     }
                 }
             }
-            s.texture.drop_target_slot(ui, rect, false, can_identity, 1);
+            s.texture.drop_target_slot_copy_transfer(ui, rect, can_identity, 1);
             if r.on_hover_text(aurora_i18n::tr!("common-click-to-select-an-image")).clicked() {
                 s.texture_snapshot = true;
-                s.texture.open(aurora_i18n::tr!("ui-land-options-land-picture"), parcel.snapshot_id);
+                s.texture
+                    .open_copy_transfer(aurora_i18n::tr!("ui-land-options-land-picture"), parcel.snapshot_id);
             }
         });
         ui.add_space(14.0);

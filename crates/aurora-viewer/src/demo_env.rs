@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llsettingsbase.cpp, llinventory/llsettingsbase.h,
+//   llinventory/llsettingssky.cpp, llinventory/llsettingssky.h
+//     Copyright (C) 2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Environment selector in the offline demo
 //! (`AURORA_DEMO_ENV_SELECT=1|lighting`): a small library with an
 //! "Environments" folder, a Settings folder in the inventory, and their
@@ -8,10 +20,18 @@
 //!   "Shared environment" (3800, 5 s crossfade back to the region).
 //! - `lighting`: the selector and "Personal lighting" open on the region
 //!   sky; a sky is picked (2600), then edited (2900: brightness, haze, sun).
+//! - `lighting-shared`: as `lighting`, then "Shared environment" is chosen
+//!   (3300): Personal lighting closes, with its notice, and the sky is the
+//!   region's again instead of a frozen copy of it.
 //! - `list`: the selector with its sky list open (2500).
+//! - `list-picked`: a sky picked (2400), then its list open (2500): the
+//!   "Shared environment" entry can be picked, the sky is the selected row.
 //! - `search`: the sky list open (2500), "sunset" typed in its search
 //!   field (2510): the two sunsets only. `search-none`: a long text no name
 //!   contains: the no-match line, cut to the list's width.
+//! - `order`: the items get dates (a later asset is newer), so the sky list
+//!   open at 2500 shows the inventory's order, newest first, scattered.
+//!   `order-az`: the same with the lists' A–Z switch on (2490).
 
 use crate::world::eep::{Settings, SkyFrame};
 use crate::world::env_select::{AT_SETTINGS, SettingsKind};
@@ -58,10 +78,130 @@ pub fn estate_manager() -> bool {
     editor().is_some_and(|s| s.starts_with("region"))
 }
 
+/// `AURORA_DEMO_WEATHER_WINDOW=rain|snow|night`: the Aurora Weather window
+/// opens at the start on a weather of its own: a thunderstorm with
+/// puddles, a snowfall that settles, or a clear night with the northern
+/// lights.
+pub fn weather_window() -> Option<&'static str> {
+    static S: OnceLock<String> = OnceLock::new();
+    let s = S.get_or_init(|| std::env::var("AURORA_DEMO_WEATHER_WINDOW").unwrap_or_default().trim().to_owned());
+    (!s.is_empty() && s != "0").then_some(s.as_str())
+}
+
+/// `AURORA_DEMO_ENV_KEYS=<letter>[:hdr][:<frame>]` (`parse_env_keys`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnvKeys {
+    /// World › Environment's shortcut pressed (Ctrl+Shift + the letter):
+    /// u, y, n, x or j.
+    pub letter: char,
+    /// The time of day presets' stand-in skies have a reflection probe
+    /// ambiance (`preset_stand_in`): their ambient light comes from the
+    /// probes.
+    pub hdr: bool,
+    /// The frame it is pressed at.
+    pub frame: u64,
+}
+
+pub fn env_keys() -> Option<EnvKeys> {
+    static KEYS: OnceLock<Option<EnvKeys>> = OnceLock::new();
+    *KEYS.get_or_init(|| std::env::var("AURORA_DEMO_ENV_KEYS").ok().map(|v| parse_env_keys(&v)))
+}
+
+/// The letter (y when there is none), then `hdr` and a frame (300 by
+/// default) in any order.
+fn parse_env_keys(v: &str) -> EnvKeys {
+    let mut parts = v.split(':').map(str::trim);
+    let letter = parts.next().and_then(|s| s.chars().next()).map_or('y', |c| c.to_ascii_lowercase());
+    let mut keys = EnvKeys {
+        letter,
+        hdr: false,
+        frame: 300,
+    };
+    for part in parts {
+        if part.eq_ignore_ascii_case("hdr") {
+            keys.hdr = true;
+        } else if let Ok(frame) = part.parse() {
+            keys.frame = frame;
+        }
+    }
+    keys
+}
+
+/// The stand-in of a time of day preset's library sky (nothing to fetch it
+/// from offline): the built-in sky with the preset's sun, classic, or with
+/// `AURORA_DEMO_ENV_KEYS=…:hdr` a reflection probe ambiance as the
+/// library Midday's (`AURORA_DEMO_SKY=midday`), so that a switch shows how
+/// the probes follow a new sky.
+pub fn preset_stand_in(sun: Vec3) -> SkyFrame {
+    let sky = SkyFrame::with_sun(sun);
+    if env_keys().is_some_and(|k| k.hdr) {
+        SkyFrame {
+            probe_ambiance: 1.0,
+            can_auto_adjust: false,
+            ..sky
+        }
+    } else {
+        sky
+    }
+}
+
+/// The weather `AURORA_DEMO_WEATHER_WINDOW` opens its window on, set as
+/// the window sets it (the variables of the weather no longer apply).
+pub fn weather_scene(mode: &str, w: &mut crate::weather::WeatherSettings) {
+    use crate::weather::{AuroraColours, Precipitation};
+    w.touched = true;
+    // its switches on: the night's sky is clear
+    w.enabled = true;
+    w.precipitation_on = mode != "night";
+    w.wind_on = true;
+    match mode {
+        "snow" => {
+            w.precipitation = Precipitation::Snow;
+            w.amount = 0.6;
+            w.wind_min = 0.1;
+            w.wind_max = 0.35;
+            w.wind_follow_region = false;
+            w.wind_from = 315.0;
+            w.snow_settles = true;
+            w.snow_footprints = true;
+            w.aurora = false;
+        }
+        "night" => {
+            w.amount = 0.0;
+            w.wind_min = 0.05;
+            w.wind_max = 0.2;
+            w.aurora = true;
+            w.aurora_intensity = 0.8;
+            w.aurora_heading = 20.0;
+            w.aurora_height = 0.3;
+            w.aurora_colours = AuroraColours::Green;
+        }
+        // "rain", "1" and anything else: a thunderstorm
+        _ => {
+            w.precipitation = Precipitation::Rain;
+            w.amount = 0.85;
+            w.wind_min = 0.25;
+            w.wind_max = 0.65;
+            w.wind_follow_region = false;
+            w.wind_from = 270.0;
+            w.thunder = true;
+            w.puddles = true;
+            w.aurora = true;
+            w.aurora_colours = AuroraColours::Violet;
+        }
+    }
+}
+
 /// The library and the user's Settings folder: for the selector's and the
-/// editors' scenarios, and for About Land's (its environment picker).
+/// editors' scenarios, for About Land's (its environment picker) and for
+/// the environments standing on the bars as buttons
+/// (`AURORA_DEMO_ITEM_BUTTONS`).
 pub fn enabled() -> bool {
-    select_enabled() || editor().is_some() || std::env::var_os("AURORA_DEMO_LAND").is_some() || photo_windlight()
+    select_enabled()
+        || editor().is_some()
+        || std::env::var_os("AURORA_DEMO_LAND").is_some()
+        || std::env::var_os("AURORA_DEMO_ITEM_BUTTONS").is_some()
+        || photo_windlight()
 }
 
 /// `AURORA_DEMO_SNAPSHOT=windlight…`: the photo's Light section picks from
@@ -218,7 +358,7 @@ pub fn folder_contents(folder_id: Uuid, owner: Uuid) -> Option<FolderContents> {
         LIB_ENVIRONMENTS => vec![sub(LIB_SKIES, "Skies"), sub(LIB_WATER, "Water"), sub(LIB_DAYS, "Day Cycles")],
         _ => Vec::new(),
     };
-    let items = items()
+    let mut items: Vec<InvItem> = items()
         .iter()
         .filter(|(f, ..)| *f == n)
         .map(|(_, name, kind, a)| InvItem {
@@ -237,12 +377,18 @@ pub fn folder_contents(folder_id: Uuid, owner: Uuid) -> Option<FolderContents> {
             favorite: false,
             favorite_known: false,
             creator: Uuid::nil(),
-            created_at: 0,
+            // dated for `order` only: the other scenarios keep their order
+            created_at: if matches!(scenario(), "order" | "order-az") {
+                1_700_000_000 + *a as i64
+            } else {
+                0
+            },
             owner,
             group_mask: 0,
             everyone_mask: 0,
             next_owner_mask: 0,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: 0x7fffffff,
             // "Annan Adored Pink Sky" cannot be transferred: loaded into a
             // day, it asks to make the day no-transfer (SettingsMakeNoTrans)
@@ -254,6 +400,18 @@ pub fn folder_contents(folder_id: Uuid, owner: Uuid) -> Option<FolderContents> {
             sale_price: 0,
         })
         .collect();
+    // Distinct assets, too: the selector deduplicates inventory copies.
+    if scenario() == "photo-list"
+        && n == LIB_SKIES
+        && let Some(sky) = items.first().cloned()
+    {
+        items.extend((0..40).map(|i| InvItem {
+            id: u(0x6000 + i),
+            asset_id: u(0x7000 + i),
+            name: format!("{} {:02}", aurora_i18n::tr!("demo-env-midday"), i + 1),
+            ..sky.clone()
+        }));
+    }
     Some(FolderContents {
         folder_id,
         owner_id: owner,
@@ -389,7 +547,7 @@ fn defs() -> Vec<(u128, Llsd)> {
     // keys the editors do not show, kept when the item is saved
     purple.insert("name", aurora_i18n::tr!("demo-env-my-purple-sky"));
     purple.insert("rayleigh_config", Llsd::Array(vec![llsd_map! {"exp_term" => 1.0, "width" => 0.0}]));
-    vec![
+    let mut settings = vec![
         (0x201, midnight()),
         (
             0x202,
@@ -447,7 +605,11 @@ fn defs() -> Vec<(u128, Llsd)> {
                 water([0.05, 0.45, 0.45], 1.5),
             ),
         ),
-    ]
+    ];
+    if scenario() == "photo-list" {
+        settings.extend((0..40).map(|i| (0x7000 + i, noon())));
+    }
+    settings
 }
 
 /// A scripted step of the scenario.
@@ -465,8 +627,12 @@ pub enum Step {
     EditLighting,
     /// Drop the list down.
     OpenList(SettingsKind),
+    /// The photo's own environment list, with enough entries to scroll.
+    PhotoList,
     /// Type into the open list's search field.
     Search(SettingsKind, &'static str),
+    /// Turn the lists' A–Z switch on.
+    ListsByName,
 }
 
 pub fn step(frame: u64) -> Option<Step> {
@@ -475,15 +641,35 @@ pub fn step(frame: u64) -> Option<Step> {
     if !select_enabled() {
         return None;
     }
-    let lighting = scenario() == "lighting";
+    let lighting = matches!(scenario(), "lighting" | "lighting-shared");
+    if scenario() == "photo-list" {
+        return (frame == 900).then_some(Step::PhotoList);
+    }
     let s = match frame {
         30 => Step::Open { lighting },
-        2500 if matches!(scenario(), "list" | "search" | "search-none") => Step::OpenList(SettingsKind::Sky),
+        2490 if scenario() == "order-az" => Step::ListsByName,
+        2400 if scenario() == "list-picked" => Step::Pick(SettingsKind::Sky, u(0x204)),
+        2500 if matches!(
+            scenario(),
+            "list" | "list-picked" | "search" | "search-none" | "search-back" | "order" | "order-az"
+        ) =>
+        {
+            Step::OpenList(SettingsKind::Sky)
+        }
         2510 if scenario() == "search" => Step::Search(SettingsKind::Sky, "sunset"),
         2510 if scenario() == "search-none" => Step::Search(SettingsKind::Sky, "zzz no sky has a name as long as this one"),
-        _ if matches!(scenario(), "list" | "search" | "search-none") => return None,
+        2510 if scenario() == "search-back" => Step::Search(SettingsKind::Sky, "zzz"),
+        2520 if scenario() == "search-back" => Step::Search(SettingsKind::Sky, ""),
+        _ if matches!(
+            scenario(),
+            "list" | "list-picked" | "search" | "search-none" | "search-back" | "order" | "order-az"
+        ) =>
+        {
+            return None;
+        }
         2600 => Step::Pick(SettingsKind::Sky, u(0x204)),
         2900 if lighting => Step::EditLighting,
+        3300 if scenario() == "lighting-shared" => Step::Shared,
         2900 => Step::Pick(SettingsKind::Water, u(0x302)),
         3200 if !lighting => Step::Next(SettingsKind::Sky),
         3500 if !lighting => Step::Pick(SettingsKind::Day, u(0x402)),
@@ -519,5 +705,16 @@ mod tests {
             };
             assert!(ok, "{a:x}");
         }
+    }
+
+    #[test]
+    fn env_keys_take_a_letter_then_hdr_and_a_frame_in_any_order() {
+        let keys = |letter, hdr, frame| EnvKeys { letter, hdr, frame };
+        assert_eq!(parse_env_keys("x"), keys('x', false, 300));
+        assert_eq!(parse_env_keys("X:hdr"), keys('x', true, 300));
+        assert_eq!(parse_env_keys("y:hdr:900"), keys('y', true, 900));
+        assert_eq!(parse_env_keys("y: 900 : HDR"), keys('y', true, 900));
+        assert_eq!(parse_env_keys("u:soon"), keys('u', false, 300));
+        assert_eq!(parse_env_keys(""), keys('y', false, 300));
     }
 }

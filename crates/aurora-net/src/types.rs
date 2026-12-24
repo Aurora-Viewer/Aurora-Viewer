@@ -1,3 +1,82 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] llcommon/indra_constants.h, newview/llagent.cpp,
+//   newview/llagent.h,
+//   newview/llagentwearables.cpp, newview/llagentwearables.h,
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llappviewer.cpp, llmessage/llavatarname.cpp,
+//   llmessage/llavatarname.h, llmessage/llavatarnamecache.cpp,
+//   llmessage/llavatarnamecache.h, newview/llavatarpropertiesprocessor.cpp,
+//   newview/llavatarpropertiesprocessor.h, newview/llcallingcard.cpp,
+//   newview/llcallingcard.h, newview/llchatservicehistory.cpp,
+//   newview/llchatservicehistory.h, llmessage/llcorehttputil.cpp,
+//   llmessage/llcorehttputil.h, llcharacter/lleditingmotion.cpp,
+//   llcharacter/lleditingmotion.h, newview/llfloaterbuycurrency.cpp,
+//   newview/llfloaterbuycurrency.h, newview/llfloatergodtools.cpp,
+//   newview/llfloatergodtools.h, newview/llfloaterlandholdings.cpp,
+//   newview/llfloaterlandholdings.h, newview/llfloaterregioninfo.cpp,
+//   newview/llfloaterregioninfo.h, newview/llfloaterreporter.cpp,
+//   newview/llfloaterreporter.h, llmessage/llfollowcamparams.h,
+//   llwindow/llgamecontrol.cpp, llwindow/llgamecontrol.h,
+//   newview/llgltfmateriallist.cpp, newview/llgltfmateriallist.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llhudeffectpointat.cpp, newview/llhudeffectpointat.h,
+//   newview/llhudeffectresetskeleton.cpp, newview/llhudeffectresetskeleton.h,
+//   newview/llhudeffecttrail.cpp, newview/llhudeffecttrail.h,
+//   newview/llimprocessing.cpp, newview/llimprocessing.h,
+//   newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/llinventorymodelbackgroundfetch.h,
+//   llinventory/llinventorysettings.cpp, llinventory/llinventorysettings.h,
+//   llinventory/lllandmark.cpp, llinventory/lllandmark.h,
+//   newview/llmarketplacefunctions.cpp, newview/llmarketplacefunctions.h,
+//   newview/llmutelist.cpp, newview/llmutelist.h, newview/llpanelavatar.cpp,
+//   newview/llpanelavatar.h, newview/llpanelplaceinfo.cpp,
+//   newview/llpanelplaceinfo.h, newview/llpanelprofileclassifieds.cpp,
+//   newview/llpanelprofileclassifieds.h, llinventory/llparcel.cpp,
+//   llinventory/llparcel.h, llinventory/llparcelflags.h,
+//   newview/llparcelselection.cpp, newview/llparcelselection.h,
+//   llmessage/llregionflags.h, newview/llspeakers.cpp, newview/llspeakers.h,
+//   newview/llstatusbar.cpp, newview/llstatusbar.h, newview/lltoolcomp.cpp,
+//   newview/lltoolcomp.h, newview/lltoolgrab.cpp, newview/lltoolgrab.h,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerinput.cpp, newview/llviewerinput.h,
+//   newview/llviewerinventory.cpp, newview/llviewerinventory.h,
+//   newview/llviewermenu.cpp, newview/llviewermenu.h,
+//   newview/llviewermessage.cpp, newview/llviewermessage.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h,
+//   newview/llviewerregion.cpp, newview/llviewerregion.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h, newview/llworld.cpp, newview/llworld.h,
+//   newview/llworldmap.cpp, newview/llworldmap.h,
+//   llmessage/mean_collision_data.h, llmath/xform.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/fsfloateravataralign.cpp,
+//   newview/fsfloateravataralign.h
+//     Copyright (C) 2026, Ayane Lyla
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//     with changes by Ansariel Hiller (OpenSim service addresses), Beq Janus
+//     (hypergrid address) and Christopher Colosi (COLOSI, OpenSim currency)
+//   [Firestorm] newview/llfloaterscriptrecover.cpp,
+//   newview/llfloaterscriptrecover.h
+//     Copyright (c) 2011-2012, Kitty Barnett
+//     originally LGPL 2.1
+//   [Second Life viewer] llcommon/indra_constants.cpp,
+//   newview/llvlcomposition.cpp, newview/llvlcomposition.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Events emitted by the network layer and commands it accepts.
 
 use crate::login::{LoginRequest, LoginResponse};
@@ -32,6 +111,27 @@ pub fn handle_to_origin(h: RegionHandle) -> (u32, u32) {
 
 pub fn origin_to_handle(x: u32, y: u32) -> RegionHandle {
     ((x as u64) << 32) | y as u64
+}
+
+/// TERRAIN_DIRT_DETAIL, TERRAIN_GRASS_DETAIL, TERRAIN_MOUNTAIN_DETAIL,
+/// TERRAIN_ROCK_DETAIL (Second Life viewer, indra/llcommon/indra_constants.cpp,
+/// originally LGPL 2.1): a region's ground layers until its handshake names
+/// others (LLVLComposition::getDefaultTextures).
+pub const DEFAULT_TERRAIN_DETAIL: [Uuid; 4] = [
+    Uuid::from_u128(0x0bc58228_74a0_7e83_89bc_5c23464bcec5),
+    Uuid::from_u128(0x63338ede_0037_c4fd_855b_015d77112fc8),
+    Uuid::from_u128(0x303cd381_8560_7579_23f1_f0a880799740),
+    Uuid::from_u128(0x53a2f406_4895_1d13_d541_d2e3b86bc19c),
+];
+
+/// The ground layers of a region handshake: a null id leaves its layer's
+/// default texture. Port of LLVLComposition::setDetailAssetID (Second Life
+/// viewer, indra/newview/llvlcomposition.cpp, originally LGPL 2.1), which
+/// returns on a null id, so the defaults its constructor set stay. Some
+/// mainland regions send four null ids and have the default ground in the
+/// Second Life viewer; kept null, they had the flat palette.
+pub fn terrain_detail_or_default(ids: [Uuid; 4]) -> [Uuid; 4] {
+    std::array::from_fn(|i| if ids[i].is_nil() { DEFAULT_TERRAIN_DETAIL[i] } else { ids[i] })
 }
 
 #[derive(Debug, Clone)]
@@ -239,6 +339,7 @@ pub mod region_flags {
     pub const BLOCK_LAND_RESELL: u32 = 1 << 7;
     pub const SKIP_SCRIPTS: u32 = 1 << 13;
     pub const BLOCK_FLY: u32 = 1 << 19;
+    pub const ALLOW_DIRECT_TELEPORT: u32 = 1 << 20;
     pub const ESTATE_SKIP_SCRIPTS: u32 = 1 << 21;
     pub const RESTRICT_PUSHOBJECT: u32 = 1 << 22;
     pub const ALLOW_PARCEL_CHANGES: u32 = 1 << 26;
@@ -381,6 +482,12 @@ pub struct OpenSimExtras {
     pub search_url: String,
     /// "map-server-url": the grid's map tile server.
     pub map_url: String,
+    /// "avatar-picker-url": the grid's Avatar Welcome Pack page
+    /// (LFSimFeatureHandler::avatarPickerURL). `None` when the region does
+    /// not name the key: only then does the login response's page count; a
+    /// key given empty means "no welcome pack" and wins over it
+    /// (LFSimFeatureHandler::setSupportedFeatures tests `extras.has`).
+    pub avatar_picker_url: Option<String>,
     /// "destination-guide-url": the grid's Destination Guide page
     /// (LFSimFeatureHandler::destinationGuideURL). `None` when the region
     /// does not name the key: only then does the login response's page
@@ -429,6 +536,9 @@ impl OpenSimExtras {
             grid_url: grid_url.trim().to_owned(),
             search_url: extras["search-server-url"].to_string_value().trim().to_owned(),
             map_url: extras["map-server-url"].to_string_value().trim().to_owned(),
+            avatar_picker_url: extras
+                .has("avatar-picker-url")
+                .then(|| extras["avatar-picker-url"].to_string_value().trim().to_owned()),
             destination_guide_url: extras
                 .has("destination-guide-url")
                 .then(|| extras["destination-guide-url"].to_string_value().trim().to_owned()),
@@ -450,6 +560,12 @@ pub enum NetEvent {
     RegionLinkLimit {
         handle: RegionHandle,
         max_children: Option<u32>,
+    },
+    /// OpenRegionInfo, whole: the Region / Estate window's "Region
+    /// settings" tab (Aurora-Sim based grids).
+    OpenRegionSettings {
+        handle: RegionHandle,
+        settings: Box<crate::open_region::OpenRegionSettings>,
     },
     /// The mute list (LLMuteList): downloaded file, keep the cached copy, or
     /// empty on the server.
@@ -507,6 +623,16 @@ pub enum NetEvent {
     /// The ReadOfflineMsgs capability failed: Firestorm then asks by
     /// message (`NetCommand::RequestOfflineMessagesLegacy`).
     OfflineMessagesFailed,
+    /// Answer of a `NetCommand::ChatServiceRequest`. `status` is the HTTP
+    /// status, 0 for a transport failure (timeout, connection) and 499 for
+    /// an LLSD body that does not parse, as LLCoreHttpUtil reports them.
+    /// `body` is the LLSD of a success only; an array root (the list) is
+    /// given as it is.
+    ChatServiceResponse {
+        id: u64,
+        status: u16,
+        body: Option<aurora_llsd::Llsd>,
+    },
     /// An offline group invitation was accepted by capability: the group
     /// list is to ask again.
     OfflineGroupInviteAccepted(Uuid),
@@ -552,6 +678,8 @@ pub enum NetEvent {
     /// its own flag in the next request; `error` is then the server's text.
     /// `next_server`: the login server sends the login on to this other
     /// server (`LoginError::NextServer`), which the user agrees to first.
+    /// `unencrypted_server`: the login would go to this server over plain
+    /// `http` (`LoginError::Unencrypted`), which the user agrees to first.
     LoginFailed {
         error: String,
         mfa_required: bool,
@@ -560,7 +688,11 @@ pub enum NetEvent {
         bad_credentials: bool,
         previous_session: bool,
         next_server: Option<String>,
+        unencrypted_server: Option<String>,
     },
+    /// The login was cancelled by hand before the login server answered
+    /// (`NetClient::cancel_login`): nothing was sent, the session is over.
+    LoginCanceled,
     LoggedIn(Arc<LoginResponse>),
     /// A simulator circuit was established (main or neighbor).
     RegionHandshake(Arc<RegionInfo>),
@@ -656,6 +788,12 @@ pub enum NetEvent {
         handle: RegionHandle,
         visibility: crate::render_info::Visibility,
     },
+    /// The SimulatorFeatures World holds for a region came from a circuit
+    /// that is gone, and the one still holding the handle cannot ask its
+    /// own yet: they go back to a region's before any answer.
+    SimulatorFeaturesUnknown {
+        handle: RegionHandle,
+    },
     /// SimulatorFeatures of a region (voice server type: "webrtc" / "vivox",
     /// RenderMaterials limits read by LLViewerRegion::resetMaterialsCapThrottle
     /// and getMaxMaterialsPerTransaction; `None` = not given by the region).
@@ -694,6 +832,18 @@ pub enum NetEvent {
         /// "GroupChatPostLinksEnabled": the region applies the group ability
         /// to post links in chat (LLViewerRegion::groupChatPostLinksEnabled).
         group_chat_post_links: bool,
+        /// "GameControlEnabled": the region reads GameControlData
+        /// (LLViewerRegion::gameControlEnabled).
+        game_control: bool,
+    },
+    /// SimStats' LL_SIM_STAT_FPS of any region (process_sim_stats): the
+    /// simulator's frame rate, which paces GameControlData
+    /// (LLGameControl::setServerFrameRate).
+    SimFrameRate(f32),
+    /// The default object permissions' post ended (updateCapCoro): sent, or
+    /// given up after its retries with the reason of the last failure.
+    DefaultObjectPermsSent {
+        result: Result<(), String>,
     },
     HoverHeightUpdated {
         region: RegionHandle,
@@ -808,9 +958,20 @@ pub enum NetEvent {
     VoiceModerationFailed {
         everyone: bool,
     },
+    /// A teleport refused or failed (`teleport_failed.rs`): `reason` is the
+    /// simulator's text, `code` the id the viewer looks up for its own
+    /// wording (AlertInfo's Message, else the reason, which may be empty),
+    /// `region` its REGION_NAME. `code` is None for the viewer's own
+    /// failures: they get no CouldNotTeleportReason popup.
     TeleportFailed {
         reason: String,
+        code: Option<String>,
+        region: String,
     },
+    /// The TeleportFailed that follows is a refusal for the destination's
+    /// content rating (teleport_access.rs): the viewer may offer to change
+    /// the preference instead of reporting the reason.
+    TeleportAccessBlocked(crate::teleport_access::AccessBlocked),
     Alert {
         message: String,
     },
@@ -952,6 +1113,13 @@ pub enum NetEvent {
         experience: Uuid,
         message: aurora_llsd::Llsd,
     },
+    /// ExperienceQuery: the experiences asked for that the parcel does not
+    /// allow.
+    ExperiencesRefused {
+        handle: RegionHandle,
+        parcel: i32,
+        experiences: Vec<Uuid>,
+    },
     /// Any ExperienceEvent (LLExperienceLogDispatchHandler), for the log.
     ExperienceLog(ExperienceLogEvent),
     /// GroupExperiences: the experiences a group owns (empty on a failure).
@@ -971,6 +1139,17 @@ pub enum NetEvent {
         change: crate::experience::ExperiencePermissionChange,
         result: Result<crate::experience::ExperiencePermission, String>,
     },
+    /// IsExperienceAdmin, with the region's UpdateExperience capability:
+    /// the agent may edit the experience.
+    ExperienceAdmin {
+        experience: Uuid,
+        admin: bool,
+    },
+    /// UpdateExperience's answer.
+    ExperienceUpdated {
+        experience: Uuid,
+        result: Result<crate::experience::ExperienceUpdate, String>,
+    },
     /// AvatarSitResponse: the seat's camera (llSetCameraEyeOffset /
     /// llSetCameraAtOffset, seat-relative) and llForceMouselook.
     SitResponse {
@@ -978,6 +1157,11 @@ pub enum NetEvent {
         camera_eye: Vec3,
         camera_at: Vec3,
         force_mouselook: bool,
+        /// The simulator asks for the autopilot walk to the seat; the
+        /// session sits us at once instead (AgentSit).
+        auto_pilot: bool,
+        /// SitRotation: where the walk would leave the avatar facing.
+        sit_rotation: glam::Quat,
     },
     /// CameraConstraint: plane (normal, distance) between our head and
     /// the camera, region coordinates.
@@ -997,6 +1181,9 @@ pub enum NetEvent {
     LoadUrl {
         object_name: String,
         object_id: Uuid,
+        /// The object's owner, a resident or a group (OwnerIsGroup).
+        owner_id: Uuid,
+        owner_is_group: bool,
         message: String,
         url: String,
     },
@@ -1060,6 +1247,12 @@ pub enum NetEvent {
     /// Members of a group: one GroupMembersReply packet, or the whole list
     /// of the GroupMemberData capability.
     GroupMembers(Box<crate::groups::MembersPage>),
+    /// A GroupMemberData request that failed or came back empty
+    /// (groupMembersRequestCoro clears `mMemberRequestInFlight` whatever the
+    /// outcome), so that the next queued request can go out.
+    GroupMembersFailed {
+        request: uuid::Uuid,
+    },
     /// Roles of a group (GroupRoleDataReply, one packet).
     GroupRoles(Box<crate::groups::RolesPage>),
     /// Role / member pairs of a group (GroupRoleMembersReply, one packet).
@@ -1158,6 +1351,14 @@ pub enum NetEvent {
     FreezeAlert(crate::freeze::Alert),
     /// The parcel the agent stands on (main region).
     AgentParcel(Arc<ParcelInfo>),
+    /// An agent parcel notification was accepted, after its AgentParcel: the
+    /// agent entered `local_id`, or the simulator sent it again because its
+    /// settings changed (LLAgent::changeParcels). Not a selection or a hover
+    /// reply that refreshes the agent's parcel.
+    AgentParcelChanged {
+        handle: RegionHandle,
+        local_id: i32,
+    },
     /// A pushed spatial voice change; other local parcel state stays intact.
     ParcelVoiceInfo {
         handle: RegionHandle,
@@ -1237,6 +1438,10 @@ pub enum NetEvent {
     InventoryUpdated {
         folders: Vec<crate::inventory::InvFolder>,
         items: Vec<crate::inventory::InvItem>,
+        /// From BulkUpdateInventory (UDP or event queue): a delivery or an
+        /// unpack, whose folders the viewer reads at once so they sort by
+        /// their contents (#3025). Every other server change leaves it false.
+        bulk: bool,
     },
     /// Delivery identity follows InventoryUpdated, so observers see its headers.
     InventoryDelivery {
@@ -1366,16 +1571,27 @@ pub enum NetEvent {
     /// brought, parents first, or why the read failed.
     InventoryTreeFetched {
         request: u64,
-        result: Result<Vec<crate::inventory::FolderContents>, String>,
+        result: Result<Vec<crate::inventory::FolderContents>, crate::inventory::ais::FetchError>,
+        /// Session-owned lifetime of the inventory capability used by this read.
+        read_scope: Option<std::sync::Weak<()>>,
     },
     InventoryFetchFailed {
         folders: Vec<Uuid>,
+        /// The server refuses these folders even alone: over its reply limit.
+        too_big: bool,
+        /// The HTTP status the refusal carried, when one was read.
+        status: Option<u16>,
+        read_scope: Option<std::sync::Weak<()>>,
     },
     /// Items fetched by id (FetchInventory2).
     InventoryItems(Vec<crate::inventory::InvItem>),
     /// Original records requested to recover simulator-arrived attachments.
     /// Keep the creation context even if the object detaches before readback.
-    AttachmentInventoryItems(Vec<crate::inventory::InvItem>),
+    AttachmentInventoryItems {
+        items: Vec<crate::inventory::InvItem>,
+        /// The same read also satisfied ordinary inventory demand.
+        coalesced: bool,
+    },
     InventoryOrphansFetched {
         request: u64,
         owner: Uuid,
@@ -1385,10 +1601,21 @@ pub enum NetEvent {
     InventoryCreated(crate::inventory::InvItem),
     InventoryItemsFailed {
         items: Vec<Uuid>,
+        /// Read for a worn attachment (`FetchAttachmentItems`).
+        attachment: bool,
+        /// The same AIS read also satisfied the other delivery kind.
+        coalesced: bool,
     },
     /// Items the server answered do not exist: broken links' originals.
     InventoryItemsMissing {
         items: Vec<Uuid>,
+        attachment: bool,
+        coalesced: bool,
+    },
+    /// The main circuit, including changes that reuse a region handle.
+    BakeDestination {
+        destination: crate::local_bakes::Destination,
+        caps: Arc<HashMap<String, String>>,
     },
     /// Answer to `UploadBake`: the new texture.
     BakeUploaded {
@@ -1403,7 +1630,10 @@ pub enum NetEvent {
     },
     /// The simulator lacks one of our bakes (RebakeAvatarTextures): the
     /// texture it named, or all of them when it named none.
-    RebakeRequested(Uuid),
+    RebakeRequested {
+        source: crate::local_bakes::Destination,
+        texture: Uuid,
+    },
     /// Answer to a server appearance (bake) request: success, or the COF
     /// version the server expected.
     AppearanceRequestResult {
@@ -1522,6 +1752,27 @@ pub struct AttachRequest {
     pub desc: String,
 }
 
+/// What the simulator sends of its region (LLViewerRegion::setInterestListMode,
+/// indra/newview/llviewerregion.cpp, originally LGPL 2.1): the camera's
+/// view by default, everything while the 360° photo or Area Search is open,
+/// or while avatars left without what they wear are completed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InterestListMode {
+    #[default]
+    Default,
+    Capture360,
+}
+
+impl InterestListMode {
+    /// The capability's `mode` (IL_MODE_DEFAULT, IL_MODE_360).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InterestListMode::Default => "default",
+            InterestListMode::Capture360 => "360",
+        }
+    }
+}
+
 /// LLToolGrab SurfaceInfo: llDetectedTouch* values in region coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TouchSurface {
@@ -1544,6 +1795,15 @@ impl Default for TouchSurface {
         }
     }
 }
+/// Progress of an outgoing inventory offer on its original reliable circuit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryOfferStatus {
+    /// The datagram was handed to the socket, possibly on a retry.
+    Transmitted,
+    /// The simulator acknowledged that datagram. Acceptance by the resident is separate.
+    Acknowledged,
+}
+
 #[derive(Debug, Clone)]
 pub enum NetCommand {
     /// Send the current language and visibility through its capability.
@@ -1553,6 +1813,14 @@ pub enum NetCommand {
         region: RegionHandle,
         request: u64,
         value: f32,
+    },
+    /// The permissions new objects take (LLFloaterPermsDefault): `initial`
+    /// at login posts them once per session, when no post succeeded yet
+    /// (sendInitialPerms); otherwise they changed and are posted again
+    /// (LLFloaterPermsDefault::ok, updateCap).
+    SetDefaultObjectPerms {
+        masks: crate::caps::ObjectPermMasks,
+        initial: bool,
     },
     /// Ask for the mute list (MuteListRequest; CRC of our cached copy, 0 if none).
     RequestMuteList {
@@ -1579,6 +1847,17 @@ pub enum NetCommand {
     /// The same by the RetrieveInstantMessages message only (after
     /// `NetEvent::OfflineMessagesFailed`).
     RequestOfflineMessagesLegacy,
+    /// One request of the grid's direct IM history
+    /// (LLChatServiceHistory::request, LL viewer 26.5): a GET of the
+    /// conversation list when `body` is None, else a POST of one history
+    /// page. `url` is the capability of the context the viewer sampled, so
+    /// that a region change in between does not send it elsewhere. Answered
+    /// by `NetEvent::ChatServiceResponse` with the same `id`.
+    ChatServiceRequest {
+        id: u64,
+        url: String,
+        body: Option<aurora_llsd::Llsd>,
+    },
     /// Answer a friendship offer received while offline: by the
     /// AcceptFriendship / DeclineFriendship capability, else by message when
     /// it came with a transaction id.
@@ -1746,9 +2025,18 @@ pub enum NetCommand {
     /// (FSDisableNeighbourRegionConnections): the viewer sends false while
     /// the agent is outside its region, so that a crossing still connects.
     RefuseNeighbourRegions(bool),
-    /// The camera's vertical viewing angle (radians) changed: AgentFOV now,
-    /// and again at each arrival (LLViewerCamera::setView).
+    /// The camera's vertical viewing angle (radians) changed: AgentFOV to the
+    /// agent's region now, and only then (LLViewerCamera::setView).
     SetFov(f32),
+    /// The interest list mode (LLAgent::changeInterestListMode): posted to
+    /// the InterestList capability of every region that has it, and again
+    /// to the agent's region when its capabilities arrive while the mode is
+    /// not the default (the 360° photo, Area Search).
+    SetInterestListMode(InterestListMode),
+    /// The regions in the 360 mode whatever `SetInterestListMode` says, the
+    /// previous ones put back: those with avatars left without what they
+    /// wear. One whose capabilities have not come is told when they do.
+    SetInterestListRegions(Vec<RegionHandle>),
     /// Controls that changed enough to be sent now (`NetClient::set_controls`).
     /// Every change of the control flags comes through here, in order: a
     /// key tapped between two ticks of the session is not lost.
@@ -1758,6 +2046,9 @@ pub enum NetCommand {
     /// viewer made on purpose, such as the Compass's 1° (LLAgent::resetAxes
     /// then send_agent_update in FSAvatarAlignBase::applyRotation).
     ForceAgentUpdate,
+    /// GameControlData to the agent's region, unreliable (sendGameControlData,
+    /// llappviewer.cpp): the viewer decides when it is due.
+    GameControlData(GameControlPacket),
     /// Walk / run toggle (SetAlwaysRun), used for double-tap running.
     SetAlwaysRun(bool),
     /// Our look-at target (ViewerEffect, LLHUDEffectLookAt::packData).
@@ -1792,6 +2083,22 @@ pub enum NetCommand {
         position: [f64; 3],
         color: [u8; 4],
         duration: f32,
+    },
+    /// An inventory offer (IM_INVENTORY_OFFERED) scoped to this login. The
+    /// unbounded receipt channel closes on circuit loss or exhausted retries.
+    OfferInventory {
+        session: Uuid,
+        to: Uuid,
+        id: Uuid,
+        message: String,
+        bucket: Vec<u8>,
+        receipt: crossbeam_channel::Sender<InventoryOfferStatus>,
+    },
+    /// Check reserved originals in this login's inventory after an uncertain offer.
+    CheckInventoryOffer {
+        session: Uuid,
+        items: Vec<Uuid>,
+        reply: crossbeam_channel::Sender<crate::inventory::ais::ItemReads>,
     },
     /// Raw IM with a given dialog (offer answers: accepted / declined...).
     SendImDialog {
@@ -1858,6 +2165,22 @@ pub enum NetCommand {
     ExperiencePermission {
         experience: Uuid,
         change: crate::experience::ExperiencePermissionChange,
+    },
+    /// IsExperienceAdmin, answered by NetEvent::ExperienceAdmin.
+    ExperienceAdmin(Uuid),
+    /// ExperienceQuery: whether these experiences may act on a parcel of
+    /// the agent's region, answered by NetEvent::ExperiencesRefused (nothing
+    /// comes back when none is refused or the query failed).
+    ExperienceQuery {
+        handle: RegionHandle,
+        parcel: i32,
+        experiences: Vec<Uuid>,
+    },
+    /// UpdateExperience: the package `update_body` built, answered by
+    /// NetEvent::ExperienceUpdated.
+    UpdateExperience {
+        experience: Uuid,
+        body: aurora_llsd::Llsd,
     },
     /// Touch an object (ObjectGrab + ObjectDeGrab), like a left click in SL.
     Touch {
@@ -2188,6 +2511,11 @@ pub enum NetCommand {
         owner: Uuid,
         library: bool,
     },
+    /// Internal acknowledgement after model validation of inventory records.
+    InventoryItemsKnown {
+        items: Vec<Uuid>,
+        owner: Uuid,
+    },
     /// Fetch items by id (FetchInventory2).
     FetchItems {
         items: Vec<Uuid>,
@@ -2292,7 +2620,8 @@ pub enum NetCommand {
         request: Uuid,
         token: Uuid,
     },
-    /// Release a fee offer after its draft changes or is removed.
+    /// Release a fee offer, or the fee request of that id still waiting for
+    /// its turn, after its draft changes or is removed.
     DiscardMeshQuote(Uuid),
     RequestBalance,
     /// Estimate for buying `amount` L$ (XML-RPC getCurrencyQuote on the
@@ -2429,14 +2758,21 @@ pub enum NetCommand {
     /// Upload one of our own bakes, on a grid that does not bake
     /// (`UploadBakedTexture`): answered by `BakeUploaded`.
     UploadBake {
+        permit: Arc<crate::local_bakes::Permit>,
         request: Uuid,
         j2c: Vec<u8>,
     },
-    /// Send our appearance with our own bakes (AgentSetAppearance).
-    SetAppearance(Box<crate::local_bakes::Appearance>),
+    /// Send our appearance with our own bakes (AgentSetAppearance). Report
+    /// the first successful socket write or the reason it never went out.
+    SetAppearance {
+        permit: Arc<crate::local_bakes::Permit>,
+        appearance: Box<crate::local_bakes::Appearance>,
+        dispatched: crossbeam_channel::Sender<crate::local_bakes::Dispatch>,
+    },
     /// Ask the region for the bakes it keeps, by (cache key, face):
     /// answered by `CachedBakes`.
     QueryCachedBakes {
+        permit: Arc<crate::local_bakes::Permit>,
         serial: i32,
         keys: Vec<(Uuid, u8)>,
     },
@@ -2503,6 +2839,21 @@ pub mod control {
 /// The typing bit of AgentUpdate's State (AGENT_STATE_TYPING, llagent.cpp).
 pub const AGENT_STATE_TYPING: u8 = 0x04;
 
+/// One GameControlData message, packed as sendGameControlData does: the
+/// trailing zero axes are already cut, and a button mask of zero is `None`
+/// (the server reads anything left out as zero).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GameControlPacket {
+    /// Wraps at 255, never reset (LLGameControl::getNextPacketNum).
+    pub packet: u8,
+    /// AgentControlMode: 0 avatar, 1 mouselook, 2 flycam, 3 captive, 4 cursor.
+    pub action_mode: u8,
+    pub axes: Vec<i16>,
+    pub buttons: Option<u32>,
+    pub mode_axes: Vec<i16>,
+    pub mode_buttons: Option<u32>,
+}
+
 /// Agent state the viewer writes each frame and the network layer sends by
 /// the rule of `agent_update.rs`.
 #[derive(Debug, Clone, Copy)]
@@ -2556,6 +2907,18 @@ pub struct ExperienceLogEvent {
     pub attachment: bool,
 }
 
+impl NetEvent {
+    /// A teleport failure of the viewer's own (blocked, offline, given up):
+    /// no simulator code, so no Legacy popup, only the notice.
+    pub fn viewer_teleport_failed(reason: impl Into<String>) -> Self {
+        NetEvent::TeleportFailed {
+            reason: reason.into(),
+            code: None,
+            region: String::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod opensim_extras_tests {
     use super::{MAX_REGION_FIGURE, OpenSimExtras};
@@ -2568,6 +2931,7 @@ mod opensim_extras_tests {
                 ("GridURL", "http://hg.osgrid.org:80/"),
                 ("search-server-url", " https://search.example/?q=[QUERY] "),
                 ("map-server-url", "https://maps.example/"),
+                ("avatar-picker-url", " https://avatars.example/[GRID_LOWERCASE]/ "),
                 ("destination-guide-url", " https://guide.example/[GRID_LOWERCASE]/ "),
             ]
             .into_iter()
@@ -2578,6 +2942,15 @@ mod opensim_extras_tests {
         assert_eq!(read.grid_url, "hg.osgrid.org:80/");
         assert_eq!(read.search_url, "https://search.example/?q=[QUERY]");
         assert_eq!(read.map_url, "https://maps.example/");
+        assert_eq!(read.avatar_picker_url.as_deref(), Some("https://avatars.example/[GRID_LOWERCASE]/"));
+        // a key present but empty is not an absent one
+        let empty = Llsd::Map(
+            [("avatar-picker-url".to_owned(), Llsd::String(String::new()))]
+                .into_iter()
+                .collect(),
+        );
+        assert_eq!(OpenSimExtras::from_llsd(&empty).avatar_picker_url.as_deref(), Some(""));
+        assert_eq!(OpenSimExtras::from_llsd(&Llsd::new_map()).avatar_picker_url, None);
         assert_eq!(
             read.destination_guide_url.as_deref(),
             Some("https://guide.example/[GRID_LOWERCASE]/")

@@ -1,10 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentwearables.cpp, newview/llagentwearables.h,
+//   newview/llpaneleditwearable.cpp, newview/llpaneleditwearable.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Editing the worn shape without replacing authoritative server state.
 //! LLPanelEditWearable / LLAgentWearables (Firestorm, originally LGPL 2.1).
 
 pub mod camera;
 pub mod catalog;
 pub mod demo;
-mod material;
+pub(crate) mod material;
 mod preview;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -93,6 +105,9 @@ pub struct State {
     pub copy_name: Option<String>,
     pub close_confirmation: bool,
     pub close_after_save: bool,
+    /// The save asked for by a close is done and closed the window: the
+    /// window's code, which did not close it itself, sees it once.
+    pub closed_by_save: bool,
     pub models: HashMap<(i32, bool), Arc<Model>>,
     /// Live avatar edits continue during dragging; comparison images wait
     /// until the control is released and edits have settled.
@@ -126,8 +141,6 @@ pub struct State {
     pub xml: xml_import::Import,
     /// Export of the draft to an appearance XML.
     pub xml_export: xml_export::Export,
-    /// Appearance > Export shape XML of our avatar's menu.
-    pub xml_menu: xml_export::MenuExport,
 }
 impl Default for State {
     fn default() -> Self {
@@ -148,6 +161,7 @@ impl Default for State {
             copy_name: None,
             close_confirmation: false,
             close_after_save: false,
+            closed_by_save: false,
             models: HashMap::new(),
             editing: false,
             edited_at: None,
@@ -174,7 +188,6 @@ impl Default for State {
             model_requested: Instant::now() - Duration::from_secs(1),
             xml: xml_import::Import::default(),
             xml_export: xml_export::Export::default(),
-            xml_menu: xml_export::MenuExport::default(),
         }
     }
 }
@@ -343,6 +356,7 @@ impl State {
                 world.inventory.add_items(vec![item]);
                 self.message = aurora_i18n::tr!("shape-saved").into();
                 self.copy_name = None;
+                self.closed_by_save = self.close_after_save;
                 // A copied shape is worn through the regular confirmed COF path.
                 if copied {
                     self.close(world);

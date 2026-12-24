@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fschathistory.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llui/lltextbase.cpp
+//     Copyright (C) 2009-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The lines of a conversation, laid out only where they are in sight.
 //!
 //! A conversation holds up to a few thousand lines and its window shows
@@ -22,10 +41,10 @@
 //! - Rows are numbered by `LineClock`, so heights survive lines added at
 //!   either end and lines dropped by the bound.
 
-use crate::world::ChatLine;
 use crate::world::chat_log::format::Slt;
 use crate::world::transcripts::LineClock;
-use std::collections::{HashMap, VecDeque};
+use crate::world::{ChatLine, Origin};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 /// Space between two rows (the item spacing of the conversation).
@@ -110,6 +129,9 @@ pub struct Row {
     pub look: Look,
     /// It matches the find bar's text.
     pub hit: bool,
+    /// The "n messages hidden" row standing for a folded run of a blocked
+    /// resident's lines, this one first; 0 for a line drawn as itself.
+    pub folded: usize,
     /// Top, from the top of the content.
     y: f32,
     h: f32,
@@ -128,6 +150,58 @@ pub struct Source<'a> {
     /// The number of the first line unread when the conversation was
     /// opened, which carries the "New" marker.
     pub first_unread: Option<u64>,
+    /// How a blocked resident's lines show.
+    pub blocked: Blocked<'a>,
+}
+
+/// How the nearby chat shows a blocked resident's lines
+/// (`settings::BlockedChat`), and the folded runs opened by a click, by
+/// the number of their first line.
+#[derive(Debug, Clone, Copy)]
+pub struct Blocked<'a> {
+    pub mode: crate::settings::BlockedChat,
+    pub opened: &'a BTreeSet<u64>,
+}
+
+static NONE_OPENED: BTreeSet<u64> = BTreeSet::new();
+
+impl Default for Blocked<'_> {
+    fn default() -> Self {
+        Blocked {
+            mode: crate::settings::BlockedChat::Hidden,
+            opened: &NONE_OPENED,
+        }
+    }
+}
+
+/// The lines a conversation shows, with the size of the folded run each
+/// one stands for (0: drawn as itself). FSFloaterNearbyChat keeps a
+/// blocked resident's lines in a history of their own, shown in place of
+/// the other with FSShowMutedChatHistory; Aurora keeps them in the one
+/// history: left out (hidden), greyed, or folded by runs of consecutive
+/// blocked lines into one row until it is opened. A search never finds
+/// what a fold hides.
+pub fn blocked_rows(lines: &VecDeque<ChatLine>, first: u64, blocked: Blocked, searching: bool) -> Vec<(usize, usize)> {
+    use crate::settings::BlockedChat;
+    let mut rows = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        if !lines[i].blocked {
+            rows.push((i, 0));
+            i += 1;
+            continue;
+        }
+        let end = (i..lines.len()).find(|&k| !lines[k].blocked).unwrap_or(lines.len());
+        match blocked.mode {
+            BlockedChat::Hidden => {}
+            BlockedChat::Greyed => rows.extend((i..end).map(|k| (k, 0))),
+            BlockedChat::Collapsed if blocked.opened.contains(&(first + i as u64)) => rows.extend((i..end).map(|k| (k, 0))),
+            BlockedChat::Collapsed if !searching => rows.push((i, end - i)),
+            BlockedChat::Collapsed => {}
+        }
+        i = end;
+    }
+    rows
 }
 
 #[derive(Default)]
@@ -141,18 +215,28 @@ pub struct View {
     filter: String,
     find: String,
     layout: Layout,
+    /// Emotes join their sender's group in the Aurora layout (Preferences >
+    /// Chat), as asked for the next sync and as the rows were built.
+    group_emotes: bool,
+    grouped_emotes: bool,
     first_unread: Option<u64>,
+    /// The blocked lines' mode and how many folds were opened.
+    blocked: (crate::settings::BlockedChat, usize),
     today: (i64, i64, i64),
     rows: Vec<Row>,
     /// Measured height and look of the lines, by number, for this width
     /// and these texts.
     heights: HashMap<u64, (f32, Look)>,
-    /// Heights of another width, used as estimates.
+    /// Heights the rows stood with before the last layout change (another
+    /// width, filter, find text or look), measured or still estimated, used
+    /// until they are measured again (#6074).
     estimates: HashMap<u64, f32>,
     total: f32,
     /// The content's height at the last `show`: the scroll area's, whose
     /// end it sticks to.
     shown_height: f32,
+    /// The viewport's height at that `show`.
+    shown_view: f32,
     /// Where the viewport's top stood at the last `show` when the rows were
     /// placed against the end: the scroll area is still there when the
     /// window got shorter (its bottom then short of the end) and nobody
@@ -171,6 +255,9 @@ pub struct View {
     /// Closing a menu at the live end places rows there in the same frame;
     /// the scroll area receives the finite content height after layout.
     resume_following: bool,
+    /// A live line of ours was appended since the last sync. The end is
+    /// followed on the next real frame, once no menu holds the view (#5590).
+    own_send: bool,
     /// Visible row positions relative to the viewport's top, for holding
     /// the selected message when an older New marker moves away.
     positions: Vec<(u64, f32)>,
@@ -240,10 +327,12 @@ pub struct Grouping<'a> {
     prev_day: Option<Slt>,
     today: Slt,
     layout: Layout,
+    group_emotes: bool,
 }
 
 /// An emote ("/me waves") is said by its sender's name: in Aurora's
-/// workspace it stands alone, with its own head.
+/// workspace it stands alone, with its own head, unless Preferences > Chat
+/// groups emotes with the sender's messages.
 fn is_emote(line: &ChatLine) -> bool {
     line.text.starts_with("/me ") || line.text.starts_with("/me'")
 }
@@ -260,7 +349,15 @@ impl<'a> Grouping<'a> {
             prev_day: None,
             today,
             layout,
+            group_emotes: false,
         }
+    }
+
+    /// Emotes go through the same sender and time checks as the other
+    /// lines in the Aurora layout, instead of standing alone.
+    pub fn grouping_emotes(mut self, on: bool) -> Grouping<'a> {
+        self.group_emotes = on;
+        self
     }
 
     pub fn look(&mut self, line: &'a ChatLine) -> Look {
@@ -279,7 +376,10 @@ impl<'a> Grouping<'a> {
         }
         let (gap, emotes_alone) = match self.layout {
             Layout::Classic => (GROUP_SECONDS, false),
-            Layout::Aurora | Layout::Compact => (WORKSPACE_GROUP_SECONDS, true),
+            // Compact names the sender on every row, so an emote there already
+            // reads as part of the run: grouping it would only drop a 2 px gap.
+            Layout::Aurora => (WORKSPACE_GROUP_SECONDS, !self.group_emotes),
+            Layout::Compact => (WORKSPACE_GROUP_SECONDS, true),
         };
         let emote = emotes_alone && is_emote(line);
         look.header = emote
@@ -305,6 +405,12 @@ impl<'a> Grouping<'a> {
     }
 }
 
+/// The look that decides a row's height: the "New" line is drawn over the
+/// space already there, so it changes none (#5335).
+fn height_look(look: Look) -> Look {
+    Look { new: false, ..look }
+}
+
 /// Height of a row before it is measured.
 fn estimate(line: &ChatLine, look: Look, width: f32) -> f32 {
     let per_row = (width / 7.0).max(8.0);
@@ -314,6 +420,31 @@ fn estimate(line: &ChatLine, look: Look, width: f32) -> f32 {
         .map(|l| (l.chars().count() as f32 / per_row).ceil().max(1.0))
         .sum::<f32>();
     rows * 18.0 + if look.header { 36.0 } else { 0.0 } + if look.marker.is_some() { 22.0 } else { 0.0 } + GAP
+}
+
+/// The viewport's top on screen. The scroll area rounds its content's
+/// origin (`rect`, egui's `content_max_rect`) to the pixel, not its offset:
+/// `rect.top() + viewport.top()` is up to half a pixel off the area's top,
+/// by an amount that changes with every fractional offset. Rows placed from
+/// it bobbed by a pixel on each frame that measured rows out of sight (a
+/// conversation just opened: the human's report of 2026-11-17). The area
+/// clips its content to its exact top; that one is used when it is the
+/// same place (a window pushed past the screen's top clips higher).
+fn exact_top(ui: &egui::Ui, rect: egui::Rect, viewport: egui::Rect) -> f32 {
+    let rounded = rect.top() + viewport.top();
+    let clip = ui.clip_rect().top();
+    if (clip - rounded).abs() <= 0.5 / ui.pixels_per_point() + 0.01 {
+        clip
+    } else {
+        rounded
+    }
+}
+
+/// `y` on the nearest physical pixel: a row stands on whole pixels, like
+/// the scroll area's own content, and on the same one as long as its exact
+/// place does not move.
+fn snap(y: f32, pixels_per_point: f32) -> f32 {
+    (y * pixels_per_point).round() / pixels_per_point
 }
 
 impl View {
@@ -375,6 +506,50 @@ impl View {
         }
     }
 
+    /// Remember a live line of ours appended since the last sync. On a real
+    /// frame, with no menu holding the conversation, follow the end again
+    /// (#5590), as Firestorm does at the end of
+    /// `FSChatHistory::appendMessage` (indra/newview/fschathistory.cpp):
+    /// "automatically scroll to end when receiving chat from myself"
+    /// (`if (from_me) setCursorAndScrollToEnd()`). Someone else's line, a
+    /// notice, and a line read from a log leave the reader where they
+    /// scrolled. True when this frame should put the scroll offset back on
+    /// the end.
+    pub(super) fn note_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock, apply: bool) -> bool {
+        self.observe_own_send(lines, clock);
+        if !apply || self.paused.is_some() {
+            return false;
+        }
+        if self.own_send {
+            self.own_send = false;
+            self.resume_following = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn observe_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock) {
+        // A new list, or a view that has not synced yet: the lines already
+        // there are not a send.
+        if self.token == 0 || self.token != clock.token {
+            self.own_send = false;
+            return;
+        }
+        let end = clock.first.saturating_add(lines.len() as u64);
+        if end <= self.next || self.next < clock.first {
+            return;
+        }
+        let start = (self.next - clock.first) as usize;
+        if lines
+            .iter()
+            .skip(start)
+            .any(|line| line.kind.is_own() && line.origin == Origin::Live)
+        {
+            self.own_send = true;
+        }
+    }
+
     /// The rows that came in since the reader left the end, among those
     /// `keep` takes (by line index).
     pub fn arrived(&self, first: u64, keep: impl Fn(usize) -> bool) -> usize {
@@ -385,6 +560,12 @@ impl View {
         self.rows[start..].iter().filter(|r| keep(r.line)).count()
     }
 
+    /// Whether emotes join their sender's group in the Aurora layout;
+    /// the rows follow at the next `sync`.
+    pub fn set_group_emotes(&mut self, on: bool) {
+        self.group_emotes = on;
+    }
+
     /// Bring the rows up to date with the conversation. True when the set
     /// of rows matching the find text may have changed.
     pub fn sync(&mut self, s: &Source, width: f32) -> bool {
@@ -392,8 +573,13 @@ impl View {
         let today_key = (today.year, today.month, today.day);
         // heights hold for a width and for the texts that change the looks
         // (the filter) or split the labels (the find highlight)
-        let layout_changed =
-            self.token != s.clock.token || self.width != width || self.filter != s.filter || self.find != s.find || self.layout != s.layout;
+        let layout_changed = self.token != s.clock.token
+            || self.width != width
+            || self.filter != s.filter
+            || self.find != s.find
+            || self.layout != s.layout
+            || self.blocked != (s.blocked.mode, s.blocked.opened.len())
+            || self.grouped_emotes != self.group_emotes;
         if !layout_changed
             && self.revision == s.clock.revision
             && self.len == s.lines.len()
@@ -405,11 +591,25 @@ impl View {
         if layout_changed {
             let same_lines = self.token == s.clock.token;
             let old = std::mem::take(&mut self.heights);
-            self.estimates = if same_lines {
-                old.into_iter().map(|(k, (h, _))| (k, h)).collect()
+            let mut estimates = std::mem::take(&mut self.estimates);
+            if same_lines {
+                // Every row keeps the height it stood with, measured or
+                // still an estimate, so the rows above the reader stay where
+                // they were until they are measured again, each correction
+                // then moving the offset with it (`shift_above`). Taken from
+                // the measured ones alone, the rows not measured since the
+                // last width fell back to `estimate`: a window dragged across
+                // fractional pixels (its width a pixel off every few frames)
+                // or resized replaced the whole history above the viewport by
+                // rough guesses at once, and the reader's place jumped
+                // (#6074, #5807).
+                estimates.extend(old.into_iter().map(|(k, (h, _))| (k, h)));
+                let old_first = self.next - self.len as u64;
+                estimates.extend(self.rows.iter().map(|r| (old_first + r.line as u64, r.h)));
             } else {
-                HashMap::new()
-            };
+                estimates.clear();
+            }
+            self.estimates = estimates;
         }
         self.token = s.clock.token;
         self.revision = s.clock.revision;
@@ -419,6 +619,8 @@ impl View {
         s.filter.clone_into(&mut self.filter);
         s.find.clone_into(&mut self.find);
         self.layout = s.layout;
+        self.blocked = (s.blocked.mode, s.blocked.opened.len());
+        self.grouped_emotes = self.group_emotes;
         self.first_unread = s.first_unread;
         self.today = today_key;
 
@@ -426,12 +628,26 @@ impl View {
         self.rows.clear();
         self.hits.clear();
         self.unmeasured = 0;
-        let mut grouping = Grouping::with(today, s.layout);
-        let shown: Vec<usize> = (0..s.lines.len())
-            .filter(|&i| s.filter.is_empty() || matches(&s.lines[i], s.filter))
+        let mut grouping = Grouping::with(today, s.layout).grouping_emotes(self.group_emotes);
+        let (shown, folds): (Vec<usize>, Vec<usize>) = blocked_rows(s.lines, first, s.blocked, !s.filter.is_empty())
+            .into_iter()
+            .filter(|&(i, _)| s.filter.is_empty() || matches(&s.lines[i], s.filter))
+            .unzip();
+        let mut looks: Vec<Look> = shown
+            .iter()
+            .zip(&folds)
+            .map(|(&i, &folded)| {
+                let mut look = grouping.look(&s.lines[i]);
+                if folded > 0 {
+                    // a fold stands alone, as a notice: no head, and the
+                    // line after it opens its own
+                    look.header = false;
+                    grouping.prev = None;
+                }
+                look
+            })
             .collect();
-        let mut looks: Vec<Look> = shown.iter().map(|&i| grouping.look(&s.lines[i])).collect();
-        mark_tails(&mut looks, |k| s.lines[shown[k]].kind.is_notice());
+        mark_tails(&mut looks, |k| folds[k] > 0 || s.lines[shown[k]].kind.is_notice());
         if let Some(look) = looks.first_mut() {
             look.first = true;
         }
@@ -443,18 +659,18 @@ impl View {
             looks[k].new = true;
         }
         let mut y = 0.0;
-        for (&i, look) in shown.iter().zip(looks) {
+        for ((&i, look), folded) in shown.iter().zip(looks).zip(folds) {
             let line = &s.lines[i];
             let seq = first + i as u64;
             let (h, measured) = match self.heights.get(&seq) {
-                Some(&(h, l)) if l == look => (h, true),
+                Some(&(h, l)) if l == height_look(look) => (h, true),
                 _ => (
                     self.estimates.get(&seq).copied().unwrap_or_else(|| estimate(line, look, width)),
                     false,
                 ),
             };
             self.unmeasured += usize::from(!measured);
-            let hit = !s.find.is_empty() && matches(line, s.find);
+            let hit = folded == 0 && !s.find.is_empty() && matches(line, s.find);
             if hit {
                 self.hits.push(self.rows.len());
             }
@@ -462,6 +678,7 @@ impl View {
                 line: i,
                 look,
                 hit,
+                folded,
                 y,
                 h,
                 measured,
@@ -493,7 +710,7 @@ impl View {
             self.unmeasured -= 1;
         }
         r.h = h;
-        self.heights.insert(seq, (h, r.look));
+        self.heights.insert(seq, (h, height_look(r.look)));
         delta
     }
 
@@ -552,7 +769,7 @@ impl View {
         // against the bottom here instead, no correction to add
         let at_end = self.resume_following
             || (self.paused.is_none()
-                && (viewport.bottom() >= self.shown_height - 1.0 || self.anchored_top.is_some_and(|t| (viewport.top() - t).abs() < 0.5)));
+                && (viewport.bottom() >= self.shown_height - 1.0 || self.anchored_top.is_some_and(|t| viewport.top() > t - 1.0)));
         let target = self.scroll_to.take().filter(|&t| t < self.rows.len());
         let anchored = at_end && target.is_none();
 
@@ -656,8 +873,27 @@ impl View {
         if !ui.is_sizing_pass() {
             self.lift = lift;
         }
-        let grown = height - self.shown_height;
-        self.shown_height = height;
+        // How far the end moved, for a view that follows it: by what the
+        // content gained and by what the viewport lost. The Legacy lines'
+        // head is a few points taller with the region's name under the
+        // title, a name unknown from a teleport to the new region's
+        // handshake: the lines got shorter as it came back, and a line that
+        // arrived in that same frame moved the offset by its own height
+        // only, short of the end, where the next frame took the reader for
+        // scrolled up for good (#4197). LLTextBase::reshape
+        // (indra/llui/lltextbase.cpp) goes back to the bottom for the same
+        // reason.
+        let end = height - viewport.height();
+        let last_end = self.shown_height - self.shown_view;
+        // (up to a point short of the end still follows it, and stays that
+        // short: a slow wheel leaves the end a fraction of a point at a time)
+        let short = (last_end - viewport.top()).max(0.0);
+        let short_now = short.min((self.shown_height - viewport.bottom()).max(0.0));
+        let end_moved = end - short_now - (last_end - short);
+        // (not a window's sizing pass, laid out in another area)
+        if !ui.is_sizing_pass() {
+            (self.shown_height, self.shown_view) = (height, viewport.height());
+        }
         // Moving the New marker or measuring an earlier row must not move
         // the menu's target. Keep a surviving visible row at its old screen
         // position; never retain the transcript itself after eviction.
@@ -684,16 +920,24 @@ impl View {
                 self.left_end.get_or_insert(first + self.len as u64);
             }
         }
+        // the content's top on screen, unrounded: rows are placed from it
+        let origin = exact_top(ui, rect, viewport) - viewport.top();
         let (base, view_top) = if anchored {
             // the viewport's top once at the end, where the scroll area
-            // will be at the next frame
-            let top = height - viewport.height();
-            self.anchored_top = Some(top);
-            (rect.top() + lift + viewport.top() - top, self.total - viewport.height())
+            // will be at the next frame, less the fraction of a point a
+            // slow wheel already took: drawn as it goes, not all at once
+            // when the view leaves the end
+            (
+                origin + lift + viewport.top() - (end - short_now),
+                self.total - viewport.height() - short_now,
+            )
         } else {
-            self.anchored_top = None;
-            (rect.top() + lift - correction, viewport.top() + correction)
+            (origin + lift - correction, viewport.top() + correction)
         };
+        if !ui.is_sizing_pass() {
+            self.anchored_top = anchored.then_some(end);
+        }
+        let ppp = ui.pixels_per_point();
         let view_bottom = view_top + viewport.height();
         if let Some(r) = target.and_then(|t| self.rows.get(t)) {
             // at once: an animated scroll would run over the corrections of
@@ -712,9 +956,10 @@ impl View {
         positions.clear();
         while i < self.rows.len() && self.rows[i].y < view_bottom {
             let row = self.rows[i];
-            let row_rect = egui::Rect::from_min_size(egui::pos2(rect.left(), base + row.y), egui::vec2(width, row.h));
+            let top = base + row.y;
+            let row_rect = egui::Rect::from_min_size(egui::pos2(rect.left(), snap(top, ppp)), egui::vec2(width, row.h));
             if real_pass && row_rect.intersects(ui.clip_rect()) {
-                positions.push((first + row.line as u64, row_rect.top() - rect.top() - viewport.top()));
+                positions.push((first + row.line as u64, top - origin - viewport.top()));
             }
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
@@ -745,12 +990,12 @@ impl View {
         // wheel was clamped to the shrunken content first: rows measured
         // above the end lost their too-tall estimates, 90 points a frame
         // on a slow machine, and a 250-point wheel kept only 5 of them.
-        // (at the end: by what the content gained or lost, not to an
-        // offset taken from `viewport`, which egui's spring back from
-        // past the end may already have moved)
+        // (at the end: by how far it moved, not to an offset taken from
+        // `viewport`, which egui's spring back from past the end may
+        // already have moved)
         // (with a row to bring in sight, its scroll is measured from the
         // rows as drawn, the correction included)
-        let to = if anchored { grown } else { correction };
+        let to = if anchored { end_moved } else { correction };
         if to.abs() > 0.001 {
             ui.scroll_with_delta_animation(egui::vec2(0.0, -to), egui::style::ScrollAnimation::none());
         }
@@ -760,6 +1005,11 @@ impl View {
     /// The lines shown, in order: their index in the conversation.
     pub fn lines(&self) -> impl Iterator<Item = usize> + '_ {
         self.rows.iter().map(|r| r.line)
+    }
+
+    /// The lines whose text is shown, for a copy: never what a fold hides.
+    pub fn shown_lines(&self) -> impl Iterator<Item = usize> + '_ {
+        self.rows.iter().filter(|r| r.folded == 0).map(|r| r.line)
     }
 }
 
@@ -778,7 +1028,92 @@ mod tests {
             kind: ChatKind::Im,
             source: uuid::Uuid::from_u128(from.len() as u128),
             origin: Origin::Live,
+            blocked: false,
+            beyond_range: false,
+            speaker: Default::default(),
+            private_history: false,
         }
+    }
+
+    /// Nova, Violet three times, Nova, Violet, Nova (Violet blocked).
+    fn with_blocked() -> VecDeque<ChatLine> {
+        let mut lines = VecDeque::new();
+        for (n, from) in ["Nova", "Violet", "Violet", "Violet", "Nova", "Violet", "Nova"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut l = line(from, &format!("line {n}"), n as u64);
+            l.blocked = from == "Violet";
+            lines.push_back(l);
+        }
+        lines
+    }
+
+    #[test]
+    fn hidden_blocked_lines_leave_no_row() {
+        let rows = blocked_rows(&with_blocked(), 10, Blocked::default(), false);
+        assert_eq!(rows, [(0, 0), (4, 0), (6, 0)]);
+    }
+
+    #[test]
+    fn greyed_blocked_lines_are_rows_of_their_own() {
+        let none = BTreeSet::new();
+        let greyed = Blocked {
+            mode: crate::settings::BlockedChat::Greyed,
+            opened: &none,
+        };
+        let rows = blocked_rows(&with_blocked(), 10, greyed, false);
+        assert_eq!(rows, (0..7).map(|i| (i, 0)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn collapsed_blocked_lines_fold_by_run_until_opened() {
+        let lines = with_blocked();
+        let mut opened = BTreeSet::new();
+        let folded = |opened: &BTreeSet<u64>, searching| {
+            let blocked = Blocked {
+                mode: crate::settings::BlockedChat::Collapsed,
+                opened,
+            };
+            blocked_rows(&lines, 10, blocked, searching)
+        };
+        // one row for each run of consecutive lines, with its count
+        assert_eq!(folded(&opened, false), [(0, 0), (1, 3), (4, 0), (5, 1), (6, 0)]);
+        // a search never finds what a fold hides
+        assert_eq!(folded(&opened, true), [(0, 0), (4, 0), (6, 0)]);
+        // Show opens that run alone, its lines then drawn (greyed)
+        opened.insert(11);
+        assert_eq!(folded(&opened, false), [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 1), (6, 0)]);
+    }
+
+    #[test]
+    fn a_fold_stands_alone_and_its_text_is_never_copied() {
+        let lines = with_blocked();
+        let clock = LineClock::default();
+        let none = BTreeSet::new();
+        let mut view = View::default();
+        view.sync(
+            &Source {
+                lines: &lines,
+                clock,
+                filter: "",
+                find: "line 2",
+                layout: Layout::Aurora,
+                first_unread: None,
+                blocked: Blocked {
+                    mode: crate::settings::BlockedChat::Collapsed,
+                    opened: &none,
+                },
+            },
+            300.0,
+        );
+        let folds: Vec<usize> = view.rows.iter().map(|r| r.folded).collect();
+        assert_eq!(folds, [0, 3, 0, 1, 0]);
+        // no head on the fold, and Nova's line after it opens hers again
+        assert!(!view.rows[1].look.header && view.rows[2].look.header);
+        // the find bar's text is in the fold: no hit
+        assert!(view.hits.is_empty());
+        assert_eq!(view.shown_lines().collect::<Vec<_>>(), [0, 4, 6]);
     }
 
     #[test]
@@ -864,6 +1199,34 @@ mod tests {
         assert_eq!(classic, [true, true, false, false, true]);
     }
 
+    /// With emotes grouped (Preferences > Chat), an emote joins its
+    /// sender's group in the Aurora layout and the next line goes on in it;
+    /// another sender's emote and the time gap still open a group. Compact
+    /// and the option off leave each emote alone.
+    #[test]
+    fn grouped_emotes_join_their_senders_group() {
+        let lines = [
+            line("Jane", "one", 0),
+            line("Jane", "/me waves", 10),
+            line("Jane", "after the emote", 20),
+            line("Bob", "/me nods", 30),
+            line("Bob", "/me' s hat falls", 40),
+            line("Bob", "/me laughs", 40 + 480),
+        ];
+        let today = Slt::of(lines[0].time);
+        let mut g = Grouping::with(today, Layout::Aurora).grouping_emotes(true);
+        let looks: Vec<bool> = lines.iter().map(|l| g.look(l).header).collect();
+        assert_eq!(looks, [true, false, false, true, false, true]);
+        // Compact keeps its rows as they are: the option is the Aurora style's
+        let mut g = Grouping::with(today, Layout::Compact).grouping_emotes(true);
+        let compact: Vec<bool> = lines.iter().map(|l| g.look(l).header).collect();
+        assert_eq!(compact, [true, true, true, true, true, true]);
+        // off, the default: each emote and the line after it stand alone
+        let mut g = Grouping::with(today, Layout::Aurora);
+        let off: Vec<bool> = lines.iter().map(|l| g.look(l).header).collect();
+        assert_eq!(off, [true, true, true, true, true, true]);
+    }
+
     /// A whisper, then a shout, then a normal line of ours: each under its
     /// own header, which carries its tag (#1323).
     #[test]
@@ -899,6 +1262,7 @@ mod tests {
                     find: "",
                     layout: Layout::Aurora,
                     first_unread,
+                    blocked: Blocked::default(),
                 },
                 300.0,
             );
@@ -907,6 +1271,36 @@ mod tests {
         assert_eq!(sync(Some(clock.first + 3)), [false, false, false, true, false]);
         assert_eq!(sync(Some(clock.first)), [false; 5]);
         assert_eq!(sync(None), [false; 5]);
+    }
+
+    /// The "New" line is drawn over the space already there: marking a row
+    /// takes no height, so nothing around it moves when it appears or goes
+    /// (#5335).
+    #[test]
+    fn the_new_line_takes_no_height() {
+        let lines: VecDeque<ChatLine> = (0..6).map(|i| line("Jane", &format!("line {i}"), i * 60)).collect();
+        let clock = LineClock::default();
+        let mut view = View::default();
+        let mut sync = |first_unread| {
+            view.sync(
+                &Source {
+                    lines: &lines,
+                    clock,
+                    filter: "",
+                    find: "",
+                    layout: Layout::Aurora,
+                    first_unread,
+                    blocked: Blocked::default(),
+                },
+                300.0,
+            );
+            view.rows.iter().map(|r| (r.look.new, r.h)).collect::<Vec<_>>()
+        };
+        let plain = sync(None);
+        let marked = sync(Some(clock.first + 3));
+        assert!(marked.iter().any(|&(new, _)| new), "a row is marked");
+        let heights = |rows: &[(bool, f32)]| rows.iter().map(|&(_, h)| h).collect::<Vec<_>>();
+        assert_eq!(heights(&plain), heights(&marked));
     }
 
     #[test]
@@ -945,6 +1339,7 @@ mod tests {
                     find,
                     layout: Layout::Classic,
                     first_unread: None,
+                    blocked: Blocked::default(),
                 },
                 300.0,
             )
@@ -1013,7 +1408,7 @@ mod tests {
             let mut last = None;
             frames.run(Vec::new(), |ui| {
                 ui.set_max_width(width);
-                crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), "resize")
+                crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), "resize")
                     .stick_to_bottom(true)
                     .animated(false)
                     .auto_shrink([false, false])
@@ -1027,6 +1422,7 @@ mod tests {
                             find: "",
                             layout: Layout::Aurora,
                             first_unread: None,
+                            blocked: Blocked::default(),
                         };
                         view.sync(&source, width);
                         view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
@@ -1046,6 +1442,123 @@ mod tests {
         assert!(bottoms[1..].iter().all(|b| (b - first).abs() < 0.5), "{bottoms:?}");
     }
 
+    /// A conversation just opened measures its rows out of sight a few per
+    /// frame, each a fraction of a point off its estimate, and the scroll
+    /// area follows the end by as much: the messages in sight must stay on
+    /// the same pixels, at the end as away from it. They bobbed by one pixel
+    /// for about a second, the scroll area rounding its content's origin at
+    /// each new fractional offset (the human's report of 2026-11-17).
+    #[test]
+    fn rows_measured_out_of_sight_leave_those_in_sight_on_their_pixels() {
+        measure_rows_per_frame(Some(2));
+        let lines: VecDeque<ChatLine> = (0..120).map(|i| line("Jane", &format!("line {i}"), i * 600)).collect();
+        let clock = LineClock::default();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        // (`scroll_to`: away from the end, row 60 brought in sight)
+        for scroll_to in [None, Some(60)] {
+            let mut view = View::default();
+            if let Some(row) = scroll_to {
+                view.scroll_to(row);
+            }
+            let mut tops = Vec::new();
+            for _ in 0..100 {
+                let mut watched = None;
+                frames.run(Vec::new(), |ui| {
+                    ui.set_max_width(400.0);
+                    crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), ("measure", scroll_to))
+                        .stick_to_bottom(true)
+                        .animated(false)
+                        .auto_shrink([false, false])
+                        .max_height(300.0)
+                        .min_scrolled_height(300.0)
+                        .show_viewport(ui, |ui, viewport| {
+                            let source = Source {
+                                lines: &lines,
+                                clock,
+                                filter: "",
+                                find: "",
+                                layout: Layout::Classic,
+                                first_unread: None,
+                                blocked: Blocked::default(),
+                            };
+                            view.sync(&source, 400.0);
+                            view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
+                                // a text line's height, between two pixels
+                                let h = 20.0 + (row.line % 7) as f32 * 0.13;
+                                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.max_rect().width(), h), egui::Sense::hover());
+                                if painted && row.line == scroll_to.unwrap_or(119) {
+                                    watched = Some(rect.top());
+                                }
+                            });
+                        });
+                });
+                tops.push(watched);
+            }
+            assert!(view.unmeasured == 0, "every row measured within the frames");
+            // (from the second frame: the first brings the row in sight)
+            let settled = tops[2];
+            assert!(settled.is_some());
+            assert!(tops[2..].iter().all(|t| *t == settled), "{scroll_to:?}: {tops:?}");
+        }
+        measure_rows_per_frame(None);
+    }
+
+    /// Away from the end, a width that changes every few frames (a window
+    /// dragged across fractional pixels, or resized) leaves the reader's
+    /// rows on their pixels while the rows are measured again a few per
+    /// frame. The rows not measured since the last width fell back to rough
+    /// guesses and the history scrolled up and down under the reader
+    /// (#6074, #5807).
+    #[test]
+    fn a_width_that_flickers_away_from_the_end_keeps_the_reader_in_place() {
+        measure_rows_per_frame(Some(2));
+        let lines: VecDeque<ChatLine> = (0..150).map(|i| line("Jane", &format!("line {i}"), i * 600)).collect();
+        let clock = LineClock::default();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut view = View::default();
+        view.scroll_to(80);
+        let mut tops = Vec::new();
+        for frame in 0..120 {
+            // settled at 400 first, then a point off every third frame
+            let width = if frame >= 60 && frame % 3 == 0 { 399.0 } else { 400.0 };
+            let mut watched = None;
+            frames.run(Vec::new(), |ui| {
+                ui.set_max_width(width);
+                crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), "flicker")
+                    .stick_to_bottom(true)
+                    .animated(false)
+                    .auto_shrink([false, false])
+                    .max_height(300.0)
+                    .min_scrolled_height(300.0)
+                    .show_viewport(ui, |ui, viewport| {
+                        let source = Source {
+                            lines: &lines,
+                            clock,
+                            filter: "",
+                            find: "",
+                            layout: Layout::Classic,
+                            first_unread: None,
+                            blocked: Blocked::default(),
+                        };
+                        view.sync(&source, width);
+                        view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
+                            // far from the rough estimate, the same at both widths
+                            let h = 44.0 + (row.line % 5) as f32 * 3.0;
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.max_rect().width(), h), egui::Sense::hover());
+                            if painted && row.line == 80 {
+                                watched = Some(rect.top());
+                            }
+                        });
+                    });
+            });
+            tops.push(watched);
+        }
+        measure_rows_per_frame(None);
+        let settled = tops[59];
+        assert!(settled.is_some(), "{tops:?}");
+        assert!(tops[59..].iter().all(|t| *t == settled), "{tops:?}");
+    }
+
     /// Away from the end, the view says how far it is and counts the lines
     /// that came in since; the offset `latest.rs` sets past the end brings
     /// it back, where it follows new lines again (#558).
@@ -1058,7 +1571,7 @@ mod tests {
         let mut frame = |view: &mut View, lines: &VecDeque<ChatLine>, clock: LineClock, jump: bool| {
             frames.run(Vec::new(), |ui| {
                 ui.set_max_width(400.0);
-                let out = crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), "latest")
+                let out = crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), "latest")
                     .stick_to_bottom(true)
                     .animated(false)
                     .auto_shrink([false, false])
@@ -1072,6 +1585,7 @@ mod tests {
                             find: "",
                             layout: Layout::Aurora,
                             first_unread: None,
+                            blocked: Blocked::default(),
                         };
                         view.sync(&source, 400.0);
                         view.show(ui, viewport, clock.first, &mut |ui, _, _| {
@@ -1118,5 +1632,111 @@ mod tests {
         }
         assert_eq!(view.below(), 0.0);
         assert_eq!(view.arrived(clock.first, |_| true), 0);
+    }
+
+    /// A conversation at its end stays exactly there, frame by frame, while
+    /// its room and its content change together (#4197). A reader leaving
+    /// the end a fraction of a point at a time (a slow wheel) still leaves
+    /// it.
+    #[test]
+    fn the_end_is_followed_as_the_room_changes_and_left_by_a_slow_wheel() {
+        const ROW: f32 = 20.3;
+        let mut lines: VecDeque<ChatLine> = (0..60).map(|i| line("Jane", &format!("line {i}"), i)).collect();
+        let mut clock = LineClock::default();
+        let mut view = View::default();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        // one frame, with the wheel turned `up` points: how far the last
+        // row's bottom is under the area's, and the offset
+        let mut frame = |view: &mut View, lines: &VecDeque<ChatLine>, clock: LineClock, room: f32, up: f32| {
+            let mut last = None;
+            let mut offset = 0.0;
+            // (a real wheel: an offset set from outside leaves egui stuck to
+            // the end, which it goes back to)
+            let mut events = vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0))];
+            if up > 0.0 {
+                events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, up),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Default::default(),
+                });
+            }
+            frames.run(events, |ui| {
+                ui.set_max_width(400.0);
+                let out = crate::ui::scroll_area::ScrollArea::vertical()
+                    .id_salt("room")
+                    .stick_to_bottom(true)
+                    .animated(false)
+                    .auto_shrink([false, false])
+                    .max_height(room)
+                    .min_scrolled_height(room)
+                    .show_viewport(ui, |ui, viewport| {
+                        let source = Source {
+                            lines,
+                            clock,
+                            filter: "",
+                            find: "",
+                            layout: Layout::Classic,
+                            first_unread: None,
+                            blocked: Blocked::default(),
+                        };
+                        view.sync(&source, 380.0);
+                        view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.max_rect().width(), ROW), egui::Sense::hover());
+                            if painted && row.line + 1 == lines.len() {
+                                last = Some(rect.bottom() + GAP);
+                            }
+                        });
+                    });
+                offset = out.state.unclamped_offset().y;
+                last = last.map(|y| y - out.inner_rect.bottom());
+            });
+            (last, offset)
+        };
+        for _ in 0..3 {
+            frame(&mut view, &lines, clock, 300.0, 0.0);
+        }
+        let rooms = [300.0, 297.2, 300.0, 240.0, 240.0, 310.5, 180.0, 300.0];
+        for (i, room) in rooms.into_iter().chain(rooms).enumerate() {
+            // (the second time round, no line comes)
+            if i < rooms.len() {
+                lines.push_back(line("Bob", "new", 100 + i as u64));
+                clock.pushed_back();
+            }
+            let (last, _) = frame(&mut view, &lines, clock, room, 0.0);
+            let last = last.unwrap_or_else(|| panic!("step {i}: the last line is in sight"));
+            assert!(last.abs() <= 1.0, "step {i}: the last line ends {last} under the room");
+            assert_eq!(view.below(), 0.0, "step {i}");
+        }
+        let (_, end) = frame(&mut view, &lines, clock, 300.0, 0.0);
+        // (where the last row is drawn, before it snaps to the pixels)
+        let drawn = |view: &View| view.positions.last().expect("a row in sight").1;
+        let mut before = drawn(&view);
+        for step in 0..6 {
+            let (_, offset) = frame(&mut view, &lines, clock, 300.0, 0.4);
+            assert!(offset < end, "step {step}: the wheel is not undone ({offset}, the end is {end})");
+            let now = drawn(&view);
+            assert!(
+                (-0.01..=0.45).contains(&(now - before)),
+                "step {step}: the rows jumped by {}",
+                now - before
+            );
+            before = now;
+            if step == 1 {
+                // (still within a point of the end as the room shrinks)
+                frame(&mut view, &lines, clock, 299.0, 0.0);
+                frame(&mut view, &lines, clock, 300.0, 0.0);
+                before = drawn(&view);
+            }
+        }
+        assert!(view.below() > 1.0, "the slow wheel left the end: {}", view.below());
+        let (_, held) = frame(&mut view, &lines, clock, 300.0, 0.0);
+        lines.push_back(line("Bob", "after", 200));
+        clock.pushed_back();
+        for room in [260.0, 300.0] {
+            assert_eq!(frame(&mut view, &lines, clock, room, 0.0).1, held, "scrolled up, it stays");
+        }
+        assert_eq!(view.arrived(clock.first, |_| true), 1);
     }
 }

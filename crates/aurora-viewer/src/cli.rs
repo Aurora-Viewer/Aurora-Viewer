@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/cmd_line.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llloginhandler.cpp, newview/llloginhandler.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Command-line arguments. Most test switches are environment variables
 //! (`AURORA_DEMO`, `AURORA_CAPTURE`...: see the README); the command line
 //! carries what identifies one running instance, and where and as whom it
@@ -27,12 +41,25 @@ pub struct Cli {
     /// argument. Like the Legacy Viewer's `last_option`, nothing after it is
     /// read: a link opened from a web page cannot slip other options in.
     pub url: Option<String>,
-    /// `--login <first> <last> <password>` (UserLoginInfoCmdLine), taken
-    /// once by the login screen (`take_login`) and not kept after.
+    /// `--login <first> <last>` (UserLoginInfoCmdLine without its password),
+    /// taken once by the login screen (`take_login`).
     login: Mutex<Option<Login>>,
     /// `--uninstall`: remove what the viewer registered on this computer,
     /// print what it did and exit, without a window (`uninstall.rs`).
     pub uninstall: bool,
+    /// `--packaged`: what `AURORA_PACKAGED=1` says (`updater::packaged`),
+    /// for the link entry a packaged viewer registers (`url_scheme.rs`): a
+    /// link opened while Aurora is closed starts the executable, not the
+    /// package's launcher that sets the variable.
+    pub packaged: bool,
+    /// `--safe`: start with the safe graphics (the Potato level), the
+    /// settings before kept aside for the login screen to offer back
+    /// (`app/safe_graphics.rs`): a way out of graphics that leave the window
+    /// black, which reinstalling does not reset. The Second Life viewer,
+    /// Firestorm and Alchemy list `--safe` (SafeMode, app_settings/
+    /// cmd_line.xml) for their "safe" feature mask (`LLFeatureManager::
+    /// setSafe`), which none of them calls today.
+    pub safe: bool,
     help: bool,
     version: bool,
 }
@@ -49,24 +76,16 @@ pub enum Grid {
 }
 
 /// `--login`: the account to log in with as soon as the login screen opens
-/// (LLLoginHandler::loadSavedUserLoginInfo, AutoLogin).
-#[derive(Clone, PartialEq)]
+/// (LLLoginHandler::loadSavedUserLoginInfo, AutoLogin). Stricter than the
+/// Legacy Viewer, which also takes the password here: Aurora never reads one
+/// from the command line, the remembered password is the only one used.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Login {
     pub first: String,
     pub last: String,
-    pub password: String,
 }
 
-impl std::fmt::Debug for Login {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Login")
-            .field("first", &self.first)
-            .field("last", &self.last)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The `--login` account, once: the password is not kept after.
+/// The `--login` account, once.
 pub fn take_login() -> Option<Login> {
     get().login.lock().ok()?.take()
 }
@@ -83,7 +102,7 @@ pub fn get() -> &'static Cli {
                 .map(|(code, _)| code)
                 .collect::<Vec<_>>()
                 .join(", ");
-            println!("{}", aurora_i18n::tr!("cli-help", languages = languages));
+            println!("{}", aurora_i18n::tr!("cli-usage-text", languages = languages));
             std::process::exit(0);
         }
         if cli.version {
@@ -116,6 +135,10 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
             cli.title = args.next();
         } else if a == "--vr" {
             cli.vr = true;
+        } else if a == "--packaged" {
+            cli.packaged = true;
+        } else if a == "--safe" {
+            cli.safe = true;
         } else if let Some(mode) = a.strip_prefix("--vr-mode=") {
             cli.vr_mode = match mode {
                 "avatar" => crate::camera::VrView::Avatar,
@@ -135,18 +158,24 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
         } else if a == "--loginuri" {
             cli.grid = args.next().as_deref().and_then(parse_login_uri);
         } else if a == "--login" {
-            let mut tokens = (&mut args).take(3).collect::<Vec<_>>();
-            if tokens.len() == 3 && tokens.iter().all(|t| !t.trim().is_empty()) {
-                let password = tokens.pop().unwrap_or_default();
+            let mut tokens = (&mut args).take(2).collect::<Vec<_>>();
+            if tokens.len() == 2 && tokens.iter().all(|t| !t.trim().is_empty()) {
                 let last = tokens.pop().unwrap_or_default();
                 let first = tokens.pop().unwrap_or_default();
                 cli.login = Mutex::new(Some(Login {
                     first: first.trim().to_owned(),
                     last: last.trim().to_owned(),
-                    password,
                 }));
+                // The Legacy Viewer's third value, the password: a password
+                // on the command line shows in the process list, the shell
+                // history and launcher logs, so it is read past and dropped,
+                // never stored. A startup SLURL or an option is not one.
+                if args.peek().is_some_and(|next| is_legacy_password(next)) {
+                    args.next();
+                    eprintln!("{}", aurora_i18n::tr!("cli-login-password-ignored"));
+                }
             } else {
-                eprintln!("{}", aurora_i18n::tr!("cli-login-requires-three-values"));
+                eprintln!("{}", aurora_i18n::tr!("cli-login-requires-two-values"));
             }
         } else if let Some(v) = a.strip_prefix("--url=") {
             cli.url = Some(v.to_owned());
@@ -164,6 +193,14 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
     cli.language = cli.language.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
     cli.url = cli.url.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty());
     cli
+}
+
+/// The value after `--login <first> <last>` that the Legacy Viewer reads as
+/// the password: anything that is neither an option nor a startup SLURL (a
+/// link has a scheme, `secondlife:` or `hop:` included).
+fn is_legacy_password(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    !value.starts_with('-') && !lower.contains("://") && !lower.starts_with("secondlife:") && !lower.starts_with("hop:")
 }
 
 /// `--grid`: the names the Legacy Viewer's grid manager knows for the two
@@ -340,6 +377,18 @@ mod tests {
     }
 
     #[test]
+    fn packaged_is_a_flag_and_a_link_cannot_carry_it() {
+        assert!(parse(["--packaged", "-url", "secondlife://Region/1/2/3"].into_iter().map(String::from)).packaged);
+        assert!(parse(["--safe", "--title", "T"].into_iter().map(String::from)).safe);
+        assert!(!parse(["--title", "T"].into_iter().map(String::from)).safe);
+        // after a link, nothing is read
+        assert!(!parse(["-url", "secondlife://Region/1/2/3", "--safe"].into_iter().map(String::from)).safe);
+        let cli = parse(["-url", "secondlife://Region/1/2/3", "--packaged"].into_iter().map(String::from));
+        assert!(!cli.packaged);
+        assert!(!parse(std::iter::empty()).packaged);
+    }
+
+    #[test]
     fn language_forms_and_help_preserve_the_process_override() {
         for arguments in [
             vec!["--language", "en"],
@@ -357,26 +406,27 @@ mod tests {
 
     #[test]
     fn title_ends_with_the_build_profile() {
-        let language = aurora_i18n::language();
+        let title_with = |title: Option<&str>, profile: &str, version: &str| {
+            super::title_with(aurora_i18n::language(), title, profile, version).render(None)
+        };
+        // the catalogue's own words: a language may join the name, the
+        // version and the title another way than " - " (Japanese does), and
+        // translate "Debug"
+        let named = |version: &str, title: &str| aurora_i18n::tr!("cli-aurora-viewer-2", version = version, t = title);
+        let plain = |version: &str| aurora_i18n::tr!("cli-aurora-viewer", version = version);
         assert_eq!(
-            title_with(language, Some("Test ombres"), "debug", "0.2.0").render(None),
-            aurora_i18n::tr!("cli-aurora-viewer", version = "0.2.0 - Test ombres (Dev)").as_str()
+            title_with(Some("Test ombres"), "debug", "0.2.0"),
+            format!("{} (Dev)", named("0.2.0", "Test ombres"))
         );
+        assert_eq!(title_with(None, "release", "0.2.0"), format!("{} (Release)", plain("0.2.0")));
         assert_eq!(
-            title_with(language, None, "release", "0.2.0").render(None),
-            aurora_i18n::tr!("cli-aurora-viewer", version = "0.2.0 (Release)").as_str()
+            title_with(None, "debugging", "0.2.0"),
+            format!("{} ({})", plain("0.2.0"), aurora_i18n::tr!("common-debug"))
         );
+        assert_eq!(title_with(Some("X"), "unknown", "0.2.0"), named("0.2.0", "X"));
         assert_eq!(
-            title_with(language, None, "debugging", "0.2.0").render(None),
-            aurora_i18n::tr!("cli-aurora-viewer", version = "0.2.0 (Debug)").as_str()
-        );
-        assert_eq!(
-            title_with(language, Some("X"), "unknown", "0.2.0").render(None),
-            aurora_i18n::tr!("cli-aurora-viewer", version = "0.2.0 - X").as_str()
-        );
-        assert_eq!(
-            title_with(language, None, "debug", "0.2.0+7.gabcdef123").render(None),
-            aurora_i18n::tr!("cli-aurora-viewer", version = "0.2.0+7.gabcdef123 (Dev)").as_str()
+            title_with(None, "debug", "0.2.0+7.gabcdef123"),
+            format!("{} (Dev)", plain("0.2.0+7.gabcdef123"))
         );
     }
 
@@ -432,14 +482,32 @@ mod tests {
     }
 
     #[test]
-    fn login_takes_three_values_and_hides_the_password() {
-        let cli = args(&["--login", "Synthetic", "Resident", "not-a-password", "--title", "T"]);
-        let login = cli.login.lock().expect("login").take().expect("three values");
+    fn login_takes_two_values() {
+        let cli = args(&["--login", "Synthetic", "Resident", "--title", "T"]);
+        let login = cli.login.lock().expect("login").take().expect("two values");
         assert_eq!((login.first.as_str(), login.last.as_str()), ("Synthetic", "Resident"));
-        assert_eq!(login.password, "not-a-password");
+        assert_eq!(cli.title.as_deref(), Some("T"));
+        assert!(args(&["--login", "Synthetic"]).login.lock().expect("login").is_none());
+    }
+
+    #[test]
+    fn login_drops_a_legacy_password_value() {
+        // the Legacy Viewer's form: the third value is read past, never kept
+        let cli = args(&["--login", "Synthetic", "Resident", "not-a-password", "--title", "T"]);
+        let login = cli.login.lock().expect("login").take().expect("two values");
         assert!(!format!("{login:?}").contains("not-a-password"));
         assert_eq!(cli.title.as_deref(), Some("T"));
-        assert!(args(&["--login", "Synthetic", "Resident"]).login.lock().expect("login").is_none());
+        assert_eq!(cli.url, None);
+        // a startup SLURL after the account is still the SLURL
+        let url = "secondlife://Aurora%20D%C3%A9mo/12/34/56";
+        assert_eq!(args(&["--login", "Synthetic", "Resident", url]).url.as_deref(), Some(url));
+        let hop = "hop://grid.example/a/1/2/3";
+        assert_eq!(args(&["--login", "Synthetic", "Resident", hop]).url.as_deref(), Some(hop));
+        // an option is not a password
+        assert_eq!(
+            args(&["--login", "Synthetic", "Resident", "--grid", "aditi"]).grid,
+            Some(Grid::SecondLifeBeta)
+        );
     }
 
     #[test]

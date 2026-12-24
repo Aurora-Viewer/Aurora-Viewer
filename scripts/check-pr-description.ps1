@@ -27,7 +27,12 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/tools/pr-description.ps1"
 
 if ($BodyFile) {
-    $problems = @(Get-PrDescriptionProblems ([IO.File]::ReadAllText($BodyFile)))
+    # A relative path is taken from PowerShell's location: .NET would read it
+    # from the process's directory, which Set-Location does not move, and
+    # check the file of another folder.
+    $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BodyFile)
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Description file not found: $path" }
+    $problems = @(Get-PrDescriptionProblems ([IO.File]::ReadAllText($path)))
     if (-not $problems.Count) { Write-Host 'The description is complete.'; exit 0 }
     Write-Host 'The description misses:'
     $problems | ForEach-Object { Write-Host "- $_" }
@@ -80,7 +85,7 @@ function Update-Pr([int]$Number, [bool]$MayClose) {
     if ($data.state -ne 'open') { Write-Host "#${Number}: $($data.state), nothing to do."; return }
     if ($data.user.type -eq 'Bot') { Write-Host "#${Number}: opened by $($data.user.login), not checked."; return }
     if ($data.draft) { Write-Host "#${Number}: draft, checked once it is ready for review."; return }
-    $problems = @(Get-PrDescriptionProblems ([string]$data.body))
+    $problems = @(Get-PrDescriptionProblems ([string]$data.body) (Test-PrTestStepsDue $data.created_at))
     $comment = Get-CheckComment $Number
     if (-not $problems.Count) {
         if ($comment) { Invoke-Gh api -X DELETE "repos/$repo/issues/comments/$($comment.id)" | Out-Null }

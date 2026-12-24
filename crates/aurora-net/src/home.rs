@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, llmessage/llregionflags.h,
+//   newview/llstartup.h, newview/llviewermessage.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! World › Set Home to Here: the `HomeLocation` capability and its UDP
 //! fallback, as LLAgent::setStartPosition / setStartPositionSuccess send and
 //! read them (indra/newview/llagent.cpp, originally LGPL 2.1), and the
@@ -230,7 +242,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_capability_is_posted_and_its_answers_and_errors_read() {
-        let http = reqwest::Client::new();
+        let http = crate::test_http_client();
         let kept = llsd_map! {
             "success" => true,
             "HomeLocation" => llsd_map! { "LocationPos" => llsd_map! { "X" => 128, "Y" => 64, "Z" => 25 } },

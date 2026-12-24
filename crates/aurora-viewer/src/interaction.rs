@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/indra_constants.h, llprimitive/llprimitive.h,
+//   newview/llfloaterbuy.cpp, newview/llfloaterbuy.h,
+//   newview/llfloaterbuycontents.cpp, newview/llfloaterbuycontents.h,
+//   newview/llfloaterpay.cpp, newview/llfloaterpay.h,
+//   newview/llfolderviewmodelinventory.cpp,
+//   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/llstatusbar.cpp,
+//   newview/lltoolgrab.cpp, newview/lltoolpie.cpp, newview/lltoolpie.h,
+//   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llvovolume.cpp, newview/llvovolume.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, FIRE-16812, last amount
+//     paid kept)
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Port of LLToolPie::final_click_action / cursorFromObject / handleLeftClickPick
 //! (Firestorm indra/newview/lltoolpie.cpp, originally LGPL 2.1).
 
@@ -39,7 +64,7 @@ pub mod code {
     pub const IGNORE: u8 = 9;
 }
 
-fn root(world: &World, idx: usize) -> Option<(usize, bool)> {
+pub(crate) fn root(world: &World, idx: usize) -> Option<(usize, bool)> {
     let mut current = idx;
     for _ in 0..64 {
         let o = world.objects.get(current)?;
@@ -231,11 +256,13 @@ pub fn menu_target(world: &World, idx: usize, action: Action) -> Option<Target> 
     })
 }
 
-/// LLViewerObject::allowOpen: task inventory must be nonempty and editable.
+/// LLViewerObject::allowOpen: task inventory must be nonempty and editable,
+/// and with RLVa the object one that may be edited (RlvActions::canEdit).
 pub fn allow_open(world: &World, idx: usize) -> bool {
     root(world, idx)
         .and_then(|(i, _)| world.objects.get(i))
         .is_some_and(|o| o.update_flags & (1 << 11) == 0 && o.update_flags & ((1 << 5) | (1 << 2)) != 0)
+        && world.rlva_can_edit(idx)
 }
 
 pub fn cursor_action(world: &World, idx: usize, props: &HashMap<Uuid, ObjectProps>) -> Option<Action> {
@@ -270,6 +297,11 @@ pub struct Interactions {
     pub props: HashMap<Uuid, ObjectProps>,
     requested: HashMap<Uuid, Instant>,
     pub dialog: Option<Dialog>,
+    /// The dialog of the payment to an object just made, kept at hand: the
+    /// terminal of the Aurora look shows it accepted for a moment before
+    /// its window closes by itself (`ui::pay::PayUi::show_object`). Whoever
+    /// does not show it clears it.
+    pub paid: Option<Dialog>,
     pub contents: Option<Contents>,
     pub held: Option<Held>,
     pub media_url: Option<String>,
@@ -288,6 +320,9 @@ pub struct Held {
     pub target: Target,
     pub offset: glam::Vec3,
     pub position: glam::Vec3,
+    /// Camera-relative virtual point used by nonphysical grabs. `position`
+    /// is the current global point sent through the object's region frame.
+    pub grab_motion: Option<GrabMotion>,
     pub surface: aurora_net::TouchSurface,
     /// The surface was read from the faces the GPU drew (a rigged mesh, a
     /// worn mesh, a worn prim with an action: scene/drawn.rs): the CPU
@@ -305,6 +340,56 @@ pub struct Held {
     pub cursor: (f32, f32),
     pub last: Instant,
     pub physical: bool,
+}
+
+/// Camera-relative grab point from LLToolGrabBase::startGrab and
+/// handleHoverNonPhysical (indra/newview/lltoolgrab.cpp). It is virtual:
+/// moving it updates GrabPosition, never the object's transform.
+#[derive(Debug, Clone, Copy)]
+pub struct GrabMotion {
+    hidden_offset: glam::Vec3,
+    cursor: (f32, f32),
+}
+
+impl GrabMotion {
+    pub fn new(position: glam::Vec3, camera: glam::Vec3, cursor: (f32, f32)) -> Self {
+        Self {
+            hidden_offset: position - camera,
+            cursor,
+        }
+    }
+
+    /// Returns the virtual global point. Cursor deltas use logical pixels;
+    /// camera movement is included even with a stationary cursor.
+    pub fn update(
+        &mut self,
+        cursor: (f32, f32),
+        camera: glam::Vec3,
+        forward: glam::Vec3,
+        vertical: bool,
+        pixels_per_point: f32,
+    ) -> glam::Vec3 {
+        let left = glam::Vec3::Z.cross(forward).normalize_or(glam::Vec3::Y);
+        let up = forward.cross(left).normalize_or(glam::Vec3::Z);
+        let y_axis = if vertical {
+            up
+        } else {
+            left.cross(glam::Vec3::Z).normalize_or(glam::Vec3::X)
+        };
+        let scale = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+            pixels_per_point
+        } else {
+            1.0
+        };
+        let dx = (cursor.0 - self.cursor.0) / scale;
+        let dy = (self.cursor.1 - cursor.1) / scale;
+        if forward.is_finite() && left.is_finite() && y_axis.is_finite() {
+            self.hidden_offset += (left * -dx + y_axis * dy) * 0.0075;
+        }
+        self.cursor = cursor;
+        let point = camera + self.hidden_offset;
+        if point.is_finite() { point } else { camera }
+    }
 }
 
 impl Interactions {
@@ -355,6 +440,7 @@ impl Interactions {
     }
 
     pub fn open(&mut self, target: Target) -> Vec<NetCommand> {
+        self.paid = None;
         self.dialog = Some(Dialog {
             target,
             props: None,
@@ -506,7 +592,10 @@ impl Interactions {
                 description: p.name.clone(),
             }
         };
-        self.dialog = None;
+        // the dialog of a payment stays at hand for the terminal of the
+        // Aurora look (`paid`); a purchase's is done with
+        let done = self.dialog.take();
+        self.paid = done.filter(|d| d.target.action == Action::Pay);
         Some(out)
     }
 }
@@ -590,7 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn world_click_other_residents_attachment_needs_touch_but_no_edit_rights() {
+    fn world_click_other_residents_attachment_needs_touch_and_edits_nothing() {
         let mut w = world();
         let (wearer, owner) = w
             .objects
@@ -612,7 +701,9 @@ mod tests {
             assert_eq!(result.clicked, picked.key);
             assert_eq!(result.key, picked.key, "ObjectGrab and ObjectDeGrab address the clicked prim");
             assert_eq!(result.root, crate::demo::action_id(971));
-            assert!(!crate::build::selectable(&w, idx));
+            // selectable to look at, as in the Legacy Viewer, never to change
+            assert!(crate::build::selectable(&w, idx));
+            assert!(crate::build::worn_by_other(&w, idx));
         }
         w.objects.get_mut(root_idx).unwrap().update_flags = 0;
         assert!(target(&w, child_idx, &props).is_none());

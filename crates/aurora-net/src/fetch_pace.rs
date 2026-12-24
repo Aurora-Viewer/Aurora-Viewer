@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcorehttp/_httppolicy.cpp, newview/llappcorehttp.cpp,
+//   newview/llappcorehttp.h
+//     Copyright (C) 2012-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! How many asset requests the fetcher keeps under way at once
 //! (`fetch.rs`): a limit that follows the link instead of a fixed number.
 //!
@@ -23,6 +35,7 @@
 //!   a transport error;
 //! - never below the 24 of before, never above `MAX`.
 //!
+//! The user's own number (`AssetConnections::Custom`) replaces it, and
 //! `AURORA_FETCH_SLOTS=<n>` fixes it for a launch, to compare.
 
 use std::time::{Duration, Instant};
@@ -79,7 +92,7 @@ pub struct Pace {
 }
 
 impl Pace {
-    /// Adaptive, or fixed at `fixed` (`AURORA_FETCH_SLOTS`).
+    /// Adaptive, or fixed at `fixed`.
     pub fn new(fixed: Option<usize>, now: Instant) -> Pace {
         let (min, max) = match fixed {
             Some(n) => (n, n),

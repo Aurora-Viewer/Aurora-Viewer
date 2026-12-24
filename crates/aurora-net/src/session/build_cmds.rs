@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpreviewscript.cpp, newview/llpreviewscript.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/lltoolgrab.cpp,
+//   newview/lltoolgrab.h, newview/llviewermenu.cpp, newview/llviewermenu.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Sending the build tool commands (see `crate::build`), each to the
 //! simulator of the region the objects / land belong to.
 
@@ -8,6 +23,9 @@ use aurora_llsd::Llsd;
 use aurora_msg::msgs::{self, *};
 use aurora_msg::{IncomingPacket, Msg, field_str, str_field};
 use std::ops::Range;
+
+/// The capability of LLViewerObject::createInventoryItem.
+const CREATE_TASK_ITEM: &str = "CreateTaskInventoryItem";
 
 /// Most objects per message (LLSelectMgr::sendListToRegions MAX_OBJECTS_PER_PACKET).
 pub(super) const MAX_PER_PACKET: usize = 254;
@@ -414,12 +432,17 @@ impl Session<'_> {
     fn on_build_more(&mut self, c: BuildCmd) {
         let (agent_id, session_id) = (self.agent_id(), self.session_id());
         let Some(addr) = build_handle(&c).and_then(|h| self.sim_for_handle(h)) else {
-            if let BuildCmd::Cap { tag, cap, .. } = c {
+            let failed = match c {
+                BuildCmd::Cap { tag, cap, .. } => Some((tag, cap)),
+                BuildCmd::CreateTaskItem { tag, .. } => Some((tag, CREATE_TASK_ITEM.to_owned())),
+                _ => None,
+            };
+            if let Some((tag, cap)) = failed {
                 emit(
                     self.sh,
                     NetEvent::CapReply {
                         tag,
-                        result: Err(aurora_i18n::tr!("session-build-cmds-no-region", cap = cap.to_string())),
+                        result: Err(aurora_i18n::tr!("session-build-cmds-no-region", cap = cap)),
                     },
                 );
             }
@@ -428,7 +451,10 @@ impl Session<'_> {
         match c {
             BuildCmd::RezInventory(rez) => {
                 if rez.ray_start.is_finite() && rez.ray_end.is_finite() {
-                    self.send(addr, &rez.message(agent_id, session_id), true);
+                    match rez.notecard {
+                        Some(from) => self.send(addr, &rez.notecard_message(agent_id, session_id, from), true),
+                        None => self.send(addr, &rez.message(agent_id, session_id), true),
+                    }
                 }
             }
             BuildCmd::SetPhysicsParams {
@@ -478,6 +504,32 @@ impl Session<'_> {
                         .collect();
                     self.send(addr, &m, true);
                 }
+            }
+            BuildCmd::SetNewObjectNextOwner {
+                local_id,
+                modify,
+                copy,
+                transfer,
+                ..
+            } => {
+                let mut m = ObjectPermissions::default();
+                m.agent_data.agent_id = agent_id;
+                m.agent_data.session_id = session_id;
+                m.header_data.override_ = false;
+                m.object_data = [
+                    (modify, crate::build::perm::MODIFY),
+                    (copy, crate::build::perm::COPY),
+                    (transfer, crate::build::perm::TRANSFER),
+                ]
+                .into_iter()
+                .map(|(set, mask)| object_permissions::ObjectData {
+                    object_local_id: local_id,
+                    field: crate::build::perm_field::NEXT_OWNER,
+                    set: set as u8,
+                    mask,
+                })
+                .collect();
+                self.send(addr, &m, true);
             }
             BuildCmd::SetGroup { local_ids, group_id, .. } => {
                 for chunk in local_ids.chunks(MAX_PER_PACKET) {
@@ -597,7 +649,8 @@ impl Session<'_> {
                 m.agent_data.agent_id = agent_id;
                 m.agent_data.session_id = session_id;
                 m.object_data.object_id = object_id;
-                self.send(addr, &m, true);
+                // unreliable, as LLToolGrab::startSpin (lltoolgrab.cpp)
+                self.send(addr, &m, false);
             }
             BuildCmd::SpinUpdate { object_id, rotation, .. } => {
                 let mut m = ObjectSpinUpdate::default();
@@ -612,7 +665,8 @@ impl Session<'_> {
                 m.agent_data.agent_id = agent_id;
                 m.agent_data.session_id = session_id;
                 m.object_data.object_id = object_id;
-                self.send(addr, &m, true);
+                // unreliable, as LLToolGrab::stopSpin
+                self.send(addr, &m, false);
             }
             BuildCmd::DuplicateOnRay {
                 local_ids,
@@ -831,6 +885,17 @@ impl Session<'_> {
                 m.script.item_id = item_id;
                 self.send(addr, &m, true);
             }
+            BuildCmd::CreateTaskItem { handle, item, tag } => {
+                // an LLSD POST, answered like the other region capabilities
+                let body = crate::task_inventory::create_item_body(&item);
+                self.on_build_more(BuildCmd::Cap {
+                    handle,
+                    cap: CREATE_TASK_ITEM.into(),
+                    put: false,
+                    body,
+                    tag,
+                });
+            }
             BuildCmd::Cap { cap, put, body, tag, .. } => {
                 let url = self.sims.get(&addr).and_then(|s| s.caps.get(&cap).cloned());
                 let Some(url) = url else {
@@ -934,6 +999,7 @@ fn build_handle(c: &BuildCmd) -> Option<crate::types::RegionHandle> {
         BuildCmd::RezInventory(rez) => rez.handle,
         BuildCmd::SetPhysicsParams { handle, .. }
         | BuildCmd::SetPermissions { handle, .. }
+        | BuildCmd::SetNewObjectNextOwner { handle, .. }
         | BuildCmd::SetGroup { handle, .. }
         | BuildCmd::SetOwner { handle, .. }
         | BuildCmd::SetSaleInfo { handle, .. }
@@ -955,6 +1021,7 @@ fn build_handle(c: &BuildCmd) -> Option<crate::types::RegionHandle> {
         | BuildCmd::MoveTaskInventory { handle, .. }
         | BuildCmd::UpdateTaskInventory { handle, .. }
         | BuildCmd::RezScript { handle, .. }
+        | BuildCmd::CreateTaskItem { handle, .. }
         | BuildCmd::ScriptReset { handle, .. }
         | BuildCmd::SetScriptRunning { handle, .. }
         | BuildCmd::GetScriptRunning { handle, .. }
@@ -984,6 +1051,7 @@ pub(super) fn parse_properties(m: &msgs::ObjectProperties) -> Vec<ObjectProps> {
             sale_price: b.sale_price,
             category: b.category,
             inventory_serial: b.inventory_serial,
+            item_id: b.item_id,
             folder_id: b.folder_id,
             from_task_id: b.from_task_id,
             name: field_str(&b.name),

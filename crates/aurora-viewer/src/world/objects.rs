@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lldrawable.cpp, newview/lldrawable.h, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llviewertextureanim.cpp,
+//   newview/llviewertextureanim.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/pipeline.cpp, llmath/xform.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, accented objects on the map)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Object store: every prim, mesh and avatar known to the viewer.
 
 use super::edit_echo::{SentEdits, Transform};
@@ -27,6 +44,16 @@ pub const CARRIED_LOCAL_ID: u32 = u32::MAX;
 /// Private namespace for render-only Blender attachments, never a grid handle.
 pub const PREVIEW_REGION: RegionHandle = u64::MAX;
 
+/// Parent chains longer than this are cut: a guard against malformed or
+/// cyclic data, not a real linkset depth (a linkset is flat).
+pub const MAX_PARENT_DEPTH: u8 = 16;
+
+/// Every texture entry of a prim in a `blinn_phong_faces` mask.
+#[cfg(test)]
+const ALL_TES: u64 = (1u64 << aurora_prim::te::MAX_TES) - 1;
+
+#[cfg(test)]
+mod identity_tests;
 mod local_appearance;
 pub use local_appearance::{LocalAppearance, LocalTextureSlot};
 mod local_duplicates;
@@ -38,10 +65,22 @@ pub struct RenderState {
     /// Client-only local mesh preview; server volume/scale remain authoritative.
     pub local_volume: Option<Box<VolumeParams>>,
     pub local_scale: Option<Vec3>,
+    /// Natural dimensions of a centered static assembly fitted uniformly to
+    /// this prim. Re-evaluated against damped size, never sent to the simulator.
+    pub local_fit: Option<Vec3>,
     /// None applies to all faces, Some(face) overrides that face only.
     pub local_appearance: HashMap<Option<u8>, LocalAppearance>,
-    /// Temporary material-inspector display mode; no simulator state changes.
-    pub blinn_phong_preview: bool,
+    /// A local mesh preview's own look, per face (a local material each,
+    /// `Entry::local_mesh_materials`), under any local appearance dropped
+    /// on the prim.
+    pub local_mesh_materials: Option<std::sync::Arc<[Option<Uuid>]>>,
+    /// Temporary material-inspector display mode, one bit per face (no
+    /// simulator state changes). The Blinn-Phong tab hides only the faces it
+    /// edits, so the PBR faces of the same prim keep rendering (#4467).
+    pub blinn_phong_faces: u64,
+    /// A floating root drawn riding the wind's sea (scene/water_ride.rs):
+    /// placed every frame while it does, as what moves by itself.
+    pub rides_water: bool,
     /// Geometry cache key currently bound (and its LOD).
     pub geom: Option<crate::scene::GeomKey>,
     /// Geometry requested but not ready yet.
@@ -51,6 +90,8 @@ pub struct RenderState {
     /// Texture handles held by this object (for refcounting).
     pub textures: Vec<Uuid>,
     pub needs_records: bool,
+    /// Only the Ignore Object bit of existing draw records needs an update.
+    pub click_pick_dirty: bool,
     pub lod: u8,
     pub last_lod_check: u32,
     /// World bounds (render space): center, radius.
@@ -130,6 +171,9 @@ pub struct Object {
     /// Clock of its region when the simulator last reported its motion
     /// (`ObjectStore::motion_time`); NaN until the store has stamped it.
     motion_time: f64,
+    /// Client-side turn accumulated before the last motion report. The
+    /// simulator's base angle remains in `rotation` for edits and reports.
+    angular_rotation: Quat,
     /// The last report put it elsewhere than where it was drawn: the gap
     /// fades instead of showing at once (motion.rs).
     correction: Option<Correction>,
@@ -190,14 +234,39 @@ impl Object {
         }
         value
     }
+    /// Whether the material inspector shows this face in Blinn-Phong. The
+    /// bits follow the faces the tab edits, so a Blinn-Phong face of a mixed
+    /// prim no longer hides the prim's PBR faces (#4467).
+    pub fn is_blinn_phong_preview(&self, face: usize) -> bool {
+        face < u64::BITS as usize && self.render.blinn_phong_faces & (1u64 << face) != 0
+    }
+
+    /// A local mesh preview's own material on `face`, under no local
+    /// appearance dropped on it.
+    fn local_mesh_material(&self, face: usize) -> Option<Uuid> {
+        self.render.local_volume.as_ref()?;
+        self.render
+            .local_mesh_materials
+            .as_ref()
+            .and_then(|m| m.get(face).copied().flatten())
+    }
+
+    /// Whether the simulator's material override of `face` is drawn: not
+    /// over a local look (a dropped surface, or a local mesh preview's own
+    /// material), which is ours alone.
+    pub fn takes_simulator_override(&self, face: usize) -> bool {
+        self.local_appearance(face).and_then(LocalAppearance::surface).is_none() && self.local_mesh_material(face).is_none()
+    }
+
     pub fn visual_material(&self, face: usize) -> Option<Uuid> {
-        if self.render.blinn_phong_preview {
+        if self.is_blinn_phong_preview(face) {
             return None;
         }
         match self.local_appearance(face).and_then(LocalAppearance::surface) {
             Some(LocalAppearance::Texture(_)) => None,
             Some(LocalAppearance::Material(id)) => Some(id),
             Some(LocalAppearance::Channels(_)) => None,
+            None if let Some(id) = self.local_mesh_material(face) => Some(id),
             None => self
                 .extra
                 .render_materials
@@ -236,12 +305,19 @@ impl Object {
     }
     #[inline]
     pub fn visual_scale(&self) -> Vec3 {
-        self.render.local_scale.unwrap_or_else(|| self.damped_scale())
+        self.local_preview_scale(self.damped_scale())
     }
     /// Sample position and size at the same scene/picking instant. The
     /// cached value in visual_scale is for frame scheduling and coarse bounds.
     pub fn visual_scale_at(&self, now: Instant) -> Vec3 {
-        self.render.local_scale.unwrap_or_else(|| self.damped_scale_at(now))
+        self.local_preview_scale(self.damped_scale_at(now))
+    }
+    pub(crate) fn local_preview_scale(&self, anchor: Vec3) -> Vec3 {
+        if let Some(size) = self.render.local_fit {
+            size * (anchor / size).min_element()
+        } else {
+            self.render.local_scale.unwrap_or(anchor)
+        }
     }
     /// Whether the volume has the flexible path, as LLVOVolume::isFlexible
     /// (indra/newview/llvovolume.cpp) and isFlexibleFast classify it. This is
@@ -277,6 +353,7 @@ impl Object {
             angular_velocity: u.angular_velocity,
             foot_plane: u.foot_plane,
             motion_time: f64::NAN,
+            angular_rotation: Quat::IDENTITY,
             correction: None,
             scale_correction: None,
             seat: None,
@@ -324,6 +401,15 @@ impl Object {
         })
     }
 
+    /// Only Ignore Object is part of the GPU face records.
+    pub fn set_click_action(&mut self, action: u8) {
+        let ignore = crate::interaction::code::IGNORE;
+        if (self.click_action == ignore) != (action == ignore) {
+            self.render.click_pick_dirty = true;
+        }
+        self.click_action = action;
+    }
+
     pub fn apply_full(&mut self, mut u: ObjectUpdate) {
         // Like LLViewerObject::processUpdateMessage
         // (indra/newview/llviewerobject.cpp), retain an existing flexi
@@ -341,8 +427,10 @@ impl Object {
         if !u.full_id.is_nil() && self.full_id != u.full_id {
             self.render.local_volume = None;
             self.render.local_scale = None;
+            self.render.local_fit = None;
+            self.render.local_mesh_materials = None;
             self.render.local_appearance.clear();
-            self.render.blinn_phong_preview = false;
+            self.render.blinn_phong_faces = 0;
             self.foot_plane = None;
         }
         self.full_update_serial = self.full_update_serial.wrapping_add(1);
@@ -378,7 +466,7 @@ impl Object {
         self.parent_id = u.parent_id;
         self.pcode = u.pcode;
         self.state = u.state;
-        self.click_action = u.click_action;
+        self.set_click_action(u.click_action);
         self.position = u.position;
         self.rotation = u.rotation;
         self.scale = u.scale;
@@ -547,17 +635,81 @@ impl Object {
         let (velocity, acceleration) = self.linear_motion();
         motion::Reported {
             position: self.position,
-            rotation: self.rotation,
+            rotation: self.angular_rotation * self.rotation,
             velocity,
             acceleration,
-            angular_velocity: self.angular_velocity,
+            angular_velocity: self.spin(),
         }
+    }
+
+    /// The angular velocity the object turns with between updates. An
+    /// avatar does not turn by it: LLVOAvatar::idleUpdate (llvoavatar.cpp,
+    /// originally LGPL 2.1) puts back the rotation of another avatar after
+    /// LLViewerObject::idleUpdate, "leave out the angular update part", and
+    /// our own avatar's facing comes from the agent. OpenSim leaves the yaw
+    /// rate of its flying roll in an avatar's updates after it lands
+    /// (ScenePresence.m_AngularVelocity), which spun the avatar for good.
+    fn spin(&self) -> Vec3 {
+        if self.is_avatar() { Vec3::ZERO } else { self.angular_velocity }
     }
 
     /// LLVOVolume::isAttachment: a prim worn by an avatar (trees, grass and
     /// avatars use the state for something else).
     pub fn is_attachment(&self) -> bool {
         self.pcode == aurora_prim::params::LL_PCODE_VOLUME && self.state != 0
+    }
+
+    /// Whether a map may draw the object: a prim of the world that is ours,
+    /// large, or of a kind the map's options accent. The test of
+    /// LLViewerObject::setScale that fills LLViewerObjectList::mMapObjects
+    /// (indra/newview/llviewerobject.cpp), without the options: Firestorm
+    /// reads FSNetMapPhysical, FSNetMapScripted and FSNetMapTempOnRez there,
+    /// so a prim only joins its map at its next resize once one is turned
+    /// on; here the map applies them itself, at once.
+    pub fn on_map(&self) -> bool {
+        self.pcode == aurora_prim::params::LL_PCODE_VOLUME
+            && !self.is_attachment()
+            && (self.update_flags & MAP_FLAGS != 0 || self.scale.length_squared() > MAP_MIN_SIZE * MAP_MIN_SIZE)
+    }
+
+    /// Whether a prim of [`Self::on_map`] is there for its kind only:
+    /// someone's small scripted, physical or temporary prim, which a map
+    /// draws when the option of that kind is on.
+    fn on_map_for_its_kind(&self) -> bool {
+        self.update_flags & crate::ui::context::flags::OBJECT_YOU_OWNER == 0 && self.scale.length_squared() <= MAP_MIN_SIZE * MAP_MIN_SIZE
+    }
+
+    /// Whether the prim is large enough to be drawn as a part of someone's
+    /// large object ([`ObjectStore::map_part`]).
+    fn is_map_part(&self) -> bool {
+        self.is_world_prim() && self.scale.length_squared() > MAP_PART_MIN_SIZE * MAP_PART_MIN_SIZE
+    }
+
+    /// A prim of the world: not an avatar, a tree or grass, nor worn.
+    fn is_world_prim(&self) -> bool {
+        self.pcode == aurora_prim::params::LL_PCODE_VOLUME && !self.is_attachment()
+    }
+
+    /// What a map draws of the object, as one number: where it is, how it
+    /// is turned, its size, its shape, its link, and the flags of its owner
+    /// and kind. An update that changes none of them (a hover text, a
+    /// colour, a texture) changes nothing on a map.
+    fn map_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let placed = self
+            .position
+            .to_array()
+            .into_iter()
+            .chain(self.rotation.to_array())
+            .chain(self.scale.to_array());
+        for v in placed {
+            v.to_bits().hash(&mut h);
+        }
+        (self.update_flags & MAP_LOOK_FLAGS, self.parent_id, self.state).hash(&mut h);
+        let (profile, path) = (self.volume.profile.curve_type, self.volume.path.curve_type);
+        (profile, path, self.volume.sculpt.is_some(), self.extra.sculpt.is_some()).hash(&mut h);
+        h.finish()
     }
 
     /// Velocity and acceleration the object moves with. An attachment only
@@ -577,7 +729,7 @@ impl Object {
     /// acceleration or spin).
     pub fn extrapolates(&self) -> bool {
         let (velocity, acceleration) = self.linear_motion();
-        velocity != Vec3::ZERO || acceleration != Vec3::ZERO || self.angular_velocity != Vec3::ZERO
+        velocity != Vec3::ZERO || acceleration != Vec3::ZERO || self.spin() != Vec3::ZERO
     }
 
     /// Whether `predicted` changes from a frame to the next: a reported
@@ -609,43 +761,105 @@ impl Object {
         self.render.needs_records = true;
     }
 
-    /// A report was applied at `now`: stamp it with its region's clock and,
-    /// when it left the object where `drawn` says it was not, let the gap
-    /// fade. True when a correction started. A damped seat needs none: its
-    /// damping takes it there. An object the report sets moving jumps, as
-    /// LLViewerObject::updateDrawable damps only a volume whose velocity is
-    /// exactly zero: a looping keyframed motion starts again from its first
-    /// frame instead of sliding back to it (#2328).
-    fn stamp_motion(&mut self, motion_time: f64, now: Instant, drawn: Option<(Vec3, Quat)>) -> bool {
+    /// Port of LLViewerObject::processUpdateMessage / applyAngularVelocity
+    /// (indra/newview/llviewerobject.cpp, originally LGPL 2.1): a repeated
+    /// base angle retains the accumulated llTargetOmega turn. Nonphysical
+    /// speed changes retain it too; physical speed changes start anew.
+    fn retained_angular_rotation(&self, motion_time: f64, rotation: Quat, angular_velocity: Vec3, flags: u32) -> Quat {
+        if self.is_avatar()
+            || self.rotation != rotation
+            || angular_velocity == Vec3::ZERO
+            || (flags & crate::build::edits::FLAGS_USE_PHYSICS != 0 && self.angular_velocity != angular_velocity)
+        {
+            return Quat::IDENTITY;
+        }
+        // Exclude any visual damping: it must never become part of the
+        // permanent spin phase. Rotation here is in the parent's frame.
+        (self.reported_pose(motion_time).1 * self.rotation.inverse()).normalize()
+    }
+
+    /// LLViewerObject::updateDrawable checks velocity only when adding a
+    /// drawable to ON_MOVE_LIST. Later reports change its target without
+    /// cancelling an active glide, including when a scripted move becomes
+    /// a physical fall. A moving object not already on that list still snaps
+    /// (#2328). Seats have their own forced per-frame damping.
+    fn stamp_motion(&mut self, motion_time: f64, visual_time: f64, now: Instant, drawn: Option<(Vec3, Quat)>, continuing: bool) -> bool {
         self.motion_time = motion_time;
-        let moving = !self.is_avatar() && self.velocity != Vec3::ZERO;
-        let drawn = if self.seat_damping() || moving { None } else { drawn };
-        self.correction = drawn.and_then(|drawn| Correction::between(drawn, (self.position, self.rotation), now));
+        let target = self.reported_pose(visual_time);
+        let fresh = !continuing || self.correction.is_none_or(|c| c.drawable.is_some() && c.fresh);
+        self.correction = if self.seat_damping() {
+            None
+        } else if self.is_avatar() {
+            drawn.and_then(|drawn| Correction::toward(drawn, target, (self.position, self.rotation), now))
+        } else if self.pcode == aurora_prim::params::LL_PCODE_VOLUME && (self.velocity == Vec3::ZERO || continuing) {
+            drawn
+                .filter(|drawn| continuing || *drawn != target || self.scale_correction.is_some())
+                .map(|drawn| Correction::drawable(drawn, (self.position, self.rotation), now, fresh))
+        } else {
+            None
+        };
         self.correction.is_some()
     }
+
+    fn continuing_damping(&self, now: Instant) -> bool {
+        self.correction
+            .is_some_and(|c| c.active(now) && c.leads_to(self.position, self.rotation))
+    }
+}
+
+/// The flags of the object update (llprimitive/object_flags.h) a map draws
+/// a prim for whatever its size: ours, scripted, physical, temporary.
+const MAP_FLAGS: u32 = crate::ui::context::flags::OBJECT_YOU_OWNER
+    | crate::ui::context::flags::SCRIPTED
+    | crate::build::edits::FLAGS_USE_PHYSICS
+    | crate::build::edits::FLAGS_TEMPORARY_ON_REZ;
+/// The flags a map reads to paint a prim: those, its group and phantom.
+const MAP_LOOK_FLAGS: u32 = MAP_FLAGS | crate::ui::context::flags::OBJECT_GROUP_OWNED | crate::build::edits::FLAGS_PHANTOM;
+/// A prim of someone else is on the maps past this size, the length of its
+/// scale (LLViewerObject::setScale).
+pub const MAP_MIN_SIZE: f32 = 7.5;
+/// The parts of someone's object that passes `MAP_MIN_SIZE` with all its
+/// prims are on the maps past this size (`ObjectStore::map_part`): a wall,
+/// a floor, a table, not a door handle.
+const MAP_PART_MIN_SIZE: f32 = 1.5;
+
+/// A terse report can move a linkset, change its attachment point and
+/// replace its textures. Neither it nor the end of transform damping
+/// can change a skeleton's membership or skin.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    SameSkeleton,
+    General,
 }
 
 /// Object indices noted once each until taken: a change feed.
 #[derive(Default)]
 struct ChangeFeed {
     list: Vec<usize>,
-    mark: Vec<bool>,
+    mark: Vec<Option<Change>>,
 }
 
 impl ChangeFeed {
     fn note(&mut self, idx: usize) {
+        self.note_as(idx, Change::General);
+    }
+
+    fn note_as(&mut self, idx: usize, change: Change) {
         if self.mark.len() <= idx {
-            self.mark.resize(idx + 1, false);
+            self.mark.resize(idx + 1, None);
         }
-        if !self.mark[idx] {
-            self.mark[idx] = true;
+        if self.mark[idx].is_none() {
             self.list.push(idx);
+        }
+        // A later motion update must not hide an earlier full update.
+        if self.mark[idx] != Some(Change::General) {
+            self.mark[idx] = Some(change);
         }
     }
 
     fn take(&mut self, out: &mut Vec<usize>) {
         for &i in &self.list {
-            self.mark[i] = false;
+            self.mark[i] = None;
         }
         out.append(&mut self.list);
     }
@@ -686,6 +900,10 @@ pub struct ObjectStore {
     /// parent key -> child indices
     children: FastMap<ObjKey, Vec<usize>>,
     count: usize,
+    /// Insertions through full updates, and among them non-avatar roots.
+    /// Count here, not from packet totals (which include retransmissions)
+    /// or the size of the store (which also reflects departures).
+    additions: [u64; 2],
     /// Removed objects whose GPU resources must be released by the scene.
     pub graveyard: Vec<Object>,
     /// Their slot indices, in removal order (a slot may be reused since).
@@ -696,6 +914,10 @@ pub struct ObjectStore {
     pub killed: Vec<Vec<usize>>,
     /// Keys changed without the object being removed (`take_rekeyed`).
     rekeyed: Vec<(ObjKey, ObjKey)>,
+    /// Local ids taken from the object that had them (`displace`).
+    displaced: u32,
+    /// Parent loops cut (`break_parent_loop`), for its log.
+    loops_cut: u32,
     /// Objects changed since the scene last took them, each once.
     touched: ChangeFeed,
     /// By slot: a new object the scene has not synced yet.
@@ -713,6 +935,21 @@ pub struct ObjectStore {
     /// (llSetText), as of the last `refresh_labelled`.
     avatar_slots: BTreeSet<usize>,
     texted_slots: BTreeSet<usize>,
+    /// Slots of the prims a map may draw (`Object::on_map`, `map_part`), as
+    /// of the last `refresh_labelled`.
+    mapped_slots: BTreeSet<usize>,
+    /// Roots of the objects that pass `MAP_MIN_SIZE` with all their prims
+    /// (`spans_large`), and the roots to check again at the next refresh.
+    large_objects: HashSet<usize>,
+    map_roots: Vec<usize>,
+    /// What a map last drew of each of them and of the roots they hang
+    /// from (`Object::map_signature`), and whether the prim is there for
+    /// its kind only.
+    mapped_seen: HashMap<usize, (u64, bool)>,
+    /// Counts of the changes a map shows (`mapped_revision`): among the
+    /// prims it always draws, and among those it draws for their kind.
+    mapped_changes: u64,
+    kind_changes: u64,
     /// Clock of each region, in simulator seconds (motion.rs): what the
     /// objects of the region extrapolate along. Advanced by the world.
     motion_clocks: HashMap<RegionHandle, f64>,
@@ -752,19 +989,51 @@ struct HeldPose {
 }
 
 impl ObjectStore {
+    /// At exit: lets go of every object without freeing it, as the system
+    /// takes the memory back when the process ends. Freeing tens of
+    /// thousands of objects one block at a time took up to half a minute
+    /// after a long session (memory Windows had moved out to disk is read
+    /// back to be freed), with the window no longer answering (#2894,
+    /// #3612). Objects save nothing when dropped.
+    pub(crate) fn leak_at_exit(&mut self) {
+        std::mem::forget(std::mem::take(&mut self.slots));
+        std::mem::forget(std::mem::take(&mut self.graveyard));
+        std::mem::forget(std::mem::take(&mut self.by_key));
+        std::mem::forget(std::mem::take(&mut self.by_uuid));
+        std::mem::forget(std::mem::take(&mut self.children));
+        self.free.clear();
+        self.removed_slots.clear();
+        self.count = 0;
+    }
+
+    /// The whole prim in Blinn-Phong (the tests' shorthand; the Texture tab
+    /// uses `set_blinn_phong_faces` with the faces it edits).
+    #[cfg(test)]
     pub fn set_blinn_phong_preview(&mut self, idx: usize, preview: bool) {
+        self.set_blinn_phong_faces(idx, ALL_TES, preview);
+    }
+
+    /// Show or hide the given faces (one bit per face) in Blinn-Phong for
+    /// the material inspector. The other faces keep their own choice: the
+    /// tab acts on the selected faces alone (#4467).
+    pub fn set_blinn_phong_faces(&mut self, idx: usize, faces: u64, preview: bool) {
         let Some(o) = self.get(idx) else { return };
-        if o.render.blinn_phong_preview == preview {
+        let next = if preview {
+            o.render.blinn_phong_faces | faces
+        } else {
+            o.render.blinn_phong_faces & !faces
+        };
+        if next == o.render.blinn_phong_faces {
             return;
         }
         let id = o.full_id;
-        if preview {
-            self.blinn_phong_previews.insert(id);
-        } else {
+        if next == 0 {
             self.blinn_phong_previews.remove(&id);
+        } else {
+            self.blinn_phong_previews.insert(id);
         }
         if let Some(o) = self.get_mut(idx) {
-            o.render.blinn_phong_preview = preview;
+            o.render.blinn_phong_faces = next;
             o.material_dirty = true;
         }
     }
@@ -776,7 +1045,7 @@ impl ObjectStore {
             if let Some(idx) = self.index_of_uuid(&id)
                 && let Some(o) = self.get_mut(idx)
             {
-                o.render.blinn_phong_preview = false;
+                o.render.blinn_phong_faces = 0;
                 o.material_dirty = true;
             }
         }
@@ -861,6 +1130,12 @@ impl ObjectStore {
         };
         for key in held.poses.keys() {
             if let Some(&idx) = self.by_key.get(key) {
+                if let Some(o) = self.get_mut_untracked(idx)
+                    && o.correction.is_some_and(|c| c.drawable.is_some())
+                {
+                    o.correction = None;
+                    o.scale_correction = None;
+                }
                 self.touch(idx);
             }
         }
@@ -966,11 +1241,91 @@ impl ObjectStore {
             }
             if pose_ended || scale_ended {
                 o.render.needs_records = true;
-                self.touched.note(idx);
+                self.touched.note_as(idx, Change::SameSkeleton);
             }
             pose_active || scale_active
         });
         self.correcting = listed;
+    }
+
+    /// One LLDrawable::updateXform step for each ordinary volume on the move
+    /// list. Position, rotation and scale share the stopping test. Network
+    /// receipt instants remain exclusively the origin of extrapolation.
+    pub fn damp_drawables(&mut self, dt: f32, selected: impl Fn(&ObjKey) -> bool, view: impl Fn(usize) -> Option<motion::DampingView>) {
+        let k = motion::drawable_interpolant(dt);
+        for n in 0..self.correcting.len() {
+            let idx = self.correcting[n];
+            let Some(o) = self.get(idx) else { continue };
+            let Some(correction) = o.correction.filter(|c| c.drawable.is_some()) else {
+                continue;
+            };
+            let is_selected = selected(&o.key)
+                || self
+                    .parent_of(o)
+                    .and_then(|p| self.get(p))
+                    .is_some_and(|parent| selected(&parent.key));
+            let matches = correction.leads_to(o.position, o.rotation) && o.scale_correction.is_none_or(|c| c.matches(o.scale));
+            let target = o.reported_pose(self.motion_time(o.key.region));
+            let drawn = correction.drawable.expect("drawable correction");
+            let scale = o.scale_correction.map_or(o.scale, |c| c.drawn);
+            let visible = view(idx).unwrap_or(motion::DampingView {
+                distance_squared: 1.0,
+                visible: false,
+            });
+            let ((position, rotation, scale), active) = if !matches || (correction.fresh && is_selected) {
+                ((target.0, target.1, o.scale), false)
+            } else {
+                motion::drawable_step(
+                    (drawn.0, drawn.1, scale),
+                    (target.0, target.1, o.scale),
+                    k,
+                    visible,
+                    o.spin() != Vec3::ZERO,
+                    o.parent_id != 0,
+                )
+            };
+            let Some(o) = self.get_mut_untracked(idx) else { continue };
+            if super::object_motion_trace::contains(idx) {
+                log::info!(
+                    "object motion trace: step slot={idx} dt={dt:.6} k={k:.6} fresh={} selected={is_selected} matches={matches} visible={} distance2={:.6} before_gap={:?} after_gap={:?} active={active}",
+                    correction.fresh,
+                    visible.visible,
+                    visible.distance_squared,
+                    (drawn.0 - target.0).to_array(),
+                    (position - target.0).to_array(),
+                );
+            }
+            if active {
+                if let Some(c) = &mut o.correction {
+                    c.drawable = Some((position, rotation));
+                    c.fresh = false;
+                }
+                if let Some(c) = &mut o.scale_correction {
+                    c.drawn = scale;
+                }
+            } else {
+                o.correction = None;
+                o.scale_correction = None;
+                o.render.needs_records = true;
+                self.touched.note_as(idx, Change::SameSkeleton);
+            }
+        }
+    }
+
+    /// Fixtures that inspect a settled rendered transform must run a render
+    /// step; advancing a wall-clock sample alone no longer moves drawables.
+    #[cfg(test)]
+    pub fn settle_drawables(&mut self) {
+        self.damp_drawables(
+            1.0,
+            |_| false,
+            |_| {
+                Some(motion::DampingView {
+                    distance_squared: 4.0,
+                    visible: true,
+                })
+            },
+        );
     }
 
     /// One frame of the damping of the roots avatars sit on (motion::damp),
@@ -1026,6 +1381,9 @@ impl ObjectStore {
             o.seat = seat;
             if seat.is_some_and(|s| s.damping) {
                 o.correction = None;
+                if let Some(scale) = &mut o.scale_correction {
+                    scale.leave_drawable(now);
+                }
             } else if let Some(c) = handover {
                 o.correction = Some(c);
                 if !self.correcting.contains(&idx) {
@@ -1042,7 +1400,7 @@ impl ObjectStore {
     /// avatar or a link of the chain is unknown.
     fn seat_root(&self, avatar: &Object) -> Option<usize> {
         let mut idx = self.parent_of(avatar)?;
-        for _ in 0..16 {
+        for _ in 0..MAX_PARENT_DEPTH {
             let o = self.get(idx)?;
             if o.is_avatar() {
                 return None;
@@ -1058,48 +1416,82 @@ impl ObjectStore {
     /// Apply a terse update to the object in `idx`.
     #[cfg(test)]
     pub fn apply_terse(&mut self, idx: usize, t: &TerseUpdate) {
-        self.apply_terse_at(idx, t, None);
+        self.apply_terse_at(idx, t, None, Instant::now());
     }
 
-    /// Apply a terse update the network `received` at: its motion starts
-    /// from that moment, and the gap it opens is measured with where the
-    /// object was drawn for that same moment.
-    pub fn apply_terse_at(&mut self, idx: usize, t: &TerseUpdate, received: Option<Instant>) {
+    /// Apply a terse update at `now`. Extrapolation starts at `received`,
+    /// but visual damping starts when the report is applied, like
+    /// LLDrawable::updateXform (indra/newview/lldrawable.cpp): time spent
+    /// waiting in the event queue must not consume the visible transition.
+    pub fn apply_terse_at(&mut self, idx: usize, t: &TerseUpdate, received: Option<Instant>, now: Instant) {
         self.hold_before_report(idx);
-        let now = received.unwrap_or_else(Instant::now);
         let Some(key) = self.get(idx).map(|o| o.key) else {
             return;
         };
         let clock = self.report_clock(key.region, received);
-        let hud = self.worn_on_hud(idx);
+        let visual_clock = self.motion_time(key.region);
         let reported = Transform {
             position: Some(t.position),
             rotation: Some(t.rotation),
             scale: None,
         };
-        let sent = self.sent_edits.filter(key, reported, now);
-        let Some(o) = self.get_mut(idx) else {
+        let sent = self.sent_edits.filter(key, reported, received.unwrap_or(now));
+        let snap_hud = self.snap_hud_root_report(idx, t.state);
+        self.touch_as(idx, Change::SameSkeleton);
+        let Some(o) = self.get_mut_untracked(idx) else {
             return;
         };
-        // A HUD shows a report at once: pages on the faces of a turning
-        // cube flip instantly in the Legacy Viewer, with no fade.
-        let drawn = (!hud).then(|| o.predicted(now, clock));
+        let drawn = (!snap_hud).then(|| o.predicted(now, visual_clock));
+        let previous = (o.position, o.rotation);
+        let continuing = o.continuing_damping(now);
+        if snap_hud {
+            // A terse update can move a still-resizing body attachment onto the HUD.
+            o.scale_correction = None;
+        }
+        let angular_rotation = o.retained_angular_rotation(clock, t.rotation, t.angular_velocity, o.update_flags);
         o.apply_terse(t);
+        o.angular_rotation = angular_rotation;
         if let Some(sent) = sent {
             o.keep_sent(sent);
         }
-        if o.stamp_motion(clock, now, drawn) && !self.correcting.contains(&idx) {
+        let active = o.stamp_motion(clock, visual_clock, now, drawn, continuing);
+        if o.pcode == aurora_prim::params::LL_PCODE_VOLUME
+            && (previous != (o.position, o.rotation) || continuing)
+            && super::object_motion_trace::watch(idx)
+        {
+            log::info!(
+                "object motion trace: report slot={idx} kind=terse delta={:?} turn={:.6} velocity={:?} acceleration={:?} omega={:?} parent={} hud_snap={snap_hud} continuing={continuing} correction={active} raw_drawn_gap={:?}",
+                (o.position - previous.0).to_array(),
+                previous.1.angle_between(o.rotation),
+                o.velocity.to_array(),
+                o.acceleration.to_array(),
+                o.angular_velocity.to_array(),
+                o.parent_id != 0,
+                drawn.map(|p| (o.position - p.0).to_array()),
+            );
+        }
+        if !active && !o.is_avatar() && !o.seat_damping() {
+            o.scale_correction = None;
+        }
+        if active && !self.correcting.contains(&idx) {
             self.correcting.push(idx);
         }
     }
 
     /// Apply a full update to an object already known. `moved_frame`: its
     /// parent changed, so its coordinates are not those it was drawn in.
-    fn apply_full(&mut self, idx: usize, region: RegionHandle, u: ObjectUpdate, moved_frame: bool, received: Option<Instant>) {
+    fn apply_full(
+        &mut self,
+        idx: usize,
+        region: RegionHandle,
+        u: ObjectUpdate,
+        moved_frame: bool,
+        received: Option<Instant>,
+        now: Instant,
+    ) {
         self.hold_before_report(idx);
-        let now = received.unwrap_or_else(Instant::now);
         let clock = self.report_clock(region, received);
-        let hud = self.worn_on_hud(idx);
+        let visual_clock = self.motion_time(region);
         let key = ObjKey {
             region,
             local_id: u.local_id,
@@ -1113,27 +1505,55 @@ impl ObjectStore {
                 rotation: Some(u.rotation),
                 scale: Some(u.scale),
             };
-            self.sent_edits.filter(key, reported, now)
+            self.sent_edits.filter(key, reported, received.unwrap_or(now))
         };
+        let snap_hud = self.snap_hud_root_report(idx, u.state);
         let Some(o) = self.get_mut(idx) else {
             return;
         };
-        let mut drawn = (!moved_frame && !hud).then(|| o.predicted(now, clock));
+        let mut drawn = (!moved_frame && !snap_hud).then(|| o.predicted(now, visual_clock));
+        let previous = (o.position, o.rotation, o.scale);
+        let continuing = o.continuing_damping(now);
         let drawn_scale = o.scale_correction.map_or(o.scale, |c| c.sample(o.scale, now));
+        let angular_rotation = if o.full_id == u.full_id {
+            o.retained_angular_rotation(clock, u.rotation, u.angular_velocity, u.update_flags)
+        } else {
+            Quat::IDENTITY
+        };
         o.apply_full(u);
+        o.angular_rotation = angular_rotation;
         o.parent_region = region;
         if let Some(sent) = sent {
             o.keep_sent(sent);
         }
-        // Sample centre and size at the same receipt instant, including a
+        // Sample centre and size at the same application instant, including a
         // new report arriving before the previous correction has settled.
-        let smooth_scale =
-            !o.is_avatar() && drawn.is_some_and(|pose| motion::within_snap_distance(pose.0 - o.position, drawn_scale - o.scale));
+        let smooth_scale = o.pcode == aurora_prim::params::LL_PCODE_VOLUME && drawn.is_some() && (o.velocity == Vec3::ZERO || continuing);
         if !o.is_avatar() && !smooth_scale {
             drawn = None;
         }
-        o.scale_correction = smooth_scale.then(|| ScaleCorrection::between(drawn_scale, o.scale, now)).flatten();
-        let pose_active = o.stamp_motion(clock, now, drawn);
+        o.scale_correction = if o.seat_damping() {
+            smooth_scale.then(|| ScaleCorrection::between(drawn_scale, o.scale, now)).flatten()
+        } else {
+            (smooth_scale && drawn_scale != o.scale).then(|| ScaleCorrection::drawable(drawn_scale, o.scale, now))
+        };
+        let pose_active = o.stamp_motion(clock, visual_clock, now, drawn, continuing);
+        if o.pcode == aurora_prim::params::LL_PCODE_VOLUME
+            && (previous != (o.position, o.rotation, o.scale) || continuing)
+            && super::object_motion_trace::watch(idx)
+        {
+            log::info!(
+                "object motion trace: report slot={idx} kind=full delta={:?} turn={:.6} size_delta={:?} velocity={:?} acceleration={:?} omega={:?} parent={} reparent={moved_frame} hud_snap={snap_hud} continuing={continuing} correction={pose_active} raw_drawn_gap={:?}",
+                (o.position - previous.0).to_array(),
+                previous.1.angle_between(o.rotation),
+                (o.scale - previous.2).to_array(),
+                o.velocity.to_array(),
+                o.acceleration.to_array(),
+                o.angular_velocity.to_array(),
+                o.parent_id != 0,
+                drawn.map(|p| (o.position - p.0).to_array()),
+            );
+        }
         if (pose_active || o.scale_correction.is_some()) && !self.correcting.contains(&idx) {
             self.correcting.push(idx);
         }
@@ -1141,6 +1561,10 @@ impl ObjectStore {
 
     pub fn len(&self) -> usize {
         self.count
+    }
+
+    pub(crate) fn take_additions(&mut self) -> [u64; 2] {
+        std::mem::take(&mut self.additions)
     }
 
     pub fn get(&self, idx: usize) -> Option<&Object> {
@@ -1161,10 +1585,14 @@ impl ObjectStore {
 
     /// Note an object as changed for the scene sync.
     pub fn touch(&mut self, idx: usize) {
+        self.touch_as(idx, Change::General);
+    }
+
+    fn touch_as(&mut self, idx: usize, change: Change) {
         if self.slots.get(idx).is_none_or(|o| o.is_none()) {
             return;
         }
-        self.touched.note(idx);
+        self.touched.note_as(idx, change);
         self.media_changes.note(idx);
         self.label_changes.note(idx);
         self.note_carried(idx);
@@ -1173,6 +1601,12 @@ impl ObjectStore {
     /// The objects changed since the scene sync last took them.
     pub fn touched(&self) -> &[usize] {
         &self.touched.list
+    }
+
+    /// Changes that can affect a skeleton's rest pose. Transform and
+    /// material synchronization still see the entire `touched` list.
+    pub fn skeleton_changes(&self) -> impl Iterator<Item = &usize> {
+        self.touched.list.iter().filter(|&&i| self.touched.mark[i] == Some(Change::General))
     }
 
     /// The objects changed since the last call (appended to `out`).
@@ -1229,9 +1663,10 @@ impl ObjectStore {
     /// date with the objects changed, added or removed since the last call.
     /// Once a frame, before the interface.
     pub fn refresh_labelled(&mut self) {
+        let mut roots = std::mem::take(&mut self.map_roots);
         for i in 0..self.label_changes.list.len() {
             let idx = self.label_changes.list[i];
-            self.label_changes.mark[idx] = false;
+            self.label_changes.mark[idx] = None;
             let (avatar, texted) = match self.slots.get(idx).and_then(|o| o.as_ref()) {
                 Some(o) => (o.is_avatar(), !o.is_avatar() && !o.text.is_empty()),
                 None => (false, false),
@@ -1243,14 +1678,152 @@ impl ObjectStore {
                     set.remove(&idx);
                 }
             }
+            // the object the prim is part of may have changed its size
+            match self.get(idx) {
+                Some(o) if o.is_world_prim() => roots.extend(self.root_slot(o)),
+                Some(_) => {}
+                None => {
+                    self.large_objects.remove(&idx);
+                }
+            }
+            self.refresh_mapped(idx);
         }
         self.label_changes.list.clear();
+        roots.sort_unstable();
+        roots.dedup();
+        for &root in &roots {
+            let large = self.spans_large(root);
+            let was = if large {
+                !self.large_objects.insert(root)
+            } else {
+                self.large_objects.remove(&root)
+            };
+            if large != was {
+                // each of its prims joins or leaves the maps
+                let parts = self.get(root).map(|o| self.children_of(&o.key).to_vec()).unwrap_or_default();
+                for idx in std::iter::once(root).chain(parts) {
+                    self.refresh_mapped(idx);
+                }
+            }
+        }
+        roots.clear();
+        self.map_roots = roots;
+    }
+
+    /// Bring a slot of the maps' list up to date, and count its change if
+    /// a map shows it.
+    fn refresh_mapped(&mut self, idx: usize) {
+        let (mapped, for_its_kind) = match self.get(idx) {
+            Some(o) => {
+                let (alone, part) = (o.on_map(), self.map_part(o));
+                (alone || part, alone && !part && o.on_map_for_its_kind())
+            }
+            None => (false, false),
+        };
+        if mapped {
+            self.mapped_slots.insert(idx);
+        } else {
+            self.mapped_slots.remove(&idx);
+        }
+        // what a map shows of it, or of the prims that hang from it: most
+        // updates change none of it (a text, a colour, a texture)
+        let seen = self
+            .get(idx)
+            .filter(|o| mapped || self.leads_mapped(o))
+            .map(|o| (o.map_signature(), for_its_kind));
+        let before = match seen {
+            Some(seen) => self.mapped_seen.insert(idx, seen),
+            None => self.mapped_seen.remove(&idx),
+        };
+        if seen != before {
+            let for_its_kind = seen.is_none_or(|s| s.1) && before.is_none_or(|s| s.1);
+            let count = if for_its_kind {
+                &mut self.kind_changes
+            } else {
+                &mut self.mapped_changes
+            };
+            *count = count.wrapping_add(1);
+        }
+        // the root a listed prim hangs from is followed from then on: the
+        // prim leaves the maps with it
+        let root = self.get(idx).filter(|_| mapped).and_then(|o| self.parent_of(o));
+        if let Some(root) = root
+            && let Some(look) = self.get(root).map(Object::map_signature)
+        {
+            self.mapped_seen.entry(root).or_insert((look, false));
+        }
+    }
+
+    /// Whether the object is a root one of the map's prims hangs from: the
+    /// prim moves with it. What an avatar wears is on no map.
+    fn leads_mapped(&self, o: &Object) -> bool {
+        !o.is_avatar() && self.children_of(&o.key).iter().any(|c| self.mapped_slots.contains(c))
+    }
+
+    /// The slot of the root of the object a prim is part of: its own when
+    /// it is linked to nothing.
+    fn root_slot(&self, o: &Object) -> Option<usize> {
+        if o.parent_id != 0 {
+            self.parent_of(o)
+        } else {
+            self.index_of(&o.key)
+        }
+    }
+
+    /// Whether the object of this root passes `MAP_MIN_SIZE` with all its
+    /// prims: from one end of their centres to the other, and the largest
+    /// of them. A prim linked to nothing is `Object::on_map`'s to tell.
+    fn spans_large(&self, root: usize) -> bool {
+        let Some(root) = self.get(root).filter(|o| o.is_world_prim() && o.parent_id == 0) else {
+            return false;
+        };
+        let (mut low, mut high, mut largest) = (Vec3::ZERO, Vec3::ZERO, root.scale.length_squared());
+        let mut parts = 0;
+        for part in self.children_of(&root.key).iter().filter_map(|&c| self.get(c)) {
+            if part.is_world_prim() {
+                (low, high) = (low.min(part.position), high.max(part.position));
+                largest = largest.max(part.scale.length_squared());
+                parts += 1;
+            }
+        }
+        parts > 0 && (high - low).length() + largest.sqrt() > MAP_MIN_SIZE
+    }
+
+    /// Whether the prim is a part a map draws of someone's large object:
+    /// an object that passes `MAP_MIN_SIZE` with all its prims, the rule of
+    /// LLViewerObject::setScale for a prim applied to the object, and a
+    /// part of it past `MAP_PART_MIN_SIZE`. A difference from Firestorm, of
+    /// our own: its list holds the prims that pass the size alone, so a
+    /// house built of walls a few metres long is not on its map.
+    pub fn map_part(&self, o: &Object) -> bool {
+        o.is_map_part() && self.root_slot(o).is_some_and(|root| self.large_objects.contains(&root))
+    }
+
+    /// The prims a map may draw ([`Object::on_map`], [`Self::map_part`]),
+    /// without a walk over every object: LLViewerObjectList::mMapObjects.
+    pub fn mapped(&self) -> impl Iterator<Item = (usize, &Object)> {
+        self.labelled(&self.mapped_slots, move |o| o.on_map() || self.map_part(o))
+    }
+
+    /// Two counts a map keeps what it drew by, as of the last
+    /// `refresh_labelled`. The first changes each time one of the prims of
+    /// [`Self::mapped`] arrives, leaves, or changes where it is, how it is
+    /// turned, its size, its shape or its kind, or the root it hangs from
+    /// does. The second does for the prims that are there for their kind
+    /// only (someone's small scripted, physical or temporary prim): a map
+    /// without the option of a kind draws none of them.
+    pub fn mapped_revision(&self) -> (u64, u64) {
+        (self.mapped_changes, self.kind_changes)
     }
 
     /// Listed slots that still satisfy `keep`, in slot order, then the
     /// slots changed since the last `refresh_labelled` that do: right at
     /// any time, in slot order once refreshed.
-    fn labelled<'a>(&'a self, listed: &'a BTreeSet<usize>, keep: fn(&Object) -> bool) -> impl Iterator<Item = (usize, &'a Object)> {
+    fn labelled<'a>(
+        &'a self,
+        listed: &'a BTreeSet<usize>,
+        keep: impl Fn(&Object) -> bool + 'a,
+    ) -> impl Iterator<Item = (usize, &'a Object)> {
         let changed = self.label_changes.list.iter().filter(move |idx| !listed.contains(idx));
         listed
             .iter()
@@ -1315,6 +1888,57 @@ impl ObjectStore {
         if !v.contains(&idx) {
             v.push(idx);
         }
+        self.break_parent_loop(idx);
+    }
+
+    /// Every walk down a linkset (`subtree`, the kill and derender paths,
+    /// the scene) counts on the links holding no loop, and a simulator can
+    /// send one: a prim parented to itself, or a parent sent onto its own
+    /// child (a relink whose other update is lost, or a malformed region).
+    /// The rule is LLViewerObject::processUpdateMessage's
+    /// (indra/newview/llviewerobject.cpp): when a parent is sent onto its
+    /// own child, the child is unlinked first and the new link kept. Here
+    /// the link just made from `idx` wins and the older one that closes the
+    /// loop is cut, the object at its end becoming a root until its next
+    /// update. Firestorm refuses the link instead where LLXform::setParent
+    /// (indra/llmath/xform.h) catches the loop (an orphan joining its parent,
+    /// with the same result), kills both objects of a longer loop and asks
+    /// for them again, and leaves a prim parented to itself unseen as an
+    /// orphan; Aurora keeps them all in the scene, as roots, until the cut
+    /// object's next update. The store never holds a loop, so the walk up
+    /// from `idx` either ends or comes back to `idx`.
+    fn break_parent_loop(&mut self, idx: usize) {
+        let mut cur = idx;
+        for _ in 0..=self.count {
+            let Some(up) = self
+                .get(cur)
+                .and_then(Object::parent_key)
+                .and_then(|k| self.by_key.get(&k).copied())
+            else {
+                return;
+            };
+            if up == idx {
+                self.loops_cut = self.loops_cut.saturating_add(1);
+                // (a region that sends it again and again: the first ones)
+                if self.loops_cut <= 200
+                    && let Some(o) = self.get(cur)
+                {
+                    log::warn!(
+                        "object {} parented into a loop through {}: made a root ({} so far)",
+                        o.full_id,
+                        self.get(idx).map_or(Uuid::nil(), |p| p.full_id),
+                        self.loops_cut
+                    );
+                }
+                self.detach(cur);
+                return;
+            }
+            cur = up;
+        }
+        // (not reached while the store holds no loop: `idx` is made a root,
+        // which ends the walks from it)
+        log::warn!("object parent chain longer than the store from slot {idx}: made a root");
+        self.detach(idx);
     }
 
     fn unlink(&mut self, idx: usize) {
@@ -1422,40 +2046,72 @@ impl ObjectStore {
         );
     }
 
+    /// `id` comes under a local id another object has: that one stays, with
+    /// what hangs from it, under a key of the store's own until its region
+    /// sends it again. LLViewerObjectList::processObjectUpdate
+    /// (indra/newview/llviewerobjectlist.cpp) finds an object by its UUID
+    /// and only gives it the local id (`setUUIDAndLocal`): who had it before
+    /// is left alone. An avatar would otherwise take the other's place and
+    /// what it wore, and lose its own (issue #1858).
+    fn displace(&mut self, key: ObjKey, id: &Uuid) {
+        let Some(idx) = self.by_key.get(&key).copied() else {
+            return;
+        };
+        let Some(old) = self.get(idx).filter(|o| !id.is_nil() && o.full_id != *id).map(|o| o.full_id) else {
+            return;
+        };
+        let hanging = self.children_of(&key).len();
+        self.displaced += 1;
+        // (below CARRIED_LOCAL_ID, as many as the session needs)
+        let local_id = CARRIED_LOCAL_ID.wrapping_sub(self.displaced);
+        self.rekey(
+            idx,
+            ObjKey {
+                region: key.region,
+                local_id,
+            },
+        );
+        // (one line each at first: a region may renumber thousands)
+        if self.displaced <= 200 {
+            log::info!(
+                "object {old} loses local id {} to {id} ({hanging} hang from it), {} so far",
+                key.local_id,
+                self.displaced
+            );
+        }
+    }
+
+    /// Objects whose local id another one took (`displace`).
+    pub fn displaced(&self) -> u32 {
+        self.displaced
+    }
+
     /// Insert or update from a full update. Returns the slot index.
     #[cfg(test)]
     pub fn upsert(&mut self, region: RegionHandle, u: ObjectUpdate) -> usize {
-        self.upsert_at(region, u, None)
+        self.upsert_at(region, u, None, Instant::now())
     }
 
     /// `upsert` of a report the network `received` at (`apply_terse_at`).
-    pub fn upsert_at(&mut self, region: RegionHandle, u: ObjectUpdate, received: Option<Instant>) -> usize {
+    pub fn upsert_at(&mut self, region: RegionHandle, u: ObjectUpdate, received: Option<Instant>, now: Instant) -> usize {
         let key = ObjKey {
             region,
             local_id: u.local_id,
         };
+        self.displace(key, &u.full_id);
         if let Some(&idx) = self.by_key.get(&key) {
             let parent_changed = self
                 .get(idx)
                 .is_some_and(|o| o.parent_id != u.parent_id || o.parent_region != region);
-            let old_uuid = self.get(idx).map(|o| o.full_id);
             if parent_changed {
                 self.unlink(idx);
             }
-            self.apply_full(idx, region, u, parent_changed, received);
+            self.apply_full(idx, region, u, parent_changed, received, now);
             if parent_changed {
                 self.link(idx);
             }
-            let new_uuid = self.get(idx).map(|o| o.full_id);
-            if let (Some(old), Some(new)) = (old_uuid, new_uuid)
-                && old != new
-            {
-                self.by_uuid.remove(&old);
-                self.blinn_phong_previews.remove(&old);
-                self.by_uuid.insert(new, idx);
-            }
             self.touch(idx);
-            self.apply_local_duplicates(idx, old_uuid != new_uuid);
+            self.apply_local_duplicates(idx, false);
             return idx;
         }
         // The same UUID under another key: the simulator renumbered it, or
@@ -1477,18 +2133,37 @@ impl ObjectStore {
             }
             // (it came under another key: its place is not corrected from
             // where it was drawn in the other region's coordinates)
-            self.apply_full(old, region, u, true, received);
+            self.apply_full(old, region, u, true, received, now);
             if parent_changed {
                 self.link(old);
+            } else {
+                // (what waited under the new key now hangs from it, and may
+                // be one of its own ancestors; checked once its own parent
+                // is the one this update gives)
+                self.break_parent_loop(old);
             }
             self.touch(old);
             return old;
         }
         let mut obj = Object::from_update(region, u);
+        self.additions[0] += 1;
+        self.additions[1] += u64::from(obj.parent_id == 0 && !obj.is_avatar());
         if received.is_some() {
             obj.motion_time = self.report_clock(region, received);
         }
         let idx = self.insert(obj);
+        if let Some(o) = self.get(idx)
+            && o.pcode == aurora_prim::params::LL_PCODE_VOLUME
+            && super::object_motion_trace::watch(idx)
+        {
+            log::info!(
+                "object motion trace: arrival slot={idx} parent={} velocity={:?} acceleration={:?} omega={:?}",
+                o.parent_id != 0,
+                o.velocity.to_array(),
+                o.acceleration.to_array(),
+                o.angular_velocity.to_array(),
+            );
+        }
         self.apply_local_duplicates(idx, true);
         idx
     }
@@ -1670,6 +2345,7 @@ impl ObjectStore {
         obj.render = RenderState {
             local_volume: obj.render.local_volume.take(),
             local_scale: obj.render.local_scale,
+            local_fit: obj.render.local_fit,
             needs_records: true,
             ..Default::default()
         };
@@ -1715,10 +2391,25 @@ impl ObjectStore {
         self.index_of(&o.parent_key()?)
     }
 
+    /// The root of the linkset of `idx`: the prim whose parent is an avatar
+    /// (an attachment) or nothing.
+    pub fn linkset_root(&self, mut idx: usize) -> usize {
+        for _ in 0..MAX_PARENT_DEPTH {
+            let Some(parent) = self.get(idx).and_then(|o| self.parent_of(o)) else {
+                break;
+            };
+            if self.get(parent).is_none_or(Object::is_avatar) {
+                break;
+            }
+            idx = parent;
+        }
+        idx
+    }
+
     /// A prim of a linkset worn on a HUD point (31–38). The simulator only
     /// sends the HUDs of our own avatar.
     pub fn worn_on_hud(&self, mut idx: usize) -> bool {
-        for _ in 0..16 {
+        for _ in 0..MAX_PARENT_DEPTH {
             let Some(o) = self.get(idx) else {
                 return false;
             };
@@ -1732,12 +2423,93 @@ impl ObjectStore {
         }
         false
     }
+
+    /// LLVOAvatar::resetHUDAttachments marks a HUD root undamped every frame.
+    /// Never interpolate between body and HUD coordinates on a change of point,
+    /// even when the avatar stays the parent. Child prims still damp (#3369).
+    fn snap_hud_root_report(&self, idx: usize, state: u8) -> bool {
+        let Some(o) = self.get(idx) else {
+            return false;
+        };
+        let hud_points = 31..=38;
+        (hud_points.contains(&o.attachment_point()) || hud_points.contains(&state.rotate_left(4)))
+            && self.parent_of(o).and_then(|parent| self.get(parent)).is_some_and(Object::is_avatar)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn drawable_frame(store: &mut ObjectStore, dt: f32) {
+        store.damp_drawables(
+            dt,
+            |_| false,
+            |_| {
+                Some(motion::DampingView {
+                    distance_squared: 4.0,
+                    visible: true,
+                })
+            },
+        );
+    }
+
+    /// A local mesh preview's own material, like a dropped local look, is
+    /// drawn without the simulator's override of the prim under it.
+    #[test]
+    fn a_local_mesh_material_is_drawn_without_the_simulator_override() {
+        let mut object = Object::from_update(1, update(5, PRIM, ""));
+        let look = Uuid::new_v4();
+        object.render.local_mesh_materials = Some(std::sync::Arc::from(vec![Some(look), None]));
+        assert!(object.takes_simulator_override(0), "no local mesh shown: the prim's own look");
+        object.render.local_volume = Some(Box::default());
+        assert_eq!(object.visual_material(0), Some(look));
+        assert!(!object.takes_simulator_override(0));
+        assert!(object.takes_simulator_override(1), "a face with no material of its own keeps it");
+    }
+
+    #[test]
+    fn local_assembly_fits_nonuniform_anchor_sizes_without_changing_the_server_shape() {
+        let mut object = Object::from_update(1, update(5, PRIM, ""));
+        let volume = object.volume;
+        object.render.local_fit = Some(Vec3::new(10.0, 4.0, 2.0));
+        for anchor in [Vec3::ONE, Vec3::new(3.0, 8.0, 1.0), Vec3::new(12.0, 2.0, 7.0)] {
+            object.scale = anchor;
+            let drawn = object.visual_scale();
+            assert!(drawn.cmple(anchor + Vec3::splat(1e-5)).all());
+            let ratios = drawn / object.render.local_fit.expect("assembly size");
+            assert!((ratios.max_element() - ratios.min_element()).abs() < 1e-6);
+            assert!((drawn - anchor).abs().min_element() < 1e-5, "fills at least one axis");
+            assert_eq!(object.visual_scale_at(Instant::now()), drawn);
+            assert_eq!(object.scale, anchor);
+            assert_eq!(object.volume, volume);
+        }
+        object.render.local_fit = None;
+        assert_eq!(object.visual_scale(), object.scale);
+    }
+
+    #[test]
+    fn local_assembly_follows_damped_anchor_resizing_and_does_not_leak_to_a_new_identity() {
+        let now = Instant::now();
+        let mut objects = ObjectStore::default();
+        let mut update = update(5, PRIM, "");
+        let index = objects.upsert_at(1, update.clone(), Some(now), now);
+        let size = Vec3::new(10.0, 4.0, 2.0);
+        objects.get_mut(index).expect("anchor").render.local_fit = Some(size);
+        update.scale *= 2.0;
+        objects.upsert_at(1, update.clone(), Some(now), now);
+        let half = now + Duration::from_millis(60);
+        drawable_frame(&mut objects, 0.06);
+        let object = objects.get(index).expect("anchor");
+        assert!(object.visual_scale_at(half).abs_diff_eq(size * 0.15, 1e-5));
+        assert_eq!(object.scale, Vec3::splat(2.0));
+        update.full_id = Uuid::new_v4();
+        let other = objects.upsert_at(1, update, Some(half), half);
+        assert!(objects.get(other).expect("new object").render.local_fit.is_none());
+        // (the anchor lost its local id, not what it shows)
+        assert_eq!(objects.get(index).expect("anchor").render.local_fit, Some(size));
+    }
 
     fn anim(mode: u8, rate: f32) -> TextureAnim {
         TextureAnim {
@@ -1752,6 +2524,26 @@ mod tests {
     }
 
     const SMOOTH_ON: u8 = TextureAnim::ON | TextureAnim::SMOOTH | TextureAnim::LOOP;
+
+    #[test]
+    fn only_entering_or_leaving_ignore_invalidates_click_draw_records() {
+        use crate::interaction::code::{BUY, IGNORE, TOUCH};
+        let mut update = update(1, PRIM, "");
+        update.click_action = TOUCH;
+        let mut object = Object::from_update(1, update.clone());
+        object.material_dirty = false;
+        for (action, dirty) in [(BUY, false), (IGNORE, true), (IGNORE, false), (TOUCH, true)] {
+            object.render.click_pick_dirty = false;
+            object.set_click_action(action);
+            assert_eq!(object.render.click_pick_dirty, dirty);
+            assert!(!object.material_dirty);
+        }
+        update.click_action = IGNORE;
+        object.render.click_pick_dirty = false;
+        object.apply_full(update);
+        assert!(object.render.click_pick_dirty);
+        assert!(!object.material_dirty);
+    }
 
     #[test]
     fn full_update_with_empty_name_values_keeps_previous() {
@@ -1808,7 +2600,7 @@ mod tests {
         assert_eq!(avatar.foot_plane, Some(plane * 2.0));
     }
 
-    fn update(local_id: u32, pcode: u8, text: &str) -> ObjectUpdate {
+    pub(super) fn update(local_id: u32, pcode: u8, text: &str) -> ObjectUpdate {
         ObjectUpdate {
             local_id,
             full_id: Uuid::from_u128(local_id as u128),
@@ -1948,6 +2740,151 @@ mod tests {
         s.refresh_labelled();
         assert_eq!(s.avatars().count() + s.texted().count(), 0);
         assert!(s.avatar_slots.is_empty() && s.texted_slots.is_empty());
+    }
+
+    #[test]
+    fn the_prims_of_the_maps_are_listed_without_a_walk() {
+        use aurora_prim::params::{LL_PCODE_LEGACY_AVATAR as AVATAR, LL_PCODE_VOLUME as PRIM};
+        let ids = |s: &ObjectStore| s.mapped().map(|(_, o)| o.key.local_id).collect::<Vec<_>>();
+        let sized = |local_id: u32, scale: f32, flags: u32| {
+            let mut u = update(local_id, PRIM, "");
+            u.scale = Vec3::splat(scale);
+            u.update_flags = flags;
+            u
+        };
+        let mut s = ObjectStore::default();
+        // someone's small prim, their large one, our small one, a scripted
+        // one, an avatar, and a large prim that is worn
+        // (too small to be drawn as a part of a large object, too)
+        s.upsert(1, sized(10, 0.5, 0));
+        s.upsert(1, sized(11, 6.0, 0));
+        s.upsert(1, sized(12, 0.5, crate::ui::context::flags::OBJECT_YOU_OWNER));
+        s.upsert(1, sized(13, 0.5, crate::ui::context::flags::SCRIPTED));
+        s.upsert(1, update(14, AVATAR, ""));
+        let mut worn = sized(15, 6.0, 0);
+        worn.state = 5;
+        s.upsert(1, worn);
+        // right before the first refresh, and the same after it
+        assert_eq!(ids(&s), [11, 12, 13]);
+        let before = s.mapped_revision();
+        s.refresh_labelled();
+        assert_eq!(ids(&s), [11, 12, 13]);
+        let listed = s.mapped_revision();
+        assert_ne!(before, listed);
+        // what the maps do not draw changes nothing for them
+        let (small, avatar) = (
+            s.index_of(&ObjKey { region: 1, local_id: 10 }),
+            s.index_of(&ObjKey { region: 1, local_id: 14 }),
+        );
+        s.get_mut(small.unwrap()).unwrap().position.x = 4.0;
+        s.get_mut(avatar.unwrap()).unwrap().position.x = 4.0;
+        s.refresh_labelled();
+        assert_eq!(s.mapped_revision(), listed);
+        // nor does an update of a listed prim that moves nothing: a hover
+        // text, a colour, a texture
+        let large = s.index_of(&ObjKey { region: 1, local_id: 11 }).unwrap();
+        s.get_mut(large).unwrap().text = "open".into();
+        s.refresh_labelled();
+        assert_eq!(s.mapped_revision(), listed);
+        // a listed prim that moves, turns or changes its kind does
+        s.get_mut(large).unwrap().position.x = 4.0;
+        s.refresh_labelled();
+        let moved = s.mapped_revision();
+        assert_eq!((moved.0 != listed.0, moved.1), (true, listed.1));
+        s.get_mut(large).unwrap().rotation = Quat::from_rotation_z(1.0);
+        s.refresh_labelled();
+        let turned = s.mapped_revision();
+        assert_ne!(turned.0, moved.0);
+        s.get_mut(large).unwrap().update_flags |= crate::build::edits::FLAGS_PHANTOM;
+        s.refresh_labelled();
+        let phantom = s.mapped_revision();
+        assert_ne!(phantom.0, turned.0);
+        // someone's small scripted prim is there for its kind only: it has
+        // its own count, which a map without that option does not follow
+        let scripted = s.index_of(&ObjKey { region: 1, local_id: 13 }).unwrap();
+        s.get_mut(scripted).unwrap().position.x = 4.0;
+        s.refresh_labelled();
+        let kind = s.mapped_revision();
+        assert_eq!((kind.0, kind.1 != phantom.1), (phantom.0, true));
+        // a small root moves the large prim linked to it
+        let mut child = sized(16, 6.0, 0);
+        child.parent_id = 10;
+        s.upsert(1, child);
+        s.refresh_labelled();
+        let linked = s.mapped_revision();
+        s.get_mut(small.unwrap()).unwrap().position.x = 8.0;
+        s.refresh_labelled();
+        assert_ne!(s.mapped_revision().0, linked.0);
+        // a prim shrunk leaves the list, one that left the world too
+        s.get_mut(large).unwrap().scale = Vec3::ONE;
+        s.remove(&ObjKey { region: 1, local_id: 13 });
+        assert_eq!(ids(&s), [12, 16]);
+        s.refresh_labelled();
+        assert_eq!(ids(&s), [12, 16]);
+        assert_eq!(s.mapped_slots.len(), 2);
+        s.remove_region(1, &[]);
+        s.refresh_labelled();
+        assert!(s.mapped_slots.is_empty() && s.mapped().next().is_none());
+    }
+
+    #[test]
+    fn the_parts_of_a_large_object_are_on_the_maps() {
+        use aurora_prim::params::LL_PCODE_VOLUME as PRIM;
+        let ids = |s: &ObjectStore| s.mapped().map(|(_, o)| o.key.local_id).collect::<Vec<_>>();
+        let part = |local_id: u32, parent_id: u32, at: f32, scale: Vec3| {
+            let mut u = update(local_id, PRIM, "");
+            (u.parent_id, u.position, u.scale) = (parent_id, Vec3::new(at, 0.0, 0.0), scale);
+            u
+        };
+        let (wall, knob) = (Vec3::new(4.0, 0.2, 3.0), Vec3::splat(0.3));
+        let mut s = ObjectStore::default();
+        // someone's house: a floor of 3 m and two walls 6 m apart, none
+        // large alone, and a door knob; the floor and one wall are 6 m
+        s.upsert(1, part(20, 0, 0.0, Vec3::new(3.0, 3.0, 0.2)));
+        s.upsert(1, part(21, 20, 1.0, wall));
+        s.refresh_labelled();
+        assert!(ids(&s).is_empty());
+        let small = s.mapped_revision();
+        s.upsert(1, part(22, 20, -5.0, wall));
+        s.upsert(1, part(23, 20, 1.0, knob));
+        s.refresh_labelled();
+        assert_eq!(ids(&s), [20, 21, 22]);
+        let large = s.mapped_revision();
+        assert_ne!(large.0, small.0);
+        // a table and its chair linked together stay off the maps, and so
+        // does a wall as long that is linked to nothing
+        s.upsert(1, part(30, 0, 40.0, Vec3::splat(1.0)));
+        s.upsert(1, part(31, 30, 1.0, Vec3::splat(1.0)));
+        s.upsert(1, part(32, 0, 60.0, wall));
+        s.refresh_labelled();
+        assert_eq!(ids(&s), [20, 21, 22]);
+        assert_eq!(s.mapped_revision(), large);
+        // what an avatar wears never counts, however far apart
+        let mut worn = part(41, 40, 9.0, wall);
+        worn.state = 5;
+        let mut wearer = part(40, 0, 80.0, wall);
+        wearer.state = 5;
+        s.upsert(1, wearer);
+        s.upsert(1, worn);
+        s.refresh_labelled();
+        assert_eq!(ids(&s), [20, 21, 22]);
+        // the house's root moves its parts; a wall brought back in makes
+        // it small again, and its prims leave the maps
+        let root = s.index_of(&ObjKey { region: 1, local_id: 20 }).unwrap();
+        s.get_mut(root).unwrap().position.x = 3.0;
+        s.refresh_labelled();
+        assert_ne!(s.mapped_revision().0, large.0);
+        let far = s.index_of(&ObjKey { region: 1, local_id: 22 }).unwrap();
+        s.get_mut(far).unwrap().position.x = 1.0;
+        s.refresh_labelled();
+        assert!(ids(&s).is_empty() && s.mapped_slots.is_empty());
+        // and it leaves with its root
+        s.get_mut(far).unwrap().position.x = -5.0;
+        s.refresh_labelled();
+        assert_eq!(ids(&s), [20, 21, 22]);
+        s.remove(&ObjKey { region: 1, local_id: 20 });
+        s.refresh_labelled();
+        assert!(ids(&s).is_empty());
     }
 
     #[test]
@@ -2102,7 +3039,7 @@ mod tests {
         // a collision: thrown back and turned, then still; no jump on screen
         let mut hit = terse(5, Vec3::X * 9.0, Vec3::ZERO);
         (hit.is_avatar, hit.rotation) = (false, Quat::from_rotation_z(0.5));
-        s.apply_terse_at(car, &hit, Some(now));
+        s.apply_terse_at(car, &hit, Some(now), now);
         near(drawn(&s, car, now).0, Vec3::X * car_x);
         frames(&mut s, &mut now, 1, false);
         let (position, rotation) = drawn(&s, car, now);
@@ -2114,7 +3051,7 @@ mod tests {
         // selected in the build tools: drawn where it is
         let mut push = terse(5, Vec3::X * 9.0, Vec3::X * 10.0);
         push.is_avatar = false;
-        s.apply_terse_at(car, &push, Some(now));
+        s.apply_terse_at(car, &push, Some(now), now);
         frames(&mut s, &mut now, 30, true);
         near(drawn(&s, car, now).0, Vec3::X * 14.0);
         frames(&mut s, &mut now, 30, false);
@@ -2154,6 +3091,18 @@ mod tests {
 
     fn key(region: RegionHandle, local_id: u32) -> ObjKey {
         ObjKey { region, local_id }
+    }
+
+    #[test]
+    fn additions_exclude_updates_and_renumbering_and_distinguish_scenery_roots() {
+        let (mut s, ..) = dressed();
+        assert_eq!(s.take_additions(), [3, 0]);
+        s.upsert(1, update(20, PRIM, ""));
+        s.upsert(1, update(20, PRIM, ""));
+        s.upsert(1, resent(21, 21, 20, PRIM));
+        s.upsert(2, resent(20, 42, 0, PRIM));
+        assert_eq!(s.take_additions(), [2, 1]);
+        assert_eq!(s.take_additions(), [0, 0]);
     }
 
     #[test]
@@ -2240,13 +3189,13 @@ mod tests {
                 let mut store = ObjectStore::default();
                 let start = Instant::now();
                 if linked {
-                    store.upsert_at(1, update(100, PRIM, ""), Some(start));
+                    store.upsert_at(1, update(100, PRIM, ""), Some(start), start);
                 }
                 let mut report = update(101, PRIM, "");
                 report.parent_id = if linked { 100 } else { 0 };
                 report.position = Vec3::Z;
                 report.scale = Vec3::new(0.2, 0.2, 2.0);
-                let idx = store.upsert_at(1, report.clone(), Some(start));
+                let idx = store.upsert_at(1, report.clone(), Some(start), start);
                 let mut generation = 0;
                 for frame in 1..=fps {
                     let at = start + Duration::from_secs_f64(frame as f64 / fps as f64);
@@ -2256,8 +3205,9 @@ mod tests {
                         let length = if generation % 2 == 0 { 2.0 } else { 0.6 };
                         report.scale.z = length;
                         report.position.z = length * 0.5;
-                        store.upsert_at(1, report.clone(), Some(at));
+                        store.upsert_at(1, report.clone(), Some(at), at);
                     }
+                    drawable_frame(&mut store, 1.0 / fps as f32);
                     store.expire_corrections(at);
                     let o = store.get(idx).expect("prim");
                     assert_eq!(o.scale, report.scale, "reported dimensions must remain authoritative");
@@ -2272,10 +3222,114 @@ mod tests {
                     let centre = store.predicted(o, later).0;
                     assert!((centre.z - o.visual_scale_at(later).z * 0.5).abs() < 1e-5);
                 }
+                drawable_frame(&mut store, 1.0);
                 store.expire_corrections(start + Duration::from_secs(2));
                 let o = store.get(idx).expect("settled prim");
                 assert!(!o.has_motion());
                 assert_eq!(o.visual_scale(), report.scale);
+            }
+        }
+    }
+
+    #[test]
+    fn queued_scripted_reports_keep_the_full_visual_transition() {
+        for fps in [30, 60, 144] {
+            for lag_ms in [0, 100, 650] {
+                for context in ["root", "child", "body_root", "hud_root", "hud_child"] {
+                    for full in [false, true] {
+                        let start = Instant::now();
+                        let mut store = ObjectStore::default();
+                        let mut report = update(21, PRIM, "");
+                        match context {
+                            "child" => {
+                                store.upsert(1, update(20, PRIM, ""));
+                                report.parent_id = 20;
+                            }
+                            "body_root" | "hud_root" | "hud_child" => {
+                                store.upsert(1, update(10, AVATAR, ""));
+                                let point: u8 = if context == "body_root" { 2 } else { 31 };
+                                report.parent_id = 10;
+                                report.state = point.rotate_left(4);
+                                if context == "hud_child" {
+                                    let mut root = update(20, PRIM, "");
+                                    root.parent_id = 10;
+                                    root.state = report.state;
+                                    store.upsert(1, root);
+                                    report.parent_id = 20;
+                                    report.state = 0;
+                                }
+                            }
+                            _ => {}
+                        }
+                        let idx = store.upsert_at(1, report.clone(), Some(start), start);
+                        let applied = start + Duration::from_secs(1);
+                        let lag = Duration::from_millis(lag_ms);
+                        let apply = |store: &mut ObjectStore, report: &ObjectUpdate, at: Instant| {
+                            if full {
+                                store.upsert_at(1, report.clone(), Some(at - lag), at);
+                            } else {
+                                let mut packet = terse(21, report.position, Vec3::ZERO);
+                                packet.is_avatar = false;
+                                packet.state = report.state;
+                                packet.rotation = report.rotation;
+                                store.apply_terse_at(idx, &packet, Some(at - lag), at);
+                            }
+                        };
+                        let sample = |store: &ObjectStore, at: Instant| {
+                            let o = store.get(idx).expect("prim");
+                            (store.predicted(o, at), o.visual_scale_at(at))
+                        };
+                        report.position = Vec3::X * 1.5;
+                        report.rotation = Quat::from_rotation_z(1.2);
+                        if full {
+                            report.scale = Vec3::new(2.5, 1.0, 1.0);
+                        }
+                        apply(&mut store, &report, applied);
+                        let snap = context == "hud_root";
+                        let mut previous_elapsed = 0.0;
+                        let mut expected_rotation = Quat::IDENTITY;
+                        for elapsed in [0.0, 1.0 / fps as f32, 0.06] {
+                            let at = applied + Duration::from_secs_f32(elapsed);
+                            let dt = elapsed - previous_elapsed;
+                            expected_rotation = if snap {
+                                report.rotation
+                            } else {
+                                expected_rotation.lerp(report.rotation, 1.0 - 0.5_f32.powf(dt / 0.06))
+                            };
+                            drawable_frame(&mut store, dt);
+                            previous_elapsed = elapsed;
+                            store.expire_corrections(at);
+                            let ((position, rotation), scale) = sample(&store, at);
+                            let fraction = if snap { 1.0 } else { 1.0 - 0.5_f32.powf(elapsed / 0.06) };
+                            near(position, report.position * fraction);
+                            near(scale, Vec3::ONE.lerp(report.scale, fraction));
+                            assert!(rotation.abs_diff_eq(expected_rotation, 1e-5));
+                        }
+                        // Reverse while the first correction is still visible. Measure
+                        // its current pose, never rewind it to the packet receipt time.
+                        let retarget = applied + Duration::from_millis(60);
+                        let before = sample(&store, retarget);
+                        report.position = Vec3::ZERO;
+                        report.rotation = Quat::IDENTITY;
+                        report.scale = Vec3::ONE;
+                        apply(&mut store, &report, retarget);
+                        let after = sample(&store, retarget);
+                        if !snap {
+                            near(after.0.0, before.0.0);
+                            near(after.1, before.1);
+                            assert!(after.0.1.abs_diff_eq(before.0.1, 1e-5));
+                            drawable_frame(&mut store, 0.06);
+                            let half = sample(&store, retarget + Duration::from_millis(60));
+                            near(half.0.0, before.0.0 * 0.5);
+                            near(half.1, before.1.lerp(Vec3::ONE, 0.5));
+                        }
+                        let settled = retarget + Duration::from_secs(1);
+                        drawable_frame(&mut store, 1.0);
+                        store.expire_corrections(settled);
+                        assert_eq!(sample(&store, settled), ((Vec3::ZERO, Quat::IDENTITY), Vec3::ONE));
+                        assert!(!store.get(idx).expect("settled prim").has_motion());
+                    }
+                }
             }
         }
     }
@@ -2287,10 +3341,11 @@ mod tests {
         let mut store = ObjectStore::default();
         let mut report = update(102, PRIM, "");
         report.scale = Vec3::ONE;
-        let idx = store.upsert_at(1, report.clone(), Some(start));
+        let idx = store.upsert_at(1, report.clone(), Some(start), start);
         report.scale = Vec3::splat(2.0);
-        store.upsert_at(1, report.clone(), Some(start));
+        store.upsert_at(1, report.clone(), Some(start), start);
         assert!(store.get(idx).expect("scaling").has_motion());
+        drawable_frame(&mut store, 0.06);
         store.expire_corrections(start + Duration::from_millis(60));
         near(store.get(idx).expect("half scale").visual_scale(), Vec3::splat(1.5));
         // A terse movement update carries no scale and must not cancel it.
@@ -2298,22 +3353,36 @@ mod tests {
             idx,
             &terse(102, report.position, Vec3::ZERO),
             Some(start + Duration::from_millis(60)),
+            start + Duration::from_millis(60),
         );
+        drawable_frame(&mut store, 0.06);
         near(
             store.get(idx).expect("terse").visual_scale_at(start + Duration::from_millis(120)),
             Vec3::splat(1.75),
         );
         store.get_mut(idx).expect("edit").scale = Vec3::splat(3.0);
         near(store.get(idx).expect("edited").visual_scale(), Vec3::splat(3.0));
+        drawable_frame(&mut store, 0.01);
         store.expire_corrections(start + Duration::from_millis(130));
         assert!(!store.get(idx).expect("edit cancelled correction").has_motion());
         report.parent_id = 999;
         report.scale = Vec3::splat(4.0);
-        store.upsert_at(1, report.clone(), Some(start + Duration::from_millis(140)));
+        store.upsert_at(
+            1,
+            report.clone(),
+            Some(start + Duration::from_millis(140)),
+            start + Duration::from_millis(140),
+        );
         assert_eq!(store.get(idx).expect("reparented").visual_scale(), report.scale);
         report.position = Vec3::X * 100.0;
         report.scale = Vec3::splat(5.0);
-        store.upsert_at(1, report.clone(), Some(start + Duration::from_millis(150)));
+        store.upsert_at(
+            1,
+            report.clone(),
+            Some(start + Duration::from_millis(150)),
+            start + Duration::from_millis(150),
+        );
+        drawable_frame(&mut store, 1.0 / 60.0);
         let o = store.get(idx).expect("large jump");
         assert_eq!(store.predicted(o, start + Duration::from_millis(150)).0, report.position);
         assert_eq!(o.visual_scale(), report.scale);
@@ -2329,12 +3398,12 @@ mod tests {
         let at = start + Duration::from_millis(500);
         let mut store = ObjectStore::default();
         for (local, speed, fades) in [(103, Vec3::Y, false), (104, Vec3::ZERO, true)] {
-            let idx = store.upsert_at(1, update(local, PRIM, ""), Some(start));
+            let idx = store.upsert_at(1, update(local, PRIM, ""), Some(start), start);
             let o = store.get_mut(idx).expect("prim");
             let origin = o.position;
             // drawn half a metre along its path when the report puts it back
             o.position = origin + Vec3::Y * 0.5;
-            store.apply_terse_at(idx, &terse(local, origin, speed), Some(at));
+            store.apply_terse_at(idx, &terse(local, origin, speed), Some(at), at);
             let o = store.get(idx).expect("reported prim");
             assert_eq!(o.correction.is_some(), fades, "speed {speed:?}");
             let shown = store.predicted(o, at).0;
@@ -2342,6 +3411,192 @@ mod tests {
                 assert!(shown.distance(origin) > 0.4, "an object at rest fades from where it was drawn");
             } else {
                 near(shown, origin);
+            }
+        }
+    }
+
+    #[test]
+    fn a_scripted_horizontal_move_is_not_cut_short_when_the_object_starts_falling() {
+        let start = Instant::now();
+        let mut store = ObjectStore::default();
+        let mut report = update(210, PRIM, "");
+        let idx = store.upsert_at(1, report.clone(), Some(start), start);
+        report.position = Vec3::X * 1.5;
+        store.upsert_at(1, report.clone(), Some(start), start);
+        let falling = start + Duration::from_millis(80);
+        drawable_frame(&mut store, 0.08);
+        let before = store.predicted(store.get(idx).expect("moving prim"), falling).0;
+        assert!(before.x > 0.0 && before.x < 1.4);
+        report.position.z = -0.005;
+        report.velocity = -Vec3::Z;
+        report.update_flags |= crate::build::edits::FLAGS_USE_PHYSICS;
+        store.upsert_at(1, report, Some(falling), falling);
+        let after = store.predicted(store.get(idx).expect("falling prim"), falling).0;
+        // LLViewerObject::updateDrawable leaves a drawable already on
+        // ON_MOVE_LIST alone: the new velocity must not cancel its glide.
+        assert!((after.x - before.x).abs() < 1e-4, "horizontal jump: {} -> {}", before.x, after.x);
+    }
+
+    #[test]
+    fn drawable_eligibility_and_stopping_follow_the_legacy_viewer() {
+        // 60 ms is one half-life: the stopping test sees the remaining half,
+        // not the report's original distance. Visibility and selection only
+        // change eligibility; camera distance changes the settling threshold.
+        for (distance, camera, visible, selected, expected) in [
+            (1.5, 2.0, true, false, 0.75),
+            (12.0, 2.0, true, false, 6.0),
+            (24.0, 2.0, true, false, 24.0),
+            (0.01, 2.0, true, false, 0.005),
+            (0.01, 10.0, true, false, 0.01),
+            (1.5, 2.0, false, false, 1.5),
+            (1.5, 2.0, true, true, 1.5),
+        ] {
+            let start = Instant::now();
+            let mut store = ObjectStore::default();
+            let mut report = update(210, PRIM, "");
+            let idx = store.upsert_at(1, report.clone(), Some(start), start);
+            report.position.x = distance;
+            store.upsert_at(1, report, Some(start), start);
+            store.damp_drawables(
+                0.06,
+                |_| selected,
+                |_| {
+                    Some(motion::DampingView {
+                        distance_squared: camera * camera,
+                        visible,
+                    })
+                },
+            );
+            near(store.predicted(store.get(idx).unwrap(), start).0, Vec3::X * expected);
+        }
+        // Selecting a parent prevents a new glide, but does not cancel one
+        // already on ON_MOVE_LIST. Non-volume objects always snap.
+        for pcode in [PRIM, aurora_prim::params::LL_PCODE_TREE_NEW] {
+            for already_moving in [false, true] {
+                let start = Instant::now();
+                let mut store = ObjectStore::default();
+                store.upsert(1, update(209, PRIM, ""));
+                let mut report = update(210, pcode, "");
+                report.parent_id = 209;
+                let idx = store.upsert_at(1, report.clone(), Some(start), start);
+                report.position.x = 1.5;
+                report.scale = Vec3::splat(2.0);
+                store.upsert_at(1, report, Some(start), start);
+                if already_moving {
+                    drawable_frame(&mut store, 0.06);
+                }
+                store.damp_drawables(
+                    0.06,
+                    |key| key.local_id == 209,
+                    |_| {
+                        Some(motion::DampingView {
+                            distance_squared: 4.0,
+                            visible: true,
+                        })
+                    },
+                );
+                let object = store.get(idx).unwrap();
+                let gliding = already_moving && pcode == PRIM;
+                near(store.predicted(object, start).0, Vec3::X * if gliding { 1.125 } else { 1.5 });
+                near(object.visual_scale(), Vec3::splat(if gliding { 1.75 } else { 2.0 }));
+                assert_eq!(object.has_motion(), gliding);
+            }
+        }
+    }
+
+    #[test]
+    fn scripted_then_physical_motion_matches_legacy_drawables_frame_by_frame() {
+        // Independent reading of LLDrawable::updateXform: a camera 2 m away,
+        // a horizontal script move, a falling target after 80 ms, then rest.
+        // Both packet formats, parent-relative coordinates and quaternion
+        // hemispheres must follow the same drawable throughout the sequence.
+        for fps in [30, 60, 144] {
+            for full in [false, true] {
+                for child in [false, true] {
+                    for negative_quaternion in [false, true] {
+                        let start = Instant::now();
+                        let mut store = ObjectStore::default();
+                        if child {
+                            store.upsert(1, update(209, PRIM, ""));
+                        }
+                        let mut report = update(210, PRIM, "");
+                        report.parent_id = if child { 209 } else { 0 };
+                        let idx = store.upsert_at(1, report.clone(), Some(start), start);
+                        let mut reference = (Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+                        report.position = Vec3::X * 1.5;
+                        report.rotation = Quat::from_rotation_z(2.8);
+                        if negative_quaternion {
+                            report.rotation = -report.rotation;
+                        }
+                        if full {
+                            report.scale = Vec3::new(2.0, 0.5, 1.3);
+                        }
+                        let apply = |store: &mut ObjectStore, u: &ObjectUpdate, at| {
+                            if full {
+                                store.upsert_at(1, u.clone(), Some(at), at);
+                            } else {
+                                let mut t = terse(u.local_id, u.position, u.velocity);
+                                t.rotation = u.rotation;
+                                t.is_avatar = false;
+                                store.apply_terse_at(idx, &t, Some(at), at);
+                            }
+                        };
+                        apply(&mut store, &report, start);
+                        let dt = 1.0 / fps as f32;
+                        let fall_frame = (fps as f32 * 0.08).ceil() as u32;
+                        let stop_frame = fall_frame + fps / 2;
+                        for frame in 1..=fps * 3 {
+                            let at = start + Duration::from_secs_f64(frame as f64 / fps as f64);
+                            store.advance_motion(1, 1.0 / fps as f64);
+                            store.note_motion_tick(at, 1, 1.0);
+                            if frame == fall_frame {
+                                report.velocity = -Vec3::Z;
+                                report.update_flags |= crate::build::edits::FLAGS_USE_PHYSICS;
+                                apply(&mut store, &report, at);
+                            } else if frame == stop_frame {
+                                report.position.z = -0.5;
+                                report.velocity = Vec3::ZERO;
+                                apply(&mut store, &report, at);
+                            }
+                            let target_position = Vec3::new(1.5, 0.0, -((frame.saturating_sub(fall_frame) as f32) / fps as f32).min(0.5));
+                            let k = 1.0 - 2.0_f32.powf(-dt / 0.06);
+                            let position = reference.0 + (target_position - reference.0) * k;
+                            let rotation = if reference.1.dot(report.rotation) < 0.0 {
+                                (-reference.1).slerp(report.rotation, k)
+                            } else {
+                                (report.rotation * k + reference.1 * (1.0 - k)).normalize()
+                            };
+                            let scale = reference.2 + (report.scale - reference.2) * k;
+                            let gap = position.distance_squared(target_position)
+                                + 10.0 * (1.0 - rotation.dot(report.rotation))
+                                + scale.distance_squared(report.scale);
+                            reference = if (0.000004..=100.0).contains(&gap) {
+                                (position, rotation, scale)
+                            } else {
+                                (target_position, report.rotation, report.scale)
+                            };
+                            drawable_frame(&mut store, dt);
+                            store.expire_corrections(at);
+                            let o = store.get(idx).expect("moving object");
+                            let pose = store.predicted(o, at);
+                            let context = format!("fps={fps} full={full} child={child} negative={negative_quaternion} frame={frame}");
+                            assert!(
+                                pose.0.distance(reference.0) < 1e-4,
+                                "position {context}: {:?} vs {:?}",
+                                pose.0,
+                                reference.0
+                            );
+                            assert!(
+                                pose.1.abs_diff_eq(reference.1, 2e-5),
+                                "rotation {context}: {:?} vs {:?}",
+                                pose.1,
+                                reference.1
+                            );
+                            assert!(o.visual_scale_at(at).distance(reference.2) < 1e-4, "scale {context}");
+                        }
+                        assert!(!store.get(idx).expect("settled object").has_motion());
+                    }
+                }
             }
         }
     }
@@ -2359,6 +3614,35 @@ mod tests {
             angular_velocity: Vec3::ZERO,
             texture_entry: None,
         }
+    }
+
+    #[test]
+    fn terse_reports_keep_sync_and_never_erase_a_skeleton_change() {
+        let mut objects = ObjectStore::default();
+        let i = objects.upsert(1, update(5, PRIM, ""));
+        let j = objects.upsert(1, update(6, PRIM, ""));
+        let mut packet = terse(5, Vec3::X, Vec3::Y);
+        packet.is_avatar = false;
+        packet.state = 0x31;
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.skeleton_changes().copied().collect::<Vec<_>>(), [i, j]);
+        objects.take_touched(&mut Vec::new());
+        objects.take_media_changes(&mut Vec::new());
+        objects.apply_terse(i, &packet);
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.touched(), [i]);
+        assert_eq!(objects.skeleton_changes().next(), None);
+        let mut media = Vec::new();
+        objects.take_media_changes(&mut media);
+        assert_eq!(media, [i]);
+        objects.touch(j);
+        objects.get_mut(i).unwrap().parent_id = 6;
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.skeleton_changes().copied().collect::<Vec<_>>(), [i, j]);
+        objects.take_touched(&mut Vec::new());
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.skeleton_changes().next(), None);
+        assert_eq!(objects.touched(), [i]);
     }
 
     fn near(a: Vec3, b: Vec3) {
@@ -2494,6 +3778,153 @@ mod tests {
     }
 
     #[test]
+    fn an_avatar_does_not_turn_by_its_reported_angular_velocity() {
+        // OpenSim keeps the yaw rate of its flying roll in an avatar's
+        // updates after it lands: the avatar faces its reported rotation,
+        // as LLVOAvatar::idleUpdate keeps it, and only a prim spins
+        let now = Instant::now();
+        let mut s = ObjectStore::default();
+        let mut avatar = update(1, AVATAR, "");
+        avatar.rotation = Quat::from_rotation_z(0.3);
+        avatar.angular_velocity = Vec3::Z * 0.8;
+        let idx = s.upsert(1, avatar);
+        let o = s.get(idx).expect("avatar");
+        assert!(o.is_avatar());
+        assert!(!o.has_motion());
+        s.advance_motion(1, 5.0);
+        let (_, rotation) = s.predicted(s.get(idx).expect("avatar"), now);
+        assert!(rotation.abs_diff_eq(Quat::from_rotation_z(0.3), 1e-5), "{rotation:?}");
+        let mut prim = update(2, PRIM, "");
+        prim.angular_velocity = Vec3::Z * 0.8;
+        let idx = s.upsert(1, prim);
+        assert!(s.get(idx).expect("prim").has_motion());
+    }
+
+    #[test]
+    fn target_omega_keeps_turning_through_repeated_full_and_terse_reports() {
+        let start = Instant::now();
+        for point in [0, 0x10, 0xf1] {
+            let mut store = ObjectStore::default();
+            store.upsert(1, update(1, AVATAR, ""));
+            let mut report = update(2, PRIM, "");
+            report.parent_id = if point == 0 { 0 } else { 1 };
+            report.state = point;
+            report.rotation = Quat::from_rotation_x(0.7);
+            report.angular_velocity = Vec3::Z * 1.25;
+            let idx = store.upsert_at(1, report.clone(), Some(start), start);
+            for step in 1..=80 {
+                store.advance_motion(1, 0.1);
+                let now = start + Duration::from_millis(step * 100);
+                if step % 2 == 0 {
+                    // A colour/text update repeats the simulator's base angle.
+                    report.text = step.to_string();
+                    store.upsert_at(1, report.clone(), Some(now), now);
+                } else {
+                    let mut terse = terse(2, report.position, Vec3::ZERO);
+                    terse.is_avatar = false;
+                    terse.state = point;
+                    terse.rotation = report.rotation;
+                    terse.angular_velocity = report.angular_velocity;
+                    store.apply_terse_at(idx, &terse, Some(now), now);
+                }
+                // Isolate retained spin phase from the drawable's following
+                // lag. Simulator time stays fixed while this render step settles.
+                store.settle_drawables();
+                let object = store.get(idx).expect("spinning prim");
+                assert_eq!(object.rotation, report.rotation, "keep the simulator's base angle");
+                let expected = Quat::from_rotation_z(step as f32 * 0.125) * report.rotation;
+                // Wall-clock samples must not change the simulator's spin phase.
+                for at in [now, now + Duration::from_secs(1)] {
+                    let shown = store.predicted(object, at).1;
+                    assert!(
+                        shown.angle_between(expected) < 0.002,
+                        "point {point}, step {step}: {shown:?} != {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn target_omega_keeps_phase_on_speed_change_and_reparent_but_resets_on_new_base_or_stop() {
+        let start = Instant::now();
+        for physical in [false, true] {
+            let mut store = ObjectStore::default();
+            let mut report = update(2, PRIM, "");
+            report.angular_velocity = Vec3::Z;
+            if physical {
+                report.update_flags |= crate::build::edits::FLAGS_USE_PHYSICS;
+            }
+            let idx = store.upsert_at(1, report.clone(), Some(start), start);
+            store.advance_motion(1, 1.0);
+            report.angular_velocity = Vec3::X * 2.0;
+            store.upsert_at(
+                1,
+                report.clone(),
+                Some(start + Duration::from_secs(1)),
+                start + Duration::from_secs(1),
+            );
+            store.advance_motion(1, 0.5);
+            store.settle_drawables();
+            let object = store.get(idx).expect("spinning prim");
+            let expected = Quat::from_rotation_x(1.0) * if physical { Quat::IDENTITY } else { Quat::from_rotation_z(1.0) };
+            let shown = store.predicted(object, start + Duration::from_secs(3)).1;
+            assert!(
+                shown.angle_between(expected) < 0.002,
+                "physical {physical}: {shown:?} != {expected:?}"
+            );
+
+            // A genuinely new base angle replaces the accumulated turn.
+            report.rotation = Quat::from_rotation_y(0.8);
+            store.upsert_at(
+                1,
+                report.clone(),
+                Some(start + Duration::from_secs(3)),
+                start + Duration::from_secs(3),
+            );
+            store.advance_motion(1, 0.5);
+            store.settle_drawables();
+            let shown = store.predicted(store.get(idx).expect("new base"), start + Duration::from_secs(4)).1;
+            assert!(shown.angle_between(Quat::from_rotation_x(1.0) * report.rotation) < 0.002);
+
+            report.angular_velocity = Vec3::ZERO;
+            store.upsert_at(
+                1,
+                report.clone(),
+                Some(start + Duration::from_secs(4)),
+                start + Duration::from_secs(4),
+            );
+            store.advance_motion(1, 0.5);
+            store.settle_drawables();
+            let shown = store.predicted(store.get(idx).expect("stopped"), start + Duration::from_secs(5)).1;
+            assert!(shown.angle_between(report.rotation) < 0.002);
+
+            report.angular_velocity = Vec3::Z;
+            store.upsert_at(
+                1,
+                report.clone(),
+                Some(start + Duration::from_secs(5)),
+                start + Duration::from_secs(5),
+            );
+            store.advance_motion(1, 1.0);
+            report.parent_id = 10;
+            report.state = 0x10;
+            store.upsert_at(
+                1,
+                report.clone(),
+                Some(start + Duration::from_secs(6)),
+                start + Duration::from_secs(6),
+            );
+            store.advance_motion(1, 0.5);
+            store.settle_drawables();
+            let shown = store
+                .predicted(store.get(idx).expect("reparented"), start + Duration::from_secs(7))
+                .1;
+            assert!(shown.angle_between(Quat::from_rotation_z(1.5) * report.rotation) < 0.002);
+        }
+    }
+
+    #[test]
     fn a_report_elsewhere_than_drawn_fades_in_instead_of_jumping() {
         let mut s = ObjectStore::default();
         let mut walker = update(10, AVATAR, "");
@@ -2605,16 +4036,69 @@ mod tests {
         assert!(!s.get(seat).expect("seat").has_motion());
         // a move of more than 10 m is a move, not a correction
         s.apply_terse(seat, &terse(5, Vec3::X * 40.0, Vec3::ZERO));
+        drawable_frame(&mut s, 1.0 / 60.0);
         assert!(!s.get(seat).expect("seat").has_motion());
     }
 
     #[test]
-    fn a_hud_page_turns_at_once_while_a_worn_object_fades() {
+    fn moving_a_root_between_the_body_and_hud_drops_old_pose_and_scale_corrections() {
+        let now = Instant::now();
+        let half = now + Duration::from_millis(60);
+        for terse_to_hud in [false, true] {
+            let mut store = ObjectStore::default();
+            store.upsert_at(1, update(10, AVATAR, ""), Some(now), now);
+            let mut root = update(20, PRIM, "");
+            root.parent_id = 10;
+            root.state = 2u8.rotate_left(4);
+            let idx = store.upsert_at(1, root.clone(), Some(now), now);
+            root.scale = Vec3::splat(2.0);
+            store.upsert_at(1, root.clone(), Some(now), now);
+            drawable_frame(&mut store, 0.06);
+            near(store.get(idx).unwrap().visual_scale_at(half), Vec3::splat(1.5));
+
+            // An attachment point can change while the same avatar stays its parent.
+            root.state = 31u8.rotate_left(4);
+            root.position = Vec3::X * 0.2;
+            root.rotation = Quat::from_rotation_z(0.5);
+            if terse_to_hud {
+                let mut report = terse(20, root.position, Vec3::ZERO);
+                report.is_avatar = false;
+                report.state = root.state;
+                report.rotation = root.rotation;
+                store.apply_terse_at(idx, &report, Some(half), half);
+            } else {
+                store.upsert_at(1, root.clone(), Some(half), half);
+            }
+            let object = store.get(idx).unwrap();
+            let (position, rotation) = store.predicted(object, half);
+            near(position, root.position);
+            assert!(rotation.abs_diff_eq(root.rotation, 1e-5));
+            near(object.visual_scale_at(half), root.scale);
+
+            root.state = 2u8.rotate_left(4);
+            root.position = Vec3::X * 0.4;
+            store.upsert_at(1, root.clone(), Some(half), half);
+            near(store.predicted(store.get(idx).unwrap(), half).0, root.position);
+            // Subsequent changes on the body use the ordinary 60 ms half-life.
+            root.position = Vec3::X * 0.6;
+            store.upsert_at(1, root, Some(half), half);
+            drawable_frame(&mut store, 0.06);
+            near(
+                store.predicted(store.get(idx).unwrap(), half + Duration::from_millis(60)).0,
+                Vec3::X * 0.5,
+            );
+        }
+    }
+
+    /// A report of a HUD linkset's root prim shows at once; the prims below
+    /// it fade, as they do on the body (#3369).
+    #[test]
+    fn a_report_shows_a_hud_linkset_root_at_once_and_damps_its_children() {
         let mut s = ObjectStore::default();
         s.upsert(1, update(10, AVATAR, ""));
         let now = Instant::now();
         let quarter = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
-        for (point, root_id, fades) in [(31u8, 20, false), (2u8, 40, true)] {
+        for (point, root_id, root_fades) in [(31u8, 20u32, false), (2u8, 40u32, true)] {
             let mut root = update(root_id, PRIM, "");
             root.parent_id = 10;
             root.state = point.rotate_left(4);
@@ -2622,19 +4106,16 @@ mod tests {
             let mut cube = update(root_id + 1, PRIM, "");
             cube.parent_id = root_id;
             let cube_idx = s.upsert(1, cube.clone());
-            // The HUD page changes immediately; body-worn prims damp size
-            // and rotation together (llSetLinkPrimitiveParamsFast).
+            // llSetLinkPrimitiveParamsFast turns the card and grows it at once
             cube.rotation = quarter;
             cube.scale *= 2.0;
-            let reported_scale = cube.scale;
             s.upsert(1, cube);
             let o = s.get(cube_idx).expect("cube");
-            let drawn = s.predicted(o, now).1;
-            assert_eq!(o.correction.is_some(), fades, "point {point}");
-            assert_eq!(o.scale_correction.is_some(), fades, "scale at point {point}");
-            assert_eq!(o.visual_scale_at(now) == reported_scale, !fades, "scale at point {point}");
-            assert_eq!(drawn.abs_diff_eq(quarter, 1e-4), !fades, "point {point}: {drawn:?}");
-            // the HUD root itself turns at once too
+            assert!(o.correction.is_some() && o.scale_correction.is_some(), "point {point}");
+            near(o.visual_scale_at(now), Vec3::ONE);
+            assert!(s.predicted(o, now).1.abs_diff_eq(Quat::IDENTITY, 1e-4), "point {point}");
+            // a terse report that turns the root of the linkset: shown at once
+            // on a HUD, faded on the body
             let root_idx = s
                 .index_of(&ObjKey {
                     region: 1,
@@ -2645,12 +4126,27 @@ mod tests {
                 root_idx,
                 &TerseUpdate {
                     rotation: quarter,
+                    // the wire carries the attachment point on a terse report too
+                    state: point.rotate_left(4),
                     is_avatar: false,
                     ..terse(root_id, Vec3::ZERO, Vec3::ZERO)
                 },
             );
             let root = s.get(root_idx).expect("root");
-            assert_eq!(root.correction.is_some(), fades, "root at point {point}");
+            assert_eq!(root.correction.is_some(), root_fades, "root at point {point}");
+            let shown = if root_fades { Quat::IDENTITY } else { quarter };
+            assert!(s.predicted(root, now).1.abs_diff_eq(shown, 1e-4), "root at point {point}");
+            // the whole report, pose and size, shows at once on a HUD
+            let mut grown = update(root_id, PRIM, "");
+            grown.parent_id = 10;
+            grown.state = point.rotate_left(4);
+            grown.rotation = quarter;
+            grown.scale *= 2.0;
+            s.upsert(1, grown);
+            let root = s.get(root_idx).expect("root");
+            let grown_to = if root_fades { Vec3::ONE } else { Vec3::ONE * 2.0 };
+            near(root.visual_scale_at(now), grown_to);
+            assert_eq!(root.scale_correction.is_some(), root_fades, "size at point {point}");
         }
     }
 
@@ -2666,7 +4162,7 @@ mod tests {
         // read 50 ms before the clocks' last tick
         let mut walker = update(10, AVATAR, "");
         walker.velocity = Vec3::X * 4.0;
-        let idx = s.upsert_at(1, walker, Some(tick - Duration::from_millis(50)));
+        let idx = s.upsert_at(1, walker, Some(tick - Duration::from_millis(50)), tick - Duration::from_millis(50));
         let drawn = |s: &ObjectStore| s.predicted(s.get(idx).expect("walker"), tick).0;
         near(drawn(&s), Vec3::X * 0.2);
         // read 20 ms after it: there 20 ms later on the clock
@@ -2674,6 +4170,7 @@ mod tests {
             idx,
             &terse(10, Vec3::X * 30.0, Vec3::X * 4.0),
             Some(tick + Duration::from_millis(20)),
+            tick + Duration::from_millis(20),
         );
         near(drawn(&s), Vec3::X * 30.0);
         s.advance_motion(1, 0.12);
@@ -2683,5 +4180,103 @@ mod tests {
         assert!((s.report_clock(1, Some(tick - Duration::from_millis(100))) - (10.12 - 0.05)).abs() < 1e-9);
         // without a time, the clock as it is
         assert_eq!(s.report_clock(1, None), s.motion_time(1));
+    }
+
+    /// Every chain of parents ends: the store holds no loop.
+    fn assert_no_parent_loop(s: &ObjectStore) {
+        for (start, _) in s.iter() {
+            let mut cur = start;
+            for _ in 0..=s.len() {
+                match s.get(cur).and_then(Object::parent_key).and_then(|k| s.index_of(&k)) {
+                    Some(up) => cur = up,
+                    None => break,
+                }
+                assert_ne!(cur, start, "slot {start} is its own ancestor");
+            }
+        }
+    }
+
+    fn parent_of(s: &ObjectStore, idx: usize) -> u32 {
+        s.get(idx).expect("object").parent_id
+    }
+
+    #[test]
+    fn a_prim_parented_to_itself_is_a_root() {
+        let mut s = ObjectStore::default();
+        let prim = s.upsert(1, resent(100, 5, 5, PRIM));
+        assert_eq!(parent_of(&s, prim), 0);
+        assert!(s.children_of(&key(1, 5)).is_empty());
+        assert_eq!(s.subtree(prim), [prim]);
+        // and again on its next update
+        let again = s.upsert(1, resent(100, 5, 5, PRIM));
+        assert_eq!((again, parent_of(&s, prim)), (prim, 0));
+        assert_no_parent_loop(&s);
+    }
+
+    /// A relink whose other update is lost: the root is sent onto its old
+    /// child, which still says it hangs from the root. The newest link wins
+    /// (LLViewerObject::processUpdateMessage).
+    #[test]
+    fn a_parent_sent_onto_its_own_child_takes_the_newest_link() {
+        let mut s = ObjectStore::default();
+        let a = s.upsert(1, resent(100, 10, 0, PRIM));
+        let b = s.upsert(1, resent(101, 11, 10, PRIM));
+        s.upsert(1, resent(100, 10, 11, PRIM));
+        assert_eq!((parent_of(&s, a), parent_of(&s, b)), (11, 0));
+        assert_eq!(s.children_of(&key(1, 11)), [a]);
+        assert!(s.children_of(&key(1, 10)).is_empty());
+        assert_eq!(s.subtree(b), [b, a]);
+        assert_no_parent_loop(&s);
+        // B's own update comes after all: the linkset as the region has it
+        s.upsert(1, resent(101, 11, 0, PRIM));
+        assert_eq!(s.subtree(b), [b, a]);
+    }
+
+    #[test]
+    fn a_loop_of_children_arriving_before_their_parents_is_cut() {
+        // two: A waits for B, then B comes under A
+        let mut s = ObjectStore::default();
+        let a = s.upsert(1, resent(100, 10, 11, PRIM));
+        let b = s.upsert(1, resent(101, 11, 10, PRIM));
+        assert_eq!((parent_of(&s, a), parent_of(&s, b)), (0, 10));
+        assert_eq!(s.subtree(a), [a, b]);
+        assert_no_parent_loop(&s);
+        // three: A under C under B under A
+        let mut s = ObjectStore::default();
+        let a = s.upsert(1, resent(100, 10, 12, PRIM));
+        let b = s.upsert(1, resent(101, 11, 10, PRIM));
+        let c = s.upsert(1, resent(102, 12, 11, PRIM));
+        assert_eq!(parent_of(&s, a), 0, "the older link that closed the loop");
+        assert_eq!((parent_of(&s, b), parent_of(&s, c)), (10, 11));
+        assert_eq!(s.subtree(a), [a, b, c]);
+        assert_no_parent_loop(&s);
+        // an avatar in it: the seat and the avatar sitting on it
+        let mut s = ObjectStore::default();
+        let seat = s.upsert(1, resent(100, 10, 20, PRIM));
+        let avatar = s.upsert(1, resent(1, 20, 10, AVATAR));
+        assert_eq!((parent_of(&s, seat), parent_of(&s, avatar)), (0, 10));
+        assert_no_parent_loop(&s);
+    }
+
+    /// An object renumbered onto the local id a child of its own waited for.
+    #[test]
+    fn a_renumbered_object_does_not_hang_from_its_own_child() {
+        let mut s = ObjectStore::default();
+        let w = s.upsert(1, resent(101, 30, 40, PRIM));
+        let x = s.upsert(1, resent(100, 20, 30, PRIM));
+        assert_eq!(s.upsert(1, resent(100, 40, 30, PRIM)), x);
+        assert_eq!((parent_of(&s, w), parent_of(&s, x)), (0, 30));
+        assert_eq!(s.subtree(w), [w, x]);
+        assert_no_parent_loop(&s);
+        // renumbered with another parent in the same update: no loop with
+        // that parent, so what waited under the new key keeps its link
+        let mut s = ObjectStore::default();
+        let root = s.upsert(1, resent(102, 50, 0, PRIM));
+        let w = s.upsert(1, resent(101, 30, 40, PRIM));
+        let x = s.upsert(1, resent(100, 20, 30, PRIM));
+        assert_eq!(s.upsert(1, resent(100, 40, 50, PRIM)), x);
+        assert_eq!((parent_of(&s, w), parent_of(&s, x)), (40, 50));
+        assert_eq!(s.subtree(root), [root, x, w]);
+        assert_no_parent_loop(&s);
     }
 }

@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Freeze" and "Eject" of a resident's menus, and the estate's "Kick",
 //! "Teleport home" and "Ban": the rights read each frame
 //! (world/land_moderation.rs), the parcel asked for when they stand on
@@ -117,16 +132,22 @@ impl App {
         let info = self.world.regions.get(&handle)?.info.as_ref()?;
         let god = self.world.god_level > 0;
         let ours = info.owner == self.world.agent_id;
-        Some((god || ours, god.then(|| self.resident_full_name(info.owner))))
+        // (the owner's `inspect` link of LLAvatarActions::estateBanMultiple
+        // has no RLVa test)
+        Some((
+            god || ours,
+            god.then(|| self.world.social.name_in(crate::world::names::NameScope::Roster, &info.owner)),
+        ))
     }
 
-    /// The complete name, anonymous under RLVa's shownames.
+    /// The name a question writes: under RLVa's `@shownames` everyone's
+    /// stand-in, an exception's included (`rlvanonym` on
+    /// `hasBehaviour(RLV_BHVR_SHOWNAMES)` alone in
+    /// LLAvatarActions::landEjectMultiple, landFreezeMultiple,
+    /// estateKickMultiple, estateTeleportHomeMultiple and estateBanMultiple,
+    /// indra/newview/llavataractions.cpp).
     fn resident_full_name(&self, target: Uuid) -> String {
-        self.world
-            .social
-            .avatar_names
-            .complete(&target)
-            .unwrap_or_else(|| self.world.social.name_of(&target))
+        self.world.rlva_name_unless_hidden(target)
     }
 
     /// landFreeze / landEject: asked first, while the rights hold.

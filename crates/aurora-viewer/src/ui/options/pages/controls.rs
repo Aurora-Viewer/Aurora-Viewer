@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/lltoolpie.cpp,
+//   newview/lltoolpie.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Liny Odell (Phoenix, quickjump) and Kadah Coba
+//     (click-to-sit blocking)
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Ansariel Hiller (turn to selected object, fly after
+//     teleport, crouch toggle after Chalice Yao), Liny Odell (Phoenix, ignore
+//     finish animations, teleport cancel button) and Beq Janus (FIRE-20977,
+//     Friends Only kept after teleport)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Mouse and keyboard: the Legacy Viewer's "Move & View ›
 //! Movement" (panel_preferences_move.xml) and what the keys move.
 
@@ -8,12 +29,23 @@ use super::super::toggle;
 pub fn page(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-mouse"), |cx| {
-        cx.slider(tr!("ui-options-sensitivity"), "", &field!(mouse_sensitivity), 0.1..=5.0, "×");
+        cx.slider(
+            tr!("ui-options-sensitivity"),
+            tr!("ui-options-sensitivity-help"),
+            &field!(mouse_sensitivity),
+            0.1..=5.0,
+            "×",
+        );
         cx.toggle(tr!("ui-options-invert-vertical-axis"), "", &field!(invert_mouse));
         cx.toggle(
             tr!("ui-options-world-mouse-walk"),
             tr!("ui-options-world-mouse-walk-help"),
             &field!(world_mouse_walk),
+        );
+        cx.toggle(
+            tr!("ui-options-mmo-mouse-buttons"),
+            tr!("ui-options-mmo-mouse-buttons-help"),
+            &field!(mmo_mouse_buttons),
         );
         // "Double-click on land" (double_click_action_combo)
         let choices: Vec<(crate::autopilot::DoubleClick, &str)> =
@@ -34,6 +66,28 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-block-click-sit"),
             tr!("ui-options-block-click-sit-help"),
             &field!(block_click_sit),
+        );
+    });
+    // The rigged meshes a plain left click acts on (scene/drawn.rs). Off, the
+    // click passes through them, as LLToolPie::handleMouseDown does for all
+    // of them (`pick_rigged = false`); animesh are on at the human's request.
+    cx.group(tr!("ui-options-rigged-clicks"), |cx| {
+        // (a search for "rigged" lists it with the other two)
+        let section = tr!("ui-options-rigged-clicks").to_string();
+        cx.keywords(&section).toggle(
+            tr!("ui-options-rigged-click-animesh"),
+            tr!("ui-options-rigged-click-animesh-help"),
+            &field!(rigged_click_animesh),
+        );
+        cx.toggle(
+            tr!("ui-options-rigged-click-own"),
+            tr!("ui-options-rigged-click-own-help"),
+            &field!(rigged_click_own),
+        );
+        cx.toggle(
+            tr!("ui-options-rigged-click-others"),
+            tr!("ui-options-rigged-click-others-help"),
+            &field!(rigged_click_others),
         );
     });
     cx.group(tr!("ui-options-keyboard"), |cx| {
@@ -126,12 +180,13 @@ fn friends_only_row(cx: &mut Cx) {
     } else {
         tr!("ui-options-friends-only-keep-login")
     };
-    cx.row_with(tr!("toolbar-command-friends-only"), hint, &Nothing, |ui, _, _, r| {
-        if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut on)).inner {
-            r.friends_only = Some(on);
-        }
-        false
-    });
+    cx.link_as("controls.friends_only")
+        .row_with(tr!("toolbar-command-friends-only"), hint, &Nothing, |ui, _, _, r| {
+            if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut on)).inner {
+                r.friends_only = Some(on);
+            }
+            false
+        });
 }
 
 /// "Keep 'Show Friends Only' enabled after teleporting" (FSRenderFriendsOnlyPersistsTP of
@@ -147,10 +202,11 @@ fn friends_only_keep_row(cx: &mut Cx) {
     } else {
         tr!("ui-options-friends-only-keep-login")
     };
-    cx.row_with(tr!("ui-options-friends-only-keep"), hint, &Nothing, |ui, _, _, r| {
-        if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut kept)).inner {
-            r.friends_only_keep = Some(kept);
-        }
-        false
-    });
+    cx.link_as("controls.friends_only_keep")
+        .row_with(tr!("ui-options-friends-only-keep"), hint, &Nothing, |ui, _, _, r| {
+            if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut kept)).inner {
+                r.friends_only_keep = Some(kept);
+            }
+            false
+        });
 }

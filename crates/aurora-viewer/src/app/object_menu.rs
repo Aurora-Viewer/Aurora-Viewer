@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentbenefits.cpp,
+//   newview/llagentbenefits.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltoolselect.cpp, newview/lltoolselect.h,
+//   newview/llviewermenu.cpp, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, delete, edit and fartouch checks)
+//   newview/character/avatar_lad.xml,
+//   newview/skins/default/xui/en/menu_attachment_self.xml,
+//   newview/skins/default/xui/en/menu_object.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The object menu entries that take more than one message: "Return",
 //! "Drop", "Put on", the script actions of a selection, particle filters,
 //! the favorites of our attachments, "Take multiple" and "Link",
@@ -38,6 +61,24 @@ pub(super) struct ObjectMenu {
     touch: Option<(ObjKey, aurora_net::TouchSurface)>,
     /// The original cursor ray, including across asynchronous GPU readback.
     pub ray: Option<(Vec3, Vec3)>,
+    /// The linkset whose surface the right click hit within 1.5 m of us:
+    /// under @fartouch the menu keeps its selection whatever the object's
+    /// own distance (the temporary selection of
+    /// LLToolSelect::handleObjectSelection, indra/newview/lltoolselect.cpp).
+    pub near: Option<ObjKey>,
+    pub near_take_surface: Option<crate::build::TakeNearSurface>,
+}
+
+impl ObjectMenu {
+    pub(super) fn take_property_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.confirm
+            .iter()
+            .filter_map(|(confirm, _)| match confirm {
+                Confirm::Take(pending) => Some(pending),
+                _ => None,
+            })
+            .flat_map(|pending| pending.property_ids())
+    }
 }
 
 enum Confirm {
@@ -47,6 +88,7 @@ enum Confirm {
         handle: aurora_net::RegionHandle,
         local_ids: Vec<u32>,
     },
+    Take(crate::build::PendingTake),
     Drop(ObjKey),
     Scripts(QueueKind, Vec<(Uuid, String)>),
 }
@@ -142,11 +184,13 @@ impl App {
     }
 
     /// The right click opened the menu on `target`: what the entries of
-    /// the object menus read from the pick itself.
+    /// the object menus read from the pick itself. Its touch is read on
+    /// `touch_ray` when given (`Scene::surface_ray`), else on `ray`.
     pub(super) fn object_menu_pick(
         &mut self,
         picked: Option<usize>,
         ray: Option<(Vec3, Vec3)>,
+        touch_ray: Option<(Vec3, Vec3)>,
         particles: Vec<crate::scene::particles::ParticleHit>,
         particle_only: bool,
     ) {
@@ -155,6 +199,8 @@ impl App {
         m.particle_only = particle_only;
         m.particle_hits.clear();
         m.touch = None;
+        m.near = None;
+        m.near_take_surface = None;
         m.ray = ray;
         let Some((origin, dir)) = ray else {
             return;
@@ -170,7 +216,10 @@ impl App {
             && let Some(o) = self.world.objects.get(idx)
             && !o.is_avatar()
         {
-            m.touch = self.scene.touch_surface(&self.world, idx, (origin, dir)).map(|s| (o.key, s));
+            m.touch = self
+                .scene
+                .touch_surface(&self.world, idx, touch_ray.unwrap_or((origin, dir)))
+                .map(|s| (o.key, s));
         }
     }
 
@@ -185,6 +234,13 @@ impl App {
         let root = linkset_root(w, idx);
         let flags_of = |i: usize| w.objects.get(i).map_or(0, |o| o.update_flags);
         let root_id = w.objects.get(root).map(|r| r.full_id).unwrap_or_default();
+        // @fartouch: the object's own distance, or the clicked surface's
+        let within = |i: usize| {
+            w.rlva_within_fartouch(i)
+                || w.objects
+                    .get(linkset_root(w, i))
+                    .is_some_and(|o| self.object_menu.near == Some(o.key))
+        };
         if let Some(props) = self.build.props.get(&root_id).or_else(|| self.interactions.props.get(&root_id)) {
             f.touch_name = props.touch_name.clone();
             f.sit_name = props.sit_name.clone();
@@ -208,6 +264,21 @@ impl App {
             f.take_copy = each.iter().all(|e| e.take_copy);
             f.delete = each.iter().any(|e| e.delete);
         }
+        // rlvCanDeleteOrReturn greys Take and Delete for the whole selection
+        // (enable_take, LLSelectMgr::canDoDelete); a copy is only refused of
+        // the seat the agent cannot leave (handle_take_copy).
+        if w.rlva.enabled() {
+            let removable = roots.iter().all(|&r| w.rlva_can_delete_or_return(r));
+            f.take &= removable;
+            f.delete &= removable;
+            f.take_copy &= roots.iter().all(|&r| w.rlva_can_take_copy(r));
+            f.unlink &= roots.iter().all(|&r| w.rlva_can_unlink(r));
+            // LLToolSelect::handleObjectSelection: beyond @fartouch nothing
+            // is selected, and these entries act on a selection
+            if !roots.iter().all(|&r| within(r)) {
+                (f.take, f.delete, f.take_copy, f.unlink) = (false, false, false, false);
+            }
+        }
         f.link = !edit_linked && self.build.link_allowed(w, &roots);
         // EditableSelected: a prim we may modify among those selected
         let prims: Vec<usize> = if kept {
@@ -220,7 +291,12 @@ impl App {
         f.scripts = prims
             .iter()
             .filter(|&&i| w.objects.get(i).is_some_and(|o| !o.is_avatar()))
-            .any(|&i| flags_of(i) & flags::OBJECT_MODIFY != 0);
+            .any(|&i| flags_of(i) & flags::OBJECT_MODIFY != 0)
+            // is_editable_selected (llviewermenu.cpp): not on an attachment
+            // that cannot be taken off, nor on what RLVa keeps from edits
+            && roots
+                .iter()
+                .all(|&r| w.rlva_can_edit(r) && !w.rlva_locked_attachment(r) && within(r));
         let wearer = crate::ui::context::wearer(w, idx);
         // object_is_wearable / object_selected_and_point_valid
         let r = flags_of(root);
@@ -239,7 +315,11 @@ impl App {
             && r & flags::AFFECTS_NAVMESH == 0
             && !seated_on
             && !f.stand
-            && w.worn_attachment_points().len() < self.attachment_limit();
+            && w.worn_attachment_points().len() < self.attachment_limit()
+            // attaching takes the object from the world (@rez); the locks on
+            // the points grey their entries (`rlva_can_attach_object`)
+            && !w.rlva.has("rez")
+            && within(root);
         if wearer == Some(w.agent_id) {
             let item = f.attachment_item.map(|id| linked_item(w, id));
             f.favorite = item.and_then(|id| w.inventory.items.get(&id)).map(|it| it.favorite);
@@ -328,11 +408,26 @@ impl App {
         });
     }
 
+    /// The first message `menu_touch` would send for the prim `key`, for the
+    /// menu to ask RLVa about the very touch its entry makes.
+    pub(super) fn menu_touch_command(&self, key: ObjKey) -> NetCommand {
+        match self.object_menu.touch.filter(|(k, _)| *k == key) {
+            Some((key, surface)) => NetCommand::ObjectGrab {
+                handle: key.region,
+                local_id: key.local_id,
+                offset: Vec3::ZERO,
+                surface,
+            },
+            None => NetCommand::Touch { local_id: key.local_id },
+        }
+    }
+
     /// Object.Return: the roots of the selection, asked first.
     pub(super) fn ask_return(&mut self, id: Uuid) {
         let Some(idx) = self.world.objects.index_of_uuid(&id) else { return };
-        self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false);
-        self.ask_return_selection();
+        if self.build.select_for_action(&mut self.world, &self.settings.build, idx) {
+            self.ask_return_selection();
+        }
     }
 
     /// "Return" of the Area Search menu: every selected row together.
@@ -375,10 +470,12 @@ impl App {
 
     /// The selection an action of the closed menu made: it goes, unless the
     /// build tools hold it (as after Take, Unlink).
-    fn release_action_selection(&mut self) {
+    pub(super) fn release_action_selection(&mut self) {
         if !self.build.open {
             self.build.deselect_all(&self.world);
         }
+        // (the selection of `BuildTool::select_for_action` was the menu's)
+        self.build.menu_selection = false;
         self.flush_build();
     }
 
@@ -395,7 +492,9 @@ impl App {
     /// may modify (queue_actions), asked first, then the queue.
     pub(super) fn ask_scripts(&mut self, id: Uuid, kind: QueueKind) {
         let Some(idx) = self.world.objects.index_of_uuid(&id) else { return };
-        self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false);
+        if !self.build.select_for_action(&mut self.world, &self.settings.build, idx) {
+            return;
+        }
         self.flush_build();
         let prims: Vec<(Uuid, u32, String)> = self
             .build
@@ -414,7 +513,17 @@ impl App {
                 (o.full_id, o.update_flags, name)
             })
             .collect();
+        // handle_selected_script_action (llviewermenu.cpp): nothing runs when
+        // the selection holds an attachment that cannot be taken off.
+        let locked = self
+            .build
+            .highlighted(&self.world)
+            .into_iter()
+            .any(|(i, _)| self.world.rlva_locked_attachment(i));
         self.release_action_selection();
+        if locked {
+            return;
+        }
         match script_queue::queue_objects(&prims) {
             Err(scripted) => {
                 self.world
@@ -441,6 +550,11 @@ impl App {
                     group_id: self.world.groups.active,
                 });
                 self.world.ui_sounds.push(UiSound::ObjectRezOut);
+                self.flush_build();
+            }
+            Confirm::Take(pending) => {
+                self.rlva_sync_settings();
+                self.build.confirm_take(&mut self.world, pending);
                 self.flush_build();
             }
             Confirm::Drop(key) => self.drop_attachment(key),
@@ -557,22 +671,26 @@ impl App {
 
     /// Tools.Link on the selection the right click kept.
     pub(super) fn menu_link(&mut self, id: Uuid) {
-        if let Some(idx) = self.world.objects.index_of_uuid(&id) {
-            self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false);
+        if let Some(idx) = self.world.objects.index_of_uuid(&id)
+            && self.build.select_for_action(&mut self.world, &self.settings.build, idx)
+        {
             self.build.link(&mut self.world);
             self.flush_build();
         }
     }
 
-    /// Object.TakeSeparate / TakeSeparateCopy: each root its own item.
-    pub(super) fn take_separate(&mut self, id: Uuid, copy: bool) {
-        if let Some(idx) = self.world.objects.index_of_uuid(&id) {
-            self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false);
-            self.build.take_separate(&mut self.world, copy);
-            if !self.build.open {
-                self.build.deselect_all(&self.world);
+    /// Object.Take / TakeCopy / TakeSeparate / TakeSeparateCopy.
+    pub(super) fn take_object(&mut self, id: Uuid, copy: bool, separate: bool) {
+        if let Some(idx) = self.world.objects.index_of_uuid(&id)
+            && self.build.select_for_action(&mut self.world, &self.settings.build, idx)
+        {
+            if let Some(pending) = self
+                .build
+                .request_take(&mut self.world, copy, separate, self.object_menu.near_take_surface)
+            {
+                self.object_menu.confirm = Some((Confirm::Take(pending), false));
             }
-            self.flush_build();
+            self.release_action_selection();
         }
     }
 
@@ -590,7 +708,43 @@ impl App {
 
     /// Each frame: the question, the script queue and its window.
     pub(super) fn object_menu_ui(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
-        if let Some((confirm, dont_ask)) = self.object_menu.confirm.as_mut() {
+        let mut take_loading = false;
+        if let Some((Confirm::Take(pending), _)) = self.object_menu.confirm.as_mut()
+            && pending.waiting_for_properties()
+        {
+            // Do not let input on the loading modal answer a confirmation
+            // that becomes ready during the same frame.
+            take_loading = true;
+            if !self.build.advance_take(&self.world, pending, Instant::now()) {
+                self.object_menu.confirm = None;
+                self.world.notifications.push(
+                    crate::world::notifications::Kind::Alert,
+                    aurora_i18n::tr!("ui-context-take"),
+                    self.build.status.clone(),
+                    crate::world::notifications::Data::None,
+                );
+            } else if pending.waiting_for_properties() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                if ui::context::choose(
+                    ctx,
+                    p,
+                    "object_take_properties",
+                    aurora_i18n::tr!("ui-context-take"),
+                    &[aurora_i18n::tr!("build-ui-general-waiting-for-simulator-properties")],
+                    &[],
+                )
+                .is_some()
+                {
+                    self.object_menu.confirm = None;
+                    self.build.status.clear();
+                }
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        if let Some((confirm, dont_ask)) = self.object_menu.confirm.as_mut()
+            && !take_loading
+        {
             let (id, title, text, yes, no) = match confirm {
                 Confirm::Return { .. } => (
                     "object_return_confirm",
@@ -600,6 +754,13 @@ impl App {
                         aurora_i18n::tr!("ui-context-return-to-owner-question"),
                         aurora_i18n::tr!("ui-context-return-to-owner-warning")
                     ),
+                    aurora_i18n::tr!("common-ok"),
+                    aurora_i18n::tr!("common-cancel"),
+                ),
+                Confirm::Take(pending) => (
+                    "object_take_confirm",
+                    aurora_i18n::tr!("ui-context-take"),
+                    pending.warning.text(),
                     aurora_i18n::tr!("common-ok"),
                     aurora_i18n::tr!("common-cancel"),
                 ),
@@ -624,15 +785,17 @@ impl App {
                 text: &text,
                 yes,
                 no,
+                allow_ignore: !matches!(confirm, Confirm::Take(_)),
             };
             if let Some(yes) = ui::context::ask(ctx, p, &q, dont_ask)
                 && let Some((confirm, dont_ask)) = self.object_menu.confirm.take()
                 && yes
             {
-                if dont_ask {
+                if dont_ask && !matches!(&confirm, Confirm::Take(_)) {
                     let s = &mut self.settings;
                     match confirm {
                         Confirm::Return { .. } => s.confirm_return_to_owner = false,
+                        Confirm::Take(_) => {}
                         Confirm::Drop(_) => s.confirm_attachment_drop = false,
                         Confirm::Scripts(..) => s.confirm_script_modify = false,
                     }

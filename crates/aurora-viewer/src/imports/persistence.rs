@@ -46,6 +46,11 @@ enum Parameters {
         options: mesh::Options,
         lods: [Lod; 4],
         physics: Option<PathBuf>,
+        /// The physics file is My preset's (`Draft::physics_preset`); absent
+        /// from saves made before it was kept, where My preset's file was
+        /// the only one kept under My preset.
+        #[serde(default)]
+        physics_preset: Option<bool>,
         view: [bool; 6],
         lod: usize,
         explode: f32,
@@ -59,6 +64,8 @@ pub struct Asset {
     material_index: usize,
     parameters: Option<Parameters>,
     size: [u32; 2],
+    #[serde(default)]
+    image_size_limit: Option<ImageSizeLimit>,
     lossless: bool,
     strip_alpha: bool,
     live: bool,
@@ -66,21 +73,28 @@ pub struct Asset {
     active: bool,
     model: usize,
     use_scale: bool,
+    #[serde(default)]
+    scene: bool,
     texture_target: usize,
     camera: [f32; 3],
     pan: [f32; 2],
     edges: bool,
     uv: bool,
     watched: Vec<PathBuf>,
+    /// A material made of loose map files: those files (`Entry::loose_maps`).
+    #[serde(default)]
+    loose_maps: Vec<PathBuf>,
 }
 impl Asset {
     pub fn capture(entry: &Entry) -> Self {
         let parameters = match &entry.source {
-            Some(Source::Texture(_)) => Some(Parameters::Texture),
+            Some(Source::Texture(_) | Source::Stored(..)) => Some(Parameters::Texture),
             Some(Source::Material { value, images }) => Some(Parameters::Material {
                 asset: value.encode_asset().unwrap_or_default(),
                 maps: std::array::from_fn(|slot| match &images[slot] {
                     Some(image) if image.asset.is_some() => Map::Asset(image.asset.expect("existing asset")),
+                    // a loose material's own map: built again from its group
+                    Some(image) if image.from_group => Map::Source,
                     Some(image) => image.path.as_ref().map_or(Map::Source, |path| Map::File(path.clone())),
                     None => maps::ids(value)[slot].map_or(Map::Empty, Map::Asset),
                 }),
@@ -98,6 +112,7 @@ impl Asset {
                     }
                 }),
                 physics: draft.physics_path.clone(),
+                physics_preset: Some(draft.physics_preset),
                 view: [
                     draft.preview_physics,
                     draft.show_textures,
@@ -129,6 +144,7 @@ impl Asset {
             material_index: entry.material_index,
             parameters,
             size: [entry.options.max_width, entry.options.max_height],
+            image_size_limit: Some(entry.image_size_limit),
             lossless: entry.options.lossless_small,
             strip_alpha: entry.options.strip_alpha,
             live: entry.local_live,
@@ -136,46 +152,70 @@ impl Asset {
             active: entry.local_published || entry.local_restore_active,
             model: entry.local_model,
             use_scale: entry.local_use_scale,
+            scene: entry.local_scene,
             texture_target: entry.texture_target,
             camera: [entry.view.yaw, entry.view.pitch, entry.view.distance],
             pan: entry.view.pan,
             edges: entry.view.edges,
             uv: entry.view.uv,
             watched,
+            loose_maps: entry.loose_maps.clone(),
         }
     }
     fn metadata(&self, entry: &mut Entry) {
         entry.id = self.id;
         entry.name = self.name.clone();
         entry.material_index = self.material_index;
+        entry.image_size_limit = self.image_size_limit();
         entry.local = true;
         entry.local_live = self.live;
         entry.local_assume_meters = self.meters;
         entry.local_restore_active = self.active;
         entry.local_model = self.model;
         entry.local_use_scale = self.use_scale;
+        entry.local_scene = self.scene;
         entry.texture_target = self.texture_target.min(9);
         [entry.view.yaw, entry.view.pitch, entry.view.distance] = self.camera;
         entry.view.pan = self.pan;
         entry.view.edges = self.edges;
         entry.view.uv = self.uv;
+        // kept on an entry that could not be restored too, so the next save
+        // keeps how to build it again once its files are back
+        entry.loose_maps.clone_from(&self.loose_maps);
         let paths = entry.watch.take().map_or_else(Vec::new, |watch| watch.paths);
-        entry.watch = Some(local::Watch::new(paths.into_iter().chain(self.watched.iter().cloned()).collect()));
+        // stamped from its read (`files::stamp_read` on the worker after
+        // this), never from the disk here
+        entry.watch = Some(local::Watch::new(
+            paths.into_iter().chain(self.watched.iter().cloned()).collect(),
+            &entry.read_stamp,
+        ));
         entry.local_saved = Some(self.clone());
     }
+    fn image_size_limit(&self) -> ImageSizeLimit {
+        self.image_size_limit.unwrap_or_else(|| {
+            // Older materials used a fixed maximum rather than a user choice.
+            // Texture rows did remember an individual choice: preserve it.
+            if matches!(self.parameters, Some(Parameters::Texture)) {
+                if self.size[0].max(self.size[1]) <= 1024 {
+                    ImageSizeLimit::Size1024
+                } else {
+                    ImageSizeLimit::Size2048
+                }
+            } else {
+                ImageSizeLimit::Default
+            }
+        })
+    }
     pub fn restore(&self, prefs: &Preferences) -> Result<Entry, String> {
-        let mut options = import_texture::Options {
-            max_width: self.size[0],
-            max_height: self.size[1],
+        let started = std::time::SystemTime::now();
+        let maximum = self.image_size_limit().maximum(prefs.limit_texture_size);
+        let options = import_texture::Options {
+            max_width: maximum,
+            max_height: maximum,
             lossless_small: self.lossless,
             strip_alpha: self.strip_alpha,
+            ..Default::default()
         };
-        // A material saved before its maps kept 2K holds the 1024 default
-        // (#2425): restored, it takes the same maximum as a new row.
-        if matches!(self.parameters, Some(Parameters::Material { .. })) {
-            options.max_width = super::MATERIAL_MAP_MAX;
-            options.max_height = super::MATERIAL_MAP_MAX;
-        }
         let prefs = Preferences {
             local_assume_meters: self.meters,
             ..prefs.clone()
@@ -186,96 +226,46 @@ impl Asset {
             Some(Parameters::Mesh { .. }) => Choice::Mesh,
             None => Choice::Local,
         };
-        if !self.path.is_file() {
+        // a loose material's slots rebuilt from its group: its own maps
+        // only, a slot given another file reads that file below, never the
+        // one it replaced (perhaps gone)
+        let wanted = match &self.parameters {
+            Some(Parameters::Material { maps, .. }) if !self.loose_maps.is_empty() => maps.each_ref().map(|map| matches!(map, Map::Source)),
+            _ => [true; 4],
+        };
+        // a material of loose map files: its path is only the base colour
+        if wanted[0] && !self.path.is_file() {
             return Err(aurora_i18n::tr!("import-local-file-missing").into());
         }
-        let mut loaded = files::load(&self.path, choice, options, 30, &prefs, true).map_err(|error| error.to_string())?;
-        if self.material_index >= loaded.len() {
-            return Err(aurora_i18n::tr!("import-reload-material-count").into());
-        }
-        let mut entry = loaded.remove(self.material_index);
-        match (&self.parameters, &mut entry.source) {
-            (Some(Parameters::Material { asset, maps }), Some(Source::Material { value, images })) => {
-                *value = aurora_assets::parse_material_asset(asset).map_err(|error| error.to_string())?;
-                for (slot, map) in maps.iter().enumerate() {
-                    match map {
-                        Map::Source => {}
-                        Map::File(path) => {
-                            let pixels = files::read(path)
-                                .and_then(|bytes| import_texture::decode_map(&bytes))
-                                .map_err(|error| error.to_string())?;
-                            let mut image = files::local_image(pixels, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-                            image.path = Some(path.clone());
-                            images[slot] = Some(image);
-                            maps::set(value, slot, None);
-                        }
-                        Map::Asset(id) => {
-                            images[slot] = None;
-                            maps::set(value, slot, Some(*id));
-                        }
-                        Map::Empty => {
-                            images[slot] = None;
-                            maps::set(value, slot, None);
-                        }
-                    }
+        // every file read, the chosen ones applied over the load included,
+        // as it was just before its read
+        let (entry, read) = files::recording(|| -> Result<Entry, String> {
+            let mut entry = if self.loose_maps.is_empty() {
+                let mut loaded = files::load(&self.path, choice, options, 30, &prefs, true).map_err(files::load_error)?;
+                if self.material_index >= loaded.len() {
+                    return Err(aurora_i18n::tr!("import-reload-material-count").into());
                 }
+                loaded.remove(self.material_index)
+            } else {
+                files::loose_material_slots(&self.loose_maps, options, wanted)?
+            };
+            match (&self.parameters, &mut entry.source) {
+                (Some(parameters @ Parameters::Material { .. }), Some(Source::Material { .. })) => {
+                    apply_material(parameters, &mut entry)?;
+                }
+                (Some(parameters @ Parameters::Mesh { .. }), Some(Source::Mesh(_))) => {
+                    apply_mesh(parameters, &mut entry, self.meters, prefs.mesh_model_limit)?;
+                }
+                _ => {}
             }
-            (
-                Some(Parameters::Mesh {
-                    options,
-                    lods,
-                    physics,
-                    view,
-                    lod,
-                    explode,
-                }),
-                Some(Source::Mesh(draft)),
-            ) => {
-                draft.options = options.clone();
-                for (level, saved) in lods.iter().enumerate() {
-                    let file = if level != 3 && saved.source == mesh::LodSource::File {
-                        let path = saved
-                            .path
-                            .as_ref()
-                            .ok_or_else(|| aurora_i18n::tr!("import-local-file-missing").to_owned())?;
-                        let (scene, _) = files::read(path)
-                            .and_then(|bytes| files::mesh_scene(path, &bytes, self.meters, None, prefs.mesh_model_limit))
-                            .map_err(|error| error.to_string())?;
-                        Some(Arc::new(scene))
-                    } else {
-                        None
-                    };
-                    draft.lods[level] = mesh::Lod {
-                        source: saved.source,
-                        path: saved.path.clone(),
-                        file,
-                        triangles: saved.triangles,
-                        error: saved.error,
-                        error_mode: saved.error_mode,
-                    };
-                }
-                if let Some(path) = physics {
-                    let (scene, _) = files::read(path)
-                        .and_then(|bytes| files::mesh_scene(path, &bytes, self.meters, None, prefs.mesh_model_limit))
-                        .map_err(|error| error.to_string())?;
-                    draft.physics_file = Some(Arc::new(scene));
-                    draft.physics_path = Some(path.clone());
-                }
-                [
-                    draft.preview_physics,
-                    draft.show_textures,
-                    draft.preview_weights,
-                    draft.show_joints,
-                    draft.show_overrides,
-                    entry.local_use_scale,
-                ] = *view;
-                draft.preview_lod = (*lod).min(3);
-                draft.explode = *explode;
-            }
-            _ => {}
-        }
+            Ok(entry)
+        });
+        let mut entry = entry?;
         files::localize(std::slice::from_mut(&mut entry), &prefs);
         self.metadata(&mut entry);
+        // every file it watches, as it was just before its read here on
+        // the worker; one read elsewhere as `stamp_read` says
+        files::stamp_read(&mut entry, &read, started);
         Ok(entry)
     }
     fn unavailable(&self, message: String) -> Entry {
@@ -287,6 +277,7 @@ impl Asset {
                 max_height: self.size[1],
                 lossless_small: self.lossless,
                 strip_alpha: self.strip_alpha,
+                ..Default::default()
             },
         );
         self.metadata(&mut entry);
@@ -294,9 +285,229 @@ impl Asset {
     }
 }
 
+/// A mesh's chosen level and collision files, its settings and its view, put
+/// over a draft just loaded from its High file: a local preview restored or
+/// reloaded, a mesh of the queue reloaded. A chosen file that cannot be read
+/// is an error, as the High file's would be.
+fn apply_mesh(parameters: &Parameters, entry: &mut Entry, meters: bool, model_limit: u32) -> Result<(), String> {
+    let (
+        Parameters::Mesh {
+            options,
+            lods,
+            physics,
+            physics_preset,
+            view,
+            lod,
+            explode,
+        },
+        Some(Source::Mesh(draft)),
+    ) = (parameters, &mut entry.source)
+    else {
+        return Ok(());
+    };
+    draft.options = options.clone();
+    // a scale kept over a High file that grew stays within its limit, as
+    // the Model card keeps the row it shows
+    draft.clamp_scale();
+    for (level, saved) in lods.iter().enumerate() {
+        let file = if level != 3 && saved.source == mesh::LodSource::File {
+            let path = saved
+                .path
+                .as_ref()
+                .ok_or_else(|| aurora_i18n::tr!("import-local-file-missing").to_owned())?;
+            let (scene, _) = files::read(path)
+                .and_then(|bytes| files::mesh_scene(path, &bytes, meters, None, model_limit))
+                .map_err(|error| error.to_string())?;
+            let scene = Arc::new(scene);
+            // its own joints in the joint panel, as when the file is chosen
+            draft
+                .inspector
+                .lod_avatars
+                .insert(level, Arc::new(mesh::inspector::Avatar::new(&scene)));
+            Some(scene)
+        } else {
+            None
+        };
+        draft.lods[level] = mesh::Lod {
+            source: saved.source,
+            path: saved.path.clone(),
+            file,
+            triangles: saved.triangles,
+            error: saved.error,
+            error_mode: saved.error_mode,
+        };
+    }
+    // a saved target over a level file that shrank meanwhile fits under it,
+    // as choosing that file caps it; targets that still fit stay
+    draft.fit_lod_targets();
+    if let Some(path) = physics {
+        match files::read(path).and_then(|bytes| files::mesh_scene(path, &bytes, meters, None, model_limit)) {
+            Ok((scene, _)) => {
+                draft.physics_file = Some(Arc::new(scene));
+                draft.physics_path = Some(path.clone());
+                draft.physics_preset = physics_preset.unwrap_or(options.physics_source == 8);
+            }
+            // the shape is the file (5) or the preset's file (8): it must load
+            Err(error) if matches!(options.physics_source, 5 | 8) => return Err(error.to_string()),
+            // a collision file the chosen shape does not use: unreadable, it
+            // is forgotten, with any file found beside the High one while
+            // loading it, so that File asks for one again
+            Err(error) => {
+                log::info!("import: unused collision file {} not loaded: {error}", path.display());
+                draft.physics_file = None;
+                draft.physics_path = None;
+                draft.physics_preset = false;
+            }
+        }
+    }
+    [
+        draft.preview_physics,
+        draft.show_textures,
+        draft.preview_weights,
+        draft.show_joints,
+        draft.show_overrides,
+        entry.local_use_scale,
+    ] = *view;
+    draft.preview_lod = (*lod).min(3);
+    draft.explode = *explode;
+    Ok(())
+}
+
+/// A material's value and its map choices put over a material just loaded:
+/// a local preview restored or reloaded, a loose material of the queue
+/// reloaded. A slot built from its loose group (`Map::Source`) keeps what
+/// was built; a file chosen for a slot is read as chosen; an asset id or
+/// an emptied slot stays as it was set.
+fn apply_material(parameters: &Parameters, entry: &mut Entry) -> Result<(), String> {
+    let (Parameters::Material { asset, maps }, Some(Source::Material { value, images })) = (parameters, &mut entry.source) else {
+        return Ok(());
+    };
+    *value = aurora_assets::parse_material_asset(asset).map_err(|error| error.to_string())?;
+    for (slot, map) in maps.iter().enumerate() {
+        match map {
+            // a loose material's own map, built again above with
+            // its packing and conversion
+            Map::Source => {}
+            // a file chosen for the slot, even the group's own
+            // file: read as chosen
+            Map::File(path) => {
+                images[slot] = Some(chosen_map(path)?);
+                maps::set(value, slot, None);
+            }
+            Map::Asset(id) => {
+                images[slot] = None;
+                maps::set(value, slot, Some(*id));
+            }
+            Map::Empty => {
+                images[slot] = None;
+                maps::set(value, slot, None);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a loose material of the queue keeps across a reload (Reload, or
+/// Refresh noticing a save): only the slots its group still fills are built
+/// again; a map cleared, replaced by a file or by an asset stays so, and a
+/// group file it no longer uses is not read (`files::loose_material_slots`).
+pub(super) struct LooseChoices(Parameters);
+impl LooseChoices {
+    pub(super) fn capture(entry: &Entry) -> Option<Self> {
+        if entry.loose_maps.is_empty() || !matches!(entry.source, Some(Source::Material { .. })) {
+            return None;
+        }
+        Asset::capture(entry).parameters.map(Self)
+    }
+    /// The slots built again from the group.
+    pub(super) fn wanted(&self) -> [bool; 4] {
+        match &self.0 {
+            Parameters::Material { maps, .. } => maps.each_ref().map(|map| matches!(map, Map::Source)),
+            _ => [true; 4],
+        }
+    }
+    pub(super) fn apply(&self, entry: &mut Entry) -> Result<(), String> {
+        apply_material(&self.0, entry)
+    }
+}
+
+/// A map file chosen for a material slot, read again as chosen.
+fn chosen_map(path: &Path) -> Result<LocalImage, String> {
+    let pixels = files::read(path)
+        .and_then(|bytes| import_texture::decode_map(&bytes))
+        .map_err(|error| error.to_string())?;
+    let mut image = files::local_image(pixels, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+    image.path = Some(path.to_owned());
+    Ok(image)
+}
+
+/// What a glTF material of the queue keeps across a reload (Reload, or
+/// Refresh noticing a save of one of its files): the map files chosen for
+/// its slots, read again. Its document's own maps (which have no file of
+/// their own here) and its values come from the document as it is now.
+pub(super) struct MaterialChoices {
+    material: usize,
+    files: Vec<(usize, PathBuf)>,
+}
+impl MaterialChoices {
+    pub(super) fn capture(entry: &Entry) -> Option<Self> {
+        let Some(Source::Material { images, .. }) = &entry.source else {
+            return None;
+        };
+        if !entry.loose_maps.is_empty() {
+            return None;
+        }
+        let files: Vec<_> = images
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, image)| {
+                let image = image.as_ref().filter(|image| image.asset.is_none() && !image.from_group)?;
+                Some((slot, image.path.clone()?))
+            })
+            .collect();
+        (!files.is_empty()).then_some(Self {
+            material: entry.material_index,
+            files,
+        })
+    }
+    /// Over the materials the document gives again: the row's one.
+    pub(super) fn apply(&self, entries: &mut [Entry]) -> Result<(), String> {
+        let index = if entries.len() == 1 { 0 } else { self.material };
+        let Some(Entry {
+            source: Some(Source::Material { value, images }),
+            ..
+        }) = entries.get_mut(index)
+        else {
+            return Ok(());
+        };
+        for (slot, path) in &self.files {
+            images[*slot] = Some(chosen_map(path)?);
+            maps::set(value, *slot, None);
+        }
+        Ok(())
+    }
+}
+
+/// What a mesh of the queue keeps across a reload (Reload, or Refresh
+/// noticing a save): the choices a local preview keeps (`Asset`).
+pub(super) struct MeshChoices(Parameters);
+impl MeshChoices {
+    pub(super) fn capture(entry: &Entry) -> Option<Self> {
+        matches!(entry.source, Some(Source::Mesh(_)))
+            .then(|| Asset::capture(entry).parameters)
+            .flatten()
+            .map(Self)
+    }
+    pub(super) fn apply(&self, entry: &mut Entry, meters: bool, prefs: &Preferences) -> Result<(), String> {
+        apply_mesh(&self.0, entry, meters, prefs.mesh_model_limit)
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Profile {
     meshes: Vec<(Uuid, local::Target)>,
+    #[serde(default)]
+    attachments: Vec<(Uuid, super::attachments::Identity)>,
     appearances: Vec<(Uuid, Option<u8>, crate::world::objects::LocalAppearance)>,
     #[serde(default)]
     appearance_expirations: Vec<(Uuid, Option<u8>, u64)>,
@@ -343,8 +554,10 @@ pub struct State {
     last: Vec<u8>,
     observed: Option<u64>,
     next: Option<Instant>,
-    appearance_expirations: HashMap<(Uuid, Option<u8>), u64>,
-    next_expiration: u64,
+    pub(super) appearance_expirations: HashMap<(Uuid, Option<u8>), u64>,
+    pub(super) attachments: HashMap<Uuid, super::attachments::Identity>,
+    pub(super) attachment_next: Option<Instant>,
+    pub(super) next_expiration: u64,
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -382,7 +595,7 @@ fn read_registry(path: &Path) -> Result<Registry, ()> {
         return Err(());
     }
     let registry: Registry = serde_json::from_slice(&bytes).map_err(|_| ())?;
-    if registry.version != 1 || registry.assets.len() > 512 {
+    if registry.version != 1 {
         return Err(());
     }
     let mut ids = HashSet::new();
@@ -426,20 +639,10 @@ impl Imports {
                 for profile in registry.profiles.values_mut() {
                     profile.expire_appearances(now);
                 }
-                let mut retained = 0usize;
                 let entries = registry
                     .assets
                     .iter()
-                    .map(|asset| {
-                        let entry = asset.restore(&prefs).unwrap_or_else(|message| asset.unavailable(message));
-                        let bytes = entry.source.as_ref().map_or(0, Source::retained_bytes);
-                        if retained.saturating_add(bytes) > 1024 * 1024 * 1024 {
-                            asset.unavailable(aurora_i18n::tr!("import-batch-limit").into())
-                        } else {
-                            retained += bytes;
-                            entry
-                        }
-                    })
+                    .map(|asset| asset.restore(&prefs).unwrap_or_else(|message| asset.unavailable(message)))
                     .collect();
                 Restored { registry, entries }
             });
@@ -483,10 +686,11 @@ impl Imports {
         };
         self.persistence.reader = None;
         match result {
-            Ok(restored) => {
+            Ok(mut restored) => {
                 self.persistence.registry = restored.registry;
                 if let Some(profile) = self.persistence.registry.profiles.get(&self.persistence.profile) {
                     self.local_targets.extend(profile.meshes.iter().cloned());
+                    self.persistence.attachments.extend(profile.attachments.iter().cloned());
                     self.local_appearance_targets.extend(
                         profile
                             .appearances
@@ -501,7 +705,11 @@ impl Imports {
                     );
                     self.persistence.next_expiration = 0;
                 }
-                self.entries.extend(restored.entries);
+                restored.entries.append(&mut self.entries);
+                self.entries = restored.entries;
+                for entry in &mut self.entries {
+                    entry.sync_image_size(self.load_preferences.limit_texture_size);
+                }
                 if self.active.is_none() {
                     self.active = self.entries.iter().find(|entry| self.choice.accepts(entry)).map(|entry| entry.id);
                 }
@@ -514,6 +722,23 @@ impl Imports {
             }
         }
     }
+    /// The local previews the registry keeps: those of their own, and a
+    /// queue row's twin (`try_on`) only while it shows something in the
+    /// world, or when it was a local preview of its own before Add to the
+    /// upload (`stage`). The queue is not kept, so a shown twin comes back as a local
+    /// preview of its own, still shown; one shown on nothing would come back
+    /// as a stray row.
+    pub(super) fn kept_local(&self, entry: &Entry) -> bool {
+        entry.local
+            && (entry.twin_of.is_none()
+                || entry.staged
+                || self.local_targets.values().any(|target| target.entry == entry.id)
+                || self
+                    .local_appearance_targets
+                    .values()
+                    .any(|appearance| appearance.contains(entry.id)))
+    }
+
     pub fn save_local_registry(&mut self, force: bool) {
         self.save_local_registry_at(force, unix_now());
     }
@@ -535,7 +760,7 @@ impl Imports {
         // never re-encodes material assets or allocates a JSON snapshot.
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
-        for entry in self.entries.iter().filter(|entry| entry.local) {
+        for entry in self.entries.iter().filter(|entry| self.kept_local(entry)) {
             (
                 entry.id,
                 &entry.path,
@@ -547,6 +772,7 @@ impl Imports {
                     entry.local_published || entry.local_restore_active,
                     entry.local_model,
                     entry.local_use_scale,
+                    entry.local_scene,
                     entry.texture_target,
                 ),
                 (
@@ -554,6 +780,7 @@ impl Imports {
                     entry.options.max_height,
                     entry.options.strip_alpha,
                     entry.options.lossless_small,
+                    entry.image_size_limit,
                 ),
             )
                 .hash(&mut hash);
@@ -574,12 +801,26 @@ impl Imports {
         for ((object, face), appearance) in &self.local_appearance_targets {
             (object, face, appearance, self.persistence.appearance_expirations[&(*object, *face)]).hash(&mut hash);
         }
+        let mut attachments: Vec<_> = self
+            .persistence
+            .attachments
+            .iter()
+            .filter(|(object, _)| self.local_appearance_targets.keys().any(|(id, _)| id == *object))
+            .map(|(id, identity)| (*id, identity.clone()))
+            .collect();
+        attachments.sort_by_key(|(id, _)| *id);
+        attachments.hash(&mut hash);
         let observed = hash.finish();
         if !force && self.persistence.observed == Some(observed) {
             return;
         }
         self.persistence.observed = Some(observed);
-        let assets: Vec<_> = self.entries.iter().filter(|entry| entry.local).map(Asset::capture).collect();
+        let assets: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| self.kept_local(entry))
+            .map(Asset::capture)
+            .collect();
         let ids: HashSet<_> = assets.iter().map(|asset| asset.id).collect();
         let mut meshes: Vec<_> = self
             .local_targets
@@ -602,6 +843,7 @@ impl Imports {
             self.persistence.profile.clone(),
             Profile {
                 meshes,
+                attachments,
                 appearances,
                 appearance_expirations,
             },
@@ -714,6 +956,109 @@ impl Imports {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A physics file loaded for File, under My preset whose own file
+    /// failed, is still not My preset's once the queue is restored.
+    #[test]
+    fn the_preset_s_own_file_is_told_apart_after_a_restore() {
+        let files = Files::new();
+        let mut entry = files.entry("mesh-demo.dae");
+        let path = files.0.join("mesh-demo.dae");
+        if let Some(Source::Mesh(draft)) = &mut entry.source {
+            draft.physics_file = Some(draft.scene.clone());
+            draft.physics_path = Some(path.clone());
+            draft.options.physics_source = 8;
+            draft.physics_preset = false;
+        }
+        let saved: Asset = serde_json::from_slice(&serde_json::to_vec(&Asset::capture(&entry)).expect("save")).expect("read");
+        let restored = saved.restore(&Preferences::default()).expect("restored");
+        let Some(Source::Mesh(draft)) = &restored.source else {
+            panic!("mesh")
+        };
+        assert!(draft.physics_file.is_some());
+        assert!(!draft.physics_preset, "File's file, not My preset's");
+    }
+
+    /// A save made before `physics_preset` was kept, under My preset with
+    /// its file: the file is My preset's, so the row can still be priced.
+    #[test]
+    fn an_older_save_under_my_preset_keeps_its_preset_file() {
+        let files = Files::new();
+        let mut entry = files.entry("mesh-demo.dae");
+        let path = files.0.join("mesh-demo.dae");
+        if let Some(Source::Mesh(draft)) = &mut entry.source {
+            draft.physics_file = Some(draft.scene.clone());
+            draft.physics_path = Some(path.clone());
+            draft.options.physics_source = 8;
+            draft.physics_preset = true;
+        }
+        let mut json: serde_json::Value = serde_json::to_value(Asset::capture(&entry)).expect("save");
+        fn strip(value: &mut serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::Object(map) => map.remove("physics_preset").is_some() || map.values_mut().any(strip),
+                serde_json::Value::Array(items) => items.iter_mut().any(strip),
+                _ => false,
+            }
+        }
+        assert!(strip(&mut json), "the field is saved today");
+        let saved: Asset = serde_json::from_value(json).expect("read");
+        let restored = saved.restore(&Preferences::default()).expect("restored");
+        let Some(Source::Mesh(draft)) = &restored.source else {
+            panic!("mesh")
+        };
+        assert!(draft.physics_file.is_some() && draft.physics_preset, "My preset's file");
+    }
+
+    /// A loose material's own map is saved as the group's; a file chosen
+    /// for a slot is saved as that file, even when it is the group's file.
+    #[test]
+    fn a_map_chosen_by_hand_is_saved_as_chosen_even_at_the_group_s_path() {
+        let path = PathBuf::from("crate/Crate_Normal.png");
+        let image = |from_group: bool| {
+            let mut image = files::local_image((*crate::imports::tests::image(1, 1)).clone(), "Crate".into());
+            image.path = Some(path.clone());
+            image.from_group = from_group;
+            image
+        };
+        for (from_group, source) in [(true, true), (false, false)] {
+            let entry = Entry::new(
+                "crate/Crate_BaseColor.png".into(),
+                Ok(Source::Material {
+                    value: Default::default(),
+                    images: Box::new([None, Some(image(from_group)), None, None]),
+                }),
+                Default::default(),
+            );
+            let Some(Parameters::Material { maps, .. }) = Asset::capture(&entry).parameters else {
+                panic!("material")
+            };
+            assert_eq!(matches!(maps[1], Map::Source), source);
+            assert_eq!(matches!(&maps[1], Map::File(p) if *p == path), !source);
+        }
+    }
+
+    #[test]
+    fn local_registry_keeps_more_than_512_materials() {
+        let files = Files::new();
+        let entry = files.entry("material-demo.gltf");
+        let template = Asset::capture(&entry);
+        let registry = Registry {
+            version: 1,
+            assets: (0..513)
+                .map(|_| {
+                    let mut asset = template.clone();
+                    asset.id = Uuid::new_v4();
+                    asset
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let path = files.0.join(FILE);
+        write_registry(&path, &serde_json::to_vec(&registry).unwrap()).unwrap();
+        let saved = read_registry(&path).expect("large local registry");
+        assert_eq!(saved.assets.len(), 513);
+        assert_eq!(saved.assets[512].id, registry.assets[512].id);
+    }
     struct Files(PathBuf);
     impl Files {
         fn new() -> Self {
@@ -961,6 +1306,87 @@ mod tests {
         assert!(files.0.join("material-demo.gltf").is_file());
     }
 
+    /// A restore stamps every file it reads just before reading it, the
+    /// map file chosen for a slot and applied over the load included: one
+    /// saved just before the restore is the version read, and the next
+    /// watch check reloads once it is replaced, even by a file with an
+    /// older time.
+    #[test]
+    fn a_restore_stamps_the_chosen_files_it_reads_before_reading_them() {
+        // A fast reload can already have finished when poll returns.
+        // Complete it here and check the content instead of a transient flag.
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let files = Files::new();
+        let mut entry = files.entry("material-demo.gltf");
+        let custom = files.0.join("custom-roughness.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([90; 3]))
+            .save(&custom)
+            .expect("custom map");
+        let Some(Source::Material { value, images }) = &mut entry.source else {
+            panic!("material")
+        };
+        let pixels = import_texture::decode_map(&files::read(&custom).expect("read")).expect("decode");
+        let mut image = files::local_image(pixels, "custom".into());
+        image.path = Some(custom.clone());
+        images[2] = Some(image);
+        maps::set(value, 2, None);
+        // saved just now: a stamp after the read could not stand for it
+        let restored = Asset::capture(&entry).restore(&Preferences::default()).expect("restored");
+        let stamp = restored
+            .read_stamp
+            .iter()
+            .find(|(path, _)| *path == custom)
+            .map(|(_, stamp)| *stamp);
+        let now = local::stamp(std::slice::from_ref(&custom))[0].1;
+        assert!(now.is_some());
+        assert_eq!(stamp, Some(now), "the chosen map's own stamp: {:?}", restored.read_stamp);
+        assert_eq!(
+            restored
+                .watch
+                .as_ref()
+                .map(|watch| watch.stamp.iter().any(|(path, kept)| *path == custom && *kept == now)),
+            Some(true)
+        );
+        // the next watch checks, through the watch answer's own handler:
+        // nothing changed, nothing reloads; the map replaced by a file with
+        // an older time, it reloads
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let id = restored.id;
+        let paths = restored.watch.as_ref().expect("watched").paths.clone();
+        let mut imports = Imports {
+            entries: vec![restored],
+            ..Default::default()
+        };
+        imports.entries[0].local_live = true;
+        let generation = imports.entries[0].preview_generation;
+        imports.tx.send(Worker::Watch(id, local::stamp(&paths))).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert!(!imports.entries[0].reloading, "nothing changed");
+        assert_eq!(imports.entries[0].preview_generation, generation);
+        image::RgbImage::from_pixel(4, 4, image::Rgb([10; 3]))
+            .save(&custom)
+            .expect("replaced");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&custom)
+            .and_then(|file| file.set_modified(old))
+            .expect("time");
+        imports.tx.send(Worker::Watch(id, local::stamp(&paths))).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        let entry = &imports.entries[0];
+        assert!(!entry.reloading);
+        let Some(Source::Material { images, .. }) = &entry.source else {
+            panic!("expected the reloaded material")
+        };
+        let pixels = &images[2].as_ref().expect("reloaded roughness").pixels;
+        assert_eq!((pixels.width, pixels.height), (4, 4), "the replacement, older in time, reloads");
+        let replacement = local::stamp(std::slice::from_ref(&custom));
+        assert!(entry.watch.as_ref().expect("watched").stamp.contains(&replacement[0]));
+    }
+
     #[test]
     fn saved_material_local_maps_resolve_to_the_same_files_after_restart() {
         let files = Files::new();
@@ -1012,6 +1438,65 @@ mod tests {
     }
 
     #[test]
+    fn saved_image_overrides_survive_restoration_and_defaults_follow_current_preferences() {
+        let files = Files::new();
+        for path in ["texture-demo.png", "material-demo.gltf"] {
+            for choice in [ImageSizeLimit::Default, ImageSizeLimit::Size1024, ImageSizeLimit::Size2048] {
+                let mut entry = files.entry(path);
+                entry.image_size_limit = choice;
+                entry.sync_image_size(false);
+                let bytes = serde_json::to_vec(&Asset::capture(&entry)).expect("save image override");
+                let saved: Asset = serde_json::from_slice(&bytes).expect("read image override");
+                for shared in [true, false] {
+                    let prefs = Preferences {
+                        limit_texture_size: shared,
+                        ..Default::default()
+                    };
+                    let restored = saved.restore(&prefs).expect("restore original file");
+                    let maximum = choice.maximum(shared);
+                    assert_eq!(restored.image_size_limit, choice);
+                    assert_eq!((restored.options.max_width, restored.options.max_height), (maximum, maximum));
+                    assert_eq!(restored.id, entry.id);
+                    let unavailable = saved.unavailable("Temporarily missing".into());
+                    assert_eq!(unavailable.image_size_limit, choice, "a missing source retains its future override");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_saved_textures_keep_their_choice_and_materials_take_the_shared_limit() {
+        let files = Files::new();
+        for path in ["texture-demo.png", "material-demo.gltf"] {
+            for old_size in [1024, 2048] {
+                let entry = files.entry(path);
+                let mut json = serde_json::to_value(Asset::capture(&entry)).expect("old saved entry");
+                json.as_object_mut().expect("object").remove("image_size_limit");
+                json["size"] = serde_json::json!([old_size, old_size]);
+                let saved: Asset = serde_json::from_value(json).expect("read old format");
+                for shared in [true, false] {
+                    let prefs = Preferences {
+                        limit_texture_size: shared,
+                        ..Default::default()
+                    };
+                    let restored = saved.restore(&prefs).expect("restore old entry");
+                    let expected = if path.ends_with(".png") {
+                        if old_size == 1024 {
+                            ImageSizeLimit::Size1024
+                        } else {
+                            ImageSizeLimit::Size2048
+                        }
+                    } else {
+                        ImageSizeLimit::Default
+                    };
+                    assert_eq!(restored.image_size_limit, expected);
+                    assert_eq!(restored.options.max_width, expected.maximum(shared));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn restart_preserves_all_types_settings_and_bindings_and_removal_never_deletes_sources() {
         let files = Files::new();
         let path = files.0.join(FILE);
@@ -1021,7 +1506,8 @@ mod tests {
         let mut imports = restored(path.clone(), &account, &jobs);
         let mut texture = files.entry("texture-demo.png");
         texture.name = "Remembered image".into();
-        texture.options.max_width = 128;
+        texture.image_size_limit = ImageSizeLimit::Size1024;
+        texture.sync_image_size(false);
         texture.options.strip_alpha = false;
         texture.local_live = false;
         texture.local_published = true;
@@ -1042,9 +1528,8 @@ mod tests {
         map.path = Some(custom.clone());
         images[0] = Some(map);
         material.local_published = true;
-        // saved by a build that gave material rows the 1024 texture default
-        material.options.max_width = 1024;
-        material.options.max_height = 1024;
+        material.image_size_limit = ImageSizeLimit::Size1024;
+        material.sync_image_size(false);
         let mut mesh = files.entry("mesh-demo.dae");
         mesh.local_published = true;
         mesh.local_use_scale = true;
@@ -1079,7 +1564,8 @@ mod tests {
                 .all(|entry| entry.local_restore_active && !entry.local_published)
         );
         assert_eq!(restarted.entries[0].name, "Remembered image");
-        assert_eq!(restarted.entries[0].options.max_width, 128);
+        assert_eq!(restarted.entries[0].options.max_width, 1024);
+        assert_eq!(restarted.entries[0].image_size_limit, ImageSizeLimit::Size1024);
         assert!(!restarted.entries[0].options.strip_alpha && !restarted.entries[0].local_live);
         assert_eq!(restarted.entries[0].view.yaw, 0.7);
         assert_eq!(restarted.entries[0].texture_target, 7);
@@ -1092,9 +1578,10 @@ mod tests {
         assert!(restarted.entries[1].watch.as_ref().expect("watch").paths.contains(&custom));
         assert_eq!(
             (restarted.entries[1].options.max_width, restarted.entries[1].options.max_height),
-            (super::super::MATERIAL_MAP_MAX, super::super::MATERIAL_MAP_MAX),
-            "a material saved with the old 1024 default uploads its maps at 2K once restored"
+            (1024, 1024),
+            "a saved material's explicit 1K choice survives a restart"
         );
+        assert_eq!(restarted.entries[1].image_size_limit, ImageSizeLimit::Size1024);
         let Some(Source::Mesh(draft)) = &restarted.entries[2].source else {
             panic!("restored mesh")
         };
@@ -1102,6 +1589,8 @@ mod tests {
         assert_eq!(draft.lods[1].error, 0.037);
         assert!(draft.lods[1].error_mode);
         assert_eq!(draft.preview_lod, 1);
+        assert!(restarted.entries[2].local_scene, "remember the complete-file choice");
+        assert!(restarted.local_targets[&object].scene, "restore the complete-file binding");
         assert_eq!(restarted.local_targets[&object].entry, ids[2]);
         assert_eq!(restarted.local_appearance_targets[&(object, Some(1))].entry(), ids[1]);
         let other = restored(path.clone(), &other_grid, &jobs);
@@ -1163,5 +1652,111 @@ mod tests {
         let key = profile(Uuid::from_u128(10), "https://grid.example/login");
         assert!(!key.contains("https") && !key.contains("grid.example"));
         assert_ne!(key, profile(Uuid::from_u128(11), "https://grid.example/login"));
+    }
+
+    #[test]
+    fn creator_attachment_bindings_survive_restart_and_new_object_ids() {
+        let files = Files::new();
+        let path = files.0.join(FILE);
+        let (jobs, _) = crate::scene::jobs::Jobs::new();
+        let mut imports = restored(path.clone(), "account", &jobs);
+        let entry = files.entry("texture-demo.png");
+        let texture = entry.id;
+        imports.entries.push(entry);
+        let mut world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = crate::demo::DEMO_AGENT;
+        for event in crate::demo::events().into_iter().chain(crate::demo::worn::events()) {
+            world.apply(event);
+        }
+        let root = world.worn_attachment(&crate::demo::worn::item_id()).unwrap();
+        let family = crate::build::family(&world, root);
+        let ids: Vec<_> = family.iter().map(|i| world.objects.get(*i).unwrap().full_id).collect();
+        for id in &ids {
+            imports.target_local(texture, *id, &[0], false);
+        }
+        imports.sync_attachment_targets(&world);
+        let deadlines = imports.persistence.appearance_expirations.clone();
+        assert_eq!(imports.persistence.attachments.len(), 2);
+        imports.flush_local_registry();
+        let mut restarted = restored(path, "account", &jobs);
+        restarted.entries[0].local_published = true;
+        for i in family {
+            world.objects.remove_idx(i);
+        }
+        let aurora_net::NetEvent::ObjectUpdates { handle, mut objects } = crate::demo::worn::events().remove(0) else {
+            panic!("objects")
+        };
+        let new_root = objects[0].local_id + 100;
+        for (n, object) in objects.iter_mut().enumerate() {
+            object.local_id += 100;
+            object.full_id = Uuid::from_u128(0xabcdef00 + n as u128);
+            if n != 0 {
+                object.parent_id = new_root;
+            }
+        }
+        let new_ids: Vec<_> = objects.iter().map(|o| o.full_id).collect();
+        objects.reverse(); // Network arrival order must not determine the part.
+        world.apply(aurora_net::NetEvent::ObjectUpdates { handle, objects });
+        restarted.sync_attachment_targets(&world);
+        restarted.apply_appearance_targets(&mut world.objects);
+        for (old, new) in ids.iter().zip(&new_ids) {
+            assert!(!restarted.local_appearance_targets.contains_key(&(*old, Some(0))));
+            assert_eq!(
+                restarted.local_appearance_targets[&(*new, Some(0))],
+                crate::world::objects::LocalAppearance::Texture(texture)
+            );
+            assert_eq!(
+                restarted.persistence.appearance_expirations[&(*new, Some(0))],
+                deadlines[&(*old, Some(0))]
+            );
+            let object = world.objects.get(world.objects.index_of_uuid(new).unwrap()).unwrap();
+            assert_eq!(
+                object.local_texture(0, crate::world::objects::LocalTextureSlot::Diffuse),
+                Some(texture)
+            );
+            assert_ne!(object.te.as_ref().unwrap().face(0).texture, texture);
+        }
+    }
+
+    #[test]
+    fn creator_local_file_retries_after_transient_failure_without_timestamp_change() {
+        let files = Files::new();
+        let (jobs, _) = crate::scene::jobs::Jobs::new();
+        let ctx = egui::Context::default();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut entry = files.entry("texture-demo.png");
+        let id = entry.id;
+        let stamp = entry.watch.as_ref().unwrap().stamp.clone();
+        entry.source = None;
+        entry.status = Status::Error("Temporary file access failure".into());
+        let mut imports = Imports {
+            entries: vec![entry],
+            ..Default::default()
+        };
+        imports.tx.send(Worker::Watch(id, stamp)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while imports.entries[0].source.is_none() && Instant::now() < deadline {
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(imports.entries[0].source, Some(Source::Texture(_))));
+        assert_eq!(imports.entries[0].id, id);
+        assert!(imports.entries[0].local);
+    }
+
+    /// A saved loose material whose maps are missing comes back unavailable
+    /// with its list of maps, so the next save keeps it and it can be built
+    /// again once the files are back.
+    #[test]
+    fn a_loose_material_that_cannot_be_restored_keeps_its_maps() {
+        let maps = vec![PathBuf::from("gone/Crate_BaseColor.png"), PathBuf::from("gone/Crate_Normal.png")];
+        let mut entry = Entry::new(maps[0].clone(), Err("missing".into()), Default::default());
+        entry.local = true;
+        entry.loose_maps = maps.clone();
+        let saved = Asset::capture(&entry);
+        assert!(saved.restore(&Preferences::default()).is_err());
+        let unavailable = saved.unavailable("missing".into());
+        assert_eq!(unavailable.loose_maps, maps);
+        assert_eq!(Asset::capture(&unavailable).loose_maps, maps, "the next save keeps them");
     }
 }

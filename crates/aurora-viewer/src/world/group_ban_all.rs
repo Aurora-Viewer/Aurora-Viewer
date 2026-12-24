@@ -1,9 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Ban a resident from every group where we may manage bans, or lift the
 //! ban in all of them. Port of LLGroupActions::canBanFromAnyGroup,
 //! confirmBanFromAllGroups, callbackBanFromAllGroups and
 //! banFromAllGroupsCoro (indra/newview/llgroupactions.cpp), with the
 //! muting of the server's ejection alerts of process_alert_core
-//! (indra/newview/llviewermessage.cpp).
+//! (indra/newview/llviewermessage.cpp), both originally LGPL 2.1.
 //!
 //! The network sends one group after the other (`NetCommand::BanInGroups`);
 //! each answer comes back here, which keeps our copy of the group's bans,

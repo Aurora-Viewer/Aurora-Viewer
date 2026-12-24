@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/rlvdefines.h, newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvfloaters.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvhandler.h, newview/rlvmodifiers.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the RLVa tools list: the behaviours, their exceptions and the global
 //! modifiers. Port of RlvFloaterBehaviours::refreshAll, rlvGetShowException
 //! (indra/newview/rlvfloaters.cpp) and of the modifier table of
@@ -111,7 +128,7 @@ impl Rlva {
                     r.behaviour.clone()
                 },
                 option: r.option.clone(),
-                active: Uuid::parse_str(&r.option).is_ok_and(|id| !id.is_nil()) && self.is_exception(&r.behaviour, &r.option),
+                active: super::numeric::uuid_set(&r.option).is_some_and(|id| !id.is_nil()) && self.is_exception(&r.behaviour, &r.option),
             })
             .collect()
     }
@@ -125,8 +142,10 @@ impl Rlva {
             self.rules_for(name, Uuid::nil()).filter_map(|(id, option)| {
                 if option.is_empty() {
                     Some((default, id))
+                } else if super::numeric::uuid_set(option).is_some() {
+                    None
                 } else {
-                    option.parse().ok().map(|value| (value, id))
+                    super::numeric::stof(option).filter(|v| !v.is_nan()).map(|value| (value, id))
                 }
             }),
             false,
@@ -207,7 +226,7 @@ pub fn hide_texture_ids(rows: &mut [(Uuid, String)], ids: impl FnOnce() -> Asset
             if canonical(name) != "setcam_textures" {
                 return None;
             }
-            let id = Uuid::parse_str(option).ok()?;
+            let id = Uuid::parse_str(option).ok().or_else(|| super::numeric::parse_uuid(option))?;
             let option_start = name.len() + 1;
             Some((text, option_start, id))
         })

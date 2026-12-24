@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llsnapshotlivepreview.cpp, newview/llsnapshotlivepreview.h
+//     Copyright (C) 2013-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -81,7 +92,8 @@ fn mesh_request() -> crate::inventory::mesh_upload::Request {
 #[tokio::test]
 async fn mesh_fee_errors_keep_http_and_validation_reasons_without_private_response_fields() {
     use crate::inventory::mesh_upload as mesh;
-    for status in [200, 400] {
+    // a 500 that blames the model is as final as a 400 (SH-4667)
+    for status in [200, 400, 500] {
         let (base, task) = server(|base| vec![
             (200, llsd_map! {"mesh_upload_status"=>"valid"}),
             (status, llsd_map! {"state"=>"error", "uploader"=>format!("{base}/secret-uploader"), "error"=>llsd_map! {
@@ -89,14 +101,14 @@ async fn mesh_fee_errors_keep_http_and_validation_reasons_without_private_respon
                 "errors"=>Llsd::Array(vec![llsd_map! {"message"=>"Degenerate triangles"},llsd_map! {"message"=>"Degenerate triangles"}])
             }}),
         ]).await;
-        let error = mesh::quote(&reqwest::Client::new(), &base, &base, &mesh_request())
+        let error = mesh::quote(&crate::test_http_client(), &base, &base, &mesh_request())
             .await
             .err()
             .expect("fee rejected");
         let Error::Refused(reason) = &error else {
             panic!("reason lost: {error}")
         };
-        assert_eq!(reason.status, (status == 400).then_some(400));
+        assert_eq!(reason.status, (status != 200).then_some(status));
         assert_eq!(reason.identifier, "MAV_FOUND_DEGENERATE_TRIANGLES");
         assert_eq!(reason.messages, ["Invalid physics …", "Degenerate triangles"]);
         assert!(!format!("{error:?}").contains(&base));
@@ -106,9 +118,56 @@ async fn mesh_fee_errors_keep_http_and_validation_reasons_without_private_respon
 }
 
 #[tokio::test]
+async fn a_mesh_price_is_asked_again_when_the_service_itself_failed() {
+    use crate::inventory::mesh_upload as mesh;
+    let valid = || (200, llsd_map! {"mesh_upload_status"=>"valid"});
+    // what the grid answered to a queue of meshes (AV-4869), once with its
+    // reason and once without
+    let cut = || {
+        (
+            500,
+            llsd_map! {"error"=>llsd_map! {
+                "identifier"=>"Upload_NetworkError", "message"=>"Network error after reading 36864 bytes"
+            }},
+        )
+    };
+    let silent = || (500, Llsd::Undef);
+    let (base, task) = server(|base| {
+        vec![
+            valid(),
+            cut(),
+            valid(),
+            silent(),
+            valid(),
+            (
+                200,
+                llsd_map! {"state"=>"upload","uploader"=>format!("{base}/mesh"),"upload_price"=>17},
+            ),
+        ]
+    })
+    .await;
+    let offer = mesh::quote(&crate::test_http_client(), &base, &base, &mesh_request())
+        .await
+        .expect("the third try has its price");
+    assert_eq!(offer.cost, 17);
+    assert_eq!(task.await.expect("server").len(), 6);
+
+    let (base, task) = server(|_| vec![valid(), silent(), valid(), silent(), valid(), cut()]).await;
+    let error = mesh::quote(&crate::test_http_client(), &base, &base, &mesh_request())
+        .await
+        .err()
+        .expect("three tries, no more");
+    let Error::Refused(reason) = &error else {
+        panic!("reason lost: {error}")
+    };
+    assert_eq!((reason.status, reason.identifier.as_str()), (Some(500), "Upload_NetworkError"));
+    assert_eq!(task.await.expect("server").len(), 6);
+}
+
+#[tokio::test]
 async fn failed_mesh_transfer_preserves_the_reason_and_an_uncertain_outcome_without_retrying() {
     let (base, task) = server(|_| vec![(500, llsd_map! {"error"=>llsd_map! {"message"=>"Mesh processing unavailable"}})]).await;
-    let error = crate::inventory::mesh_upload::upload(&reqwest::Client::new(), base.clone(), Uuid::nil(), 10, mesh_request())
+    let error = crate::inventory::mesh_upload::upload(&crate::test_http_client(), base.clone(), Uuid::nil(), 10, mesh_request())
         .await
         .expect_err("uncertain outcome");
     let Error::Uncertain(reason) = error else {
@@ -152,7 +211,7 @@ async fn paid_assets_negotiate_send_binary_and_use_authoritative_inventory() {
     })
     .await;
     let receipt = upload(
-        &reqwest::Client::new(),
+        &crate::test_http_client(),
         &base,
         &format!("{base}/fetch"),
         Uuid::from_u128(4),
@@ -178,6 +237,141 @@ async fn paid_assets_negotiate_send_binary_and_use_authoritative_inventory() {
         aurora_llsd::from_xml(&requests[2].1).expect("fetch")["items"].at(0)["item_id"].as_uuid(),
         Uuid::from_u128(2)
     );
+}
+/// LLViewerAssetUpload::AssetInventoryUploadCoproc: a failed binary POST
+/// asks the capability for a new uploader and sends the data there.
+#[tokio::test]
+async fn a_failed_binary_post_asks_a_new_uploader() {
+    let asset = Uuid::from_u128(3);
+    let (base, task) = server(|base| {
+        vec![
+            (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/first")}),
+            (500, llsd_map! {"error"=>"private server details"}),
+            (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/second")}),
+            (
+                200,
+                llsd_map! { "state"=>"complete","new_inventory_item"=>Uuid::from_u128(2),"new_asset"=>asset,"upload_price"=>10 },
+            ),
+            (200, item(20, 19, asset)),
+        ]
+    })
+    .await;
+    let receipt = upload(
+        &crate::test_http_client(),
+        &base,
+        &format!("{base}/fetch"),
+        Uuid::from_u128(4),
+        request(),
+    )
+    .await
+    .expect("upload");
+    assert_eq!(receipt.item.asset_id, asset);
+    let requests = task.await.expect("server");
+    assert!(requests[1].0.starts_with("POST /first "));
+    assert!(requests[2].0.starts_with("POST / "));
+    assert!(requests[3].0.starts_with("POST /second "));
+    assert_eq!(requests[3].1, [1, 2, 3, 4]);
+}
+/// The retries of [`RetryPolicy::FIRESTORM`], without its waits.
+const FAST: RetryPolicy = RetryPolicy {
+    retries: 5,
+    backoff_min: Duration::from_millis(1),
+    backoff_max: Duration::from_millis(5),
+};
+
+/// The first stage sends no data: the Second Life viewer asks it again when
+/// the service fails for a moment (HttpPolicy::stageAfterCompletion), where a
+/// single failure left a file of a long import behind.
+#[tokio::test]
+async fn an_uploader_is_asked_again_when_the_service_fails_for_a_moment() {
+    let asset = Uuid::from_u128(3);
+    let (base, task) = server(|base| {
+        vec![
+            (503, Llsd::Undef),
+            (500, Llsd::Undef),
+            (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/binary")}),
+            (
+                200,
+                llsd_map! { "state"=>"complete","new_inventory_item"=>Uuid::from_u128(2),"new_asset"=>asset },
+            ),
+            (200, item(20, 19, asset)),
+        ]
+    })
+    .await;
+    let fetch = format!("{base}/fetch");
+    let receipt = upload_with(&crate::test_http_client(), &base, &fetch, Uuid::from_u128(4), request(), FAST)
+        .await
+        .expect("the third try has its uploader");
+    assert_eq!(receipt.item.asset_id, asset);
+    let requests = task.await.expect("server");
+    let data_sent = requests.iter().filter(|(head, _)| head.starts_with("POST /binary ")).count();
+    assert_eq!((requests.len(), data_sent), (5, 1), "the data goes once");
+
+    // a refusal is final, and a service that stays down is given up on
+    for (status, tries) in [(403, 1), (503, 6)] {
+        let (base, task) = server(|_| vec![(status, Llsd::Undef); tries]).await;
+        let error = upload_with(&crate::test_http_client(), &base, &base, Uuid::nil(), request(), FAST)
+            .await
+            .expect_err("no uploader");
+        assert_eq!(error, Error::Rejected);
+        assert_eq!(task.await.expect("server").len(), tries);
+    }
+}
+
+/// A connection cut before any answer is the service's failure too: asked
+/// again, and never told as an outcome in doubt.
+#[tokio::test]
+async fn an_uploader_is_asked_again_after_a_cut_connection() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local server");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let task = tokio::spawn(async move {
+        let mut cut = 0;
+        while cut < 6 {
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("request deadline")
+                .expect("request");
+            // (read, then closed with no answer)
+            let mut chunk = [0u8; 4096];
+            let _ = socket.read(&mut chunk).await;
+            cut += 1;
+        }
+        cut
+    });
+    let error = upload_with(&crate::test_http_client(), &base, &base, Uuid::nil(), request(), FAST)
+        .await
+        .expect_err("no answer");
+    assert_eq!(error, Error::Unavailable);
+    assert_eq!(task.await.expect("server"), 6, "the first try and 5 retries");
+}
+/// A round's data may have reached the server and been paid for. Whatever
+/// a later round's first POST answers (the service down, a refusal, a
+/// changed price), the outcome stays unknown: never "not uploaded".
+#[tokio::test]
+async fn a_later_round_s_first_stage_error_stays_unknown() {
+    let later_rounds = [
+        // (the first try and its 5 retries)
+        vec![(503, llsd_map! {"error"=>"private server details"}); 6],
+        vec![(200, llsd_map! {"state"=>"error","message"=>"refused"})],
+        vec![(200, llsd_map! {"state"=>"upload","uploader"=>"/second","upload_price"=>40})],
+    ];
+    for second in later_rounds {
+        let asked = 2 + second.len();
+        let (base, task) = server(|base| {
+            let mut replies = vec![
+                (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/first")}),
+                (500, llsd_map! {"error"=>"private server details"}),
+            ];
+            replies.extend(second);
+            replies
+        })
+        .await;
+        let error = upload_with(&crate::test_http_client(), &base, &base, Uuid::nil(), request(), FAST)
+            .await
+            .expect_err("unknown");
+        assert_eq!(error, Error::Unknown);
+        assert_eq!(task.await.expect("server").len(), asked);
+    }
 }
 /// LLSnapshotLivePreview::saveTexture: a texture asset of inventory type
 /// "snapshot" in the Photo Album, every right for the next owner, the
@@ -210,9 +404,15 @@ async fn a_photo_uploads_as_a_snapshot_texture_with_its_permissions() {
         },
         ..request()
     };
-    let receipt = upload(&reqwest::Client::new(), &base, &format!("{base}/fetch"), Uuid::from_u128(4), photo)
-        .await
-        .expect("upload");
+    let receipt = upload(
+        &crate::test_http_client(),
+        &base,
+        &format!("{base}/fetch"),
+        Uuid::from_u128(4),
+        photo,
+    )
+    .await
+    .expect("upload");
     assert_eq!(receipt.item.inv_type, 15);
     assert_eq!(receipt.cost, 10);
     let requests = task.await.expect("server");
@@ -247,7 +447,7 @@ async fn large_texture_upload_keeps_confirmed_fee_when_preliminary_price_is_lowe
             };
             let expected_data = upload_request.data.clone();
             let receipt = upload(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 &base,
                 &format!("{base}/fetch"),
                 Uuid::from_u128(4),
@@ -276,7 +476,7 @@ async fn negative_preliminary_upload_fee_prevents_binary_transfer() {
     })
     .await;
     assert_eq!(
-        upload(&reqwest::Client::new(), &base, &base, Uuid::nil(), request())
+        upload(&crate::test_http_client(), &base, &base, Uuid::nil(), request())
             .await
             .expect_err("invalid price"),
         Error::Response
@@ -285,7 +485,7 @@ async fn negative_preliminary_upload_fee_prevents_binary_transfer() {
 }
 
 #[tokio::test]
-async fn changed_fee_prevents_binary_transfer_and_unknown_outcome_never_retries() {
+async fn changed_fee_prevents_binary_transfer_and_a_failing_uploader_is_asked_three_times() {
     let (base, task) = server(|base| {
         vec![(
             200,
@@ -294,25 +494,31 @@ async fn changed_fee_prevents_binary_transfer_and_unknown_outcome_never_retries(
     })
     .await;
     assert_eq!(
-        upload(&reqwest::Client::new(), &base, &base, Uuid::nil(), request())
+        upload(&crate::test_http_client(), &base, &base, Uuid::nil(), request())
             .await
             .expect_err("price"),
         Error::PriceChanged(Some(40))
     );
     assert_eq!(task.await.expect("server").len(), 1);
+    // (MAX_UPLOAD_RETRIES: three rounds, each with an uploader of its own)
+    const ROUNDS: usize = 3;
     let (base, task) = server(|base| {
-        vec![
-            (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/once")}),
-            (500, llsd_map! {"error"=>"private server details"}),
-        ]
+        (1..=ROUNDS)
+            .flat_map(|round| {
+                [
+                    (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/round-{round}")}),
+                    (500, llsd_map! {"error"=>"private server details"}),
+                ]
+            })
+            .collect()
     })
     .await;
-    let error = upload(&reqwest::Client::new(), &base, &base, Uuid::nil(), request())
+    let error = upload(&crate::test_http_client(), &base, &base, Uuid::nil(), request())
         .await
         .expect_err("unknown");
     assert_eq!(error, Error::Unknown);
     assert!(!error.to_string().contains(&base));
-    assert_eq!(task.await.expect("server").len(), 2);
+    assert_eq!(task.await.expect("server").len(), 2 * ROUNDS);
 }
 #[tokio::test]
 async fn mesh_permission_quote_and_llsd_transfer_create_an_object() {
@@ -331,7 +537,7 @@ async fn mesh_permission_quote_and_llsd_transfer_create_an_object() {
     let (base,task) = server(|base|vec![(200,llsd_map! {"mesh_upload_status"=>"valid"}),
         (200,llsd_map! {"state"=>"upload","uploader"=>format!("{base}/mesh"),"upload_price"=>17,"data"=>llsd_map! {"resource_cost"=>2.0}}),
         (200,llsd_map! {"state"=>"complete","new_inventory_item"=>Uuid::from_u128(2),"new_asset"=>asset, "new_next_owner_mask"=>123, "new_group_mask"=>32, "new_everyone_mask"=>16, "inventory_flags"=>256})]).await;
-    let client = reqwest::Client::new();
+    let client = crate::test_http_client();
     let offer = mesh::quote(&client, &base, &format!("{base}/permission"), &upload)
         .await
         .expect("quote");
@@ -369,7 +575,7 @@ async fn mesh_refuses_unqualified_accounts_without_a_fee_query() {
         timeout_secs: 600,
     };
     assert_eq!(
-        mesh::quote(&reqwest::Client::new(), &base, &base, &upload).await.err(),
+        mesh::quote(&crate::test_http_client(), &base, &base, &upload).await.err(),
         Some(Error::MeshPermission)
     );
     assert_eq!(task.await.expect("server").len(), 1);
@@ -386,7 +592,7 @@ async fn completed_mesh_uses_legacy_creation_defaults_and_never_fetches_or_reupl
         )]
     })
     .await;
-    let receipt = crate::inventory::mesh_upload::upload(&reqwest::Client::new(), base, owner, 11, mesh_request())
+    let receipt = crate::inventory::mesh_upload::upload(&crate::test_http_client(), base, owner, 11, mesh_request())
         .await
         .expect("confirmed creation");
     assert_eq!(receipt.item.asset_id, asset);
@@ -408,7 +614,7 @@ async fn incomplete_mesh_acknowledgements_stay_uncertain_without_reuploading() {
         llsd_map! {"state"=>"upload", "new_inventory_item"=>Uuid::from_u128(2), "new_asset"=>Uuid::from_u128(3)},
     ] {
         let (base, task) = server(|_| vec![(200, ack)]).await;
-        let error = crate::inventory::mesh_upload::upload(&reqwest::Client::new(), base, Uuid::from_u128(4), 11, mesh_request())
+        let error = crate::inventory::mesh_upload::upload(&crate::test_http_client(), base, Uuid::from_u128(4), 11, mesh_request())
             .await
             .expect_err("unconfirmed creation");
         assert!(matches!(error, Error::Uncertain(_)));

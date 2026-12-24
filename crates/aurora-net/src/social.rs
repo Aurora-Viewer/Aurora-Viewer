@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h, newview/llagent.cpp,
+//   llcommon/llcrc.cpp, llcommon/llcrc.h, newview/llfloaterimsession.cpp,
+//   newview/llfloaterimsession.h, newview/llimview.cpp,
+//   newview/llmutelist.cpp, newview/llmutelist.h, newview/llspeakers.cpp,
+//   newview/llvoicechannel.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Groups, mute list and multi-agent chat sessions (group / ad-hoc IM):
 //! types shared with the viewer and the LLSD parsers of the ChatterBox
 //! event-queue messages (`newview/llimview.cpp`, `llspeakers.cpp`,
@@ -17,6 +32,14 @@ pub struct GroupMembership {
     pub list_in_profile: bool,
     pub contribution: i32,
 }
+
+/// Largest mute list file accepted from the simulator. An avatar, object or
+/// group entry line (`type id name|flags`, names up to 63 bytes) is at most
+/// about 106 bytes, so 1 MiB holds about 9,900 of them, above the viewer's
+/// MuteListLimit ceiling of 5000. By-name entries typed by the user can have
+/// names up to 254 bytes (the MuteName field): a list made only of those
+/// fits about 3,500.
+pub const MAX_MUTE_FILE: usize = 1 << 20;
 
 /// Where the mute list came from (LLMuteList::EMuteListSource).
 #[derive(Debug, Clone, PartialEq)]

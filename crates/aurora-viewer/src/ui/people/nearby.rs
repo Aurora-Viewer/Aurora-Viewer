@@ -1,19 +1,40 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelradar.cpp, newview/fspanelradar.h, newview/fsradar.cpp,
+//   newview/fsradar.h, newview/fsradarentry.cpp, newview/fsradarmenu.cpp,
+//   newview/fsradarmenu.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradarlistctrl.cpp
+//     Copyright (c) 2011 Arrehn Oberlander
+//     originally LGPL 2.1 only
+//   newview/llavataractions.cpp, newview/llavataractions.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Near you" in Aurora's look (the People mock-up, radar A): the avatars
 //! as rows with their picture, status, badges and range, grouped by the
 //! ranges of the chat (whisper, say, shout, beyond); a compact density of
-//! one line each for a crowd; sort pills; and the sheet of the person
-//! held, at the right (`sheet.rs`). The data, rules, options and menus
+//! one line each for a crowd; the counts and the sort's menu on one line
+//! above the rows; and the sheet of the person held, at the right
+//! (`sheet.rs`). The data, rules, options and menus
 //! are those of Firestorm's radar table (`radar.rs`: FSRadar,
-//! fspanelradar.cpp, menu_fs_radar_options.xml), which Preferences â€º Aurora
-//! â€º People brings back.
+//! fspanelradar.cpp, menu_fs_radar_options.xml), which Preferences › Aurora
+//! › People brings back.
 
-use super::radar::{self, Column, Payment, RadarData, Row};
+use super::radar::{self, Age, Column, Payment, RadarData, RadarSettings, Row};
 use super::{PeopleAction, PeopleUi};
 use crate::theme::Palette;
 use crate::ui::context::{self, AvatarList, CtxAction};
 use crate::ui::{menu, presence, widgets};
 use crate::world::World;
 use crate::world::radar::{ChatRanges, chat_ranges};
+use aurora_i18n::UiUpper;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Vec2};
 use uuid::Uuid;
 
@@ -24,12 +45,25 @@ const COMPACT_H: f32 = 24.0;
 pub(super) const RICH_GAP: f32 = 3.0;
 /// Height of the header of a range.
 const BAND_H: f32 = 24.0;
-/// Width of the range and of the time since the arrival.
+/// Least width of the range (the list widens it to its widest range,
+/// `dist_width`), and the width of the time since the arrival.
 const DIST_W: f32 = 58.0;
 const COMPACT_DIST_W: f32 = 46.0;
 const SEEN_W: f32 = 44.0;
+/// Width reserved for Columns › Age on a Near you row (#2999): the cake
+/// and up to five digits.
+const AGE_W: f32 = 52.0;
+/// Space between the cake and the age figure.
+const AGE_ICON_GAP: f32 = 3.0;
 /// Height of the toolbar (search, density, options).
 const TOOLBAR_H: f32 = 30.0;
+/// Height of the list's head (the counts and the sort's button), the least
+/// room between the two, the gap between two counts, and the room before
+/// the first one (the rows' names start further in).
+const HEAD_H: f32 = 22.0;
+const HEAD_GAP: f32 = 10.0;
+const COUNTS_GAP: f32 = 12.0;
+const COUNTS_INDENT: f32 = 2.0;
 /// Width of the sheet, and the width the list keeps beside it: a window
 /// narrower than both grows by what is missing when a sheet opens.
 pub(super) const SHEET_W: f32 = 330.0;
@@ -75,7 +109,7 @@ impl Band {
         }
     }
 
-    /// "Whisper Â· 10 m".
+    /// "Whisper · 10 m".
     pub(super) fn title(self) -> String {
         let m = |r: f32| aurora_i18n::number(f64::from(r), 0);
         let r = chat_ranges();
@@ -96,6 +130,52 @@ pub(super) fn distance_text(range: Option<f32>, draw_distance: f32) -> String {
     }
 }
 
+/// The range of `row` laid out at its density's size, and its colour: the
+/// band's, muted when the range is unknown.
+fn distance_galley(ui: &egui::Ui, p: &Palette, row: &Row, draw_distance: f32, compact: bool) -> (std::sync::Arc<egui::Galley>, Color32) {
+    let color = if row.range.is_some() {
+        Band::of(row.range).color(p)
+    } else {
+        p.muted
+    };
+    let size = if compact { 11.5 } else { 13.0 };
+    let job = egui::text::LayoutJob::single_section(distance_text(row.range, draw_distance), semibold(ui, size, color));
+    (ui.painter().layout_job(job), color)
+}
+
+/// Width of the range column of `rows` (#4594): their widest range, never
+/// under the density's least width. A fixed width let "153.4 m" run into
+/// the badges (or the age) beside it; one width for the whole list keeps
+/// the badges lined up from row to row. Each range is measured with every
+/// digit as wide as the font's widest (as `region_restart::tabular` sets its
+/// digits): the font's digits are proportional, so the real text would move
+/// the column, and every badge with it, each time someone walks a step; the
+/// column only widens with one more digit (100 m, 1000 m).
+fn dist_width(ui: &egui::Ui, p: &Palette, rows: &[Row], draw_distance: f32, compact: bool) -> f32 {
+    let size = if compact { 11.5 } else { 13.0 };
+    let measure = |text: String| {
+        let job = egui::text::LayoutJob::single_section(text, semibold(ui, size, p.ink));
+        ui.painter().layout_job(job).size().x
+    };
+    let widest = ('0'..='9')
+        .map(|d| (d, measure(d.to_string())))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or('0', |(d, _)| d);
+    let templates: std::collections::BTreeSet<String> = rows
+        .iter()
+        .map(|row| {
+            distance_text(row.range, draw_distance)
+                .chars()
+                .map(|c| if c.is_ascii_digit() { widest } else { c })
+                .collect()
+        })
+        .collect();
+    templates
+        .into_iter()
+        .map(|text| measure(text).ceil())
+        .fold(metrics(compact).dist, f32::max)
+}
+
 /// Time since the arrival, short: "< 1 min", "12 min", "2 h".
 pub(super) fn seen_text(seconds: f64) -> String {
     let s = seconds.max(0.0) as i64;
@@ -108,10 +188,10 @@ pub(super) fn seen_text(seconds: f64) -> String {
     }
 }
 
-/// The badges of a row in the mock-up's order (friend, voice, typing,
+/// The badges of a row in order (friend, voice, region, typing,
 /// sitting, payment info, note), with the text each shows on hover. Only
 /// what is so: no payment info, Firestorm's grey card, is in the sheet.
-fn badges(p: &Palette, row: &Row) -> Vec<(&'static str, Color32, String)> {
+fn badges(p: &Palette, settings: &RadarSettings, row: &Row) -> Vec<(&'static str, Color32, String)> {
     let mut out = Vec::new();
     if row.muted {
         out.push(("ban", p.muted_dim, aurora_i18n::tr!("common-blocked").to_owned()));
@@ -119,26 +199,70 @@ fn badges(p: &Palette, row: &Row) -> Vec<(&'static str, Color32, String)> {
     if row.friend {
         out.push(("heart-filled", p.success, aurora_i18n::tr!("ui-profile-aurora-friend").to_owned()));
     }
-    match row.voice {
-        Some(true) => out.push(("microphone-filled", p.success, aurora_i18n::tr!("radar-voice-speaking").to_owned())),
-        Some(false) => out.push(("microphone-filled", p.muted, aurora_i18n::tr!("radar-voice-connected").to_owned())),
-        None => {}
+    // Columns › … of the gear menu used to change nothing in Aurora Near you
+    // (#2999): the Legacy radar table honoured them, these badges did not.
+    if settings.shows(Column::Voice) {
+        match row.voice {
+            Some(true) => out.push(("microphone-filled", p.success, aurora_i18n::tr!("radar-voice-speaking").to_owned())),
+            Some(false) => out.push(("microphone-filled", p.muted, aurora_i18n::tr!("radar-voice-connected").to_owned())),
+            None => {}
+        }
     }
-    if row.typing {
+    if settings.shows(Column::Region) && row.same_region {
+        out.push((
+            Column::Region.icon(),
+            p.violet_light,
+            aurora_i18n::tr!("radar-col-region").to_owned(),
+        ));
+    }
+    if settings.shows(Column::Typing) && row.typing {
         out.push(("keyboard-filled", p.violet_light, aurora_i18n::tr!("radar-col-typing").to_owned()));
     }
-    if row.sitting {
+    if settings.shows(Column::Sitting) && row.sitting {
         out.push(("armchair", p.muted, aurora_i18n::tr!("radar-col-sitting").to_owned()));
     }
-    match row.payment {
-        Payment::OnFile => out.push(("credit-card-filled", p.amber, aurora_i18n::tr!("radar-payment-on-file").to_owned())),
-        Payment::Used => out.push(("credit-card-filled", p.success, aurora_i18n::tr!("radar-payment-used").to_owned())),
-        Payment::None | Payment::Unknown => {}
+    if settings.shows(Column::Payment) {
+        match row.payment {
+            Payment::OnFile => out.push(("credit-card-filled", p.amber, aurora_i18n::tr!("radar-payment-on-file").to_owned())),
+            Payment::Used => out.push(("credit-card-filled", p.success, aurora_i18n::tr!("radar-payment-used").to_owned())),
+            Payment::None | Payment::Unknown => {}
+        }
     }
-    if !row.note.is_empty() {
+    if settings.shows(Column::Notes) && !row.note.is_empty() {
         out.push(("note", p.teal, row.note.clone()));
     }
     out
+}
+
+/// Age text for a Near you row when Columns › Age is on.
+fn age_text(row: &Row, settings: &RadarSettings) -> Option<(String, bool)> {
+    if row.anonymous || !settings.shows(Column::Age) {
+        return None;
+    }
+    match row.age {
+        Age::Unknown => None,
+        Age::Hidden => Some((aurora_i18n::tr!("radar-age-hidden").to_owned(), false)),
+        Age::Days(days) => {
+            let young = (0..=i64::from(settings.age_alert_days)).contains(&days);
+            Some((format!("{days}"), young))
+        }
+    }
+}
+
+/// The age figure in `cell`, against its right edge, after the cake of
+/// Columns › Age: the Legacy table names the figure with its "Age" header,
+/// the Aurora rows have none, so the icon says what the number is. Its
+/// colour follows the figure (red under the age alert).
+fn paint_age(ui: &egui::Ui, p: &Palette, cell: Rect, text: String, young: bool, size: f32) {
+    let color = if young { p.danger } else { p.muted };
+    let format = egui::TextFormat::simple(FontId::proportional(size), color);
+    let mut job = egui::text::LayoutJob::single_section(text, format);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(cell.width() - size - AGE_ICON_GAP);
+    let galley = ui.painter().layout_job(job);
+    let left = (cell.right() - galley.size().x).max(cell.left() + size + AGE_ICON_GAP);
+    let icon = Rect::from_center_size(Pos2::new(left - AGE_ICON_GAP - size / 2.0, cell.center().y), Vec2::splat(size));
+    radar::icon(ui, Column::Age.icon(), icon, size, color);
+    crate::ui::widgets::paint_row_text(&ui.painter().with_clip_rect(cell), galley, left, cell.center().y, color);
 }
 
 /// A semi-bold text format (the mock-up's weight 600).
@@ -159,7 +283,7 @@ fn second_line(world: &World, id: &Uuid, format: u8) -> String {
     }
 }
 
-/// The sort pills: the columns of Firestorm's radar that a row shows.
+/// The sorts of the list: the columns of Firestorm's radar that a row shows.
 const SORTS: [(Column, &str); 4] = [
     (Column::Range, "common-distance"),
     (Column::Name, "common-name"),
@@ -259,6 +383,7 @@ pub fn tab(
             data,
             st,
             id,
+            crate::world::names::NameScope::World,
             true,
             true,
             actions,
@@ -310,7 +435,8 @@ pub(super) fn list_ui(ui: &mut egui::Ui, rect: Rect, salt: &str, clip: bool) -> 
     child
 }
 
-/// The list side: toolbar, sort pills, counts, then the rows.
+/// The list side: toolbar, mini-map, the head (counts and sort), then the
+/// rows.
 #[allow(clippy::too_many_arguments)]
 fn list_part(
     ui: &mut egui::Ui,
@@ -332,39 +458,44 @@ fn list_part(
     let compact = data.settings.compact;
     toolbar(ui, p, data, st, blocked);
     ui.add_space(if compact { 6.0 } else { 4.0 });
-    if data.settings.show_minimap {
+    if radar::shows_minimap(world, data.settings) {
         ui.vertical_centered(|ui| map(ui, Vec2::new(ui.available_width().min(320.0), 150.0)));
         ui.add_space(6.0);
-    }
-    if !compact {
-        sort_pills(ui, p, data);
-        ui.add_space(7.0);
     }
     // the demo's row "under the pointer" lasts until the real pointer moves
     if st.demo_hover.is_some() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
         st.demo_hover = None;
     }
     let filter = st.filter.trim().to_lowercase();
-    let list = radar::rows(world, data, &filter);
-    summary(
-        ui,
-        p,
-        data.radar.total,
-        list.iter().filter(|r| r.range.is_some_and(|d| d <= chat_ranges().say)).count(),
-        list.iter().filter(|r| r.friend).count(),
-    );
+    let mut list = radar::rows(world, data, &filter);
+    // the rules of the radar's table under @shownames (`radar::names_hidden`):
+    // no menu, no friendship offer, and none of the row's own shortcuts
+    // to the resident behind an anonymous name
+    let anonymous = radar::names_hidden(world);
+    let counts = (!radar::nearby_hidden(world)).then(|| {
+        [
+            data.radar.total,
+            list.iter().filter(|r| r.range.is_some_and(|d| d <= chat_ranges().say)).count(),
+            list.iter().filter(|r| r.friend).count(),
+        ]
+    });
+    if list_head(ui, p, data, counts) {
+        // the sort chosen in the head's menu orders this frame's rows
+        list = radar::rows(world, data, &filter);
+    }
     ui.add_space(if compact { 4.0 } else { 3.0 });
     let order: Vec<Uuid> = list.iter().map(|r| r.id).collect();
     let by_range = Column::ALL.get(data.settings.sort as usize) == Some(&Column::Range);
+    let dist_w = dist_width(ui, p, &list, data.draw_distance, compact);
     let now = ui.input(|i| i.time);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("people-nearby-rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = if compact { 0.0 } else { RICH_GAP };
             if list.is_empty() {
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new(aurora_i18n::tr!("radar-empty")).size(12.0).color(p.muted));
+                ui.label(egui::RichText::new(radar::empty_text(world)).size(12.0).color(p.muted));
             }
             let mut band = None;
             for (i, row) in list.iter().enumerate() {
@@ -375,7 +506,6 @@ fn list_part(
                 let width = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left()).max(0.0);
                 let bounds = Rect::from_min_size(ui.cursor().min, Vec2::new(width, if compact { COMPACT_H } else { RICH_H }));
                 let count = 4 + usize::from(!row.friend && row.id != world.agent_id);
-                let badge_count = badges(p, row).len();
                 let (rect, resp) = super::rows::allocate(ui, row.id, bounds.size());
                 widgets::reveal_search_selection(
                     ui,
@@ -387,10 +517,23 @@ fn list_part(
                         == Some(row.id),
                 );
                 if !ui.is_rect_visible(rect) {
-                    super::rows::list_menu(&resp, p, world, &st.radar_selected, row.id, AvatarList::Nearby);
+                    if !anonymous {
+                        super::rows::list_menu(
+                            &resp,
+                            p,
+                            world,
+                            crate::world::names::NameScope::World,
+                            &st.radar_selected,
+                            row.id,
+                            AvatarList::Nearby,
+                        );
+                    }
                     continue;
                 }
-                if !data.pics.contains_key(&row.id) {
+                // (only for a row in view: its badges' tips are texts made
+                // for it)
+                let badge_count = badges(p, data.settings, row).len();
+                if !anonymous && !data.pics.contains_key(&row.id) {
                     st.want_pic(row.id, now);
                 }
                 let selected = st.radar_selected.contains(&row.id) || st.sheet == Some(row.id);
@@ -401,7 +544,17 @@ fn list_part(
                 let pointer = resp.hover_pos();
                 let hot =
                     (ui.rect_contains_pointer(rect) && !resp.dragged()) || st.row_menu == Some(row.id) || st.demo_hover == Some(row.id);
-                let end = right_end(rect, names_left(rect, compact), badge_count, hot.then_some(count), compact);
+                let shortcuts = (hot && !anonymous).then_some(count);
+                let end = right_end(
+                    rect,
+                    names_left(rect, compact),
+                    badge_count,
+                    shortcuts,
+                    compact,
+                    dist_w,
+                    data.settings.shows(Column::Seen),
+                    !anonymous && row.age != Age::Unknown && data.settings.shows(Column::Age),
+                );
                 let tip = if compact {
                     paint_compact(ui, p, world, data, st, row, rect, &end, i, selected, hot, pointer, actions)
                 } else {
@@ -409,7 +562,7 @@ fn list_part(
                 };
                 ui.set_opacity(opacity);
                 let action = super::rows::select(ui, &resp, &mut st.radar_selected, &mut st.radar_anchor, &order, row.id);
-                if action.sheet {
+                if action.sheet && !anonymous {
                     open_sheet(st, row.id);
                 }
                 // double click: the camera goes to the avatar and follows it
@@ -418,8 +571,18 @@ fn list_part(
                     radar::zoom_from_list(ui, st, row, data, actions);
                 }
                 // menu_fs_radar.xml, menu_fs_radar_multiselect.xml for several
-                super::rows::list_menu(&resp, p, world, &st.radar_selected, row.id, AvatarList::Nearby);
-                super::rows::contact_tip(resp, tip.as_deref());
+                if !anonymous {
+                    super::rows::list_menu(
+                        &resp,
+                        p,
+                        world,
+                        crate::world::names::NameScope::World,
+                        &st.radar_selected,
+                        row.id,
+                        AvatarList::Nearby,
+                    );
+                }
+                super::rows::contact_tip(resp, tip.as_deref(), || None);
             }
         });
 }
@@ -476,60 +639,58 @@ fn density(ui: &mut egui::Ui, p: &Palette, compact: &mut bool) {
     }
 }
 
-/// "Sort" and the four pills; the lit one sorts the other way when clicked
-/// again.
-fn sort_pills(ui: &mut egui::Ui, p: &Palette, data: &mut RadarData) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        ui.label(egui::RichText::new(aurora_i18n::tr!("people-sort")).size(11.0).color(p.muted_dim));
-        let width = SORTS
-            .iter()
-            .map(|(column, key)| {
-                widgets::filter_pill_width(
-                    ui,
-                    if data.settings.sort == column.sort_index() {
-                        "arrows-sort"
-                    } else {
-                        ""
-                    },
-                    aurora_i18n::text(key),
-                )
-            })
-            .sum::<f32>()
-            + 15.0;
-        if width > ui.available_width() {
-            let (_, key) = SORTS
-                .iter()
-                .find(|(column, _)| data.settings.sort == column.sort_index())
-                .unwrap_or(&SORTS[0]);
-            let sort = widgets::filter_pill(ui, p, "chevron-down", aurora_i18n::text(key), true);
-            menu::dropdown(&sort, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                for (column, key) in SORTS {
-                    if menu::check(
-                        ui,
-                        p,
-                        column.icon(),
-                        aurora_i18n::text(key),
-                        data.settings.sort == column.sort_index(),
-                        true,
-                    ) {
-                        choose_sort(data, column);
-                    }
-                }
-            });
+/// The head of the list, on one line in both densities: the counts at its
+/// left, the sort in use at its right, in the button that opens the menu of
+/// the four (the sort button of Destinations and Places). Where the two do
+/// not fit, the button keeps its icon alone, the sort's name in its tooltip,
+/// and the counts wrap in the room it leaves. Returns whether the sort
+/// changed.
+fn list_head(ui: &mut egui::Ui, p: &Palette, data: &mut RadarData, counts: Option<[usize; 3]>) -> bool {
+    let texts = count_texts(ui, p, counts);
+    let texts_width = COUNTS_INDENT + texts.iter().map(|g| g.size().x).sum::<f32>() + COUNTS_GAP * texts.len().saturating_sub(1) as f32;
+    let (_, key) = SORTS
+        .iter()
+        .find(|(column, _)| data.settings.sort == column.sort_index())
+        .unwrap_or(&SORTS[0]);
+    let name = aurora_i18n::text(key);
+    // two points to spare: each count is laid out on whole pixels
+    let named = texts_width + 2.0 + HEAD_GAP + widgets::action_menu_button_width(ui, name) <= ui.available_width();
+    let mut changed = false;
+    let line = Vec2::new(ui.available_width(), HEAD_H);
+    ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = HEAD_GAP;
+        let sort = if named {
+            widgets::action_menu_button(ui, p, "arrows-sort", name, false, HEAD_H)
         } else {
+            widgets::action_menu_button(ui, p, "arrows-sort", "", false, HEAD_H).on_hover_text(name)
+        };
+        menu::dropdown(&sort, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             for (column, key) in SORTS {
-                let index = column.sort_index();
-                let on = data.settings.sort == index;
-                let icon = if on { "arrows-sort" } else { "" };
-                if widgets::filter_pill(ui, p, icon, aurora_i18n::text(key), on).clicked() {
+                if menu::check(
+                    ui,
+                    p,
+                    column.icon(),
+                    aurora_i18n::text(key),
+                    data.settings.sort == column.sort_index(),
+                    true,
+                ) {
                     choose_sort(data, column);
+                    changed = true;
                 }
             }
-        }
+        });
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(COUNTS_GAP, 0.0);
+            ui.add_space(COUNTS_INDENT);
+            for text in texts {
+                ui.label(text);
+            }
+        });
     });
+    changed
 }
 
+/// The sort of `column`; chosen again, it sorts the other way.
 fn choose_sort(data: &mut RadarData, column: Column) {
     if data.settings.sort == column.sort_index() {
         data.settings.sort_descending = !data.settings.sort_descending;
@@ -539,25 +700,25 @@ fn choose_sort(data: &mut RadarData, column: Column) {
     }
 }
 
-/// "16 near you Â· 7 within earshot Â· 2 friends": the figures in the ink,
+/// "16 near you", "7 within earshot", "2 friends": the figures in the ink,
 /// their words in the muted color.
-fn summary(ui: &mut egui::Ui, p: &Palette, total: usize, chat: usize, friends: usize) {
-    // a line of text, not of buttons
-    ui.spacing_mut().interact_size.y = 16.0;
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(2.0);
-        ui.spacing_mut().item_spacing.x = 12.0;
-        for (n, words) in [
-            (total, aurora_i18n::tr!("people-sum-nearby", count = total as i64)),
-            (chat, aurora_i18n::tr!("people-sum-earshot", count = chat as i64)),
-            (friends, aurora_i18n::tr!("people-sum-friends", count = friends as i64)),
-        ] {
-            let mut job = egui::text::LayoutJob::default();
-            job.append(&aurora_i18n::integer(n as i64), 0.0, semibold(ui, 12.0, p.ink));
-            job.append(&words, 4.0, egui::TextFormat::simple(FontId::proportional(12.0), p.muted));
-            ui.label(job);
-        }
-    });
+fn count_texts(ui: &egui::Ui, p: &Palette, counts: Option<[usize; 3]>) -> Vec<std::sync::Arc<egui::Galley>> {
+    // the words of no avatar and a dash for each figure under @shownearby
+    let [total, chat, friends] = counts.unwrap_or_default();
+    [
+        (total, aurora_i18n::tr!("people-sum-nearby", count = total as i64)),
+        (chat, aurora_i18n::tr!("people-sum-earshot", count = chat as i64)),
+        (friends, aurora_i18n::tr!("people-sum-friends", count = friends as i64)),
+    ]
+    .into_iter()
+    .map(|(n, words)| {
+        let mut job = egui::text::LayoutJob::default();
+        let figure = counts.map_or_else(|| "-".to_owned(), |_| aurora_i18n::integer(n as i64));
+        job.append(&figure, 0.0, semibold(ui, 12.0, p.ink));
+        job.append(&words, 4.0, egui::TextFormat::simple(FontId::proportional(12.0), p.muted));
+        ui.painter().layout_job(job)
+    })
+    .collect()
 }
 
 /// The header of a range: its name in small capitals, then a faint line.
@@ -565,11 +726,11 @@ fn band_header(ui: &mut egui::Ui, p: &Palette, band: Band) {
     section_header(ui, p, &band.title());
 }
 
-/// The header of a part of a list ("Whisper Â· 10 m", "Online Â· 2").
+/// The header of a part of a list ("Whisper · 10 m", "Online · 2").
 pub(super) fn section_header(ui: &mut egui::Ui, p: &Palette, title: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), BAND_H), Sense::hover());
     let galley = ui.painter().layout_no_wrap(
-        title.to_uppercase(),
+        title.ui_upper(),
         FontId::new(10.5, crate::ui::fonts::semibold(ui.ctx())),
         p.muted_dim,
     );
@@ -583,10 +744,10 @@ pub(super) fn section_header(ui: &mut egui::Ui, p: &Palette, title: &str) {
     }
 }
 
-/// The most badges a row can carry: blocked, friend, voice, typing,
+/// The most badges a row can carry: blocked, friend, voice, region, typing,
 /// sitting, payment info, note.
 #[cfg(test)]
-const MAX_BADGES: usize = 7;
+const MAX_BADGES: usize = 8;
 
 /// The measures of a row's right end, rich or compact.
 struct Metrics {
@@ -598,7 +759,7 @@ struct Metrics {
     /// Width of the "+2" of the badges that do not fit.
     more: f32,
     dist: f32,
-    /// Width of the time since the arrival; none in the compact rows.
+    /// Width of the time since the arrival (Columns › Seen for).
     seen: f32,
     /// One quick action's button.
     button: Vec2,
@@ -614,7 +775,10 @@ const fn metrics(compact: bool) -> Metrics {
             gap: 4.0,
             more: 20.0,
             dist: COMPACT_DIST_W,
-            seen: 0.0,
+            // the column Firestorm's radar shows whenever it is on (#4941):
+            // the compact rows carry it too, dropped before the name
+            // shrinks, as the age is
+            seen: SEEN_W,
             button: Vec2::new(24.0, 20.0),
             names_min: 48.0,
         }
@@ -646,6 +810,7 @@ pub(super) struct RightEnd {
     /// The "+2" of the others, and how many it stands for.
     pub more: Option<(Rect, usize)>,
     pub seen: Option<Rect>,
+    pub age: Option<Rect>,
     pub dist: Option<Rect>,
     /// The pill of the quick actions, with one rectangle per button.
     pub actions: Option<(Rect, Vec<Rect>)>,
@@ -668,15 +833,39 @@ impl RightEnd {
 /// The right end of `row` for `badges` badges, its names starting at
 /// `names_left`; `actions` replaces the time and distance while the row
 /// is under the pointer, without covering the avatar or changing row height.
-pub(super) fn right_end(row: Rect, names_left: f32, badges: usize, actions: Option<usize>, compact: bool) -> RightEnd {
+/// The range takes `dist_w` (`dist_width`), at least the density's width.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn right_end(
+    row: Rect,
+    names_left: f32,
+    badges: usize,
+    actions: Option<usize>,
+    compact: bool,
+    dist_w: f32,
+    show_seen: bool,
+    show_age: bool,
+) -> RightEnd {
     let m = metrics(compact);
     let right = row.right() - m.pad;
     let y = row.center().y;
-    let dist = Rect::from_min_max(Pos2::new(right - m.dist, row.top()), Pos2::new(right, row.bottom()));
-    let seen = (m.seen > 0.0).then(|| {
+    let dist_w = m.dist.max(dist_w);
+    let dist = Rect::from_min_max(Pos2::new(right - dist_w, row.top()), Pos2::new(right, row.bottom()));
+    // Age and Seen drop on a narrow list so the name keeps its minimum, as
+    // the badges already do.
+    let names_floor = names_left + m.names_min + NAMES_GAP;
+    let age_w = if show_age { AGE_W } else { 0.0 };
+    let age = (age_w > 0.0 && dist.left() - 6.0 - age_w >= names_floor).then(|| {
         Rect::from_min_max(
-            Pos2::new(dist.left() - 6.0 - m.seen, row.top()),
+            Pos2::new(dist.left() - 6.0 - age_w, row.top()),
             Pos2::new(dist.left() - 6.0, row.bottom()),
+        )
+    });
+    let seen_w = if show_seen { m.seen } else { 0.0 };
+    let after_age = age.map_or(dist.left(), |a| a.left());
+    let seen = (seen_w > 0.0 && after_age - 6.0 - seen_w >= names_floor).then(|| {
+        Rect::from_min_max(
+            Pos2::new(after_age - 6.0 - seen_w, row.top()),
+            Pos2::new(after_age - 6.0, row.bottom()),
         )
     });
     let actions = actions.map(|n| {
@@ -684,9 +873,11 @@ pub(super) fn right_end(row: Rect, names_left: f32, badges: usize, actions: Opti
         let slot = super::rows::actions_slot(row, left, right, n, m.button);
         super::rows::action_rects(slot, n, m.button)
     });
-    let zone = actions
-        .as_ref()
-        .map_or_else(|| seen.map_or(dist.left(), |s| s.left()), |(pill, _)| pill.left());
+    let figures = seen
+        .map(|s| s.left())
+        .or_else(|| age.map(|a| a.left()))
+        .unwrap_or_else(|| dist.left());
+    let zone = actions.as_ref().map_or(figures, |(pill, _)| pill.left());
     let badges_right = zone - BADGES_GAP;
     let room = badges_right - (names_left + m.names_min + NAMES_GAP);
     let width = |k: usize| if k == 0 { 0.0 } else { k as f32 * m.badge + (k - 1) as f32 * m.gap };
@@ -715,13 +906,14 @@ pub(super) fn right_end(row: Rect, names_left: f32, badges: usize, actions: Opti
     let first = rects.first().map(|r| r.left()).or(more.map(|(r, _)| r.left())).unwrap_or(zone);
     // Hover controls cover the name instead of shortening its normal text layout.
     let names_right = if actions.is_some() {
-        right_end(row, names_left, badges, None, compact).names_right
+        right_end(row, names_left, badges, None, compact, dist_w, show_seen, show_age).names_right
     } else {
         first - NAMES_GAP
     };
     RightEnd {
         badges: rects,
         more,
+        age: if actions.is_none() { age } else { None },
         seen: if actions.is_none() { seen } else { None },
         dist: actions.is_none().then_some(dist),
         actions,
@@ -814,30 +1006,29 @@ fn paint_rich(
     // the picture, round, with its status dot
     let identity = Rect::from_min_size(rect.min, Vec2::new(rect.width(), RICH_H));
     let disc = Rect::from_center_size(Pos2::new(rect.left() + 8.0 + 15.0, identity.center().y), Vec2::splat(30.0));
-    widgets::avatar_disc(ui, p, disc, data.pics.get(&row.id), &row.name, row.muted);
+    // (a profile picture would name an anonymous row; so would its mark,
+    // which `ring` leaves out)
+    let face = data.pics.get(&row.id).filter(|_| !row.anonymous);
+    widgets::avatar_disc(ui, p, disc, face, &row.name, row.muted);
+    crate::ui::avatar_marks::ring(ui, world, &row.id, disc, true);
     let status = presence::of(world, &row.id);
     if status != presence::Status::Unknown {
         presence::paint_dot(ui.painter(), p, disc, status, p.field);
     }
-    let list = badges(p, row);
+    let list = badges(p, data.settings, row);
     let left = names_left(rect, false);
     // Quick actions take the place of the range and arrival time.
     let band = Band::of(row.range);
     if let Some(dist) = end.dist {
-        let color = if row.range.is_some() { band.color(p) } else { p.muted };
-        let galley = ui.painter().layout_job(egui::text::LayoutJob::single_section(
-            distance_text(row.range, data.draw_distance),
-            semibold(ui, 13.0, color),
-        ));
+        let (galley, color) = distance_galley(ui, p, row, data.draw_distance, false);
         let left = dist.right() - galley.size().x;
         crate::ui::widgets::paint_row_text(ui.painter(), galley, left, dist.center().y, color);
     }
+    if let (Some(age), Some((text, young))) = (end.age, age_text(row, data.settings)) {
+        paint_age(ui, p, age, text, young, 12.0);
+    }
     if let Some(seen) = end.seen {
-        let galley = ui
-            .painter()
-            .layout_no_wrap(seen_text(row.seen), FontId::proportional(11.0), p.muted_dim);
-        let left = seen.right() - galley.size().x;
-        crate::ui::widgets::paint_row_text(ui.painter(), galley, left, seen.center().y, p.muted_dim);
+        paint_seen(ui, p, seen, row.seen, 11.0);
     }
     // Keep the normal name layout underneath the hover controls.
     let width = (end.names_right - left).max(0.0);
@@ -852,12 +1043,16 @@ fn paint_rich(
     let mut name = semibold(ui, 13.0, name_color);
     name.italics = row.muted;
     let mut job = egui::text::LayoutJob::single_section(row.name.clone(), name);
-    let mark = crate::world::staff::mark(world, &row.id);
+    let mark = crate::world::staff::mark(world, &row.id).filter(|_| !row.anonymous);
     let staff = staff_room(ui, p, mark, 13.0, width);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width - staff);
     let name_g = ui.painter().layout_job(job);
     let cut = name_g.elided;
-    let user = second_line(world, &row.id, data.settings.name_format);
+    let user = if row.anonymous {
+        String::new()
+    } else {
+        second_line(world, &row.id, data.settings.name_format)
+    };
     let mut job = egui::text::LayoutJob::single_section(user, egui::TextFormat::simple(FontId::proportional(11.5), p.muted));
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     let user_g = ui.painter().layout_job(job);
@@ -875,6 +1070,16 @@ fn paint_rich(
         hover_actions(ui, p, world, st, row, *pill, cells, &quick_actions(world, row), actions);
     }
     tip.or_else(|| (cut && pointer.is_some_and(|at| at.x >= left && at.x <= left + width)).then(|| row.name.clone()))
+}
+
+/// The time since the arrival (FSRadar's Seen column), `size` points
+/// high, against the right of its `cell`.
+fn paint_seen(ui: &egui::Ui, p: &Palette, cell: Rect, seconds: f64, size: f32) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(seen_text(seconds), FontId::proportional(size), p.muted_dim);
+    let left = cell.right() - galley.size().x;
+    crate::ui::widgets::paint_row_text(ui.painter(), galley, left, cell.center().y, p.muted_dim);
 }
 
 /// Points a member of the Aurora team's tag takes after a name `font`
@@ -913,22 +1118,26 @@ fn paint_compact(
     }
     let identity = Rect::from_min_size(rect.min, Vec2::new(rect.width(), COMPACT_H));
     let disc = Rect::from_center_size(Pos2::new(rect.left() + 6.0 + 10.0, identity.center().y), Vec2::splat(20.0));
-    widgets::avatar_disc(ui, p, disc, data.pics.get(&row.id), &row.name, row.muted);
+    let face = data.pics.get(&row.id).filter(|_| !row.anonymous);
+    widgets::avatar_disc(ui, p, disc, face, &row.name, row.muted);
+    crate::ui::avatar_marks::ring(ui, world, &row.id, disc, true);
     let status = presence::of(world, &row.id);
     if status != presence::Status::Unknown {
         presence::paint_dot(ui.painter(), p, disc, status, p.panel);
     }
-    let list = badges(p, row);
+    let list = badges(p, data.settings, row);
     let left = names_left(rect, true);
     let band = Band::of(row.range);
     if let Some(dist) = end.dist {
-        let color = if row.range.is_some() { band.color(p) } else { p.muted };
-        let galley = ui.painter().layout_job(egui::text::LayoutJob::single_section(
-            distance_text(row.range, data.draw_distance),
-            semibold(ui, 11.5, color),
-        ));
+        let (galley, color) = distance_galley(ui, p, row, data.draw_distance, true);
         let left = dist.right() - galley.size().x;
         crate::ui::widgets::paint_row_text(ui.painter(), galley, left, dist.center().y, color);
+    }
+    if let (Some(age), Some((text, young))) = (end.age, age_text(row, data.settings)) {
+        paint_age(ui, p, age, text, young, 11.0);
+    }
+    if let Some(seen) = end.seen {
+        paint_seen(ui, p, seen, row.seen, 10.5);
     }
     let width = (end.names_right - left).max(0.0);
     let name_color = if data.settings.color_names {
@@ -942,7 +1151,7 @@ fn paint_compact(
     let mut format = egui::TextFormat::simple(FontId::proportional(12.0), name_color);
     format.italics = row.muted;
     let mut job = egui::text::LayoutJob::single_section(row.name.clone(), format);
-    let mark = crate::world::staff::mark(world, &row.id);
+    let mark = crate::world::staff::mark(world, &row.id).filter(|_| !row.anonymous);
     let staff = staff_room(ui, p, mark, 12.0, width);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width - staff);
     let g = ui.painter().layout_job(job);
@@ -1012,6 +1221,54 @@ fn hover_actions(
 mod tests {
     use super::*;
 
+    /// The head of the list is one line as tall as its button, with the
+    /// sort's name in the button; a list too narrow for the counts and the
+    /// named button keeps the button's icon alone and wraps the counts.
+    #[test]
+    fn list_head_holds_the_counts_and_the_sort_on_one_line() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let radar = crate::world::radar::Radar::default();
+        let mut settings = super::super::RadarSettings::default();
+        let (voice, pics) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+        let mut data = RadarData {
+            radar: &radar,
+            settings: &mut settings,
+            voice: &voice,
+            draw_distance: 96.0,
+            second_life: true,
+            now: 0.0,
+            pics: &pics,
+        };
+        let (_, key) = SORTS
+            .iter()
+            .find(|(column, _)| data.settings.sort == column.sort_index())
+            .unwrap_or(&SORTS[0]);
+        let sort = aurora_i18n::text(key);
+        for (width, named) in [(LIST_W, true), (LIST_MIN - 10.0, false)] {
+            let mut height = 0.0;
+            let texts = frames.run(Vec::new(), |ui| {
+                let room = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(width, 200.0));
+                let mut list = list_ui(ui, room, "head", false);
+                list.spacing_mut().item_spacing.y = 0.0;
+                list_head(&mut list, &p, &mut data, Some([16, 6, 2]));
+                height = list.min_rect().height();
+            });
+            assert_eq!(
+                texts.iter().any(|t| t.source == sort),
+                named,
+                "the sort's name in its button at {width}"
+            );
+            if named {
+                assert!((height - HEAD_H).abs() < 0.5, "one line at {width}: {height}");
+            } else {
+                assert!(height > HEAD_H + 8.0, "the counts wrap at {width}: {height}");
+            }
+        }
+    }
+
     #[test]
     fn every_nearby_action_stays_visible_and_details_opens_the_sheet() {
         let theme = crate::theme::Theme::default();
@@ -1049,6 +1306,7 @@ mod tests {
                     range: Some(4.7),
                     loaded: true,
                     left_behind: false,
+                    anonymous: false,
                 };
                 let buttons = quick_actions(&world, &row);
                 assert_eq!(buttons.len(), if friend { 4 } else { 5 });
@@ -1058,9 +1316,12 @@ mod tests {
                     let end = right_end(
                         base,
                         names_left(base, compact),
-                        badges(&p, &row).len(),
+                        badges(&p, data.settings, &row).len(),
                         Some(buttons.len()),
                         compact,
+                        0.0,
+                        true,
+                        true,
                     );
                     let full = base;
                     let (pill, cells) = end.actions.as_ref().expect("every action has a slot");
@@ -1075,7 +1336,10 @@ mod tests {
                         "the avatar remains clickable"
                     );
                     assert_eq!(pill.right(), base.right() - metrics(compact).pad);
-                    assert!(end.dist.is_none() && end.seen.is_none(), "actions replace the time and distance");
+                    assert!(
+                        end.dist.is_none() && end.seen.is_none() && end.age.is_none(),
+                        "actions replace the time, age and distance"
+                    );
                     let info = cells[cells.len() - 2].center();
                     let mut st = PeopleUi::default();
                     let mut actions = Vec::new();
@@ -1173,15 +1437,16 @@ mod tests {
                 let left = names_left(row, compact);
                 for badges in 0..=MAX_BADGES {
                     for actions in [None, Some(3), Some(4), Some(5)] {
-                        let end = right_end(row, left, badges, actions, compact);
+                        let end = right_end(row, left, badges, actions, compact, 0.0, true, true);
                         assert_eq!(
                             end.names_right,
-                            right_end(row, left, badges, None, compact).names_right,
+                            right_end(row, left, badges, None, compact, 0.0, true, true).names_right,
                             "hover actions never shorten the name's normal layout"
                         );
                         let mut parts: Vec<Rect> = end.badges.clone();
                         parts.extend(end.more.map(|(r, _)| r));
                         let shown_badges = parts.len();
+                        parts.extend(end.age);
                         parts.extend(end.seen);
                         parts.extend(end.dist);
                         if let Some((pill, buttons)) = &end.actions {
@@ -1189,7 +1454,7 @@ mod tests {
                             assert_eq!(buttons.len(), actions.unwrap_or(0));
                             assert!(buttons.iter().all(|b| pill.contains_rect(*b)), "buttons in their pill");
                             assert!(buttons.iter().all(|b| b.width() >= 14.0), "icons retain their full width");
-                            assert!(end.dist.is_none() && end.seen.is_none());
+                            assert!(end.dist.is_none() && end.seen.is_none() && end.age.is_none());
                             assert_eq!(
                                 pill.right(),
                                 row.right() - m.pad,
@@ -1223,15 +1488,182 @@ mod tests {
                     }
                 }
             }
-            // a usual window shows all seven badges beside the actions
+            // a usual window shows every badge beside the actions
             let row = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, RICH_H));
             if !compact {
-                let end = right_end(row, names_left(row, false), MAX_BADGES, Some(4), false);
+                let end = right_end(row, names_left(row, false), MAX_BADGES, Some(4), false, 0.0, true, true);
                 assert_eq!((end.badges.len(), end.more.is_none()), (MAX_BADGES, true));
             }
         }
         // only a window too narrow even for the "+2" shows no badge at all
         assert!(narrowest_cut);
+    }
+
+    #[test]
+    fn aurora_near_you_honours_the_columns_menu() {
+        let p = crate::theme::Theme::default().palette();
+        let mut row = Row {
+            id: Uuid::from_u128(1),
+            name: "Ada".into(),
+            range: Some(3.0),
+            seen: 12.0,
+            voice: Some(true),
+            typing: true,
+            sitting: true,
+            payment: Payment::OnFile,
+            note: "hi".into(),
+            muted: false,
+            friend: false,
+            same_region: true,
+            age: Age::Days(9),
+            loaded: true,
+            left_behind: false,
+            anonymous: false,
+        };
+        let mut settings = RadarSettings {
+            columns: 0,
+            ..Default::default()
+        };
+        assert!(badges(&p, &settings, &row).is_empty(), "optional columns off");
+        assert!(age_text(&row, &settings).is_none());
+        settings.columns = Column::Region.bit();
+        assert_eq!(
+            badges(&p, &settings, &row).first().map(|badge| badge.0),
+            Some(Column::Region.icon())
+        );
+        row.same_region = false;
+        assert!(badges(&p, &settings, &row).is_empty());
+        settings.columns = Column::Age.bit() | Column::Voice.bit() | Column::Notes.bit();
+        let shown: Vec<_> = badges(&p, &settings, &row).into_iter().map(|(icon, _, _)| icon).collect();
+        assert_eq!(shown, ["microphone-filled", "note"]);
+        assert_eq!(age_text(&row, &settings), Some(("9".into(), false)));
+        settings.age_alert_days = 14;
+        assert_eq!(age_text(&row, &settings), Some(("9".into(), true)));
+        row.anonymous = true;
+        assert!(age_text(&row, &settings).is_none());
+        row.anonymous = false;
+        row.age = Age::Unknown;
+        assert!(age_text(&row, &settings).is_none());
+        row.age = Age::Hidden;
+        assert_eq!(
+            age_text(&row, &settings).map(|(t, _)| t),
+            Some(aurora_i18n::tr!("radar-age-hidden").to_owned())
+        );
+        let layout = right_end(
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, RICH_H)),
+            48.0,
+            2,
+            None,
+            false,
+            0.0,
+            settings.shows(Column::Seen),
+            settings.shows(Column::Age),
+        );
+        assert!(layout.age.is_some());
+        assert!(layout.seen.is_none(), "Seen column bit is off");
+        // #4941: the compact rows follow Columns › Seen for as the rich ones do
+        for compact in [false, true] {
+            let row = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, if compact { COMPACT_H } else { RICH_H }));
+            for seen in [false, true] {
+                let end = right_end(row, names_left(row, compact), 2, None, compact, 0.0, seen, true);
+                assert_eq!(end.seen.is_some(), seen, "compact {compact}, Seen {seen}");
+                if let (Some(cell), Some(age)) = (end.seen, end.age) {
+                    assert!(cell.right() <= age.left(), "the time sits left of the age");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn age_labels_keep_the_cake_and_text_inside_their_column() {
+        let ctx = egui::Context::default();
+        let palette = crate::theme::Theme::default().palette();
+        let cell = Rect::from_min_size(Pos2::new(140.0, 30.0), Vec2::new(AGE_W, RICH_H));
+        for size in [11.0, 12.0] {
+            for text in ["9", "12345", "該当なし", "123456789012345"] {
+                let mut output = ctx.run_ui(Default::default(), |ui| paint_age(ui, &palette, cell, text.into(), false, size));
+                output.textures_delta.clear();
+                let label = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(label) if label.galley.text() == text => Some(label),
+                        _ => None,
+                    })
+                    .expect("age label");
+                assert!(label.pos.x >= cell.left() + size + AGE_ICON_GAP - 0.5);
+                assert!(label.pos.x + label.galley.size().x <= cell.right() + 0.5);
+                if text == "12345" {
+                    assert!(!label.galley.elided, "five figures fit beside the cake");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_range_keeps_its_gap_from_the_badges_at_every_distance() {
+        // #4594: "153.4 m" ran into the badges and the age beside it, the
+        // more so at a larger text size (Preferences › Appearance)
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let row = |range: Option<f32>| Row {
+            id: Uuid::from_u128(0xF200),
+            name: "Pax Example".into(),
+            friend: false,
+            muted: false,
+            voice: Some(true),
+            same_region: true,
+            typing: false,
+            sitting: false,
+            payment: Payment::None,
+            note: String::new(),
+            age: radar::Age::Unknown,
+            seen: 125.0,
+            range,
+            loaded: true,
+            left_behind: false,
+            anonymous: false,
+        };
+        let rows: Vec<Row> = [Some(4.7), Some(55.3), Some(153.4), Some(1234.5), None]
+            .into_iter()
+            .map(row)
+            .collect();
+        for text_size in [1.0, 1.6] {
+            theme.apply(&frames.ctx, text_size);
+            frames.run(Vec::new(), |ui| {
+                for compact in [false, true] {
+                    let width = dist_width(ui, &p, &rows, 4096.0, compact);
+                    // the same width while someone walks: the column does not
+                    // move with each step of the widest range
+                    for walked in [100.0, 108.8, 111.1, 150.0, 151.1, 199.9] {
+                        let steps = [Some(4.7), Some(walked)].into_iter().map(row).collect::<Vec<_>>();
+                        let first = [Some(4.7), Some(153.4)].into_iter().map(row).collect::<Vec<_>>();
+                        assert_eq!(
+                            dist_width(ui, &p, &steps, 4096.0, compact),
+                            dist_width(ui, &p, &first, 4096.0, compact),
+                            "{walked} m"
+                        );
+                    }
+                    assert!(width >= metrics(compact).dist);
+                    if text_size > 1.0 {
+                        assert!(width > metrics(compact).dist, "the large ranges need more than the least width");
+                    }
+                    let base = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(520.0, if compact { COMPACT_H } else { RICH_H }));
+                    // with Age and Seen, and without them (the report's case)
+                    for columns in [true, false] {
+                        let end = right_end(base, names_left(base, compact), 2, None, compact, width, columns, columns);
+                        let dist = end.dist.expect("a range without hover");
+                        let badges = end.badges.last().expect("badges").right();
+                        let (before, gap) = end.age.or(end.seen).map_or((badges, BADGES_GAP), |r| (r.right(), 6.0));
+                        for row in &rows {
+                            let left = dist.right() - distance_galley(ui, &p, row, 4096.0, compact).0.size().x;
+                            assert!(left >= before + gap - 0.01, "{:?} at {left} runs into {before}", row.range);
+                        }
+                    }
+                }
+            });
+        }
     }
 
     #[test]

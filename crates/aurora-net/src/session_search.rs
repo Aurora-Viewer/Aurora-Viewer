@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
+//     Copyright (C) 2012, Cinder Roxley
+//     originally LGPL 2.1 only
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Session side of the directory search (search.rs): the queries of
 //! FSPanelSearch*::find sent reliably to the agent's region, their replies
 //! (DirPeopleReply, DirGroupsReply, DirPlacesReply, DirEventsReply,
@@ -59,7 +73,11 @@ impl Session<'_> {
         let events = self.sh.events.clone();
         tokio::spawn(async move {
             match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => match r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
+                Ok(r) if r.status().is_success() => match crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+                    .await
+                    .ok()
+                    .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                {
                     Some(v) => {
                         let _ = events.send(NetEvent::ProductInfo(search::product_info(&v)));
                     }

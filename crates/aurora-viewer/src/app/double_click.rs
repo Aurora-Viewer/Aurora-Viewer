@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
+//   newview/llagentcamera.h, newview/lltoolpie.cpp, newview/lltoolpie.h,
+//   newview/llviewerinput.cpp, newview/llviewermenu.cpp,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, scripted objects) and
+//     Kitty Barnett (RLVa:KB, @tplocal check)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The double click on the ground (src/autopilot.rs): walk, run or
 //! teleport to the point clicked, as the Legacy Viewer's `walk_to` / `teleport_to`
 //! double-click bindings do (LLToolPie::walkToClickedLocation and
@@ -6,6 +22,16 @@
 
 use super::*;
 use crate::autopilot::{self, AutoPilot, DoubleClick, Finish};
+
+/// AURORA_DEMO_RT_WALK: where the walk began; the frames in which our
+/// avatar's ray-traced levels were left waiting and the farthest it stood
+/// from them (m); the same for any skeleton.
+#[derive(Default)]
+pub(super) struct RtWalkDemo {
+    from: Option<Vec3>,
+    own: (u32, f32),
+    any: (u32, f32),
+}
 
 impl App {
     /// What a double click on the ground does in this session.
@@ -37,19 +63,22 @@ impl App {
         if self.demo && std::env::var_os("AURORA_DEMO_DOUBLECLICK").is_some() {
             log::info!("demo double click: {action:?} at {point:?}");
         }
-        // LLToolPie::walkToClickedLocation / teleportToClickedLocation: under
-        // RLVa a point that a local teleport may not reach (@tplocal, @sittp,
-        // @unsit while seated) is refused, walking there included
         let global = self
             .world
             .main_origin()
             .map(|(x, y)| glam::DVec3::new(x as f64, y as f64, 0.0) + point.as_dvec3());
-        if action != DoubleClick::Nothing && global.is_some_and(|g| !self.world.rlva_can_teleport_global(g)) {
-            self.world.system_notice(
-                aurora_i18n::tr!("rlva-blocked-autopilot"),
-                crate::world::notice_topics::Topic::Warning,
-            );
-            return;
+        match self.world.rlva_double_click(global) {
+            crate::world::rlva::DoubleClickRlva::Go => {}
+            crate::world::rlva::DoubleClickRlva::Ignored => return,
+            crate::world::rlva::DoubleClickRlva::Blocked => {
+                if action != DoubleClick::Nothing {
+                    self.world.system_notice(
+                        aurora_i18n::tr!("rlva-blocked-autopilot"),
+                        crate::world::notice_topics::Topic::Warning,
+                    );
+                }
+                return;
+            }
         }
         match action {
             DoubleClick::Nothing => {}
@@ -106,7 +135,7 @@ impl App {
 
     /// walkToClickedLocation: not while flying or manually sitting. Our own
     /// idle anchor releases before the walk and does not cancel its handover.
-    fn walk_to(&mut self, point: Vec3, run: bool) {
+    pub(super) fn walk_to(&mut self, point: Vec3, run: bool) {
         let agent = &self.world.agent;
         if agent.flying || self.native_anchor.blocks_walk(agent.seated, agent.ground_sit) || !point.is_finite() {
             return;
@@ -378,7 +407,7 @@ impl App {
             self.input.nudge_fb = step.flags & control::FAST_AT == 0;
             self.input.up |= step.flags & control::UP_POS != 0;
             self.input.down |= step.flags & control::UP_NEG != 0;
-            self.input.run |= run;
+            self.input.run |= run && !self.world.rlva.has("temprun");
         }
     }
 
@@ -441,6 +470,54 @@ impl App {
                     modifiers: egui::Modifiers::NONE,
                 });
             }
+        }
+    }
+
+    /// AURORA_DEMO_RT_WALK=1: our avatar, heavy and hatted
+    /// (`demo::rt_walk_events`), walks 8 m from frame 700 and the log says at
+    /// frame 940 whether the ray tracer followed it: at each frame, how far
+    /// our avatar stood from the levels its shadow is traced from
+    /// (`Renderer::rt_avatar_behind`), and the same for the farthest of all
+    /// the skeletons (`Renderer::rt_skeletons_waiting`).
+    pub(super) fn demo_rt_walk_steps(&mut self) {
+        const START: u64 = 700;
+        const END: u64 = 940;
+        if !crate::demo::rt_walk() || !(START..=END).contains(&self.frame_count) || !matches!(self.screen, Screen::World) {
+            return;
+        }
+        let at = self.world.agent.position;
+        if self.frame_count == START {
+            self.rt_walk_demo = RtWalkDemo {
+                from: Some(at),
+                ..Default::default()
+            };
+            self.walk_to(at + Vec3::new(8.0, 1.0, 0.0), false);
+            return;
+        }
+        let Some(from) = self.rt_walk_demo.from else {
+            return;
+        };
+        let Some(g) = &self.gfx else {
+            return;
+        };
+        let own = self
+            .scene
+            .palette_of(&self.world.agent_id)
+            .map_or(0.0, |base| g.renderer.rt_avatar_behind(base));
+        let (waiting, any) = g.renderer.rt_skeletons_waiting();
+        let d = &mut self.rt_walk_demo;
+        d.own = (d.own.0 + u32::from(own > 0.0), d.own.1.max(own));
+        d.any = (d.any.0 + u32::from(waiting > 0), d.any.1.max(any));
+        if self.frame_count == END {
+            log::info!(
+                "demo rt walk: the avatar walked {:.1} m in {} frames; its traced levels were left waiting in {} of them, {:.2} m behind at most (any skeleton's: {} frames, {:.2} m)",
+                at.distance(from),
+                END - START,
+                d.own.0,
+                d.own.1,
+                d.any.0,
+                d.any.1,
+            );
         }
     }
 
@@ -557,14 +634,13 @@ impl App {
                 sources: Vec::new(),
             });
         }
-        if frame == 600 && mode != "menu" {
+        if frame == 600 && mode != "menu" && mode != "escape-sit" {
             self.settings.follow = autopilot::FollowSettings {
                 distance: if mode == "controls-distance" { 6.0 } else { 2.0 },
                 teleport_if_stuck: matches!(mode.as_str(), "stuck-teleport" | "stuck-denied"),
             };
             if mode == "stuck-denied" {
-                self.settings.rlva_enabled = true;
-                self.world.rlva_configure(true);
+                self.rlva_demo_switch(true);
                 self.rlva_demo_message("@tploc=n,tplocal:0=n".into());
             }
             self.on_ctx_action(if matches!(mode.as_str(), "go" | "go-flight" | "go-flight-late") {
@@ -597,10 +673,39 @@ impl App {
             o.velocity = Vec3::ZERO;
             o.acceleration = Vec3::ZERO;
         }
+        if frame == 700 && mode == "escape-sit" {
+            // A walk that sits on the ground on arrival, started like
+            // the context menu's Sit here.
+            let yaw = self.world.agent.yaw;
+            let target = self.world.agent.position + Vec3::new(yaw.cos(), yaw.sin(), 0.0) * 14.0;
+            self.sit_at(target);
+        }
+        if frame == 720 && mode == "escape-sit" {
+            // Camming round: the camera leaves the avatar.
+            self.camera.orbit_yaw = 1.2;
+        }
+        if frame == 740 && mode == "escape-sit" {
+            // Escape recentres and cancels the arrival walk (its sit
+            // callback suppressed), pressed through `on_input` as a
+            // real key press is, as in the `escape` scenario above.
+            self.on_input(Input::key(KeyCode::Escape), true);
+            self.on_input(Input::key(KeyCode::Escape), false);
+        }
+        if frame == 1400 && mode == "escape" {
+            // Camming round: the camera leaves the avatar, so the first
+            // Escape below only recentres it and the follow stays.
+            self.camera.orbit_yaw = 1.2;
+        }
         if frame == 1500 {
             match mode.as_str() {
                 "stop" => self.on_ctx_action(ui::context::CtxAction::StopFollowing),
-                "escape" => self.reset_camera_view(),
+                // Press Escape itself, through `on_input` as a real key
+                // press is: the scenario must fail if the ResetCamera
+                // action is ever unwired from the staged reset again.
+                "escape" => {
+                    self.on_input(Input::key(KeyCode::Escape), true);
+                    self.on_input(Input::key(KeyCode::Escape), false);
+                }
                 "manual" => self.controls_held.push(Action::Forward),
                 "lost" => {
                     if let Some(idx) = self.world.objects.index_of_uuid(&id) {
@@ -612,6 +717,21 @@ impl App {
         }
         if frame == 1502 && mode == "manual" {
             self.controls_held.retain(|a| *a != Action::Forward);
+        }
+        if mode == "escape" && frame >= 2650 && self.autopilot.is_some() && self.camera.on_avatar() {
+            // The camera is back on the avatar: Escape has nothing to
+            // reset, so it cancels the follow instead. Pressed through
+            // `on_input`, as above, and gated on the settled view (the
+            // glide runs on elapsed time, not frames: at a high frame
+            // rate frame 2650 can still be mid-glide, where Escape
+            // rightly leaves it to finish).
+            self.on_input(Input::key(KeyCode::Escape), true);
+            self.on_input(Input::key(KeyCode::Escape), false);
+            log::info!(
+                "demo avatar travel: mode=escape, frame={frame}, second Escape pressed settled, active={}, following={}",
+                self.autopilot.is_some(),
+                self.world.following_avatar.is_some()
+            );
         }
         if matches!(
             frame,

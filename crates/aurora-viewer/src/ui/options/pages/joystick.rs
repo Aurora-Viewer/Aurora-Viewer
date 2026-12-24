@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterjoystick.cpp, newview/llfloaterjoystick.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFloaterJoystick settings, with native axis and button monitoring.
 
 use super::super::cx::{Custom, Cx, F, Many, Nothing, field};
@@ -471,42 +482,43 @@ pub fn page(cx: &mut Cx) {
     cx.group(tr!("joystick-title"), |cx| {
         cx.toggle(tr!("joystick-enabled"), tr!("joystick-enable-hint"), &field!(joystick.enabled));
         device_dropdown(cx, false);
-        cx.row_with(tr!("joystick-monitor"), tr!("joystick-center-hint"), &Nothing, |ui, s, st, _| {
-            ui.vertical(|ui| {
-                ui.set_width(210.0);
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                if let Some(d) = st.joystick.selected_joystick(&s.joystick) {
-                    for (row, pair) in d.axes[..d.axis_count].chunks(2).enumerate() {
-                        let values = pair
-                            .iter()
-                            .enumerate()
-                            .map(|(n, v)| format!("{}: {v:+.2}", row * 2 + n))
-                            .collect::<Vec<_>>()
-                            .join("   ");
-                        ui.label(values);
-                    }
-                    let buttons = (0..32)
-                        .filter(|n| d.buttons & (1 << n) != 0)
-                        .map(|n| n.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    ui.label(tr!(
-                        "joystick-buttons-live",
-                        buttons = if buttons.is_empty() {
-                            tr!("common-none").to_owned()
-                        } else {
-                            buttons
+        cx.link_as("joystick.live_input")
+            .row_with(tr!("joystick-monitor"), tr!("joystick-center-hint"), &Nothing, |ui, s, st, _| {
+                ui.vertical(|ui| {
+                    ui.set_width(210.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    if let Some(d) = st.joystick.selected_joystick(&s.joystick) {
+                        for (row, pair) in d.axes[..d.axis_count].chunks(2).enumerate() {
+                            let values = pair
+                                .iter()
+                                .enumerate()
+                                .map(|(n, v)| format!("{}: {v:+.2}", row * 2 + n))
+                                .collect::<Vec<_>>()
+                                .join("   ");
+                            ui.label(values);
                         }
-                    ));
-                } else {
-                    ui.label(tr!("joystick-disconnected"));
-                }
-                if !st.joystick.error.is_empty() {
-                    ui.label(tr!("joystick-backend-error")).on_hover_text(&st.joystick.error);
-                }
+                        let buttons = (0..32)
+                            .filter(|n| d.buttons & (1 << n) != 0)
+                            .map(|n| n.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        ui.label(tr!(
+                            "joystick-buttons-live",
+                            buttons = if buttons.is_empty() {
+                                tr!("common-none").to_owned()
+                            } else {
+                                buttons
+                            }
+                        ));
+                    } else {
+                        ui.label(tr!("joystick-disconnected"));
+                    }
+                    if !st.joystick.error.is_empty() {
+                        ui.label(tr!("joystick-backend-error")).on_hover_text(&st.joystick.error);
+                    }
+                });
+                false
             });
-            false
-        });
         cx.row(
             tr!("joystick-preset"),
             tr!("joystick-preset-hint"),
@@ -529,23 +541,24 @@ pub fn page(cx: &mut Cx) {
         );
         cx.toggle(tr!("joystick-avatar-enabled"), "", &field!(joystick.avatar_enabled));
         cx.toggle(tr!("joystick-flycam-enabled"), "", &field!(joystick.flycam_enabled));
-        cx.row_with(tr!("joystick-flycam"), tr!("joystick-flycam-hint"), &Nothing, |ui, s, st, r| {
-            let available = s.joystick.enabled && s.joystick.flycam_enabled && st.joystick.selected_joystick(&s.joystick).is_some();
-            if ui
-                .add_enabled(
-                    available,
-                    egui::Button::new(if st.flycam_active {
-                        tr!("joystick-flycam-stop")
-                    } else {
-                        tr!("joystick-flycam-start")
-                    }),
-                )
-                .clicked()
-            {
-                r.toggle_flycam = true;
-            }
-            false
-        });
+        cx.link_as("joystick.flycam_mode")
+            .row_with(tr!("joystick-flycam"), tr!("joystick-flycam-hint"), &Nothing, |ui, s, st, r| {
+                let available = s.joystick.enabled && s.joystick.flycam_enabled && st.joystick.selected_joystick(&s.joystick).is_some();
+                if ui
+                    .add_enabled(
+                        available,
+                        egui::Button::new(if st.flycam_active {
+                            tr!("joystick-flycam-stop")
+                        } else {
+                            tr!("joystick-flycam-start")
+                        }),
+                    )
+                    .clicked()
+                {
+                    r.toggle_flycam = true;
+                }
+                false
+            });
         button(cx, tr!("joystick-flycam-button"), field!(joystick.flycam_button));
         button(cx, tr!("joystick-jump-button"), field!(joystick.jump_button));
         cx.slider(tr!("joystick-run-threshold"), "", &field!(joystick.run_threshold), 0.1..=1.0, "");

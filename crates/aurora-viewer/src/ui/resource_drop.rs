@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLTextureCtrl::handleDragAndDrop (indra/newview/lltexturectrl.cpp): one
 //! inventory texture/snapshot or material on an editable preview. Inventory
 //! rows and resource inspectors carry the same item, including its rights.
@@ -30,7 +41,7 @@ impl Target {
             clip: ui.clip_rect(),
             layer: ui.layer_id(),
             radius: ui.visuals().widgets.inactive.corner_radius,
-            pass: ui.ctx().cumulative_pass_nr(),
+            pass: ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT),
             materials,
             enabled: enabled && ui.is_enabled(),
         })
@@ -47,7 +58,7 @@ impl Target {
         inv: &'a Inventory,
         accepts: impl FnOnce(&InvItem) -> bool,
     ) -> Option<Resource<'a>> {
-        if self.pass != ctx.cumulative_pass_nr() {
+        if self.pass != ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT) {
             return None;
         }
         let ids = super::inventory::drag::carried_ids(ctx)?;

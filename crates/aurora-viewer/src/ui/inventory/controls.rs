@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Firestorm inventory view menu and finder options, presented with Aurora widgets.
 use super::view::{Age, Creator, Filters, InventoryPreferences, Links, SearchField, types};
 use super::{Inventory, InventoryUi, Palette};
@@ -13,17 +24,38 @@ fn check(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut bool) -> bool 
     .inner
 }
 
+/// A type filter's switch: the type's symbol before its name, as its items
+/// show it (`category::filter_glyph`).
+fn type_check(ui: &mut egui::Ui, p: &Palette, kind: i32, label: &str, value: &mut bool) -> bool {
+    ui.horizontal(|ui| {
+        let changed = switch(ui, p, value).changed();
+        if let Some((glyph, tint)) = super::category::filter_glyph(kind, p) {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+            widgets::paint_glyph(ui.painter(), glyph, rect.center(), 14.0, tint);
+        }
+        ui.label(RichText::new(label).color(p.ink));
+        changed
+    })
+    .inner
+}
+
 pub(super) fn preferences_for_tab(ui: &mut egui::Ui, p: &Palette, prefs: &mut InventoryPreferences, tab: usize) -> bool {
     let mut changed = false;
     let sort = prefs.sort_for_mut(tab);
     ui.label(RichText::new(aurora_i18n::tr!("ui-inventory-controls-display-order")).color(p.muted));
     ui.horizontal(|ui| {
-        changed |= ui
-            .selectable_value(&mut sort.by_date, true, aurora_i18n::tr!("ui-inventory-controls-newest-first"))
-            .changed();
-        changed |= ui
-            .selectable_value(&mut sort.by_date, false, aurora_i18n::tr!("common-by-name"))
-            .changed();
+        for (by_date, label) in [
+            (true, aurora_i18n::tr!("ui-inventory-controls-newest-first")),
+            (false, aurora_i18n::tr!("common-by-name")),
+        ] {
+            if ui
+                .selectable_label(sort.by_date == by_date && sort.column.is_none(), label)
+                .clicked()
+            {
+                sort.set_by_date(by_date);
+                changed = true;
+            }
+        }
     });
     changed |= check(
         ui,
@@ -170,10 +202,15 @@ pub fn toolbar(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, prefs: &mut
 /// Each tab starts with its own saved finder defaults.
 pub fn init_filters(st: &mut InventoryUi, prefs: &InventoryPreferences) {
     if !st.filters_initialized {
-        st.filters.clone_from(prefs.filters_for(st.tab));
+        st.filters = prefs.start_filters(st.tab);
         st.advanced = st.filters.smart.is_some();
         st.filters_initialized = true;
     }
+}
+
+/// The Filters button shows or hides their window.
+pub(super) fn flip_filters(ctx: &egui::Context, st: &mut InventoryUi) {
+    widgets::flip_floater(ctx, &format!("inventory_filters_{}", st.ui_id), &mut st.filters_open);
 }
 
 fn filter_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
@@ -181,16 +218,20 @@ fn filter_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
         ui,
         p,
         aurora_i18n::tr!("ui-inventory-controls-filters"),
-        st.filters_open || st.filters.active(),
+        st.filters_open || st.filters.active_in(st.tab),
     )
     .clicked()
     {
-        st.filters_open = !st.filters_open;
+        flip_filters(ui.ctx(), st);
     }
     if underlined_button(ui, p, aurora_i18n::tr!("common-preferences"), st.preferences_open).clicked() {
-        st.preferences_open = !st.preferences_open;
+        widgets::flip_floater(ui.ctx(), &format!("inventory_preferences_{}", st.ui_id), &mut st.preferences_open);
     }
-    tree_actions(ui, p, st);
+    // LLPanelMainInventory::toggleViewMode hides `collapse_expand_buttons`
+    // in single folder mode: its list opens no folder in place.
+    if st.single_folder.is_none() {
+        tree_actions(ui, p, st);
+    }
 }
 
 fn tree_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
@@ -236,7 +277,9 @@ pub fn search(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut Inventor
                     (SearchField::Uuid, "UUID"),
                     (SearchField::All, aurora_i18n::tr!("ui-inventory-controls-all-fields")),
                 ] {
-                    ui.selectable_value(&mut prefs.search_field, field, label);
+                    if ui.selectable_value(&mut prefs.search_field, field, label).changed() {
+                        st.view_changed();
+                    }
                 }
                 // A mode, not a field: it keeps the typed text as rules.
                 if ui
@@ -300,12 +343,14 @@ fn advanced_search(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     });
 }
 
-/// The filter field and its clear action: a search, the filters, or the
-/// mode listing an item's links. Returns the field.
+/// The filter field and its clear action: the text typed, the mode listing
+/// an item's links, or the filters when nothing is typed. Returns the field.
 pub fn search_input(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, hint: &str, width: f32) -> egui::Response {
-    let clear_shown = !st.search.is_empty() || st.filters.active() || st.links_filter.is_some();
+    let clear_shown = !st.search.is_empty() || st.filters.active_in(st.tab) || st.links_filter.is_some();
     let tip = if st.links_filter.is_some() {
         aurora_i18n::tr!("ui-inventory-controls-exit-linked-mode")
+    } else if st.search.is_empty() {
+        aurora_i18n::tr!("ui-inventory-controls-clear-filters")
     } else {
         aurora_i18n::tr!("common-clear")
     };
@@ -316,19 +361,7 @@ pub fn search_input(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, hint: 
     }
     super::clipboard::demo_search(&field, st);
     if cleared {
-        if st.links_filter.take().is_some() {
-            st.restore_saved_filters();
-        } else {
-            st.search.clear();
-            st.filters = Filters::default();
-            st.saved_filters = None;
-            if st.advanced {
-                // Clearing empties the rules; the window stays in advanced mode.
-                st.filters.smart = Some(Default::default());
-                st.active_smart = None;
-                st.similar = false;
-            }
-        }
+        st.clear_search_field();
     }
     field
 }
@@ -343,11 +376,14 @@ pub fn after_search(inv: &Inventory, st: &mut InventoryUi, searching: bool) {
     if searching && st.search.trim().is_empty() && !st.result_view() {
         st.plain_scroll_restore = Some(st.plain_scroll);
     }
-    if searching
-        && st.search.trim().is_empty()
-        && let Some(id) = st.selected.filter(|id| st.selection.contains(id))
-    {
-        st.reveal_item(inv, id);
+    if searching && st.search.trim().is_empty() {
+        // "Copy to inventory"'s folder selected in this very frame gives the
+        // selection it replaced back on a change of the view
+        // (`drop_stale_pending`): that one is revealed, not the folder
+        st.drop_stale_pending();
+        if let Some(id) = st.selected.filter(|id| st.selection.contains(id)) {
+            st.reveal_item(inv, id);
+        }
     }
 }
 
@@ -366,7 +402,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
     )
     .show(ctx, p, &mut st.preferences_open, |ui| {
         let height = ui.available_height().min(ctx.content_rect().height() - 90.0).max(180.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -390,7 +426,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
     )
     .show(ctx, p, &mut filters_open, |ui| {
         let height = ui.available_height().min(ctx.content_rect().height() - 90.0).max(180.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -412,7 +448,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
                     for (n, (kind, label)) in types().iter().enumerate() {
                         let bit = 1_u32 << kind;
                         let mut on = f.types & bit != 0;
-                        if check(ui, p, label, &mut on) {
+                        if type_check(ui, p, *kind, label, &mut on) {
                             if on {
                                 f.types |= bit;
                             } else {
@@ -432,7 +468,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
                 ui.label(RichText::new(aurora_i18n::tr!("ui-inventory-controls-required-permissions")).color(p.muted));
                 ui.horizontal(|ui| {
                     for (bit, label) in [
-                        (super::rules::MODIFY, aurora_i18n::tr!("common-edit")),
+                        (super::rules::MODIFY, aurora_i18n::tr!("common-modify")),
                         (super::rules::COPY, aurora_i18n::tr!("common-copy-2")),
                         (super::rules::TRANSFER, aurora_i18n::tr!("common-transfer")),
                     ] {
@@ -528,9 +564,13 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
                 ui.add_space(7.0);
                 ui.horizontal(|ui| {
                     if flat_button(ui, p, aurora_i18n::tr!("common-reset")).clicked() {
-                        *f = Filters::default();
+                        // this tab's own defaults (the Worn tab leaves links out)
+                        *f = Filters::for_tab(st.tab);
                     }
-                    if flat_button(ui, p, aurora_i18n::tr!("ui-inventory-controls-keep-by-default")).clicked() {
+                    // Recent keeps its filters on its own (`remember_recent_filters`).
+                    if st.tab != super::RECENT_TAB
+                        && flat_button(ui, p, aurora_i18n::tr!("ui-inventory-controls-keep-by-default")).clicked()
+                    {
                         prefs.filters_for_mut(st.tab).clone_from(f);
                     }
                 });

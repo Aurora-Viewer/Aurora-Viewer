@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lllocalbitmaps.cpp, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Cancellable, bounded self-bake preview. The frame thread only requests
 //! missing worn assets, shares immutable image sources, and records staged
 //! GPU copies. A complete generation is published together, then retired.
@@ -6,7 +18,7 @@ use crate::{
     scene::{
         Scene,
         avatar::{IMG_DEFAULT_AVATAR, IMG_INVISIBLE},
-        textures::PreviewSource,
+        textures::BakeSource,
     },
     world::World,
 };
@@ -23,11 +35,14 @@ use std::{
 };
 use uuid::Uuid;
 
+const DEBOUNCE: Duration = Duration::from_millis(140);
+
 struct Upload {
     generation: u64,
     te: usize,
     id: Uuid,
     texture: crate::imports::local::Texture,
+    hint: Arc<aurora_render::preview::Image>,
 }
 enum Reply {
     Texture(Upload),
@@ -35,12 +50,19 @@ enum Reply {
     Failed(u64, String),
 }
 
+pub enum Target<'a> {
+    Layer(&'a Draft),
+    Shape(Option<&'a Draft>),
+}
+
 #[derive(Default)]
 pub struct Preview {
     assets: HashMap<(Uuid, Uuid), Wearable>,
     requested: HashSet<(Uuid, Uuid)>,
     failed: HashSet<(Uuid, Uuid)>,
+    removed_local: HashSet<Uuid>,
     inputs: Vec<(Uuid, Uuid)>,
+    regions: Vec<usize>,
     generation: Arc<AtomicU64>,
     changed: Option<Instant>,
     receiver: Option<crossbeam_channel::Receiver<Reply>>,
@@ -82,6 +104,9 @@ impl Preview {
     }
 
     pub fn cancel(&mut self, world: &mut World) {
+        if !self.active {
+            return;
+        }
         self.invalidate();
         self.receiver = None;
         self.waiting.clear();
@@ -90,6 +115,7 @@ impl Preview {
         self.completed = false;
         self.built = None;
         self.active = false;
+        self.regions.clear();
         self.wanted.clear();
         self.sources.clear();
         self.requested.clear();
@@ -107,122 +133,189 @@ impl Preview {
             self.assets.insert(key, wearable);
         } else {
             self.failed.insert(key);
-            self.error = true;
         }
     }
     pub fn cache(&mut self, item: Uuid, asset: Uuid, value: Wearable) {
         self.assets.insert((item, asset), value);
     }
 
-    pub fn update(&mut self, world: &World, scene: &mut Scene, draft: &Draft) -> Vec<NetCommand> {
-        self.active = true;
-        let Some(cof) = crate::world::appearance::cof(&world.inventory) else {
-            return Vec::new();
+    pub fn forget_local_texture(&mut self, id: Uuid) {
+        self.removed_local.insert(id);
+    }
+
+    /// In shape mode the saved, worn layers supply the local maps, even if
+    /// no layer editor has been opened this session (LLVOAvatarSelf::onCustomizeStart).
+    pub fn update(&mut self, world: &World, scene: &mut Scene, target: Target<'_>, ctx: Option<&egui::Context>) -> Vec<NetCommand> {
+        let (draft, layer_regions) = match target {
+            Target::Layer(draft) => (Some(draft), Some(super::affected_bakes(draft.edited.kind))),
+            Target::Shape(draft) => (draft, None),
         };
-        let mut links = crate::world::appearance::folder_links(&world.inventory, cof);
+        self.active = true;
+        let mut links = crate::world::appearance::cof(&world.inventory)
+            .map(|cof| crate::world::appearance::folder_links(&world.inventory, cof))
+            .unwrap_or_default();
         links.sort_by_key(|link| {
             link.desc
                 .strip_prefix('@')
                 .and_then(|value| value.parse::<u32>().ok())
                 .unwrap_or(u32::MAX)
         });
-        let worn: Vec<_> = links
+        let mut worn: Vec<_> = links
             .iter()
             .filter(|link| !link.folder)
             .filter_map(|link| world.inventory.items.get(&link.target))
-            .filter(|item| matches!(item.asset_type, 5 | 13))
+            .filter(|item| super::supported(item))
             .filter(|item| {
-                super::affected_bakes((item.flags & 0xff) as u8)
-                    .iter()
-                    .any(|te| super::affected_bakes(draft.edited.kind).contains(te))
+                layer_regions.is_none_or(|regions| super::affected_bakes(item.flags as u8).iter().any(|te| regions.contains(te)))
             })
-            .cloned()
             .collect();
-        let inputs: Vec<_> = worn.iter().map(|item| (item.id, item.asset_id)).collect();
-        if self.inputs != inputs {
-            self.inputs = inputs;
-            self.invalidate();
-        }
         let mut commands = Vec::new();
         for item in &worn {
             let key = (item.id, item.asset_id);
-            if item.id != draft.item.id
+            if draft.is_none_or(|d| item.id != d.item.id)
                 && !self.assets.contains_key(&key)
                 && !self.requested.contains(&key)
                 && !self.failed.contains(&key)
                 && self.requested.len() < 4
             {
                 self.requested.insert(key);
-                commands.push(NetCommand::PreviewInventoryItem(item.clone()));
+                commands.push(NetCommand::PreviewInventoryItem((*item).clone()));
             }
+        }
+        let regions = if let Some(regions) = layer_regions {
+            regions.to_vec()
+        } else {
+            let mut local = Vec::new();
+            for value in worn.iter().filter_map(|item| {
+                draft
+                    .filter(|d| d.item.id == item.id)
+                    .map(|d| &d.edited)
+                    .or_else(|| self.assets.get(&(item.id, item.asset_id)))
+            }) {
+                for (slot, texture) in &value.textures {
+                    if world.local_assets.get(texture).is_some_and(|(_, material)| !material)
+                        && let Some(te) = super::slot_bake(*slot)
+                    {
+                        local.push(te);
+                    }
+                }
+            }
+            local.sort_unstable();
+            local.dedup();
+            worn.retain(|item| super::affected_bakes(item.flags as u8).iter().any(|te| local.contains(te)));
+            local
+        };
+        let inputs: Vec<_> = worn.iter().map(|item| (item.id, item.asset_id)).collect();
+        if self.inputs != inputs || self.regions != regions {
+            self.inputs = inputs;
+            self.regions = regions;
+            self.wanted.clear();
+            self.sources.clear();
+            self.invalidate();
+        }
+        if self.regions.is_empty() {
+            return commands;
         }
         if worn
             .iter()
-            .any(|item| item.id != draft.item.id && !self.assets.contains_key(&(item.id, item.asset_id)))
+            .any(|item| draft.is_none_or(|d| item.id != d.item.id) && !self.assets.contains_key(&(item.id, item.asset_id)))
         {
+            self.error = self
+                .inputs
+                .iter()
+                .any(|key| self.failed.contains(key) && draft.is_none_or(|d| d.item.id != key.0));
             return commands;
         }
         let mut values = Vec::new();
+        let mut draft_linked = false;
         for item in worn {
-            let value = if item.id == draft.item.id {
-                Some(draft.edited.clone())
+            let value = if let Some(draft) = draft.filter(|d| item.id == d.item.id) {
+                draft_linked = true;
+                Some(&draft.edited)
             } else {
-                self.assets.get(&(item.id, item.asset_id)).cloned()
+                self.assets.get(&(item.id, item.asset_id))
             };
             if let Some(value) = value.filter(|value| u32::from(value.kind) == item.flags & 0xff) {
-                values.push(value)
+                values.push(value);
             } else {
                 self.error = true;
                 return commands;
             }
         }
+        if !draft_linked && let Some(draft) = draft {
+            values.push(&draft.edited);
+        }
+        // A second local map can keep this region active after a file is
+        // removed. Never wait for the removed file's private ID on the grid.
+        let resolve = |kind, texture: Uuid| {
+            if self.removed_local.contains(&texture) && !world.local_assets.contains_key(&texture) {
+                crate::world::inventory::wearable::default_texture(kind)
+            } else {
+                texture
+            }
+        };
         let mut sources = HashMap::new();
         let mut revisions = HashMap::new();
         let mut available = true;
         self.wanted.clear();
-        for texture in values
-            .iter()
-            .flat_map(|value| {
-                value.textures.iter().filter_map(|(slot, texture)| {
-                    super::slot_bake(*slot)
-                        .filter(|te| super::affected_bakes(draft.edited.kind).contains(te))
-                        .map(|_| texture)
-                })
-            })
-            .copied()
-            .collect::<HashSet<_>>()
-        {
-            if texture.is_nil() || texture == IMG_DEFAULT_AVATAR || texture == IMG_INVISIBLE || texture == aurora_prim::te::BLANK_TEXTURE {
-                continue;
+        for value in &values {
+            for (&slot, &id) in &value.textures {
+                if super::slot_bake(slot).is_none_or(|te| !self.regions.contains(&te)) {
+                    continue;
+                }
+                let texture = resolve(value.kind, id);
+                if texture.is_nil()
+                    || matches!(texture, IMG_DEFAULT_AVATAR | IMG_INVISIBLE | aurora_prim::te::BLANK_TEXTURE)
+                    || !self.wanted.insert(texture)
+                {
+                    continue;
+                }
+                scene.textures.note_usage_boosted(&texture, f32::MAX);
+                let source = scene.textures.bake_source(&texture);
+                revisions.insert(texture, source.bake_revision());
+                available &= source.bake_ready(texture);
+                sources.insert(texture, source);
             }
-            scene.textures.note_usage_boosted(&texture, f32::MAX);
-            self.wanted.insert(texture);
-            let source = scene.textures.preview_source(&texture);
-            revisions.insert(texture, source.bake_revision());
-            if !source.bake_ready(texture) {
-                available = false;
-            }
-            sources.insert(texture, source);
         }
         // LLLocalBitmap::updateUserLayers rebakes when a watched file changes.
         // A local ID stays stable; its shared pixel revision changes on upload.
         if self.sources != revisions {
             self.sources = revisions;
             self.invalidate();
-        }
-        if !available
-            || self.receiver.is_some()
-            || self.built == Some(self.generation.load(Ordering::Relaxed))
-            || self.changed.is_some_and(|changed| changed.elapsed() < Duration::from_millis(140))
-        {
+            if let Some(ctx) = ctx {
+                ctx.request_repaint_after(DEBOUNCE);
+            }
             return commands;
+        }
+        if !available || self.receiver.is_some() || self.built == Some(self.generation.load(Ordering::Relaxed)) {
+            return commands;
+        }
+        if let Some(changed) = self.changed {
+            let elapsed = changed.elapsed();
+            if elapsed < DEBOUNCE {
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint_after(DEBOUNCE - elapsed);
+                }
+                return commands;
+            }
         }
         let Some(pool) = scene.textures.staging.clone() else {
             return commands;
         };
+        // Copy complete wearable assets only when a bake is ready to start.
+        let values = values
+            .into_iter()
+            .cloned()
+            .map(|mut value| {
+                for texture in value.textures.values_mut() {
+                    *texture = resolve(value.kind, *texture);
+                }
+                value
+            })
+            .collect();
         let lib = world.avatar_lib.clone();
         let base = world.server_visual_params().to_vec();
-        let kind = draft.edited.kind;
+        let regions = self.regions.clone();
         let token = self.generation.clone();
         let generation = token.load(Ordering::Relaxed);
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -230,9 +323,21 @@ impl Preview {
         self.completed = false;
         self.retired.extend(self.prepared.drain().map(|(_, value)| value));
         self.built = Some(generation);
+        let wake = ctx.cloned();
         scene.jobs.execute(move || {
             let start = Instant::now();
-            let result = prepare(generation, &token, &pool, &lib, &base, kind, values, sources, &tx);
+            let result = prepare(
+                generation,
+                &token,
+                &pool,
+                &lib,
+                &base,
+                &regions,
+                values,
+                sources,
+                &tx,
+                wake.as_ref(),
+            );
             if token.load(Ordering::Relaxed) == generation {
                 if let Err(reason) = result {
                     let _ = tx.send(Reply::Failed(generation, reason));
@@ -241,11 +346,25 @@ impl Preview {
                 }
                 log::debug!("wearable preview: generation {generation}, {} ms", start.elapsed().as_millis());
             }
+            drop(tx);
+            if let Some(wake) = wake {
+                wake.request_repaint();
+            }
         });
         commands
     }
 
-    pub fn apply(&mut self, world: &mut World, scene: &mut Scene, renderer: &mut Renderer) {
+    pub fn apply(&mut self, world: &mut World, scene: &mut Scene, renderer: &mut Renderer, ctx: Option<&egui::Context>) {
+        if self.published.keys().any(|te| !self.regions.contains(te)) {
+            self.published.retain(|te, texture| {
+                if self.regions.contains(te) {
+                    return true;
+                }
+                self.retired.push(*texture);
+                false
+            });
+            world.preview_bakes(self.published.iter().map(|(te, (id, _))| (*te, *id)).collect());
+        }
         for id in self.held.difference(&self.wanted) {
             scene.textures.release(id);
         }
@@ -257,7 +376,7 @@ impl Preview {
             scene.textures.note_usage_fixed(id, f32::MAX);
         }
         let mut original = HashMap::new();
-        if self.active
+        if !self.regions.is_empty()
             && let Some(index) = world.objects.index_of_uuid(&world.agent_id)
         {
             for (te, name, _) in crate::scene::avatar::BAKES {
@@ -309,7 +428,7 @@ impl Preview {
             if upload.generation != generation {
                 continue;
             }
-            if !upload.texture.staged.data.ready() {
+            if !upload.texture.texels.ready() {
                 waiting.push(upload);
                 continue;
             }
@@ -317,10 +436,11 @@ impl Preview {
                 self.error = true;
                 continue;
             };
-            if renderer.replace_texture_staged(slot, &upload.texture.staged) {
+            if upload.texture.texels.upload(renderer, slot) {
                 scene
                     .textures
                     .register_local_image(upload.id, slot, upload.texture.alpha, upload.texture.has_alpha);
+                scene.textures.set_local_pixels(upload.id, upload.hint);
                 self.prepared.insert(upload.te, (upload.id, slot));
             } else {
                 renderer.free_texture(slot);
@@ -337,6 +457,11 @@ impl Preview {
             self.published = std::mem::take(&mut self.prepared);
             self.completed = false;
         }
+        if !self.waiting.is_empty()
+            && let Some(ctx) = ctx
+        {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
     }
 }
 
@@ -347,10 +472,11 @@ fn prepare(
     pool: &aurora_render::StagingPool,
     lib: &crate::scene::avatar::AvatarLibrary,
     base: &[u8],
-    kind: u8,
+    regions: &[usize],
     values: Vec<Wearable>,
-    sources: HashMap<Uuid, PreviewSource>,
+    sources: HashMap<Uuid, BakeSource>,
     tx: &crossbeam_channel::Sender<Reply>,
+    wake: Option<&egui::Context>,
 ) -> Result<(), String> {
     use rayon::prelude::*;
     let defs = bake::definitions()?;
@@ -389,7 +515,7 @@ fn prepare(
             rgba: vec![0; 4].into(),
         }),
     );
-    for region in defs.regions.iter().filter(|region| defs.affected(region, kind)) {
+    for region in defs.regions.iter().filter(|region| regions.contains(&region.te)) {
         if token.load(Ordering::Relaxed) != generation {
             return Ok(());
         }
@@ -411,15 +537,23 @@ fn prepare(
             }
         }
         let staged = staged.ok_or("texture staging is busy")?;
+        // The shape slider thumbnails sample CPU pixels. One small, already
+        // filtered mip suffices for all thumbnails that share this bake.
+        let (w, h, pixels) = mips.into_iter().find(|(w, _, _)| *w <= 256).ok_or("missing preview mip")?;
+        let hint = Arc::new(aurora_render::preview::Image {
+            size: [w, h],
+            rgba: pixels.into(),
+        });
         let id = Uuid::new_v4();
         if tx
             .send(Reply::Texture(Upload {
                 generation,
                 te: region.te,
                 id,
+                hint,
                 texture: crate::imports::local::Texture {
                     id,
-                    staged,
+                    texels: crate::imports::local::Texels::Staged(staged),
                     alpha,
                     has_alpha: true,
                 },
@@ -427,6 +561,9 @@ fn prepare(
             .is_err()
         {
             return Ok(());
+        }
+        if let Some(wake) = wake {
+            wake.request_repaint();
         }
     }
     Ok(())
@@ -464,7 +601,9 @@ mod tests {
                 rgba: vec![255, 0, 0, 255].into(),
             }),
         );
-        let commands = state.preview.update(&world, &mut scene, state.draft.as_ref().expect("draft"));
+        let commands = state
+            .preview
+            .update(&world, &mut scene, Target::Layer(state.draft.as_ref().expect("draft")), None);
         assert!(
             commands.is_empty(),
             "an unrelated eye asset must not be requested by the shirt preview"
@@ -473,6 +612,102 @@ mod tests {
             state.preview.wanted.contains(&texture),
             "the shirt reaches texture preparation despite missing eyes"
         );
+    }
+
+    #[test]
+    fn shape_preview_discovers_local_maps_on_worn_layers_and_releases_their_regions() {
+        let (mut world, _, tattoo) = super::super::tests::fixture(14);
+        let head = Uuid::new_v4();
+        let body = Uuid::new_v4();
+        world.local_assets.insert(head, ("head.png".into(), false));
+        world.local_assets.insert(body, ("body.png".into(), false));
+        let mut preview = Preview::default();
+        let mut scene = Scene::new(
+            std::env::temp_dir().join(format!("aurora-shape-layers-{head}")),
+            world.avatar_lib.clone(),
+        );
+        // Open Shape directly: discover the worn assets through the normal
+        // requests, with an unrelated eye asset that cannot be read.
+        loop {
+            let requests = preview.update(&world, &mut scene, Target::Shape(None), None);
+            if requests.is_empty() {
+                break;
+            }
+            assert!(requests.len() <= 4);
+            for request in requests {
+                let NetCommand::PreviewInventoryItem(item) = request else {
+                    panic!("wearable request")
+                };
+                let kind = item.flags as u8;
+                if kind == 3 {
+                    preview.loaded(item.id, item.asset_id, &Err("missing eyes".into()));
+                    continue;
+                }
+                let data = crate::world::inventory::wearable::create(kind, &item.name, world.agent_id).expect("wearable");
+                let mut value = Wearable::parse(&data).expect("asset");
+                if item.id == tattoo {
+                    value.textures.insert(26, head);
+                } else if kind == 1 {
+                    value.textures.insert(5, body);
+                }
+                preview.loaded(item.id, item.asset_id, &Ok(value.encode(&item.name).expect("encoded")));
+            }
+        }
+        assert_eq!(preview.regions, [8, 9]);
+        assert!(preview.wanted.contains(&head) && preview.wanted.contains(&body));
+        assert!(!preview.error);
+        world.local_assets.remove(&head);
+        preview.forget_local_texture(head);
+        preview.update(&world, &mut scene, Target::Shape(None), None);
+        assert_eq!(preview.regions, [9]);
+        assert!(!preview.wanted.contains(&head));
+        let cof = crate::world::appearance::cof(&world.inventory).expect("current outfit");
+        let skin_link = world
+            .inventory
+            .items
+            .values()
+            .find(|i| {
+                i.parent == cof
+                    && i.asset_type == 24
+                    && world
+                        .inventory
+                        .items
+                        .get(&i.asset_id)
+                        .is_some_and(|w| w.asset_type == 13 && w.flags as u8 == 1)
+            })
+            .expect("skin link")
+            .id;
+        world.inventory.remove(&[skin_link]);
+        preview.update(&world, &mut scene, Target::Shape(None), None);
+        assert!(preview.regions.is_empty());
+        assert!(preview.wanted.is_empty());
+    }
+
+    #[test]
+    fn shape_preserves_an_unsaved_local_layer_without_overwriting_the_shape_sliders() {
+        let (mut world, mut state, _) = super::super::tests::fixture(14);
+        let local = Uuid::new_v4();
+        world.local_assets.insert(local, ("tattoo.png".into(), false));
+        state.open_picker(&world, 26);
+        assert!(state.preview_picker(&world, local));
+        assert!(state.suspend_for_shape(&world));
+        assert!(!state.open && state.picker_slot.is_none());
+        world.preview_shape(Some(vec![19, 88]));
+        state.update(&mut world);
+        let draft = state.draft.as_ref().expect("suspended draft");
+        let mut scene = Scene::new(
+            std::env::temp_dir().join(format!("aurora-layer-shape-{local}")),
+            world.avatar_lib.clone(),
+        );
+        state.preview.update(&world, &mut scene, Target::Shape(Some(draft)), None);
+        assert_eq!(state.preview.regions, [8]);
+        assert_eq!(world.visual_params(&world.agent_id), Some([19, 88].as_slice()));
+        state.resume_layer(&mut world);
+        assert!(state.open && !state.suspended_for_shape);
+        let draft = state.draft.as_ref().expect("resumed draft");
+        assert!(draft.dirty());
+        assert_eq!(draft.edited.textures[&26], local);
+        assert_ne!(draft.original.textures[&26], local);
     }
 
     #[test]
@@ -500,17 +735,17 @@ mod tests {
         };
         scene.textures.set_local_pixels(id, image([255, 0, 0, 160]));
         let draft = state.draft.as_ref().expect("draft");
-        state.preview.update(&world, &mut scene, draft);
+        state.preview.update(&world, &mut scene, Target::Layer(draft), None);
         assert_eq!(state.preview.sources.len(), 1, "local map participates in the real bake inputs");
         let generation = state.preview.generation.load(Ordering::Relaxed);
-        state.preview.update(&world, &mut scene, draft);
+        state.preview.update(&world, &mut scene, Target::Layer(draft), None);
         assert_eq!(
             state.preview.generation.load(Ordering::Relaxed),
             generation,
             "unchanged pixels do not rebake every frame"
         );
         scene.textures.set_local_pixels(id, image([0, 255, 0, 160]));
-        state.preview.update(&world, &mut scene, draft);
+        state.preview.update(&world, &mut scene, Target::Layer(draft), None);
         assert!(
             state.preview.generation.load(Ordering::Relaxed) > generation,
             "a file reload invalidates the bake without changing its ID"
@@ -520,5 +755,107 @@ mod tests {
         assert!(state.preview.wanted.is_empty());
         assert!(!state.preview.active);
         assert!(state.draft.is_none());
+    }
+
+    #[test]
+    fn a_pending_tattoo_still_previews_beside_another_inventory_item_of_the_same_kind() {
+        let (mut world, mut state, id) = super::super::tests::fixture(14);
+        let draft_texture = Uuid::new_v4();
+        world.local_assets.insert(draft_texture, ("edited-tattoo.png".into(), false));
+        assert!(state.set_texture(&world, 26, draft_texture));
+        assert!(state.save(&world, None).is_some());
+
+        let cof = crate::world::appearance::cof(&world.inventory).expect("current outfit");
+        let link = world
+            .inventory
+            .items
+            .values()
+            .find(|item| item.parent == cof && item.asset_type == 24 && item.asset_id == id)
+            .expect("edited tattoo link")
+            .id;
+        world.inventory.remove(&[link]);
+        state.update(&mut world);
+        let draft = state.draft.as_ref().expect("pending save keeps the edited tattoo open");
+        assert!(!super::super::worn(&world, id));
+
+        let other_texture = Uuid::new_v4();
+        for item in world.inventory.items.values().filter(|item| matches!(item.asset_type, 5 | 13)) {
+            let bytes = crate::world::inventory::wearable::create((item.flags & 0xff) as u8, &item.name, world.agent_id).expect("wearable");
+            let mut value = Wearable::parse(&bytes).expect("asset");
+            if item.flags & 0xff == 14 && item.id != id {
+                value.textures.insert(26, other_texture);
+            }
+            state.preview.cache(item.id, item.asset_id, value);
+        }
+        let mut scene = Scene::new(
+            std::env::temp_dir().join(format!("aurora-pending-tattoo-{}", Uuid::new_v4())),
+            world.avatar_lib.clone(),
+        );
+        state.preview.update(&world, &mut scene, Target::Layer(draft), None);
+        assert!(state.preview.wanted.contains(&draft_texture));
+        assert!(state.preview.wanted.contains(&other_texture));
+    }
+
+    #[test]
+    fn local_skin_and_universal_layer_reload_rebakes_and_requests_repaint() {
+        // Issue #3173: local texture reload for Skin (kind 1) and Universal (kind 16).
+        for (kind, slot) in [(1u8, 0u32), (1u8, 5u32), (16u8, 29u32), (16u8, 30u32)] {
+            let (mut world, mut state, _) = super::super::tests::fixture(kind);
+            let id = Uuid::new_v4();
+            world.local_assets.insert(id, ("texture.png".into(), false));
+            assert!(state.set_texture(&world, slot, id));
+            for item in world.inventory.items.values().filter(|item| matches!(item.asset_type, 5 | 13)) {
+                let bytes = crate::world::inventory::wearable::create((item.flags & 0xff) as u8, &item.name, world.agent_id);
+                if let Ok(value) = bytes.and_then(|bytes| Wearable::parse(&bytes).map_err(|error| error.to_string())) {
+                    state.preview.cache(item.id, item.asset_id, value);
+                }
+            }
+            let mut scene = Scene::new(
+                std::env::temp_dir().join(format!("aurora-local-layer-{}-{}", kind, Uuid::new_v4())),
+                world.avatar_lib.clone(),
+            );
+            scene.textures.register_local(id, 0);
+            let image = |color: [u8; 4]| {
+                Arc::new(aurora_render::preview::Image {
+                    size: [1, 1],
+                    rgba: color.to_vec().into(),
+                })
+            };
+            scene.textures.set_local_pixels(id, image([200, 100, 50, 255]));
+            let ctx = egui::Context::default();
+            let draft = state.draft.as_ref().expect("draft");
+            state.preview.update(&world, &mut scene, Target::Layer(draft), Some(&ctx));
+            assert!(
+                state.preview.wanted.contains(&id),
+                "kind {kind} slot {slot} registers local texture as wanted"
+            );
+            assert!(
+                state.preview.sources.contains_key(&id),
+                "local texture is included in bake input sources"
+            );
+            // The demo outfit's other worn maps must also be ready for the debounce to run.
+            for &texture in state.preview.wanted.iter().filter(|texture| **texture != id) {
+                scene.textures.set_local_pixels(texture, image([255; 4]));
+            }
+            state.preview.update(&world, &mut scene, Target::Layer(draft), None);
+            let (tx, rx) = crossbeam_channel::unbounded();
+            ctx.set_repaint_observer(move |info| {
+                tx.send(info.delay).expect("repaint observer");
+            });
+            let initial_gen = state.preview.generation.load(Ordering::Relaxed);
+
+            // Simulate local file update (new pixels with same UUID)
+            scene.textures.set_local_pixels(id, image([50, 100, 200, 255]));
+            state.preview.update(&world, &mut scene, Target::Layer(draft), Some(&ctx));
+            let new_gen = state.preview.generation.load(Ordering::Relaxed);
+            assert!(
+                new_gen > initial_gen,
+                "local texture reload triggers invalidation and increments generation for kind {kind}"
+            );
+            let delay = rx.try_recv().expect("the reload schedules its own repaint");
+            assert!(!delay.is_zero() && delay <= Duration::from_millis(140));
+
+            state.close(&mut world);
+        }
     }
 }

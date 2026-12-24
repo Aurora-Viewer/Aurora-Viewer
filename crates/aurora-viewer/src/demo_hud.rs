@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llaudiosourcevo.cpp, newview/llaudiosourcevo.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Offline HUD fixtures use the same ObjectUpdate and touch path as the grid.
 use super::*;
 use std::time::Instant;
@@ -108,8 +119,8 @@ pub fn object(point: u8, active: bool) -> ObjectUpdate {
     o
 }
 
-pub fn events() -> Vec<NetEvent> {
-    let mut objects: Vec<_> = (31..=38).map(|point| object(point, false)).collect();
+/// The card linked to the top-left HUD.
+fn hud_child() -> ObjectUpdate {
     let mut child = object(31, false);
     child.local_id = CHILD;
     child.full_id = u(CHILD as u128);
@@ -120,7 +131,12 @@ pub fn events() -> Vec<NetEvent> {
     child.rotation = Quat::from_rotation_x(0.12);
     child.texture_entry = Some(te([0.3, 0.9, 0.8, 0.65], 0, false, 0.0));
     child.text.clear();
-    objects.push(child);
+    child
+}
+
+pub fn events() -> Vec<NetEvent> {
+    let mut objects: Vec<_> = (31..=38).map(|point| object(point, false)).collect();
+    objects.push(hud_child());
     let mut other = object(35, false);
     other.local_id = 8241;
     other.full_id = u(8241);
@@ -130,6 +146,38 @@ pub fn events() -> Vec<NetEvent> {
     other.owner_id = DEMO_LOUP;
     objects.push(other);
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
+}
+
+/// AURORA_DEMO_HUDS=ignore-menu (and `ignore-menu-build`): the panel under
+/// the demo menu's cursor and its card ignore clicks, as a full-screen
+/// visual effect's HUD does (#6417); the world behind them is the menu's
+/// target while Build is closed, and the panel's own menu while it is open.
+pub fn ignore_menu_events() -> Vec<NetEvent> {
+    let mut events = events();
+    for event in &mut events {
+        if let NetEvent::ObjectUpdates { objects, .. } = event {
+            for object in objects.iter_mut() {
+                if object.local_id == FIRST || object.local_id == CHILD {
+                    object.click_action = crate::interaction::code::IGNORE;
+                }
+            }
+        }
+    }
+    events
+}
+
+/// AURORA_DEMO_HUDS=slide: one report moves and grows the card linked to the
+/// top-left HUD, as a script's llSetLinkPrimitiveParamsFast does; the viewer
+/// eases it there with the Legacy Viewer's 0.06 s damping (#3369). A linkset's
+/// root prim instead shows a report at once.
+pub fn slide_events() -> Vec<NetEvent> {
+    let mut child = hud_child();
+    child.position.z += 0.05;
+    child.scale *= 1.6;
+    vec![NetEvent::ObjectUpdates {
+        handle: HANDLE,
+        objects: vec![child],
+    }]
 }
 
 /// A whole HUD remains movable/rotatable without Modify. A second HUD at

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lldraghandle.cpp, llui/lldraghandle.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The gestures on the windows: a window dragged by its title or resized by
 //! an edge is offered a snap (`snap::find`), the windows snapped side by
 //! side are glued and move as one block. Moving only offers a snap while
@@ -40,6 +51,9 @@ pub(super) struct Move {
     began: f64,
     /// Alt was held during this drag: the window left its group.
     detached: bool,
+    /// Parked members of the group (closed, `layout::park`), where they
+    /// stood when the drag began: they follow it.
+    parked: Vec<(u64, Rect)>,
 }
 
 /// A window resized by an edge, from one frame to the next.
@@ -128,9 +142,14 @@ impl Windows {
         let find = |id: u64| open.iter().find(|s| s.id.value() == id).copied();
         // glued windows are open, expanded and still side by side: closing
         // or minimizing one, or pulling an edge away, frees it
+        // a parked window is away on purpose: its links wait for it
+        let parked = &self.parked;
         self.links.retain(|(a, b)| match (find(*a), find(*b)) {
             (Some(a), Some(b)) => !a.minimized && !b.minimized && snap::touching(a.rect, b.rect),
-            _ => false,
+            (first, second) => [(*a, first), (*b, second)].iter().all(|(id, shown)| match shown {
+                Some(shown) => !shown.minimized,
+                None => parked.contains(id),
+            }),
         });
         if pointer.dragged.is_none() {
             self.refresh_anchors(room);
@@ -139,9 +158,12 @@ impl Windows {
         if self.live.moved.is_none()
             && let Some(window) = open.iter().find(|s| pointer.dragged == Some(move_id(s.id)))
         {
-            let start = snap::group(&self.links, window.id.value())
-                .into_iter()
-                .filter_map(|id| find(id).map(|s| (id, s.rect)))
+            let members = snap::group(&self.links, window.id.value());
+            let start = members.iter().filter_map(|id| find(*id).map(|s| (*id, s.rect))).collect();
+            let parked = members
+                .iter()
+                .filter(|id| find(**id).is_none() && self.parked.contains(*id))
+                .filter_map(|id| self.placed.get(id).map(|placed| (*id, placed.rect)))
                 .collect();
             self.live.moved = Some(Move {
                 start,
@@ -149,6 +171,7 @@ impl Windows {
                 snap: Snap::default(),
                 began: pointer.time,
                 detached: false,
+                parked,
             });
         }
         let mut moved = self.live.moved.take()?;
@@ -164,6 +187,7 @@ impl Windows {
             self.links.retain(|(a, b)| *a != window && *b != window);
             self.live.reanchor.extend(moved.start.iter().map(|(id, _)| *id));
             moved.start.truncate(1);
+            moved.parked.clear();
         }
         let in_group = |id: u64| moved.start.iter().any(|(member, _)| *member == id);
 
@@ -172,6 +196,15 @@ impl Windows {
             // egui leaves the windows where the last frame had them, and the
             // snap shown then is the one applied
             let snap = if snap_enabled && pointer.alt { moved.snap } else { Snap::default() };
+            // the parked members land where the group did
+            let travel = shown.rect.min - start.min + snap.shift();
+            for (id, rect) in &moved.parked {
+                let landed = rect.translate(travel);
+                self.parked_moves.insert(*id, landed.min);
+                if let Some(placed) = self.placed.get_mut(id) {
+                    placed.rect = landed;
+                }
+            }
             if snap.is_none() {
                 return None;
             }
@@ -321,7 +354,7 @@ impl Windows {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{GAP, default_work_area, frame, restore, set_work_area, windows};
+    use super::super::{Edges, GAP, default_work_area, frame, restore, set_window_edges, set_work_area, windows};
     use crate::ui::snap;
     use egui::{Id, Pos2, Rect, Vec2};
 
@@ -392,9 +425,20 @@ mod tests {
                 floater(B, Pos2::new(800.0, 400.0), b_open);
                 let default = Rect::from_min_size(Pos2::new(1200.0, 100.0), Vec2::splat(200.0));
                 let map_frame = egui::Frame::new().inner_margin(egui::Margin::same(2));
-                crate::ui::widgets::bare_window(ctx, &palette, MAP, "Map", map_frame, default, Vec2::splat(64.0), false, |ui| {
-                    ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
-                });
+                crate::ui::widgets::bare_window(
+                    ctx,
+                    &palette,
+                    MAP,
+                    "Map",
+                    map_frame,
+                    default,
+                    Vec2::splat(64.0),
+                    false,
+                    false,
+                    |ui| {
+                        ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
+                    },
+                );
             });
             output.textures_delta.clear();
         }
@@ -620,6 +664,7 @@ mod tests {
     #[test]
     fn a_block_stays_whole_at_the_edge_of_the_screen() {
         let mut s = Session::new();
+        set_window_edges(&s.ctx, Edges::OPEN);
         s.glue();
         let offset = s.rect(B).min - s.rect(A).min;
         let work = default_work_area(Rect::from_min_size(Pos2::ZERO, s.screen));

@@ -1,9 +1,9 @@
 //! What the system knows of the process (AURORA_PROFILE and the resource
-//! monitor, Windows and Linux):
+//! monitor, Windows, Linux and macOS):
 //! its memory, and the CPU time of each of its threads, gathered by group
 //! of threads (the decode pool, the frame workers, the network runtime…).
 //! Linux reads it from `/proc` ([`proc_text`] parses it, on every system for
-//! the tests).
+//! the tests), macOS through the Mach calls ([`macos`]).
 //! The threads are read by a thread of their own every 10 s, which writes
 //! the `cpu summary` line: listing the system's threads takes a few
 //! milliseconds that the frame must not pay. Elsewhere nothing is read and
@@ -12,6 +12,12 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
+
+pub mod cores;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::{child_times, process_trees, read_threads};
 
 /// Time covered by one `cpu summary` line.
 const PERIOD: Duration = Duration::from_secs(10);
@@ -39,7 +45,11 @@ pub fn current_thread_id() -> u32 {
         // SAFETY: no argument, no state changed.
         unsafe { libc::gettid() as u32 }
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::current_thread_id()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     0
 }
 
@@ -66,30 +76,96 @@ pub fn process_memory() -> Option<ProcessMemory> {
     #[cfg(target_os = "linux")]
     {
         let status = proc_text::parse_status(&std::fs::read_to_string("/proc/self/status").ok()?)?;
-        // SAFETY: plain-old-data structure, all zeroes is a valid value.
-        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-        // SAFETY: the call writes one rusage for the calling process.
-        let faults = if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 {
-            (usage.ru_minflt as u64).wrapping_add(usage.ru_majflt as u64)
-        } else {
-            0
-        };
         Some(ProcessMemory {
             working_set: status.rss,
             peak_working_set: status.peak_rss,
             // Windows' private bytes count what is committed whether resident
             // or not: here the anonymous memory, resident or swapped out
             private: status.anon + status.swap,
-            // (the counter wraps as Windows' does: readers take differences)
-            page_faults: faults as u32,
+            page_faults: rusage_faults(),
         })
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::process_memory()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    None
+}
+
+/// The process's page faults since the start, soft ones included (the
+/// counter wraps as Windows' does: readers take differences).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rusage_faults() -> u32 {
+    // SAFETY: plain-old-data structure, all zeroes is a valid value.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: the call writes one rusage for the calling process.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+        return 0;
+    }
+    (usage.ru_minflt as u64).wrapping_add(usage.ru_majflt as u64) as u32
+}
+
+/// The CPU time of the whole process (that of finished threads included),
+/// in nanoseconds; 0 where unknown.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn process_cpu_ns() -> u64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the call writes one timespec; the process's clock always exists.
+    if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) } != 0 {
+        return 0;
+    }
+    (t.tv_sec as u64).wrapping_mul(1_000_000_000).wrapping_add(t.tv_nsec as u64)
+}
+
+/// The machine's memory as the system counts it (bytes). On Windows the
+/// commit charge too: what every program has committed, against the limit
+/// of the RAM and the page file together. When the charge reaches the
+/// limit every allocation fails, in every program, whatever each one holds
+/// (crash reports #2927, #2935: out of memory with the viewer at 2 GB while
+/// Blender ran). Linux commits lazily: no limit is given there (0).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SystemMemory {
+    pub total: u64,
+    pub available: u64,
+    pub committed: u64,
+    pub commit_limit: u64,
+}
+
+/// The machine's memory now (None where it is not known).
+pub fn system_memory() -> Option<SystemMemory> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: plain-old-data structure, all zeroes is a valid value.
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: `m` is a MEMORYSTATUSEX whose `dwLength` is set, as the
+        // call requires; it writes that structure only.
+        let ok = unsafe { GlobalMemoryStatusEx(&mut m) };
+        (ok != 0).then_some(SystemMemory {
+            total: m.ullTotalPhys,
+            available: m.ullAvailPhys,
+            // (the "page file" figures of this call are the commit charge
+            // and its limit, RAM included)
+            committed: m.ullTotalPageFile.saturating_sub(m.ullAvailPageFile),
+            commit_limit: m.ullTotalPageFile,
+        })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        proc_text::parse_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::system_memory()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     None
 }
 
 /// One thread of the process: its name (empty when it has none) and the
-/// processor cycles it has run (nanoseconds on Linux, as
+/// processor cycles it has run (nanoseconds on Linux and macOS, as
 /// `thread_cpu::cycles`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadTime {
@@ -155,6 +231,19 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
     (out, process)
 }
 
+/// Cheap aggregate CPU counters, shared with the mesh scheduler.
+/// The per-thread probe is only needed for profiling.
+pub(crate) fn machine_times() -> Option<(u64, u64)> {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        system_times()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
 /// The share of the machine's cores busy (all processes), from two
 /// readings of the system times: (idle, total) in 100 ns.
 #[cfg(windows)]
@@ -175,13 +264,7 @@ fn system_times() -> Option<(u64, u64)> {
 /// it ended: it is left out.
 #[cfg(target_os = "linux")]
 fn read_threads() -> (Vec<ThreadTime>, u64) {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: the call writes one timespec; the process's clock always exists.
-    let process = if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) } == 0 {
-        (t.tv_sec as u64).wrapping_mul(1_000_000_000).wrapping_add(t.tv_nsec as u64)
-    } else {
-        0
-    };
+    let process = process_cpu_ns();
     let mut out = Vec::new();
     let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
         return (out, process);
@@ -224,6 +307,12 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
 fn system_times() -> Option<(u64, u64)> {
     let text = std::fs::read_to_string("/proc/stat").ok()?;
     proc_text::parse_proc_stat(&text).map(|(machine, _)| machine)
+}
+
+/// The machine's (idle, total) times, in clock ticks.
+#[cfg(target_os = "macos")]
+fn system_times() -> Option<(u64, u64)> {
+    macos::cpu_ticks().map(|(machine, _)| machine)
 }
 
 /// Clock ticks of a second, the unit of `/proc`'s CPU times.
@@ -328,7 +417,7 @@ const QUIET_PERCENT: f64 = 0.1;
 /// Starts the thread that writes `cpu summary` every 10 s; `main` is the
 /// main thread's id. Nothing where threads cannot be read.
 pub fn start(main: u32) {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
         let spawned = std::thread::Builder::new().name("aurora-probe".into()).spawn(move || {
             let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -363,7 +452,7 @@ pub fn start(main: u32) {
             log::warn!("cpu probe not started: {e}");
         }
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let _ = main;
 }
 
@@ -491,7 +580,7 @@ struct Sampler {
     #[cfg(windows)]
     cores: Option<CoreCounters>,
     /// Each core's (idle, total) ticks at the previous sample.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     cores: Vec<(u64, u64)>,
 }
 
@@ -517,8 +606,18 @@ impl Sampler {
         (Some(system), loads)
     }
 
+    #[cfg(target_os = "macos")]
+    fn system_and_cores(&mut self) -> (Option<(u64, u64)>, Vec<f32>) {
+        let Some((system, cores)) = macos::cpu_ticks() else {
+            return (None, Vec::new());
+        };
+        let loads = proc_text::core_loads(&self.cores, &cores);
+        self.cores = cores;
+        (Some(system), loads)
+    }
+
     /// A snapshot from the second sample on.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     fn sample(&mut self, main: u32, children: &[u32]) -> Option<CpuSnapshot> {
         let rate = aurora_render::thread_cpu::cycles_per_ms();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -592,7 +691,7 @@ impl Sampler {
         out
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     fn sample(&mut self, _main: u32, _children: &[u32]) -> Option<CpuSnapshot> {
         None
     }
@@ -627,6 +726,14 @@ fn group_priority(threads: &[ThreadTime], group: &str, main: u32) -> Option<i32>
     let t = threads.iter().find(|t| group_of(&t.name, t.id, main) == group)?;
     let text = std::fs::read_to_string(format!("/proc/self/task/{}/stat", t.id)).ok()?;
     proc_text::parse_stat(&text).map(|s| s.nice)
+}
+
+/// No priority on macOS: the threads keep the system's default there (the
+/// decode pool is not lowered, `scene::jobs`), and Mach's levels do not map
+/// onto Windows' either.
+#[cfg(target_os = "macos")]
+fn group_priority(_threads: &[ThreadTime], _group: &str, _main: u32) -> Option<i32> {
+    None
 }
 
 /// Each of `roots` that still runs, with every process it started
@@ -906,6 +1013,28 @@ pub mod proc_text {
         Some(out)
     }
 
+    /// `/proc/meminfo`: `MemTotal` and `MemAvailable` (in kB); None
+    /// without both (kernels before 3.14 have no `MemAvailable`).
+    pub fn parse_meminfo(text: &str) -> Option<super::SystemMemory> {
+        let (mut total, mut available) = (None, None);
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            let kb = value.split_whitespace().next().and_then(|v| v.parse::<u64>().ok());
+            match key {
+                "MemTotal" => total = kb,
+                "MemAvailable" => available = kb,
+                _ => {}
+            }
+        }
+        Some(super::SystemMemory {
+            total: total?.saturating_mul(1024),
+            available: available?.saturating_mul(1024),
+            ..Default::default()
+        })
+    }
+
     /// `/proc/stat`: the whole machine's (idle, total) ticks, then each
     /// core's in core order. Idle counts the wait for the disk (`iowait`),
     /// as Windows' idle time does; `guest` is already inside `user`.
@@ -1029,6 +1158,17 @@ mod tests {
     }
 
     #[test]
+    fn proc_meminfo_gives_the_machine_memory() {
+        let text = "MemTotal:       32768000 kB\nMemFree:         1000000 kB\nMemAvailable:    8192000 kB\n\
+                    Committed_AS:   40000000 kB\nCommitLimit:    20000000 kB\n";
+        let m = proc_text::parse_meminfo(text).expect("parsed");
+        assert_eq!((m.total, m.available), (32_768_000 << 10, 8_192_000 << 10));
+        // Linux commits lazily: no limit is reported
+        assert_eq!((m.committed, m.commit_limit), (0, 0));
+        assert_eq!(proc_text::parse_meminfo("MemTotal: 1000 kB\nMemFree: 10 kB\n"), None);
+    }
+
+    #[test]
     fn proc_stat_gives_each_core_and_the_machine() {
         let text = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu1 60 0 20 400 20 0 0 0 0 0\ncpu0 40 0 30 400 30 0 0 0 0 0\n\
                     intr 1 2 3\nctxt 99\n";
@@ -1103,9 +1243,9 @@ mod tests {
         assert_eq!(trees[&10], [10, 11, 12, 13]);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn the_sampler_reads_the_threads_and_the_cores_on_linux() {
+    fn the_sampler_reads_the_threads_and_the_cores_on_linux_and_macos() {
         let main = current_thread_id();
         let mut sampler = Sampler::default();
         assert_eq!(sampler.sample(main, &[]), None, "the first sample is the baseline");
@@ -1137,11 +1277,14 @@ mod tests {
     }
 
     #[test]
-    fn the_process_memory_is_known_on_windows_and_linux() {
+    fn the_process_and_machine_memory_are_known_on_windows_linux_and_macos() {
         let m = process_memory();
-        if cfg!(any(windows, target_os = "linux")) {
+        let pc = system_memory();
+        if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
             let m = m.expect("read");
             assert!(m.working_set > 0 && m.private > 0 && m.peak_working_set >= m.working_set);
+            let pc = pc.expect("read");
+            assert!(pc.total > 0 && pc.available > 0 && pc.available <= pc.total, "{pc:?}");
         }
     }
 }

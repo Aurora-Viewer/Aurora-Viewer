@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/skins/default/xui/en/panel_preferences_UI.xml,
+//   newview/skins/default/xui/en/panel_preferences_chat.xml,
+//   newview/skins/default/xui/en/panel_preferences_colors.xml,
+//   newview/skins/default/xui/en/panel_preferences_firestorm.xml,
+//   newview/skins/default/xui/en/panel_preferences_privacy.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Kadah Coba (lookat display options), Ansariel Hiller
+//     (typing indicator options) and Zi Ree (default Bento pose)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Avatars: everything about the avatars around in one
 //! place, where the Legacy Viewer spreads it over several panels: their
 //! name tags (panel_preferences_UI.xml) and Aurora's plates, the colours of
@@ -38,7 +55,11 @@ pub fn page(cx: &mut Cx, tab: usize) {
     match tab {
         0 => {
             cx.group(tr!("ui-options-name-tags"), |cx| {
-                cx.toggle(tr!("ui-options-show-own-tag"), "", &field!(show_own_name_tag));
+                cx.toggle(
+                    tr!("ui-options-show-own-tag"),
+                    tr!("ui-options-show-own-tag-help"),
+                    &field!(show_own_name_tag),
+                );
                 cx.toggle(tr!("ui-options-show-friend-tags"), "", &field!(show_friend_name_tags));
                 cx.toggle(tr!("ui-options-show-other-tags"), "", &field!(show_other_name_tags));
                 cx.toggle(
@@ -99,6 +120,17 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(tag_complexity_own),
                     );
                 });
+                // FSTagShowDistance, FSTagShowDistanceColors (panel_preferences_colors.xml)
+                cx.toggle(
+                    tr!("ui-options-distance-in-name-tags"),
+                    tr!("ui-options-distance-in-name-tags-help"),
+                    &field!(tag_distance),
+                );
+                cx.toggle(
+                    tr!("ui-options-names-by-distance"),
+                    tr!("ui-options-names-by-distance-help"),
+                    &field!(tag_distance_colors),
+                );
             });
             // the plates' settings mean nothing to the classic name tags
             cx.group(tr!("ui-options-aurora-avatar-plates"), |cx| {
@@ -122,7 +154,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 let choices: Vec<(PlateClick, &str)> = PlateClick::ALL.iter().map(|a| (*a, plate_click_label(*a))).collect();
                 cx.combo(
                     tr!("ui-options-plate-click"),
-                    tr!("ui-options-plate-click-help"),
+                    tr!("ui-options-plate-click-own-help"),
                     &field!(plate_click),
                     &choices,
                 );
@@ -180,7 +212,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 cx.subs(off, |cx| {
                     cx.toggle(
                         tr!("ui-options-with-username"),
-                        tr!("ui-options-below-the-name-in-name-tags-beside-it-in"),
+                        tr!("ui-options-with-username-hint"),
                         &field!(show_usernames),
                     );
                     cx.toggle(
@@ -304,14 +336,40 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         0.0..=crate::settings::MAX_GROUND_FEET_HEIGHT,
                         " m",
                     );
-                    cx.slider(
-                        tr!("ui-options-aurora-ground-feet-avatars"),
-                        tr!("ui-options-aurora-ground-feet-avatars-help"),
-                        &field!(ground_feet_max_avatars),
-                        0..=crate::settings::MAX_GROUND_FEET_AVATARS,
-                        "",
+                });
+                // shared with Dynamic ground sit, which does not need foot
+                // placement: never behind its cog
+                cx.slider(
+                    tr!("ui-options-aurora-ground-feet-avatars"),
+                    tr!("ui-options-aurora-ground-feet-avatars-help"),
+                    &field!(ground_feet_max_avatars),
+                    0..=crate::settings::MAX_GROUND_FEET_AVATARS,
+                    "",
+                );
+            });
+            // Aurora's own: custom ground sits rested on the ground (the
+            // automatic on-ground hover is in the Hover height window)
+            cx.group(tr!("ui-options-ground-sit"), |cx| {
+                cx.toggle(
+                    tr!("ui-options-aurora-ground-sit"),
+                    tr!("ui-options-aurora-ground-sit-help"),
+                    &field!(ground_sit_height),
+                );
+                let off = !cx.s.ground_sit_height;
+                cx.subs(off, |cx| {
+                    cx.toggle(
+                        tr!("ui-options-aurora-ground-sit-experimental"),
+                        tr!("ui-options-aurora-ground-sit-experimental-help"),
+                        &field!(ground_sit_experimental_limbs),
                     );
                 });
+                cx.slider(
+                    tr!("ui-options-aurora-ground-sit-height"),
+                    tr!("ui-options-aurora-ground-sit-height-help"),
+                    &field!(ground_sit_max_height),
+                    0.0..=crate::settings::MAX_GROUND_SIT_HEIGHT,
+                    " m",
+                );
             });
             // PlayTypingAnim, FSTypeDuringEmote and PlayChatAnim
             // (panel_preferences_chat.xml)
@@ -347,6 +405,12 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-customize-animation"),
                     tr!("ui-options-customize-animation-hint"),
                     &field!(customize_animation),
+                );
+                // FSPlayDefaultBentoAnimation (panel_preferences_firestorm.xml, Extras)
+                cx.keywords("FSPlayDefaultBentoAnimation").toggle(
+                    tr!("ui-options-bento-idle"),
+                    tr!("ui-options-bento-idle-hint"),
+                    &field!(bento_idle),
                 );
             });
         }

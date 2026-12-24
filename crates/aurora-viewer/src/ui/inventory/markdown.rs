@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
+//   newview/llviewertexteditor.cpp, newview/llviewertexteditor.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! An optional CommonMark view of the source draft. Never used for uploads.
 //! Classic follows LLPreviewNotecard / LLViewerTextEditor (Firestorm, LGPL 2.1);
 //! Markdown and the source editor with live preview are Aurora additions.
@@ -163,6 +175,7 @@ pub(super) fn editor(
                 result.save |= right.save;
                 result.open = right.open.or(result.open);
                 result.copy = right.copy.or(result.copy);
+                result.drag = right.drag.or(result.drag);
                 result
             })
         }
@@ -179,7 +192,7 @@ fn scroll(
     size: egui::Vec2,
     show: impl FnOnce(&mut egui::Ui, egui::Vec2) -> super::embedded::EditorResult,
 ) -> super::embedded::EditorResult {
-    let out = egui::ScrollArea::both()
+    let out = crate::ui::scroll_area::ScrollArea::both()
         .id_salt(id.with("scroll"))
         .max_height(size.y)
         .auto_shrink([false, false])

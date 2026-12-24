@@ -200,13 +200,42 @@ fn for_chunks(chunks: usize, helpers: usize, body: impl Fn(usize) + Sync) {
 /// Fold `items` chunk by chunk: each chunk starts from `init()` and takes
 /// its items in order. The results are in the order of the items.
 pub fn fold<T: Sync, A: Send>(items: &[T], grain: Grain, init: impl Fn() -> A + Sync, step: impl Fn(A, &T) -> A + Sync) -> Vec<A> {
+    collect_chunks(items, grain, |chunk| chunk.iter().fold(init(), &step))
+}
+
+/// Like `fold`, updating each chunk's accumulator in place. The draw
+/// lists hold many vectors whose headers would otherwise move per item.
+pub fn fold_mut<T: Sync, A: Send>(items: &[T], grain: Grain, init: impl Fn() -> A + Sync, step: impl Fn(&mut A, &T) + Sync) -> Vec<A> {
+    collect_chunks(items, grain, |chunk| {
+        let mut acc = init();
+        for item in chunk {
+            step(&mut acc, item);
+        }
+        acc
+    })
+}
+
+fn collect_chunks<T: Sync, A: Send>(items: &[T], grain: Grain, f: impl Fn(&[T]) -> A + Sync) -> Vec<A> {
     let chunk = grain.chunk.max(1);
     let parts: Vec<Mutex<Option<A>>> = (0..grain.chunks(items.len())).map(|_| Mutex::new(None)).collect();
     for_chunks(parts.len(), grain.helpers(parts.len()), |i| {
-        let acc = items[i * chunk..((i + 1) * chunk).min(items.len())].iter().fold(init(), &step);
+        let acc = f(&items[i * chunk..((i + 1) * chunk).min(items.len())]);
         *parts[i].lock() = Some(acc);
     });
     parts.into_iter().filter_map(Mutex::into_inner).collect()
+}
+
+/// `f` on every item with its place in `items`; what it returns, in the
+/// order of the items.
+pub fn filter_map_indexed<T: Sync, R: Send>(items: &[T], grain: Grain, f: impl Fn(usize, &T) -> Option<R> + Sync) -> Vec<R> {
+    let chunk = grain.chunk.max(1);
+    let parts: Vec<Mutex<Vec<R>>> = (0..grain.chunks(items.len())).map(|_| Mutex::new(Vec::new())).collect();
+    for_chunks(parts.len(), grain.helpers(parts.len()), |i| {
+        let first = i * chunk;
+        let found = items[first..(first + chunk).min(items.len())].iter().enumerate();
+        *parts[i].lock() = found.filter_map(|(at, item)| f(first + at, item)).collect();
+    });
+    parts.into_iter().flat_map(Mutex::into_inner).collect()
 }
 
 /// `f` on every item, which it may change; what it returns, in the order
@@ -268,6 +297,19 @@ mod tests {
     }
 
     #[test]
+    fn an_indexed_loop_gives_each_item_its_place_and_keeps_their_order() {
+        let items: Vec<u32> = (0..1000).map(|i| i * 7).collect();
+        for chunk in [1, 7, 32, 999, 1000, 5000] {
+            let found = filter_map_indexed(&items, Grain { chunk, per_helper: 2 }, |i, item| {
+                assert_eq!(*item, i as u32 * 7);
+                (i % 3 == 0).then_some(i)
+            });
+            assert_eq!(found, (0..1000).filter(|i| i % 3 == 0).collect::<Vec<_>>(), "chunks of {chunk}");
+        }
+        assert!(filter_map_indexed(&[] as &[u32], FINE, |i, _| Some(i)).is_empty());
+    }
+
+    #[test]
     fn fold_keeps_the_order_of_the_items() {
         let items: Vec<u32> = (0..1000).collect();
         for chunk in [1, 7, 32, 999, 1000, 5000] {
@@ -277,10 +319,12 @@ mod tests {
                 acc
             });
             assert_eq!(parts.len(), items.len().div_ceil(chunk));
+            assert_eq!(fold_mut(&items, grain, Vec::new, |acc, &i| acc.push(i * 2)), parts);
             let all: Vec<u32> = parts.into_iter().flatten().collect();
             assert_eq!(all, items.iter().map(|i| i * 2).collect::<Vec<_>>(), "chunks of {chunk}");
         }
         assert!(fold(&[] as &[u32], FINE, || 0u32, |acc, i| acc + i).is_empty());
+        assert!(fold_mut(&[] as &[u32], FINE, || 0u32, |acc, i| *acc += i).is_empty());
     }
 
     #[test]

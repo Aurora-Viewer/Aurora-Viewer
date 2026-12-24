@@ -1,3 +1,33 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagentui.cpp, newview/llagentui.h,
+//   llcharacter/llanimationstates.cpp, llcharacter/llcharacter.cpp,
+//   llcharacter/llcharacter.h, newview/llfloater360capture.cpp,
+//   newview/llfloater360capture.h, newview/llfloaterperms.cpp,
+//   newview/llfloaterperms.h, newview/llfloatersnapshot.cpp,
+//   newview/llfloatersnapshot.h, newview/llinventorypanel.cpp,
+//   newview/llinventorypanel.h, newview/llpanelsnapshotinventory.cpp,
+//   newview/llpanelsnapshotpostcard.cpp, newview/llpanelsnapshotprofile.cpp,
+//   newview/llpostcard.cpp, newview/llpostcard.h,
+//   newview/llsnapshotlivepreview.cpp, newview/llsnapshotlivepreview.h,
+//   newview/llstatusbar.cpp, newview/llstatusbar.h, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h, newview/llviewermenufile.cpp,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   newview/llwebprofile.cpp, newview/llwebprofile.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @showloc in photo names) and
+//     PanteraPolnocy (FS:PP, snapshot sound)
+//   newview/app_settings/commands.xml,
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Photos in the app (LLFloaterSnapshot, LLSnapshotLivePreview,
 //! LLViewerWindow::rawSnapshot / saveImageLocal, indra/newview, originally
 //! LGPL 2.1): a photo is a job of one or more frames drawn offscreen at its
@@ -9,6 +39,7 @@
 //! LLWebProfile::uploadImage).
 
 use super::App;
+use crate::crash::photo as crash_photo;
 use crate::snapshot::looks::{self, Placement, Resolved};
 use crate::snapshot::luts::{Imported, LutLibrary};
 use crate::snapshot::reel::Place;
@@ -60,6 +91,22 @@ pub(super) enum Purpose {
 }
 
 impl Purpose {
+    /// As the crash report names it.
+    fn noted(&self) -> crash_photo::Kind {
+        use crash_photo::Kind;
+        match self {
+            Purpose::Preview => Kind::Preview,
+            Purpose::Save(_) => Kind::Disk,
+            Purpose::Hold => Kind::Freeze,
+            Purpose::Inventory(_) => Kind::Inventory,
+            Purpose::Profile => Kind::Profile,
+            Purpose::Postcard => Kind::Postcard,
+            Purpose::Outfit(_) => Kind::Outfit,
+            Purpose::Portrait { preview: false } => Kind::Portrait,
+            Purpose::Portrait { preview: true } => Kind::PortraitPreview,
+        }
+    }
+
     /// A preview, drawn again and again: not logged, not "busy".
     fn quiet(&self) -> bool {
         matches!(self, Purpose::Preview | Purpose::Portrait { preview: true })
@@ -83,6 +130,8 @@ enum Upload {
     Encoding {
         rx: crossbeam_channel::Receiver<Result<Vec<u8>, String>>,
         cost: i32,
+        /// A 360° panorama: named for the marker (`capture_360::item_name`).
+        pano: bool,
     },
     /// Sent (`NetCommand::UploadAsset`), its answer awaited.
     Sent(Uuid),
@@ -145,6 +194,63 @@ struct Job {
     context: ContextPass,
     /// Its parts wait while the 3D drawing is paused behind.
     paused: snapshot::PausedWait,
+    /// What the crash report says of it (crash/photo.rs), its step's own
+    /// figures filled in as each one is asked.
+    noted: crash_photo::Photo,
+    /// The crash report knows of it (a step asked, or its wait).
+    known: bool,
+    /// The next step noted is its first, or its first again.
+    first: bool,
+}
+
+impl Job {
+    /// Notes the step about to be asked for a crash report, before its
+    /// frame: `per_pixel` bytes of video memory a pixel, `cost` a pixel's
+    /// GPU time.
+    fn note_step(&mut self, step: crash_photo::Step, pass: (u32, u32), per_pixel: u64, cost: &snapshot::GpuCost) {
+        let noted = &mut self.noted;
+        noted.parts = self.tiles.len() as u32;
+        noted.step = step;
+        noted.set_pass(pass, per_pixel, cost);
+        // (a photo planned again goes on: it began with its first step)
+        let first = std::mem::replace(&mut self.first, false) && noted.again == 0;
+        self.known = true;
+        crash_photo::step(noted.clone(), first);
+    }
+
+    /// What its frames' GPU times come back with: a preview's are not
+    /// followed, and one read with a photo's would hide it.
+    fn timed(&self) -> u32 {
+        if self.purpose.quiet() { 0 } else { self.noted.id }
+    }
+
+    /// Notes that it waits for the paused 3D drawing, before its first step
+    /// too: the report would not know of it.
+    fn note_wait(&mut self, per_pixel: u64, cost: &snapshot::GpuCost) {
+        if !self.known {
+            let (step, pass) = match self.context {
+                ContextPass::Pending(size) => (crash_photo::Step::Depth, size),
+                _ => (
+                    crash_photo::Step::Part(self.next as u32 + 1),
+                    self.tiles.get(self.next).map_or(self.size, |t| (t.draw.width, t.draw.height)),
+                ),
+            };
+            self.note_step(step, pass, per_pixel, cost);
+            // (its time counts from the step really asked)
+            self.first = true;
+        }
+        crash_photo::ended(self.purpose.quiet(), crash_photo::End::Waiting);
+    }
+
+    /// Drawn again from its first part, in `tiles`: a new instant, so the
+    /// whole photo's depth is drawn again before them.
+    fn restart(&mut self, tiles: Vec<TilePass>, occlusion: bool) {
+        self.context = ContextPass::plan(self.size, tiles.len(), occlusion);
+        self.tiles = tiles;
+        self.next = 0;
+        self.pixels = Vec::new();
+        self.hold = None;
+    }
 }
 
 /// A held photo (freeze frame) and what shows it.
@@ -170,24 +276,132 @@ pub(super) struct PhotoFrame {
     /// Its look, placed for the part drawn.
     pub look: Option<aurora_render::looks::PhotoLook>,
     pub context: aurora_render::PhotoContext,
+    /// A face of a 360° snapshot: the square 90° projection, whatever the
+    /// window's proportions (`app/capture_360.rs`).
+    pub cube_face: bool,
 }
 
 type Thumb = (PathBuf, Option<(u32, u32, Vec<u8>)>);
 
+/// Why a photo was given up, told with "Could not draw the photo".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DrawFailure {
+    /// The video memory refused what the frame needed.
+    Memory,
+    /// The graphics device was lost, or the render thread is gone.
+    Lost,
+    /// The picture did not come in time.
+    Late,
+    /// No picture came back, for no reason known.
+    NoPicture,
+    /// A 360° capture holds the renderer's snapshot slot.
+    Busy,
+}
+
+/// What draws a photo where the view's last frame was `drawing`: a photo is
+/// drawn at its own size (renderer.rs `fsr_upscale`), so DLSS is DLAA there,
+/// Ray Reconstruction too once refused for the photos (`rr_refused`, with
+/// DLSS still on: the frame it was refused in was FSR's, the next is not),
+/// and FSR takes MetalFX's place (`follow_metalfx`).
+fn photo_upscaler(drawing: Option<aurora_render::DlssDrawing>, rr_refused: bool) -> Option<aurora_render::DlssDrawing> {
+    use aurora_render::DlssDrawing::{Dlaa, Dlss, MetalFx, Rr};
+    match drawing {
+        _ if rr_refused => Some(Dlaa),
+        Some(Dlss | Dlaa) => Some(Dlaa),
+        Some(Rr) => Some(Rr),
+        Some(MetalFx) | None => None,
+    }
+}
+
+impl DrawFailure {
+    /// As the crash report tells it.
+    fn noted(self) -> crash_photo::End {
+        match self {
+            DrawFailure::Memory => crash_photo::End::Memory,
+            DrawFailure::Lost => crash_photo::End::Lost,
+            DrawFailure::Late => crash_photo::End::Late,
+            DrawFailure::NoPicture | DrawFailure::Busy => crash_photo::End::NoPicture,
+        }
+    }
+
+    fn message(self) -> String {
+        let failed = aurora_i18n::tr!("photo-draw-failed");
+        match self {
+            Self::Memory => aurora_i18n::tr!("photo-draw-why-memory", failed = failed),
+            Self::Lost => aurora_i18n::tr!("photo-draw-why-lost", failed = failed),
+            Self::Late => aurora_i18n::tr!("photo-draw-why-late", failed = failed),
+            Self::NoPicture => aurora_i18n::tr!("photo-draw-why-nothing", failed = failed),
+            Self::Busy => aurora_i18n::tr!("photo-draw-why-360", failed = failed),
+        }
+    }
+}
+
+/// The outfit's portrait shown for confirmation, the one portrait whose
+/// failure is told.
+const PORTRAIT: Purpose = Purpose::Portrait { preview: false };
+
+/// Why photos were given up, each kept for what it was asked for: a
+/// portrait's shutter, or a photo started meanwhile, does not clear the
+/// reason of an outfit's picture that failed before it was read. Previews
+/// keep none (drawn again and again, never told).
+#[derive(Default)]
+struct Failures(Vec<(Purpose, DrawFailure)>);
+
+impl Failures {
+    /// The last few: a reason is read within frames of its failure. The
+    /// portrait's is kept beyond them: an outfit batch reads it only once
+    /// its wait for the shot runs out (`outfit_batch::SHOT_LIMIT`).
+    const KEPT: usize = 4;
+
+    fn set(&mut self, purpose: Purpose, why: DrawFailure) {
+        if purpose.quiet() {
+            return;
+        }
+        self.forget(&purpose);
+        self.0.insert(0, (purpose, why));
+        if self.0.len() > Self::KEPT
+            && let Some(oldest) = self.0.iter().rposition(|(p, _)| *p != PORTRAIT)
+        {
+            self.0.remove(oldest);
+        }
+    }
+
+    fn forget(&mut self, purpose: &Purpose) {
+        self.0.retain(|(p, _)| p != purpose);
+    }
+
+    fn of(&self, purpose: &Purpose) -> Option<DrawFailure> {
+        self.0.iter().find(|(p, _)| p == purpose).map(|&(_, why)| why)
+    }
+}
+
 pub(super) struct Snapshots {
     pub ui: crate::ui::snapshot::SnapshotUi,
     job: Option<Job>,
+    /// The photos started so far: the number of the one under way
+    /// (`FrameParams::photo_job`).
+    jobs: u64,
     /// The photo frame of the frame being drawn (its interface hidden).
     pub capturing: Option<SnapshotSpec>,
     preview: Option<egui::TextureHandle>,
     /// What the preview was drawn for (photo size, interface, HUDs).
     preview_for: Option<((u32, u32), bool, bool)>,
     pub(super) preview_wanted: bool,
+    /// The photo window was open last frame (its opening asks a preview).
+    was_open: bool,
     camera: Option<[f32; 7]>,
     camera_moved: Option<Instant>,
     saving: Option<save::Saving>,
-    message: Option<(String, bool)>,
-    last_saved: Option<PathBuf>,
+    pub(super) message: Option<(String, bool)>,
+    /// Counts the messages said: each one is new, the same text said again
+    /// included (a long error scrolls from its top each time).
+    pub(super) message_seq: u64,
+    /// Why photos were given up (each cleared as the next of its kind
+    /// starts), and whether the last frame said the video memory refused its
+    /// targets.
+    draw_failures: Failures,
+    memory_full: bool,
+    pub(super) last_saved: Option<PathBuf>,
     gallery: Vec<(PathBuf, Option<egui::TextureHandle>)>,
     /// The folder the gallery was read from.
     gallery_folder: Option<PathBuf>,
@@ -200,10 +414,18 @@ pub(super) struct Snapshots {
     luts: Option<LutLibrary>,
     /// A table being imported (its file chosen, read and copied on a
     /// worker; None: the dialog was closed).
-    lut_import: Option<crossbeam_channel::Receiver<Option<Vec<Imported>>>>,
+    pub(super) lut_import: Option<crossbeam_channel::Receiver<Option<Vec<Imported>>>>,
+    /// The import was asked from the Director's Filters tab: its editor
+    /// takes the first table (with its own Replace).
+    lut_import_director: bool,
     /// The focus distance of the depth of field last frame, for the depth
     /// looks (None: off, the middle of the photo then).
     pub look_focus: Option<f32>,
+    /// The World filters window's state (`ui/world_look.rs`).
+    pub world_ui: crate::ui::world_look::WorldLookUi,
+    /// The filters catalogue's pictures: which to draw, and when to take a
+    /// new still (`snapshot::look_thumbs`).
+    look_thumbs: crate::snapshot::look_thumbs::Thumbs,
     /// The window was closed when the photo was asked (Ctrl+`).
     quiet: bool,
     /// A photo to disk asked while the renderer draws the frame (the
@@ -218,9 +440,9 @@ pub(super) struct Snapshots {
     quality_ask: bool,
     upload: Option<Upload>,
     /// The message tells of this item, saved to the inventory.
-    message_item: Option<Uuid>,
+    pub(super) message_item: Option<Uuid>,
     /// The message tells of a post to the profile feed ("View").
-    message_profile: bool,
+    pub(super) message_profile: bool,
     /// The photo quality waits since then for the textures in view.
     detail_wait: Option<Instant>,
     /// The wait is over: the next "Take" goes ahead.
@@ -228,6 +450,11 @@ pub(super) struct Snapshots {
     /// The photo quality's step for the video memory while it is on
     /// (`snapshot::quality::plan`).
     fit: Option<QualityFit>,
+    /// The last frame whose 3D targets were not full size
+    /// (`App::photo_targets_small`), stamped every frame whether the photo
+    /// quality is on or not: turned on just after, it holds too
+    /// (`quality_start`).
+    targets_small_at: Option<Instant>,
     /// The photo quality was just lowered: the viewfinder says so once.
     fit_note: bool,
     /// What a pixel costs the GPU: the pixels of a photo pass.
@@ -261,11 +488,19 @@ pub(super) struct Snapshots {
     pub(super) click: Option<aurora_audio::SoundClip>,
     /// The self-timer's last beep: (its slot, its beat).
     pub(super) vf_tick_slot: Option<(i64, u64)>,
-    /// The camera pad rises or lowers the free camera (−1 to 1).
-    pub(super) vf_free_up: f32,
     /// The field of view before the viewfinder opened: its focal length
     /// is the photo's, the view gets this back when it closes.
     pub(super) fov_before: Option<f32>,
+    /// The shadow quality, the ambient occlusion and the shader paths kept
+    /// (`photo_paths`) last given to the renderer (`photo_render_settings`).
+    pub(super) quality_drawn: Option<(u8, u8, bool)>,
+    /// The viewfinder's tilt (radians) when it last closed: the view is
+    /// levelled meanwhile, the next opening takes it back (feedback 585:
+    /// leaving the photo mode to change a setting lost the angle).
+    pub(super) roll_kept: f32,
+    /// The viewfinder's view while it shows, then when it last closed: the
+    /// next opening takes it back with the tilt (`app::viewfinder`).
+    pub(super) view_kept: Option<crate::snapshot::viewfinder::KeptView>,
     /// The session's photos (`app::photo_reel`).
     pub(super) reel: super::photo_reel::ReelState,
     /// Choosing for the isolation (`app::photo_isolate`): the points asked
@@ -285,10 +520,37 @@ impl Snapshots {
     /// After a GPU recovery (gpu_recovery.rs): a photo under way is given up,
     /// its frames asked of the lost renderer never come back.
     pub(super) fn gpu_lost(&mut self) {
-        if self.job.take().is_some() {
+        if self.job.is_some() {
             log::warn!("photo: given up, the GPU was lost while it was drawn");
-            self.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+            self.give_up(DrawFailure::Lost);
         }
+    }
+
+    /// A new portrait shot is asked for: the reason of the one before is
+    /// not its own.
+    pub(super) fn forget_portrait_failure(&mut self) {
+        self.draw_failures.forget(&PORTRAIT);
+    }
+
+    /// The photo under way is given up, and why is said.
+    fn give_up(&mut self, why: DrawFailure) {
+        if let Some(job) = self.job.take() {
+            crash_photo::ended(job.purpose.quiet(), why.noted());
+            self.draw_failures.set(job.purpose, why);
+        }
+        self.say(why.message(), true);
+    }
+
+    /// What to say of a photo asked for `purpose` that ended without its
+    /// pixels.
+    pub(super) fn failure_message(&self, purpose: &Purpose) -> String {
+        self.draw_failures.of(purpose).unwrap_or(DrawFailure::NoPicture).message()
+    }
+
+    /// What to say of a batch's portrait that never came back: why it was
+    /// given up, or that it is late.
+    pub(super) fn late_shot_message(&self) -> String {
+        self.draw_failures.of(&PORTRAIT).unwrap_or(DrawFailure::Late).message()
     }
 }
 
@@ -300,8 +562,89 @@ struct QualityFit {
     changed: Instant,
     /// Rising from where it came on (`quality::choose`), each step once
     /// the one before has settled; over at the first reading that leaves
-    /// no room for the next, or at a step down. The shutter waits for it.
+    /// no room for the next (not a fresh plan's, `quality_fit_reading`),
+    /// or at a step down. The shutter waits for it.
     climbing: bool,
+    /// Came on from the user's own settings because the 3D targets were
+    /// small (`quality_start`): the first step up is planned afresh, as a
+    /// turn-on is, not one step at a time (`quality_fit_from`).
+    held_start: bool,
+}
+
+/// Whether the photo quality may step up now, `wait` after its last
+/// change, and [`FIT_RAISE_AFTER`] after the 3D targets were last seen
+/// small (`App::photo_targets_small`). While the drawing is paused they
+/// are a sixteenth of the window on each side, and after a rebuild the
+/// video memory refused they are a pixel, so the driver's figures show
+/// room the full-size frame does not have: on a card near its budget, a
+/// step raised then (a further draw distance, higher shadows) left no room
+/// for the targets made again when the drawing resumed, and the world went
+/// black behind the video-memory notice. The wait is the longer one even
+/// while climbing: the frames of a busy card can take a second or more,
+/// and the figures must follow the targets made again first. A step down
+/// is never held.
+fn quality_may_raise(since_change: Duration, since_small: Option<Duration>, wait: Duration) -> bool {
+    since_change >= wait && since_small.is_none_or(|small| small >= FIT_RAISE_AFTER)
+}
+
+/// Where the photo quality starts when it comes on: the step the driver's
+/// figures allow (`None`, `quality::choose`), or the user's own settings
+/// (the last step, `usize::MAX`) when the 3D targets were small within
+/// [`FIT_RAISE_AFTER`], whose figures show room that is not there
+/// (`quality_may_raise`); it climbs from there once they are back. Turned
+/// on just after the drawing resumes (the photo window opened right after
+/// the click that brings the viewer back), the first frames still have the
+/// small targets, and the figures follow the ones made again.
+fn quality_start(since_small: Option<Duration>) -> Option<usize> {
+    since_small.is_some_and(|small| small < FIT_RAISE_AFTER).then_some(usize::MAX)
+}
+
+/// The step a reading of the photo quality starts from: the one it holds,
+/// or none (the step the figures allow, `quality::choose`, as at a turn-on)
+/// at the first reading allowed to raise after it came on held back
+/// (`quality_start`). Held back, it did not climb: on a card with room,
+/// one step every `FIT_SETTLE` from the user's own settings took some
+/// twenty seconds and as many rebuilds to reach what a turn-on gives at
+/// once.
+fn quality_fit_from(step: usize, held_start: bool, may_raise: bool) -> Option<usize> {
+    (!(held_start && may_raise)).then_some(step)
+}
+
+/// What a reading of the photo quality leaves: its step, whether it still
+/// climbs, whether its next step up is still to be planned afresh
+/// (`quality_fit_from`), and whether the climb ended at this reading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FitReading {
+    step: usize,
+    climbing: bool,
+    held_start: bool,
+    climbed: bool,
+}
+
+/// One reading of the photo quality, from the step it held (`current`)
+/// and the step planned (`planned`), planned afresh or not (`fresh`). The
+/// climb ends where no step up fits, but not on a fresh plan: that one
+/// judges a step up as a turn-on does, its cost doubled, so the next
+/// reading still tries the one step. Planned afresh only once, and never
+/// after the step changed: the fresh plan counts the step held as the
+/// user's own settings, which only the held start is.
+fn quality_fit_reading(current: usize, planned: usize, climbing: bool, held_start: bool, fresh: bool, may_raise: bool) -> FitReading {
+    if planned == current {
+        let climbed = climbing && may_raise && !fresh;
+        return FitReading {
+            step: current,
+            climbing: climbing && !climbed,
+            held_start: held_start && !fresh,
+            climbed,
+        };
+    }
+    let lowered = planned > current;
+    FitReading {
+        step: planned,
+        climbing: climbing && !lowered && planned > 0,
+        held_start: false,
+        climbed: false,
+    }
 }
 
 /// The video memory read again this often while the photo quality is on…
@@ -326,6 +669,9 @@ struct DemoTight {
 
 struct DemoPhoto {
     frame: u64,
+    /// AURORA_DEMO_SNAPSHOT_EVERY=<frames>: the photo saved again every
+    /// so many frames.
+    every: Option<u64>,
     /// None: only the window.
     save: Option<((u32, u32), snapshot::FileFormat, Option<PathBuf>)>,
     full_frame: bool,
@@ -412,9 +758,28 @@ struct DemoInventory {
 }
 
 impl Snapshots {
-    /// The photo window's line (the reel's outcomes).
-    pub(super) fn reel_message(&mut self, text: String, error: bool) {
+    /// The photo window's line (an outcome), said anew.
+    pub(super) fn say(&mut self, text: String, error: bool) {
         self.message = Some((text, error));
+        self.message_seq = self.message_seq.wrapping_add(1);
+    }
+
+    /// The previous outcome is not a real new photo's: drop its line, as its
+    /// stored draw failure is dropped when the photo starts. Quiet previews
+    /// and requests rejected during a 360° capture must not erase an outcome
+    /// that is already being shown (#6530).
+    pub(super) fn clear_message_for_photo(&mut self, purpose: &Purpose, capturing: bool) {
+        if !capturing && !purpose.quiet() {
+            // The viewfinder mirrors the same outcome on its own line; drop
+            // its copy too when it is the one being cleared, so the stale
+            // failure does not linger there until it expires.
+            if let Some((text, _)) = &self.message
+                && matches!(&self.vf.message, Some((shown, _, _)) if shown == text)
+            {
+                self.vf.message = None;
+            }
+            self.message = None;
+        }
     }
 
     /// The photo window's latest photos read again from the folder (one of
@@ -429,14 +794,19 @@ impl Default for Snapshots {
         Snapshots {
             ui: Default::default(),
             job: None,
+            draw_failures: Failures::default(),
+            memory_full: false,
             capturing: None,
+            jobs: 0,
             preview: None,
             preview_for: None,
             preview_wanted: false,
+            was_open: false,
             camera: None,
             camera_moved: None,
             saving: None,
             message: None,
+            message_seq: 0,
             last_saved: None,
             gallery: Vec::new(),
             gallery_folder: None,
@@ -446,7 +816,10 @@ impl Default for Snapshots {
             dialog: None,
             luts: None,
             lut_import: None,
+            lut_import_director: false,
             look_focus: None,
+            world_ui: Default::default(),
+            look_thumbs: Default::default(),
             quiet: false,
             to_disk: false,
             confirm: None,
@@ -458,6 +831,7 @@ impl Default for Snapshots {
             detail_wait: None,
             detail_ready: false,
             fit: None,
+            targets_small_at: None,
             fit_note: false,
             gpu_cost: Default::default(),
             target_bytes: None,
@@ -473,8 +847,10 @@ impl Default for Snapshots {
             tick: None,
             click: None,
             vf_tick_slot: None,
-            vf_free_up: 0.0,
             fov_before: None,
+            quality_drawn: None,
+            roll_kept: 0.0,
+            view_kept: None,
             reel: Default::default(),
             isolate_picks: Vec::new(),
             isolate_point: None,
@@ -490,6 +866,10 @@ impl App {
     /// The world frozen by the photo mode shows its instant throughout,
     /// the photo's parts included.
     pub(super) fn photo_hold(&mut self, now: Instant) -> Option<snapshot::Hold> {
+        // (the Director's offline render keeps a clock of its own)
+        if let Some(hold) = self.director_render_hold(now) {
+            return Some(hold);
+        }
         let clock = self.start.elapsed().as_secs_f32();
         let frozen = self.photo_freeze_world(now, clock);
         let Some(job) = self.snapshots.job.as_mut() else {
@@ -512,10 +892,17 @@ impl App {
     /// every character, sets FreezeTime and stops the particles and the
     /// clouds the same way.
     fn photo_freeze_world(&mut self, now: Instant, clock: f32) -> Option<snapshot::Hold> {
-        if !self.panels.snapshot || !self.in_world() {
+        // (a start and its arrival handled in one frame still count)
+        let teleport = self.world.take_teleport_began() || self.world.teleporting;
+        // (the Director's window has the switch too)
+        if !freeze_world_kept(self.panels.snapshot || self.panels.director, self.in_world(), teleport) {
+            if self.snapshots.ui.freeze_world && teleport {
+                log::info!("world freeze ended by a teleport");
+            }
             self.snapshots.ui.freeze_world = false;
         }
-        let wanted = self.snapshots.ui.freeze_world;
+        // (a 360° snapshot holds the world still while its faces are drawn)
+        let wanted = self.snapshots.ui.freeze_world || (self.capture_360.capturing() && self.in_world());
         if wanted != self.snapshots.world_freeze.is_some() {
             self.snapshots.world_freeze = wanted.then_some(snapshot::Hold {
                 at: now,
@@ -549,25 +936,48 @@ impl App {
 
     /// Before a frame is laid out: the photo frame it carries, if any.
     pub(super) fn photo_frame(&mut self, renderer: &mut Renderer) -> Option<PhotoFrame> {
+        if let Some(frame) = self.director_render_photo_frame(renderer) {
+            return Some(frame);
+        }
         let textures = &self.scene.textures;
-        let (paused, pending, passes) = (textures.drawing_paused(), textures.pending_in_view(), textures.wants_passes());
-        let occlusion = self.settings.ssao > 0;
+        // (the textures all at their last level wait as the pause does:
+        // gaming mode ends for a photo, its textures load again, #4155)
+        let paused = textures.drawing_paused() || textures.wants_dropped();
+        let (pending, passes) = (textures.pending_in_view(), textures.wants_passes());
+        let occlusion = self.photo_ambient_occlusion() > 0;
+        let (per_pixel, _) = self.photo_pixel_cost(renderer);
+        // (again for each step: Ray Reconstruction can be refused on the way)
+        let asks = self.snapshots.job.as_ref().is_some_and(|job| !job.asked);
+        let costly = asks.then(|| self.photo_costly(renderer));
         let s = &mut self.snapshots;
         s.capturing = None;
+        // a 360° snapshot's face first: the photo's own parts wait for it
+        if let Some(frame) = self.capture_360.photo_frame(renderer.size(), self.settings.render_scale_percent) {
+            s.capturing = renderer.snapshot_request;
+            return Some(frame);
+        }
         let job = s.job.as_mut()?;
+        if let Some(costly) = costly {
+            job.noted.effects = costly;
+        }
         // (a part already asked is drawn all the same: the frame that
         // carries it draws the scene, `App::scene_paused`)
         if !job.asked {
             let waited = job.paused.waiting();
             match job.paused.next(Instant::now(), paused, pending, passes) {
                 PausedPart::Draw if waited => {
-                    log::info!("photo: the 3D drawing resumed, drawn from its first part ({pending} textures in view left)");
+                    log::info!(
+                        "photo: the 3D drawing and the textures are back, drawn from its first part ({pending} textures in view left)"
+                    );
                 }
                 PausedPart::Draw => {}
-                PausedPart::Wait => return None,
+                PausedPart::Wait => {
+                    job.note_wait(per_pixel, &s.gpu_cost);
+                    return None;
+                }
                 PausedPart::StartOver => {
                     log::info!(
-                        "photo: the 3D drawing is paused behind, the photo waits for it ({} of {} part(s) drawn, drawn again)",
+                        "photo: the 3D drawing is paused behind or the textures dropped (gaming mode), the photo waits for them ({} of {} part(s) drawn, drawn again)",
                         job.next,
                         job.tiles.len()
                     );
@@ -575,6 +985,8 @@ impl App {
                     job.pixels = Vec::new();
                     job.hold = None;
                     job.context = ContextPass::plan(job.size, job.tiles.len(), occlusion);
+                    job.note_wait(per_pixel, &s.gpu_cost);
+                    job.first = true;
                     return None;
                 }
             }
@@ -583,8 +995,7 @@ impl App {
             if renderer.failed() || renderer.device_lost() {
                 // the frame asked never came back (the render thread is gone)
                 log::warn!("photo: the frame of part {} was not drawn", job.next + 1);
-                s.job = None;
-                s.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+                s.give_up(DrawFailure::Lost);
                 return None;
             }
             // the GPU still had the frame before (the photo quality just
@@ -600,8 +1011,7 @@ impl App {
                     PHOTO_WAIT
                 );
                 renderer.drop_snapshot();
-                s.job = None;
-                s.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+                s.give_up(DrawFailure::Late);
                 return None;
             }
             if job.waited == 0 {
@@ -618,7 +1028,12 @@ impl App {
                 interface: false,
                 huds: false,
                 photo: (width, height),
+                cube: None,
+                id: job.timed(),
             };
+            if !job.asked {
+                job.note_step(crash_photo::Step::Depth, (width, height), per_pixel, &s.gpu_cost);
+            }
             renderer.snapshot_request = Some(spec);
             job.asked = true;
             s.capturing = Some(spec);
@@ -630,6 +1045,7 @@ impl App {
                 scale,
                 look: None,
                 context: aurora_render::PhotoContext::Record,
+                cube_face: false,
             });
         }
         let tile = job.tiles[job.next].draw;
@@ -642,7 +1058,13 @@ impl App {
             interface: job.interface && single,
             huds: job.huds && single,
             photo: job.size,
+            cube: None,
+            id: job.timed(),
         };
+        if !job.asked {
+            let part = crash_photo::Step::Part(job.next as u32 + 1);
+            job.note_step(part, (tile.width, tile.height), per_pixel, &s.gpu_cost);
+        }
         renderer.snapshot_request = Some(spec);
         job.asked = true;
         s.capturing = Some(spec);
@@ -669,13 +1091,17 @@ impl App {
             } else {
                 aurora_render::PhotoContext::None
             },
+            cube_face: false,
         })
     }
 
-    /// The GPU time of a frame just reported, which plans the photo's
-    /// passes (`snapshot::GpuCost`), and the video memory its targets take.
+    /// The GPU time of a frame just reported, as a photo would spend it
+    /// (its traced passes run more rounds), which plans the photo's passes
+    /// (`snapshot::GpuCost`), and the video memory its targets take.
     pub(super) fn photo_gpu_time(&mut self, stats: &aurora_render::RenderStats) {
-        self.snapshots.gpu_cost.note(stats.gpu_ms, stats.gpu_pixels);
+        self.snapshots.gpu_cost.note(stats.gpu_photo_ms, stats.gpu_pixels);
+        crash_photo::measured(stats.gpu_snapshot);
+        self.snapshots.memory_full = stats.video_memory_full;
         if stats.target_bytes_per_pixel.is_some() {
             self.snapshots.target_bytes = stats.target_bytes_per_pixel;
         }
@@ -684,6 +1110,11 @@ impl App {
     /// After a frame was drawn: the part of the photo it carried.
     pub(super) fn photo_drawn(&mut self, renderer: &mut Renderer) {
         let Some(answer) = renderer.snapshot.take() else {
+            return;
+        };
+        // (for a photo drawn again, read before the job is borrowed)
+        let occlusion = self.photo_ambient_occlusion() > 0;
+        let Some(size) = self.snapshots.job.as_ref().map(|job| job.size) else {
             return;
         };
         let Some(job) = self.snapshots.job.as_mut() else {
@@ -707,10 +1138,59 @@ impl App {
             return;
         }
         let pass = job.tiles[job.next];
-        let Some((_, _, pixels)) = answer.filter(|(w, h, _)| (*w, *h) == (pass.draw.width, pass.draw.height)) else {
+        let pass_pixels = u64::from(pass.draw.width) * u64::from(pass.draw.height);
+        let answer = answer.filter(|(w, h, _)| (*w, *h) == (pass.draw.width, pass.draw.height));
+        // a pass the driver ended (the GPU reset under it, past its time
+        // limit) reads back black, its alpha opaque, and one the renderer
+        // could not draw (the video memory refused what it needs) sends no
+        // frame: drawn again from the start in smaller parts, for the rest of
+        // the photo. A black part no larger than the window's frame, which is
+        // drawn every frame, is not split: its black is real (a dark scene, a
+        // look's bars) and kept. A part with no frame is split below the
+        // window's size too (a card over its budget cannot hold the live
+        // frame either), and gives the photo up once the parts are down to
+        // `snapshot::MIN_REFUSED_PIXELS`
+        let overlaid = job.tiles.len() == 1 && (job.interface || job.huds);
+        if snapshot::draw_again(answer.as_ref().map(|(_, _, pixels)| pixels.as_slice()), job.cutout, overlaid)
+            && !renderer.device_lost()
+            && if answer.is_none() {
+                self.snapshots.gpu_cost.refused(pass_pixels)
+            } else {
+                self.snapshots.gpu_cost.failed(pass_pixels, renderer.size())
+            }
+        {
+            let part = (job.next + 1, job.tiles.len());
+            let missing = answer.is_none();
+            let tiles = self.photo_tiles(renderer, size);
+            log::warn!(
+                "photo: part {} of {} ({} x {}) {}: drawn again in {} part(s)",
+                part.0,
+                part.1,
+                pass.draw.width,
+                pass.draw.height,
+                if missing {
+                    "was not drawn"
+                } else {
+                    "came back black (a GPU reset, or a black part)"
+                },
+                tiles.len()
+            );
+            if let Some(job) = self.snapshots.job.as_mut() {
+                job.noted.again += 1;
+                job.restart(tiles, occlusion);
+            }
+            return;
+        }
+        let Some((_, _, pixels)) = answer else {
             log::warn!("photo: part {} of {} not drawn", job.next + 1, job.tiles.len());
-            self.snapshots.job = None;
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+            let why = if renderer.device_lost() {
+                DrawFailure::Lost
+            } else if self.snapshots.memory_full {
+                DrawFailure::Memory
+            } else {
+                DrawFailure::NoPicture
+            };
+            self.snapshots.give_up(why);
             return;
         };
         // the device lost under the pass: nothing it read back is the photo
@@ -720,40 +1200,7 @@ impl App {
                 job.next + 1,
                 job.tiles.len()
             );
-            self.snapshots.job = None;
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
-            return;
-        }
-        // a pass the driver ended (the GPU reset under it, past its time
-        // limit) reads back black, its alpha opaque: drawn again from the
-        // start in smaller parts, for the rest of the photo. A part no
-        // larger than the window's frame, which is drawn every frame, is
-        // black for real (a dark scene, a look's bars): kept. A cut-out
-        // photo is black where nothing is drawn: not checked.
-        if !job.cutout
-            && snapshot::blank(&pixels)
-            && self
-                .snapshots
-                .gpu_cost
-                .failed(u64::from(pass.draw.width) * u64::from(pass.draw.height), renderer.size())
-        {
-            let part = (job.next + 1, job.tiles.len());
-            let size = job.size;
-            let tiles = self.photo_tiles(renderer, size);
-            log::warn!(
-                "photo: part {} of {} ({} x {}) came back black (a GPU reset, or a black part): drawn again in {} part(s)",
-                part.0,
-                part.1,
-                pass.draw.width,
-                pass.draw.height,
-                tiles.len()
-            );
-            if let Some(job) = self.snapshots.job.as_mut() {
-                job.tiles = tiles;
-                job.next = 0;
-                job.pixels = Vec::new();
-                job.hold = None;
-            }
+            self.snapshots.give_up(DrawFailure::Lost);
             return;
         }
         if job.tiles.len() == 1 {
@@ -771,6 +1218,7 @@ impl App {
         let Some(mut job) = self.snapshots.job.take() else {
             return;
         };
+        crash_photo::ended(job.purpose.quiet(), crash_photo::End::Drawn);
         let render_ms = job.started.elapsed().as_millis();
         if !job.purpose.quiet() {
             log::info!(
@@ -876,14 +1324,17 @@ impl App {
             return Some(profile::Web {
                 profile: server.url.clone(),
                 openid: profile::demo::OPENID.into(),
+                openid_host: profile::demo::SIGN_IN_HOST.into(),
                 user_agent,
             });
         }
         let login = self.world.login.as_ref()?;
         let base = profile::grid_web_profile(&self.settings.grid, &login.raw["web_profile_url"].to_string_value())?;
+        let (cookie, raw) = self.media.openid.current()?;
         Some(profile::Web {
             profile: profile::profile_url(&base)?,
-            openid: self.media.openid.raw()?,
+            openid: raw,
+            openid_host: cookie.domain,
             user_agent,
         })
     }
@@ -892,7 +1343,7 @@ impl App {
     pub(super) fn photo_profile_view(&self, window: (u32, u32)) -> ProfileView {
         ProfileView {
             connected: self.demo || self.world.login.is_some(),
-            ready: self.demo || (self.world.login.is_some() && self.media.openid.raw().is_some()),
+            ready: self.demo || (self.world.login.is_some() && self.media.openid.current().is_some()),
             size: self.photo_size(window),
         }
     }
@@ -914,7 +1365,7 @@ impl App {
     /// of the web profile first when it is not known for this login.
     fn photo_post(&mut self, size: (u32, u32), rgba: Vec<u8>, cutout: bool) {
         let Some(web) = self.photo_profile_web() else {
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-profile-not-ready").to_owned(), true));
+            self.snapshots.say(aurora_i18n::tr!("photo-profile-not-ready").to_owned(), true);
             return;
         };
         self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
@@ -977,7 +1428,7 @@ impl App {
         }
         if !aurora_net::postcard::valid_recipients(&self.snapshots.ui.postcard.to) {
             let text = aurora_i18n::tr!("photo-email-bad-recipient");
-            self.snapshots.message = Some((text.to_owned(), true));
+            self.snapshots.say(text.to_owned(), true);
             self.photo_vf_error(text);
             return;
         }
@@ -1030,7 +1481,7 @@ impl App {
     pub(super) fn photo_postcard(&mut self, size: (u32, u32), rgba: Vec<u8>, cutout: bool) {
         let url = self.world.main().and_then(|r| r.caps.get("SendPostcard").cloned());
         if url.is_none() && !self.demo {
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-email-unavailable").to_owned(), true));
+            self.snapshots.say(aurora_i18n::tr!("photo-email-unavailable").to_owned(), true);
             return;
         }
         self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
@@ -1086,7 +1537,7 @@ impl App {
             Ok(()) => {
                 log::info!("photo: postcard sent");
                 s.reel.done(Some(Place::Email), None);
-                s.message = Some((aurora_i18n::tr!("photo-email-sent").to_owned(), false));
+                s.say(aurora_i18n::tr!("photo-email-sent").to_owned(), false);
                 self.photo_review_show();
             }
             Err(e) => {
@@ -1097,7 +1548,7 @@ impl App {
                     aurora_net::postcard::Error::TooBig => aurora_i18n::tr!("photo-email-too-big"),
                     aurora_net::postcard::Error::Failed(_) => aurora_i18n::tr!("photo-email-failed"),
                 };
-                s.message = Some((text.to_owned(), true));
+                s.say(text.to_owned(), true);
                 self.photo_vf_error(text);
             }
         }
@@ -1105,6 +1556,16 @@ impl App {
 
     /// Start a photo of the destination's size.
     pub(super) fn photo_job(&mut self, purpose: Purpose, renderer: &Renderer) {
+        // a 360° capture owns the renderer's snapshot slot and the frozen
+        // world until its panorama is made: a photo would be taken for a face
+        let capturing = self.capture_360.capturing();
+        self.snapshots.clear_message_for_photo(&purpose, capturing);
+        self.snapshots.draw_failures.forget(&purpose);
+        if capturing {
+            self.snapshots.draw_failures.set(purpose, DrawFailure::Busy);
+            log::info!("photo: not started, a 360° capture is under way");
+            return;
+        }
         let window = renderer.size();
         let outfit = purpose.outfit();
         let full = if purpose == (Purpose::Portrait { preview: false }) {
@@ -1165,11 +1626,24 @@ impl App {
         // HUDs or the photo's looks, whatever the Photo window has chosen
         let interface = !outfit && s.interface && snapshot::same_proportions(full, window);
         // (with the ambient occlusion on: GTAO may be forced over its method)
-        let context = ContextPass::plan(size, tiles.len(), self.settings.ssao > 0);
+        let context = ContextPass::plan(size, tiles.len(), self.photo_ambient_occlusion() > 0);
         // (the outfit's photo mode keeps the viewfinder's looks: the
         // square shows them)
         let looks = !outfit || (matches!(purpose, Purpose::Portrait { .. }) && self.outfit_photo_mode());
+        let noted = crash_photo::Photo {
+            size: (size.0 / supersample, size.1 / supersample),
+            supersample,
+            ..self.photo_noted(purpose.noted(), size, renderer)
+        };
+        self.snapshots.jobs += 1;
+        // (a photo takes the place of the preview under way)
+        if let Some(replaced) = &self.snapshots.job {
+            crash_photo::ended(replaced.purpose.quiet(), crash_photo::End::Abandoned);
+        }
         self.snapshots.job = Some(Job {
+            noted,
+            known: false,
+            first: true,
             purpose,
             size,
             tiles,
@@ -1201,6 +1675,58 @@ impl App {
         }
     }
 
+    /// What costs most in a photo, as the crash report's effect words, with
+    /// the upscaler its next step draws with.
+    pub(super) fn photo_costly(&self, renderer: &Renderer) -> String {
+        let drawn = (self.photo_shadow_quality(), self.photo_ambient_occlusion());
+        let dlss = self.settings.dlss && aurora_render::dlss_support() == aurora_render::DlssSupport::Ready;
+        let rr_refused = dlss && aurora_render::dlss_rr_snapshot_refused();
+        let upscaler = photo_upscaler(renderer.dlss_drawing(), rr_refused);
+        // (as many samples as the card has, at most those asked)
+        let msaa = format!("aa-msaa{}", self.msaa_samples(renderer));
+        super::crash_state::effects_drawn(&self.settings, drawn, false, upscaler)
+            .split(',')
+            .map(|word| if word.starts_with("aa-msaa") { msaa.as_str() } else { word })
+            .filter(|word| {
+                ["contact-shadows", "ray-tracing", "rt-", "aa-", "blend-exact"]
+                    .iter()
+                    .any(|start| word.starts_with(start))
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// What a crash report says of a photo about to start, drawn at `size`:
+    /// the free video memory before it, what costs in it. Its step's own
+    /// figures come with each step.
+    pub(super) fn photo_noted(&self, kind: crash_photo::Kind, size: (u32, u32), renderer: &Renderer) -> crash_photo::Photo {
+        let video = renderer.video_memory.read(&renderer.device);
+        crash_photo::Photo {
+            id: crash_photo::new_id(),
+            kind,
+            size,
+            supersample: 1,
+            scale: (snapshot::viewfinder_scale(size, renderer.size(), self.settings.render_scale_percent) * 100.0).round() as u32,
+            parts: 1,
+            step: crash_photo::Step::Part(1),
+            again: 0,
+            pass: size,
+            planned_ms: None,
+            limit_ms: Some(self.photo_pass_ms() as u32),
+            effects: self.photo_costly(renderer),
+            quality: self.settings.photo_held.is_some(),
+            free_mb: video.map(|v| (v.budget as i64 - v.usage as i64) >> 20),
+            need_mb: None,
+        }
+    }
+
+    /// Bytes of video memory a pixel of a photo's pass takes, and what it
+    /// costs the GPU: the figures the photos are planned on.
+    pub(super) fn photo_pixel_cost(&self, renderer: &Renderer) -> (u64, snapshot::GpuCost) {
+        let bytes = snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer));
+        (bytes, self.snapshots.gpu_cost)
+    }
+
     /// The library of the user's 3D tables.
     pub(super) fn photo_luts(&mut self) -> &mut LutLibrary {
         self.snapshots
@@ -1213,21 +1739,19 @@ impl App {
     /// over the photo's frame of the `window` (pixels; `ui::snapshot::fit`),
     /// with the viewfinder's before / after line.
     pub(super) fn live_look(&mut self, window: (u32, u32), focus: Option<f32>) -> Option<aurora_render::looks::PhotoLook> {
-        if !self.panels.snapshot {
-            return None;
-        }
-        let ui = &self.snapshots.ui.looks;
+        let (photo, frame) = self.look_frame(window)?;
+        // the look pointed in the photo window's editor, or in the Director's
+        let ui = match &self.snapshots.ui.looks.hover {
+            None if self.panels.director && self.director.looks.hover.is_some() => &self.director.looks,
+            _ => &self.snapshots.ui.looks,
+        };
         let stack = looks::tried(
             &self.settings.snapshot.looks,
             ui.hover.as_ref().map(|h| h.as_deref()),
-            ui.mode,
-            ui.selected,
+            ui.replace_target(self.settings.snapshot.looks.len()),
         );
         let settings = self.settings.snapshot.look_settings.clone();
         let layers = looks::resolve_stack(&stack, &settings, self.photo_luts());
-        let photo = self.photo_size(window);
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(window.0 as f32, window.1 as f32));
-        let frame = crate::ui::snapshot::fit(screen, photo.0 as f32 / photo.1.max(1) as f32);
         let place = Placement {
             origin: [frame.left(), frame.top()],
             photo,
@@ -1235,6 +1759,107 @@ impl App {
         };
         let compare = self.snapshots.ui.looks.compare.filter(|_| self.viewfinder_on());
         looks::frame_look(&layers, place, compare, false, focus)
+    }
+
+    /// The picture the looks are drawn on in the live view, in a `window`
+    /// of pixels: the photo's size and its frame on screen, or the
+    /// Director's while only its window is open (None: neither).
+    fn look_frame(&self, window: (u32, u32)) -> Option<((u32, u32), egui::Rect)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(window.0 as f32, window.1 as f32));
+        if self.panels.snapshot {
+            let photo = self.photo_size(window);
+            Some((photo, crate::ui::snapshot::fit(screen, photo.0 as f32 / photo.1.max(1) as f32)))
+        } else if self.panels.director {
+            // the Director's Filters tab: the picture it films, between the
+            // bars of its format
+            let aspect = self.director.d.picture_aspect(window.0 as f32 / window.1.max(1) as f32);
+            let frame = crate::ui::snapshot::fit(screen, aspect);
+            Some((
+                (frame.width().round().max(1.0) as u32, frame.height().round().max(1.0) as u32),
+                frame,
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// The photo's looks on a frame of the Director's offline render, the
+    /// whole frame `size` (pixels) its picture.
+    pub(super) fn director_render_look(&mut self, size: (u32, u32)) -> Option<aurora_render::looks::PhotoLook> {
+        let stack = self.settings.snapshot.looks.clone();
+        let settings = self.settings.snapshot.look_settings.clone();
+        let layers = looks::resolve_stack(&stack, &settings, self.photo_luts());
+        let place = Placement {
+            origin: [0.0, 0.0],
+            photo: size,
+            scale: 1.0,
+        };
+        looks::frame_look(&layers, place, None, false, self.snapshots.look_focus)
+    }
+
+    /// The filters catalogue's pictures (`snapshot::look_thumbs`): while its
+    /// tiles show, a still of the photo's frame now and then and one look
+    /// drawn on it a frame, at its settings, the photo's proportions cropped
+    /// to the tiles'.
+    pub(super) fn look_thumbs_request(
+        &mut self,
+        window: (u32, u32),
+        focus: Option<f32>,
+    ) -> Option<aurora_render::look_thumbs::ThumbRequest> {
+        use aurora_render::look_thumbs::{MAX_THUMBS, THUMB_SIZE, still_rect};
+        // the tiles the catalogues drew last frame, the photo window's, the
+        // Director's and the World filters window's (none: none is shown)
+        let mut shown = std::mem::take(&mut self.snapshots.ui.looks.shown);
+        let others = [
+            std::mem::take(&mut self.director.looks.shown),
+            std::mem::take(&mut self.snapshots.world_ui.looks.shown),
+        ];
+        for id in others.into_iter().flatten() {
+            if !shown.contains(&id) {
+                shown.push(id);
+            }
+        }
+        if shown.is_empty() {
+            return None;
+        }
+        // the photo's frame and its looks' settings; with only the World
+        // filters window, the whole 3D view and the world's settings
+        let (photo, frame, settings) = match self.look_frame(window) {
+            Some((photo, frame)) => (photo, frame, &self.settings.snapshot.look_settings),
+            None => (
+                window,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(window.0 as f32, window.1 as f32)),
+                &self.settings.world_look.look_settings,
+            ),
+        };
+        let settings = settings.clone();
+        let edges = [frame.left(), frame.top(), frame.right(), frame.bottom()].map(|v| v.round().max(0.0) as u32);
+        self.snapshots.look_thumbs.source(edges);
+        let now = self.egui_ctx.input(|i| i.time);
+        let plan = self.snapshots.look_thumbs.plan(now, &shown, MAX_THUMBS, &settings);
+        let (w, h) = (window.0.max(1) as f32, window.1.max(1) as f32);
+        let capture = plan
+            .capture
+            .then(|| still_rect([frame.left() / w, frame.top() / h, frame.right() / w, frame.bottom() / h], window));
+        let failed = plan.draw.as_ref().map(|(_, id)| id.clone());
+        let draw = plan.draw.and_then(|(slot, id)| {
+            // the still holds the middle of the photo at the tiles' proportions
+            let want = THUMB_SIZE.0 as f32 / THUMB_SIZE.1 as f32;
+            let (pw, ph) = (photo.0.max(1) as f32, photo.1.max(1) as f32);
+            let crop = if pw / ph > want { (ph * want, ph) } else { (pw, pw / want) };
+            let place = Placement {
+                origin: [0.0, 0.0],
+                photo: (crop.0.round() as u32, crop.1.round() as u32),
+                scale: THUMB_SIZE.0 as f32 / crop.0.max(1.0),
+            };
+            let layers = looks::resolve_stack(&[looks::Layer::new(id)], &settings, self.photo_luts());
+            Some((slot, looks::frame_look(&layers, place, None, false, focus)?))
+        });
+        if let (Some(id), None) = (failed, &draw) {
+            self.snapshots.look_thumbs.failed(&id);
+        }
+        self.snapshots.ui.thumbs = self.snapshots.look_thumbs.slots();
+        Some(aurora_render::look_thumbs::ThumbRequest { capture, draw })
     }
 
     /// How a photo of `size` is drawn (`snapshot::plan`), with the guard
@@ -1249,7 +1874,9 @@ impl App {
             .map_or(0, aurora_render::dof_tile_reach);
         let scale = snapshot::viewfinder_scale(size, renderer.size(), self.settings.render_scale_percent);
         let contact = aurora_render::contact_tile_reach(self.settings.contact_shadows, scale);
+        let soft = aurora_render::soft_shadow_tile_reach(self.settings.soft_shadows);
         let guard = snapshot::TILE_GUARD
+            .max(soft)
             .max(aurora_render::bloom_tile_reach(bloom))
             .max(dof)
             .max(contact);
@@ -1275,18 +1902,23 @@ impl App {
         }
     }
 
+    /// The GPU time a part is planned within (ms).
+    fn photo_pass_ms(&self) -> f32 {
+        let s = &self.settings.snapshot;
+        if s.interface || s.huds {
+            snapshot::OVERLAY_PASS_GPU_MS
+        } else {
+            snapshot::PASS_GPU_MS
+        }
+    }
+
     /// The most pixels drawn in one pass (`snapshot::pass_pixels`): half of
     /// the free video memory, besides what the window's frame holds, and
     /// what the GPU draws within its time (`snapshot::GpuCost`; longer with
     /// the interface or the HUDs, which a photo in parts leaves out), never
     /// fewer than the window's.
     fn photo_max_pixels(&self, renderer: &Renderer) -> u64 {
-        let s = &self.settings.snapshot;
-        let ms = if s.interface || s.huds {
-            snapshot::OVERLAY_PASS_GPU_MS
-        } else {
-            snapshot::PASS_GPU_MS
-        };
+        let ms = self.photo_pass_ms();
         let per_pixel = snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer));
         let free = renderer
             .video_memory
@@ -1297,9 +1929,9 @@ impl App {
 
     /// LLViewerWindow::playSnapshotAnimAndSound: the snapshot animation and
     /// the shutter (UISndSnapshot) as a SoundTrigger, both seen and heard by
-    /// everyone around; "Quiet snapshots" (PlayModeUISndSnapshot, the
+    /// everyone around; "Quiet photos" (PlayModeUISndSnapshot, the
     /// setting off) skips the two.
-    fn photo_shutter(&mut self) {
+    pub(super) fn photo_shutter(&mut self) {
         if !self.settings.snapshot.sound {
             return;
         }
@@ -1338,7 +1970,31 @@ impl App {
     /// A photo is being taken, saved or uploaded.
     pub(super) fn photo_busy(&self) -> bool {
         let s = &self.snapshots;
-        s.saving.is_some() || s.upload.is_some() || s.detail_wait.is_some() || s.job.as_ref().is_some_and(|j| !j.purpose.quiet())
+        s.saving.is_some()
+            || s.upload.is_some()
+            || s.detail_wait.is_some()
+            || s.job.as_ref().is_some_and(|j| !j.purpose.quiet())
+            || self.capture_360.busy()
+    }
+
+    /// A photo is being drawn in parts, waits between them included
+    /// (`FrameParams::photo_job`).
+    pub(super) fn photo_job_open(&self) -> Option<aurora_render::PhotoJob> {
+        let job = self.snapshots.job.as_ref()?;
+        let pixels = |t: &TilePass| u64::from(t.draw.width) * u64::from(t.draw.height);
+        Some(aurora_render::PhotoJob {
+            id: self.snapshots.jobs,
+            // (its context too, from a first frame that only waits: the
+            // photo keeps the pixels it began with)
+            pixels: job.tiles.iter().map(pixels).max().unwrap_or(0).max(job.context.pixels()),
+        })
+    }
+
+    /// Any photo work that still owns the renderer's snapshot slot: a
+    /// part or a preview drawn or awaited, a request out, an answer not yet
+    /// taken (a 360° capture waits for all of it).
+    pub(super) fn photo_work_pending(&self, renderer: &Renderer) -> bool {
+        self.photo_busy() || self.snapshots.job.is_some() || renderer.snapshot_request.is_some() || renderer.snapshot.is_some()
     }
 
     /// Upload prices: the account's benefits (texture_upload_cost, by area
@@ -1363,6 +2019,8 @@ impl App {
         // the largest texture when it was read back): its price follows
         let capture = match &self.snapshots.reel.pending {
             Some((_, (w, h, _))) => (*w, *h),
+            // a 360° panorama is the largest texture the grid takes
+            None if self.snapshots.ui.pano => crate::snapshot::capture_360::INVENTORY_OUTPUT,
             None => self.photo_size(window),
         };
         let texture = inventory::texture_size(capture);
@@ -1398,6 +2056,10 @@ impl App {
         if self.photo_busy() {
             return;
         }
+        if self.snapshots.ui.pano {
+            self.capture_360_shutter(super::capture_360::Shutter::Inventory(cost));
+            return;
+        }
         if let Some(held) = &self.snapshots.held {
             let (size, rgba, cutout) = ((held.width, held.height), held.rgba.clone(), held.cutout);
             self.photo_encode(size, rgba, cost, cutout);
@@ -1410,11 +2072,22 @@ impl App {
     /// upload starts, like saveTexture's playSnapshotAnimAndSound.
     pub(super) fn photo_encode(&mut self, size: (u32, u32), rgba: Vec<u8>, cost: i32, cutout: bool) {
         self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
+        self.photo_encode_texture(size, rgba, cost, false);
+    }
+
+    /// A 360° panorama of the inventory, rolled to its heading: the same
+    /// upload, named for the marker, and not in the photo reel.
+    /// (the panorama is shared with the photo window's picture, not copied)
+    pub(super) fn photo_encode_panorama(&mut self, size: (u32, u32), rgba: std::sync::Arc<Vec<u8>>, cost: i32) {
+        self.photo_encode_texture(size, SharedRgba(rgba), cost, true);
+    }
+
+    fn photo_encode_texture(&mut self, size: (u32, u32), rgba: impl AsRef<[u8]> + Send + 'static, cost: i32, pano: bool) {
         let texture = inventory::texture_size(size);
         let (tx, rx) = crossbeam_channel::bounded(1);
         std::thread::spawn(move || {
             let t0 = Instant::now();
-            let encoded = inventory::encode(size.0, size.1, &rgba, texture);
+            let encoded = inventory::encode(size.0, size.1, rgba.as_ref(), texture);
             if let Ok(data) = &encoded {
                 log::info!(
                     "photo: texture {} x {} encoded in {} ms ({} KB)",
@@ -1426,20 +2099,15 @@ impl App {
             }
             let _ = tx.send(encoded);
         });
-        self.snapshots.upload = Some(Upload::Encoding { rx, cost });
+        self.snapshots.upload = Some(Upload::Encoding { rx, cost, pano });
         self.photo_shutter();
     }
 
     /// The encoded texture: its upload to the Photo Album, named after the
     /// place (LLSnapshotLivePreview::saveTexture).
-    fn photo_upload(&mut self, data: Vec<u8>, cost: i32) {
+    fn photo_upload(&mut self, data: Vec<u8>, cost: i32, pano: bool) {
         let w = &self.world;
-        let maturity = w
-            .main()
-            .and_then(|r| r.info.as_ref())
-            .map(|i| crate::ui::bars::maturity_name(i.sim_access))
-            .unwrap_or("");
-        let place = inventory::location(&w.parcel_name, &w.region_name(), w.agent.position, maturity);
+        let place = photo_place(w);
         // LLAgentUI::buildFullname: the legacy name
         let who = w
             .login
@@ -1452,7 +2120,11 @@ impl App {
         let upload = upload::Request {
             kind: Kind::Snapshot,
             folder,
-            name: inventory::item_name(&place),
+            name: if pano {
+                crate::snapshot::capture_360::item_name(&place)
+            } else {
+                inventory::item_name(&place)
+            },
             description: inventory::item_description(&who, &place),
             // PERM_ALL for the next owner; the group and everyone masks of
             // the uploads (LLFloaterPerms::getGroupPerms("Uploads"))
@@ -1484,9 +2156,9 @@ impl App {
                 self.world.inventory.add_items(vec![item]);
                 // the inventory shows the new photo (upload_done_callback,
                 // openInventoryPanelAndSetSelection)
-                self.panels.inventory = true;
+                crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                 self.inventory_ui.show_original(&self.world.inventory, id);
-                self.snapshots.message = Some((aurora_i18n::tr!("photo-uploaded").to_owned(), false));
+                self.snapshots.say(aurora_i18n::tr!("photo-uploaded").to_owned(), false);
                 self.snapshots.message_item = Some(id);
                 self.snapshots.reel.done(Some(Place::Inventory(id)), None);
                 self.snapshots.message_profile = false;
@@ -1504,7 +2176,7 @@ impl App {
                     other => aurora_i18n::tr!("photo-upload-failed", error = other.to_string()).to_owned(),
                 };
                 self.photo_vf_error(&text);
-                self.snapshots.message = Some((text, true));
+                self.snapshots.say(text, true);
                 self.snapshots.message_item = None;
             }
         }
@@ -1533,12 +2205,15 @@ impl App {
             Ok(()) => {
                 log::info!("photo: posted to the profile feed");
                 s.reel.done(Some(Place::Profile), None);
-                s.message = Some((aurora_i18n::tr!("photo-profile-posted").to_owned(), false));
+                s.say(aurora_i18n::tr!("photo-profile-posted").to_owned(), false);
                 s.message_profile = true;
                 self.photo_review_show();
             }
             Err(e) => {
                 log::warn!("photo: not posted to the profile feed: {e}");
+                // the web profile's session may be the cause: the next post
+                // asks for a new one instead of failing the same way again
+                *s.web_auth.lock() = None;
                 s.reel.done(None, None);
                 // CannotUploadSnapshotWebTooBig when the PNG is over the limit
                 let text = if too_big {
@@ -1546,7 +2221,7 @@ impl App {
                 } else {
                     aurora_i18n::tr!("photo-profile-failed")
                 };
-                s.message = Some((text.to_owned(), true));
+                s.say(text.to_owned(), true);
                 s.message_profile = false;
                 self.photo_vf_error(text);
             }
@@ -1580,24 +2255,42 @@ impl App {
     }
 
     /// Every frame: the saves, thumbnails, dialogs and preview to follow.
-    pub(super) fn photo_update(&mut self, renderer: &Renderer) {
+    pub(super) fn photo_update(&mut self, renderer: &mut Renderer) {
+        // every opening (toolbar, menu, shortcut, Phototools…) draws a fresh
+        // preview, as LLFloaterSnapshot::onOpen's updateSnapshot(true); the
+        // preview's own guards (frozen, viewfinder, 360°) still hold it
+        if just_opened(&mut self.snapshots.was_open, self.panels.snapshot) {
+            self.snapshots.preview_wanted = true;
+        }
         if std::mem::take(&mut self.snapshots.to_disk) {
             self.snapshots.quiet = !self.panels.snapshot;
             self.photo_take(renderer, None);
         }
         self.photo_demo(renderer);
+        self.world_look_demo();
         self.photo_reel_demo(renderer);
         self.photo_luts_update();
         self.photo_quality(renderer);
         self.photo_light();
+        // the photo's shadows and occlusion reach the renderer when they
+        // change (the window opening and closing included), not every frame
+        let drawn = (
+            self.photo_shadow_quality(),
+            self.photo_ambient_occlusion(),
+            snapshot::light::photo_paths(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
+        );
+        if self.snapshots.quality_drawn != Some(drawn) {
+            self.snapshots.quality_drawn = Some(drawn);
+            renderer.apply_settings(self.photo_render_settings());
+        }
         self.photo_free_camera();
         if let Some(t) = self.snapshots.detail_wait {
             let pending = self.scene.textures.pending_in_view();
             let off = self.settings.photo_held.is_none();
             // (no time limit for the pipelines: without them the photo
-            // would not have the quality's MSAA)
+            // would not have the quality's MSAA, nor the shadows it asks)
             let settled = pending == 0 && !self.photo_quality_climbing();
-            if off || ((settled || t.elapsed() >= snapshot::quality::DETAIL_WAIT) && renderer.settings_applied()) {
+            if (off || settled || t.elapsed() >= snapshot::quality::DETAIL_WAIT) && renderer.photo_ready() {
                 log::info!(
                     "photo quality: details loaded in {} ms ({pending} textures left)",
                     t.elapsed().as_millis()
@@ -1609,17 +2302,20 @@ impl App {
             }
         }
         // the texture encoded on its worker: its upload
-        if let Some(Upload::Encoding { rx, cost }) = &self.snapshots.upload
+        if let Some(Upload::Encoding { rx, cost, pano }) = &self.snapshots.upload
             && let Ok(encoded) = rx.try_recv()
         {
-            let cost = *cost;
+            let (cost, pano) = (*cost, *pano);
             match encoded {
-                Ok(data) => self.photo_upload(data, cost),
+                Ok(data) => self.photo_upload(data, cost, pano),
                 Err(e) => {
                     log::warn!("photo: texture not encoded: {e}");
-                    self.snapshots.reel.done(None, None);
+                    if !pano {
+                        self.snapshots.reel.done(None, None);
+                    }
                     self.snapshots.upload = None;
-                    self.snapshots.message = Some((aurora_i18n::tr!("photo-upload-failed", error = e.as_str()).to_owned(), true));
+                    self.snapshots
+                        .say(aurora_i18n::tr!("photo-upload-failed", error = e.as_str()).to_owned(), true);
                 }
             }
         }
@@ -1640,7 +2336,7 @@ impl App {
                         saved.bytes >> 10,
                         saved.millis
                     );
-                    s.message = Some((aurora_i18n::tr!("photo-saved", name = name.as_str()).to_owned(), false));
+                    s.say(aurora_i18n::tr!("photo-saved", name = name.as_str()).to_owned(), false);
                     let (w, h, px) = saved.thumb;
                     let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
                     let tex = self.egui_ctx.load_texture("photo_thumb", image, egui::TextureOptions::LINEAR);
@@ -1668,7 +2364,7 @@ impl App {
                     let text = aurora_i18n::tr!("photo-failed", error = e.as_str()).to_owned();
                     let now = self.egui_ctx.input(|i| i.time);
                     s.vf.say(text.clone(), true, now);
-                    s.message = Some((text, true));
+                    s.say(text, true);
                 }
             }
         }
@@ -1762,7 +2458,8 @@ impl App {
             s.camera_moved = None;
             s.preview_wanted = true;
         }
-        if s.preview_wanted && s.job.is_none() && in_world {
+        // (a 360° panorama has no preview to draw: its picture is the last panorama)
+        if s.preview_wanted && s.job.is_none() && in_world && !self.capture_360.capturing() && !s.ui.pano {
             s.preview_wanted = false;
             s.preview_for = Some(key);
             self.photo_job(Purpose::Preview, renderer);
@@ -1779,17 +2476,19 @@ impl App {
                 self.snapshots.quiet = false;
                 // the photo quality waits for the textures in view to load
                 // at full resolution (photo_update takes it then, or after
-                // quality::DETAIL_WAIT), and for its MSAA, whose pipelines
-                // compile on a worker (#1746)
-                if self.settings.photo_held.is_some()
-                    && !std::mem::take(&mut self.snapshots.detail_ready)
-                    && (self.scene.textures.pending_in_view() > 0 || !renderer.settings_applied() || self.photo_quality_climbing())
-                {
+                // quality::DETAIL_WAIT); every photo waits for the pipelines
+                // its settings compile on a worker: the quality's MSAA
+                // (#1746), and the sun shadows or the traced light the
+                // window's shadow quality turns on (the scene shaders leave
+                // them out while they are off, `ShaderPaths`)
+                let quality =
+                    self.settings.photo_held.is_some() && (self.scene.textures.pending_in_view() > 0 || self.photo_quality_climbing());
+                if !self.snapshots.ui.pano && (quality || !renderer.photo_ready()) && !std::mem::take(&mut self.snapshots.detail_ready) {
                     if self.snapshots.detail_wait.is_none() && !self.photo_busy() {
                         log::info!(
                             "photo quality: waiting for {} textures{}{}",
                             self.scene.textures.pending_in_view(),
-                            if renderer.settings_applied() { "" } else { " and the pipelines" },
+                            if renderer.photo_ready() { "" } else { " and the pipelines" },
                             if self.photo_quality_climbing() {
                                 ", the boost climbing"
                             } else {
@@ -1801,6 +2500,9 @@ impl App {
                     return;
                 }
                 match self.snapshots.ui.destination {
+                    // 360°: the panorama's own capture (Ctrl+` and the reel
+                    // keep taking ordinary photos)
+                    Destination::Disk if self.snapshots.ui.pano => self.capture_360_shutter(super::capture_360::Shutter::Disk(None)),
                     Destination::Disk => self.photo_take(renderer, None),
                     Destination::Inventory => self.photo_to_inventory(renderer),
                     Destination::Profile => self.photo_to_profile(renderer),
@@ -1827,12 +2529,10 @@ impl App {
                     self.settings.save();
                 }
             }
-            Action::PersonalLighting => self.panels.personal_lighting = true,
-            Action::KeepLight => {
-                if self.world.eep.keep_photo() {
-                    self.snapshots.ui.light.env = Default::default();
-                }
+            Action::PersonalLighting => {
+                crate::ui::widgets::open_floater(&self.egui_ctx, "personal_lighting", &mut self.panels.personal_lighting)
             }
+            Action::KeepLight => self.keep_photo_light(),
             Action::Controls => {
                 if !self.panels.camera_controls && !self.panels.movement_controls {
                     self.panels.camera_controls = true;
@@ -1843,7 +2543,7 @@ impl App {
             }
             Action::ShowItem => {
                 if let Some(id) = self.snapshots.message_item {
-                    self.panels.inventory = true;
+                    crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                     self.inventory_ui.show_original(&self.world.inventory, id);
                 }
             }
@@ -1852,6 +2552,7 @@ impl App {
                 let me = self.world.agent_id;
                 self.profile_ui.open(&mut self.world, me);
             }
+            Action::SaveAs if self.snapshots.ui.pano => self.capture_360_ask_path(renderer),
             Action::SaveAs | Action::ChooseFolder => {
                 if self.snapshots.dialog.is_some() {
                     return;
@@ -1893,15 +2594,27 @@ impl App {
                     self.snapshots.preview_wanted = true;
                 }
             }
+            Action::TurnToCamera => self.photo_turn_to_camera(),
             Action::Changed => {
                 self.snapshots.preview_wanted = true;
                 self.settings.save();
             }
             Action::Saved => self.settings.save(),
+            Action::ImportLut | Action::RemoveLut(_) | Action::OpenLutFolder => self.photo_lut_action(action, false),
+            Action::Reel(a) => self.photo_reel_action(a, renderer),
+        }
+    }
+
+    /// The LUTs' actions of the looks editor: import, remove, open their
+    /// folder (the Photo window's, or the Director's Filters tab:
+    /// `director`).
+    pub(super) fn photo_lut_action(&mut self, action: Action, director: bool) {
+        match action {
             Action::ImportLut => {
                 if self.snapshots.lut_import.is_some() {
                     return;
                 }
+                self.snapshots.lut_import_director = director;
                 let dir = self.photo_luts().dir().to_path_buf();
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 std::thread::spawn(move || {
@@ -1919,6 +2632,7 @@ impl App {
                 }
                 let id = format!("{}{name}", looks::LUT);
                 self.settings.snapshot.looks.retain(|l| l.id != id);
+                self.settings.world_look.looks.retain(|l| l.id != id);
                 self.settings.save();
             }
             Action::OpenLutFolder => {
@@ -1926,20 +2640,21 @@ impl App {
                 let _ = std::fs::create_dir_all(&dir);
                 gallery::reveal(&dir, None);
             }
-            Action::Reel(a) => self.photo_reel_action(a, renderer),
+            _ => {}
         }
     }
 
     /// The tables' list for the interface, and an import that came back:
     /// the table chosen and said.
     fn photo_luts_update(&mut self) {
-        if !self.panels.snapshot {
+        // (the world's filters read a table of the library too)
+        if !(self.panels.snapshot || self.panels.director || self.panels.world_look || self.settings.world_look.on) {
             return;
         }
         self.photo_luts().poll();
         for failure in self.photo_luts().take_failures() {
             let text = aurora_i18n::tr!("photo-lut-failed", error = failure);
-            self.snapshots.message = Some((text.clone(), true));
+            self.snapshots.say(text.clone(), true);
             self.photo_vf_error(&text);
         }
         let names = self.photo_luts().names().to_vec();
@@ -1949,6 +2664,7 @@ impl App {
         let Some(rx) = &self.snapshots.lut_import else { return };
         let Ok(result) = rx.try_recv() else { return };
         self.snapshots.lut_import = None;
+        let to_world = std::mem::take(&mut self.snapshots.world_ui.importing);
         let Some(results) = result else { return };
         // the tables kept, the first one chosen; the failures said together
         let mut first = None;
@@ -1974,20 +2690,34 @@ impl App {
                 aurora_i18n::tr!("photo-lut-imported-many", count = count)
             };
             let id = format!("{}{name}", looks::LUT);
-            self.snapshots.ui.looks.pick(&mut self.settings.snapshot, &id);
+            if to_world {
+                let world = &mut self.settings.world_look;
+                self.snapshots.world_ui.looks.pick(
+                    &mut crate::ui::looks_editor::Stack::world(world, &mut self.settings.snapshot.look_favorites),
+                    &id,
+                );
+                world.on = true;
+            } else {
+                let editor = match self.snapshots.lut_import_director {
+                    true => &mut self.director.looks,
+                    false => &mut self.snapshots.ui.looks,
+                };
+                editor.pick(&mut crate::ui::looks_editor::Stack::photo(&mut self.settings.snapshot), &id);
+            }
             self.settings.save();
-            self.snapshots.message = Some((text.clone(), false));
+            self.snapshots.say(text.clone(), false);
             let now = self.egui_ctx.input(|i| i.time);
             self.snapshots.vf.say(text, false, now);
         }
         if !failures.is_empty() {
             let text = aurora_i18n::tr!("photo-lut-failed", error = failures.join("; "));
-            self.snapshots.message = Some((text.clone(), true));
+            self.snapshots.say(text.clone(), true);
             self.photo_vf_error(&text);
         }
     }
 
     /// AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel]
+    /// [:open][:menu][:replace][:folded][:favorites]
     /// [:tab=legacy|aurora|luts][:search=<text>][:set=<n>,<v>,…], with
     /// AURORA_DEMO_SNAPSHOT: the looks stacked in that order (`Sepia`,
     /// `aurora:vhs`, `lut:<file>`, `lut:demo` for a warm table written
@@ -1996,8 +2726,10 @@ impl App {
     /// default), the before / after line in the middle, the viewfinder's
     /// filter panel open on the chosen look's tab or the one given, a
     /// search typed, the chosen Aurora look's settings set (the photo
-    /// window's settings scrolled to the filters). Without it, the
-    /// scenarios start with no look.
+    /// window's settings scrolled to the filters), the cards open to their
+    /// settings, the last card's ⋯ actions shown, Replace on, the catalogue
+    /// folded, the stack's looks starred with the ★ list shown. Without it,
+    /// the scenarios start with no look.
     fn photo_look_demo(&mut self) {
         let value = std::env::var("AURORA_DEMO_PHOTO_LOOK").unwrap_or_default();
         let mut parts: Vec<&str> = value.split('+').collect();
@@ -2029,7 +2761,7 @@ impl App {
         let ui = &mut self.snapshots.ui.looks;
         ui.selected = s.looks.len().saturating_sub(1);
         ui.compare = None;
-        ui.mode = looks::Mode::Replace;
+        ui.replace = false;
         if let Some(layer) = s.looks.last() {
             ui.tab = looks::tab_of(&layer.id);
         }
@@ -2051,6 +2783,20 @@ impl App {
                 }
                 _ => match part {
                     "compare" => ui.compare = Some(0.5),
+                    "replace" => ui.replace = true,
+                    "open" => {
+                        for layer in &s.looks {
+                            ui.open_card(&layer.id);
+                        }
+                    }
+                    "menu" => ui.show_menu(s.looks.len().saturating_sub(1)),
+                    "folded" => ui.folded = true,
+                    "favorites" => {
+                        for layer in &s.looks {
+                            looks::toggle_favorite(&mut s.look_favorites, &layer.id);
+                        }
+                        ui.favorites = true;
+                    }
                     "panel" => {
                         self.snapshots.vf.looks = true;
                         self.snapshots.vf.hinted = true;
@@ -2064,6 +2810,7 @@ impl App {
                 },
             }
         }
+        looks::sanitize(&mut s.looks);
         for layer in &s.looks {
             log::info!("photo look demo: {} at {} %", layer.id, layer.strength);
         }
@@ -2108,6 +2855,9 @@ LUT_3D_SIZE {n}
     /// What the photo is doing, for a progress line: details loading, the
     /// drawing, the save, the upload.
     fn photo_busy_line(&self) -> Option<(f32, String)> {
+        if let Some(line) = self.capture_360.busy_line() {
+            return Some(line);
+        }
         let s = &self.snapshots;
         if let Some(t) = s.detail_wait {
             let wait = snapshot::quality::DETAIL_WAIT.as_secs_f32();
@@ -2242,7 +2992,7 @@ LUT_3D_SIZE {n}
             } else if quality_note {
                 // the photo quality lowered for the video memory: said once
                 let now = ctx.input(|i| i.time);
-                let line = aurora_i18n::tr!("photo-quality-reduced").to_owned();
+                let line = aurora_i18n::tr!("photo-quality-capped").to_owned();
                 self.snapshots.vf.message = Some((line, false, now + 4.0));
             }
             let message = self.snapshots.message.clone();
@@ -2258,6 +3008,7 @@ LUT_3D_SIZE {n}
                 preview: None,
                 busy,
                 message: message.as_ref(),
+                message_seq: self.snapshots.message_seq,
                 last_saved: last_saved.as_deref(),
                 gallery: &gallery,
                 // (the dock has the reel's stack)
@@ -2269,10 +3020,20 @@ LUT_3D_SIZE {n}
                 profile_posted: self.snapshots.message_profile,
                 email,
                 exposure: self.settings.exposure,
+                shadow_quality: self.settings.shadow_quality,
+                ambient_occlusion: self.settings.ssao,
+                quality_boost: self.settings.photo_held.is_some(),
                 hdr: self.settings.hdr_emissive,
+                shadows: self.photo_shadow_view(),
                 env: env_view(&env_ui, &self.world.eep),
                 back_key: self.settings.keybinds.get(crate::keybinds::Action::ResetCamera)[0].clone(),
+                free_refused: self.world.rlva.camera_view_held(),
                 quality_reduced,
+                pano: self.capture_360.shown().map(|shown| crate::ui::snapshot::PanoShown {
+                    image: shown.image.clone(),
+                    yaw: shown.yaw,
+                    serial: shown.serial,
+                }),
             };
             // (under the reel's quick view, nothing of the viewfinder acts:
             // no focus by a click, no shutter)
@@ -2298,7 +3059,9 @@ LUT_3D_SIZE {n}
             let mut state = std::mem::take(&mut self.snapshots.ui);
             let tiles = self.photo_tiles(renderer, photo).len();
             let s = &self.snapshots;
-            let busy = if let Some(t) = s.detail_wait {
+            let busy = if let Some(line) = self.capture_360.busy_line() {
+                Some(line)
+            } else if let Some(t) = s.detail_wait {
                 let wait = snapshot::quality::DETAIL_WAIT.as_secs_f32();
                 Some((
                     (t.elapsed().as_secs_f32() / wait).min(1.0) * 0.5,
@@ -2336,6 +3099,7 @@ LUT_3D_SIZE {n}
                 preview: s.held.as_ref().and_then(|h| h.texture.as_ref()).or(s.preview.as_ref()),
                 busy,
                 message: s.message.as_ref(),
+                message_seq: s.message_seq,
                 last_saved: s.last_saved.as_deref(),
                 gallery: &gallery,
                 reel: (!classic).then(|| s.reel.view(&[], &no_time)),
@@ -2346,10 +3110,20 @@ LUT_3D_SIZE {n}
                 profile_posted: s.message_profile,
                 email,
                 exposure: self.settings.exposure,
+                shadow_quality: self.settings.shadow_quality,
+                ambient_occlusion: self.settings.ssao,
+                quality_boost: self.settings.photo_held.is_some(),
                 hdr: self.settings.hdr_emissive,
+                shadows: self.photo_shadow_view(),
                 env: env_view(&self.env_ui, &self.world.eep),
                 back_key: self.settings.keybinds.get(crate::keybinds::Action::ResetCamera)[0].clone(),
+                free_refused: self.world.rlva.camera_view_held(),
                 quality_reduced,
+                pano: self.capture_360.shown().map(|shown| crate::ui::snapshot::PanoShown {
+                    image: shown.image.clone(),
+                    yaw: shown.yaw,
+                    serial: shown.serial,
+                }),
             };
             let mut open = self.panels.snapshot;
             actions.extend(state.show(
@@ -2380,6 +3154,9 @@ LUT_3D_SIZE {n}
             self.snapshots.reel.quick.close();
         }
         if !self.panels.snapshot {
+            // (a closed window leaves the 360° format, and its panorama is let go)
+            self.snapshots.ui.set_pano(false);
+            self.capture_360.release_shown();
             self.snapshots.quality_ask = false;
             self.snapshots.ui.full_frame = false;
             if self.snapshots.held.take().is_some() {
@@ -2387,6 +3164,15 @@ LUT_3D_SIZE {n}
                 self.snapshots.reel.held = None;
             }
         }
+    }
+
+    /// The frozen photo let go, as "Freeze frame" switched off does.
+    pub(super) fn photo_release_freeze(&mut self) {
+        self.snapshots.ui.freeze = false;
+        self.snapshots.held = None;
+        self.snapshots.held_view = None;
+        self.snapshots.reel.held = None;
+        self.snapshots.preview_wanted = true;
     }
 
     /// The held photo over the world (drawn first, under the windows).
@@ -2404,6 +3190,44 @@ LUT_3D_SIZE {n}
     /// interface.
     pub(super) fn photo_full_frame(&self) -> bool {
         self.panels.snapshot && (self.snapshots.ui.full_frame || self.viewfinder_on())
+    }
+
+    /// Ctrl+Shift+S (Action::PhotoWindow) and the menu's Photo. Port of the
+    /// "Take Snapshot" menu item, `Floater.Show` "snapshot" (menu_viewer.xml),
+    /// and of LLFloaterSnapshot::onOpen (indra/newview/llfloatersnapshot.cpp):
+    /// opens the photo window, or brings an open one forward with a fresh
+    /// preview, and never closes it (#4625); the viewfinder is the exception
+    /// ([`photo_shortcut`]). The toolbar button stays a toggle
+    /// ([`Self::photo_window_toggle`]).
+    pub(super) fn photo_window_shortcut(&mut self) {
+        let style = self.photo_style();
+        match photo_shortcut(self.panels.snapshot, style) {
+            PhotoShortcut::Leave => self.panels.snapshot = false,
+            PhotoShortcut::Show => {
+                let id = photo_window_id(style);
+                if self.panels.snapshot {
+                    crate::ui::widgets::bring_floater_front(&self.egui_ctx, id);
+                } else {
+                    crate::ui::widgets::open_floater(&self.egui_ctx, id, &mut self.panels.snapshot);
+                }
+                // (the viewfinder needs none: its view is live)
+                self.snapshots.preview_wanted = true;
+            }
+        }
+    }
+
+    /// The toolbar's Photo button (the snapshot command, `Floater.Toggle`,
+    /// commands.xml): the window of the chosen style, a minimized one
+    /// expanded.
+    pub(super) fn photo_window_toggle(&mut self) {
+        let id = photo_window_id(self.photo_style());
+        crate::ui::widgets::toggle_floater(&self.egui_ctx, id, &mut self.panels.snapshot);
+    }
+
+    /// The toolbar's 360 button closes the photo window, minimized or not.
+    pub(super) fn photo_window_toggled_off(&mut self) {
+        self.panels.snapshot = false;
+        crate::ui::widgets::closed_by_user(&self.egui_ctx, photo_window_id(self.photo_style()));
     }
 
     /// Escape leaves the full-frame view, then brings the free camera back,
@@ -2452,6 +3276,9 @@ LUT_3D_SIZE {n}
             return true;
         }
         if self.camera.free().is_some() {
+            if crate::snapshot::viewfinder::escape_resets_camera(self.panels.snapshot, self.director.free) {
+                return false;
+            }
             self.snapshots.ui.free.on = false;
             self.photo_free_camera();
             return true;
@@ -2475,7 +3302,14 @@ LUT_3D_SIZE {n}
             // the next opening of the window starts on the avatar
             self.snapshots.ui.free.on = false;
         }
-        let want = self.panels.snapshot && self.snapshots.ui.free.on && self.in_world();
+        // RLVa holds the view: the free camera ends and does not start
+        // (`Rlva::camera_view_held`)
+        if self.world.rlva.camera_view_held() {
+            self.snapshots.ui.free.on = false;
+            self.director.free = false;
+        }
+        // (the Director's window has the same switch, `director.free`)
+        let want = ((self.panels.snapshot && self.snapshots.ui.free.on) || self.director.free) && self.in_world();
         if want && !flying {
             let mouselook = self.camera.mouselook();
             self.camera.start_free(&mut self.world.agent, &self.settings.camera);
@@ -2500,6 +3334,7 @@ LUT_3D_SIZE {n}
     fn photo_free_finish(&mut self) {
         self.snapshots.free_flying = false;
         self.snapshots.ui.free.on = false;
+        self.director.free = false;
         if std::mem::take(&mut self.snapshots.free_opened_controls) {
             self.panels.camera_controls = false;
             self.panels.movement_controls = false;
@@ -2507,21 +3342,31 @@ LUT_3D_SIZE {n}
     }
 
     /// The free camera this frame: the movement keys, the Controls window's
-    /// buttons (`i`, held like the keys) and its joysticks move it, Shift
-    /// faster, Ctrl slower; with collisions it stops short of the objects
-    /// and the ground and slides along them.
+    /// buttons (`i`, held like the keys) and its joysticks move it, and the
+    /// photo viewfinder's pad with them; Shift faster, Ctrl slower; with
+    /// collisions it stops short of the objects and the ground and slides
+    /// along them.
     pub(super) fn photo_free_move(&mut self, i: &crate::agent::MoveInput, dt: f32) {
         use crate::camera::free::{self, FreeMove};
         let Some(mut cam) = self.camera.free().copied() else {
             return;
         };
-        let (stick, look) = self.controls_free;
+        // the pad adds to the joysticks: either one alone, or both pushed
+        // the same way, goes at the full rate
+        let pad = if self.viewfinder_on() {
+            super::viewfinder::free_pad(self.snapshots.vf.pad)
+        } else {
+            Default::default()
+        };
+        let full = egui::Vec2::splat(1.0);
+        let stick = (self.controls_free.0 + pad.fly).clamp(-full, full);
+        let look = (self.controls_free.1 + pad.look).clamp(-full, full);
         let axis = |pos: bool, neg: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
         let m = FreeMove {
             forward: axis(i.forward, i.back) + stick.y,
             // the turn keys slide: the free camera turns with the mouse
             left: axis(i.turn_left || i.strafe_left, i.turn_right || i.strafe_right) - stick.x,
-            up: axis(i.up, i.down) + self.snapshots.vf_free_up,
+            up: axis(i.up, i.down) + pad.rise,
             fast: self.shift,
             slow: self.ctrl,
         };
@@ -2547,7 +3392,7 @@ LUT_3D_SIZE {n}
         use crate::camera::free::{CLEARANCE, collide};
         let (world, scene) = (&self.world, &self.scene);
         let moved = collide(from, delta, |at, dir, length| {
-            let (hit, _) = scene.selection_pick(world, Some((at, dir)), None, true, false, length);
+            let hit = scene.photo_probe(world, (at, dir), length);
             let mut room = hit.map_or(length, |p| (p - at).dot(dir).clamp(0.0, length));
             if dir.z < 0.0
                 && let Some(land) = world.ground_height(at)
@@ -2567,8 +3412,21 @@ LUT_3D_SIZE {n}
     /// The photo's quick light (`snapshot::light`) while the window is open;
     /// the user's own as soon as it closes.
     fn photo_light(&mut self) {
+        // the Director's keyframes give the sun while its track plays: over
+        // the photo's own light, on the local environment alone
+        if let Some(sun) = self.director_sun() {
+            let under = if self.panels.snapshot {
+                self.snapshots.ui.light.env
+            } else {
+                crate::world::eep_photo::PhotoChoice::default()
+            };
+            self.world
+                .eep
+                .set_photo(crate::world::eep_photo::PhotoChoice { sun: Some(sun), ..under });
+            return;
+        }
         if !self.panels.snapshot {
-            self.snapshots.ui.light = snapshot::light::PhotoLight::default();
+            self.snapshots.ui.light = self.snapshots.ui.light.closed();
             // the outfit's auto portrait in its studio light
             if let Some(studio) = self.outfit_portrait_light() {
                 self.world.eep.set_photo(studio);
@@ -2588,6 +3446,15 @@ LUT_3D_SIZE {n}
         self.scene.attached_lights = light.attached_lights;
     }
 
+    /// "Keep this light" (the photo window's button and Phototools'
+    /// banner): the photo's environment becomes the user's own, and only it
+    /// (`EnvSelector::keep_photo`).
+    pub(super) fn keep_photo_light(&mut self) {
+        if self.world.eep.keep_photo() {
+            self.snapshots.ui.light.env = Default::default();
+        }
+    }
+
     /// The lists of the Light section load like the environment window's.
     fn photo_env_lists(&mut self, ctx: &egui::Context) {
         if !self.env_scan {
@@ -2597,12 +3464,45 @@ LUT_3D_SIZE {n}
         self.env_ui.refresh(ctx, &self.world.inventory);
     }
 
+    /// The shadow quality the world is drawn with (`snapshot::light`).
+    pub(super) fn photo_shadow_quality(&self) -> u8 {
+        snapshot::light::drawn_levels(&self.settings, &self.snapshots.ui.light, self.panels.snapshot).0
+    }
+
+    /// The ambient occlusion the world is drawn with (`snapshot::light`).
+    pub(super) fn photo_ambient_occlusion(&self) -> u8 {
+        snapshot::light::drawn_levels(&self.settings, &self.snapshots.ui.light, self.panels.snapshot).1
+    }
+
+    /// The render settings with the photo's levels (`snapshot::light::render_settings`).
+    pub(super) fn photo_render_settings(&self) -> aurora_render::RenderSettings {
+        snapshot::light::render_settings(&self.settings, &self.snapshots.ui.light, self.panels.snapshot)
+    }
+
     /// The exposure the frame is drawn with: the photo's, else Preferences'.
     pub(super) fn photo_exposure(&self) -> f32 {
         self.snapshots.ui.light.exposure.unwrap_or(self.settings.exposure)
     }
 
-    /// The photo's light holds the clouds still.
+    /// The sun's shadows the frame is drawn with (softness, intensity): the
+    /// photo's while its window is open, else Preferences'.
+    pub(super) fn photo_shadows(&self) -> (f32, f32) {
+        snapshot::light::drawn_shadows(&self.settings, &self.snapshots.ui.light, self.panels.snapshot)
+    }
+
+    /// Preferences' shadow values and the soft shadows' state, for the
+    /// Light section's rows.
+    fn photo_shadow_view(&self) -> crate::ui::snapshot::ShadowView {
+        crate::ui::snapshot::ShadowView {
+            softness: self.settings.shadow_softness,
+            intensity: self.settings.shadow_intensity,
+            soft: self.settings.soft_shadows,
+        }
+    }
+
+    /// The clouds are held still: a switch of the session (never saved)
+    /// shared by the photo window and Phototools, kept when the photo
+    /// window closes (`PhotoLight::closed`).
     pub(super) fn photo_clouds_paused(&self) -> bool {
         self.snapshots.ui.light.clouds_paused
     }
@@ -2617,6 +3517,10 @@ LUT_3D_SIZE {n}
             self.settings.snapshot.quality = false;
             self.snapshots.quality_ask = true;
         }
+        let now = Instant::now();
+        if self.photo_targets_small() {
+            self.snapshots.targets_small_at = Some(now);
+        }
         let want = self.panels.snapshot && self.settings.snapshot.quality;
         match (&self.settings.photo_held, want) {
             (None, true) => {
@@ -2628,7 +3532,12 @@ LUT_3D_SIZE {n}
                 // with room for what the estimate leaves out: the whole
                 // boost is never drawn first on a card short of it, it
                 // climbs there a step at a time (`photo_quality_fit`)
-                let plan = self.photo_quality_plan(renderer, held.user(), None, false);
+                // (with the 3D targets small, or just back, their figures
+                // show room that is not there: from the user's own
+                // settings, climbing once the targets are back,
+                // `quality_start`)
+                let start = quality_start(self.snapshots.targets_small_at.map(|at| now.duration_since(at)));
+                let plan = self.photo_quality_plan(renderer, held.user(), start, false);
                 if plan.reduced() {
                     held.retarget(&mut self.settings, plan.values);
                 }
@@ -2649,12 +3558,12 @@ LUT_3D_SIZE {n}
                 if plan.reduced() {
                     self.photo_quality_log(renderer, &plan);
                 }
-                let now = Instant::now();
                 self.snapshots.fit = Some(QualityFit {
                     step: plan.step,
                     checked: now,
                     changed: now,
                     climbing: plan.reduced(),
+                    held_start: start.is_some(),
                 });
                 // (said once the climb stops short of the whole boost)
                 self.snapshots.fit_note = false;
@@ -2717,8 +3626,22 @@ LUT_3D_SIZE {n}
 
     /// The photo quality still climbing towards the whole boost: a photo
     /// taken now waits for it (with the details, quality::DETAIL_WAIT).
+    /// Not while the drawing is paused: the climb waits for it to resume
+    /// (`quality_may_raise`), the photo does not. A rebuild the video
+    /// memory refused is still waited for, paused or not: the photo would
+    /// be drawn while the targets are a pixel.
     fn photo_quality_climbing(&self) -> bool {
-        self.settings.photo_held.is_some() && self.snapshots.fit.as_ref().is_some_and(|f| f.climbing)
+        self.settings.photo_held.is_some()
+            && self.snapshots.fit.as_ref().is_some_and(|f| f.climbing)
+            && (!self.drawing_paused() || self.last_render.video_memory_full)
+    }
+
+    /// The 3D targets are not full size: the drawing paused
+    /// (`App::drawing_paused`, a sixteenth of the window on each side) or
+    /// their rebuild refused by the video memory (a pixel, made again on a
+    /// backoff). The driver's figures then show room that is not there.
+    fn photo_targets_small(&self) -> bool {
+        self.drawing_paused() || self.last_render.video_memory_full
     }
 
     /// The photo quality follows the video memory while it is on (the
@@ -2728,7 +3651,8 @@ LUT_3D_SIZE {n}
     /// photo is drawn: its passes keep the targets they started with.
     fn photo_quality_fit(&mut self, renderer: &Renderer, held: &mut snapshot::quality::Held) {
         let now = Instant::now();
-        let Some(fit) = &self.snapshots.fit else {
+        let since_small = self.snapshots.targets_small_at.map(|at| now.duration_since(at));
+        let Some(fit) = &mut self.snapshots.fit else {
             return;
         };
         if self.snapshots.job.is_some() || now.duration_since(fit.checked) < FIT_EVERY || now.duration_since(fit.changed) < FIT_SETTLE {
@@ -2736,28 +3660,43 @@ LUT_3D_SIZE {n}
         }
         // climbing, the next step once this one settled; then only with
         // time between; never before the renderer has the step's targets,
-        // which the readings must hold
+        // which the readings must hold, nor on the readings of small 3D
+        // targets (`quality_may_raise`)
         let wait = if fit.climbing { FIT_SETTLE } else { FIT_RAISE_AFTER };
-        let (current, may_raise) = (fit.step, now.duration_since(fit.changed) >= wait && renderer.settings_applied());
-        let plan = self.photo_quality_plan(renderer, held.user(), Some(current), may_raise);
+        let may_raise = quality_may_raise(now.duration_since(fit.changed), since_small, wait) && renderer.photo_ready();
+        let current = fit.step;
+        let from = quality_fit_from(current, fit.held_start, may_raise);
+        let plan = self.photo_quality_plan(renderer, held.user(), from, may_raise);
         let Some(fit) = &mut self.snapshots.fit else {
             return;
         };
         fit.checked = now;
-        if plan.step == current {
-            if fit.climbing && may_raise {
+        let next = quality_fit_reading(current, plan.step, fit.climbing, fit.held_start, from.is_none(), may_raise);
+        (fit.climbing, fit.held_start) = (next.climbing, next.held_start);
+        if next.step == current {
+            if next.climbed {
                 // no room for the next step: the climb ends here
-                fit.climbing = false;
                 self.snapshots.fit_note = current > 0;
                 log::info!("photo quality: climbed to step {current} of {}", plan.steps - 1);
                 self.photo_quality_log(renderer, &plan);
             }
+            // The step held, but the user's values may have changed
+            // meanwhile (a blend order switched in Preferences): the plan
+            // is rebuilt from them, so its values must be reconciled even
+            // at the same step, or a change that only alters the boost's
+            // anti-aliasing (the exact order keeping the user's, the sorted
+            // order taking MSAA 8x) never reaches the settings. `retarget`
+            // keeps the settings the user changed themselves.
+            let before = crate::graphics_presets::Values::read(&self.settings);
+            held.retarget(&mut self.settings, plan.values);
+            if crate::graphics_presets::Values::read(&self.settings) != before {
+                self.snapshots.settings_changed = true;
+            }
             return;
         }
-        let lowered = plan.step > current;
-        fit.step = plan.step;
+        let lowered = next.step > current;
+        fit.step = next.step;
         fit.changed = now;
-        fit.climbing &= !lowered && plan.step > 0;
         held.retarget(&mut self.settings, plan.values);
         self.snapshots.settings_changed = true;
         self.snapshots.fit_note |= lowered;
@@ -2786,6 +3725,7 @@ LUT_3D_SIZE {n}
             max_samples: renderer.msaa_supported().iter().copied().filter(|&n| n <= 8).max().unwrap_or(1),
             // (the renderer's measure, else the photo plan's fallback)
             target_bytes: snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, samples) - snapshot::PASS_OUTPUT_BYTES,
+            wide_normals: self.settings.normals_high(),
         };
         let memory = self.photo_memory(renderer);
         snapshot::quality::plan(memory, user, screen, current, may_raise)
@@ -2964,6 +3904,10 @@ LUT_3D_SIZE {n}
             };
             self.snapshots.demo = Some(DemoPhoto {
                 frame,
+                every: std::env::var("AURORA_DEMO_SNAPSHOT_EVERY")
+                    .ok()
+                    .and_then(|v| v.trim().parse().ok())
+                    .filter(|every| *every > 0),
                 save,
                 full_frame: kind.starts_with("full"),
                 aspect,
@@ -3076,7 +4020,7 @@ LUT_3D_SIZE {n}
                 vf.drawer = v.drawer;
                 vf.light = v.light;
                 vf.hinted = v.menu || v.help || v.drawer || vf.looks || v.light;
-                if v.poser && self.ik_editor.toggle_poser() {
+                if v.poser && self.ik_editor.toggle_poser(&self.egui_ctx) {
                     // the window in its mode (the compact one by default)
                     let window = self.ik_editor.poser_window(&self.settings.poser);
                     crate::ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
@@ -3119,7 +4063,10 @@ LUT_3D_SIZE {n}
             }
             return;
         }
-        if self.frame_count == demo.frame
+        let again = demo
+            .every
+            .is_some_and(|every| self.frame_count > demo.frame && (self.frame_count - demo.frame).is_multiple_of(every));
+        if (self.frame_count == demo.frame || again)
             && let Some((size, format, folder)) = demo.save.clone()
         {
             let s = &mut self.settings.snapshot;
@@ -3136,8 +4083,34 @@ LUT_3D_SIZE {n}
     }
 }
 
+/// LLAgentUI::buildLocationString(LOCATION_FORMAT_FULL), the place a photo
+/// is named after (LLSnapshotLivePreview::saveTexture): under RLVa
+/// `@showloc` "(Hidden parcel), (Hidden region) - Maturity", no position
+/// (the restriction turns FULL into LOCATION_FORMAT_NO_COORDS,
+/// indra/newview/llagentui.cpp).
+pub(crate) fn photo_place(w: &crate::world::World) -> String {
+    let maturity = w
+        .main()
+        .and_then(|r| r.info.as_ref())
+        .map(|i| crate::ui::bars::maturity_name(i.sim_access))
+        .unwrap_or("");
+    if w.rlva.has("showloc") {
+        let mut s = format!(
+            "{}, {}",
+            aurora_i18n::tr!("rlva-hidden-parcel"),
+            aurora_i18n::tr!("rlva-hidden-region")
+        );
+        if !maturity.is_empty() {
+            s.push_str(" - ");
+            s.push_str(maturity);
+        }
+        return s;
+    }
+    inventory::location(&w.parcel_name, &w.region_name(), w.agent.position, maturity)
+}
+
 /// The Light section's view of the environment beneath the photo's.
-fn env_view<'a>(
+pub(super) fn env_view<'a>(
     env_ui: &'a crate::ui::environment::EnvironmentUi,
     eep: &crate::world::eep_env::EnvSelector,
 ) -> crate::ui::snapshot::EnvView<'a> {
@@ -3149,5 +4122,336 @@ fn env_view<'a>(
         sun: crate::ui::environment::azimuth_elevation(sun),
         locked: eep.rlva_locked,
         loading: eep.photo_loading(),
+    }
+}
+
+/// What Ctrl+Shift+S does to the photo mode ([`App::photo_window_shortcut`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PhotoShortcut {
+    /// Open the window, or bring it forward with a fresh preview.
+    Show,
+    /// Leave the viewfinder.
+    Leave,
+}
+
+/// The Legacy and Panel windows only open, as the Legacy Viewer's
+/// `Floater.Show`. The viewfinder (the Aurora style) is a full-screen mode
+/// with a live view and no preview to refresh: the key that entered it
+/// leaves it, as M does mouselook.
+fn photo_shortcut(open: bool, style: crate::settings::PhotoWindowStyle) -> PhotoShortcut {
+    if open && style == crate::settings::PhotoWindowStyle::Aurora {
+        PhotoShortcut::Leave
+    } else {
+        PhotoShortcut::Show
+    }
+}
+
+/// Whether "Freeze the world" stays on this frame: only while the Photo or
+/// Director window is open in-world, and never through a teleport.
+/// LLAgent::setTeleportState (indra/newview/llagent.cpp, originally LGPL
+/// 2.1) hides the snapshot floater when a teleport starts or moves on while
+/// FreezeTime is on, and hiding it sets FreezeTime off
+/// (LLFloaterSnapshotBase::onClose, indra/newview/llfloatersnapshot.cpp,
+/// originally LGPL 2.1): Firestorm never arrives frozen. Here the switch
+/// alone goes off and the windows stay open; our frozen avatar would
+/// otherwise stay held where it left.
+fn freeze_world_kept(window_open: bool, in_world: bool, teleport: bool) -> bool {
+    window_open && in_world && !teleport
+}
+
+/// `open` rose since the last frame; `was` follows it.
+fn just_opened(was: &mut bool, open: bool) -> bool {
+    let opened = open && !*was;
+    *was = open;
+    opened
+}
+
+/// The floater of a photo window style: the Legacy one has its own.
+fn photo_window_id(style: crate::settings::PhotoWindowStyle) -> &'static str {
+    if style == crate::settings::PhotoWindowStyle::Legacy {
+        crate::ui::snapshot::CLASSIC_WINDOW
+    } else {
+        crate::ui::snapshot::WINDOW
+    }
+}
+
+/// A picture shared with another reader (the photo window's panorama),
+/// handed to the texture encoder without a copy.
+struct SharedRgba(std::sync::Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedRgba {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::PhotoWindowStyle;
+
+    #[test]
+    fn a_photo_is_told_with_what_draws_it_not_the_view() {
+        use aurora_render::DlssDrawing::{Dlaa, Dlss, MetalFx, Rr};
+        assert_eq!(photo_upscaler(None, false), None);
+        assert_eq!(photo_upscaler(Some(Dlss), false), Some(Dlaa));
+        assert_eq!(photo_upscaler(Some(Rr), false), Some(Rr));
+        assert_eq!(photo_upscaler(Some(Rr), true), Some(Dlaa));
+        assert_eq!(photo_upscaler(None, true), Some(Dlaa), "after the frame it was refused in");
+        assert_eq!(photo_upscaler(Some(MetalFx), false), None);
+    }
+
+    /// An outfit's picture that failed keeps its reason through a portrait's
+    /// shutter and a portrait that fails after it; previews keep none.
+    #[test]
+    fn the_same_message_said_again_is_a_new_one() {
+        // (a long error scrolls from its top each time it is said)
+        let mut s = Snapshots::default();
+        s.say("no LUT".to_owned(), true);
+        let first = s.message_seq;
+        s.say("no LUT".to_owned(), true);
+        assert_ne!(s.message_seq, first);
+        assert_eq!(s.message, Some(("no LUT".to_owned(), true)));
+    }
+
+    /// A real new photo drops the previous outcome's line, so a stale failure
+    /// is not shown as if it were the new photo's (#6530). A quiet preview or
+    /// a request rejected by a 360° capture leaves the current line alone.
+    #[test]
+    fn only_a_real_new_photo_drops_the_previous_outcome() {
+        let mut s = Snapshots::default();
+        s.say("Could not draw the photo.".to_owned(), true);
+        assert!(s.message.is_some());
+        s.clear_message_for_photo(&Purpose::Preview, false);
+        assert!(s.message.is_some(), "an automatic preview must not erase a failure");
+        s.clear_message_for_photo(&Purpose::Save(None), true);
+        assert!(s.message.is_some(), "a rejected 360° request is not a new photo");
+        s.clear_message_for_photo(&Purpose::Save(None), false);
+        assert_eq!(s.message, None);
+
+        // the viewfinder's copy of the same outcome goes with it
+        let mut s = Snapshots::default();
+        s.say("Could not draw the photo.".to_owned(), true);
+        s.vf.say("Could not draw the photo.".to_owned(), true, 0.0);
+        s.clear_message_for_photo(&Purpose::Save(None), false);
+        assert_eq!(s.message, None);
+        assert_eq!(s.vf.message, None, "the mirrored viewfinder line is dropped too");
+        // a different viewfinder line is left alone
+        let mut s = Snapshots::default();
+        s.say("Could not draw the photo.".to_owned(), true);
+        s.vf.say("Shutter set.".to_owned(), false, 0.0);
+        s.clear_message_for_photo(&Purpose::Save(None), false);
+        assert_eq!(s.message, None);
+        assert!(s.vf.message.is_some(), "an unrelated viewfinder line stays");
+    }
+
+    #[test]
+    fn failure_reasons_stay_with_their_request() {
+        let outfit = Purpose::Outfit(Uuid::from_u128(1));
+        let portrait = Purpose::Portrait { preview: false };
+        let mut s = Snapshots::default();
+        s.draw_failures.set(outfit.clone(), DrawFailure::Memory);
+        s.forget_portrait_failure();
+        assert_eq!(s.draw_failures.of(&outfit), Some(DrawFailure::Memory));
+        s.draw_failures.set(portrait.clone(), DrawFailure::Lost);
+        assert_eq!(s.draw_failures.of(&outfit), Some(DrawFailure::Memory));
+        assert_eq!(s.failure_message(&outfit), DrawFailure::Memory.message());
+        assert_eq!(s.late_shot_message(), DrawFailure::Lost.message());
+        s.forget_portrait_failure();
+        assert_eq!(s.late_shot_message(), DrawFailure::Late.message());
+        assert_eq!(
+            s.failure_message(&Purpose::Outfit(Uuid::from_u128(2))),
+            DrawFailure::NoPicture.message()
+        );
+        s.draw_failures.set(Purpose::Preview, DrawFailure::Busy);
+        assert_eq!(s.draw_failures.of(&Purpose::Preview), None);
+        for i in 0..Failures::KEPT as u128 {
+            s.draw_failures.set(Purpose::Outfit(Uuid::from_u128(10 + i)), DrawFailure::Late);
+        }
+        assert_eq!(s.draw_failures.of(&outfit), None, "only the last few are kept");
+        s.draw_failures.set(portrait.clone(), DrawFailure::Memory);
+        for i in 0..=Failures::KEPT as u128 {
+            s.draw_failures.set(Purpose::Outfit(Uuid::from_u128(20 + i)), DrawFailure::Late);
+        }
+        assert_eq!(
+            s.late_shot_message(),
+            DrawFailure::Memory.message(),
+            "the portrait's waits for its batch"
+        );
+        assert_eq!(s.draw_failures.of(&Purpose::Outfit(Uuid::from_u128(20))), None);
+        assert_eq!(
+            s.draw_failures.of(&Purpose::Outfit(Uuid::from_u128(20 + Failures::KEPT as u128))),
+            Some(DrawFailure::Late)
+        );
+    }
+
+    /// Ctrl+Shift+S opens the windowed photo styles and keeps them open
+    /// (#4625); only the viewfinder is left by it.
+    #[test]
+    fn photo_shortcut_opens_and_never_closes_a_photo_window() {
+        for style in [PhotoWindowStyle::Legacy, PhotoWindowStyle::Panel, PhotoWindowStyle::Aurora] {
+            assert_eq!(photo_shortcut(false, style), PhotoShortcut::Show, "{style:?} closed");
+        }
+        assert_eq!(photo_shortcut(true, PhotoWindowStyle::Legacy), PhotoShortcut::Show);
+        assert_eq!(photo_shortcut(true, PhotoWindowStyle::Panel), PhotoShortcut::Show);
+        assert_eq!(photo_shortcut(true, PhotoWindowStyle::Aurora), PhotoShortcut::Leave);
+    }
+
+    /// "Freeze the world" holds only while the Photo or Director window is
+    /// open in-world, and a teleport switches it off (LLAgent::
+    /// setTeleportState hides the snapshot floater while FreezeTime is on).
+    #[test]
+    fn a_teleport_switches_the_frozen_world_off() {
+        assert!(freeze_world_kept(true, true, false));
+        assert!(!freeze_world_kept(true, true, true), "teleport");
+        assert!(!freeze_world_kept(false, true, false), "windows closed");
+        assert!(!freeze_world_kept(true, false, false), "not in-world");
+    }
+
+    /// Only the frame the window opens asks a preview (#4625: the toolbar's
+    /// opening refreshes it too).
+    #[test]
+    fn photo_window_opening_is_seen_once() {
+        let mut was = false;
+        assert!(!just_opened(&mut was, false));
+        assert!(just_opened(&mut was, true));
+        assert!(!just_opened(&mut was, true), "still open");
+        assert!(!just_opened(&mut was, false));
+        assert!(just_opened(&mut was, true), "opened again");
+    }
+
+    /// The Legacy style's window is its own floater: the toolbar and the
+    /// shortcut expand that one when it is minimized.
+    #[test]
+    fn photo_window_id_follows_the_style() {
+        assert_eq!(photo_window_id(PhotoWindowStyle::Legacy), crate::ui::snapshot::CLASSIC_WINDOW);
+        assert_eq!(photo_window_id(PhotoWindowStyle::Panel), crate::ui::snapshot::WINDOW);
+        assert_eq!(photo_window_id(PhotoWindowStyle::Aurora), crate::ui::snapshot::WINDOW);
+    }
+
+    /// The photo quality never climbs on the figures of small 3D targets (a
+    /// paused drawing, a rebuild refused), nor on the first ones after
+    /// them: a step up waits FIT_RAISE_AFTER after they were last small,
+    /// climbing or not; the step timer still applies.
+    #[test]
+    fn photo_quality_never_raises_on_small_targets() {
+        let s = Duration::from_secs;
+        assert!(quality_may_raise(FIT_SETTLE, None, FIT_SETTLE), "never small: climbs on its timer");
+        assert!(!quality_may_raise(s(30), Some(Duration::ZERO), FIT_SETTLE), "small now");
+        assert!(!quality_may_raise(s(30), Some(Duration::from_millis(300)), FIT_SETTLE), "just back");
+        assert!(!quality_may_raise(s(30), Some(s(3)), FIT_SETTLE), "climbing: still the longer wait");
+        assert!(quality_may_raise(s(30), Some(FIT_RAISE_AFTER), FIT_SETTLE), "settled after them");
+        assert!(!quality_may_raise(s(1), None, FIT_SETTLE), "too soon after a step");
+    }
+
+    /// Turned on while the 3D targets are small, or within FIT_RAISE_AFTER
+    /// of them, the photo quality starts from the user's own settings
+    /// whatever room the figures show; otherwise from what they allow.
+    #[test]
+    fn photo_quality_turned_on_on_small_targets_starts_from_the_users_settings() {
+        assert_eq!(quality_start(None), None, "never small: from the figures");
+        assert_eq!(quality_start(Some(Duration::ZERO)), Some(usize::MAX), "small now");
+        assert_eq!(
+            quality_start(Some(Duration::from_millis(300))),
+            Some(usize::MAX),
+            "the first frames after a pause"
+        );
+        assert_eq!(quality_start(Some(FIT_RAISE_AFTER)), None, "back long enough");
+        let room = snapshot::quality::Memory {
+            budget: 32 << 30,
+            usage: 1 << 30,
+            pressure: 0,
+        };
+        let costs = [3 << 30, 2 << 30, 1 << 30, 0];
+        let made = |_: usize, _: usize| 0;
+        let step = |since| snapshot::quality::choose(Some(room), &costs, made, quality_start(since), false);
+        assert_eq!(step(None), 0, "full size: the whole boost");
+        assert_eq!(step(Some(Duration::ZERO)), 3, "small: the user's own");
+    }
+
+    /// Readings of the photo quality as `photo_quality_fit` makes them, on
+    /// fixed figures: the user's own settings take `base`, the step held its
+    /// cost on top; each entry of `allowed` is a reading, allowed to raise
+    /// or not. Gives the step each reading started from and what it left.
+    fn fit_readings(base: u64, costs: &[u64], held_start: bool, allowed: &[bool]) -> Vec<(Option<usize>, FitReading)> {
+        let last = costs.len() - 1;
+        let mut r = FitReading {
+            step: last,
+            climbing: true,
+            held_start,
+            climbed: false,
+        };
+        let mut out = Vec::new();
+        for &may_raise in allowed {
+            let memory = snapshot::quality::Memory {
+                budget: 32 << 30,
+                usage: base + costs[r.step],
+                pressure: 0,
+            };
+            let from = quality_fit_from(r.step, r.held_start, may_raise);
+            let planned = snapshot::quality::choose(Some(memory), costs, |_, _| 0, from, may_raise);
+            r = quality_fit_reading(r.step, planned, r.climbing, r.held_start, from.is_none(), may_raise);
+            out.push((from, r));
+        }
+        out
+    }
+
+    /// Came on held back, the first reading allowed to raise plans afresh
+    /// (the whole boost at once where there is room), once; a fresh plan
+    /// that finds no room at a turn-on's doubled cost does not end the
+    /// climb, the next reading tries the one step; a change of step ends
+    /// the fresh plan; a normal climb ends where no step up fits.
+    #[test]
+    fn photo_quality_held_back_plans_afresh_once_allowed_to_raise() {
+        const GB: u64 = 1 << 30;
+        let costs = [3 * GB, 2 * GB, GB, 0];
+        // room for everything
+        let r = fit_readings(GB, &costs, true, &[false, false, true, true]);
+        assert_eq!((r[0].0, r[1].0), (Some(3), Some(3)), "held: from the step held");
+        assert!(r[1].1.held_start && r[1].1.climbing, "held: still to plan afresh");
+        assert_eq!(r[2].0, None, "allowed: planned afresh");
+        assert_eq!(r[2].1.step, 0, "the whole boost at once");
+        assert!(!r[2].1.held_start && !r[2].1.climbing);
+        assert_eq!(r[3].0, Some(0), "afresh only once");
+        // a normal climb on the same figures: one step
+        assert_eq!(fit_readings(GB, &costs, false, &[true])[0].1.step, 2);
+        // a card with room for the next step at its cost, not at the doubled
+        // cost of a turn-on (budget 32 GB: 3.2 GB kept free, 3 GB of room; a
+        // step up needs its cost and 1.6 GB more, the step up costs 1 GB)
+        let tight = 32 * GB - 16 * GB / 5 - 3 * GB;
+        let memory = snapshot::quality::Memory {
+            budget: 32 << 30,
+            usage: tight,
+            pressure: 0,
+        };
+        assert_eq!(
+            snapshot::quality::choose(Some(memory), &costs, |_, _| 0, None, true),
+            3,
+            "afresh: no room"
+        );
+        assert_eq!(
+            snapshot::quality::choose(Some(memory), &costs, |_, _| 0, Some(3), true),
+            2,
+            "one step: room"
+        );
+        let r = fit_readings(tight, &costs, true, &[true, true]);
+        assert_eq!((r[0].0, r[0].1.step), (None, 3), "afresh: stays");
+        assert!(r[0].1.climbing && !r[0].1.climbed, "the climb goes on");
+        assert_eq!((r[1].0, r[1].1.step), (Some(3), 2), "then one step up");
+        // 5 GB of room: the fresh plan lands between (step 2: 2 + 1.6 GB, not
+        // step 1: 4 + 1.6 GB), the climb goes on one step (1: 2 + 1.6 GB), and
+        // ends short of the whole boost (0: 6 + 1.6 GB)
+        let r = fit_readings(32 * GB - 16 * GB / 5 - 5 * GB, &costs, true, &[true, true, true]);
+        assert_eq!((r[0].0, r[0].1.step), (None, 2), "afresh: a step between");
+        assert!(r[0].1.climbing && !r[0].1.held_start, "still climbing, from the step reached");
+        assert_eq!((r[1].0, r[1].1.step), (Some(2), 1), "then one step");
+        assert_eq!((r[2].0, r[2].1.step), (Some(1), 1));
+        assert!(r[2].1.climbed && !r[2].1.climbing, "the climb ends there");
+        // a normal climb where no step up fits ends there
+        let top = quality_fit_reading(2, 2, true, false, false, true);
+        assert!(top.climbed && !top.climbing);
+        // a step down before the hold ends: no fresh plan from that step
+        let down = quality_fit_reading(0, 2, true, true, false, false);
+        assert_eq!((down.step, down.held_start, down.climbing), (2, false, false));
     }
 }

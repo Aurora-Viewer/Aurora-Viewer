@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/skins/default/xui/en/panel_preferences_chat.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Commands: the chat bar as a command line, the Legacy
 //! Viewer's "Chat › CmdLine" tab (FSCmdLine* settings).
 
@@ -127,6 +138,14 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-commands-cmd-meters"),
             tr!("ui-options-commands-change-draw-distance-n-or-n-relative"),
             &field!(chat_commands.draw_distance),
+        );
+        // Aurora's own: the Legacy Viewer has no command for it
+        command(
+            cx,
+            tr!("ui-options-commands-frame-rate-limit"),
+            tr!("ui-options-commands-cmd-fps"),
+            tr!("ui-options-commands-change-frame-rate-limit"),
+            &field!(chat_commands.frame_limit),
         );
         command(
             cx,

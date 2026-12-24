@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatereditenvironmentbase.cpp,
+//   newview/llfloatereditenvironmentbase.h,
+//   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h,
+//   newview/llfloaterfixedenvironment.cpp,
+//   newview/llfloaterfixedenvironment.h, llinventory/llinventory.cpp,
+//   llcommon/llsdserialize.cpp, llcommon/llsdserialize.h,
+//   llinventory/llsettingsbase.cpp, llinventory/llsettingsbase.h,
+//   llinventory/llsettingssky.cpp, llinventory/llsettingssky.h,
+//   newview/llsettingsvo.cpp, llinventory/llsettingswater.cpp,
+//   llinventory/llsettingswater.h, llcommon/lluri.cpp
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A sky or water settings document being edited (the `mSettings` of
 //! LLFloaterFixedEnvironment, newview/llfloaterfixedenvironment.cpp).
 //!
@@ -66,10 +86,6 @@ impl SettingsDoc {
             (true, "water") => SettingsKind::Water,
             _ => return None,
         };
-        let mut map = map;
-        if kind == SettingsKind::Sky {
-            crate::weather::sky_mark::name_from_mark(&mut map);
-        }
         Some(SettingsDoc { kind, map })
     }
 
@@ -289,11 +305,8 @@ impl SettingsDoc {
 
     /// The asset to upload: LLSDSerialize::serialize(..., LLSD_NOTATION),
     /// header included (LLSettingsVOBase::updateInventoryItem).
-    /// A sky is marked with its name's weather (weather/sky_mark.rs).
     pub fn to_asset(&self) -> Vec<u8> {
-        let mut map = self.map.clone();
-        crate::weather::sky_mark::sync_to_name(&mut map);
-        format!("<? llsd/notation ?>\n{}", aurora_llsd::to_notation(&map)).into_bytes()
+        format!("<? llsd/notation ?>\n{}", aurora_llsd::to_notation(&self.map)).into_bytes()
     }
 
     /// A Windlight sky preset file (LLSettingsVOSky::buildFromLegacyPreset):

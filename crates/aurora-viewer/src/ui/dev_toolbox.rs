@@ -89,7 +89,7 @@ pub struct DevToolboxUi {
     pub edit: bool,
     pub query: String,
     pub target: Target,
-    /// "Hide residents' names" (on by default: copies end up in public issues).
+    /// "Hide residents’ names" (on by default: copies end up in public issues).
     pub hide_names: bool,
     /// "Attach the system configuration (J4)".
     pub with_system: bool,
@@ -143,12 +143,12 @@ fn what(id: &str) -> &'static str {
         "J3" => tr!("dev-toolbox-what-j3"),
         "J4" => tr!("dev-toolbox-what-j4"),
         "J5" => tr!("dev-toolbox-what-j5"),
-        "J8" => tr!("dev-toolbox-what-j8"),
         "J9" => tr!("dev-toolbox-what-j9"),
         "L1" => tr!("dev-toolbox-what-l1"),
         "L2" => tr!("dev-toolbox-what-l2"),
         "L3" => tr!("dev-toolbox-what-l3"),
         "N2" => tr!("dev-toolbox-what-n2"),
+        "N4" => tr!("dev-toolbox-what-n4"),
         "N3" => tr!("dev-toolbox-what-n3"),
         _ => "",
     }
@@ -216,7 +216,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, st: &mut DevToolboxUi, layout: &Layout, 
         ui.allocate_ui_with_layout(Vec2::new(left_w, h), column, |ui| {
             ui.set_min_size(Vec2::new(left_w, h));
             ui.set_max_width(left_w);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("dev_toolbox_tools")
                 .auto_shrink([false, false])
                 .max_height(h)
@@ -578,8 +578,8 @@ fn add_tile(ui: &mut egui::Ui, p: &Palette, st: &mut DevToolboxUi, layout: &Layo
             .map(|g| g.tools.iter().map(String::as_str).collect())
             .unwrap_or_default();
         let removed = layout.removed();
-        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-            for tool in tools::TOOLS.iter().filter(|t| !here.contains(&t.id)) {
+        crate::ui::scroll_area::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            for tool in tools::all().filter(|t| !here.contains(&t.id)) {
                 let label = format!("{} · {}", tool.id, tools::label(tool.id));
                 let detail = if removed.contains(&tool.id) {
                     tr!("dev-toolbox-removed")
@@ -753,7 +753,7 @@ fn send_panel(ui: &mut egui::Ui, p: &Palette, st: &mut DevToolboxUi, view: &View
                 .inner_margin(egui::Margin::symmetric(8, 6))
                 .show(ui, |ui| {
                     ui.set_min_height(box_h);
-                    egui::ScrollArea::both()
+                    crate::ui::scroll_area::ScrollArea::both()
                         .id_salt("dev_toolbox_preview")
                         .auto_shrink([false, false])
                         .max_height(box_h)

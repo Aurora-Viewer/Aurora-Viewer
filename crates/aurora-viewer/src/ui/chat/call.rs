@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llparticipantlist.cpp, newview/llparticipantlist.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The call of a conversation, under its head while it is in progress:
 //! its state, who is in it and who speaks, the microphone and hanging up.
 //! What Firestorm's IM window shows of a call (the call button turned into
@@ -85,7 +101,7 @@ pub(super) fn strip(
                     let shown = others.len().min(SHOWN).min(room);
                     for m in others.iter().take(shown) {
                         st.wanted_pics.insert(m.id);
-                        let name = world.social.name_of(&m.id);
+                        let name = world.social.name_in(crate::world::names::NameScope::Roster, &m.id);
                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(MEMBER, MEMBER), egui::Sense::click());
                         avatar_disc(ui, p, rect, pics.get(&m.id), &name, false);
                         if m.speaking {
@@ -187,7 +203,7 @@ pub(super) fn ringing(
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
     let inv = &invite.invite;
     let name = if inv.from_name.is_empty() {
-        world.social.name_of(&inv.from)
+        world.social.name_in(crate::world::names::NameScope::Roster, &inv.from)
     } else {
         inv.from_name.clone()
     };

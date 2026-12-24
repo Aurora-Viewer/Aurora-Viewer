@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lldrawpoolbump.cpp, newview/lldrawpoolbump.h,
+//   newview/app_settings/shaders/class1/deferred/normgenF.glsl
+//     Copyright (C) 2007-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! AURORA_DEMO_LEGACY_BUMP=1: a grid of texture-entry bump codes 0–17,
 //! followed by explicit legacy-normal and PBR-normal controls. Standard
 //! preset panels use synthetic height images, not the grid's preset artwork.

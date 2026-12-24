@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The world's hover tips each frame (`hover_tips.rs` says what they show
 //! and when, `ui/hover_tips.rs` draws them): the subject the hover pick
 //! found last frame, the requests its tip needs, the tip drawn and its
@@ -61,7 +73,9 @@ impl App {
                 .look_hover
                 .and_then(|(idx, point)| tips::subject_at(&self.world, idx, point).map(|s| (s, point))),
         }
-        .filter(|(subject, _)| tips::subject_enabled(*subject, &settings));
+        .filter(|(subject, _)| tips::subject_enabled(*subject, &settings))
+        // what RLVa leaves no tip: nothing is asked about it either
+        .filter(|(subject, point)| tips::rlva_allows(&self.world, *subject, *point));
         let subject = hovered.map(|(s, _)| (s, s.key(&self.hover_tips.parcels)));
         // the parcel under a bare ground point, or under the subject for the
         // readout's second line (setHoverParcel)
@@ -111,8 +125,11 @@ impl App {
             Subject::Avatar { idx, id } => self.world.objects.get(idx).is_some_and(|o| o.full_id == id),
             Subject::Land { .. } => true,
         };
-        if !alive {
+        // a tip already up when a restriction arrives goes with it
+        if !alive || !tips::rlva_allows(&self.world, shown.subject, self.hover_tips.point) {
             self.hover_tips.timing.hide();
+            self.hover_tips.rect = None;
+            self.hover_tips.last = None;
             return None;
         }
         // ObjectPropertiesFamily of the hovered root (LLSelectMgr::setHoverObject)

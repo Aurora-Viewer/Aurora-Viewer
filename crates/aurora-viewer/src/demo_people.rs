@@ -58,12 +58,70 @@ pub fn mode() -> Option<Mode> {
             "sheet" | "fiche" => Some(Mode::Sheet),
             "legacy" => Some(Mode::Legacy),
             "friends" | "amis" | "friends-symbols" => Some(Mode::Friends),
-            "groups" | "groupes" => Some(Mode::Groups),
+            "groups" | "groupes" | "groups-hover" | "groups-hover-active" => Some(Mode::Groups),
             "sets" | "sets-import" | "cercles" | "visuals" | "visuals-stack" | "visuals-legacy" => Some(Mode::Sets),
-            "recent" | "récent" => Some(Mode::Recent),
+            "recent" | "récent" | "recent-save" | "recent-restore" => Some(Mode::Recent),
             "blocked" | "bloqué" | "blocked-empty" => Some(Mode::Blocked),
+            name if name.starts_with("sets-") => Some(Mode::Sets),
             _ => Some(Mode::Rows),
         }
+    })
+}
+
+/// What a `sets-…` scenario opens over People's contact sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetsScene {
+    /// The Family set's editor at a tab, its badges unfolded, scrolled to
+    /// its marker.
+    Editor {
+        tab: crate::ui::contacts::EditorTab,
+        badges: bool,
+        marker: bool,
+    },
+    /// The Family set's editor in a thin window: its preview on top.
+    ThinEditor,
+    QuickSort,
+    Options,
+    /// Two members chosen: the selection's bar.
+    Select,
+}
+
+pub fn sets_scene() -> Option<SetsScene> {
+    use crate::ui::contacts::EditorTab;
+    let value = std::env::var("AURORA_DEMO_PEOPLE").ok()?;
+    let editor = |tab, badges| {
+        Some(SetsScene::Editor {
+            tab,
+            badges,
+            marker: false,
+        })
+    };
+    match value.split(':').next()?.trim() {
+        "sets-editor" => editor(EditorTab::Look, false),
+        "sets-editor-badges" => editor(EditorTab::Look, true),
+        "sets-editor-marker" => Some(SetsScene::Editor {
+            tab: EditorTab::Look,
+            badges: false,
+            marker: true,
+        }),
+        "sets-editor-thin" => Some(SetsScene::ThinEditor),
+        "sets-editor-behaviour" => editor(EditorTab::Behaviour, false),
+        "sets-editor-replies" => editor(EditorTab::Replies, false),
+        "sets-editor-members" => editor(EditorTab::Members, false),
+        "sets-sort" => Some(SetsScene::QuickSort),
+        "sets-options" => Some(SetsScene::Options),
+        "sets-select" => Some(SetsScene::Select),
+        _ => None,
+    }
+}
+
+/// Offline persistence across separate processes, using only the demo account.
+pub fn persistence() -> Option<bool> {
+    static MODE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("AURORA_DEMO_PEOPLE").as_deref() {
+        Ok("recent-save") => Some(true),
+        Ok("recent-restore") => Some(false),
+        _ => None,
     })
 }
 
@@ -103,7 +161,7 @@ pub fn window_size() -> Option<(f32, f32)> {
     match mode()? {
         Mode::Sheet | Mode::Friends => Some((860.0, 600.0)),
         Mode::Groups => Some((860.0, 500.0)),
-        Mode::Sets => Some((520.0, 430.0)),
+        Mode::Sets => Some((560.0, 640.0)),
         Mode::Recent | Mode::Blocked => Some((420.0, 300.0)),
         _ => None,
     }
@@ -115,7 +173,7 @@ const fn buddy(n: u128) -> Uuid {
 }
 
 /// The mock-up's non-friend of the family set, and the blocked residents.
-const ORION_EXAMPLE: Uuid = buddy(102);
+pub const ORION_EXAMPLE: Uuid = buddy(102);
 pub const ZED: Uuid = id(30);
 const KAEL: Uuid = id(31);
 const NOISY_SELLER: Uuid = id(32);
@@ -178,6 +236,9 @@ pub fn seed(world: &mut crate::world::World) {
         return;
     }
     let mut sets = crate::world::contact_sets::ContactSets::default();
+    // the default colour of a real account's store, so that a set made in
+    // the demo looks as it would on the grid
+    sets.set_default_color(crate::world::contact_sets::GREY);
     let friends: Vec<Uuid> = world.social.friends.iter().map(|f| f.id).collect();
     let is_friend = |id: &Uuid| friends.contains(id);
     for (name, color, members) in [
@@ -201,9 +262,36 @@ pub fn seed(world: &mut crate::world::World) {
         sets.set_color(name, color);
         sets.add_to_set(&members, name, is_friend);
     }
-    // the contact sets tab: the wolf's display name is his nickname
+    // the contact sets tab: the wolf's display name is his nickname; each
+    // set its badge and look, so that their tiles show the four cases
     if mode() == Some(Mode::Sets) {
+        use crate::world::contact_sets::{MarkerScope, Visuals};
         sets.set_pseudonym(&[DEMO_LOUP], aurora_i18n::tr!("demo-orion-the-great"), is_friend);
+        if !visuals() {
+            for (name, icon, border, background, marker) in [
+                (aurora_i18n::tr!("demo-family"), 0, true, true, MarkerScope::Region),
+                ("Clubbing", 10, false, true, MarkerScope::Off),
+                (aurora_i18n::tr!("demo-shop"), 7, true, false, MarkerScope::Off),
+            ] {
+                sets.set_visuals(
+                    name,
+                    Visuals {
+                        icon: Some(icon),
+                        border,
+                        background,
+                        nameplate_name: true,
+                        ui_name: true,
+                        chat_name: true,
+                        minimap: true,
+                        marker,
+                        ..Default::default()
+                    },
+                );
+            }
+            // Nova in two sets: her chips
+            sets.add_to_set(&[NOVA], "Clubbing", is_friend);
+            sets.move_priority_to(aurora_i18n::tr!("demo-family"), 0);
+        }
     }
     if visuals() {
         use crate::world::contact_sets::{PlateSize, Visuals};
@@ -270,10 +358,16 @@ pub fn seed(world: &mut crate::world::World) {
     world.groups.favorites.insert(super::DEMO_GROUP1);
     // "2 notices" on the first group
     world.group_data.set_read(super::DEMO_GROUP1, super::group::read_but_two());
+    if persistence() == Some(false) {
+        return;
+    }
+    if persistence() == Some(true) {
+        world.social.session_mut(NOVA);
+    }
     let now = std::time::SystemTime::now();
     let here = world.region_name();
     for (who, minutes, region) in [
-        (id(8), 120, here.as_str()),
+        (id(8), if mode() == Some(Mode::Recent) { 2_332 * 60 } else { 120 }, here.as_str()),
         (buddy(101), 64, aurora_i18n::tr!("demo-boreal-lagoon")),
         (id(1), 12, here.as_str()),
         (NOVA, 3, here.as_str()),
@@ -305,7 +399,8 @@ fn every_badge(state: &mut State) {
 
 /// `legacy`: Firestorm's table for this run, whatever the preference says.
 pub fn legacy() -> bool {
-    mode() == Some(Mode::Legacy)
+    // AURORA_DEMO_RADAR_MARKS=legacy shows its marks in the same table
+    mode() == Some(Mode::Legacy) || crate::ui::avatar_marks::demo_legacy()
 }
 
 /// The first friend of the demo buddy list (a display name "Nova ♪").
@@ -465,7 +560,7 @@ fn rich() -> Vec<Resident> {
         far(9, "Vega", Some(63.0), 31.0),
         far(10, "Kiri", Some(88.0), 35.0),
         far(11, "Oda", Some(96.0), 41.0),
-        far(12, "Pax", Some(108.0), 47.0),
+        far(12, "Pax", Some(153.4), 47.0),
         far(13, "Rhea", Some(116.0), 52.0),
         far(14, "Zed", Some(119.0), 58.0),
         far(15, "Wren", None, 64.0),
@@ -569,6 +664,17 @@ pub fn hovered() -> Option<Uuid> {
         Mode::CrowdHover => Some(id(100)),
         Mode::Sets => Some(NOVA),
         Mode::Blocked => Some(ZED),
+        Mode::Groups => groups_hover(),
+        _ => None,
+    }
+}
+
+/// `groups-hover`: the Northern Wolves under the pointer, its Activate out;
+/// `groups-hover-active`: the active Aurora Builders, its Deactivate.
+fn groups_hover() -> Option<Uuid> {
+    match std::env::var("AURORA_DEMO_PEOPLE").ok()?.split(':').next()?.trim() {
+        "groups-hover" => Some(super::DEMO_GROUP2),
+        "groups-hover-active" => Some(super::DEMO_GROUP1),
         _ => None,
     }
 }

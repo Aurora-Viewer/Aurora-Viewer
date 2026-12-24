@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Check that every possible standing cycle masks the actual constrained-sit
 //! channels for observers too. Never stop that system motion: it carries the
 //! simulator's ground-sit state. Priority alone cannot replace missing joints.
@@ -76,7 +91,7 @@ impl StandCheck {
 fn priority(joint: i32, base: i32) -> i32 {
     if joint < 0 { base } else { joint }
 }
-fn mask(clip: &aurora_assets::Animation, reference: &aurora_assets::Animation) -> u128 {
+fn mask(clip: &aurora_assets::StoredAnimation, reference: &aurora_assets::StoredAnimation) -> u128 {
     if clip.loop_range().is_none() {
         return 0;
     }
@@ -102,6 +117,9 @@ mod tests {
     use super::*;
     use aurora_assets::anim::{JointMotion, PosKey, RotKey};
     use glam::{Quat, Vec3};
+    fn mask(clip: &aurora_assets::Animation, reference: &aurora_assets::Animation) -> u128 {
+        super::mask(&clip.clone().into(), &reference.clone().into())
+    }
     fn reference() -> aurora_assets::Animation {
         let mut a = crate::demo::idle_animation();
         a.base_priority = 3;
@@ -143,7 +161,7 @@ mod tests {
         let reference = reference();
         let mut full = reference.clone();
         full.base_priority = 4;
-        let bind = |a| Arc::new(BoundAnim::bind(a, &rig));
+        let bind = |a: aurora_assets::Animation| Arc::new(BoundAnim::bind(a, &rig));
         let mut clips = HashMap::from([(State::GroundSit.motion(), bind(reference))]);
         for step in &set.states[&State::Standing].steps {
             for a in &step.members {

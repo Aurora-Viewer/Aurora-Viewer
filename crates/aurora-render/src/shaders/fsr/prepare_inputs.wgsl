@@ -1,3 +1,7 @@
+// Ported from the AMD FidelityFX SDK 1.1.4.
+// Copyright (C) 2024 Advanced Micro Devices, Inc. MIT License:
+// shaders/fsr/LICENSE-FidelityFX.txt.
+
 // FSR 3.1 prepare inputs (ffx_fsr3upscaler_prepare_inputs.h): nearest depth
 // of the 3x3 and its motion, the previous frame's depth reconstructed by
 // pushing the nearest depth to where it was, the farthest depth in meters
@@ -22,6 +26,18 @@ fn load_depth(p: vec2<i32>) -> f32 {
     return textureLoad(depth_tex, clamp_load(p, vec2<i32>(0), fsr.render_size), 0);
 }
 
+fn camera_motion(reproj: mat4x4<f32>, uv: vec2<f32>, depth: f32, jitter_uv: vec2<f32>) -> vec2<f32> {
+    // Both ends of the motion vector exclude the current raster jitter.
+    let cur_uv = uv - jitter_uv;
+    let ndc = vec2<f32>(cur_uv.x * 2.0 - 1.0, 1.0 - cur_uv.y * 2.0);
+    let pp = reproj * vec4<f32>(ndc, max(depth, 1e-7), 1.0);
+    if (pp.w <= 0.0) {
+        return vec2<f32>(2.0);
+    }
+    let prev_uv = vec2<f32>(pp.x / pp.w * 0.5 + 0.5, 0.5 - pp.y / pp.w * 0.5);
+    return prev_uv - cur_uv;
+}
+
 // The motion to the last frame, in uv (FSR's sign: previous = uv + motion).
 // Where the prepass wrote none (the sky, water and what did not move) the
 // camera alone moves the pixel, through its depth, as taa.wgsl does.
@@ -33,16 +49,17 @@ fn load_input_motion_vector(p_in: vec2<i32>) -> vec2<f32> {
         return -motion;
     }
     let uv = (vec2<f32>(p) + 0.5) / render_size();
-    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let wp = fsr.inv_view_proj * vec4<f32>(ndc, max(depth, 1e-7), 1.0);
-    let pp = fsr.prev_view_proj * vec4<f32>(wp.xyz / wp.w, 1.0);
-    if (pp.w <= 0.0) {
-        // behind the last camera: no history there
-        return vec2<f32>(2.0);
+    return camera_motion(fsr.motion_reproj, uv, depth, fsr.jitter / render_size());
+}
+
+// One texel of the bilinear footprint the depth is pushed to, of weight
+// `w`. The four are written out in `reconstruct_prev_depth`, and the eight
+// neighbours in `fs_prepare_inputs`: a loop over a local array or the lanes
+// of a vector costs an Apple GPU far more than its terms (#3218).
+fn push_depth(q: vec2<i32>, w: f32, depth: f32) {
+    if (w > RECONSTRUCTED_DEPTH_BILINEAR_WEIGHT_THRESHOLD && is_on_screen(q, fsr.render_size)) {
+        atomicMax(&reconstructed[q.y * fsr.render_size.x + q.x], bitcast<u32>(depth));
     }
-    let prev_uv = vec2<f32>(pp.x / pp.w * 0.5 + 0.5, 0.5 - pp.y / pp.w * 0.5);
-    // the pixel shows the unjittered point `uv - jitter`
-    return prev_uv - (uv - fsr.jitter / render_size());
 }
 
 fn reconstruct_prev_depth(p: vec2<i32>, depth: f32, mv_in: vec2<f32>) {
@@ -52,40 +69,49 @@ fn reconstruct_prev_depth(p: vec2<i32>, depth: f32, mv_in: vec2<f32>) {
     let mv = mv_in * f32(get_4k_velocity(mv_in) > threshold);
     let uv = (vec2<f32>(p) + 0.5) / render_size();
     let b = bilinear_data(uv + mv, fsr.render_size);
-    var offsets = BILINEAR_OFFSETS;
-    for (var i = 0; i < 4; i++) {
-        if (b.weights[i] > RECONSTRUCTED_DEPTH_BILINEAR_WEIGHT_THRESHOLD) {
-            let q = b.base + offsets[i];
-            if (is_on_screen(q, fsr.render_size)) {
-                atomicMax(&reconstructed[q.y * fsr.render_size.x + q.x], bitcast<u32>(depth));
-            }
+    push_depth(b.base, b.weights.x, depth);
+    push_depth(b.base + vec2<i32>(1, 0), b.weights.y, depth);
+    push_depth(b.base + vec2<i32>(0, 1), b.weights.z, depth);
+    push_depth(b.base + vec2<i32>(1, 1), b.weights.w, depth);
+}
+
+struct Dilated {
+    nearest: f32,
+    nearest_at: vec2<i32>,
+    farthest: f32,
+};
+
+// The neighbour `q` of the 3x3, where it is on screen.
+fn dilate_depth(n: Dilated, q: vec2<i32>) -> Dilated {
+    var o = n;
+    if (is_on_screen(q, fsr.render_size)) {
+        let d = load_depth(q);
+        if (d > n.nearest) {
+            o.farthest = min(n.farthest, d);
+            o.nearest_at = q;
+            o.nearest = d;
         }
     }
+    return o;
 }
 
 @fragment
 fn fs_prepare_inputs(in: VsOut) -> PrepareOut {
     let p = px_of(in);
     // the 3x3's nearest (largest, reverse-Z) and farthest depths
-    var offsets = array<vec2<i32>, 9>(
-        vec2<i32>(0, 0), vec2<i32>(1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1), vec2<i32>(-1, 0),
-        vec2<i32>(-1, 1), vec2<i32>(1, 1), vec2<i32>(-1, -1), vec2<i32>(1, -1),
-    );
-    var nearest = load_depth(p);
-    var nearest_at = p;
-    var farthest = nearest;
-    for (var i = 1; i < 9; i++) {
-        let q = p + offsets[i];
-        if (is_on_screen(q, fsr.render_size)) {
-            let d = load_depth(q);
-            if (d > nearest) {
-                farthest = min(farthest, d);
-                nearest_at = q;
-                nearest = d;
-            }
-        }
-    }
-    let mv = load_input_motion_vector(nearest_at);
+    let centre = load_depth(p);
+    var n = Dilated(centre, p, centre);
+    n = dilate_depth(n, p + vec2<i32>(1, 0));
+    n = dilate_depth(n, p + vec2<i32>(0, 1));
+    n = dilate_depth(n, p + vec2<i32>(0, -1));
+    n = dilate_depth(n, p + vec2<i32>(-1, 0));
+    n = dilate_depth(n, p + vec2<i32>(-1, 1));
+    n = dilate_depth(n, p + vec2<i32>(1, 1));
+    n = dilate_depth(n, p + vec2<i32>(-1, -1));
+    n = dilate_depth(n, p + vec2<i32>(1, -1));
+    let nearest = n.nearest;
+    let farthest = n.farthest;
+    let mv = load_input_motion_vector(n.nearest_at);
     reconstruct_prev_depth(p, nearest, mv);
     let rgb = max(vec3<f32>(0.0), safe_color(textureLoad(color_tex, clamp_load(p, vec2<i32>(0), fsr.render_size), 0).rgb));
     var o: PrepareOut;

@@ -11,6 +11,9 @@ fn overlaps(a: Rect, b: Rect) -> bool {
     a.intersect(b).is_positive()
 }
 
+/// The Legacy Viewer's ToastGap default, which the stacks start with.
+const GAP: f32 = crate::settings::TOAST_GAP;
+
 const ROOM: Rect = Rect::from_min_max(Pos2::new(8.0, 56.0), Pos2::new(1272.0, 680.0));
 
 fn sizes(n: usize) -> Vec<Vec2> {
@@ -24,7 +27,7 @@ fn sizes(n: usize) -> Vec<Vec2> {
 fn toasts_start_from_their_edge_and_stack_away_from_it() {
     let s = sizes(3);
     for at in PresencePosition::ALL {
-        let rects: Vec<Rect> = stack(ROOM, at, &s, &[]).into_iter().map(|r| r.expect("fits")).collect();
+        let rects: Vec<Rect> = stack(ROOM, at, &s, &[], GAP).into_iter().map(|r| r.expect("fits")).collect();
         for (r, size) in rects.iter().zip(&s) {
             assert_eq!(r.size(), *size, "{at:?}");
             assert!(ROOM.contains_rect(*r), "{at:?} {r:?}");
@@ -52,12 +55,26 @@ fn toasts_start_from_their_edge_and_stack_away_from_it() {
 fn the_chat_lines_shorten_the_room_from_below() {
     let chat = Rect::from_min_max(Pos2::new(8.0, 560.0), Pos2::new(560.0, 674.0));
     let s = sizes(2);
-    let left = stack(ROOM, PresencePosition::BottomLeft, &s, &[chat]);
+    let left = stack(ROOM, PresencePosition::BottomLeft, &s, &[chat], GAP);
     let first = left[0].expect("fits");
     assert_eq!(first.bottom(), chat.top() - GAP);
     assert!(left.iter().flatten().all(|r| !overlaps(*r, chat)));
-    let right = stack(ROOM, PresencePosition::BottomRight, &s, &[chat]);
+    let right = stack(ROOM, PresencePosition::BottomRight, &s, &[chat], GAP);
     assert_eq!(right[0].expect("fits").bottom(), ROOM.bottom());
+}
+
+/// The gap chosen in Preferences (ToastGap) is the room between two
+/// toasts and above the chat lines: none at 0, 30 px at its top.
+#[test]
+fn the_toast_gap_spaces_the_stack_and_the_chat_lines() {
+    let chat = Rect::from_min_max(Pos2::new(8.0, 560.0), Pos2::new(560.0, 674.0));
+    for gap in [0.0, GAP, crate::settings::TOAST_GAP_MAX] {
+        let rects = stack(ROOM, PresencePosition::BottomLeft, &sizes(3), &[chat], gap);
+        let r: Vec<Rect> = rects.into_iter().map(|r| r.expect("fits")).collect();
+        assert_eq!(r[0].bottom(), chat.top() - gap, "{gap}");
+        assert_eq!(r[1].bottom(), r[0].top() - gap, "{gap}");
+        assert_eq!(r[2].bottom(), r[1].top() - gap, "{gap}");
+    }
 }
 
 /// A room lower than the stack keeps the newest toasts that fit, never
@@ -66,7 +83,7 @@ fn the_chat_lines_shorten_the_room_from_below() {
 fn a_low_room_keeps_the_newest_that_fit() {
     let low = Rect::from_min_max(Pos2::new(8.0, 56.0), Pos2::new(1272.0, 160.0));
     for at in PresencePosition::ALL {
-        let rects = stack(low, at, &sizes(4), &[]);
+        let rects = stack(low, at, &sizes(4), &[], GAP);
         assert_eq!(
             rects.iter().map(Option::is_some).collect::<Vec<_>>(),
             [false, false, true, true],
@@ -75,7 +92,11 @@ fn a_low_room_keeps_the_newest_that_fit() {
         assert!(rects.iter().flatten().all(|r| low.contains_rect(*r)), "{at:?}");
     }
     let tiny = Rect::from_min_max(Pos2::new(8.0, 56.0), Pos2::new(1272.0, 90.0));
-    assert!(stack(tiny, PresencePosition::TopRight, &sizes(2), &[]).iter().all(Option::is_none));
+    assert!(
+        stack(tiny, PresencePosition::TopRight, &sizes(2), &[], GAP)
+            .iter()
+            .all(Option::is_none)
+    );
 }
 
 /// While busy a new toast waits; it shows when the place is free if it
@@ -134,6 +155,7 @@ fn status(classic: bool) -> StatusInfo<'static> {
         location_hidden: false,
         show_bug_report: true,
         show_huds: true,
+        hud_keys: String::new(),
         hud_zoom: 1.0,
         region: "Aurora Demo",
         parcel: "Aurora Plaza",
@@ -144,8 +166,10 @@ fn status(classic: bool) -> StatusInfo<'static> {
         maturity: "",
         position: glam::Vec3::new(132.0, 126.0, 33.0),
         fps: 60.0,
+        fg_rates: None,
         flying: false,
         seated: false,
+        clouds_paused: false,
         ping_ms: 38,
         balance: Some(1000),
         show_balance: true,
@@ -156,21 +180,28 @@ fn status(classic: bool) -> StatusInfo<'static> {
         slurl: String::new(),
         status: Default::default(),
         ban_lines: 0,
+        vehicle_hud: Default::default(),
         parcel_icons: Vec::new(),
         local_env: false,
         env_keys: Default::default(),
+        toggles: Default::default(),
         double_click: Default::default(),
         quickjump: false,
         friends_only: false,
         show_name_tags: true,
         fly_override: false,
         quiet_snapshots: false,
+        animation_speed: 1.0,
+        slow_motion_animations: false,
         release_keys: false,
         marketplace: false,
+        avatar_welcome: false,
+        linden_home: false,
         destinations: false,
         parcel_landmark: None,
         can_set_home: false,
         can_go_home: true,
+        home_entry: true,
         release_notes: false,
         region_console: false,
         god_level: 0,
@@ -201,13 +232,16 @@ fn status(classic: bool) -> StatusInfo<'static> {
         ik_keys: String::new(),
         edit_particles: false,
         save_to_contents: false,
+        build_options: Default::default(),
         health: Default::default(),
         hover_tips: Default::default(),
         world_overlays: Default::default(),
         show_transparency: false,
         hidden_types: Default::default(),
         render_type_keys: Default::default(),
+        ui_feature_keys: Default::default(),
         conversation_thumbnails: 0,
+        conversation_thumbnails_scroll: false,
     }
 }
 
@@ -304,6 +338,8 @@ fn frames_with(size: Vec2, classic: bool, at: PresencePosition, center: Center) 
                     aurora: true,
                     ..Default::default()
                 },
+                &mut toolbar,
+                &toolbar_settings,
             );
             let (_, _, bottom_top, _) = bars::bottom_bar(
                 ui,
@@ -334,11 +370,12 @@ fn frames_with(size: Vec2, classic: bool, at: PresencePosition, center: Center) 
             crate::ui::chat::toasts(
                 ui.ctx(),
                 &p,
+                &mut emoji,
                 &world,
                 &pics,
                 &mut names,
                 &mut wanted,
-                bottom_top,
+                crate::ui::chat::LinesPlace::above(bottom_top),
                 20.0,
                 40,
                 true,
@@ -352,10 +389,13 @@ fn frames_with(size: Vec2, classic: bool, at: PresencePosition, center: Center) 
                 images: &std::collections::HashMap::new(),
                 emoji: &mut emoji,
                 hidden: false,
+                scripts_in_view: false,
                 message_seconds: 30.0,
+                tip_seconds: 10.0,
                 restart: None,
                 presence_at: at,
                 classic_bars: classic,
+                toast_gap: crate::settings::TOAST_GAP,
             };
             crate::ui::notification_center::show(ui.ctx(), &p, &icons, &world, &mut list, &mut history, &mut notif, &mut env, false);
         });
@@ -430,6 +470,10 @@ struct Clicks {
     emoji: crate::ui::emoji::Emoji,
     world: crate::world::World,
     time: f64,
+    /// The bell the bars report each frame (None: not drawn yet).
+    bell: Option<Rect>,
+    /// The view kept clear but for the script floaters (mouselook).
+    mouselook: bool,
 }
 
 impl Clicks {
@@ -442,6 +486,8 @@ impl Clicks {
             emoji: crate::ui::emoji::Emoji::load(),
             world: crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load())),
             time: 0.0,
+            bell: Some(Rect::from_min_size(Pos2::new(1236.0, 8.0), Vec2::splat(36.0))),
+            mouselook: false,
         }
     }
 
@@ -461,16 +507,19 @@ impl Clicks {
         let mut out = self.ctx.run_ui(input, |ui| {
             crate::ui::layout::set_work_area(ui.ctx(), Rect::from_min_max(Pos2::new(8.0, 52.0), Pos2::new(1272.0, 664.0)));
             // the bell island at the top right, as the bars report it
-            self.notif.bell = Some(Rect::from_min_size(Pos2::new(1236.0, 8.0), Vec2::splat(36.0)));
+            self.notif.bell = self.bell;
             let mut env = ToastEnv {
                 pics: &pics,
                 images: &std::collections::HashMap::new(),
                 emoji: &mut self.emoji,
-                hidden: false,
+                hidden: self.mouselook,
+                scripts_in_view: self.mouselook,
                 message_seconds: 30.0,
+                tip_seconds: 10.0,
                 restart: None,
                 presence_at: at,
                 classic_bars: false,
+                toast_gap: crate::settings::TOAST_GAP,
             };
             answers = crate::ui::notification_center::show(
                 ui.ctx(),
@@ -574,4 +623,33 @@ fn the_center_lines_up_with_the_system_and_bell_islands() {
         let toasts = f.toasts.expect("toasts at the top left");
         assert!(toasts.width() < system.width() + bell.width(), "{size:?}: {toasts:?}");
     }
+}
+
+/// #4363: a session that starts in mouselook has no bell drawn (the bars
+/// are hidden): a script menu's card still unrolls, at the top right.
+#[test]
+fn a_script_menu_unrolls_in_mouselook_before_any_bell() {
+    let mut f = Clicks::new();
+    f.bell = None;
+    f.mouselook = true;
+    let menu = f.list.push(
+        crate::world::notifications::Kind::Script,
+        "Fountain",
+        "Pick a colour",
+        crate::world::notifications::Data::Dialog {
+            sender: ([127, 0, 0, 1], 13000).into(),
+            object: Uuid::from_u128(9),
+            object_name: "Fountain".into(),
+            own_object: false,
+            channel: -5,
+            buttons: vec!["Violet".into()],
+        },
+    );
+    for _ in 0..30 {
+        f.frame(PresencePosition::TopRight, Vec::new());
+    }
+    assert_eq!(f.notif.center.peek.iter().map(|p| p.id).collect::<Vec<_>>(), vec![menu]);
+    let panel = f.notif.center.panel.expect("the card is drawn");
+    assert!(panel.right() <= 1280.0 && panel.top() < 80.0, "{panel:?}");
+    assert!(panel.right() > 1000.0, "at the top right: {panel:?}");
 }

@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappviewer.cpp, newview/llappviewer.h,
+//   media_plugins/cef/media_plugin_cef.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Hecklezz (FS:TJ, CEF cache purge thread)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The shared browser cache emptied at every start, like the Legacy Viewer.
 //!
 //! The CEF plugin gives each of its processes a profile of its own,
@@ -8,10 +21,20 @@
 //! bound (#1714: 92 GB in 770,000 files).
 //!
 //! Port of LLAppViewer::startCefCachePurge and FSCefCachePurgeThread
-//! (indra/newview/llappviewer.cpp): at start, before any browser, each
+//! (indra/newview/llappviewer.cpp, originally LGPL 2.1): at start, before any
+//! browser, each
 //! profile of an earlier run is renamed `<pid>_old`, and a background thread
 //! then deletes everything renamed, so a large cache never slows the start.
 //! A purge cut short by the exit carries on at the next start.
+//!
+//! Aurora gives each plugin a folder of its own instead,
+//! `<cache_path><viewer pid>-<n>/`, removed as soon as its process has ended
+//! (`aurora-media/src/cef_profile.rs`, an Aurora addition: one session alone
+//! can leave more than 32 GB), and [`purge`] also removes the ones no running
+//! viewer holds: those of plugins still running at the exit or a crash, and
+//! those a removal could not finish. What is left in the shared `cef_cache`
+//! is the profiles of earlier versions, and of a plugin that could not get a
+//! folder of its own.
 //!
 //! On Windows the whole `cef_cache` folder is renamed `cef_cache_old` first;
 //! when that fails (another running viewer holds files in it, or an
@@ -89,8 +112,9 @@ fn in_use(_profile: &Path) -> bool {
     false
 }
 
-/// Delete what [`set_aside`] renamed, now or at an earlier start. Slow on a
-/// large cache: run off the main thread.
+/// Delete what [`set_aside`] renamed, now or at an earlier start, and the
+/// plugins' own folders no running viewer holds. Slow on a large cache: run
+/// off the main thread.
 pub fn purge(root: &Path) {
     let cache = root.join(DIR);
     let mut stale: Vec<PathBuf> = vec![with_old(&cache)];
@@ -107,6 +131,8 @@ pub fn purge(root: &Path) {
     if removed > 0 {
         log::info!("browser cache: {removed} old profile folder(s) removed");
     }
+    // the folders of their own (cef_profile.rs)
+    aurora_media::sweep_browser_profiles(root);
 }
 
 #[cfg(test)]

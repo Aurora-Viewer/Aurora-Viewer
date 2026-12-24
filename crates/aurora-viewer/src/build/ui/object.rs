@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llpanelobject.cpp, newview/llpanelobject.h,
+//     llprimitive/llprimitive.h, newview/llselectmgr.cpp,
+//     newview/llselectmgr.h, llmath/v3math.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Tonya Souther (FS:TS, attachment position limits), Zi
+//     Ree (FS:Zi, attachment spinners), Cinder Roxley (FS:CR, decimal
+//     precision) and Dan Threebeards (patch, exact position copy)
+//   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kadah Coba (Alchemy commit, worn child spinners)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Object tab (LLPanelObject, indra/newview/llpanelobject.cpp, Firestorm,
 //! originally LGPL 2.1): lock / physical / temporary / phantom, position,
 //! size and rotation with copy / paste actions, the prim shape (22
@@ -13,7 +34,7 @@ use crate::world::World;
 use aurora_net::build::{perm, perm_field};
 use aurora_prim::params::*;
 use egui::{Color32, RichText, Vec2};
-use glam::{EulerRot, Quat, Vec3};
+use glam::Vec3;
 use std::time::Instant;
 
 /// FLAGS_USE_PHYSICS / TEMPORARY_ON_REZ / PHANTOM (llprimitive.h).
@@ -272,11 +293,12 @@ pub fn vector_text(v: Vec3, decimals: usize) -> String {
     format!("<{:.*}, {:.*}, {:.*}>", decimals, v.x, decimals, v.y, decimals, v.z)
 }
 
-/// sscanf("<%f, %f, %f>"): exactly three numbers.
+/// sscanf("<%f, %f, %f>"): exactly three numbers, all finite. sscanf takes
+/// "inf" and "nan" too; refusing them keeps a NaN out of the object.
 pub fn parse_vector(t: &str) -> Option<Vec3> {
     let t = t.trim().trim_start_matches('<').trim_end_matches('>');
     let parts: Vec<f32> = t.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().ok()?;
-    (parts.len() == 3).then(|| Vec3::new(parts[0], parts[1], parts[2]))
+    (parts.len() == 3 && parts.iter().all(|v| v.is_finite())).then(|| Vec3::new(parts[0], parts[1], parts[2]))
 }
 
 /// System clipboard paste uses the same icon as the other paste menus.
@@ -297,6 +319,8 @@ fn vec_block(
     enabled: bool,
     mixed: [bool; 3],
     collapse: Option<&mut bool>,
+    inline: bool,
+    vertical: bool,
 ) -> (Edit, Option<Vec3>, bool) {
     if super::legacy::active(ui) {
         return legacy_vec_block(ui, p, tool, which, title, v, increment, range, decimals, enabled, mixed);
@@ -311,16 +335,17 @@ fn vec_block(
         aurora_i18n::tr!("build-compact-size"),
         aurora_i18n::tr!("build-compact-rotation"),
     ][which];
+    // Three cells cut out of one row: equal widths from edge to edge and one
+    // baseline, whatever the length of the values; or, `vertical`, one under
+    // the other at the whole width.
+    const GAP: f32 = 6.0;
+    const ROW_GAP: f32 = 3.0;
+    const HEIGHT: f32 = 28.0;
+    const MARK: f32 = 2.0;
+    const LETTER: f32 = super::common::SMALL;
     // LLPanelObject::onCopyPos/Size/Rot and onPastePosClip/SizeClip/RotClip
     // (indra/newview/llpanelobject.cpp) keep internal and system pastes separate.
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(super::common::BODY).color(p.muted));
-        if let Some(expanded) = collapse {
-            ui.add_space((ui.max_rect().center().x - ui.cursor().min.x - 11.0).max(3.0));
-            if super::compact::icon_button(ui, p, "caret-down-filled", aurora_i18n::tr!("build-layout-transform"), true).clicked() {
-                *expanded = false;
-            }
-        }
+    let mut buttons = |ui: &mut egui::Ui| {
         super::compact::actions(ui, |ui| {
             let system = super::compact::icon_button(ui, p, PASTE, aurora_i18n::tr!("build-compact-paste-system"), enabled);
             #[cfg(test)]
@@ -356,77 +381,134 @@ fn vec_block(
                 copy = true;
             }
         });
-    });
-    // Three cells cut out of one row: equal widths from edge to edge and one
-    // baseline, whatever the length of the values.
-    const GAP: f32 = 6.0;
-    const HEIGHT: f32 = 28.0;
-    const MARK: f32 = 2.0;
-    const LETTER: f32 = super::common::SMALL;
-    let row = ui.add_enabled_ui(enabled, |ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), HEIGHT), egui::Sense::hover());
-        let width = ((rect.width() - 2.0 * GAP) / 3.0).max(40.0);
-        let radius = ui.visuals().window_corner_radius;
-        for (axis, value) in v.iter_mut().enumerate() {
-            let left = rect.left() + axis as f32 * (width + GAP);
-            let cell = egui::Rect::from_min_size(egui::pos2(left, rect.top()), egui::vec2(width, HEIGHT));
-            let color = crate::build::draw::axis_color(p, axis);
+    };
+    let mut cells = |ui: &mut egui::Ui, row_width: f32| {
+        ui.add_enabled_ui(enabled, |ui| {
+            let height = if vertical { 3.0 * HEIGHT + 2.0 * ROW_GAP } else { HEIGHT };
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(row_width, height), egui::Sense::hover());
+            let width = if vertical {
+                rect.width()
+            } else {
+                ((rect.width() - 2.0 * GAP) / 3.0).max(40.0)
+            };
+            let radius = ui.visuals().window_corner_radius;
+            for (axis, value) in v.iter_mut().enumerate() {
+                let min = if vertical {
+                    egui::pos2(rect.left(), rect.top() + axis as f32 * (HEIGHT + ROW_GAP))
+                } else {
+                    egui::pos2(rect.left() + axis as f32 * (width + GAP), rect.top())
+                };
+                let cell = egui::Rect::from_min_size(min, egui::vec2(width, HEIGHT));
+                let color = crate::build::draw::axis_color(p, axis);
+                ui.painter()
+                    .rect(cell, radius, p.field, egui::Stroke::new(1.0, p.raised), egui::StrokeKind::Inside);
+                // axis mark on the left edge, in the color of the manipulator's axis
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(cell.min, egui::vec2(MARK, HEIGHT)),
+                    egui::CornerRadius {
+                        nw: radius.nw,
+                        sw: radius.sw,
+                        ne: 0,
+                        se: 0,
+                    },
+                    color,
+                );
+                let inner = egui::Rect::from_min_max(
+                    egui::pos2(cell.left() + MARK + 5.0, cell.top() + 1.0),
+                    egui::pos2(cell.right() - 2.0, cell.bottom() - 1.0),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(inner)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.spacing_mut().interact_size.y = 23.0;
+                        ui.spacing_mut().button_padding.y = 3.0;
+                        // the value sits in the cell itself: no second face under it
+                        let widgets = &mut ui.visuals_mut().widgets;
+                        widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                        widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                        widgets.hovered.bg_stroke = egui::Stroke::NONE;
+                        widgets.active.bg_stroke = egui::Stroke::NONE;
+                        // The letter is smaller than the value: the row would
+                        // level their tops. Lowered by half the difference of
+                        // their capital heights (about 0.7 em), it sits on the
+                        // middle of the digits.
+                        let value_size = egui::TextStyle::Button.resolve(ui.style()).size;
+                        let galley =
+                            ui.painter()
+                                .layout_no_wrap(["X", "Y", "Z"][axis].to_owned(), egui::FontId::proportional(LETTER), color);
+                        let (letter, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+                        let drop = 0.35 * (value_size - LETTER).max(0.0);
+                        ui.painter().galley(letter.min + egui::vec2(0.0, drop), galley, color);
+                        e = e.or(super::common::transform_spin(
+                            ui,
+                            value,
+                            increment,
+                            range[axis].clone(),
+                            decimals,
+                            (inner.right() - letter.right() - 2.0).max(20.0),
+                            mixed[axis],
+                            if which == 2 { 1 } else { 3 },
+                        ));
+                    },
+                );
+            }
+        })
+    };
+    let row = if inline {
+        // title | values | buttons: the title column fits the longest of
+        // the three titles, so the values line up from one vector to the next
+        let title_width = [
+            aurora_i18n::tr!("build-compact-position"),
+            aurora_i18n::tr!("build-compact-size"),
+            aurora_i18n::tr!("build-compact-rotation"),
+        ]
+        .iter()
+        .map(|text| {
             ui.painter()
-                .rect(cell, radius, p.field, egui::Stroke::new(1.0, p.raised), egui::StrokeKind::Inside);
-            // axis mark on the left edge, in the color of the manipulator's axis
-            ui.painter().rect_filled(
-                egui::Rect::from_min_size(cell.min, egui::vec2(MARK, HEIGHT)),
-                egui::CornerRadius {
-                    nw: radius.nw,
-                    sw: radius.sw,
-                    ne: 0,
-                    se: 0,
-                },
-                color,
+                .layout_no_wrap((*text).to_owned(), egui::FontId::proportional(super::common::BODY), p.muted)
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max)
+            + 8.0;
+        ui.horizontal(|ui| {
+            let (label, _) = ui.allocate_exact_size(egui::vec2(title_width, HEIGHT), egui::Sense::hover());
+            ui.painter().text(
+                egui::pos2(label.left(), label.center().y),
+                egui::Align2::LEFT_CENTER,
+                title,
+                egui::FontId::proportional(super::common::BODY),
+                p.muted,
             );
-            let inner = egui::Rect::from_min_max(
-                egui::pos2(cell.left() + MARK + 5.0, cell.top() + 1.0),
-                egui::pos2(cell.right() - 2.0, cell.bottom() - 1.0),
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(inner)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    ui.spacing_mut().interact_size.y = 23.0;
-                    ui.spacing_mut().button_padding.y = 3.0;
-                    // the value sits in the cell itself: no second face under it
-                    let widgets = &mut ui.visuals_mut().widgets;
-                    widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                    widgets.inactive.bg_stroke = egui::Stroke::NONE;
-                    widgets.hovered.bg_stroke = egui::Stroke::NONE;
-                    widgets.active.bg_stroke = egui::Stroke::NONE;
-                    // The letter is smaller than the value: the row would
-                    // level their tops. Lowered by half the difference of
-                    // their capital heights (about 0.7 em), it sits on the
-                    // middle of the digits.
-                    let value_size = egui::TextStyle::Button.resolve(ui.style()).size;
-                    let galley = ui
-                        .painter()
-                        .layout_no_wrap(["X", "Y", "Z"][axis].to_owned(), egui::FontId::proportional(LETTER), color);
-                    let (letter, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-                    let drop = 0.35 * (value_size - LETTER).max(0.0);
-                    ui.painter().galley(letter.min + egui::vec2(0.0, drop), galley, color);
-                    e = e.or(super::common::transform_spin(
-                        ui,
-                        value,
-                        increment,
-                        range[axis].clone(),
-                        decimals,
-                        (inner.right() - letter.right() - 2.0).max(20.0),
-                        mixed[axis],
-                        if which == 2 { 1 } else { 3 },
-                    ));
-                },
-            );
-        }
-    });
+            // the three buttons of the vector (22 wide, 2 apart) after a gap
+            let width = (ui.available_width() - 3.0 * 22.0 - 2.0 * 2.0 - GAP).max(3.0 * 40.0 + 2.0 * GAP);
+            let row = cells(ui, width);
+            ui.add_space(GAP - ui.spacing().item_spacing.x);
+            buttons(ui);
+            row
+        })
+        .inner
+    } else {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(super::common::BODY).color(p.muted));
+            if let Some(expanded) = collapse {
+                // a wide target, centred over the values
+                const FOLD: egui::Vec2 = egui::vec2(64.0, 24.0);
+                ui.add_space((ui.max_rect().center().x - ui.cursor().min.x - FOLD.x / 2.0).max(3.0));
+                if super::compact::icon_button_sized(ui, p, "caret-down-filled", aurora_i18n::tr!("build-layout-transform"), true, FOLD)
+                    .clicked()
+                {
+                    *expanded = false;
+                }
+            }
+            buttons(ui);
+        });
+        let width = ui.available_width();
+        cells(ui, width)
+    };
     #[cfg(test)]
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique(("build-vector-fields", which)), row.response.rect));
@@ -534,13 +616,56 @@ fn legacy_vec_block(
     (edit, paste, copy)
 }
 
+/// How the Position / Size / Rotation block is laid out: each vector's
+/// title over its values, one value under the other below its title (a
+/// narrow window), one line per vector (title, values, buttons), or the
+/// three vectors on a single line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransformArrange {
+    Stacked,
+    Vertical,
+    Lines,
+    Single,
+}
+
+impl TransformArrange {
+    /// The block in a window of its own: the wider, the fewer lines.
+    pub fn for_width(width: f32) -> Self {
+        if width >= 1100.0 {
+            Self::Single
+        } else if width >= 500.0 {
+            Self::Lines
+        } else if width >= 250.0 {
+            Self::Stacked
+        } else {
+            Self::Vertical
+        }
+    }
+}
+
 pub fn show_transform(
     ui: &mut egui::Ui,
     p: &Palette,
     tool: &mut BuildTool,
     world: &mut World,
     s: &mut BuildSettings,
+    mods: crate::build::Mods,
+) {
+    show_transform_arranged(ui, p, tool, world, s, mods, TransformArrange::Stacked, true);
+}
+
+/// The block laid out as `arrange` says; `foldable` shows its fold arrow
+/// (the build window's block, not the detached one).
+#[allow(clippy::too_many_arguments)]
+pub fn show_transform_arranged(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    tool: &mut BuildTool,
+    world: &mut World,
+    s: &mut BuildSettings,
     _mods: crate::build::Mods,
+    arrange: TransformArrange,
+    foldable: bool,
 ) {
     let Some(key) = tool.selection.first().copied() else { return };
     let Some(idx) = world.objects.index_of(&key) else { return };
@@ -554,7 +679,8 @@ pub fn show_transform(
     let reach = if hud { 64.0 } else { crate::build::MAX_ATTACHMENT_DIST };
     let Some(off) = world.region_offset(key.region) else { return };
     let Some(o) = world.objects.get(idx) else { return };
-    let (local_pos, local_rot) = (o.position, o.rotation);
+    // a worn child too: relative to the attachment point, not to its root
+    let (local_pos, local_rot) = crate::build::worn_edit_values(world, idx).unwrap_or((o.position, o.rotation));
     let scale = o.scale;
     let decimals = s.decimal_precision.min(7) as usize;
 
@@ -571,26 +697,39 @@ pub fn show_transform(
     });
     let can_move = known && crate::build::manip::can_transform_selection(world, &tool.selection, s.edit_linked, EditMode::Move);
     let can_scale = known && crate::build::manip::can_transform_selection(world, &tool.selection, s.edit_linked, EditMode::Stretch);
-    let (z, y, x) = if local { local_rot } else { wr }.to_euler(EulerRot::ZYX);
-    let wrap = |a: f32| {
-        let d = (a.to_degrees() / 0.05).round() * 0.05;
-        if d == 0.0 {
-            0.0
-        } else if d < 0.0 {
-            d + 360.0
-        } else {
-            d
-        }
-    };
-    let mut rot = [wrap(x), wrap(y), wrap(z)];
+    // LLPanelObject::getState: LLQuaternion::getEulerAngles (#4890)
+    let mut rot = crate::build::geom::euler_degrees_shown(if local { local_rot } else { wr });
     let mut pos = if local { local_pos } else { wp - off }.to_array();
     let region = world
         .regions
         .get(&key.region)
         .map(|r| (r.heightmap.size_x as f32, r.heightmap.size_y as f32))
         .unwrap_or((256.0, 256.0));
+    // A single line: three slots side by side, one vector in each.
+    const SLOT_GAP: f32 = 14.0;
+    let line = (arrange == TransformArrange::Single).then(|| {
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 31.0), egui::Sense::hover())
+            .0
+    });
+    let inline = matches!(arrange, TransformArrange::Lines | TransformArrange::Single);
+    let vertical = arrange == TransformArrange::Vertical;
+    let slot = |ui: &mut egui::Ui, which: usize| {
+        line.map(|line| {
+            let width = (line.width() - 2.0 * SLOT_GAP) / 3.0;
+            ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("transform-slot", which))
+                    .max_rect(egui::Rect::from_min_size(
+                        egui::pos2(line.left() + which as f32 * (width + SLOT_GAP), line.top()),
+                        egui::vec2(width, line.height()),
+                    ))
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            )
+        })
+    };
+    let mut slot_ui = slot(ui, 0);
     let (e, paste, copy) = vec_block(
-        ui,
+        slot_ui.as_mut().unwrap_or(&mut *ui),
         p,
         tool,
         0,
@@ -600,30 +739,28 @@ pub fn show_transform(
         if local {
             [-reach..=reach, -reach..=reach, -reach..=reach]
         } else {
-            [0.0..=region.0, 0.0..=region.1, 0.0..=4096.0]
+            [0.0..=region.0, 0.0..=region.1, 0.0..=world.max_object_height()]
         },
         decimals,
         can_move,
         mixed[0],
-        (!s.legacy_window).then_some(&mut s.transform_expanded),
+        (!s.legacy_window && foldable && !inline).then_some(&mut s.transform_expanded),
+        inline,
+        vertical,
     );
     if copy {
         copy_vector(ui, tool, 0, Vec3::from_array(pos), decimals);
     }
     if let Some(v) = paste {
-        let v = if local {
-            v.clamp(Vec3::splat(-reach), Vec3::splat(reach))
-        } else {
-            Vec3::new(v.x.clamp(0.0, region.0), v.y.clamp(0.0, region.1), v.z)
-        };
-        tool.set_transform(world, s, Some(v), None, None, true);
+        tool.set_transform(world, s, Some(pasted_position(world, idx, v)), None, None, true);
     } else if e.changed {
         tool.set_transform(world, s, Some(Vec3::from_array(pos)), None, None, e.commit);
     }
     let mut size = scale.to_array();
     let limits = world.prim_limits();
+    let mut slot_ui = slot(ui, 1);
     let (e, paste, copy) = vec_block(
-        ui,
+        slot_ui.as_mut().unwrap_or(&mut *ui),
         p,
         tool,
         1,
@@ -635,6 +772,8 @@ pub fn show_transform(
         can_scale,
         mixed[1],
         None,
+        inline,
+        vertical,
     );
     if copy {
         copy_vector(ui, tool, 1, Vec3::from_array(size), decimals);
@@ -644,8 +783,9 @@ pub fn show_transform(
     } else if e.changed {
         tool.set_transform(world, s, None, Some(Vec3::from_array(size)), None, e.commit);
     }
+    let mut slot_ui = slot(ui, 2);
     let (e, paste, copy) = vec_block(
-        ui,
+        slot_ui.as_mut().unwrap_or(&mut *ui),
         p,
         tool,
         2,
@@ -657,11 +797,15 @@ pub fn show_transform(
         can_move,
         mixed[2],
         None,
+        inline,
+        vertical,
     );
     if copy {
         copy_vector(ui, tool, 2, Vec3::from_array(rot), decimals);
     }
-    let to_q = |r: [f32; 3]| Quat::from_euler(EulerRot::ZYX, r[2].to_radians(), r[1].to_radians(), r[0].to_radians());
+    // LLPanelObject::sendRotation: rounded to 0.05°, then
+    // LLQuaternion::setQuat (#4890)
+    let to_q = |r: [f32; 3]| crate::build::geom::rotation_from_typed_degrees(Vec3::from_array(r));
     if let Some(v) = paste {
         tool.set_transform(world, s, None, None, Some(to_q(v.to_array())), true);
     } else if e.changed {
@@ -802,7 +946,47 @@ pub fn show_shape(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
             }
         });
     });
-    shape_column(ui, p, tool, world, idx, &volume, chosen_type, editable && single, flexible, env);
+    ui.push_id(key, |ui| {
+        shape_column(ui, p, tool, world, idx, &volume, chosen_type, editable && single, flexible, env);
+    });
+}
+
+/// A pasted position, "P" from the panel's clipboard and "p" from the
+/// system's alike (LLPanelObject::onPastePos): an object in the world stays
+/// over its region; what we wear keeps its signs, its values being relative
+/// to the attachment point, a body attachment's within MAX_ATTACHMENT_DIST
+/// of it by length, its direction kept (`clampLength`, as sendPosition does
+/// too). A HUD keeps the panel's ±64 per axis.
+fn pasted_position(world: &World, idx: usize, v: Vec3) -> Vec3 {
+    use crate::build::SelectType;
+    match crate::build::select_type(world, idx) {
+        SelectType::Hud => v.clamp(Vec3::splat(-64.0), Vec3::splat(64.0)),
+        SelectType::Attachment => clamp_length(v, crate::build::MAX_ATTACHMENT_DIST),
+        SelectType::World => {
+            let (w, h) = world
+                .objects
+                .get(idx)
+                .and_then(|o| world.regions.get(&o.key.region))
+                .map(|r| (r.heightmap.size_x as f32, r.heightmap.size_y as f32))
+                .unwrap_or((256.0, 256.0));
+            Vec3::new(v.x.clamp(0.0, w), v.y.clamp(0.0, h), v.z)
+        }
+    }
+}
+
+/// LLVector3::clampLength (llmath/v3math.cpp): a vector longer than `max` is
+/// brought to `max` along its direction. One whose length overflows f32 (a
+/// paste of `<1e38,1e38,0>`, where glam's `clamp_length_max` gives zero) is
+/// first divided by its largest component, as clampLength salvages it.
+fn clamp_length(v: Vec3, max: f32) -> Vec3 {
+    if v.length().is_finite() {
+        return v.clamp_length_max(max);
+    }
+    let largest = v.abs().max_element();
+    if !largest.is_finite() || largest <= 0.0 {
+        return Vec3::ZERO;
+    }
+    (v / largest).normalize_or_zero() * max
 }
 
 /// Show a dash only on axes whose selected objects have different values.
@@ -819,12 +1003,17 @@ fn mixed_vectors(tool: &BuildTool, world: &World, s: &BuildSettings) -> [[bool; 
         };
         let local = crate::build::select_type(world, idx) != crate::build::SelectType::World;
         let Some(off) = world.region_offset(o.key.region) else { continue };
-        let (z, y, x) = if local { o.rotation } else { rot }.to_euler(EulerRot::ZYX);
-        let values = [if local { o.position } else { pos - off }.to_array(), o.scale.to_array(), [x, y, z]];
+        let (local_pos, local_rot) = crate::build::worn_edit_values(world, idx).unwrap_or((o.position, o.rotation));
+        let Vec3 { x, y, z } = crate::build::geom::euler_from_rotation(if local { local_rot } else { rot });
+        let values = [if local { local_pos } else { pos - off }.to_array(), o.scale.to_array(), [x, y, z]];
         let reference = first.get_or_insert(values);
         for (row, flags) in mixed.iter_mut().enumerate() {
             for (axis, flag) in flags.iter_mut().enumerate() {
-                *flag |= (reference[row][axis] - values[row][axis]).abs() > 0.0001;
+                *flag |= if row == 2 {
+                    crate::build::geom::angles_differ(reference[row][axis], values[row][axis])
+                } else {
+                    (reference[row][axis] - values[row][axis]).abs() > 0.0001
+                };
             }
         }
     }
@@ -899,9 +1088,20 @@ fn shape_pair(
         return edit;
     }
     ui.horizontal(|ui| {
-        let label_width = (ui.available_width() - 182.0).max(70.0);
+        // Prefer the field strip next to the label (Heeks: no empty middle).
+        // Grow with text size when there is room; never wider than the floater
+        // so Appearance › Text size does not force the window to grow.
+        let scale = super::common::font_scale(ui);
+        let available = ui.available_width();
+        let label_min = 48.0;
+        let fields = (182.0 * scale).min((available - label_min).max(90.0));
+        let fit = (fields / 182.0).max(0.5);
+        let spin_w = 49.0 * fit;
+        let axis_w = 30.0 * fit;
+        let label_width = (available - fields).max(label_min);
+        let row_h = 26.0 * scale;
         ui.allocate_ui_with_layout(
-            Vec2::new(label_width, 26.0),
+            Vec2::new(label_width, row_h),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_min_width(label_width);
@@ -910,10 +1110,10 @@ fn shape_pair(
             },
         );
         for ((value, axis), range) in values.into_iter().zip(axes).zip(ranges) {
-            ui.allocate_ui_with_layout(Vec2::new(30.0, 26.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.allocate_ui_with_layout(Vec2::new(axis_w, row_h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new(axis).size(super::common::SMALL).color(p.muted));
             });
-            edit = edit.or(spin(ui, value, increment, range, decimals, 49.0, false));
+            edit = edit.or(spin(ui, value, increment, range, decimals, spin_w, false));
         }
     });
     edit
@@ -932,8 +1132,11 @@ fn shape_scalar(
         super::common::label(ui, p, title);
         return spin(ui, value, increment, range, decimals, ui.available_width().max(50.0), false);
     }
-    let width = (ui.available_width() - 63.0).max(70.0);
-    row(ui, p, title, width, |ui| spin(ui, value, increment, range, decimals, 58.0, false))
+    let scale = super::common::font_scale(ui);
+    let available = ui.available_width();
+    let spin_w = (58.0 * scale).min((available - 48.0).max(50.0));
+    let width = (available - spin_w - 5.0).max(48.0);
+    row(ui, p, title, width, |ui| spin(ui, value, increment, range, decimals, spin_w, false))
 }
 
 fn shape_column(
@@ -991,7 +1194,9 @@ fn shape_column(
                 1,
             ));
             let mut hollow_shape = |ui: &mut egui::Ui| {
-                if let Some(h) = combo(ui, "hole_type", Some(u.hole), &holes(), 120.0, u.hollow > 0.0) {
+                let scale = if legacy { 1.0 } else { super::common::font_scale(ui) };
+                let combo_w = (120.0 * scale).min(ui.available_width().max(80.0));
+                if let Some(h) = combo(ui, "hole_type", Some(u.hole), &holes(), combo_w, u.hollow > 0.0) {
                     u.hole = h;
                     e = e.or(Edit {
                         changed: true,
@@ -1004,7 +1209,10 @@ fn shape_column(
                 super::common::label(ui, p, aurora_i18n::tr!("build-ui-object-hollow-shape"));
                 hollow_shape(ui);
             } else {
-                let width = (ui.available_width() - 125.0).max(70.0);
+                let scale = super::common::font_scale(ui);
+                let available = ui.available_width();
+                let combo_w = (120.0 * scale).min((available - 48.0).max(80.0));
+                let width = (available - combo_w - 5.0).max(48.0);
                 row(ui, p, aurora_i18n::tr!("build-ui-object-hollow-shape"), width, hollow_shape);
             }
             // LLPanelObject::getState exposes all transforms for parametric prims,
@@ -1110,7 +1318,9 @@ fn shape_column(
             ));
         });
     }
-    if e.changed && u != ui_now {
+    // During a drag the shape has already been previewed on the prim. On
+    // release it still needs its one ObjectShape even if that preview matches.
+    if e.changed && (e.commit || u != ui_now) {
         let v = volume_from_ui(&u, ui_now.ty, flexible);
         // Sculptie: the sculpt parameter goes on (LLPanelObject::onCommitParametric)
         let was_sculpt = volume.sculpt.is_some();
@@ -1213,24 +1423,15 @@ impl BuildTool {
         };
         match which {
             0 => {
-                let Some(key) = self.selection.first() else { return };
-                let (w, h) = world
-                    .regions
-                    .get(&key.region)
-                    .map(|r| (r.heightmap.size_x as f32, r.heightmap.size_y as f32))
-                    .unwrap_or((256.0, 256.0));
-                self.set_transform(
-                    world,
-                    s,
-                    Some(Vec3::new(v.x.clamp(0.0, w), v.y.clamp(0.0, h), v.z)),
-                    None,
-                    None,
-                    true,
-                );
+                let Some(idx) = self.selection.first().and_then(|key| world.objects.index_of(key)) else {
+                    return;
+                };
+                let v = pasted_position(world, idx, v);
+                self.set_transform(world, s, Some(v), None, None, true);
             }
             1 => self.set_transform(world, s, None, Some(v), None, true),
             _ => {
-                let q = Quat::from_euler(EulerRot::ZYX, v.z.to_radians(), v.y.to_radians(), v.x.to_radians());
+                let q = crate::build::geom::rotation_from_typed_degrees(v);
                 self.set_transform(world, s, None, None, Some(q), true);
             }
         }
@@ -1242,8 +1443,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_detached_transform_block_takes_fewer_lines_the_wider_it_is() {
+        assert_eq!(TransformArrange::for_width(150.0), TransformArrange::Vertical);
+        assert_eq!(TransformArrange::for_width(249.9), TransformArrange::Vertical);
+        assert_eq!(TransformArrange::for_width(250.0), TransformArrange::Stacked);
+        assert_eq!(TransformArrange::for_width(499.9), TransformArrange::Stacked);
+        assert_eq!(TransformArrange::for_width(500.0), TransformArrange::Lines);
+        assert_eq!(TransformArrange::for_width(1099.9), TransformArrange::Lines);
+        assert_eq!(TransformArrange::for_width(1100.0), TransformArrange::Single);
+        assert_eq!(TransformArrange::for_width(3000.0), TransformArrange::Single);
+    }
+
+    #[test]
     fn a_sculpt_map_the_agent_cannot_copy_is_copied_as_the_default_one() {
         let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        w.agent_id = uuid::Uuid::from_u128(0x5c00);
         let map = uuid::Uuid::from_u128(0x5c01);
         let sculpt = Some(SculptParams {
             texture: map,
@@ -1332,6 +1546,9 @@ mod tests {
     fn vectors_parse() {
         assert_eq!(parse_vector("<1.5, 2, -3>"), Some(Vec3::new(1.5, 2.0, -3.0)));
         assert_eq!(parse_vector("1, 2"), None);
+        assert_eq!(parse_vector("<inf, 0, 0>"), None);
+        assert_eq!(parse_vector("<0, NaN, 0>"), None);
+        assert_eq!(parse_vector("<0, 0, 1e39>"), None);
         assert_eq!(vector_text(Vec3::new(1.0, 2.0, 3.0), 2), "<1.00, 2.00, 3.00>");
     }
 }

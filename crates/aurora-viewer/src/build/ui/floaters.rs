@@ -1,3 +1,33 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloaterbulkpermission.cpp, newview/llfloaterbulkpermission.h,
+//   newview/llfloatergroups.cpp, newview/llfloatergroups.h,
+//   newview/llfloatermediasettings.cpp, newview/llfloatermediasettings.h,
+//   newview/llfloaterobjectweights.cpp, newview/llfloaterobjectweights.h,
+//   llinventory/llinventory.cpp, llinventory/llinventory.h,
+//   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
+//   newview/llpanelface.cpp, newview/llpanelface.h,
+//   newview/llpanelmediasettingsgeneral.cpp,
+//   newview/llpanelmediasettingsgeneral.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_build_options.xml,
+//   newview/skins/default/xui/en/floater_whitelist_entry.xml,
+//   newview/skins/default/xui/en/notifications.xml,
+//   newview/skins/default/xui/en/panel_preferences_firestorm.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Secondary floaters of the build floater: grid options
 //! (floater_build_options.xml), "Advanced" weights (LLFloaterObjectWeights),
 //! media settings (LLFloaterMediaSettings and its three panels, the
@@ -44,14 +74,24 @@ impl MediaSettingsState {
     }
 }
 
-pub fn secondary(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut World, _s: &mut BuildSettings, env: &mut Env) {
+pub fn secondary(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, env: &mut Env) {
     weights(ctx, p, tool, world);
     media_settings(ctx, p, tool, world, env);
     group_picker(ctx, p, tool, world, "group_picker");
     super::contents_permissions::show(ctx, p, tool, world);
     super::item_properties::show(ctx, p, tool, world, env.images);
     confirm(ctx, p, tool, world, env);
+    save_material(ctx, p, tool, world);
+    contents_filters(ctx, p, tool);
+    // LLPanelFace's pickers warn when a choice cannot be previewed. The
+    // `,keys` demo goes through textures that cannot be: its capture shows
+    // the list, not the notice that would take the keyboard at the first.
+    tool.ui.picker.warn_live_preview =
+        tool.ui.pick_target.is_some() && s.warn_live_preview && !crate::ui::texture_picker::demo_keys_input();
     super::texture_preview::show(ctx, p, tool, world, env);
+    if std::mem::take(&mut tool.ui.picker.stop_warning_live_preview) {
+        s.warn_live_preview = false;
+    }
     // the picker's previews are wanted images too
     let w: Vec<uuid::Uuid> = tool.ui.picker.wanted_images.drain().collect();
     tool.ui.wanted_images.extend(w);
@@ -96,7 +136,7 @@ pub(super) fn ruler_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettin
         label(ui, p, aurora_i18n::tr!("build-ui-floaters-opacity"));
         ui.add(
             egui::Slider::new(&mut s.grid_opacity, 0.0..=1.0)
-                .custom_parser(aurora_i18n::parse_number)
+                .custom_parser(super::common::parse_expression)
                 .step_by(0.05),
         );
     });
@@ -113,7 +153,7 @@ pub(super) fn handle_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSetti
         if ui
             .add(
                 egui::Slider::new(&mut percent, range.start() * 100.0..=range.end() * 100.0)
-                    .custom_parser(aurora_i18n::parse_number)
+                    .custom_parser(super::common::parse_expression)
                     .step_by(10.0),
             )
             .changed()
@@ -121,6 +161,78 @@ pub(super) fn handle_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSetti
             s.gizmo_scale = percent / 100.0;
         }
     });
+}
+
+/// What Shift+click and Ctrl+click on an object do with the Edit tool
+/// (BuildSettings::shift_click / ctrl_click, face_buttons.rs): add or take
+/// out the object, the Legacy Viewer's only behaviour, or select the
+/// clicked face; and Ctrl+right click, with the tools open or not
+/// (BuildSettings::ctrl_right_click): the menu or its "Edit".
+pub(super) fn click_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings) {
+    use crate::build::face_buttons::ModifierClick;
+    let items = [
+        (aurora_i18n::tr!("build-ui-floaters-click-object"), ModifierClick::Object),
+        (aurora_i18n::tr!("build-ui-floaters-click-face"), ModifierClick::Face),
+    ];
+    let label_width = 112.0_f32.min(ui.available_width() * 0.45);
+    for (id, setting, text) in [
+        (
+            "build_shift_click",
+            &mut s.shift_click,
+            aurora_i18n::tr!("build-ui-floaters-shift-click"),
+        ),
+        (
+            "build_ctrl_click",
+            &mut s.ctrl_click,
+            aurora_i18n::tr!("build-ui-floaters-ctrl-click"),
+        ),
+    ] {
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(label_width, 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(label_width);
+                    label(ui, p, text)
+                },
+            );
+            let width = (ui.available_width() - 4.0).max(60.0);
+            if let Some(choice) = super::common::combo(ui, id, Some(*setting), &items, width, true) {
+                *setting = choice;
+            }
+        });
+    }
+    small(ui, p, aurora_i18n::tr!("build-ui-floaters-clicks-hint"));
+    let items = [
+        (
+            aurora_i18n::tr!("build-ui-floaters-right-click-menu"),
+            crate::build::CtrlRightClick::Menu,
+        ),
+        (
+            aurora_i18n::tr!("build-ui-floaters-right-click-edit"),
+            crate::build::CtrlRightClick::Edit,
+        ),
+    ];
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(label_width, 20.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(label_width);
+                label(ui, p, aurora_i18n::tr!("build-ui-floaters-ctrl-right-click"))
+            },
+        );
+        let width = (ui.available_width() - 4.0).max(60.0);
+        if let Some(choice) = super::common::combo(ui, "build_ctrl_right_click", Some(s.ctrl_right_click), &items, width, true) {
+            s.ctrl_right_click = choice;
+        }
+    });
+    crate::ui::widgets::checkbox(
+        ui,
+        p,
+        &mut s.double_click_linked,
+        RichText::new(aurora_i18n::tr!("build-ui-floaters-double-click-linked")).size(super::common::BODY),
+    );
 }
 
 /// The Build 1 preferences' "Limit select distance" and "Limit drag
@@ -514,15 +626,22 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
         }
     }
     if apply {
-        // home_url is required for a new media (selectionSetMedia)
-        let entry = (!st.entry.home_url.trim().is_empty()).then(|| st.entry.clone());
-        if entry.is_some() {
-            tool.apply_media(world, env, entry);
-        }
+        commit_media_settings(tool, world, env, &st);
     }
     if open && !close {
         tool.ui.media_settings = Some(st);
     }
+}
+
+/// OK and Apply of the media settings (LLFloaterMediaSettings::apply,
+/// Second Life viewer, indra/newview/llfloatermediasettings.cpp; Firestorm's
+/// and Alchemy's are the same). The window always sends its home page, empty or not, so
+/// LLSelectMgr::selectionSetMedia adds or updates the media of every
+/// selected face: an empty home page is no reason to drop the other
+/// settings (issue #4030, a scripted player that sets only its current
+/// page lost "Allow navigation" and "Show control bar" on OK).
+fn commit_media_settings(tool: &mut BuildTool, world: &mut World, env: &mut super::Env, st: &MediaSettingsState) {
+    tool.apply_media(world, env, Some(st.entry.clone()));
 }
 
 /// LLFloaterGroupPicker: the agent's groups and "none".
@@ -540,7 +659,7 @@ pub(super) fn group_picker(ctx: &egui::Context, p: &Palette, tool: &mut BuildToo
         Vec2::new(260.0, 300.0),
     )
     .show(ctx, p, &mut open, |ui| {
-        egui::ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
+        crate::ui::scroll_area::ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
             if ui
                 .selectable_label(false, RichText::new(aurora_i18n::tr!("extra-none")).size(12.0))
                 .double_clicked()
@@ -623,6 +742,151 @@ pub(super) fn confirm_answer(ctx: &egui::Context, p: &Palette, c: &Confirm, id: 
         });
     });
     answer
+}
+
+/// The Contents filters window: the inventory's item types and required
+/// rights, the rights being the next owner's.
+fn contents_filters(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool) {
+    fn toggle(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut bool) -> bool {
+        ui.horizontal(|ui| {
+            let changed = crate::ui::widgets::switch(ui, p, value).changed();
+            ui.label(RichText::new(label).color(p.ink));
+            changed
+        })
+        .inner
+    }
+    let size = Vec2::new(410.0, 330.0);
+    let screen = ctx.content_rect();
+    let f = &mut tool.ui.contents_filters;
+    Floater::new(
+        "build_contents_filters",
+        aurora_i18n::tr!("build-ui-contents-filters"),
+        screen.center() - size / 2.0,
+        size,
+    )
+    .show(ctx, p, &mut tool.ui.contents_filters_open, |ui| {
+        ui.label(RichText::new(aurora_i18n::tr!("ui-inventory-controls-item-types")).color(p.muted));
+        ui.horizontal(|ui| {
+            if flat_button(ui, p, aurora_i18n::tr!("common-all")).clicked() {
+                f.types = u32::MAX;
+            }
+            if flat_button(ui, p, aurora_i18n::tr!("common-none")).clicked() {
+                f.types = 0;
+            }
+        });
+        let types = crate::ui::inventory::view::types();
+        egui::Grid::new("build_contents_types").num_columns(2).show(ui, |ui| {
+            for (n, (kind, label)) in types.iter().enumerate() {
+                let bit = 1_u32 << kind;
+                let mut on = f.types & bit != 0;
+                if toggle(ui, p, label, &mut on) {
+                    if on {
+                        f.types |= bit;
+                    } else {
+                        f.types &= !bit;
+                    }
+                    // every known type on: unknown types come back too
+                    if types.iter().all(|(kind, _)| f.types & (1_u32 << kind) != 0) {
+                        f.types = u32::MAX;
+                    }
+                }
+                if n % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.add_space(5.0);
+        ui.label(RichText::new(aurora_i18n::tr!("build-ui-contents-next-owner-permissions")).color(p.muted));
+        ui.horizontal(|ui| {
+            use crate::world::inventory::actions as rules;
+            for (bit, label) in [
+                (rules::MODIFY, aurora_i18n::tr!("common-edit")),
+                (rules::COPY, aurora_i18n::tr!("common-copy-2")),
+                (rules::TRANSFER, aurora_i18n::tr!("common-transfer")),
+            ] {
+                let mut on = f.next_owner & bit != 0;
+                if toggle(ui, p, label, &mut on) {
+                    if on {
+                        f.next_owner |= bit;
+                    } else {
+                        f.next_owner &= !bit;
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// "Save material as" (the SaveMaterialAs notification of
+/// LLMaterialEditor::saveObjectsMaterialAs): the name, then the material goes
+/// to the material upload folder (LLMaterialEditor::createInventoryItem), with
+/// the creation defaults for materials applied when it is sent (both in
+/// `App::flush_build`).
+fn save_material(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &World) {
+    let Some(draft) = tool.ui.material_save.as_mut() else { return };
+    let mut answer = None;
+    crate::ui::widgets::Modal::new(egui::Id::unique("build_save_material")).show(ctx, |ui| {
+        ui.set_max_width(320.0);
+        ui.label(
+            RichText::new(aurora_i18n::tr!("build-material-save-as"))
+                .size(14.0)
+                .strong()
+                .color(p.ink),
+        );
+        ui.add_space(4.0);
+        ui.label(RichText::new(aurora_i18n::tr!("build-material-save-name")).size(12.0).color(p.ink));
+        let edit = ui.add(egui::TextEdit::singleline(&mut draft.name).char_limit(63).desired_width(300.0));
+        if !edit.has_focus() && !edit.lost_focus() && ui.memory(|m| m.focused().is_none()) {
+            edit.request_focus();
+        }
+        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            answer = Some(true);
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            use crate::ui::widgets::{ActionKind, action_button};
+            let size = Vec2::new(0.0, 26.0);
+            if action_button(ui, p, "check", aurora_i18n::tr!("common-save"), ActionKind::Primary, size).clicked() {
+                answer = Some(true);
+            }
+            if action_button(ui, p, "x", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    let Some(ok) = answer else { return };
+    let Some(draft) = tool.ui.material_save.take() else { return };
+    if !ok {
+        return;
+    }
+    // LLInventoryObject::correctInventoryName; an empty name saves nothing
+    let name = match crate::world::inventory::actions::clean_name(&draft.name) {
+        Ok(name) => name,
+        Err(reason) => {
+            tool.status = reason;
+            return;
+        }
+    };
+    use aurora_net::inventory::upload;
+    let folder = crate::world::inventory::actions::system(&world.inventory, 57).unwrap_or(world.inventory.root);
+    let request = uuid::Uuid::new_v4();
+    tool.material_uploads.insert(request);
+    tool.out.push(aurora_net::NetCommand::UploadAsset {
+        request,
+        upload: upload::Request {
+            kind: upload::Kind::Material,
+            folder,
+            name,
+            description: String::new(),
+            permissions: upload::Permissions {
+                next_owner: draft.rights.next_owner,
+                group: draft.rights.group,
+                everyone: draft.rights.everyone,
+            },
+            expected_cost: 0,
+            data: draft.data,
+        },
+    });
 }
 
 /// The confirmations, as modal dialogs.
@@ -800,5 +1064,61 @@ mod link_error_tests {
             assert!(tool.ui.link_error.is_none());
             assert!(tool.open, "Escape dismissed the notice, preserving the editor");
         }
+    }
+}
+
+#[cfg(test)]
+mod media_settings_tests {
+    use super::*;
+    use crate::media::entry::{PERM_ANYONE, PERM_OWNER};
+
+    /// Issue #4030: OK with an empty home page keeps the other settings, as
+    /// LLFloaterMediaSettings::apply does.
+    #[test]
+    fn ok_with_an_empty_home_page_saves_the_settings() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events().into_iter().chain(crate::demo::face_selection_events(false)) {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(99620)).unwrap();
+        let id = world.objects.get(idx).unwrap().full_id;
+        let mut tool = BuildTool::default();
+        tool.click_select(&mut world, &crate::build::BuildSettings::default(), Some(idx), false);
+        let mut scene = crate::scene::Scene::new(std::env::temp_dir(), world.avatar_lib.clone());
+        let mut media = Default::default();
+        let mut env = super::super::Env {
+            images: &Default::default(),
+            media: &mut media,
+            scene: &mut scene,
+            zoom_fraction: 0.0,
+            property_lines: &mut false,
+            demo: false,
+        };
+        let mut st = MediaSettingsState::new(Some(MediaEntry {
+            current_url: "https://example.org/".into(),
+            ..Default::default()
+        }));
+        st.entry.perms_interact = PERM_OWNER | PERM_ANYONE;
+        st.entry.perms_control = PERM_OWNER | PERM_ANYONE;
+        assert!(st.entry.home_url.is_empty());
+        tool.out.clear();
+        commit_media_settings(&mut tool, &mut world, &mut env, &st);
+
+        let saved = tool.ui.media_data.get(&id).expect("the media settings are kept");
+        let faces: Vec<&MediaEntry> = saved.faces.iter().flatten().collect();
+        assert!(!faces.is_empty());
+        for face in faces {
+            assert_eq!(face.perms_interact, PERM_OWNER | PERM_ANYONE);
+            assert_eq!(face.perms_control, PERM_OWNER | PERM_ANYONE);
+            assert_eq!(face.current_url, "https://example.org/");
+        }
+        assert!(
+            tool.out.iter().any(|c| matches!(
+                c,
+                aurora_net::NetCommand::Build(BuildCmd::Cap { cap, body, .. })
+                    if cap == "ObjectMedia" && body.get("verb").as_str() == "UPDATE"
+            )),
+            "the ObjectMedia UPDATE is sent"
+        );
     }
 }

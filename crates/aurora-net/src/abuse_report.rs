@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h,
+//   llcommon/lluuid.cpp, llcommon/lluuid.h, newview/llviewerassetupload.cpp,
+//   newview/llviewerassetupload.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Abuse reports: the report LLSD, its categories and how it is sent.
 //! Port of LLFloaterReporter::gatherReport, sendReportViaCaps,
 //! sendReportViaLegacy and requestAbuseCategoriesCoro, and of the upload
@@ -276,7 +289,7 @@ mod tests {
         let body = report.body(Uuid::from_u128(3));
         // SendUserReport: the report alone
         let (url, task) = crate::outfits::tests::server(vec![(200, Llsd::new_map())]).await;
-        assert!(send(&reqwest::Client::new(), Some(&url), None, body.clone(), None).await.is_ok());
+        assert!(send(&crate::test_http_client(), Some(&url), None, body.clone(), None).await.is_ok());
         let requests = task.await.expect("server");
         assert!(requests[0].0.starts_with("POST "));
         assert_eq!(requests[0].1["report-type"].as_i32(), 3);
@@ -285,7 +298,7 @@ mod tests {
         for answer in [llsd_map! { "state" => "complete" }, llsd_map! { "success" => true }] {
             let (url, task) = crate::outfits::tests::server(vec![(200, answer)]).await;
             assert!(
-                send(&reqwest::Client::new(), Some("unused"), Some(&url), body.clone(), Some(vec![1]))
+                send(&crate::test_http_client(), Some("unused"), Some(&url), body.clone(), Some(vec![1]))
                     .await
                     .is_ok()
             );
@@ -293,7 +306,7 @@ mod tests {
         }
         // a refusal is an error, without the capability in it
         let (url, task) = crate::outfits::tests::server(vec![(500, Llsd::new_map())]).await;
-        let error = send(&reqwest::Client::new(), Some(&url), None, body, None)
+        let error = send(&crate::test_http_client(), Some(&url), None, body, None)
             .await
             .expect_err("refused");
         assert!(!error.contains(&url));
@@ -312,9 +325,15 @@ mod tests {
         ])
         .await;
         assert!(
-            send(&reqwest::Client::new(), None, Some(&url), report.clone(), Some(screenshot.clone()))
-                .await
-                .is_ok()
+            send(
+                &crate::test_http_client(),
+                None,
+                Some(&url),
+                report.clone(),
+                Some(screenshot.clone())
+            )
+            .await
+            .is_ok()
         );
         for (request, body) in requests.await.expect("report requests") {
             assert!(request.starts_with("POST "));
@@ -347,7 +366,7 @@ mod tests {
         ] {
             let (url, task) = crate::outfits::tests::server(vec![(200, answer)]).await;
             let error = send(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 None,
                 Some(&url),
                 AbuseReport::default().body(Uuid::nil()),
@@ -370,7 +389,7 @@ mod tests {
         ] {
             let (url, task) = crate::outfits::tests::server(vec![(200, answer)]).await;
             let error = send(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 Some(&url),
                 None,
                 AbuseReport::default().body(Uuid::nil()),
@@ -391,7 +410,7 @@ mod tests {
         let stage_one = llsd_map! { "state" => "upload", "uploader" => uploader.as_str() };
         let (url, requests) = crate::outfits::tests::server(vec![(200, stage_one); 3]).await;
         let error = send(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             None,
             Some(&url),
             AbuseReport::default().body(Uuid::nil()),

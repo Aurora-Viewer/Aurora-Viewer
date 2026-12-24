@@ -1,8 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerchat.cpp, newview/llviewerchat.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What each avatar said lately, for the chat bubbles above its head
 //! (Preferences › Chat, UseChatBubbles; #673). Port of LLVOAvatar::addChat
 //! and of the line ageing of LLVOAvatar::idleUpdateNameTagText
 //! (indra/newview/llvoavatar.cpp, originally LGPL 2.1). Kept whatever the
-//! setting, so that turning it on shows what was just said.
+//! setting, so that turning it on shows what was just said. The objects'
+//! lines have a store of their own, with the same rules, for the bubbles
+//! above objects (`World::object_bubble_chat`, an Aurora option).
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
@@ -28,7 +42,7 @@ pub enum Voice {
 #[derive(Debug, Clone)]
 pub struct Utterance {
     /// The message as received, links and "/me" included: the bubble
-    /// shows their labels (`ui::chat::resolved_text`).
+    /// shows their labels (`ui::chat::resolved_text_in`).
     pub text: String,
     /// The speaker's name as the nearby chat has it, for an emote.
     pub from: String,
@@ -82,6 +96,15 @@ impl BubbleChat {
 
     pub fn has_lines(&self, avatar: &Uuid, now: Instant) -> bool {
         self.lines(avatar, now).next().is_some()
+    }
+
+    /// Who has a line still drawn at `now`: the objects to look for, where
+    /// the avatars' bubbles go through the name tags' own list.
+    pub fn speakers(&self, now: Instant) -> impl Iterator<Item = Uuid> + '_ {
+        self.said
+            .iter()
+            .filter(move |(_, lines)| lines.back().is_some_and(|l| tone(age(l, now)).is_some()))
+            .map(|(id, _)| *id)
     }
 }
 
@@ -159,5 +182,20 @@ mod tests {
         chat.add(tess, said("again", later));
         assert!(!chat.said.contains_key(&nova));
         assert!(said("/me waves", t0).emote() && !said("/meow", t0).emote());
+    }
+
+    #[test]
+    fn the_speakers_are_those_with_a_line_still_drawn() {
+        let t0 = Instant::now();
+        let (box_a, box_b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut chat = BubbleChat::default();
+        chat.add(box_a, said("open", t0));
+        chat.add(box_b, said("closed", t0 + Duration::from_secs(10)));
+        let mut now: Vec<_> = chat.speakers(t0 + Duration::from_secs(5)).collect();
+        now.sort();
+        assert_eq!(now, [box_a, box_b]);
+        let later: Vec<_> = chat.speakers(t0 + Duration::from_secs(25)).collect();
+        assert_eq!(later, [box_b]);
+        assert_eq!(chat.speakers(t0 + Duration::from_secs(40)).count(), 0);
     }
 }

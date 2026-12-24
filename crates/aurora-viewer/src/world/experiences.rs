@@ -1,13 +1,35 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llfloaterexperienceprofile.cpp,
+//   newview/llfloaterexperienceprofile.h, newview/llfloaterexperiences.cpp,
+//   newview/llfloaterexperiences.h, newview/llpanelexperiences.cpp,
+//   newview/llpanelgroupexperiences.cpp, newview/llpanelgroupexperiences.h,
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llenvironment.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Experiences seen by the agent: their details (the part of
 //! LLExperienceCache the viewer needs), the permission questions waiting
 //! for them, and the agent's permission for each one (allow, block, forget),
 //! shown in the experience profile. Firestorm (indra/newview, originally LGPL
 //! 2.1): process_script_question asks LLExperienceCache::get before adding
 //! ScriptQuestionExperience (process_script_experience_details), and
-//! LLFloaterExperienceProfile reads and changes the permission.
+//! LLFloaterExperienceProfile reads and changes the permission, and lets an
+//! administrator edit the experience (experienceIsAdmin, doSave).
 
 use aurora_net::NetCommand;
-use aurora_net::experience::{ExperienceDetails, ExperienceListKind, ExperiencePermission, ExperiencePermissionChange};
+use aurora_net::experience::{
+    ExperienceDetails, ExperienceListKind, ExperiencePermission, ExperiencePermissionChange, ExperienceUpdate, UpdateNote,
+};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -38,6 +60,17 @@ pub struct Experiences {
     pub profile: Option<Uuid>,
     /// An explicit profile opening, including reopening the same experience.
     pub profile_raise: bool,
+    /// The profile opens on its Edit tab once the agent is known to
+    /// administer the experience (LLFloaterExperienceProfile::mPostEdit).
+    pub profile_edit: bool,
+    /// The experiences the agent may edit: IsExperienceAdmin said so and the
+    /// region has UpdateExperience.
+    pub admin: HashSet<Uuid>,
+    /// An UpdateExperience request in flight (Save waits).
+    pub saving: HashSet<Uuid>,
+    /// The last save's outcome: the fields the server ignored, or why it
+    /// failed.
+    pub saved: HashMap<Uuid, Result<Vec<UpdateNote>, String>>,
     /// The experiences each group owns (LLPanelGroupExperiences), None
     /// while asked.
     pub groups: HashMap<Uuid, Option<Vec<Uuid>>>,
@@ -122,12 +155,63 @@ impl Experiences {
         }
     }
 
-    /// Open the profile: its details and the current permission.
+    /// Open the profile: its details, the current permission, and whether
+    /// the agent may edit it (refreshExperience asks getExperienceAdmin).
     pub fn open_profile(&mut self, experience: Uuid) {
         self.profile = Some(experience);
         self.profile_raise = true;
         self.want(experience);
         self.change(experience, ExperiencePermissionChange::Query);
+        self.out.push(NetCommand::ExperienceAdmin(experience));
+        self.profile_edit = false;
+        self.saved.remove(&experience);
+    }
+
+    /// DayInjection::onParcelChange: whether the experiences that pushed an
+    /// environment may act on the agent's parcel. Nothing to ask without one
+    /// (there is no DayInjection then).
+    pub fn check_parcel(&mut self, handle: aurora_net::RegionHandle, parcel: i32, experiences: Vec<Uuid>) {
+        if !experiences.is_empty() {
+            self.out.push(NetCommand::ExperienceQuery {
+                handle,
+                parcel,
+                experiences,
+            });
+        }
+    }
+
+    /// experienceIsAdmin's answer.
+    pub fn admin_arrived(&mut self, experience: Uuid, admin: bool) {
+        if admin {
+            self.admin.insert(experience);
+        } else {
+            self.admin.remove(&experience);
+        }
+    }
+
+    /// doSave: the package `update_body` built.
+    pub fn save(&mut self, experience: Uuid, body: aurora_llsd::Llsd) {
+        self.saving.insert(experience);
+        self.saved.remove(&experience);
+        self.out.push(NetCommand::UpdateExperience { experience, body });
+    }
+
+    /// onSaveComplete: the experience as saved replaces the cached one; an
+    /// answer that does not name it saved nothing that can be shown.
+    pub fn updated(&mut self, experience: Uuid, result: Result<ExperienceUpdate, String>) {
+        self.saving.remove(&experience);
+        let outcome = match result {
+            Ok(ExperienceUpdate {
+                notes,
+                details: Some(details),
+            }) => {
+                self.details.insert(experience, details);
+                Ok(notes)
+            }
+            Ok(ExperienceUpdate { details: None, .. }) => Err(aurora_i18n::tr!("ui-experience-profile-not-saved").to_owned()),
+            Err(e) => Err(e),
+        };
+        self.saved.insert(experience, outcome);
     }
 
     /// LLPanelGroupExperiences::activate: the group's list asked again
@@ -308,6 +392,48 @@ mod tests {
             !xp.take_commands().iter().any(|c| matches!(c, NetCommand::ExperienceInfo(_))),
             "already asked"
         );
+    }
+
+    #[test]
+    fn an_administrator_saves_and_the_answer_refreshes_the_details() {
+        let mut xp = Experiences::default();
+        let id = Uuid::from_u128(0xC);
+        xp.open_profile(id);
+        assert!(
+            xp.take_commands()
+                .iter()
+                .any(|c| matches!(c, NetCommand::ExperienceAdmin(e) if *e == id))
+        );
+        xp.admin_arrived(id, true);
+        assert!(xp.admin.contains(&id));
+        xp.save(id, aurora_llsd::Llsd::new_map());
+        assert!(xp.saving.contains(&id));
+        assert!(matches!(&xp.take_commands()[..], [NetCommand::UpdateExperience { experience, .. }] if *experience == id));
+        let saved = ExperienceDetails {
+            id,
+            name: "Club Doors".into(),
+            ..Default::default()
+        };
+        xp.updated(
+            id,
+            Ok(ExperienceUpdate {
+                notes: Vec::new(),
+                details: Some(saved),
+            }),
+        );
+        assert!(!xp.saving.contains(&id));
+        assert_eq!(xp.details[&id].name, "Club Doors");
+        assert_eq!(xp.saved.get(&id), Some(&Ok(Vec::new())));
+        // an answer without the experience, or a failure, says so
+        xp.save(id, aurora_llsd::Llsd::new_map());
+        xp.updated(id, Ok(ExperienceUpdate::default()));
+        assert!(matches!(xp.saved.get(&id), Some(Err(_))));
+        assert_eq!(xp.details[&id].name, "Club Doors", "kept");
+        xp.save(id, aurora_llsd::Llsd::new_map());
+        xp.updated(id, Err("status 500".into()));
+        assert_eq!(xp.saved.get(&id), Some(&Err("status 500".into())));
+        xp.admin_arrived(id, false);
+        assert!(!xp.admin.contains(&id));
     }
 
     #[test]

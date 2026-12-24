@@ -1,10 +1,32 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelpreferenceuisounds.cpp, newview/fspanelpreferenceuisounds.h
+//     Copyright (C) 2026, Firestorm Viewer Project
+//     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, interface sounds panel)
+//   newview/llvieweraudio.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, audio stream fading)
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by WoLf Loonie (IM sound when not focused), Ansariel
+//     Hiller (stream title display and announce) and Beq Janus (FIRE-30947,
+//     sounds auto-unmute) after a patch by Rebecca Ashbourne
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Sound and voice: devices and volumes (the same settings
 //! as the panel of the top right, so both stay in sync), the interface
 //! sounds (FSPanelPreferenceUISounds, fspanelpreferenceuisounds.cpp), the
 //! voice and the microphone.
 
 use super::super::cx::{Custom, Cx, Nothing, field};
-use super::super::{SLIDER_W, binding_cell, device_combo, parse_uuid_text, uuid_text};
+use super::super::{SLIDER_W, binding_cell, device_combo, named_combo, parse_uuid_text, uuid_text};
 use crate::ui::widgets;
 use egui::Vec2;
 
@@ -34,6 +56,16 @@ pub(crate) fn noise_choice(ui: &mut egui::Ui, id: &str, value: &mut u8, width: f
             }
         });
     changed
+}
+
+/// The link id of each volume slider, in the order of
+/// `settings::audio_channels` (the sliders share `audio.volume`).
+const VOLUME_LINKS: [&str; 7] = ["main", "interface", "ambient", "sounds", "music", "media", "voice"];
+
+/// Each channel with its link id: both arrays have the same length, so a
+/// channel added without its link id does not compile.
+fn with_links<const N: usize>(names: [&'static str; N], links: [&'static str; N]) -> [(&'static str, &'static str); N] {
+    std::array::from_fn(|i| (names[i], links[i]))
 }
 
 pub fn page(cx: &mut Cx, tab: usize) {
@@ -73,6 +105,23 @@ fn volumes(cx: &mut Cx) {
             },
         );
         cx.row_with(
+            tr!("ui-options-voice-output"),
+            tr!("ui-options-voice-output-used-for-voice-chat"),
+            &field!(audio.voice_output_device),
+            |ui, s, st, _| {
+                named_combo(
+                    ui,
+                    "voice_audio_out",
+                    &mut s.audio.voice_output_device,
+                    &st.output_devices,
+                    SLIDER_W + 40.0,
+                    tr!("ui-options-same-as-audio-output"),
+                    st.devices_listing,
+                )
+                .0
+            },
+        );
+        cx.row_with(
             tr!("ui-options-microphone"),
             tr!("ui-options-input-used-for-voice"),
             &field!(audio.input_device),
@@ -88,29 +137,30 @@ fn volumes(cx: &mut Cx) {
                 .0
             },
         );
-        cx.row_with(tr!("ui-options-device-list"), "", &Nothing, |ui, _, _, r| {
-            if widgets::flat_button(ui, &p, tr!("ui-options-refresh-list")).clicked() {
-                r.refresh_devices = true;
-            }
-            false
-        });
+        cx.link_as("sound.devices")
+            .row_with(tr!("ui-options-device-list"), "", &Nothing, |ui, _, _, r| {
+                if widgets::flat_button(ui, &p, tr!("ui-options-refresh-list")).clicked() {
+                    r.refresh_devices = true;
+                }
+                false
+            });
     });
     cx.group(tr!("ui-options-volumes"), |cx| {
-        for (i, name) in crate::settings::audio_channels().iter().enumerate() {
+        for (i, (name, link)) in with_links(crate::settings::audio_channels(), VOLUME_LINKS).into_iter().enumerate() {
             let t = Custom {
                 path: "audio.volume",
                 modified: move |s: &crate::settings::Settings, d: &crate::settings::Settings| {
                     s.audio.volume[i] != d.audio.volume[i]
                         || s.audio.muted[i] != d.audio.muted[i]
-                        || s.audio.enabled[i] != d.audio.enabled[i]
+                        || s.audio.channel_on(i) != d.audio.channel_on(i)
                 },
                 reset: move |s: &mut crate::settings::Settings, d: &crate::settings::Settings| {
                     s.audio.volume[i] = d.audio.volume[i];
                     s.audio.muted[i] = d.audio.muted[i];
-                    s.audio.enabled[i] = d.audio.enabled[i];
+                    *s.audio.channel_box(i) = d.audio.channel_on(i);
                 },
             };
-            cx.wide().row(name, "", &t, |ui, s| {
+            cx.link_as(format_args!("audio.volume.{link}")).wide().row(name, "", &t, |ui, s| {
                 let a = &mut s.audio;
                 let mut ch = false;
                 ui.spacing_mut().slider_width = SLIDER_W + 40.0;
@@ -148,9 +198,12 @@ fn volumes(cx: &mut Cx) {
                     ch = true;
                 }
                 if i > 0 {
-                    ch |= widgets::checkbox(ui, &p, &mut a.enabled[i], "")
-                        .on_hover_text(tr!("ui-options-enable-this-channel"))
-                        .changed();
+                    let tip = if i == crate::settings::VOICE_CHANNEL {
+                        tr!("ui-options-enable-voice")
+                    } else {
+                        tr!("ui-options-enable-this-channel")
+                    };
+                    ch |= widgets::checkbox(ui, &p, a.channel_box(i), "").on_hover_text(tip).changed();
                 } else {
                     // the master has no enable box: its room kept, so that
                     // its slider lines up with the channels' (the row is
@@ -244,6 +297,37 @@ fn volumes(cx: &mut Cx) {
             tr!("ui-options-sounds-played-by-other-avatars-gestures"),
             &field!(audio.gesture_sounds),
         );
+        // Legacy Viewer › Sound & Media › "Hear media and sounds from"
+        // (MediaSoundsEarLocation, panel_preferences_sound.xml)
+        cx.choice(
+            tr!("ui-options-media-sounds-ear"),
+            tr!("ui-options-media-sounds-ear-help"),
+            &field!(audio.media_sounds_ear),
+            &[
+                (crate::settings::VoiceEar::Camera, tr!("common-camera"), false),
+                (crate::settings::VoiceEar::Avatar, tr!("voice-ear-avatar"), false),
+            ],
+        );
+        // FSAutoUnmuteAmbient, FSAutoUnmuteSounds (panel_preferences_sound.xml)
+        cx.toggle(
+            tr!("ui-options-unmute-ambient-after-teleport"),
+            tr!("ui-options-unmute-after-teleport-help"),
+            &field!(audio.auto_unmute_ambient),
+        );
+        cx.toggle(
+            tr!("ui-options-unmute-sounds-after-teleport"),
+            tr!("ui-options-unmute-after-teleport-help"),
+            &field!(audio.auto_unmute_sounds),
+        );
+        // The Legacy Viewer's FMOD Doppler, fixed at 1 there
+        // (AUDIO_LEVEL_DOPPLER, llvieweraudio.cpp): a row here
+        cx.slider(
+            tr!("ui-options-sound-doppler"),
+            tr!("ui-options-sound-doppler-help"),
+            &field!(audio.doppler),
+            0.0..=2.0,
+            "",
+        );
         // The immersive sound (occlusion, 3D sound, reverb): Aurora's own and
         // experimental, marked as such.
         // Aurora's own (scene/sound_occlusion.rs): off, as in the Legacy Viewer
@@ -269,7 +353,7 @@ fn volumes(cx: &mut Cx) {
         // Legacy Viewer › Sound & Media (MuteWhenMinimized)
         cx.toggle(
             tr!("ui-options-mute-when-minimized"),
-            tr!("ui-options-mute-when-minimized-help"),
+            tr!("ui-options-mute-when-minimized-or-hidden-help"),
             &field!(audio.mute_when_minimized),
         );
     });
@@ -277,7 +361,7 @@ fn volumes(cx: &mut Cx) {
 
 /// A sound's play switch. The shutter's is the photos' own setting, as the
 /// Legacy Viewer's UISndSnapshot row is PlayModeUISndSnapshot inverted
-/// (fspanelpreferenceuisounds.cpp): one switch for "Quiet snapshots". A
+/// (fspanelpreferenceuisounds.cpp): one switch for "Quiet photos". A
 /// conversation sound's is its mode (Never or not).
 fn ui_sound_plays(s: &crate::settings::Settings, sound: crate::ui_sound::UiSound) -> bool {
     match sound {
@@ -367,7 +451,7 @@ fn interface_sounds(cx: &mut Cx) {
         // every sound one by one, behind the cog; the three conversation
         // sounds too, with their asset, as the UI sounds panel lists them
         // (their switch turns their mode above to Never and back)
-        cx.row(
+        cx.link_as("sound.per_sound_choices").row(
             tr!("ui-options-per-sound-choices"),
             tr!("ui-options-per-sound-choices-help"),
             &Nothing,
@@ -392,41 +476,44 @@ fn interface_sounds(cx: &mut Cx) {
                         s.audio.ui.set_uuid(sound, id);
                     },
                 };
-                cx.wide().keywords(e.name).row_with((e.label)(), &hint, &t, |ui, s, st, _| {
-                    let mut on = ui_sound_plays(s, e.sound);
-                    let mut ch = widgets::switch(ui, &p, &mut on).changed();
-                    if ch {
-                        set_ui_sound_plays(s, e.sound, on);
-                    }
-                    let u = &mut s.audio.ui;
-                    let text = st.ui_sound_text.entry(e.name).or_insert_with(|| uuid_text(u.uuid(e.sound)));
-                    let parsed = parse_uuid_text(text);
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(text)
-                            .desired_width(290.0)
-                            .font(egui::TextStyle::Monospace)
-                            .text_color(if parsed.is_some() { p.ink } else { p.danger })
-                            .hint_text(tr!("ui-options-no-sound")),
-                    );
-                    if edit.changed()
-                        && let Some(id) = parse_uuid_text(text)
-                    {
-                        u.set_uuid(e.sound, id);
-                        ch = true;
-                    }
-                    // force_sound: heard even when switched off
-                    if widgets::flat_button(ui, &p, tr!("ui-options-listen")).clicked()
-                        && let Some(id) = u.resolve(e.sound, true)
-                    {
-                        crate::ui::sound_cues::preview(ui.ctx(), id);
-                    }
-                    if u.uuid(e.sound) != e.uuid && widgets::flat_button(ui, &p, tr!("common-default")).clicked() {
-                        u.set_uuid(e.sound, e.uuid);
-                        *text = uuid_text(e.uuid);
-                        ch = true;
-                    }
-                    ch
-                });
+                cx.link_as(format_args!("audio.ui.{}", e.name))
+                    .wide()
+                    .keywords(e.name)
+                    .row_with((e.label)(), &hint, &t, |ui, s, st, _| {
+                        let mut on = ui_sound_plays(s, e.sound);
+                        let mut ch = widgets::switch(ui, &p, &mut on).changed();
+                        if ch {
+                            set_ui_sound_plays(s, e.sound, on);
+                        }
+                        let u = &mut s.audio.ui;
+                        let text = st.ui_sound_text.entry(e.name).or_insert_with(|| uuid_text(u.uuid(e.sound)));
+                        let parsed = parse_uuid_text(text);
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(text)
+                                .desired_width(290.0)
+                                .font(egui::TextStyle::Monospace)
+                                .text_color(if parsed.is_some() { p.ink } else { p.danger })
+                                .hint_text(tr!("ui-options-no-sound")),
+                        );
+                        if edit.changed()
+                            && let Some(id) = parse_uuid_text(text)
+                        {
+                            u.set_uuid(e.sound, id);
+                            ch = true;
+                        }
+                        // force_sound: heard even when switched off
+                        if widgets::flat_button(ui, &p, tr!("ui-options-listen")).clicked()
+                            && let Some(id) = u.resolve(e.sound, true)
+                        {
+                            crate::ui::sound_cues::preview(ui.ctx(), id);
+                        }
+                        if u.uuid(e.sound) != e.uuid && widgets::flat_button(ui, &p, tr!("common-default")).clicked() {
+                            u.set_uuid(e.sound, e.uuid);
+                            *text = uuid_text(e.uuid);
+                            ch = true;
+                        }
+                        ch
+                    });
             }
         });
     });
@@ -473,6 +560,14 @@ fn voice(cx: &mut Cx) {
             &field!(audio.mic_hold),
             &[(false, tr!("ui-options-toggle"), false), (true, tr!("common-hold-to-talk"), false)],
         );
+        // StopMicCaptureWhenMuted, the "bluetooth_behavior" radio group of
+        // the LL viewer 26.5's panel_preferences_sound.xml
+        cx.choice(
+            tr!("voice-bluetooth-only"),
+            tr!("voice-bluetooth-hint"),
+            &field!(audio.stop_mic_when_muted),
+            &[(false, tr!("voice-better-voice"), false), (true, tr!("voice-better-audio"), false)],
+        );
         let push = crate::keybinds::Action::PushToTalk;
         let t = Custom {
             path: "keybinds",
@@ -483,7 +578,8 @@ fn voice(cx: &mut Cx) {
                 }
             },
         };
-        cx.wide().row_with(
+        // its own link: Shortcuts has a row of this key too
+        cx.link_as("sound.push_to_talk_key").wide().row_with(
             tr!("ui-options-push-to-talk-key"),
             tr!("ui-options-key-or-mouse-button-middle-click-by-default-also"),
             &t,
@@ -496,7 +592,7 @@ fn voice(cx: &mut Cx) {
             },
         );
         cx.slider(tr!("ui-options-microphone-gain"), "", &field!(audio.mic_gain), 0.0..=2.0, "×");
-        cx.row_with(
+        cx.link_as("sound.microphone_level").row_with(
             tr!("ui-options-microphone-level"),
             tr!("ui-options-speak-to-test"),
             &Nothing,

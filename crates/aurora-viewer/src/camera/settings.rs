@@ -1,3 +1,42 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llagent.cpp, newview/llagent.h, llmath/llcamera.cpp,
+//   llmath/llcamera.h, newview/llfloatercamera.cpp, newview/llfloatercamera.h,
+//   newview/llfloatersavecamerapreset.cpp,
+//   newview/llfloatersavecamerapreset.h, newview/llpresetsmanager.cpp,
+//   newview/llpresetsmanager.h, newview/llviewercamera.cpp,
+//   newview/llviewercamera.h, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, zoom time and smoothing
+//     in camera presets)
+//   newview/app_settings/camera/Front.xml,
+//   newview/app_settings/camera/Rear.xml,
+//   newview/app_settings/camera/Side.xml, newview/app_settings/camera/TPP.xml,
+//   newview/app_settings/settings.xml,
+//   newview/skins/default/xui/en/floater_phototools.xml,
+//   newview/skins/default/xui/en/floater_phototools_camera.xml,
+//   newview/skins/default/xui/en/panel_preferences_move.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by PanteraPolnocy (FS:PP, camera and mouselook options),
+//     Ansariel Hiller (FS:Ansariel, mouselook options), Cinder Roxley (FS:CR,
+//     no camera reset on movement), Liny Odell (no camera reset on teleport),
+//     JogiTE Clip (patch provided, that option's checkbox), Zi Ree (FS:Zi,
+//     view reset turns the avatar; FIRE-360, camera kept on a click on
+//     oneself), Selo Jacobus (patch provided, mouselook
+//     instructions), nya (Exodus Viewer, mouselook combat),
+//     Chalice Yao (NaCl viewer, mouselook zoom) and paperwork (FIRE-6004,
+//     Phototools camera smoothing)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Camera preferences, with Firestorm's setting names and defaults
 //! (indra/newview/app_settings/settings.xml, app_settings/camera/*.xml and
 //! panel_preferences_move.xml).
@@ -5,9 +44,76 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+impl CameraSettings {
+    /// While posing with "Keep the camera still while posing" on (Aurora,
+    /// #2477): the camera does not move on its own.
+    pub fn keeps_still(&self, posing: bool) -> bool {
+        posing && self.still_while_posing
+    }
+
+    /// The settings a camera frame uses: while the camera keeps still for
+    /// the poser, the focus tracking, the movement reset, the body-part
+    /// follow and the first-person eye follow are off; otherwise unchanged.
+    pub fn while_posing(&self, posing: bool) -> CameraSettings {
+        let mut s = self.clone();
+        if self.keeps_still(posing) {
+            s.track_focus_object = false;
+            s.reset_on_movement = false;
+            s.third_person_follow_joint = None;
+            s.mouselook_follow_eyes = false;
+        }
+        s
+    }
+}
+
 #[cfg(test)]
 mod first_person_tests {
     use super::*;
+
+    #[test]
+    fn posing_with_the_camera_kept_still_stops_every_automatic_follow() {
+        let chosen = CameraSettings {
+            track_focus_object: true,
+            reset_on_movement: true,
+            mouselook_follow_eyes: true,
+            third_person_follow_joint: Some(CameraFollowJoint::Head),
+            still_while_posing: true,
+            ..CameraSettings::default()
+        };
+        assert!(chosen.keeps_still(true));
+        let still = chosen.while_posing(true);
+        assert!(!still.track_focus_object && !still.reset_on_movement && !still.mouselook_follow_eyes);
+        assert_eq!(still.third_person_follow_joint, None, "the camera does not follow a posed joint");
+        // not posing, or the option at its default: today's follows stay
+        let default_still = CameraSettings {
+            still_while_posing: false,
+            ..chosen.clone()
+        };
+        assert!(!chosen.keeps_still(false) && !default_still.keeps_still(true));
+        for unchanged in [chosen.while_posing(false), default_still.while_posing(true)] {
+            assert!(unchanged.track_focus_object && unchanged.reset_on_movement && unchanged.mouselook_follow_eyes);
+            assert_eq!(unchanged.third_person_follow_joint, Some(CameraFollowJoint::Head));
+        }
+    }
+
+    #[test]
+    fn the_poser_camera_options_default_to_todays_behaviour_and_keep_a_saved_choice() {
+        // an existing settings file, and a fresh one: no framing, the
+        // camera's own moves while posing as before (#2477)
+        let migrated: CameraSettings = serde_json::from_str("{}").unwrap();
+        for s in [&migrated, &CameraSettings::default()] {
+            assert!(!s.frame_while_posing, "the poser does not frame unless asked");
+            assert!(!s.still_while_posing, "the automatic moves while posing stay as before");
+            assert!(!s.keeps_still(true));
+        }
+        let chosen = CameraSettings {
+            frame_while_posing: true,
+            still_while_posing: true,
+            ..migrated
+        };
+        let loaded: CameraSettings = serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
+        assert!(loaded.frame_while_posing && loaded.still_while_posing);
+    }
 
     #[test]
     fn vr_preferences_ignore_old_view_and_keep_comfort_options() {
@@ -367,6 +473,15 @@ pub struct CameraSettings {
     pub disable_wheel_zoom: bool,
     /// ClickOnAvatarKeepsCamera.
     pub click_avatar_keeps_camera: bool,
+    /// Aurora's, not the Legacy Viewer's (#2477; its poser, FSFloaterPoser,
+    /// never moves the camera): opening the poser frames the avatar, and a
+    /// click that selects a joint frames that joint. Off by default.
+    pub frame_while_posing: bool,
+    /// Aurora's, not the Legacy Viewer's (#2477): while a pose is edited the
+    /// camera stops moving on its own (focus tracking, the reset on
+    /// movement, the body-part and eye follows). Off by default: those moves
+    /// stay as in the Legacy Viewer.
+    pub still_while_posing: bool,
     /// FSResetCameraOnMovement.
     pub reset_on_movement: bool,
     /// FSResetCameraOnTP.
@@ -398,6 +513,13 @@ pub struct CameraSettings {
     pub mouselook_alt_right_menu: bool,
     /// FSShowMouselookInstructions: "Press Esc to return to world view".
     pub show_mouselook_instructions: bool,
+    /// FSMouselookCombatFeatures (off): the name and distance of the avatar
+    /// ahead under the crosshair; ExodusMouselookIFF (off): arrows toward
+    /// the avatars out of view within ExodusMouselookIFFRange (380 m)
+    /// (`ui::mouselook_combat`).
+    pub mouselook_combat: bool,
+    pub mouselook_iff: bool,
+    pub mouselook_iff_range: f32,
     /// FSShowInterfaceInMouselook (FIRE-8868, off): the bars stay in
     /// mouselook; otherwise they go (LLAgent::changeCameraToMouselook) and
     /// the chat bar only shows with text in it.
@@ -469,6 +591,8 @@ impl Default for CameraSettings {
             ignore_sim_constraints: false,
             disable_wheel_zoom: false,
             click_avatar_keeps_camera: false,
+            frame_while_posing: false,
+            still_while_posing: false,
             reset_on_movement: true,
             reset_on_teleport: true,
             reset_view_turns_avatar: false,
@@ -484,6 +608,9 @@ impl Default for CameraSettings {
             mouselook_zoom_fov: None,
             mouselook_alt_right_menu: false,
             show_mouselook_instructions: true,
+            mouselook_combat: false,
+            mouselook_iff: false,
+            mouselook_iff_range: 380.0,
             show_interface_in_mouselook: false,
             vr_at_start: false,
             vr: VrSettings::default(),
@@ -591,6 +718,21 @@ impl CameraSettings {
         }
     }
 
+    /// The Controls window's reset (#4725, #5221): the Rear view, as the
+    /// Rear button gives it (its offsets as the user saved them, else its
+    /// template: CameraOffsetRearView, FocusOffsetRearView,
+    /// CameraOffsetScale), and nothing else. Firestorm's button means to load
+    /// app_settings/camera/Rear.xml (switchToPreset("rear_view")) but never
+    /// does, the name not matching its "Rear View" preset (`App::
+    /// reset_camera_to_rear_view`); even loaded, that preset carries the
+    /// user's own CameraAngle and TrackFocusObject. So the Viewing angle,
+    /// the tracking, the camera's limits, its follows and the rest of
+    /// Preferences › Camera stay as chosen. The camera's zoom is
+    /// `Camera::reset_to_defaults`'s.
+    pub fn reset_view(&mut self, saved: &SavedViews) {
+        self.apply_view(CameraPreset::Rear, saved);
+    }
+
     /// The camera where it is becomes `view` (LLFloaterSaveCameraPreset::
     /// onBtnSave over "Front View"): the offsets of the camera as it is,
     /// at its own distance, which the view shows from now on. False for
@@ -625,6 +767,7 @@ impl CameraSettings {
         self.zoom_time = fix(self.zoom_time, 0.0, 4.0, d.zoom_time);
         self.smoothing = fix(self.smoothing, *SMOOTHING_RANGE.start(), *SMOOTHING_RANGE.end(), d.smoothing);
         self.dynamic_strength = fix(self.dynamic_strength, 0.0, 30.0, d.dynamic_strength);
+        self.mouselook_iff_range = fix(self.mouselook_iff_range, 0.0, 500.0, d.mouselook_iff_range);
         self
     }
 }
@@ -703,6 +846,80 @@ mod saved_view_tests {
         assert_eq!(CameraPreset::from_preset_name("Front"), None);
         assert_eq!(CameraPreset::from_preset_name("My front"), None);
         assert_eq!(CameraPreset::from_preset_name(CameraPreset::Custom.label()), None);
+    }
+}
+
+#[cfg(test)]
+mod reset_view_tests {
+    use super::*;
+
+    /// #4725, #5221: the Controls window's reset gives the Rear view back,
+    /// never the Viewing angle, the tracking, the camera's limits or its
+    /// follows (#4725 review).
+    #[test]
+    fn the_controls_reset_keeps_every_setting_outside_the_rear_view() {
+        let chosen = CameraSettings {
+            preset: CameraPreset::Front,
+            camera_offset: [2.0, 0.5, 1.0],
+            focus_offset: [-1.0, 0.0, 0.5],
+            offset_scale: 2.0,
+            fov: 30.0f32.to_radians(),
+            track_focus_object: false,
+            disable_constraints: true,
+            ignore_sim_constraints: true,
+            disable_wheel_zoom: true,
+            click_avatar_keeps_camera: true,
+            reset_on_movement: false,
+            reset_on_teleport: false,
+            smoothing: 40.0,
+            dynamic_strength: 0.0,
+            third_person_follow_joint: Some(CameraFollowJoint::Head),
+            third_person_follow_intensity: 60,
+            enable_mouselook: false,
+            ..Default::default()
+        };
+        let mut reset = chosen.clone();
+        reset.reset_view(&SavedViews::default());
+        let defaults = CameraSettings::default();
+        // the Rear view, as the Rear button gives it
+        assert_eq!(reset.preset, CameraPreset::Rear);
+        assert_eq!(reset.camera_offset, defaults.camera_offset);
+        assert_eq!(reset.focus_offset, defaults.focus_offset);
+        assert_eq!(reset.offset_scale, defaults.offset_scale);
+        // the Viewing angle and the tracking survive
+        assert_eq!(reset.fov, 30.0f32.to_radians());
+        assert_ne!(reset.fov, defaults.fov);
+        assert!(!reset.track_focus_object);
+        // everything else as the user chose it
+        let kept = CameraSettings {
+            preset: reset.preset,
+            camera_offset: reset.camera_offset,
+            focus_offset: reset.focus_offset,
+            offset_scale: reset.offset_scale,
+            ..chosen.clone()
+        };
+        assert_eq!(reset, kept);
+        assert!(reset.disable_constraints && reset.ignore_sim_constraints);
+        assert_eq!(reset.third_person_follow_joint, Some(CameraFollowJoint::Head));
+        // the same settings as the Rear button
+        let mut rear_button = chosen.clone();
+        rear_button.apply_view(CameraPreset::Rear, &SavedViews::default());
+        assert_eq!(reset, rear_button);
+    }
+
+    /// A Rear view the user saved is the one the reset gives back, as
+    /// switchToPreset loads the user's "Rear View" preset over the template.
+    #[test]
+    fn the_controls_reset_uses_the_saved_rear_view() {
+        let mut camera = CameraSettings::default();
+        let mut saved = SavedViews::default();
+        let (cam, focus) = ([-2.5, 0.4, 1.2], [0.5, 0.0, 1.1]);
+        assert!(camera.save_view(CameraPreset::Rear, cam, focus, &mut saved));
+        camera.apply_view(CameraPreset::Side, &saved);
+        camera.reset_view(&saved);
+        assert_eq!(camera.preset, CameraPreset::Rear);
+        assert_eq!(camera.camera_offset, cam);
+        assert_eq!(camera.focus_offset, focus);
     }
 }
 

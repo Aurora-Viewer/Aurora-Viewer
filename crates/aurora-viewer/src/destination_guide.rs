@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentaccess.cpp, newview/llagentaccess.h,
+//   newview/llfloaterdestinations.cpp, newview/llfloaterdestinations.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Destination Guide's places, read for Aurora's own Destinations
 //! window (`ui/destinations/aurora.rs`). The data is the public feed the
 //! official guide page reads (`guide.js` of the v3.0 viewer web
@@ -715,17 +727,18 @@ fn client() -> Option<reqwest::Client> {
             attempt.follow()
         }
     });
-    reqwest::Client::builder()
-        .user_agent(aurora_version::user_agent())
-        .https_only(true)
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(20))
-        .retry(reqwest::retry::never())
-        .redirect(policy)
-        .dns_resolver(crate::link_preview::PublicOnly)
-        .build()
-        .map_err(|e| log::warn!("destination guide: no HTTP client: {e}"))
-        .ok()
+    aurora_proxy::http_client(|b| {
+        let b = b
+            .user_agent(aurora_version::user_agent())
+            .https_only(true)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
+            .retry(reqwest::retry::never())
+            .redirect(policy);
+        crate::link_preview::public_only(b)
+    })
+    .map_err(|e| log::warn!("destination guide: no HTTP client: {e}"))
+    .ok()
 }
 
 /// The body of `url`, at most `max` bytes.

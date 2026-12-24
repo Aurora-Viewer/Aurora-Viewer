@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] llaudio/llstreamingaudio.h,
+//   llaudio/llstreamingaudio_fmodstudio.cpp,
+//   llaudio/llstreamingaudio_fmodstudio.h
+//     Copyright (C) 2010-2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llvieweraudio.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Parcel music: internet radio streaming on a background thread.
 //!
 //! Behaviour mirrors the viewer's streaming audio (`LLStreamingAudioInterface`
@@ -20,6 +36,7 @@ use crate::icy::{IcyReader, TitleSlot};
 use crate::mixer::{Channel, Command, ENGINE_SAMPLE_RATE, PcmSource};
 use crate::playlist;
 use crate::resample::{Resampler, to_stereo};
+use crate::tls::CertificateIssue;
 
 /// State of the parcel music stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,8 +46,12 @@ pub enum StreamStatus {
     /// Connecting / buffering (also while waiting to reconnect).
     Connecting,
     /// Audio is flowing. `title` is the current ICY `StreamTitle` (or the
-    /// Ogg comment title), when the station sends one.
-    Playing { title: Option<String> },
+    /// Ogg comment title), when the station sends one. `certificate`: the
+    /// failed certificate of an `https` station played anyway (`tls.rs`).
+    Playing {
+        title: Option<String>,
+        certificate: Option<CertificateIssue>,
+    },
     /// Last attempt failed; a reconnect is scheduled.
     Error(StreamError),
 }
@@ -87,8 +108,13 @@ impl From<playlist::PlaylistError> for StreamError {
     }
 }
 
-/// Ring buffer between the decoder thread and the mixer (5 s at 48 kHz).
-const MUSIC_RING_FRAMES: usize = 5 * ENGINE_SAMPLE_RATE as usize;
+/// Ring buffer between the decoder thread and the mixer: 8 s, what the
+/// Second Life viewer holds (`FMODEX_STREAM_BUFFER_SIZE`, 7 s of the
+/// stream, and `FMODEX_DECODE_BUFFER_SIZE`, 1 s decoded, llvieweraudio.cpp).
+/// A slow or lossy link stalls the stream for seconds while a busy region
+/// loads (#3249), and 5 s ran dry sooner. After a starvation the stream
+/// waits for 80 % of it again (below), as the Legacy Viewer does.
+const MUSIC_RING_FRAMES: usize = 8 * ENGINE_SAMPLE_RATE as usize;
 /// Jitter buffer before playback starts (1 s).
 const MUSIC_PREBUFFER_FRAMES: usize = ENGINE_SAMPLE_RATE as usize;
 /// Like the Legacy Viewer, resume after a starvation only when the buffer is
@@ -322,6 +348,7 @@ fn stream_thread(url: String, stop: Arc<AtomicBool>, status: StatusHandle, cmd_t
 
 fn play_once(url: &str, stop: &Arc<AtomicBool>, status: &StatusHandle, cmd_tx: &Sender<Command>) -> Result<EndReason, StreamError> {
     let resp = playlist::open(url, stop)?;
+    let certificate = resp.certificate;
     let hint = resp
         .content_type
         .as_deref()
@@ -407,7 +434,10 @@ fn play_once(url: &str, stop: &Arc<AtomicBool>, status: &StatusHandle, cmd_tx: &
 
         let current = title.lock().clone().or_else(|| decoder.tag_title());
         if reported.as_ref() != Some(&current) {
-            status.set(StreamStatus::Playing { title: current.clone() });
+            status.set(StreamStatus::Playing {
+                title: current.clone(),
+                certificate,
+            });
             reported = Some(current);
         }
     }
@@ -443,8 +473,17 @@ mod tests {
         };
         handle.set(StreamStatus::Connecting);
         assert!(matches!(slot.lock().status, StreamStatus::Error(_)));
-        handle.set(StreamStatus::Playing { title: None });
-        assert_eq!(slot.lock().status, StreamStatus::Playing { title: None });
+        handle.set(StreamStatus::Playing {
+            title: None,
+            certificate: None,
+        });
+        assert_eq!(
+            slot.lock().status,
+            StreamStatus::Playing {
+                title: None,
+                certificate: None
+            }
+        );
     }
 
     /// The error a station serving `body` as `content_type` ends in, through
@@ -590,8 +629,8 @@ mod tests {
     }
 
     #[test]
-    fn music_buffer_keeps_two_seconds_of_stall_margin() {
-        assert_eq!(MUSIC_RING_FRAMES, 5 * ENGINE_SAMPLE_RATE as usize);
+    fn music_buffer_holds_what_the_second_life_viewer_does() {
+        assert_eq!(MUSIC_RING_FRAMES, 8 * ENGINE_SAMPLE_RATE as usize);
         assert_eq!(MUSIC_PREBUFFER_FRAMES, ENGINE_SAMPLE_RATE as usize);
         assert_eq!(MUSIC_REBUFFER_FRAMES, MUSIC_RING_FRAMES * 4 / 5);
     }
@@ -619,7 +658,9 @@ mod tests {
         assert!(peak > 0.0);
     }
 
-    /// Serves one ICY response on loopback: MP3 frames with in-band metadata.
+    /// Serves one ICY response on loopback, like a live station: MP3 frames
+    /// with in-band metadata, then the connection held open, the stream never
+    /// ended, until the client hangs up.
     fn serve_icy_once(metaint: usize) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -652,12 +693,16 @@ mod tests {
                     let _ = sock.write_all(&block);
                 }
             }
-            // Dropping the socket now can reset the connection and discard
-            // what the client has not read yet, the response head included
-            // (#1422, Windows 11 26H2). End the stream cleanly and keep the
-            // socket until the client hangs up.
-            let _ = sock.shutdown(std::net::Shutdown::Write);
-            let _ = sock.set_read_timeout(Some(Duration::from_secs(10)));
+            // No end of stream: the 5.2 s of audio fit in the player's 8 s
+            // ring (#6362), so an ended stream was decoded to its end, set
+            // `Connecting`, and failed to reconnect to this one-shot server
+            // (`Error(Connection)`); a test thread that polled late, on a
+            // busy runner, never saw the title. Held open, the stream stays
+            // `Playing` until the client stops it, whatever the ring's size.
+            // The client also closes first, so the reset of #1422 (a socket
+            // dropped right after its reply, Windows 11 26H2) cannot happen.
+            // The timeout only bounds a test that failed without stopping.
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(30)));
             while matches!(sock.read(&mut buf), Ok(n) if n > 0) {}
         });
         (format!("http://{addr}/stream"), handle)
@@ -671,8 +716,9 @@ mod tests {
         ctl.play(&url);
         assert_eq!(ctl.url(), url);
 
-        // Wait for decoded audio and the ICY title. The ring buffer is large
-        // enough to hold the first seconds without a consumer.
+        // Wait for decoded audio and the ICY title. Nothing consumes the
+        // ring: the decoder waits on a full ring or on the held connection,
+        // and the status stays `Playing` however late this loop polls.
         let mut sources = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -681,7 +727,7 @@ mod tests {
                     sources.push(s);
                 }
             }
-            if let StreamStatus::Playing { title: Some(t) } = ctl.status() {
+            if let StreamStatus::Playing { title: Some(t), .. } = ctl.status() {
                 assert_eq!(t, "Test Artist - Test Song");
                 break;
             }

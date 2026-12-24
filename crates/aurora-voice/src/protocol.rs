@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llvoiceclient.cpp, newview/llvoicewebrtc.cpp,
+//   llwebrtc/llwebrtc.cpp
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Wire formats of Second Life WebRTC voice: the `ProvisionVoiceAccountRequest`
 //! / `VoiceSignalingRequest` capability bodies (LLSD), SDP munging, and the
 //! JSON messages carried on the "SLData" data channel.
@@ -5,7 +17,7 @@
 //! Ported from Firestorm's `indra/newview/llvoicewebrtc.cpp` and
 //! `indra/llwebrtc/llwebrtc.cpp`.
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project.
-//! Licensed under the GNU Lesser General Public License, version 2.1.
+//! Originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::fmt::Write as _;
 
@@ -246,7 +258,7 @@ pub fn parse_provision_response(result: &Llsd) -> Option<ProvisionAnswer> {
 
 /// One-line summary of the ICE parameters of an SDP answer, for the log:
 /// where each `ice-ufrag` / `ice-pwd` sits (`s` session level, `m0`, `m1`…
-/// media level), the ufrag, the password length (never the password),
+/// media level), credential lengths,
 /// `ice-lite` and the candidates. Tells a credentials mismatch from a
 /// network problem when a voice host ignores our checks (issue #3364).
 pub fn answer_ice_summary(sdp: &str) -> String {
@@ -261,25 +273,24 @@ pub fn answer_ice_summary(sdp: &str) -> String {
             section = format!("m{media}");
             media += 1;
         } else if let Some(ufrag) = line.strip_prefix("a=ice-ufrag:") {
-            ufrags.push(format!("{section} {ufrag}"));
+            ufrags.push(format!("{section} {} chars", ufrag.len()));
         } else if let Some(pwd) = line.strip_prefix("a=ice-pwd:") {
             pwds.push(format!("{section} {} chars", pwd.len()));
         } else if line == "a=ice-lite" {
             lite = true;
         } else if let Some(c) = line.strip_prefix("a=candidate:") {
             // foundation component protocol priority address port typ type …
-            let parts: Vec<&str> = c.split_whitespace().collect();
-            if parts.len() >= 8 {
-                let mut s = format!("{} {}:{} {}", parts[2].to_ascii_lowercase(), parts[4], parts[5], parts[7]);
-                if let Some(i) = parts.iter().position(|p| *p == "tcptype")
-                    && let Some(t) = parts.get(i + 1)
-                {
-                    let _ = write!(s, " {t}");
-                }
-                candidates.push(s);
-            } else {
-                candidates.push(format!("unparsed `{c}`"));
-            }
+            let mut fields = c.split_whitespace();
+            let protocol = match fields.nth(2).map(str::to_ascii_lowercase).as_deref() {
+                Some("udp") => "udp",
+                Some("tcp") => "tcp",
+                _ => "unknown",
+            };
+            let kind = fields
+                .nth(4)
+                .filter(|k| matches!(*k, "host" | "relay" | "srflx" | "prflx"))
+                .unwrap_or("unknown");
+            candidates.push(format!("{protocol} {kind}"));
         }
     }
     format!(
@@ -687,8 +698,8 @@ m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n\
 a=ice-ufrag:abcd\r\n";
         assert_eq!(
             answer_ice_summary(sdp),
-            "ufrag [s sess, m0 abcd, m1 abcd], pwd [m0 24 chars], ice-lite yes, 3 candidates \
-             [udp 203.0.113.7:10626 host, tcp 203.0.113.7:9 host active, unparsed `broken`]"
+            "ufrag [s 4 chars, m0 4 chars, m1 4 chars], pwd [m0 24 chars], ice-lite yes, 3 candidates \
+             [udp host, tcp host, unknown unknown]"
         );
         // The password itself never reaches the log.
         assert!(!answer_ice_summary(sdp).contains("0123456789"));

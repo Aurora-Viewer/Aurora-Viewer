@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llbutton.cpp, llui/llbutton.h, newview/llnavigationbar.cpp,
+//   newview/llnavigationbar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The session's places under the back / forward arrows (#1322): an arrow
 //! held down half a second, dragged off while pressed or right clicked
 //! lists every place of this session's navigation history, the newest at
@@ -57,7 +69,7 @@ pub(super) fn arrow(
         let mut press = ctx.data(|d| d.get_temp::<Press>(id)).unwrap_or(Press { since: now, opened: false });
         // setClickDraggingCallback: leaving the button while pressed opens
         // the list at once
-        let off = ui.input(|i| i.pointer.interact_pos()).is_some_and(|at| !resp.rect.contains(at));
+        let off = crate::ui::bar_scale::pointer(ui.ctx()).is_some_and(|at| !resp.rect.contains(at));
         if !press.opened && list && (now - press.since >= HOLD || off) {
             press.opened = true;
             open = true;
@@ -84,7 +96,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, released_held: bool) ->
     let mut action = None;
     menu::heading(ui, p, aurora_i18n::tr!("ui-bars-tp-list-heading"));
     let release = released_held && ui.input(|i| i.pointer.any_released());
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("bars_tp_list")
         .max_height(LIST_MAX_H)
         .show(ui, |ui| {

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcharacter/llmotioncontroller.cpp, llcharacter/llmotioncontroller.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A facial expression and a hand pose on the avatar in front of the start
 //! position (AURORA_DEMO_EMOTE, docs/TESTING.md, #661). From frame 240 it
 //! plays a looping animation whose header names an expression and a hand

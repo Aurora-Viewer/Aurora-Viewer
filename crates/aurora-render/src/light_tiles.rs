@@ -292,6 +292,8 @@ mod tests {
             color: Vec3::ONE,
             falloff: 0.5,
             projector: None,
+            source_radius: 0.0,
+            source_id: 0,
         }
     }
 
@@ -445,7 +447,7 @@ mod tests {
     /// The slices of the shaders: `LIGHT_SLICE_NEAR`, `LIGHT_SLICES_PER_OCTAVE`.
     #[test]
     fn slices_match_the_shaders() {
-        let wgsl = include_str!("shaders/common.wgsl");
+        let wgsl = crate::common_wgsl();
         assert!(wgsl.contains(&format!("const LIGHT_SLICE_NEAR: f32 = {SLICE_NEAR:?};")));
         assert!(wgsl.contains(&format!("const LIGHT_SLICES_PER_OCTAVE: f32 = {SLICES_PER_OCTAVE:?};")));
         assert!(wgsl.contains(&format!("const LIGHT_TILES: u32 = {TILES}u;")));

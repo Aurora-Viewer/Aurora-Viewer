@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerparceloverlay.cpp, newview/llviewerparceloverlay.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Parcel ownership and property lines from LLViewerParcelOverlay
 //! (indra/newview/llviewerparceloverlay.cpp, originally LGPL 2.1).
 //! A tiny nearest-cell texture reuses the terrain's existing GPU geometry.
@@ -27,8 +38,10 @@ pub(super) struct LandOverlays {
     pub enabled: [bool; 2],
 }
 
+/// Auctions take the skin's violet (`Palette::marks`), not the interface
+/// accent, which could match another owner's colour (#6124).
 fn colors(p: &Palette) -> [[u8; 4]; 6] {
-    [p.muted, p.danger, p.teal, p.success, p.amber, p.violet_light].map(|c| c.to_srgba_unmultiplied())
+    [p.muted, p.danger, p.teal, p.success, p.amber, p.marks.violet_light].map(|c| c.to_srgba_unmultiplied())
 }
 
 /// RGB is the ownership legend; alpha retains the original ParcelOverlay
@@ -53,6 +66,16 @@ impl LandOverlays {
         self.enabled = [false; 2];
     }
 
+    /// The renderer could not stage this slot's texels: the region's
+    /// overlay is made again at the next update (its records are kept).
+    pub fn texture_lost(&mut self, slot: u32) -> bool {
+        let Some(t) = self.textures.values_mut().find(|t| t.slot == slot) else {
+            return false;
+        };
+        t.data.clear();
+        true
+    }
+
     pub fn records(&self, region: u64) -> impl Iterator<Item = u32> + '_ {
         self.textures
             .get(&region)
@@ -70,6 +93,26 @@ impl Scene {
         let now = Instant::now();
         let mut highlights = HashSet::new();
         self.beacon_markers.clear();
+        self.light_boxes.clear();
+        if s.light_boxes {
+            // renderLights draws the lights of the drawables in view: the
+            // scene's own list of light prims, culled like the beacons
+            for &idx in &self.light_objects {
+                let Some(l) = world.objects.get(idx).and_then(|o| o.extra.light.map(|l| (o.visual_scale(), l))) else {
+                    continue;
+                };
+                let (scale, light) = l;
+                if world.parcel_object_visible(idx)
+                    && let Some((pos, rot, false)) = Scene::object_transform(world, idx, now, 0)
+                {
+                    let radius = scale.length() * 0.5;
+                    if pos.distance(view.eye) - radius <= self.draw_distance && view.sphere_visible(pos, radius.max(light.radius)) {
+                        self.light_boxes
+                            .push(crate::world::beacons::LightBox::new(pos, rot, scale, light.radius));
+                    }
+                }
+            }
+        }
         if s.objects_enabled() {
             let groups = frame_par::fold(
                 &world.objects.slots,

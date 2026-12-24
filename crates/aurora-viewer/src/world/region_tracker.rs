@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/alfloaterregiontracker.cpp
+//     Copyright (C) 2014, Alchemy Viewer Project
+//     originally LGPL 2.1 only
+//     with changes by Cinder Roxley and Drake Arconis (Alchemy viewer, region
+//     tracker)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Per-account list of regions to watch (ALFloaterRegionTracker,
 //! indra/newview/alfloaterregiontracker.cpp): `tracked_regions.json` in the
 //! account's folder, the Legacy Viewer's `{name: {label}}` map written as
@@ -9,6 +22,15 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub const FILE: &str = "tracked_regions.json";
+
+/// The lists whose write was refused: tried again (`save_retry`), once more
+/// at exit, and read from here by a login meanwhile.
+static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-tracked-regions", "tracked regions");
+
+/// The viewer closing: a list still owed is tried once more.
+pub fn save_before_exit() {
+    OWED.finish();
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackedRegion {
@@ -25,7 +47,11 @@ pub struct RegionTracker {
 impl RegionTracker {
     /// The saved list; empty when there is none yet or it cannot be read.
     pub fn load(path: &Path) -> Self {
-        let Ok(bytes) = std::fs::read(path) else { return Self::default() };
+        crate::saves::wait_for(path, crate::saves::BEFORE_READ);
+        // a list whose last write was refused is read from memory
+        let Ok(bytes) = OWED.owed(path).map_or_else(|| std::fs::read(path), Ok) else {
+            return Self::default();
+        };
         let parsed: Result<std::collections::BTreeMap<String, LegacyEntry>, _> = serde_json::from_slice(&bytes);
         let entries = match parsed {
             Ok(entries) => entries,
@@ -42,6 +68,8 @@ impl RegionTracker {
         }
     }
 
+    /// Written now, or kept and tried again: the error says the write was
+    /// refused (ALFloaterRegionTracker::saveToJSON writes once).
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let entries: std::collections::BTreeMap<_, _> = self
             .regions
@@ -49,7 +77,7 @@ impl RegionTracker {
             .map(|r| (r.name.clone(), LegacyEntry { label: r.label.clone() }))
             .collect();
         let bytes = serde_json::to_vec_pretty(&entries).map_err(std::io::Error::other)?;
-        crate::atomic_file::write(path, &bytes)
+        OWED.write(path, bytes)
     }
 
     pub fn regions(&self) -> &[TrackedRegion] {
@@ -250,7 +278,9 @@ mod tests {
         map.agents.remove(&key);
         assert_eq!(status(&map, "ahern", Some(key)).agents, Some(1));
         map.agents.insert(key, vec![(2560, 5120, 4)]);
-        map.sims.get_mut(&key).expect("inserted sim").access = SIM_ACCESS_DOWN;
+        let mut sim = map.sims[&key].clone();
+        sim.access = SIM_ACCESS_DOWN;
+        map.sims.insert(key, sim);
         let down = status(&map, "ahern", None);
         assert_eq!(down.state, RegionState::Down);
         assert_eq!(down.agents, Some(0));

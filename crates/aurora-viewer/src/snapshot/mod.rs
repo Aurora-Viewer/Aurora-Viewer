@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/lldate.cpp, newview/llfloatersnapshot.cpp,
+//   newview/llfloatersnapshot.h, newview/llsnapshotlivepreview.cpp,
+//   newview/llsnapshotlivepreview.h, newview/llstartup.cpp,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010-2016, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, optional timestamps in names) and
+//     Liny Odell (FS:LO, folder kept between sessions)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Photos of the world (Firestorm's snapshot floater and "Take Snapshot to
 //! Disk", LLFloaterSnapshot / LLSnapshotLivePreview / LLViewerWindow::
 //! rawSnapshot and saveImageLocal, indra/newview, originally LGPL 2.1): the
@@ -9,11 +26,13 @@
 //! `profile`; what the photo shows is chosen by `isolate`; the window is
 //! `ui::snapshot`, the frames `app::snapshot`.
 
+pub mod capture_360;
 pub mod gallery;
 pub mod inventory;
 pub mod isolate;
 pub mod knobs;
 pub mod light;
+pub mod look_thumbs;
 pub mod looks;
 pub mod lut_packs;
 pub mod luts;
@@ -223,6 +242,17 @@ pub struct Settings {
     /// The interface drawn on the photo (only with the window's proportions).
     pub interface: bool,
     pub huds: bool,
+    /// "Look at camera": while the photo window is open, our avatar's head
+    /// and eyes follow the camera (`app::photo_gaze`). Aurora's own, off.
+    pub look_at_camera: bool,
+    /// "Look intensity" (%): how far the head turns to the camera under
+    /// "Look at camera"; the eyes do the rest. 100 faces it, about 50 a
+    /// three-quarter turn, 0 a side glance of the eyes alone.
+    pub look_intensity: u8,
+    /// "Others look at camera": while the photo window is open, the nearby
+    /// avatars whose owners accepted our posing request look at the
+    /// camera too, on our viewer only (`app::photo_gaze`). Off.
+    pub look_at_camera_others: bool,
     /// The preview follows the camera.
     pub auto_refresh: bool,
     /// Date and time in the file name.
@@ -235,8 +265,8 @@ pub struct Settings {
     pub base_name: String,
     pub guide: Guide,
     /// The shutter sound and the snapshot animation, for everyone around;
-    /// off: "Quiet snapshots" (PlayModeUISndSnapshot on). The photo window,
-    /// Preferences › Privacy and › Sound, and Advanced › Quiet snapshots
+    /// off: "Quiet photos" (PlayModeUISndSnapshot on). The photo window,
+    /// Preferences › Privacy and › Sound, and Advanced › Quiet photos
     /// all switch it.
     pub sound: bool,
     /// Size of a photo for the inventory (LastSnapshotToInventoryResolution).
@@ -266,6 +296,25 @@ pub struct Settings {
     /// The settings of Aurora's looks by id (`knobs`), kept when a look is
     /// taken out.
     pub look_settings: std::collections::BTreeMap<String, Vec<f32>>,
+    /// The looks starred in the filters catalogue, by id, in the order they
+    /// were starred (`looks::favorites_first`, the ★ list).
+    pub look_favorites: Vec<String>,
+    /// The 360° snapshot window's (`capture_360`).
+    pub capture_360: capture_360::Settings,
+}
+
+/// The "Look intensity" steps of the viewfinder's quick menu, from full to
+/// a glance (%); a click takes the next one.
+pub const LOOK_INTENSITY_STEPS: [u8; 5] = [100, 75, 50, 25, 0];
+
+/// The step after `percent`: a value between steps goes to the next lower
+/// one, and after 0 back to 100.
+pub fn next_look_intensity(percent: u8) -> u8 {
+    LOOK_INTENSITY_STEPS
+        .iter()
+        .copied()
+        .find(|&s| s < percent)
+        .unwrap_or(LOOK_INTENSITY_STEPS[0])
 }
 
 impl Default for Settings {
@@ -280,6 +329,9 @@ impl Default for Settings {
             jpeg_quality: 75,
             interface: false,
             huds: false,
+            look_at_camera: false,
+            look_intensity: 100,
+            look_at_camera_others: false,
             auto_refresh: false,
             timestamp_names: true,
             folder: None,
@@ -298,6 +350,8 @@ impl Default for Settings {
             viewfinder: Default::default(),
             looks: Vec::new(),
             look_settings: Default::default(),
+            look_favorites: Vec::new(),
+            capture_360: Default::default(),
         }
     }
 }
@@ -307,6 +361,9 @@ impl Settings {
     pub fn sanitize(&mut self) {
         self.custom = [clamp_side(self.custom[0]), clamp_side(self.custom[1])];
         self.jpeg_quality = self.jpeg_quality.min(100);
+        self.look_intensity = self.look_intensity.min(100);
+        // a file from another build, or edited by hand: the stack's rules
+        looks::sanitize(&mut self.looks);
         if self.base_name.trim().is_empty() {
             self.base_name = "Snapshot".into();
         }
@@ -508,6 +565,18 @@ pub fn blank(rgba: &[u8]) -> bool {
     rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0])
 }
 
+/// Whether a pass is drawn again in smaller parts: it read back black
+/// ([`blank`]), or no frame came back for it. A cut-out photo is black where
+/// nothing is drawn: its black is not checked. A single pass with the
+/// interface or the HUDs (`overlaid`) that has no frame is not split: parts
+/// leave them out.
+pub fn draw_again(frame: Option<&[u8]>, cutout: bool, overlaid: bool) -> bool {
+    match frame {
+        Some(rgba) => !cutout && blank(rgba),
+        None => !overlaid,
+    }
+}
+
 /// The GPU time a photo pass is planned to take (ms). A driver ends a job
 /// that keeps the GPU past about two seconds: Windows resets the card
 /// (TDR, 2 s by default), Linux's amdgpu resets the ring (measured on a
@@ -549,7 +618,14 @@ pub struct GpuCost {
     /// The pixels of a pass the GPU failed to draw, divided by 4: never
     /// more in one pass for the rest of the photo.
     ceiling: Option<u64>,
+    /// The same for a pass whose targets the video memory refused
+    /// ([`GpuCost::refused`]): below the window's frame too.
+    refused: Option<u64>,
 }
+
+/// The fewest pixels a pass is split down to after the video memory
+/// refused one (`GpuCost::refused`): 1 Mpx, well under a 4K window.
+pub const MIN_REFUSED_PIXELS: u64 = 1024 * 1024;
 
 impl GpuCost {
     /// A frame's GPU time (`RenderStats::gpu_ms`) and its world pixels.
@@ -567,6 +643,7 @@ impl GpuCost {
     /// black as a pass the driver ended).
     pub fn new_photo(&mut self) {
         self.ceiling = None;
+        self.refused = None;
     }
 
     /// A pass of `pixels` came back blank (the GPU may have been reset
@@ -583,6 +660,27 @@ impl GpuCost {
         true
     }
 
+    /// A pass of `pixels` came back without a frame: the video memory
+    /// refused its targets. Unlike a blank pass ([`GpuCost::failed`]), the
+    /// window's frame is no floor: on a card already over its budget the
+    /// live frame does not fit either (render scale 100 % on a 4K window,
+    /// 7.9 GB used of a 6.9 GB budget). False once the pass is no larger
+    /// than [`MIN_REFUSED_PIXELS`]: the photo is then given up.
+    pub fn refused(&mut self, pixels: u64) -> bool {
+        if pixels <= MIN_REFUSED_PIXELS {
+            return false;
+        }
+        let ceiling = (pixels / 4).max(MIN_REFUSED_PIXELS);
+        self.refused = Some(self.refused.map_or(ceiling, |c| c.min(ceiling)));
+        true
+    }
+
+    /// The GPU time a pass of `pixels` is estimated to take (ms), None
+    /// while unmeasured: what a crash report says of a photo.
+    pub fn pass_ms(&self, pixels: u64) -> Option<f32> {
+        self.ns.map(|ns| (f64::from(ns) * pixels as f64 / 1e6) as f32)
+    }
+
     /// The most pixels one pass may draw within `ms` ([`PASS_GPU_MS`] or
     /// [`OVERLAY_PASS_GPU_MS`]), never fewer than the `window`'s frame,
     /// which is drawn every frame. Unmeasured: [`UNTIMED_PASS_PIXELS`]
@@ -592,7 +690,12 @@ impl GpuCost {
         let timed = self
             .ns
             .map_or(UNTIMED_PASS_PIXELS, |ns| (f64::from(ms) * 1e6 / f64::from(ns.max(1e-3))) as u64);
-        timed.min(self.ceiling.unwrap_or(u64::MAX)).max(window)
+        // (a pass the video memory refused bounds the rest below the
+        // window's frame too)
+        timed
+            .min(self.ceiling.unwrap_or(u64::MAX))
+            .max(window)
+            .min(self.refused.unwrap_or(u64::MAX))
     }
 }
 
@@ -849,6 +952,15 @@ impl ContextPass {
         }
     }
 
+    /// The pixels left to draw for it: more than one tile's in a photo of
+    /// many small ones.
+    pub fn pixels(self) -> u64 {
+        match self {
+            ContextPass::Pending((width, height)) => u64::from(width) * u64::from(height),
+            ContextPass::None | ContextPass::Drawn => 0,
+        }
+    }
+
     /// The part drawn while part `next` of `tiles` is the next tile, and
     /// how many parts: the context counts as the first, so that it shows
     /// the tiles' instant (`Hold::for_part`).
@@ -910,8 +1022,9 @@ pub fn local_stamp() -> String {
     format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}{s:02}")
 }
 
+/// The local date and time: year, month, day, hour, minute, second.
 #[cfg(windows)]
-fn local_time() -> (u16, u16, u16, u16, u16, u16) {
+pub(crate) fn local_time() -> (u16, u16, u16, u16, u16, u16) {
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
     // SAFETY: GetLocalTime only fills the structure it is given.
     let t = unsafe {
@@ -922,8 +1035,9 @@ fn local_time() -> (u16, u16, u16, u16, u16, u16) {
     (t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
+/// The local date and time: year, month, day, hour, minute, second.
 #[cfg(not(windows))]
-fn local_time() -> (u16, u16, u16, u16, u16, u16) {
+pub(crate) fn local_time() -> (u16, u16, u16, u16, u16, u16) {
     // the TZ variable, else the system zone (/etc/localtime)
     civil(&chrono::Local::now())
 }

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llwindow/llwindow.cpp, llwindow/llwindowwin32.cpp, newview/llappviewer.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The startup splash: a small window that shows at once on a launch,
 //! before the renderer, which can take many seconds to compile its
 //! pipelines when no cache holds them, with nothing on screen until then
@@ -22,11 +33,17 @@
 //! tells the helper (`aurora_updater::install::acknowledge_splash`), which
 //! closes its window then.
 //!
-//! Not on macOS: the main window is visible from its creation there (Metal
-//! presents into a visible layer), and a second process would add a second
-//! icon to the Dock. `AURORA_SPLASH=0` turns it off; automated captures
-//! (`AURORA_CAPTURE`) have none unless `AURORA_SPLASH_CAPTURE` asks for it.
+//! On macOS, where a second process would add a second icon to the Dock,
+//! the viewer shows the same card in a window of its own (`mac.rs`), and an
+//! update shows none.
+//!
+//! `AURORA_SPLASH=0` turns it off; automated captures (`AURORA_CAPTURE`)
+//! have none unless `AURORA_SPLASH=1` or `AURORA_SPLASH_CAPTURE` asks for
+//! it.
 
+mod card;
+#[cfg(target_os = "macos")]
+pub mod mac;
 pub mod progress;
 mod window;
 
@@ -50,18 +67,17 @@ pub fn helper() -> anyhow::Result<bool> {
     if !std::env::args_os().any(|a| a == ARG) {
         return Ok(false);
     }
-    // the language of the viewer: its saved choice, unless --language
-    let language = crate::settings::Settings::language_at_start();
-    aurora_i18n::select(&language, crate::cli::get().language.as_deref());
+    // the language of the viewer: its saved choice or language file, unless
+    // --language
+    let (language, file) = crate::settings::Settings::language_at_start();
+    crate::language_file::start(file.as_deref());
+    crate::language_file::select(&language, file.is_some());
     window::run()?;
     Ok(true)
 }
 
 /// Whether this launch shows a splash, from its environment.
 fn wanted(splash: Option<&str>, capture: bool, splash_capture: bool) -> bool {
-    if cfg!(target_os = "macos") {
-        return false;
-    }
     match splash.map(str::trim) {
         Some("0") => false,
         Some("1") => true,
@@ -75,6 +91,22 @@ fn wanted_here() -> bool {
         std::env::var_os("AURORA_CAPTURE").is_some(),
         std::env::var_os("AURORA_SPLASH_CAPTURE").is_some(),
     )
+}
+
+/// Where the viewer's side of the start is.
+fn viewer_phase() -> ViewerPhase {
+    ViewerPhase::from_u8(VIEWER.load(Ordering::Relaxed))
+}
+
+/// Where the start is.
+fn step() -> Step {
+    progress::step_of(viewer_phase(), aurora_render::start_progress::snapshot())
+}
+
+/// The splash is on screen.
+fn on_screen() {
+    let since = STARTED.get().map_or(0, |t| t.elapsed().as_millis() as u64);
+    SHOWN_MS.store(since.max(1), Ordering::Relaxed);
 }
 
 /// The splash process of this executable, its lines on its standard input;
@@ -122,7 +154,7 @@ impl UpdateWindow {
         };
         if !self.started {
             self.started = true;
-            if !wanted_here() {
+            if cfg!(target_os = "macos") || !wanted_here() {
                 return;
             }
             // no log yet in the helper: a missing window only leaves the
@@ -166,16 +198,78 @@ impl Drop for UpdateWindow {
 
 /// Starts the splash, when wanted; never waits for it.
 pub fn start() {
-    let started = *STARTED.get_or_init(Instant::now);
+    STARTED.get_or_init(Instant::now);
     if !wanted_here() {
         return;
     }
-    let spawned = std::thread::Builder::new()
-        .name("aurora-splash".into())
-        .spawn(move || feed(started));
-    if let Err(e) = spawned {
+    #[cfg(target_os = "macos")]
+    mac::start();
+    #[cfg(not(target_os = "macos"))]
+    if let Err(e) = std::thread::Builder::new().name("aurora-splash".into()).spawn(feed) {
         eprintln!("startup splash: no thread ({e})");
     }
+}
+
+/// Started by an update: the start's steps go to its helper too, which
+/// waits as long as they move on (`aurora_updater::install::report_start`),
+/// with or without the splash window.
+pub fn report_to_update() {
+    aurora_updater::install::report_start(|| {
+        let viewer = VIEWER.load(Ordering::Relaxed);
+        if viewer == ViewerPhase::Shown as u8 || CLOSE.load(Ordering::Relaxed) {
+            return None;
+        }
+        let render = aurora_render::start_progress::snapshot();
+        Some(
+            (u64::from(viewer) << 56)
+                | ((render.phase as u64) << 48)
+                | (u64::from(TEST_STEPS.load(Ordering::Relaxed)) << 32)
+                | u64::from(render.pipelines),
+        )
+    });
+}
+
+/// The seconds of a simulated slow start that moved on
+/// ([`test_slow_start`]).
+static TEST_STEPS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+/// `AURORA_UPDATE_TEST_SLOW_START=<seconds>[,stuck]`: the start waits that
+/// long before its renderer, one step a second for the helper, or none with
+/// `stuck`. Only in the builds of `scripts/test-update.ps1`, and only when
+/// an update started this viewer (the helper's wait, `install.rs`).
+pub fn test_slow_start() {
+    if !aurora_version::update_test_build() || !aurora_updater::install::started_by_update() {
+        return;
+    }
+    let Some((seconds, stuck)) = std::env::var("AURORA_UPDATE_TEST_SLOW_START")
+        .ok()
+        .as_deref()
+        .and_then(parse_slow_start)
+    else {
+        return;
+    };
+    log::info!("update test: a slow start of {seconds} s{}", if stuck { ", stuck" } else { "" });
+    for _ in 0..seconds {
+        std::thread::sleep(Duration::from_secs(1));
+        if !stuck {
+            TEST_STEPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// `<seconds>[,stuck]`, from 1 s to an hour.
+fn parse_slow_start(value: &str) -> Option<(u16, bool)> {
+    let (seconds, stuck) = match value.split_once(',') {
+        Some((s, mode)) if mode.trim() == "stuck" => (s, true),
+        Some(_) => return None,
+        None => (value, false),
+    };
+    seconds
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|s| (1..=3600).contains(s))
+        .map(|s| (s, stuck))
 }
 
 /// The viewer reads its settings and caches (after the log is open).
@@ -186,6 +280,8 @@ pub fn settings() {
 /// The viewer's window showed its first frame: the splash closes.
 pub fn shown() {
     VIEWER.store(ViewerPhase::Shown as u8, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    mac::hide(true);
     let started = STARTED.get().copied();
     match (SHOWN_MS.load(Ordering::Relaxed), started) {
         (0, Some(t)) => log::info!(
@@ -204,10 +300,13 @@ pub fn shown() {
 /// message that says so.
 pub fn close() {
     CLOSE.store(true, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    mac::hide(false);
 }
 
 /// The splash process, then its steps until the viewer shows.
-fn feed(started: Instant) {
+#[cfg(not(target_os = "macos"))]
+fn feed() {
     let cli = crate::cli::get();
     let mut child = match spawn(cli.title.as_deref(), cli.language.as_deref(), true) {
         Ok(c) => c,
@@ -222,7 +321,7 @@ fn feed(started: Instant) {
             use std::io::BufRead;
             for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                 if line.trim() == "shown" {
-                    SHOWN_MS.store((started.elapsed().as_millis() as u64).max(1), Ordering::Relaxed);
+                    on_screen();
                     // started by an update: its helper's window can go now
                     aurora_updater::install::acknowledge_splash();
                 }
@@ -237,8 +336,8 @@ fn feed(started: Instant) {
         if CLOSE.load(Ordering::Relaxed) {
             break;
         }
-        let viewer = ViewerPhase::from_u8(VIEWER.load(Ordering::Relaxed));
-        let step = progress::step_of(viewer, aurora_render::start_progress::snapshot());
+        let viewer = viewer_phase();
+        let step = step();
         let mut lines = String::new();
         if sent != Some(step) {
             lines.push_str(&Message::Step(step).line());
@@ -268,13 +367,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_slow_start_is_read_in_seconds_and_stuck_or_not() {
+        assert_eq!(parse_slow_start("150"), Some((150, false)));
+        assert_eq!(parse_slow_start("150,stuck"), Some((150, true)));
+        assert_eq!(parse_slow_start(" 150 , stuck"), Some((150, true)));
+        assert_eq!(parse_slow_start("0"), None);
+        assert_eq!(parse_slow_start("3601"), None);
+        assert_eq!(parse_slow_start("150,slow"), None);
+        assert_eq!(parse_slow_start("soon"), None);
+    }
+
+    #[test]
     fn captures_have_no_splash_unless_they_capture_it() {
-        let shows = !cfg!(target_os = "macos");
-        assert_eq!(wanted(None, false, false), shows);
+        assert!(wanted(None, false, false));
         assert!(!wanted(Some("0"), false, false));
         assert!(!wanted(None, true, false));
-        assert_eq!(wanted(None, true, true), shows);
-        assert_eq!(wanted(Some("1"), true, false), shows);
+        assert!(wanted(None, true, true));
+        assert!(wanted(Some("1"), true, false));
         assert!(!wanted(Some("0"), true, true));
     }
 }

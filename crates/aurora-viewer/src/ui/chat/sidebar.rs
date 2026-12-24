@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/llfloaterimcontainer.cpp, newview/llfloaterimcontainer.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The column of conversations of Aurora's workspace (FSFloaterIMContainer's
 //! tabs, laid out as a desktop chat's list): a search field that filters
 //! them and starts new ones, Contacts and the nearby chat pinned on top,
@@ -5,14 +21,18 @@
 //! with its "+" (start an IM, a group chat, a conference). An entry shows
 //! the picture with the status shape, the name and what happens there (the
 //! last message, a call, someone typing); unread conversations are bold,
-//! marked at the left edge and counted. Narrow, the column becomes a rail
+//! counted, and marked at the left edge, by a grey pulse behind them or by
+//! a grey glow round their picture (Preferences › Chat, `UnreadMark`). Narrow, the column becomes a rail
 //! of pictures. A call in another conversation keeps its panel at the
 //! bottom (microphone, back to it, hang up).
 
 use super::{ChatUi, ConvAction, close_tip, presence};
+use crate::settings::UnreadMark;
 use crate::theme::Palette;
 use crate::world::World;
 use crate::world::contact_sets::appearance::ICONS;
+use crate::world::names::NameScope;
+use aurora_i18n::UiUpper;
 use egui::{Color32, RichText};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -77,11 +97,14 @@ pub(super) fn section(world: &World, id: &Uuid) -> Section {
 }
 
 /// The sections from top to bottom: the sets shown apart (highest
-/// priority first), the private messages, the groups, the conferences.
+/// priority first), the private messages, the groups, the conferences; the
+/// kinds in the order of Preferences › Chat when the tabs are ordered by
+/// kind (`conversation_options::section_kinds`).
 fn sections(world: &World) -> impl Iterator<Item = Section> {
+    let kinds = super::conversation_options::section_kinds(&super::conversation_options::current());
     (0..world.contact_sets.chat_sections().len())
         .map(Section::Set)
-        .chain([Kind::Private, Kind::Group, Kind::Conference].map(Section::Kind))
+        .chain(kinds.map(Section::Kind))
 }
 
 /// The insignia of a group conversation's group: our membership's, else
@@ -99,7 +122,7 @@ pub(crate) fn group_insignia(world: &World, id: &Uuid) -> Option<Uuid> {
 /// A group's picture over the square `rect`: its insignia cropped square on
 /// the theme's radius, else the `users-group` glyph (of side `glyph`) on a
 /// raised square, as People › Groups draws it.
-pub(super) fn paint_group_picture(ui: &egui::Ui, p: &Palette, rect: egui::Rect, insignia: Option<&egui::TextureHandle>, glyph: f32) {
+pub(crate) fn paint_group_picture(ui: &egui::Ui, p: &Palette, rect: egui::Rect, insignia: Option<&egui::TextureHandle>, glyph: f32) {
     match insignia {
         Some(t) => crate::ui::widgets::square_picture(ui, rect, t),
         None => {
@@ -189,7 +212,7 @@ fn new_conversation(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut Chat
                 crate::ui::menu::info(ui, p, "info-circle-filled", aurora_i18n::tr!("ui-chat-no-groups"));
             } else {
                 let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 12.0).max(120.0);
-                egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(room).show(ui, |ui| {
                     for g in groups {
                         if crate::ui::menu::item(ui, p, "users-group", &g.name) {
                             actions.push(ConvAction::StartGroupChat(g.id));
@@ -246,6 +269,10 @@ struct Entry<'a> {
     /// The conversation is in its own window (`popout.rs`): a mark where
     /// the unread count goes.
     popped: bool,
+    /// How far from its place in the list it is drawn: it slides there
+    /// while another is dragged, and glides in once dropped
+    /// (`reorder::State::slide`). Its place keeps the clicks.
+    offset: egui::Vec2,
 }
 
 struct Picked {
@@ -254,10 +281,12 @@ struct Picked {
 }
 
 /// What the Contacts entry's second line says: the friends online (the tab
-/// shows People's friends) or what the contact list holds.
+/// shows People's friends), our groups (its Groups pill) or what the
+/// contact list holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ContactsSub {
     Friends,
+    Groups,
     Lists,
 }
 
@@ -270,6 +299,8 @@ pub(super) fn show(
     pics: &HashMap<Uuid, egui::TextureHandle>,
     // textures by id (the groups' insignias)
     images: &HashMap<Uuid, egui::TextureHandle>,
+    // the previews' colour emoji (the last message under an entry's name)
+    emoji: &mut crate::ui::emoji::Emoji,
     world: &World,
     st: &mut ChatUi,
     actions: &mut Vec<ConvAction>,
@@ -339,7 +370,7 @@ pub(super) fn show(
     // the list's top to the bottom of its second entry, as this frame lays
     // it out (headings and spacing included); the scroll offset moves both
     let mut two = TwoEntries::default();
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("conversation_column")
         .max_height(list_h)
         .auto_shrink([false, false])
@@ -357,6 +388,7 @@ pub(super) fn show(
                             "ui-chat-contacts-friends-sub",
                             online = world.social.friends.iter().filter(|f| f.online).count() as i64
                         ),
+                        ContactsSub::Groups => aurora_i18n::tr!("ui-chat-contacts-groups-sub", count = world.groups.groups.len() as i64),
                         ContactsSub::Lists => aurora_i18n::tr!("ui-chat-contacts-sub").to_owned(),
                     }),
                     sub_icon: None,
@@ -367,8 +399,9 @@ pub(super) fn show(
                     in_call: false,
                     flash: 0.0,
                     popped: false,
+                    offset: egui::Vec2::ZERO,
                 };
-                let picked = entry(ui, p, &e, rail, entry_id(Pinned::Contacts));
+                let picked = entry(ui, p, emoji, &e, rail, st.unread_mark, entry_id(Pinned::Contacts));
                 two.note(picked.resp.rect);
                 if picked.resp.clicked() {
                     contacts_clicked = true;
@@ -392,14 +425,15 @@ pub(super) fn show(
                     in_call: false,
                     flash: 0.0,
                     popped: false,
+                    offset: egui::Vec2::ZERO,
                 };
-                let picked = entry(ui, p, &e, rail, entry_id(Pinned::Local));
+                let picked = entry(ui, p, emoji, &e, rail, st.unread_mark, entry_id(Pinned::Local));
                 two.note(picked.resp.rect);
                 super::conv_menu::demo_mark(ui.ctx(), world, st, None, picked.resp.rect);
                 super::conv_menu::attach(&picked.resp, p, world, actions, None);
                 st.reorder.local_row(&picked.resp);
                 if st.reorder.dragging(None) {
-                    ghost(ui.ctx(), p, st, e, rail, Pinned::Local);
+                    ghost(ui.ctx(), p, emoji, st, e, rail, Pinned::Local);
                 }
                 if picked.resp.clicked() {
                     st.select_tab(None);
@@ -448,14 +482,19 @@ pub(super) fn show(
                             || (world.call_of(&id).is_none() && world.call_launched(&id).is_none() && world.calls.invite_for(&id).is_none())
                     });
                     let unread = if current { 0 } else { unread };
-                    let (flash, moving) = st.flashes.wash(id, unread, now, st.flash_unread);
+                    let (flash, moving) = match st.unread_mark {
+                        UnreadMark::Tick => st.flashes.wash(id, unread, now, st.flash_unread),
+                        UnreadMark::Pulse | UnreadMark::Glow => {
+                            st.flashes.unread_mark(id, unread, now, st.flash_unread, st.thumbnails.still())
+                        }
+                    };
                     if moving {
                         ui.ctx().request_repaint();
                     }
                     let e = Entry {
                         icon,
                         name_color: if kind == Kind::Private {
-                            world.contact_sets.appearance(&id).ui_name.map(crate::ui::colors::set_color)
+                            world.rlva_contact_appearance(&id).ui_name.map(crate::ui::colors::set_color)
                         } else {
                             None
                         },
@@ -469,9 +508,18 @@ pub(super) fn show(
                         in_call: st.conversation_voice_indicator && (world.call_of(&id).is_some() || world.call_launched(&id).is_some()),
                         flash,
                         popped: false,
+                        offset: egui::Vec2::ZERO,
                     };
-                    st.reorder.space_before(ui, id);
-                    let picked = entry(ui, p, &e, rail, entry_id(Pinned::Conversation(id)));
+                    let e = Entry {
+                        offset: st.reorder.slide(ui, id),
+                        ..e
+                    };
+                    let eid = entry_id(Pinned::Conversation(id));
+                    let picked = st.reorder.draw(ui, p, id, e.offset, Some(p.bar), |ui| {
+                        let picked = entry(ui, p, emoji, &e, rail, st.unread_mark, eid);
+                        let place = picked.resp.rect;
+                        (picked, place)
+                    });
                     two.note(picked.resp.rect);
                     if reveal == Some(id) {
                         picked.resp.scroll_to_me(None);
@@ -480,9 +528,8 @@ pub(super) fn show(
                     super::conv_menu::demo_mark(ui.ctx(), world, st, Some(id), picked.resp.rect);
                     super::conv_menu::attach(&picked.resp, p, world, actions, Some(id));
                     st.reorder.row(world, id, &picked.resp);
-                    st.reorder.space_after(ui, id);
                     if st.reorder.dragging(Some(id)) {
-                        ghost(ui.ctx(), p, st, e, rail, Pinned::Conversation(id));
+                        ghost(ui.ctx(), p, emoji, st, e, rail, Pinned::Conversation(id));
                     }
                     if picked.close {
                         actions.push(ConvAction::Close(id));
@@ -503,7 +550,7 @@ pub(super) fn show(
                     .friends
                     .iter()
                     .filter(|f| !world.social.has_session(&f.id))
-                    .map(|f| (f.id, world.social.name_of(&f.id)))
+                    .map(|f| (f.id, world.social.name_in(NameScope::Roster, &f.id)))
                     .filter(|(_, n)| n.to_lowercase().contains(&filter))
                     .collect();
                 friends.sort_by_key(|(_, n)| crate::natural_order::key(n));
@@ -513,7 +560,7 @@ pub(super) fn show(
                         st.wanted_pics.insert(id);
                         let e = Entry {
                             icon: Icon::Avatar(pics.get(&id), presence::of(world, &id), false),
-                            name_color: world.contact_sets.appearance(&id).ui_name.map(crate::ui::colors::set_color),
+                            name_color: world.rlva_contact_appearance(&id).ui_name.map(crate::ui::colors::set_color),
                             name: &name,
                             sub: Some(aurora_i18n::tr!("ui-chat-start-im").to_owned()),
                             sub_icon: Some(("message-circle-filled", p.muted_dim)),
@@ -524,8 +571,9 @@ pub(super) fn show(
                             in_call: false,
                             flash: 0.0,
                             popped: false,
+                            offset: egui::Vec2::ZERO,
                         };
-                        let picked = entry(ui, p, &e, rail, egui::Id::unique(("conversation_start", id)));
+                        let picked = entry(ui, p, emoji, &e, rail, st.unread_mark, egui::Id::unique(("conversation_start", id)));
                         two.note(picked.resp.rect);
                         if picked.resp.clicked() {
                             st.side_filter.clear();
@@ -546,8 +594,9 @@ pub(super) fn show(
                     in_call: false,
                     flash: 0.0,
                     popped: false,
+                    offset: egui::Vec2::ZERO,
                 };
-                let picked = entry(ui, p, &e, rail, egui::Id::unique("conversation_find"));
+                let picked = entry(ui, p, emoji, &e, rail, st.unread_mark, egui::Id::unique("conversation_find"));
                 two.note(picked.resp.rect);
                 if picked.resp.clicked() {
                     st.start_picker(super::Start::Im);
@@ -574,6 +623,39 @@ pub(super) fn show(
 
 /// The margin under the list, above the window's bottom or the call panel.
 const LIST_FOOT: f32 = 6.0;
+
+/// The grey pulse behind an unread entry: its ink at the top of a rise,
+/// and at rest until the conversation is read, with no edge, which reads
+/// as a box round the entry.
+const PULSE_PEAK: f32 = 0.24;
+pub(super) const PULSE_REST: f32 = 0.12;
+/// The grey glow round an unread entry's picture: its ink at rest, and at
+/// the top of a rise (kept low, the glow being wide).
+const GLOW_REST: f32 = 0.31;
+const GLOW_PEAK: f32 = 0.7;
+/// How far the glow reaches past the picture before it fades, in points:
+/// wide enough to be seen at rest.
+const GLOW_SPREAD: u8 = 4;
+
+/// The pulse's or the glow's ink for a mark's strength (`Flashes::unread_mark`),
+/// from its `rest` to its `peak` as the mark rises: the whole way, so that
+/// it breathes with no flat stretch at the bottom of a rise.
+fn mark_ink(grey: f32, rest: f32, peak: f32) -> f32 {
+    use super::flash::{MARK_PEAK, MARK_REST};
+    let rise = ((grey - MARK_REST) / (MARK_PEAK - MARK_REST)).clamp(0.0, 1.0);
+    rest + (peak - rest) * rise
+}
+
+/// AURORA_DEMO_UNREAD_MARK=tick|pulse|glow: how the column marks an
+/// unread conversation for the run, the settings left alone.
+pub(crate) fn demo_unread_mark() -> Option<UnreadMark> {
+    match std::env::var("AURORA_DEMO_UNREAD_MARK").ok()?.as_str() {
+        "tick" => Some(UnreadMark::Tick),
+        "pulse" => Some(UnreadMark::Pulse),
+        "glow" => Some(UnreadMark::Glow),
+        _ => None,
+    }
+}
 
 /// How much taller the column must be for its list to hold two whole
 /// entries (`two`, as laid out) above a call's panel (`panel`, without its
@@ -664,8 +746,9 @@ fn local_sub(world: &World, st: &ChatUi) -> String {
         return t;
     }
     let near = aurora_i18n::tr!("ui-chat-in-earshot", n = st.nearby_count);
-    match world.chat.iter().rev().find(|l| !l.kind.is_notice()) {
-        Some(l) => format!("{near} · {}", preview(world, l, true)),
+    // (never a blocked resident's line)
+    match world.chat.iter().rev().find(|l| !l.kind.is_notice() && !l.blocked) {
+        Some(l) => format!("{near} · {}", preview(world, NameScope::World, l, true)),
         None => near,
     }
 }
@@ -673,11 +756,11 @@ fn local_sub(world: &World, st: &ChatUi) -> String {
 /// The last message of a conversation in a few words: "Name: text", ours
 /// "You: text", an emote as it reads; its links by their labels, as in the
 /// conversation (#947), the entry eliding the result.
-fn preview(world: &World, line: &crate::world::ChatLine, named: bool) -> String {
+fn preview(world: &World, scope: NameScope, line: &crate::world::ChatLine, named: bool) -> String {
     let own = world.own_name();
     let name = super::sender_name(world, &own, line);
     let (text, _) = super::line_body(line, &name);
-    let text = super::resolved_text(world, &text);
+    let text = super::resolved_text_in(world, line.wording(scope), &text);
     let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let emote = line.text.starts_with("/me ") || line.text.starts_with("/me'");
     if emote || line.kind.is_notice() {
@@ -720,7 +803,9 @@ fn sub_line(p: &Palette, world: &World, id: Uuid, kind: Kind, status: presence::
         .iter()
         .find(|s| s.other == id)
         .and_then(|s| s.lines.iter().rev().find(|l| !l.kind.is_card()));
-    let last = last.map(|l| preview(world, l, kind != Kind::Private)).unwrap_or_default();
+    let last = last
+        .map(|l| preview(world, NameScope::Roster, l, kind != Kind::Private))
+        .unwrap_or_default();
     if kind == Kind::Private && matches!(status, presence::Status::Away | presence::Status::Busy | presence::Status::Offline) {
         let label = status.label();
         return (
@@ -741,7 +826,7 @@ fn sub_line(p: &Palette, world: &World, id: Uuid, kind: Kind, status: presence::
 
 /// The title of a section: small capitals in semi-bold.
 fn section_title(ui: &egui::Ui, p: &Palette, title: &str) -> RichText {
-    RichText::new(title.to_uppercase())
+    RichText::new(title.ui_upper())
         .font(egui::FontId::new(10.5, crate::ui::fonts::semibold(ui.ctx())))
         .color(p.muted_dim)
 }
@@ -771,10 +856,20 @@ pub(super) fn tab_order(world: &World, st: &ChatUi) -> Vec<Option<Uuid>> {
 }
 
 pub(super) fn entry_name(world: &World, id: &Uuid, kind: Kind) -> String {
-    if kind == Kind::Private && world.social.avatar_names.get(id).is_some() {
-        return world.social.display_name_of(id);
+    let names = &world.social.avatar_names;
+    if kind == Kind::Private
+        && let Some(name) = names.get_in(NameScope::Roster, id)
+    {
+        // FSIMTabNameFormat (Preferences › Chat), the display name by default
+        let format = super::conversation_options::current().tab_names;
+        return super::conversation_options::tab_name(name, &names.options, format);
     }
     world.session_title(id)
+}
+
+/// The name on a conversation's tab or window: `entry_name` for its kind.
+pub(super) fn tab_title(world: &World, id: &Uuid) -> String {
+    entry_name(world, id, kind(world, id))
 }
 
 /// The head of a section (a conversation is started from the button beside
@@ -849,7 +944,7 @@ fn plain_head(ui: &mut egui::Ui, p: &Palette, title: &str) {
 /// The entry being dragged, under the pointer, as the conversation shown:
 /// its picture alone in the rail, and the mark of a window of its own
 /// while a drop pops it out there (`reorder::Ghost`).
-fn ghost(ctx: &egui::Context, p: &Palette, st: &ChatUi, e: Entry, rail: bool, pinned: Pinned) {
+fn ghost(ctx: &egui::Context, p: &Palette, emoji: &mut crate::ui::emoji::Emoji, st: &ChatUi, e: Entry, rail: bool, pinned: Pinned) {
     let Some(g) = st.reorder.ghost(ctx) else { return };
     let e = Entry {
         current: true,
@@ -857,6 +952,7 @@ fn ghost(ctx: &egui::Context, p: &Palette, st: &ChatUi, e: Entry, rail: bool, pi
         close: None,
         flash: 0.0,
         popped: g.out,
+        offset: egui::Vec2::ZERO,
         ..e
     };
     crate::ui::widgets::drag_ghost(ctx, p, "conversation_drag_ghost", g.pos, |ui| {
@@ -864,16 +960,24 @@ fn ghost(ctx: &egui::Context, p: &Palette, st: &ChatUi, e: Entry, rail: bool, pi
         // the column's colour under it, which the entry's own face washes
         let face = egui::Rect::from_min_size(ui.cursor().min, g.size);
         ui.painter().rect_filled(face, ui.visuals().window_corner_radius, p.bar);
-        entry(ui, p, &e, rail, entry_id(pinned).with("ghost"));
+        entry(ui, p, emoji, &e, rail, st.unread_mark, entry_id(pinned).with("ghost"));
     });
 }
 
 /// One entry of the column (or of the rail: its picture alone, the name
 /// in its tooltip).
-fn entry(ui: &mut egui::Ui, p: &Palette, e: &Entry, rail: bool, id: egui::Id) -> Picked {
+fn entry(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    emoji: &mut crate::ui::emoji::Emoji,
+    e: &Entry,
+    rail: bool,
+    mark: UnreadMark,
+    id: egui::Id,
+) -> Picked {
     let width = ui.available_width();
     let gap = crate::ui::widgets::two_lines_gap(ui, &egui::FontId::proportional(13.0), &egui::FontId::proportional(11.0), LINE_GAP);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ENTRY_H + gap - LINE_GAP), egui::Sense::hover());
+    let (place, _) = ui.allocate_exact_size(egui::vec2(width, ENTRY_H + gap - LINE_GAP), egui::Sense::hover());
     // a conversation's entry drags, to its place or out of the window; the
     // nearby chat's, pinned, out of the window (#910)
     let sense = if e.close.is_some() || id == entry_id(Pinned::Local) {
@@ -881,9 +985,12 @@ fn entry(ui: &mut egui::Ui, p: &Palette, e: &Entry, rail: bool, id: egui::Id) ->
     } else {
         egui::Sense::click()
     };
-    let resp = ui.interact(rect, id, sense);
+    let resp = ui.interact(place, id, sense);
+    crate::ui::sound_cues::click_sound(&resp, Some(crate::ui_sound::UiSound::ClickRelease));
     crate::ui::widgets::reveal_search_selection(ui, &resp, e.current);
-    let over = resp.hovered() || (e.close.is_some() && ui.rect_contains_pointer(rect));
+    let over = resp.hovered() || (e.close.is_some() && ui.rect_contains_pointer(place));
+    // drawn where its slide puts it; its place keeps the pointer
+    let rect = place.translate(e.offset);
     let radius = ui.visuals().window_corner_radius;
     // the entry's face, opaque: the status dot is cut in it, and a
     // translucent cut let the picture and the crescent's disc through (#744)
@@ -897,17 +1004,37 @@ fn entry(ui: &mut egui::Ui, p: &Palette, e: &Entry, rail: bool, id: egui::Id) ->
     } else if over {
         wash(p.raised.gamma_multiply(0.45));
     }
-    if e.flash > 0.0 && !e.current {
+    let unread = e.unread > 0 && !e.current;
+    // a pulse or a glow, grey, in place of the tick and the violet wash,
+    // on the list's slow beat (`Flashes::unread_mark`); an entry with no flash of its own (the
+    // nearby chat) wears its rest
+    let grey = if unread && mark != UnreadMark::Tick {
+        e.flash.max(super::flash::MARK_REST)
+    } else {
+        0.0
+    };
+    if e.flash > 0.0 && !e.current && mark == UnreadMark::Tick {
         wash(p.violet.gamma_multiply(e.flash));
     }
-    if e.unread > 0 && !e.current {
+    if mark == UnreadMark::Pulse && grey > 0.0 {
+        wash(p.ink.gamma_multiply(mark_ink(grey, PULSE_REST, PULSE_PEAK)));
+    } else if unread && mark == UnreadMark::Tick {
         // the mark of an unread conversation, against the column's edge
-        let mark = egui::Rect::from_min_size(egui::pos2(rect.left() - 6.0, rect.center().y - 4.0), egui::vec2(3.0, 8.0));
+        let tick = egui::Rect::from_min_size(egui::pos2(rect.left() - 6.0, rect.center().y - 4.0), egui::vec2(3.0, 8.0));
         ui.painter()
-            .rect_filled(mark, crate::ui::widgets::inner_radius(ui.visuals()), p.ink);
+            .rect_filled(tick, crate::ui::widgets::inner_radius(ui.visuals()), p.ink);
     }
     let pic_x = if rail { rect.center().x - PIC * 0.5 } else { rect.left() + 6.0 };
     let pic = egui::Rect::from_min_size(egui::pos2(pic_x, rect.center().y - PIC * 0.5), egui::Vec2::splat(PIC));
+    if mark == UnreadMark::Glow && grey > 0.0 {
+        let glow = egui::Shadow {
+            offset: [0, 0],
+            blur: 10,
+            spread: GLOW_SPREAD,
+            color: p.ink.gamma_multiply(mark_ink(grey, GLOW_REST, GLOW_PEAK)),
+        };
+        ui.painter().add(glow.as_shape(pic, PIC * 0.5));
+    }
     if e.ringing {
         let t = ui.input(|i| i.time) as f32;
         let pulse = (t * 3.0).sin().abs();
@@ -995,13 +1122,13 @@ fn entry(ui: &mut egui::Ui, p: &Palette, e: &Entry, rail: bool, id: egui::Id) ->
             super::thread::paint_icon(ui.painter(), icon, r, color);
             sx += 14.0;
         }
-        crate::ui::widgets::paint_elided(
+        emoji.elided_row(
             ui,
             sub,
-            egui::pos2(sx, sub_y),
-            right - sx,
             egui::FontId::proportional(11.0),
             p.muted_dim,
+            egui::pos2(sx, sub_y),
+            right - sx,
         );
     }
     let resp = if cut { resp.on_hover_text(tip_name()) } else { resp };
@@ -1232,6 +1359,21 @@ pub(super) fn square_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pulse_and_the_glow_run_from_their_rest_to_their_peak() {
+        use super::super::flash::{MARK_PEAK, MARK_REST};
+        for (rest, peak) in [(PULSE_REST, PULSE_PEAK), (GLOW_REST, GLOW_PEAK)] {
+            assert!((mark_ink(MARK_REST, rest, peak) - rest).abs() < 1e-6, "at rest");
+            assert!((mark_ink(MARK_PEAK, rest, peak) - peak).abs() < 1e-6, "at the top of a rise");
+            // a little off the rest is already on the way: no flat bottom
+            let early = mark_ink(MARK_REST + (MARK_PEAK - MARK_REST) * 0.05, rest, peak);
+            assert!(early > rest, "on the way at once: {early}");
+            let half = mark_ink((MARK_REST + MARK_PEAK) * 0.5, rest, peak);
+            assert!(half > rest && half < peak, "on the way: {half}");
+            assert!((mark_ink(0.0, rest, peak) - rest).abs() < 1e-6, "never below the rest");
+        }
+    }
 
     fn membership(id: Uuid, insignia: Uuid) -> aurora_net::GroupMembership {
         aurora_net::GroupMembership {

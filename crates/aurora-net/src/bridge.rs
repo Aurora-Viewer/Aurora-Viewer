@@ -1,10 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fslslbridge.cpp, newview/fslslbridge.h
+//     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Tozh Taurog (FS:TT, viewer-to-bridge requests) and
+//     Ansariel Hiller (their current form)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Private HTTPS commands to Aurora's worn LSL bridge. As FSLSLBridge's
 //! viewerToLSL, the request runs off the frame thread; endpoint credentials
 //! never enter a log, cache or saved preference.
 use std::{fmt, sync::OnceLock, time::Duration};
 use uuid::Uuid;
 
-pub mod portal;
 pub mod query;
 
 #[derive(Clone)]
@@ -289,11 +301,52 @@ impl Ack {
     }
 }
 
+#[derive(Default)]
+struct Failures {
+    first: Option<std::time::Instant>,
+    timeouts: u64,
+    other: u64,
+}
+impl Failures {
+    fn record(&mut self, timeout: bool) {
+        if self.first.is_none() {
+            self.first = Some(std::time::Instant::now());
+            log::warn!("Aurora bridge: HTTP {} failure", if timeout { "timeout" } else { "connection" });
+        }
+        if timeout {
+            self.timeouts += 1;
+        } else {
+            self.other += 1;
+        }
+        if (self.timeouts + self.other).is_power_of_two() && self.timeouts + self.other >= 8 {
+            self.report("still unreachable");
+        }
+    }
+    fn report(&self, reason: &str) {
+        if let Some(first) = self.first {
+            log::info!(
+                "Aurora bridge: {reason}, {} timeouts and {} connection failures over {} ms",
+                self.timeouts,
+                self.other,
+                first.elapsed().as_millis()
+            );
+        }
+    }
+}
+type Errors = parking_lot::Mutex<Failures>;
+static CONTROL: std::sync::LazyLock<Errors> = std::sync::LazyLock::new(Errors::default);
+static QUERY: std::sync::LazyLock<Errors> = std::sync::LazyLock::new(Errors::default);
+fn recovered(errors: &Errors) {
+    std::mem::take(&mut *errors.lock()).report("HTTP responding again");
+}
+
 fn transport_failure(error: reqwest::Error) -> String {
+    failure(&CONTROL, error)
+}
+fn failure(errors: &Errors, error: reqwest::Error) -> String {
     // A reqwest error can contain the private URL. Only classify its flags;
     // never format it, its source chain or the HTTP response body.
-    let kind = if error.is_timeout() { "timeout" } else { "connection" };
-    log::warn!("Aurora bridge: HTTP {kind} failure");
+    errors.lock().record(error.is_timeout());
     if error.is_timeout() {
         aurora_i18n::tr!("bridge-request-timeout").into()
     } else {
@@ -341,13 +394,13 @@ fn http() -> Result<&'static reqwest::Client, String> {
             // or a public one valid for this host or another Linden name.
             // A public certificate of any other domain is refused.
             let tls = crate::simulator_tls().map_err(|_| ())?;
-            reqwest::Client::builder()
-                .user_agent(aurora_version::user_agent())
-                .redirect(reqwest::redirect::Policy::none())
-                .tls_backend_preconfigured(tls)
-                .timeout(Duration::from_secs(8))
-                .build()
-                .map_err(|_| ())
+            aurora_proxy::http_client(|b| {
+                b.user_agent(aurora_version::user_agent())
+                    .redirect(reqwest::redirect::Policy::none())
+                    .tls_backend_preconfigured(tls)
+                    .timeout(Duration::from_secs(8))
+            })
+            .map_err(|_| ())
         })
         .as_ref()
         .map_err(|_| aurora_i18n::tr!("bridge-request-failed").to_owned())?;
@@ -385,6 +438,7 @@ pub async fn send(command: Command) -> Result<Ack, String> {
         .await
         .map_err(transport_failure)?;
     if !response.status().is_success() {
+        recovered(&CONTROL);
         let status = response.status().as_u16();
         if status == 404 {
             return Err(gone_failure());
@@ -399,6 +453,7 @@ pub async fn send(command: Command) -> Result<Ack, String> {
         }
         bytes.extend_from_slice(&chunk);
     }
+    recovered(&CONTROL);
     decode_ack(&bytes, command.sequence)
 }
 
@@ -446,7 +501,7 @@ mod tests {
 
     #[test]
     fn transport_diagnostics_never_include_the_private_url_from_reqwest() {
-        let error = reqwest::Client::new()
+        let error = crate::test_http_client()
             .get("not a URL")
             .build()
             .expect_err("invalid builder")

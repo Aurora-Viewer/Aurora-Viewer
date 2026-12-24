@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterurlentry.cpp, newview/llfloaterurlentry.h,
+//   newview/llmimetypes.cpp, newview/llmimetypes.h,
+//   newview/llpanellandmedia.cpp, newview/llpanellandmedia.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Media" (LLPanelLandMedia: refresh, populateMIMECombo, onCommitType,
 //! onCommitAny; LLFloaterURLEntry for the home page) and the MIME widget
 //! sets of mime_types.xml (LLMIMETypes).
@@ -140,9 +153,9 @@ pub(super) fn show(
         }
         if r.on_hover_text(aurora_i18n::tr!("common-click-to-select-an-image")).clicked() {
             s.texture_snapshot = false;
-            s.texture.open(aurora_i18n::tr!("ui-land-media-media-texture"), id);
+            s.texture.open_copy_transfer(aurora_i18n::tr!("ui-land-media-media-texture"), id);
         }
-        s.texture.drop_target_slot(ui, rect, false, can, 0);
+        s.texture.drop_target_slot_copy_transfer(ui, rect, can, 0);
         ui.add_space(8.0);
         ui.add(
             egui::Label::new(
@@ -182,7 +195,10 @@ pub(super) fn show(
                 can && allow_resize,
                 egui::DragValue::new(&mut width)
                     .custom_parser(aurora_i18n::parse_number)
-                    .range(0..=1024),
+                    .range(0..=1024)
+                    // a scripted 2048 stays until it is edited, as the reference
+                    // viewers keep it (#5700): drawing it must not change it
+                    .clamp_existing_to_range(false),
             )
             .on_hover_text(tip);
         let rh = ui
@@ -190,7 +206,10 @@ pub(super) fn show(
                 can && allow_resize,
                 egui::DragValue::new(&mut height)
                     .custom_parser(aurora_i18n::parse_number)
-                    .range(0..=1024),
+                    .range(0..=1024)
+                    // a scripted 2048 stays until it is edited, as the reference
+                    // viewers keep it (#5700): drawing it must not change it
+                    .clamp_existing_to_range(false),
             )
             .on_hover_text(tip);
         dim(ui, p, "pixels");

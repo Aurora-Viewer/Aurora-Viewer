@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfavoritesbar.cpp, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The session writes its favourite landmarks down for the login screen
 //! (`login_favorites.rs`): LLFavoritesBarCtrl saves them a second after the
 //! Favorites folder changes and LLFavoritesOrderStorage::destroyClass at
@@ -81,7 +93,7 @@ impl App {
         let ids = self.world.favorites.list(&self.world.inventory).to_vec();
         let mut current = Vec::with_capacity(ids.len());
         for id in ids {
-            let Some(item) = self.world.inventory.items.get(&id) else {
+            let Some(item) = crate::world::landmarks::inventory_item(&self.world.inventory, id) else {
                 continue;
             };
             let (asset, name) = (item.asset_id, item.name.clone());

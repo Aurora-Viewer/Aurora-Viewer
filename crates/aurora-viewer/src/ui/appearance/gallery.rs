@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/lloutfitgallery.cpp, newview/lloutfitslist.cpp,
+//   newview/llpanelwearing.cpp, newview/llpanelwearing.h
+//     Copyright (C) 2010-2015, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLOutfitGalleryContextMenu / LLOutfitContextMenu (Firestorm
 //! lloutfitgallery.cpp, lloutfitslist.cpp, menu_gallery_outfit_tab.xml, LGPL 2.1).
 
@@ -53,18 +66,21 @@ pub(super) fn menu_rules(inv: &Inventory, worn: &HashSet<Uuid>, busy: bool, id: 
     let owned = !folder.library && folder.info.type_default == model::FT_OUTFIT;
     let idle = !busy && owned;
     let current = model::base(inv) == Some(id);
-    let ready = idle && model::complete(inv, id) && model::cof(inv).is_some_and(|cof| model::complete(inv, cof));
+    let cof = model::cof(inv);
+    let ready = idle && model::complete(inv, id) && cof.is_some_and(|cof| model::complete(inv, cof));
+    let wear_ready = idle && model::complete_for_wear(inv, id) && cof.is_some_and(|cof| model::complete_for_wear(inv, cof));
     let links = model::folder_links(inv, id);
-    let nonempty = links.iter().any(|l| !l.folder);
+    let wearable = |l: &aurora_net::outfits::OutfitLink| !l.folder && !inv.can_skip_wear_original(&l.target);
+    let nonempty = links.iter().any(wearable);
     // LLFindWearablesEx skips body parts: they are swapped, never taken off
-    let can_add = links.iter().any(|l| !l.folder && !worn.contains(&l.target));
+    let can_add = links.iter().any(|l| wearable(l) && !worn.contains(&l.target));
     let can_remove = links
         .iter()
         .any(|l| worn.contains(&l.target) && inv.items.get(&l.target).is_some_and(|it| it.asset_type != 13));
     let removable = owned && !current && model::system_folder(inv, 14).is_some();
     Some(MenuRules {
-        replace: ready && nonempty && (!current || model::dirty(inv)),
-        add: ready && can_add,
+        replace: wear_ready && nonempty && (!current || model::dirty(inv)),
+        add: wear_ready && can_add,
         remove: ready && can_remove,
         folder: idle,
         favorite: folder.info.favorite,
@@ -185,7 +201,7 @@ pub(super) fn can_copy_list(inv: &Inventory, id: Uuid) -> bool {
     outfit_list(inv, id).is_some()
 }
 
-/// "Copy outfit list to clipboard" of the outfit `id`: the names and
+/// "Copy outfit list" of the outfit `id`: the names and
 /// creators of its items, once their names are known (`finish_copy`).
 pub(super) fn copy_list(ctx: &egui::Context, world: &World, st: &mut AppearanceUi, id: Uuid) {
     let inv = &world.inventory;
@@ -226,11 +242,12 @@ fn menu_body(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceU
         .iter()
         .map(|id| menu_rules(inv, &worn, st.pending.is_some(), *id).map(|rules| locked(*id, rules)))
         .collect();
-    let ready = all_rules.as_ref().is_some_and(|rules| rules.iter().all(|rule| rule.folder))
-        && selection.iter().all(|id| model::complete(inv, *id));
-    let enabled = |single, test: fn(&MenuRules) -> bool| {
+    let selectable = all_rules.as_ref().is_some_and(|rules| rules.iter().all(|rule| rule.folder));
+    let ready = selectable && selection.iter().all(|id| model::complete(inv, *id));
+    let wear_ready = selectable && selection.iter().all(|id| model::complete_for_wear(inv, *id));
+    let enabled = |single, selection_ready, test: fn(&MenuRules) -> bool| {
         if multiple {
-            ready && all_rules.as_ref().is_some_and(|rules| rules.iter().any(test))
+            selection_ready && all_rules.as_ref().is_some_and(|rules| rules.iter().any(test))
         } else {
             single
         }
@@ -240,7 +257,7 @@ fn menu_body(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceU
         p,
         "shirt-filled",
         aurora_i18n::tr!("ui-appearance-gallery-replace-your-outfit"),
-        enabled(rules.replace, |rule| rule.replace),
+        enabled(rules.replace, wear_ready, |rule| rule.replace),
     ) {
         actions.push(st.wear_selection(&outfits, false));
     }
@@ -249,7 +266,7 @@ fn menu_body(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceU
         p,
         "plus",
         aurora_i18n::tr!("ui-appearance-gallery-add-to-your-outfit"),
-        enabled(rules.add, |rule| rule.add),
+        enabled(rules.add, wear_ready, |rule| rule.add),
     ) {
         actions.push(st.wear_selection(&outfits, true));
     }
@@ -258,7 +275,7 @@ fn menu_body(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceU
         p,
         "minus",
         aurora_i18n::tr!("ui-appearance-gallery-take-off"),
-        enabled(rules.remove, |rule| rule.remove),
+        enabled(rules.remove, ready, |rule| rule.remove),
     ) {
         actions.push(if multiple {
             Action::RemoveOutfits(selection.clone())
@@ -337,7 +354,9 @@ fn menu_body(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceU
         super::folders::move_menu(ui, p, inv, st, &[id], actions);
     }
     menu::separator(ui, p);
-    let list = outfit_list(inv, id);
+    // the inventory's entry, which @showinv leaves out of reach
+    // (`showcase::preview_panel`)
+    let list = outfit_list(inv, id).filter(|_| !world.rlva.has("showinv"));
     if let Some(items) = &list {
         for item in items {
             world.social.avatar_names.want(&item.creator);
@@ -615,12 +634,21 @@ mod tests {
         model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
         let mut st = AppearanceUi::default();
         st.outfit_selection.single(Uuid::from_u128(702));
+        let label = world.inventory.folders[&Uuid::from_u128(703)].info.name.clone();
+        // Keep the clicked tile inside the viewport whatever order the
+        // language's names sort in.
+        st.search.clone_from(&label);
         for _ in 0..4 {
             frame(&ctx, &mut world, &mut st, vec![]);
         }
-        let label = world.inventory.folders[&Uuid::from_u128(703)].info.name.clone();
         let shapes = frame(&ctx, &mut world, &mut st, vec![]).1;
-        let pos = shapes.iter().find_map(|s| text_position(&s.shape, &label)).expect("outfit tile") + egui::vec2(10.0, -50.0);
+        // The search field shows the name too: the tile is the lowest one.
+        let pos = shapes
+            .iter()
+            .filter_map(|s| text_position(&s.shape, &label))
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("outfit tile")
+            + egui::vec2(10.0, -50.0);
         assert!(click(&ctx, &mut world, &mut st, pos, PointerButton::Secondary).is_empty());
         assert_eq!(st.outfit_selection.focus, Some(Uuid::from_u128(703)));
         let mut shapes = Vec::new();
@@ -631,7 +659,7 @@ mod tests {
             aurora_i18n::tr!("ui-appearance-gallery-replace-your-outfit"),
             aurora_i18n::tr!("ui-appearance-gallery-add-to-your-outfit"),
             aurora_i18n::tr!("ui-appearance-gallery-take-off"),
-            "Image…",
+            aurora_i18n::tr!("common-image-2"),
             aurora_i18n::tr!("common-add-to-favorites"),
             aurora_i18n::tr!("ui-appearance-gallery-rename-your-outfit"),
             aurora_i18n::tr!("ui-appearance-gallery-save-to-this-outfit"),
@@ -735,6 +763,16 @@ mod tests {
         assert_eq!(outfit_list(&inv, id).as_deref(), Some(expected));
 
         // The COF's saved-outfit folder link is metadata, not an item name.
+        // (Japanese names the outfit and its jacket alike: tell the jacket's
+        // original apart, links keep their names.)
+        let outfit = inv.folders[&Uuid::from_u128(705)].info.name.clone();
+        for item in inv
+            .items
+            .values_mut()
+            .filter(|i| i.name == outfit && !matches!(i.asset_type, 24 | 25))
+        {
+            item.name.push_str(" (original)");
+        }
         let cof = model::cof(&inv).expect("COF");
         let items = outfit_list(&inv, cof).expect("worn list");
         assert_eq!(items.len(), 12);
@@ -904,6 +942,22 @@ mod tests {
     }
 
     #[test]
+    fn exhausted_original_enables_wear_but_not_save_when_background_is_idle() {
+        let (mut inv, worn) = demo_inventory();
+        let outfit = Uuid::from_u128(704);
+        let target = Uuid::from_u128(723);
+        inv.items.remove(&target);
+        for _ in 0..crate::world::inventory::ITEM_FETCH_ATTEMPTS {
+            inv.items_failed(&[target]);
+        }
+        assert!(!menu_rules(&inv, &worn, false, outfit).unwrap().replace);
+        inv.set_background_idle(true);
+        let rules = menu_rules(&inv, &worn, false, outfit).unwrap();
+        assert!(rules.replace);
+        assert!(!rules.save);
+    }
+
+    #[test]
     fn list_header_menu_has_the_outfit_entries_without_new_parts() {
         for (id, current) in [(704, false), (705, true)] {
             let ctx = egui::Context::default();
@@ -935,7 +989,7 @@ mod tests {
                 aurora_i18n::tr!("ui-appearance-gallery-replace-your-outfit"),
                 aurora_i18n::tr!("ui-appearance-gallery-add-to-your-outfit"),
                 aurora_i18n::tr!("ui-appearance-gallery-take-off"),
-                "Image…",
+                aurora_i18n::tr!("common-image-2"),
                 aurora_i18n::tr!("common-add-to-favorites"),
                 aurora_i18n::tr!("ui-appearance-gallery-rename-your-outfit"),
                 aurora_i18n::tr!("ui-appearance-gallery-save-to-this-outfit"),

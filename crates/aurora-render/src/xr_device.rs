@@ -13,6 +13,9 @@ pub(crate) struct Graphics {
     vk_entry: ash::Entry,
     raw_instance: ash::Instance,
     physical: vk::PhysicalDevice,
+    /// The instance carries the DLSS extensions (a build with DLSS whose
+    /// files are set up, dlss.rs): the device is then asked for DLSS's too.
+    with_dlss: bool,
 }
 /// The OpenXR loader: built in on Windows (the `static` feature), the
 /// distribution's on Linux, which its runtimes install.
@@ -99,34 +102,122 @@ impl Graphics {
         if requirements.min_api_version_supported > xr::Version::new(1, 3, 0) {
             return Err("Runtime requires newer Vulkan than this experiment".into());
         }
-        // SAFETY: ash loads the system Vulkan loader; all handles below belong to it.
-        let vk_entry = unsafe { ash::Entry::load()? };
+        // Windows, with DLSS set up: Streamline's interposer as the loader,
+        // so that it sees the instance and device made (dlss.rs)
+        #[cfg(windows)]
+        let interposer = crate::dlss::xr_entry();
+        #[cfg(not(windows))]
+        let interposer: Option<ash::Entry> = None;
+        let through_streamline = interposer.is_some();
+        let vk_entry = match interposer {
+            Some(entry) => entry,
+            // SAFETY: ash loads the system Vulkan loader; all handles below belong to it.
+            None => unsafe { ash::Entry::load()? },
+        };
         let instance_extensions = hal::vulkan::Instance::desired_extensions(&vk_entry, api, flags)?;
-        let pointers: Vec<_> = instance_extensions.iter().map(|s| s.as_ptr()).collect();
-        let app = vk::ApplicationInfo::default().api_version(api);
-        let create = vk::InstanceCreateInfo::default()
-            .application_info(&app)
-            .enabled_extension_names(&pointers);
-        // SAFETY: Proc address types have the same Vulkan ABI. Create-info and its pointees
-        // remain valid during the synchronous OpenXR call. OpenXR adds its required extensions.
-        let raw = unsafe {
-            xr.create_vulkan_instance(
-                system,
-                std::mem::transmute::<vk::PFN_vkGetInstanceProcAddr, xr::sys::platform::VkGetInstanceProcAddr>(
-                    vk_entry.static_fn().get_instance_proc_addr,
-                ),
-                &create as *const _ as *const _,
-            )
-        }?
-        .map_err(vk::Result::from_raw)?;
+        // Streamline's too, when DLSS is set up, so that DLSS draws in the headset
+        // as on the desktop (dlss.rs); wgpu-hal is told only of its own
+        let dlss_extensions = crate::dlss::xr_instance_extensions(&vk_entry);
+        let with_dlss = dlss_extensions.is_some();
+        let mut enabled = instance_extensions.clone();
+        for name in dlss_extensions.into_iter().flatten() {
+            if !enabled.contains(&name) {
+                enabled.push(name);
+            }
+        }
+        // the validation layer when AURORA_GPU_VALIDATION asks for it, as
+        // wgpu-hal adds it to its own instances (gpu_validation.rs); never
+        // through Streamline, whose own messenger crashes on the layer's
+        // messages (dlss.rs)
+        let validation = if through_streamline {
+            None
+        } else {
+            crate::gpu_validation::Validation::wanted(&vk_entry, flags)
+        };
+        let offered = validation.is_some();
+        let create_instance = |names: &[&std::ffi::CStr], validation: Option<&crate::gpu_validation::Validation>| -> Result<_> {
+            let layer_extension = validation.and_then(crate::gpu_validation::Validation::extension);
+            let pointers: Vec<_> = names.iter().copied().chain(layer_extension).map(|s| s.as_ptr()).collect();
+            let layers = validation.map_or_else(Vec::new, crate::gpu_validation::Validation::layers);
+            let mut features = validation.and_then(crate::gpu_validation::Validation::features);
+            let mut messenger = validation.and_then(|validation| validation.messenger_info(names));
+            let app = vk::ApplicationInfo::default().api_version(api);
+            let mut create = vk::InstanceCreateInfo::default()
+                .application_info(&app)
+                .enabled_layer_names(&layers)
+                .enabled_extension_names(&pointers);
+            if let Some(features) = features.as_mut() {
+                create = create.push_next(features);
+            }
+            if let Some(messenger) = messenger.as_mut() {
+                create = create.push_next(messenger);
+            }
+            // SAFETY: Proc address types have the same Vulkan ABI. Create-info and its pointees
+            // remain valid during the synchronous OpenXR call. OpenXR adds its required extensions.
+            let raw = unsafe {
+                xr.create_vulkan_instance(
+                    system,
+                    std::mem::transmute::<vk::PFN_vkGetInstanceProcAddr, xr::sys::platform::VkGetInstanceProcAddr>(
+                        vk_entry.static_fn().get_instance_proc_addr,
+                    ),
+                    &create as *const _ as *const _,
+                )
+            }?
+            .map_err(vk::Result::from_raw)?;
+            Ok(raw)
+        };
+        // a runtime that refuses the DLSS extensions still gets its headset:
+        // the instance is made as before and DLSS is not offered in VR
+        let open = |validation: Option<&crate::gpu_validation::Validation>| -> Result<_> {
+            match create_instance(&enabled, validation) {
+                Ok(raw) => Ok((raw, with_dlss)),
+                Err(e) if with_dlss => {
+                    let raw = create_instance(&instance_extensions, validation)?;
+                    log::error!("DLSS: the VR runtime refused the instance with the DLSS extensions ({e}): made without them, FSR draws");
+                    Ok((raw, false))
+                }
+                Err(e) => Err(e),
+            }
+        };
+        // a runtime that refuses the layer still gets its headset, unchecked
+        let (raw, with_dlss, validation) = match validation {
+            Some(validation) => match open(Some(&validation)) {
+                Ok((raw, with_dlss)) => (raw, with_dlss, Some(validation)),
+                Err(e) => {
+                    log::warn!("AURORA_GPU_VALIDATION: the VR runtime refused the instance with the validation layer ({e})");
+                    let (raw, with_dlss) = open(None)?;
+                    (raw, with_dlss, None)
+                }
+            },
+            None => {
+                let (raw, with_dlss) = open(None)?;
+                (raw, with_dlss, None)
+            }
+        };
         // SAFETY: The runtime returned a valid instance from this loader.
         let raw_instance = unsafe { ash::Instance::load(vk_entry.static_fn(), vk::Instance::from_raw(raw as _)) };
-        let physical = vk::PhysicalDevice::from_raw(unsafe {
-            // SAFETY: Querying the runtime-selected device for the live instance.
-            xr.vulkan_graphics_device(system, raw_instance.handle().as_raw() as _)? as _
-        });
+        // SAFETY: Querying the runtime-selected device for the live instance.
+        let physical = match unsafe { xr.vulkan_graphics_device(system, raw_instance.handle().as_raw() as _) } {
+            Ok(physical) => vk::PhysicalDevice::from_raw(physical as _),
+            Err(e) => {
+                // the messenger chained on a checked instance reads `validation`,
+                // which goes with this function: so does that instance
+                if validation.is_some() {
+                    // SAFETY: nothing was made from the instance, and nothing uses it after
+                    unsafe { raw_instance.destroy_instance(None) };
+                }
+                return Err(e.into());
+            }
+        };
+        let checked = validation.is_some();
+        // SAFETY: the instance was made from `vk_entry` with this
+        // validation and wgpu's desired extensions (which have
+        // VK_EXT_debug_utils under validation), and is destroyed only by
+        // the messenger's drop callback, handed to wgpu-hal below
+        let messenger = validation.and_then(|validation| unsafe { validation.messenger(&vk_entry, &raw_instance, &instance_extensions) });
         // SAFETY: The created instance enables wgpu's desired extensions. Ownership moves
-        // into HAL, then wgpu; the ash clone is only borrowed for OpenXR bootstrap.
+        // into HAL, then wgpu (or into the messenger's drop callback, which destroys it
+        // after the messenger); the ash clone is only borrowed for OpenXR bootstrap.
         let hi = unsafe {
             hal::vulkan::Instance::from_raw(
                 vk_entry.clone(),
@@ -138,10 +229,23 @@ impl Graphics {
                 flags,
                 Default::default(),
                 false,
-                None,
+                messenger.map(|messenger| messenger.drop_callback(raw_instance.clone())),
             )?
         };
         let instance = unsafe { wgpu::Instance::from_hal::<hal::api::Vulkan>(hi) };
+        let (unchecked, instead) = if through_streamline {
+            (
+                "the VR runtime's Vulkan instance, made through Streamline for DLSS,",
+                "start with AURORA_DLSS=0",
+            )
+        } else if offered {
+            ("the VR runtime's Vulkan instance", "start without VR")
+        } else {
+            ("the VR runtime's Vulkan instance", "install the Khronos validation layer")
+        };
+        if !checked && let Some(text) = crate::main_thread::validation_unreached(flags, unchecked, instead) {
+            log::warn!("{text}");
+        }
         Ok(Self {
             instance,
             xr,
@@ -149,17 +253,28 @@ impl Graphics {
             vk_entry,
             raw_instance,
             physical,
+            with_dlss,
         })
     }
-    pub fn open(&self, adapter: &wgpu::Adapter, descriptor: &wgpu::DeviceDescriptor<'_>) -> Result<(wgpu::Device, wgpu::Queue)> {
+    pub fn open(
+        &self,
+        adapter: &wgpu::Adapter,
+        descriptor: &wgpu::DeviceDescriptor<'_>,
+        fault: &mut crate::gpu_diagnostics::vulkan::Plan,
+    ) -> Result<(wgpu::Device, wgpu::Queue)> {
         let Self {
             xr,
             system,
             vk_entry,
             raw_instance,
             physical,
+            with_dlss,
             ..
         } = self;
+        // the device opened for DLSS before is forgotten, whatever happens
+        // below (dlss.rs); false: Streamline is still busy on a lost device, and
+        // this one opens without it
+        let dlss_free = crate::dlss::opening_device(true);
         let system = *system;
         let physical = *physical;
         let features = descriptor.required_features;
@@ -170,34 +285,80 @@ impl Graphics {
         }
         // SAFETY: Backend is Vulkan, adapter remains alive throughout bootstrap.
         let ha = unsafe { adapter.as_hal::<hal::api::Vulkan>() }.ok_or("Not Vulkan")?;
-        let device_extensions = ha.required_device_extensions(features);
-        let names: Vec<_> = device_extensions.iter().map(|s| s.as_ptr()).collect();
-        let mut enabled_features = ha.physical_device_features(&device_extensions, features);
+        // wgpu's own, and the driver's fault report while it is asked for
+        // (gpu_diagnostics, which finds it in the list wgpu-hal is given)
+        let device_extensions = |fault: &crate::gpu_diagnostics::vulkan::Plan| {
+            let mut names = ha.required_device_extensions(features);
+            fault.extensions(&mut names);
+            names
+        };
+        // the DLSS device extensions beside wgpu's (wgpu-hal is told only of
+        // its own, as when dlss.rs opens a device); None, the device opens
+        // as before and DLSS is not offered in VR
+        let dlss_extensions = if *with_dlss && dlss_free {
+            crate::dlss::xr_device_extensions(&ha)
+        } else {
+            None
+        };
+        let with_dlss = dlss_extensions.is_some();
+        let enabled = |fault: &crate::gpu_diagnostics::vulkan::Plan, dlss: bool| {
+            let mut names = device_extensions(fault);
+            for &name in dlss_extensions.iter().flatten().filter(|_| dlss) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            names
+        };
         // SAFETY: physical belongs to raw_instance and is valid until wgpu is dropped.
         let family = unsafe { raw_instance.get_physical_device_queue_family_properties(physical) }
             .iter()
             .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
             .ok_or("No graphics queue")? as u32;
-        let queues = [vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(family)
-            .queue_priorities(&[1.0])];
-        let create = enabled_features.add_to_device_create(
-            vk::DeviceCreateInfo::default()
+        let create_device = |fault: &crate::gpu_diagnostics::vulkan::Plan, dlss: bool| -> Result<_> {
+            let names = enabled(fault, dlss);
+            let names: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
+            let mut enabled_features = ha.physical_device_features(&device_extensions(fault), features);
+            let queues = [vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(family)
+                .queue_priorities(&[1.0])];
+            let mut fault_feature = fault.feature();
+            let mut create = vk::DeviceCreateInfo::default()
                 .queue_create_infos(&queues)
-                .enabled_extension_names(&names),
-        );
-        // SAFETY: All create-info feature/extension storage lives through the synchronous call.
-        let raw = unsafe {
-            xr.create_vulkan_device(
-                system,
-                std::mem::transmute::<vk::PFN_vkGetInstanceProcAddr, xr::sys::platform::VkGetInstanceProcAddr>(
-                    vk_entry.static_fn().get_instance_proc_addr,
-                ),
-                physical.as_raw() as _,
-                &create as *const _ as *const _,
-            )
-        }?
-        .map_err(vk::Result::from_raw)?;
+                .enabled_extension_names(&names);
+            if fault.enabled {
+                create = create.push_next(&mut fault_feature);
+            }
+            let create = enabled_features.add_to_device_create(create);
+            // SAFETY: All create-info feature/extension storage lives through the synchronous call.
+            let raw = unsafe {
+                xr.create_vulkan_device(
+                    system,
+                    std::mem::transmute::<vk::PFN_vkGetInstanceProcAddr, xr::sys::platform::VkGetInstanceProcAddr>(
+                        vk_entry.static_fn().get_instance_proc_addr,
+                    ),
+                    physical.as_raw() as _,
+                    &create as *const _ as *const _,
+                )
+            }?
+            .map_err(vk::Result::from_raw)?;
+            Ok(raw)
+        };
+        // refused with the driver's fault report: without it first, DLSS
+        // kept; refused with the DLSS extensions: opened as before, the fault
+        // report asked for again, and DLSS is not offered in VR (Preferences
+        // says why)
+        let asked = *fault;
+        let (raw, with_dlss) = match fault.or_without(|fault| create_device(fault, with_dlss)) {
+            Ok(raw) => (raw, with_dlss),
+            Err(e) if with_dlss => {
+                log::error!("DLSS: the VR runtime refused the device with the DLSS extensions ({e}): opened without them, FSR draws");
+                *fault = asked;
+                (fault.or_without(|fault| create_device(fault, false))?, false)
+            }
+            Err(e) => return Err(e),
+        };
+        let device_extensions = device_extensions(fault);
         log::info!("OpenXR runtime created Vulkan device");
         // SAFETY: Runtime-created device belongs to the selected adapter and includes HAL features.
         let raw_device = unsafe { ash::Device::load(raw_instance.fp_v1_0(), vk::Device::from_raw(raw as _)) };
@@ -214,6 +375,7 @@ impl Graphics {
             )?
         };
         let result = unsafe { adapter.create_device_from_hal::<hal::api::Vulkan>(hd, descriptor)? };
+        crate::dlss::opened_for_xr(adapter, &result.0, with_dlss);
         Ok(result)
     }
 }

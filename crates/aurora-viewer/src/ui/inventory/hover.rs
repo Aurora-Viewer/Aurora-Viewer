@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorypanel.cpp, newview/llinventorypanel.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory picture tooltips: LLInventoryPanel::handleToolTip,
 //! LLViewerInventoryItem::getThumbnailUUID and LLInspectTextureUtil::createInventoryToolTip
 //! (indra/newview, originally LGPL 2.1). Object pictures are metadata;
@@ -26,11 +37,16 @@ impl State {
 
     /// Finish in the owning window, where the shared asynchronous image cache
     /// is available. No image handles or responses survive this frame.
+    /// `held` are the windows' own pictures: one already there (the Edit
+    /// picture window's, say) is shown as it is, never loaded a second time
+    /// by the hover cache, which would compete with its window for the same
+    /// decoded copy and leave the tooltip loading (#5775).
     pub fn show(
         &mut self,
         p: &Palette,
         inv: &Inventory,
         prefs: &InventoryPreferences,
+        held: &HashMap<Uuid, egui::TextureHandle>,
         images: &HashMap<Uuid, egui::TextureHandle>,
         wanted: &mut HashSet<Uuid>,
     ) {
@@ -62,8 +78,11 @@ impl State {
         }
         response.on_hover_ui(|ui| {
             if let Some(asset) = picture {
-                wanted.insert(asset);
-                if let Some(texture) = images.get(&asset) {
+                let texture = held.get(&asset).or_else(|| {
+                    wanted.insert(asset);
+                    images.get(&asset)
+                });
+                if let Some(texture) = texture {
                     ui.add(
                         egui::Image::new(texture)
                             .fit_to_exact_size(Vec2::splat(SIZE))
@@ -99,34 +118,16 @@ impl State {
     }
 }
 
-fn asset(inv: &Inventory, id: Uuid) -> Option<Uuid> {
+/// The picture a row's tooltip shows, the preview pane's too.
+pub(super) fn asset(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     if !inv.can_preview(0) {
         return None;
     }
-    let thumbnail = thumbnail::image(inv, id);
-    if !thumbnail.is_nil() {
-        return Some(thumbnail);
-    }
-    let original = rules::original(inv, id)?;
-    let thumbnail = thumbnail::image(inv, original);
-    if !thumbnail.is_nil() {
-        return Some(thumbnail);
-    }
-    if let Some(item) = inv.items.get(&original) {
-        return (item.asset_type == 0 && !item.asset_id.is_nil()).then_some(item.asset_id);
-    }
-    let folder = inv.folders.get(&original)?;
-    if folder.info.type_default != 47 || folder.state != FetchState::Fetched {
-        return None;
-    }
-    // Legacy outfit pictures: exactly one direct texture, including links.
-    // Never walk or fetch a folder tree just because its row is hovered.
-    let mut textures = folder.items.iter().filter_map(|id| {
-        let item = inv.items.get(&rules::original(inv, *id)?)?;
-        (item.asset_type == 0).then_some(item.asset_id)
-    });
-    let texture = textures.next()?;
-    (!texture.is_nil() && textures.next().is_none()).then_some(texture)
+    // the entry's picture, else a texture shows itself
+    thumbnail::shown(inv, id).or_else(|| {
+        let item = inv.items.get(&rules::original(inv, id)?)?;
+        (item.asset_type == 0 && !item.asset_id.is_nil()).then_some(item.asset_id)
+    })
 }
 
 fn mode() -> Option<&'static str> {
@@ -245,7 +246,7 @@ mod tests {
         let mut draw = |ui: &mut egui::Ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         };
         frames.run(vec![], &mut draw);
         frames.run(vec![egui::Event::PointerMoved(pos)], &mut draw);
@@ -256,14 +257,14 @@ mod tests {
         let texts = frames.hover(pos, |ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         });
         assert_eq!(wanted, HashSet::from([picture]));
         assert!(texts.iter().any(|text| text.source == "Photo description"));
         let shapes = frames.shapes(vec![], |ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         });
         let rect = shapes
             .iter()
@@ -278,7 +279,7 @@ mod tests {
         frames.run(vec![egui::Event::PointerGone], |ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         });
         assert!(wanted.is_empty());
         assert!(state.since.is_none(), "leaving the row resets its hover delay");
@@ -303,7 +304,7 @@ mod tests {
             let texts = frames.hover(egui::pos2(40.0, 20.0), |ui| {
                 let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
                 state.record(&response, item, None);
-                state.show(&p, &inv, &prefs, &Default::default(), &mut wanted);
+                state.show(&p, &inv, &prefs, &HashMap::new(), &Default::default(), &mut wanted);
             });
             assert!(wanted.is_empty());
             assert!(texts.iter().any(|text| text.source == "Photo description"));
@@ -327,7 +328,7 @@ mod tests {
         let texts = frames.hover(egui::pos2(40.0, 20.0), |ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &Default::default(), &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &Default::default(), &mut wanted);
         });
         assert!(wanted.is_empty());
         assert!(!texts.iter().any(|text| text.source == "Photo description"));
@@ -361,7 +362,7 @@ mod tests {
         let mut draw = |ui: &mut egui::Ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         };
         frames.run(vec![], &mut draw);
         frames.run(vec![egui::Event::PointerMoved(pos)], &mut draw);
@@ -371,14 +372,14 @@ mod tests {
         let texts = frames.hover(pos, |ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         });
         assert_eq!(wanted, HashSet::from([picture]));
         assert!(!texts.iter().any(|text| text.source == "Photo description"), "text tip stays off");
         let shapes = frames.shapes(vec![], |ui| {
             let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
             state.record(&response, item, None);
-            state.show(&p, &inv, &prefs, &images, &mut wanted);
+            state.show(&p, &inv, &prefs, &HashMap::new(), &images, &mut wanted);
         });
         assert!(
             shapes.iter().any(|shape| matches!(
@@ -386,6 +387,23 @@ mod tests {
                 egui::Shape::Rect(rect) if rect.fill_texture_id() == texture.id()
             )),
             "picture still paints"
+        );
+        // A picture a window already holds (the Edit object thumbnail
+        // window's) paints from there and is not loaded again by the hover
+        // cache, which would compete with that window for it (#5775).
+        wanted.clear();
+        let shapes = frames.shapes(vec![], |ui| {
+            let response = ui.add_sized([180.0, 24.0], egui::Label::new("Photo row"));
+            state.record(&response, item, None);
+            state.show(&p, &inv, &prefs, &images, &HashMap::new(), &mut wanted);
+        });
+        assert!(wanted.is_empty(), "held picture not asked of the hover cache");
+        assert!(
+            shapes.iter().any(|shape| matches!(
+                shape,
+                egui::Shape::Rect(rect) if rect.fill_texture_id() == texture.id()
+            )),
+            "held picture paints"
         );
     }
 
@@ -427,7 +445,14 @@ mod tests {
                         &mut actions,
                     );
                 }
-                st.hover.show(&p, &inv, &prefs, &Default::default(), &mut st.wanted_hover_images);
+                st.hover.show(
+                    &p,
+                    &inv,
+                    &prefs,
+                    &Default::default(),
+                    &Default::default(),
+                    &mut st.wanted_hover_images,
+                );
             };
             for _ in 0..4 {
                 frames.run(vec![], &mut draw);

@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterwebcontent.cpp, newview/llfloaterwebcontent.h,
+//   newview/llviewermenu.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Liny Odell (FS:LO, browser home page)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The built-in web browser, like LLFloaterWebContent (indra/newview/
 //! llfloaterwebcontent.cpp and skins/default/xui/en/floater_web_content.xml,
 //! originally LGPL 2.1) opened by the toolbar's `webbrowser` command
@@ -147,8 +160,8 @@ impl WebBrowserUi {
         open && self.web.focused && self.web.running()
     }
 
-    pub fn focused_web(&mut self, open: bool) -> Option<&mut aurora_media::MediaPlugin> {
-        self.web_has_focus(open).then(|| self.web.plugin_mut()).flatten()
+    pub fn focused_web(&mut self, open: bool) -> Option<&mut WebView> {
+        (self.web_has_focus(open) && self.web.running()).then_some(&mut self.web)
     }
 
     /// The system id of the page's browser process, while one runs.

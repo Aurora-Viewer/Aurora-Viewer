@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloateropenobject.cpp, newview/llfloateropenobject.h,
+//   newview/llinventorybridge.cpp, newview/llpanelobjectinventory.cpp,
+//   llinventory/llpermissions.cpp, llinventory/llpermissions.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, locked contents)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Task-to-agent inventory transfers: LLTaskInvFVBridge::startDrag,
 //! LLFolderBridge::dragItemIntoFolder and warn_move_inventory (Firestorm
 //! indra/newview/llpanelobjectinventory.cpp / llinventorybridge.cpp, LGPL 2.1).
@@ -56,6 +70,11 @@ pub fn kind(world: &World, object: Uuid, item: &TaskItem, object_owned: bool) ->
     let o = world.objects.get(idx).ok_or(aurora_i18n::tr!("task-transfer-source-gone"))?;
     if item.is_folder || item.item_id.is_nil() || item.parent_id != object {
         return Err(aurora_i18n::tr!("task-transfer-unavailable"));
+    }
+    // LLTaskInvFVBridge::isItemMovable and startDrag: nothing leaves a locked
+    // attachment or the restraining seat, not even as a copy.
+    if world.rlva_contents_locked(idx) {
+        return Err(aurora_i18n::tr!("rlva-blocked"));
     }
     // LLPermissions::allowCopyBy(agent, active group), allowTransferTo(agent).
     let mask = if !item.group_owned && item.owner_id == world.agent_id {
@@ -152,7 +171,7 @@ pub fn contents_folder_name(object_name: &str) -> String {
     let name: String = object_name.chars().filter(|c| !c.is_control() && *c != '|').collect();
     let name = name.trim();
     if name.is_empty() {
-        crate::text_validation::generated_name(aurora_i18n::tr!("common-object"), 63)
+        crate::text_validation::generated_name(crate::text_validation::default_name("common-object"), 63)
     } else {
         crate::text_validation::generated_name(name, 63)
     }

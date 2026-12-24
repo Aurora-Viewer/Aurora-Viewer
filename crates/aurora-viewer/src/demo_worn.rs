@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   llprimitive/object_flags.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Offline worn object (AURORA_DEMO_WORN): a two-prim linkset on the back
 //! of our avatar, with the flags and the inventory item the menus of worn
 //! objects depend on. It goes through the same ObjectUpdate, selection and
@@ -46,6 +58,26 @@ fn linkset(root_id: u32, point: u8) -> Vec<ObjectUpdate> {
     vec![root, child]
 }
 
+/// The backpack of `AURORA_DEMO_WORN=freeze-other`, worn on the chest of
+/// another resident (`wearer`, its avatar's local id; `owner`, its id), in
+/// view of a camera that faces them: not ours, not movable, nothing in our
+/// inventory.
+pub const OTHER_ROOT: u32 = 9310;
+
+pub fn worn_by(wearer: u32, owner: Uuid) -> NetEvent {
+    // Chest, in front of it
+    let mut objects = linkset(OTHER_ROOT, 1);
+    objects[0].position.x = -objects[0].position.x;
+    for o in &mut objects {
+        o.owner_id = owner;
+        // touch only (object_flags.h FLAGS_HANDLE_TOUCH)
+        o.update_flags &= 1 << 7;
+    }
+    objects[0].parent_id = wearer;
+    objects[0].name_values = String::new();
+    NetEvent::ObjectUpdates { handle: HANDLE, objects }
+}
+
 pub fn root() -> ObjectUpdate {
     linkset(ROOT, POINT).swap_remove(0)
 }
@@ -81,6 +113,16 @@ pub fn temporary_resources() -> Option<aurora_net::land::ScriptAttachment> {
 }
 
 pub fn events() -> Vec<NetEvent> {
+    if matches!(std::env::var("AURORA_DEMO_WORN").as_deref(), Ok("cube-move" | "cube-orbit")) {
+        let mut cube = linkset(ROOT, 2).swap_remove(0);
+        cube.position = Vec3::new(0.00022, -0.13038, -0.03169);
+        cube.scale = Vec3::splat(0.024);
+        cube.rotation = Quat::from_euler(glam::EulerRot::ZYX, 1.59, -1.06, -0.016);
+        return vec![NetEvent::ObjectUpdates {
+            handle: HANDLE,
+            objects: vec![cube],
+        }];
+    }
     vec![NetEvent::ObjectUpdates {
         handle: HANDLE,
         objects: linkset(ROOT, POINT),

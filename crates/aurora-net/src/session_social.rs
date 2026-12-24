@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llcallingcard.cpp,
+//   newview/llcallingcard.h, llmessage/lldispatcher.cpp,
+//   llmessage/lldispatcher.h, newview/llgroupactions.cpp,
+//   newview/llgroupactions.h, newview/llimview.cpp, newview/llmutelist.cpp,
+//   newview/llmutelist.h, newview/llspeakers.cpp, newview/llspeakers.h,
+//   newview/llurlfloaterdispatchhandler.cpp,
+//   newview/llurlfloaterdispatchhandler.h, newview/llviewergenericmessage.cpp,
+//   newview/llviewermessage.cpp, newview/llviewermessage.h,
+//   newview/llvoicechannel.cpp, newview/llvoicechannel.h,
+//   llmessage/llxfer_file.cpp, llmessage/llxfer_file.h,
+//   llmessage/llxfermanager.cpp, llmessage/llxfermanager.h
+//     Copyright (C) 2010-2021, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Session side of the mute list, groups and chat sessions: the mute list
 //! download (MuteListRequest → MuteListUpdate → Xfer, LLMuteList and
 //! LLXferManager), its entry updates, the group list (AgentDataUpdateRequest
@@ -18,8 +39,6 @@ const LL_PATH_CACHE: u8 = 4;
 const LAST_PACKET: u32 = 0x8000_0000;
 /// LL_XFER_LARGE_PAYLOAD + the size prefix of the first packet.
 const MAX_XFER_PACKET: usize = 7680 + 4;
-/// Largest mute list file accepted (MuteListLimit 1000 entries × ~300 bytes).
-const MAX_MUTE_FILE: usize = 1 << 20;
 
 /// File download in progress (LLXfer_File, receive side).
 #[derive(Debug)]
@@ -452,7 +471,7 @@ impl Session<'_> {
         }
         x.next += 1;
         let id = x.id;
-        let too_big = x.data.len() > MAX_MUTE_FILE;
+        let too_big = x.data.len() > social::MAX_MUTE_FILE;
         confirm(self, id, num);
         if too_big {
             log::warn!("mute list file too large, dropped");
@@ -473,6 +492,12 @@ impl Session<'_> {
         match message {
             "AgentGroupDataUpdate" => {
                 emit(self.sh, NetEvent::Groups(social::parse_group_data(b)));
+            }
+            // OpenSim sends a profile's groups here, never by UDP
+            "AvatarGroupsReply" => {
+                if let Some((avatar, groups)) = crate::profile::parse_avatar_groups(b) {
+                    emit(self.sh, NetEvent::AvatarGroups { avatar, groups });
+                }
             }
             "AgentDropGroup" => {
                 let g = b["AgentData"][0]["GroupID"].as_uuid();

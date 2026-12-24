@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llglsandbox.cpp, llprimitive/llprimitive.cpp,
+//   llprimitive/llprimitive.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltoolselect.cpp, newview/lltoolselect.h,
+//   newview/lltoolselectrect.cpp, newview/lltoolselectrect.h,
+//   llmath/llvolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, selection checks) and Ansariel
+//     Hiller (FS:Ansariel, group-owned selection option)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Selection regressions for LLToolSelect::handleObjectSelection.
 
 use super::*;
@@ -125,9 +142,10 @@ fn transparent_selection_keeps_its_outline_during_a_real_move_drag() {
     tool.cam = geom::Cam::new(eye, position, projection * view, 1.0, 800.0, 800.0, 1.0);
     world.agent.position = eye;
     settings.snap = false;
+    settings.show_detailed_selection = true;
     tool.click_select(&mut world, &settings, Some(idx), false);
-    let before = tool.outlined(&world, &settings);
-    assert!(before.iter().any(|p| p.0 == idx));
+    let before = tool.prepare_highlights(&world, &settings, false).wire;
+    assert!(before.contains_key(&idx));
     let handle = position + Vec3::Z * tool.cam.meters_for_pixels(position, 50.0) * 0.9;
     let cursor = tool.cam.project_px(handle).unwrap();
     assert!(tool.mouse_down(&mut world, &mut settings, None, None, None, cursor, Mods::default()));
@@ -140,9 +158,64 @@ fn transparent_selection_keeps_its_outline_during_a_real_move_drag() {
         Mods::default(),
     );
     assert!(tool.manip.dragging(), "The regression must exercise an active manipulation");
-    assert_eq!(tool.outlined(&world, &settings), before);
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).wire, before);
     settings.show_highlight = false;
-    assert!(tool.outlined(&world, &settings).is_empty());
+    assert!(tool.prepare_highlights(&world, &settings, false).wire.is_empty());
+}
+
+#[test]
+fn selected_mesh_or_contour_follows_the_preference_for_every_prim() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let root = object(&world, 99610);
+    let child = object(&world, 99611);
+    let other = object(&world, 99614);
+    tool.click_select(&mut world, &settings, Some(child), false);
+    tool.click_select(&mut world, &settings, Some(other), true);
+    let all = HashMap::from([(root, true), (child, false), (other, true)]);
+    for occlude in [false, true] {
+        settings.occlude_selection = occlude;
+        settings.show_detailed_selection = true;
+        let detailed = tool.prepare_highlights(&world, &settings, false);
+        assert_eq!(detailed.through_walls, !occlude);
+        assert_eq!(detailed.wire, all);
+        assert!(detailed.contours.is_empty());
+        settings.show_detailed_selection = false;
+        let light = tool.prepare_highlights(&world, &settings, false);
+        assert_eq!(light.through_walls, !occlude);
+        assert_eq!(light.contours, all);
+        assert!(light.wire.is_empty());
+    }
+    tool.wireframe_supported = false;
+    settings.show_detailed_selection = true;
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).contours, all);
+    tool.wireframe_supported = true;
+    settings.show_detailed_selection = false;
+    tool.set_edit_linked(&mut world, &mut settings, true);
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).contours, all);
+    tool.click_select(&mut world, &settings, Some(child), false);
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).contours,
+        HashMap::from([(child, false)])
+    );
+    assert!(tool.prepare_highlights(&world, &settings, true).contours.is_empty());
+    let key = world.objects.get(root).unwrap().key;
+    world.land.highlight.insert((key.region, key.local_id));
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).contours,
+        HashMap::from([(child, false)])
+    );
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).wire,
+        HashMap::from([(root, true)])
+    );
+    settings.show_highlight = false;
+    settings.occlude_selection = false;
+    assert!(!tool.prepare_highlights(&world, &settings, false).through_walls);
+    assert!(tool.prepare_highlights(&world, &settings, false).contours.is_empty());
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).wire,
+        HashMap::from([(root, true), (child, false)])
+    );
 }
 
 #[test]
@@ -280,7 +353,7 @@ fn receive_link_properties(world: &World, tool: &mut BuildTool) {
     for (handle, local_ids) in tool.group_by_region(world, &tool.roots(world)) {
         for event in sim.reply(world, &BuildCmd::Select { handle, local_ids }) {
             if let NetEvent::ObjectProperties(props) = event {
-                tool.on_properties(world, props);
+                tool.on_properties(world, props, std::iter::empty());
             }
         }
     }
@@ -591,13 +664,19 @@ fn face_highlights_replace_whole_object_outlines_only_in_face_mode() {
     tool.face_click(&mut world, Some(idx), Some(1), false);
     tool.face_click(&mut world, Some(idx), Some(3), true);
     assert_eq!(tool.face_selection(&world, &settings)[&idx], (1 << 1) | (1 << 3));
-    assert!(tool.wire_selection(&world, &settings).is_empty());
-    assert!(tool.silhouette_selection(&world, &settings).is_empty());
+    for detailed in [false, true] {
+        settings.show_detailed_selection = detailed;
+        let highlights = tool.prepare_highlights(&world, &settings, false);
+        assert!(highlights.wire.is_empty() && highlights.contours.is_empty());
+    }
     settings.show_highlight = false;
     assert!(tool.face_selection(&world, &settings).is_empty());
+    // the face-select pattern is not gated by Show highlight
+    assert_eq!(tool.face_picks(&world)[&idx], (1 << 1) | (1 << 3));
     settings.show_highlight = true;
     tool.set_edit_mode(&mut world, &mut settings, EditMode::Move);
     assert!(tool.face_selection(&world, &settings).is_empty());
+    assert!(tool.face_picks(&world).is_empty());
     assert!(tool.faces.is_empty());
 }
 
@@ -730,7 +809,7 @@ fn a_created_prim_takes_the_new_objects_look_once_when_ours_with_full_rights() {
     // asked for, but not ours with every right: untouched, still awaited
     tool.out.clear();
     tool.expect_created(&world);
-    tool.expect_new_defaults();
+    tool.expect_new_defaults(None);
     arrive_created(&mut world, 99951, OBJECT_YOU_OWNER | OBJECT_MODIFY);
     tool.pick_up_created(&mut world, &settings);
     assert_eq!(sent_defaults(&tool), (0, 0));
@@ -749,11 +828,760 @@ fn a_created_prim_takes_the_new_objects_look_once_when_ours_with_full_rights() {
     // an inventory rez clears what the Create tool still awaited
     tool.out.clear();
     tool.expect_created(&world);
-    tool.expect_new_defaults();
+    tool.expect_new_defaults(None);
     tool.forget_new_defaults();
+    assert!(tool.creating(std::time::Instant::now()), "its prim is still awaited");
     arrive_created(&mut world, 99954, full);
     tool.pick_up_created(&mut world, &settings);
     assert_eq!(sent_defaults(&tool), (0, 0));
+    assert!(!tool.creating(std::time::Instant::now()), "answered, untouched");
+}
+
+/// A Create request answers only a prim of its size where it was asked: a
+/// copy made elsewhere while it is on its way (refused, say) never takes
+/// its look nor its place, with the build tools open or closed.
+#[test]
+fn a_create_request_never_styles_a_copy_made_elsewhere() {
+    for open in [true, false] {
+        let (mut world, mut tool, mut settings) = fixture();
+        let point = anchor_point(&world);
+        let scale = Vec3::new(0.3, 0.4, 0.5);
+        tool.expect_new_defaults(None);
+        tool.note_placed(scale, point);
+        tool.expect_created(&world);
+        tool.expect_copies(&world, 1);
+        if !open {
+            tool.close(&mut world, &mut settings);
+        }
+        tool.out.clear();
+        arrive_at(&mut world, 99957, scale, point + Vec3::new(20.0, 0.0, 0.0));
+        tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+        assert_eq!(sent_defaults(&tool), (0, 0), "open {open}: the copy keeps its look");
+        assert!(tool.copies_asked.is_empty(), "open {open}: it answers the copy");
+        assert_eq!(tool.new_asked.len(), 1, "open {open}: the Create request still awaited");
+        arrive_at(&mut world, 99958, Vec3::splat(1.0), point);
+        tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+        assert_eq!(sent_defaults(&tool), (0, 0), "open {open}: nor one of another size");
+    }
+}
+
+/// With the build tools closed, a Create prim answers its own request, not
+/// the copy asked after it: the copy is still awaited, and the prim takes
+/// the new objects' look as with the tools open.
+#[test]
+fn a_create_prim_with_the_tools_closed_answers_no_copy() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.expect_new_defaults(None);
+    tool.expect_copies(&world, 1);
+    tool.close(&mut world, &mut settings);
+    tool.out.clear();
+    let prim = arrive_created(&mut world, 99955, full);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(tool.new_asked.is_empty(), "the Create request is answered");
+    assert_eq!(tool.copies_asked.len(), 1, "the copy is still awaited");
+    assert_eq!(sent_defaults(&tool), (1, 1));
+    assert!(tool.selection.is_empty(), "nothing selected with the tools closed");
+    assert!(tool.copies_known.contains(&world.objects.get(prim).unwrap().full_id));
+    arrive_created(&mut world, 99956, full);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(tool.copies_asked.is_empty(), "then the copy");
+    assert!(!tool.creating(std::time::Instant::now()));
+}
+
+/// A prim asked for and not back yet holds the import preview's anchor
+/// (any size: the region's answer names no request) until it arrives, or
+/// for the build tools' 15 s at most.
+#[test]
+fn a_prim_on_its_way_holds_the_preview_anchor() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, settings) = fixture();
+    let now = std::time::Instant::now();
+    assert!(!tool.creating(now));
+    tool.expect_created(&world);
+    tool.expect_new_defaults(None);
+    assert!(tool.creating(std::time::Instant::now()), "on its way");
+    arrive_created(&mut world, 99970, full);
+    tool.pick_up_created(&mut world, &settings);
+    assert!(!tool.creating(std::time::Instant::now()), "arrived");
+    tool.expect_new_defaults(None);
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(16);
+    assert!(!tool.creating(later), "refused by the region: given up after 15 s");
+    // an inventory rez: the Create tool's prim takes no look, and is still
+    // awaited until it comes
+    tool.expect_new_defaults(None);
+    tool.forget_new_defaults();
+    assert!(tool.creating(std::time::Instant::now()));
+    arrive_created(&mut world, 99971, full);
+    tool.pick_up_created(&mut world, &settings);
+    assert!(!tool.creating(std::time::Instant::now()));
+    // a given-up anchor's prim, claimed by the import window
+    tool.expect_new_defaults(None);
+    tool.mark_anchor();
+    tool.created_elsewhere();
+    assert!(!tool.creating(std::time::Instant::now()));
+}
+
+/// A dropped anchor's prim, in a frame's order: the build tools' update
+/// leaves it to the anchor, then the import window's claim answers the
+/// anchor's request with it, so a later prim of the same size and place is
+/// never taken for the anchor.
+#[test]
+fn a_dropped_anchors_prim_answers_its_request_in_the_frames_order() {
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.close(&mut world, &mut settings);
+    let point = anchor_point(&world);
+    let scale = Vec3::new(0.3, 0.4, 0.5);
+    tool.expect_new_defaults(None);
+    tool.note_placed(scale, point);
+    tool.mark_anchor();
+    tool.expect_created(&world);
+    let first = arrive_at(&mut world, 99993, scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(tool.awaited_anchor(&world, first), "left to the anchor");
+    let mut dropped = vec![crate::imports::local::Unclaimed {
+        at: std::time::Instant::now(),
+        scale,
+        point,
+        known: Default::default(),
+    }];
+    let mut claimed = std::collections::HashSet::new();
+    let created = crate::imports::local::created_prims(&world);
+    tool.claim_dropped(&mut dropped, &mut claimed, &created, std::time::Instant::now());
+    assert!(dropped.is_empty(), "claimed");
+    assert!(!tool.new_asked.iter().any(|asked| asked.anchor), "the anchor's request is answered");
+    let second = arrive_at(&mut world, 99994, scale, point);
+    assert!(!tool.awaited_anchor(&world, second), "a later prim is not the anchor's");
+}
+
+/// A copy or a rez asked while a preview anchor is on its way gives the
+/// anchor up: nothing tells their prims apart (the anchor may be refused,
+/// the rez of its size nearby). Each prim answers a request untouched (no
+/// anchor look, not taken for the anchor), with the build tools open or
+/// closed, and the hold lasts until both came.
+#[test]
+fn a_rez_while_an_anchor_is_on_its_way_gives_the_anchor_up() {
+    for open in [true, false] {
+        let (mut world, mut tool, mut settings) = fixture();
+        if !open {
+            tool.close(&mut world, &mut settings);
+        }
+        let point = anchor_point(&world);
+        let scale = Vec3::new(0.3, 0.4, 0.5);
+        tool.expect_new_defaults(None);
+        tool.note_placed(scale, point);
+        tool.mark_anchor();
+        tool.expect_created(&world);
+        tool.forget_new_defaults();
+        tool.expect_copies(&world, 1);
+        assert!(tool.take_anchor_abandoned(), "open {open}: given up");
+        assert!(!tool.take_anchor_abandoned(), "open {open}: said once");
+        tool.out.clear();
+        // a prim of the anchor's size and place: not the anchor's any more
+        let first = arrive_at(&mut world, 99990, scale, point);
+        tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+        assert!(!tool.awaited_anchor(&world, first), "open {open}");
+        assert_eq!(sent_defaults(&tool), (0, 0), "open {open}: no look");
+        assert!(tool.creating(std::time::Instant::now()), "open {open}: one more on its way");
+        arrive_at(&mut world, 99991, scale, point);
+        tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+        assert_eq!(sent_defaults(&tool), (0, 0), "open {open}");
+        assert!(
+            tool.copies_asked.is_empty() && tool.new_asked.is_empty(),
+            "open {open}: both answered"
+        );
+    }
+}
+/// Copies selected as they come (Ctrl+D) hold the anchor until they
+/// arrive: they come created-selected too.
+#[test]
+fn selected_copies_hold_the_preview_anchor_until_they_arrive() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_MOVE, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, settings) = fixture();
+    let handle = world.main_region.unwrap();
+    let mut update = crate::demo::action_avatar(false);
+    update.local_id = 99990;
+    update.full_id = Uuid::new_v4();
+    update.parent_id = 0;
+    update.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+    update.update_flags = OBJECT_MOVE | full;
+    let original = world.objects.upsert(handle, update);
+    tool.click_select(&mut world, &settings, Some(original), false);
+    tool.duplicate(&mut world, &settings, Vec3::X, true);
+    assert!(tool.creating(std::time::Instant::now()), "the copy is on its way");
+    arrive_created(&mut world, 99992, full);
+    tool.pick_up_created(&mut world, &settings);
+    assert!(!tool.creating(std::time::Instant::now()), "the copy arrived");
+    assert_eq!(sent_defaults(&tool), (0, 0), "a copy takes no new look");
+}
+
+/// With the build tools closed, a copy or a rez that arrives answers its
+/// wait as it does with them open, and the anchor is free at once.
+#[test]
+fn copies_arriving_while_the_build_tools_are_closed_free_the_anchor() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.close(&mut world, &mut settings);
+    tool.expect_copies(&world, 2);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(tool.creating(std::time::Instant::now()), "nothing arrived yet");
+    arrive_created(&mut world, 99995, full);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(tool.creating(std::time::Instant::now()), "one still to come");
+    arrive_created(&mut world, 99996, full);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(!tool.creating(std::time::Instant::now()), "both arrived");
+}
+
+/// The prims flagged created-selected, as the app lists them for the
+/// import window (`App::created_prims`).
+fn created_prims(world: &World) -> Vec<crate::imports::local::Created> {
+    world
+        .objects
+        .iter()
+        .filter(|(_, o)| o.parent_id == 0 && o.update_flags & FLAGS_CREATE_SELECTED != 0)
+        .map(|(_, o)| crate::imports::local::Created {
+            id: o.full_id,
+            local_id: o.key.local_id,
+            scale: o.scale,
+            position: world.region_offset(o.key.region).unwrap_or_default() + o.position,
+        })
+        .collect()
+}
+
+/// Ctrl+D with the build tools closed, then the anchor: it waits until the
+/// copy arrives, is armed and sent with the copy known, and its own prim is
+/// the one the preview goes on.
+#[test]
+fn a_copy_made_before_the_anchor_is_never_its_prim() {
+    use crate::imports::local::{Anchor, Rez};
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.expect_copies(&world, 1);
+    tool.close(&mut world, &mut settings);
+    let now = std::time::Instant::now();
+    assert!(tool.creating(now), "no anchor while the copy is on its way");
+    // armed meanwhile; the copy arrives
+    let mut rez = Rez {
+        entry: Uuid::new_v4(),
+        known: Default::default(),
+        anchor: Some(Anchor::Armed),
+        scale: None,
+        point: None,
+    };
+    let copy = arrive_created(&mut world, 99991, full);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(!tool.creating(now), "the copy came: the anchor may go");
+    // placed where the copy stands, of its size: the worst case
+    let (scale, point) = {
+        let o = world.objects.get(copy).unwrap();
+        (o.scale, world.region_offset(o.key.region).unwrap_or_default() + o.position)
+    };
+    let known = created_prims(&world).iter().map(|prim| prim.id).collect();
+    rez.sent(now, scale, point, known);
+    tool.expect_new_defaults(None);
+    tool.note_placed(scale, point);
+    tool.mark_anchor();
+    let mut claimed = std::collections::HashSet::new();
+    let mut target = |tool: &mut BuildTool, world: &World| tool.anchor_target(&rez, &mut claimed, &created_prims(world), now);
+    assert_eq!(target(&mut tool, &world), None, "the copy is not the anchor");
+    // the anchor's own prim, of the same size, at the same place
+    let own = arrive_created(&mut world, 99990, full);
+    {
+        let (copy_position, copy_scale) = {
+            let o = world.objects.get(copy).unwrap();
+            (o.position, o.scale)
+        };
+        let o = world.objects.get_mut(own).unwrap();
+        o.position = copy_position;
+        o.scale = copy_scale;
+    }
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    let own_id = world.objects.get(own).unwrap().full_id;
+    assert_eq!(target(&mut tool, &world), Some(own_id));
+}
+
+/// The import window with a Preview armed for one row, as `App` holds it:
+/// the anchor flow below runs through `Imports::send_anchor` and
+/// `Imports::poll_rez`, the calls `App::place_preview_anchor` and
+/// `App::poll_local_rez` make each frame.
+fn armed_preview(world: &World) -> crate::imports::Imports {
+    // a mesh row, as the Preview places: its prim found takes the row's
+    // preview (`local_targets`)
+    let draft = crate::imports::tests::mesh_fixture();
+    let source = Ok(crate::imports::Source::Mesh(Box::new(draft)));
+    let entry = crate::imports::Entry::new("anchor.dae".into(), source, Default::default());
+    let mut imports = crate::imports::Imports::default();
+    imports.local_rez = Some(crate::imports::local::Rez {
+        entry: entry.id,
+        known: crate::imports::local::created_known(world),
+        anchor: Some(crate::imports::local::Anchor::Armed),
+        scale: None,
+        point: None,
+    });
+    imports.entries.push(entry);
+    imports
+}
+
+/// The last request asked `seconds` ago (the clock cannot be moved).
+fn asked_ago(tool: &mut BuildTool, seconds: u64) {
+    let ago = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(seconds));
+    if let (Some(asked), Some(ago)) = (tool.new_asked.back_mut(), ago) {
+        asked.at = ago;
+    }
+}
+
+/// A point of the demo region, in the world frame, near the agent.
+fn anchor_point(world: &World) -> Vec3 {
+    let o = world.objects.get(object(world, 99610)).unwrap();
+    world.region_offset(o.key.region).unwrap_or_default() + o.position + Vec3::new(1.0, 0.0, 0.0)
+}
+
+/// A created prim of ours of `scale`, standing at `point` (world frame).
+fn arrive_at(world: &mut World, local_id: u32, scale: Vec3, point: Vec3) -> usize {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let idx = arrive_created(world, local_id, OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER);
+    let region = world.objects.get(idx).unwrap().key.region;
+    let offset = world.region_offset(region).unwrap_or_default();
+    let o = world.objects.get_mut(idx).unwrap();
+    o.scale = scale;
+    o.position = point - offset;
+    idx
+}
+
+/// The rez's size as sent (`Rez::sent`).
+fn sent_scale(imports: &crate::imports::Imports) -> Vec3 {
+    imports.local_rez.as_ref().and_then(|rez| rez.scale).expect("anchor sent")
+}
+
+/// The whole sequence through the app's calls: Ctrl+D, Build closed,
+/// Preview armed, a click while the copy is on its way (waits), the copy
+/// arriving at the very place and size the anchor will have, the click
+/// again (sent, the copy known), then the anchor's own prim: the preview
+/// goes on it, never on the copy.
+#[test]
+fn a_duplicate_before_the_preview_anchor_never_takes_the_preview() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_MOVE, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, mut settings) = fixture();
+    let handle = world.main_region.unwrap();
+    let mut update = crate::demo::action_avatar(false);
+    update.local_id = 99980;
+    update.full_id = Uuid::new_v4();
+    update.parent_id = 0;
+    update.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+    update.update_flags = OBJECT_MOVE | full;
+    let original = world.objects.upsert(handle, update);
+    tool.click_select(&mut world, &settings, Some(original), false);
+    tool.duplicate(&mut world, &settings, Vec3::X, true);
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let (point, size, now) = (anchor_point(&world), Some(Vec3::new(0.3, 0.4, 0.5)), std::time::Instant::now());
+    let click = |imports: &mut crate::imports::Imports, tool: &mut BuildTool, world: &mut World| {
+        imports.send_anchor(tool, world, &settings, size, point, None, (0.0, 0.0), now)
+    };
+    assert!(!click(&mut imports, &mut tool, &mut world), "the copy is on its way");
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-wait"));
+    // the copy arrives where the anchor will stand, of its size
+    let scale = Vec3::new(0.3, 0.4, 0.5);
+    let copy = arrive_at(&mut world, 99981, scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(click(&mut imports, &mut tool, &mut world), "sent");
+    assert!(imports.message.is_empty());
+    assert!((sent_scale(&imports) - scale).abs().max_element() < 1e-4, "the size the copy has");
+    // the app's frame: the build tools, then `place_rez`
+    let poll = |imports: &mut crate::imports::Imports, tool: &mut BuildTool, world: &mut World| {
+        tool.update(world, &settings, None, (0.0, 0.0), true, Mods::default());
+        imports.place_rez(tool, world, &settings, false, now)
+    };
+    let row = imports.entries[0].id;
+    let copy_id = world.objects.get(copy).unwrap().full_id;
+    assert_eq!(poll(&mut imports, &mut tool, &mut world), None, "the copy is not the anchor");
+    assert!(imports.local_targets.is_empty(), "the copy shows no preview");
+    let own = arrive_at(&mut world, 99982, scale, point);
+    let own_id = world.objects.get(own).unwrap().full_id;
+    assert_eq!(poll(&mut imports, &mut tool, &mut world), Some(row), "placed");
+    assert_eq!(
+        imports.local_targets.keys().copied().collect::<Vec<_>>(),
+        vec![own_id],
+        "the preview goes on its own prim"
+    );
+    assert_eq!(imports.local_targets[&own_id].entry, row);
+    assert!(!imports.local_targets.contains_key(&copy_id));
+    assert!(imports.local_rez.is_none());
+    assert!(!tool.selection.iter().any(|key| world.objects.index_of(key) == Some(copy)));
+}
+
+/// A Create request given up (15 s) can still be answered: the Preview's
+/// click near where it was asked, with its size, sends nothing until it no
+/// longer counts; the anchor sent then takes its own prim.
+#[test]
+fn a_late_create_request_keeps_the_preview_from_its_place() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let point = anchor_point(&world);
+    let size = Some(Vec3::new(0.3, 0.4, 0.5));
+    let start = std::time::Instant::now();
+    // a Create click of that size there, its prim not back
+    tool.expect_new_defaults(None);
+    tool.note_placed(Vec3::new(0.3, 0.4, 0.5), point);
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let later = start + std::time::Duration::from_secs(20);
+    assert!(!imports.send_anchor(&mut tool, &mut world, &settings, size, point, None, (0.0, 0.0), later));
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-wait"));
+    let elsewhere = point + Vec3::new(9.0, 0.0, 0.0);
+    // past a minute its prim is not expected, but could still come: never
+    // taken for the anchor's, and the anchor waits for a confirming click
+    let much_later = start + std::time::Duration::from_secs(80);
+    let click = |imports: &mut crate::imports::Imports, tool: &mut BuildTool, world: &mut World, at, place| {
+        imports.send_anchor(tool, world, &settings, size, place, None, (0.0, 0.0), at)
+    };
+    assert!(!click(&mut imports, &mut tool, &mut world, much_later, point), "asks first");
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-unsure"));
+    // a click elsewhere confirms nothing; one too late neither
+    assert!(!click(
+        &mut imports,
+        &mut tool,
+        &mut world,
+        much_later,
+        point + Vec3::new(3.0, 0.0, 0.0)
+    ));
+    let too_late = much_later + crate::imports::local::ANCHOR_CONFIRM;
+    assert!(!click(&mut imports, &mut tool, &mut world, too_late, point), "a new question");
+    // confirmed by a second click: sent, and the old request forgotten so
+    // the anchor's own prim is taken
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.expect_new_defaults(None);
+    tool.note_placed(Vec3::new(0.3, 0.4, 0.5), point);
+    asked_ago(&mut tool, 80);
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let click = |imports: &mut crate::imports::Imports, tool: &mut BuildTool, world: &mut World, at| {
+        imports.send_anchor(tool, world, &settings, size, point, None, (0.0, 0.0), at)
+    };
+    let now = std::time::Instant::now();
+    assert!(!click(&mut imports, &mut tool, &mut world, now));
+    let second = now + std::time::Duration::from_secs(2);
+    assert!(click(&mut imports, &mut tool, &mut world, second), "confirmed");
+    assert!(imports.message.is_empty());
+    let scale = sent_scale(&imports);
+    let own = arrive_at(&mut world, 99988, scale, point);
+    let own_id = world.objects.get(own).unwrap().full_id;
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    let found = imports.poll_rez(&mut tool, &mut world, &settings, false, second);
+    assert_eq!(found.map(|(_, target)| target), Some(own_id));
+    // an earlier prim arriving after the anchor is sent, past a minute and
+    // unconfirmed: the anchor waits, so it is never the anchor's
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.expect_new_defaults(None);
+    tool.note_placed(Vec3::new(0.3, 0.4, 0.5), point);
+    asked_ago(&mut tool, 80);
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let now = std::time::Instant::now();
+    assert!(!click(&mut imports, &mut tool, &mut world, now));
+    let stray = arrive_at(&mut world, 99989, Vec3::new(0.3, 0.4, 0.5), point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(imports.poll_rez(&mut tool, &mut world, &settings, false, now).is_none());
+    assert!(!tool.awaited_anchor(&world, stray));
+    // and elsewhere at once, while one is late here
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.expect_new_defaults(None);
+    tool.note_placed(Vec3::new(0.3, 0.4, 0.5), point);
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    assert!(imports.send_anchor(&mut tool, &mut world, &settings, size, elsewhere, None, (0.0, 0.0), later));
+}
+
+/// More late requests than are remembered: the oldest one's place is
+/// gone, but not its size, so an anchor of that size asks first wherever it
+/// goes, and a confirmed one takes its own prim; another size is placed at
+/// once.
+#[test]
+fn an_evicted_late_request_still_asks_before_the_preview() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let point = anchor_point(&world);
+    let size = Some(Vec3::new(0.3, 0.4, 0.5));
+    // the oldest at the anchor's place, sixteen more far from it
+    for n in 0..17u64 {
+        tool.expect_new_defaults(None);
+        tool.note_placed(Vec3::new(0.3, 0.4, 0.5), point + Vec3::new(0.0, 40.0 * n as f32, 0.0));
+        asked_ago(&mut tool, 200 - n);
+    }
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let now = std::time::Instant::now();
+    let click = |imports: &mut crate::imports::Imports, tool: &mut BuildTool, world: &mut World, size, at| {
+        imports.send_anchor(tool, world, &settings, size, point, None, (0.0, 0.0), at)
+    };
+    assert!(
+        !click(&mut imports, &mut tool, &mut world, size, now),
+        "its place is gone: asks first"
+    );
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-unsure"));
+    assert!(!tool.late.iter().any(|late| late.point.distance(point) < 1.0), "evicted");
+    // another size is placed at once
+    let mut other = armed_preview(&world);
+    let bigger = Some(Vec3::new(0.6, 0.6, 0.6));
+    assert!(click(&mut other, &mut tool, &mut world, bigger, now));
+    let other_scale = sent_scale(&other);
+    let other_prim = arrive_at(&mut world, 99970, other_scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    let other_id = world.objects.get(other_prim).unwrap().full_id;
+    assert_eq!(
+        other.poll_rez(&mut tool, &mut world, &settings, false, now).map(|(_, t)| t),
+        Some(other_id)
+    );
+    // the evicted size, confirmed: sent, its own prim taken
+    let second = now + std::time::Duration::from_secs(2);
+    assert!(click(&mut imports, &mut tool, &mut world, size, second), "confirmed");
+    let scale = sent_scale(&imports);
+    let own = arrive_at(&mut world, 99971, scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    let own_id = world.objects.get(own).unwrap().full_id;
+    assert_eq!(
+        imports.poll_rez(&mut tool, &mut world, &settings, false, second).map(|(_, t)| t),
+        Some(own_id)
+    );
+    assert!(!tool.late_unsure_near(Vec3::new(0.3, 0.4, 0.5), point, second), "acknowledged");
+}
+
+/// Evicted sizes within a millimetre of each other are each kept: an
+/// anchor whose size only the second one matches still asks first.
+#[test]
+fn evicted_sizes_close_together_are_each_kept() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let point = anchor_point(&world);
+    let sizes = [Vec3::new(0.3, 0.4, 0.5), Vec3::new(0.3008, 0.4, 0.5)];
+    for n in 0..18u64 {
+        tool.expect_new_defaults(None);
+        let size = sizes.get(n as usize).copied().unwrap_or(Vec3::splat(0.9));
+        tool.note_placed(size, point + Vec3::new(0.0, 40.0 * (n + 1) as f32, 0.0));
+        asked_ago(&mut tool, 200 - n);
+    }
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let now = std::time::Instant::now();
+    let size = Some(Vec3::new(0.3016, 0.4, 0.5));
+    assert!(!imports.send_anchor(&mut tool, &mut world, &settings, size, point, None, (0.0, 0.0), now));
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-unsure"));
+    // the second, evicted request's prim arriving: not the preview
+    let stray = arrive_at(&mut world, 99972, sizes[1], point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(imports.poll_rez(&mut tool, &mut world, &settings, false, now).is_none());
+    assert!(!tool.awaited_anchor(&world, stray));
+}
+
+/// The frame's order through the app's calls: an anchor dropped while its
+/// prim is on its way, then a rez dropped selected, which gives the anchor
+/// up (`BuildTool::expect_copies`), then a prim of the anchor's size and
+/// place: the build tools' update answers the anchor's request with it,
+/// untouched, the rez stays awaited, the import window's poll forgets the
+/// dropped anchor, and the hold covers the rest; the next prim answers the
+/// rez. A sent anchor given up this way says it was not placed.
+#[test]
+fn a_given_up_anchor_and_a_rez_settle_in_the_frames_order() {
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let (point, now) = (anchor_point(&world), std::time::Instant::now());
+    let size = Some(Vec3::new(0.3, 0.4, 0.5));
+    assert!(imports.send_anchor(&mut tool, &mut world, &settings, size, point, None, (0.0, 0.0), now));
+    let scale = sent_scale(&imports);
+    imports.drop_local_rez();
+    assert_eq!(imports.anchors_dropped.len(), 1);
+    tool.forget_new_defaults();
+    tool.expect_copies(&world, 1);
+    arrive_at(&mut world, 99984, scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(imports.poll_rez(&mut tool, &mut world, &settings, false, now).is_none());
+    assert!(imports.anchors_dropped.is_empty(), "forgotten");
+    assert!(imports.message.is_empty(), "a dropped anchor says nothing");
+    assert!(!tool.new_asked.iter().any(|asked| asked.anchor), "the anchor's request is answered");
+    assert_eq!(tool.copies_asked.len(), 1, "the rez is still awaited");
+    assert!(tool.creating(std::time::Instant::now()));
+    arrive_at(&mut world, 99985, scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(tool.copies_asked.is_empty(), "then the rez");
+    // a sent anchor, then a rez: the window says it was not placed
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    assert!(imports.send_anchor(&mut tool, &mut world, &settings, size, point, None, (0.0, 0.0), now));
+    tool.expect_copies(&world, 1);
+    arrive_at(&mut world, 99986, scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(
+        imports.poll_rez(&mut tool, &mut world, &settings, false, now).is_none(),
+        "not the preview's"
+    );
+    assert!(imports.local_rez.is_none());
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-overlap"));
+}
+
+/// A prim of the anchor's size and place that an earlier request also fits,
+/// one the build tools stopped waiting for, is that request's (the region
+/// answers in order): the anchor waits for the next one. Each late request
+/// answers once, and only for a while.
+#[test]
+fn a_late_request_at_the_anchors_place_keeps_its_prim() {
+    use crate::imports::local::{Anchor, Created, Rez};
+    let (_world, mut tool, _settings) = fixture();
+    let size = Vec3::new(0.3, 0.4, 0.5);
+    let point = Vec3::new(120.0, 80.0, 22.0);
+    let start = std::time::Instant::now();
+    // an earlier anchor (or Create click) at the same place, given up
+    tool.expect_new_defaults(None);
+    tool.note_placed(size, point);
+    tool.mark_anchor();
+    let later = start + std::time::Duration::from_secs(20);
+    assert!(!tool.creating(later), "given up after 15 s");
+    // the window does not send the anchor there meanwhile (`late_near`):
+    // the earlier request may have been refused and leave no prim
+    assert!(tool.late_near(size, point + Vec3::new(1.5, 0.0, 0.0), later));
+    assert!(!tool.late_near(size, point + Vec3::new(9.0, 0.0, 0.0), later), "farther away");
+    assert!(!tool.late_near(size * 1.01, point, later), "of another size");
+    // what stands behind it, should an anchor be sent there anyway
+    let mut rez = Rez {
+        entry: Uuid::new_v4(),
+        known: Default::default(),
+        anchor: Some(Anchor::Armed),
+        scale: None,
+        point: None,
+    };
+    rez.sent(later, size, point, Default::default());
+    let prim = |local_id: u32| Created {
+        id: Uuid::from_u128(local_id as u128),
+        local_id,
+        scale: size,
+        position: point + Vec3::new(0.0, 0.0, 0.25),
+    };
+    let mut claimed = std::collections::HashSet::new();
+    let mut target = |tool: &mut BuildTool, created: &[Created], now| tool.anchor_target(&rez, &mut claimed, created, now);
+    assert_eq!(target(&mut tool, &[prim(11)], later), None, "the earlier request's prim");
+    assert_eq!(target(&mut tool, &[prim(11), prim(12)], later), Some(prim(12).id), "then its own");
+    assert_eq!(
+        target(&mut tool, &[prim(13)], later),
+        Some(prim(13).id),
+        "the late request answered once"
+    );
+    // past a minute a late request keeps the anchor waiting no more, but
+    // its prim could still come: it still answers it, never the anchor
+    tool.expect_new_defaults(None);
+    tool.note_placed(size, point);
+    let much_later = later + std::time::Duration::from_secs(16 + 60);
+    assert!(!tool.creating(later + std::time::Duration::from_secs(16)));
+    assert!(!tool.late_near(size, point, much_later), "no wait past a minute");
+    assert!(tool.late_unsure_near(size, point, much_later), "but it could still come");
+    assert_eq!(target(&mut tool, &[prim(14)], much_later), None, "its prim, even past a minute");
+    assert_eq!(target(&mut tool, &[prim(14), prim(15)], much_later), Some(prim(15).id));
+    // forgotten once the person places the anchor there anyway
+    tool.expect_new_defaults(None);
+    tool.note_placed(size, point);
+    let last = much_later + std::time::Duration::from_secs(80);
+    assert!(tool.late_unsure_near(size, point, last));
+    tool.forget_late_near(size, point);
+    assert!(!tool.late_unsure_near(size, point, last));
+}
+
+/// A prim taken for a given-up anchor's while a rez is also on its way may
+/// have been the rez: the anchor stays held until its own wait ends.
+#[test]
+fn an_unsure_anchor_claim_keeps_the_hold() {
+    let (world, mut tool, _settings) = fixture();
+    tool.expect_new_defaults(None);
+    tool.mark_anchor();
+    tool.forget_new_defaults();
+    tool.expect_copies(&world, 1);
+    // the import window claims a prim for the given-up anchor
+    tool.created_elsewhere();
+    // then the build tools take the rez's reply
+    tool.copies_asked.pop_front();
+    assert!(tool.creating(std::time::Instant::now()), "the anchor's own prim may still come");
+    assert!(!tool.creating(std::time::Instant::now() + std::time::Duration::from_secs(16)));
+    // with nothing else on its way the claim is sure
+    tool.expect_new_defaults(None);
+    tool.mark_anchor();
+    tool.created_elsewhere();
+    assert!(!tool.creating(std::time::Instant::now()));
+}
+
+/// A Create request the region refused takes its place and rotation away
+/// with it: the next prim does not move there.
+#[test]
+fn a_refused_prim_takes_its_place_away_with_it() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, settings) = fixture();
+    let anchor = arrive_created(&mut world, 99994, full);
+    let (handle, before) = {
+        let o = world.objects.get(anchor).unwrap();
+        (o.key.region, o.position)
+    };
+    tool.expect_new_defaults(Some((handle, Vec3::new(9.0, 9.0, 9.0), Quat::IDENTITY)));
+    tool.mark_anchor();
+    assert!(
+        !tool.creating(std::time::Instant::now() + std::time::Duration::from_secs(16)),
+        "refused: given up"
+    );
+    tool.expect_new_defaults(None);
+    tool.mark_anchor();
+    tool.apply_anchor_defaults(&mut world, anchor, &settings);
+    assert_eq!(
+        world.objects.get(anchor).unwrap().position,
+        before,
+        "not moved to the refused prim's place"
+    );
+    assert_eq!(sent_defaults(&tool), (1, 1), "its own look and flags");
+}
+
+#[test]
+fn a_created_prim_takes_the_object_next_owner_rights_only_while_the_region_lacks_them() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    use aurora_net::build::BuildCmd;
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, settings) = fixture();
+    let next_owner = |tool: &BuildTool| {
+        tool.out
+            .iter()
+            .filter_map(|c| match c {
+                NetCommand::Build(BuildCmd::SetNewObjectNextOwner {
+                    modify, copy, transfer, ..
+                }) => Some((*modify, *copy, *transfer)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // The region has them (posted this session, Second Life): nothing sent.
+    tool.expect_created(&world);
+    tool.expect_new_defaults(None);
+    arrive_created(&mut world, 99960, full);
+    tool.pick_up_created(&mut world, &settings);
+    assert!(next_owner(&tool).is_empty());
+    // Not posted yet, or OpenSim: the Legacy defaults, no copy keeps transfer.
+    tool.out.clear();
+    tool.default_object_perms = Some(crate::creation_permissions::Defaults::default().objects);
+    tool.expect_created(&world);
+    tool.expect_new_defaults(None);
+    arrive_created(&mut world, 99961, full);
+    tool.pick_up_created(&mut world, &settings);
+    assert_eq!(next_owner(&tool), [(false, false, true)]);
+    // It goes before the flags, as applyDefaultBuildPreferences sends them.
+    let order: Vec<_> = tool
+        .out
+        .iter()
+        .filter_map(|c| match c {
+            NetCommand::Build(BuildCmd::SetNewObjectNextOwner { .. }) => Some(0),
+            NetCommand::Build(BuildCmd::SetFlags { .. }) => Some(1),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, [0, 1]);
 }
 
 #[test]
@@ -1103,7 +1931,7 @@ fn select_only_my_objects_filters_clicks_lists_and_wheel_but_not_the_menu() {
     let click = |tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, idx: usize, shift: bool| {
         let mods = Mods { shift, ..Mods::default() };
         tool.mouse_down(world, s, None, Some(idx), None, (0.0, 0.0), mods);
-        tool.mouse_up(world, s, None);
+        tool.mouse_up(world, s, None, (0.0, 0.0), Mods::default());
     };
     // off by default: anything editable is selected
     assert!(!settings.select_owned_only);
@@ -1177,6 +2005,81 @@ fn select_only_movable_objects_follows_root_rights_and_permanent_objects() {
 }
 
 #[test]
+fn select_only_locked_and_copyable_objects_follow_the_root_rights() {
+    use crate::ui::context::flags::{AFFECTS_NAVMESH, OBJECT_COPY, OBJECT_MOVE};
+    let (mut world, _, mut settings) = seated_fixture(false);
+    let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+    let child = world.objects.index_of_uuid(&Uuid::from_u128(951)).unwrap();
+    world.objects.get_mut(child).unwrap().update_flags = OBJECT_MOVE | OBJECT_COPY;
+    world.objects.get_mut(root).unwrap().update_flags = OBJECT_MOVE;
+    settings.select_locked_only = true;
+    assert!(!passes_select_filters(&world, &settings, child), "a part follows its movable root");
+    world.objects.get_mut(root).unwrap().update_flags = 0;
+    assert!(passes_select_filters(&world, &settings, child));
+    // a permanent object is locked outside the agent's region only
+    world.objects.get_mut(root).unwrap().update_flags = OBJECT_MOVE | AFFECTS_NAVMESH;
+    world.main_region = Some(world.objects.get(root).unwrap().key.region);
+    assert!(!passes_select_filters(&world, &settings, root));
+    world.main_region = None;
+    assert!(passes_select_filters(&world, &settings, root));
+    settings.select_locked_only = false;
+    settings.select_copyable_only = true;
+    assert!(!passes_select_filters(&world, &settings, child), "the root may not be copied");
+    world.objects.get_mut(root).unwrap().update_flags = OBJECT_COPY;
+    assert!(passes_select_filters(&world, &settings, child));
+    // both locked and movable: nothing passes, as in the Legacy Viewer
+    settings.select_copyable_only = false;
+    settings.select_locked_only = true;
+    settings.select_movable_only = true;
+    world.objects.get_mut(root).unwrap().update_flags = OBJECT_MOVE;
+    assert!(!passes_select_filters(&world, &settings, root));
+    world.objects.get_mut(root).unwrap().update_flags = 0;
+    assert!(!passes_select_filters(&world, &settings, root));
+}
+
+#[test]
+fn group_owned_objects_leave_only_the_rectangle_and_the_menu_round_trips() {
+    use crate::ui::context::flags::{OBJECT_GROUP_OWNED, OBJECT_MOVE};
+    let (mut world, _, mut settings) = seated_fixture(false);
+    let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+    let child = world.objects.index_of_uuid(&Uuid::from_u128(951)).unwrap();
+    world.objects.get_mut(root).unwrap().update_flags = OBJECT_MOVE | OBJECT_GROUP_OWNED;
+    assert!(settings.select_group_owned, "FSSelectIncludeGroupOwned is on by default");
+    assert!(passes_rect_filters(&world, &settings, child));
+    settings.select_group_owned = false;
+    assert!(
+        !passes_rect_filters(&world, &settings, child),
+        "a part follows its group-owned root"
+    );
+    assert!(passes_select_filters(&world, &settings, child), "a click still takes it");
+    world.objects.get_mut(root).unwrap().update_flags = OBJECT_MOVE;
+    assert!(passes_rect_filters(&world, &settings, child));
+    // Build › Options reads and writes the same switches
+    let mut options = MenuOptions::of(&settings);
+    assert!(!options.group_owned && options.highlight && !options.probe_volumes);
+    assert!(!options.hidden_selection && settings.occlude_selection);
+    options.hidden_selection = true;
+    options.locked_only = true;
+    options.light_radius = true;
+    options.probe_volumes = true;
+    options.apply(&mut settings);
+    assert!(settings.select_locked_only && settings.show_light_radius && settings.show_probe_volumes);
+    assert!(!settings.occlude_selection);
+    assert_eq!(MenuOptions::of(&settings), options);
+    // saved, except the probe volumes (Persist=0)
+    let restored: BuildSettings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+    assert!(restored.select_locked_only && restored.show_light_radius && !restored.select_group_owned);
+    assert!(!restored.occlude_selection && MenuOptions::of(&restored).hidden_selection);
+    options.hidden_selection = false;
+    options.apply(&mut settings);
+    assert!(settings.occlude_selection);
+    assert!(!restored.show_probe_volumes);
+    let old: BuildSettings = serde_json::from_str("{}").unwrap();
+    assert!(!old.select_locked_only && !old.select_copyable_only && old.select_group_owned);
+    assert!(old.occlude_selection && !old.show_light_radius);
+}
+
+#[test]
 fn selection_filters_persist_and_use_the_current_settings_defaults() {
     use layout::{Item, Layout, Panel};
     let mut settings = BuildSettings::default();
@@ -1209,11 +2112,13 @@ fn selection_filters_persist_and_use_the_current_settings_defaults() {
         existing
     );
     assert_eq!(
-        Layout::default().in_panel(Panel::Settings)[..5],
+        Layout::default().in_panel(Panel::Settings)[..7],
         [
             Item::OwnedOnly,
             Item::MovableOnly,
             Item::Surrounding,
+            Item::ShowDetailedSelection,
+            Item::OccludeSelection,
             Item::LandGroup,
             Item::FollowEdit
         ]
@@ -1235,6 +2140,21 @@ fn camera_on(target: Vec3) -> geom::Cam {
     let view = glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Z);
     let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1);
     geom::Cam::new(eye, target, projection * view, 1.0, 800.0, 800.0, 1.0)
+}
+
+/// The screen rectangle around prim `idx`, as the selection rectangle sees
+/// it without the scene (its box); none when it is behind the camera.
+fn screen_footprint(tool: &BuildTool, world: &World, idx: usize) -> Option<egui::Rect> {
+    let now = Instant::now();
+    let (position, rot, _) = Scene::object_transform(world, idx, now, 0)?;
+    let model = glam::Mat4::from_scale_rotation_translation(world.visual_scale_at(idx, now), rot, position);
+    let mut rect = egui::Rect::NOTHING;
+    for i in 0..8 {
+        let corner = Vec3::new([-0.5, 0.5][i & 1], [-0.5, 0.5][(i >> 1) & 1], [-0.5, 0.5][(i >> 2) & 1]);
+        let (x, y) = tool.cam.project_px(model.transform_point3(corner))?;
+        rect.extend_with(egui::pos2(x, y));
+    }
+    Some(rect)
 }
 
 #[test]
@@ -1266,18 +2186,10 @@ fn select_by_surrounding_takes_only_what_the_rectangle_surrounds() {
     let (mut world, mut tool, mut settings) = fixture();
     assert!(settings.select_surrounding, "on by default, as RectangleSelectInclusive");
     let target = object(&world, 99614);
-    let now = Instant::now();
-    let (position, rot, _) = Scene::object_transform(&world, target, now, 0).unwrap();
+    let (position, _, _) = Scene::object_transform(&world, target, Instant::now(), 0).unwrap();
     tool.cam = camera_on(position);
     world.agent.position = tool.cam.eye;
-    // the prim's footprint on screen
-    let model = glam::Mat4::from_scale_rotation_translation(world.visual_scale_at(target, now), rot, position);
-    let mut footprint = egui::Rect::NOTHING;
-    for i in 0..8 {
-        let corner = Vec3::new([-0.5, 0.5][i & 1], [-0.5, 0.5][(i >> 1) & 1], [-0.5, 0.5][(i >> 2) & 1]);
-        let (x, y) = tool.cam.project_px(model.transform_point3(corner)).unwrap();
-        footprint.extend_with(egui::pos2(x, y));
-    }
+    let footprint = screen_footprint(&tool, &world, target).unwrap();
     let around = footprint.expand(2.0);
     let half = egui::Rect::from_min_max(around.min, footprint.center());
     for (surround, rect, taken) in [
@@ -1299,6 +2211,503 @@ fn select_by_surrounding_takes_only_what_the_rectangle_surrounds() {
         let root = world.objects.get(root_of(&world, target)).unwrap().key;
         assert_eq!(tool.selection.contains(&root), taken, "surround {surround}, rect {rect:?}");
     }
+}
+
+#[test]
+fn a_hand_that_moves_a_little_still_clicks_with_any_keys() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let first = object(&world, 99610);
+    let other = object(&world, 99614);
+    let id = |world: &World, idx: usize| world.objects.get(root_of(world, idx)).unwrap().key.local_id;
+    let (first_id, other_id) = (id(&world, first), id(&world, other));
+    // one UI point is two pixels: the slop is in points
+    tool.cam = geom::Cam::new(Vec3::ZERO, Vec3::X, glam::Mat4::IDENTITY, 1.0, 800.0, 800.0, 2.0);
+    let (shift, ctrl) = (
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    let both = Mods { shift: true, ..ctrl };
+    for mods in [Mods::default(), shift, ctrl, both] {
+        tool.deselect_all(&world);
+        tool.click_select(&mut world, &settings, Some(other), false);
+        tool.mouse_down(&mut world, &mut settings, None, Some(first), None, (100.0, 100.0), mods);
+        // 9 points away, out and back: never a rectangle
+        tool.update(&mut world, &settings, None, (112.0, 112.0), false, mods);
+        assert_eq!(selected(&tool), [other_id], "{mods:?}: a wobble deselects nothing");
+        tool.update(&mut world, &settings, None, (101.0, 99.0), false, mods);
+        tool.mouse_up(&mut world, &settings, None, (101.0, 99.0), Mods::default());
+        let want: &[u32] = if mods.shift || mods.ctrl {
+            &[first_id, other_id]
+        } else {
+            &[first_id]
+        };
+        let mut got = selected(&tool);
+        got.sort_unstable();
+        let mut want = want.to_vec();
+        want.sort_unstable();
+        assert_eq!(got, want, "{mods:?}: the wobble is the click it was");
+    }
+
+    // once out of the slop it is a rectangle, even back on the press
+    tool.deselect_all(&world);
+    tool.click_select(&mut world, &settings, Some(other), false);
+    tool.mouse_down(&mut world, &mut settings, None, Some(first), None, (100.0, 100.0), Mods::default());
+    tool.update(&mut world, &settings, None, (121.0, 100.0), false, Mods::default());
+    assert!(tool.selection.is_empty(), "10 points out, the rectangle starts");
+    tool.update(&mut world, &settings, None, (100.0, 100.0), false, Mods::default());
+    tool.mouse_up(&mut world, &settings, None, (100.0, 100.0), Mods::default());
+    assert!(
+        !selected(&tool).contains(&first_id),
+        "back on the press it stays a rectangle, not a click"
+    );
+}
+
+#[test]
+fn a_rectangle_started_on_an_object_takes_it_only_if_the_rectangle_does() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let first = object(&world, 99610);
+    let other = object(&world, 99614);
+    tool.cam = geom::Cam::new(Vec3::ZERO, Vec3::X, glam::Mat4::IDENTITY, 1.0, 800.0, 800.0, 1.0);
+    let id = |world: &World, idx: usize| world.objects.get(root_of(world, idx)).unwrap().key.local_id;
+    let (first_id, other_id) = (id(&world, first), id(&world, other));
+    settings.select_surrounding = true;
+    let press = |tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, mods: Mods| {
+        tool.mouse_down(world, s, None, Some(first), None, (10.0, 10.0), mods);
+    };
+    let hover = |tool: &mut BuildTool, world: &mut World, s: &BuildSettings, to: (f32, f32), mods: Mods| {
+        tool.update(world, s, None, to, false, mods);
+    };
+
+    // a click selects the object under it, on release
+    press(&mut tool, &mut world, &mut settings, Mods::default());
+    assert!(tool.selection.is_empty(), "the press alone selects nothing");
+    hover(&mut tool, &mut world, &settings, (11.0, 11.0), Mods::default());
+    tool.mouse_up(&mut world, &settings, None, (11.0, 11.0), Mods::default());
+    assert_eq!(selected(&tool), [first_id], "a movement inside the slop is still a click");
+
+    // a drag starts over: nothing is left of the press or of the selection
+    tool.click_select(&mut world, &settings, Some(other), false);
+    press(&mut tool, &mut world, &mut settings, Mods::default());
+    hover(&mut tool, &mut world, &settings, (30.0, 30.0), Mods::default());
+    assert!(
+        tool.selection.is_empty(),
+        "a drag clears the selection, as LLToolSelectRect::handleHover"
+    );
+    tool.mouse_up(&mut world, &settings, None, (30.0, 30.0), Mods::default());
+    assert!(
+        !selected(&tool).contains(&first_id),
+        "the object under the press is not taken for being there"
+    );
+
+    // Shift keeps what was selected, and does not toggle the press's object
+    tool.deselect_all(&world);
+    tool.click_select(&mut world, &settings, Some(other), false);
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    press(&mut tool, &mut world, &mut settings, shift);
+    hover(&mut tool, &mut world, &settings, (30.0, 30.0), shift);
+    tool.mouse_up(&mut world, &settings, None, (30.0, 30.0), Mods::default());
+    assert_eq!(selected(&tool), [other_id]);
+
+    // a click with Shift still adds
+    press(&mut tool, &mut world, &mut settings, shift);
+    tool.mouse_up(&mut world, &settings, None, (10.0, 10.0), Mods::default());
+    assert!(selected(&tool).contains(&first_id));
+}
+
+#[test]
+fn a_press_ends_with_the_build_tools() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let idx = object(&world, 99610);
+    tool.mouse_down(&mut world, &mut settings, None, Some(idx), None, (10.0, 10.0), Mods::default());
+    tool.close(&mut world, &mut settings);
+    tool.mouse_up(&mut world, &settings, None, (10.0, 10.0), Mods::default());
+    assert!(tool.selection.is_empty(), "the release does not select after the tools closed");
+}
+
+/// #4876: a Ctrl+drag takes the selected prims its rectangle surrounds out of
+/// the selection (LLToolSelectRect's deselect mode) and leaves the rest.
+#[test]
+fn a_ctrl_rectangle_takes_only_the_selected_prims_it_surrounds() {
+    let (mut world, mut tool, mut settings) = fixture();
+    // C is a small prim inside the screen footprint of the larger linkset A
+    let boxed = object(&world, 99614);
+    let kept = object(&world, 99610);
+    let (position, _, _) = Scene::object_transform(&world, boxed, Instant::now(), 0).unwrap();
+    tool.cam = camera_on(position);
+    world.agent.position = tool.cam.eye;
+    let rect = screen_footprint(&tool, &world, boxed).unwrap().expand(2.0);
+    let (boxed_key, kept_key) = (
+        world.objects.get(root_of(&world, boxed)).unwrap().key,
+        world.objects.get(root_of(&world, kept)).unwrap().key,
+    );
+    let (boxed_idx, kept_idx) = (
+        world.objects.index_of(&boxed_key).unwrap(),
+        world.objects.index_of(&kept_key).unwrap(),
+    );
+    tool.click_select(&mut world, &settings, Some(boxed_idx), false);
+    tool.click_select(&mut world, &settings, Some(kept_idx), true);
+    assert_eq!(tool.selection.len(), 2);
+    tool.out.clear();
+
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    tool.mouse_down(&mut world, &mut settings, None, None, None, (rect.min.x, rect.min.y), ctrl);
+    tool.update(&mut world, &settings, None, (rect.max.x, rect.max.y), false, ctrl);
+    tool.mouse_up(&mut world, &settings, None, (rect.max.x, rect.max.y), ctrl);
+
+    assert_eq!(tool.selection, [kept_key], "the boxed prim leaves, the larger one stays");
+    assert!(
+        tool.out
+            .iter()
+            .any(|c| matches!(c, NetCommand::Build(BuildCmd::Deselect { local_ids, .. }) if local_ids == &[boxed_key.local_id])),
+        "the simulator hears the Deselect: {:?}",
+        tool.out
+    );
+    assert!(
+        !tool
+            .out
+            .iter()
+            .any(|c| matches!(c, NetCommand::Build(BuildCmd::Select { local_ids, .. }) if local_ids.contains(&boxed_key.local_id))),
+        "a deselect rectangle selects nothing: {:?}",
+        tool.out
+    );
+}
+
+/// Three independent prims, with room for a drag around just the middle one.
+fn three_prims_in_a_row(world: &mut World, tool: &mut BuildTool) -> [usize; 3] {
+    let center = Vec3::new(128.0, 128.0, 300.0);
+    let prims = [(99891, -3.0), (99892, 0.0), (99893, 3.0)].map(|(id, offset)| {
+        world.apply(crate::demo::action_overlay(id, center + offset * Vec3::Y, glam::Quat::IDENTITY));
+        object(world, id)
+    });
+    let (middle, _, _) = Scene::object_transform(world, prims[1], Instant::now(), 0).unwrap();
+    tool.cam = camera_on(middle);
+    world.agent.position = tool.cam.eye;
+    prims
+}
+
+#[test]
+fn a_rectangle_uses_ctrl_at_the_drag_threshold_to_keep_the_existing_selection() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let prims = three_prims_in_a_row(&mut world, &mut tool);
+    let rect = screen_footprint(&tool, &world, prims[1]).unwrap().expand(20.0);
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let plain = Mods::default();
+    for (press, threshold) in [(plain, ctrl), (ctrl, plain)] {
+        tool.select_many(&mut world, &settings, &prims);
+        assert_eq!(selected(&tool), [99891, 99892, 99893]);
+        tool.mouse_down(&mut world, &mut settings, None, None, None, (rect.min.x, rect.min.y), press);
+        tool.update(&mut world, &settings, None, (rect.max.x, rect.max.y), false, threshold);
+        tool.mouse_up(&mut world, &settings, None, (rect.max.x, rect.max.y), threshold);
+        if threshold.ctrl {
+            assert_eq!(selected(&tool), [99891, 99893]);
+        } else {
+            assert_eq!(selected(&tool), [99892]);
+        }
+    }
+}
+
+#[test]
+fn a_fast_ctrl_rectangle_uses_the_button_up_position() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let prims = three_prims_in_a_row(&mut world, &mut tool);
+    let rect = screen_footprint(&tool, &world, prims[1]).unwrap().expand(20.0);
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    for partial_frame in [false, true] {
+        tool.select_many(&mut world, &settings, &prims);
+        tool.mouse_down(&mut world, &mut settings, None, None, None, (rect.min.x, rect.min.y), ctrl);
+        if partial_frame {
+            // The last frame drew only a strip above the middle prim.
+            tool.update(&mut world, &settings, None, (rect.max.x, rect.min.y + 12.0), false, ctrl);
+        }
+        tool.mouse_up(&mut world, &settings, None, (rect.max.x, rect.max.y), ctrl);
+        assert_eq!(selected(&tool), [99891, 99893], "partial frame: {partial_frame}");
+    }
+}
+
+#[test]
+fn losing_capture_during_a_ctrl_rectangle_keeps_the_selection() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let [left, middle, right] = three_prims_in_a_row(&mut world, &mut tool);
+    tool.select_many(&mut world, &settings, &[left, right]);
+    tool.out.clear();
+    let rect = screen_footprint(&tool, &world, left)
+        .unwrap()
+        .union(screen_footprint(&tool, &world, middle).unwrap())
+        .expand(20.0);
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    tool.mouse_down(&mut world, &mut settings, None, None, None, (rect.min.x, rect.min.y), ctrl);
+    tool.update(&mut world, &settings, None, (rect.max.x, rect.max.y), false, ctrl);
+    assert!(tool.rect_walked);
+    // Focus loss cancels capture and synthesizes a release with all keys up.
+    tool.drop_press();
+    tool.mouse_up(&mut world, &settings, None, (rect.max.x, rect.max.y), Mods::default());
+    assert_eq!(selected(&tool), [99891, 99893]);
+    assert!(
+        !tool
+            .out
+            .iter()
+            .any(|cmd| matches!(cmd, NetCommand::Build(BuildCmd::Select { .. } | BuildCmd::Deselect { .. })))
+    );
+}
+
+/// LLToolSelectRect::handleMouseUp: `mask == MASK_CONTROL` at the release
+/// decides, not the press (#4876).
+#[test]
+fn a_rectangle_deselects_only_with_ctrl_at_its_release() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let target = object(&world, 99614);
+    let (position, _, _) = Scene::object_transform(&world, target, Instant::now(), 0).unwrap();
+    tool.cam = camera_on(position);
+    world.agent.position = tool.cam.eye;
+    let rect = screen_footprint(&tool, &world, target).unwrap().expand(2.0);
+    let key = world.objects.get(root_of(&world, target)).unwrap().key;
+    let idx = world.objects.index_of(&key).unwrap();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let both = Mods {
+        shift: true,
+        ctrl: true,
+        ..Mods::default()
+    };
+    let drag = |tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, at: Mods, release: Mods| {
+        tool.click_select(world, s, Some(idx), false);
+        tool.mouse_down(world, s, None, None, None, (rect.min.x, rect.min.y), at);
+        tool.update(world, s, None, (rect.max.x, rect.max.y), false, at);
+        tool.mouse_up(world, s, None, (rect.max.x, rect.max.y), release);
+    };
+
+    // Ctrl at the press but not at the release: the rectangle selects, it
+    // does not take the prim it surrounds out
+    drag(&mut tool, &mut world, &mut settings, ctrl, Mods::default());
+    assert!(tool.is_selected(&key), "the release has no Ctrl: nothing leaves");
+
+    // Ctrl at the release alone: the drag started from an empty selection,
+    // which stays empty
+    drag(&mut tool, &mut world, &mut settings, Mods::default(), ctrl);
+    assert!(tool.selection.is_empty(), "the press had no Ctrl: the drag cleared the selection");
+
+    // Ctrl with Shift is not `mask == MASK_CONTROL`: it adds
+    drag(&mut tool, &mut world, &mut settings, both, both);
+    assert!(tool.is_selected(&key), "Shift with Ctrl still adds");
+}
+
+#[test]
+fn a_ctrl_rectangle_never_selects_what_it_was_not_given() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let target = object(&world, 99614);
+    let (position, _, _) = Scene::object_transform(&world, target, Instant::now(), 0).unwrap();
+    tool.cam = camera_on(position);
+    world.agent.position = tool.cam.eye;
+    tool.click_select(&mut world, &settings, Some(target), false);
+    tool.out.clear();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    tool.mouse_down(&mut world, &mut settings, None, None, None, (0.0, 0.0), ctrl);
+    tool.update(&mut world, &settings, None, (800.0, 800.0), false, ctrl);
+    tool.mouse_up(&mut world, &settings, None, (800.0, 800.0), ctrl);
+    assert!(tool.selection.is_empty(), "the whole view takes only the selected prim");
+    assert!(
+        !tool.out.iter().any(|c| matches!(c, NetCommand::Build(BuildCmd::Select { .. }))),
+        "a deselect rectangle selects nothing: {:?}",
+        tool.out
+    );
+}
+
+#[test]
+fn a_ctrl_rectangle_in_linked_editing_takes_only_the_prim_it_surrounds() {
+    // a two-prim linkset with the parts 3 m apart, so a box can surround
+    // the upper one from empty space above it
+    let (mut world, mut tool, mut settings) = fixture();
+    for event in crate::demo::face_selection_events(false) {
+        world.apply(event);
+    }
+    let root = object(&world, 99620);
+    let child = object(&world, 99621);
+    assert_eq!(root_of(&world, child), root);
+    let (root_key, child_key) = (world.objects.get(root).unwrap().key, world.objects.get(child).unwrap().key);
+    tool.click_select(&mut world, &settings, Some(child), false);
+    tool.set_edit_linked(&mut world, &mut settings, true);
+    assert_eq!(tool.selection.len(), 2);
+    let (position, _, _) = Scene::object_transform(&world, child, Instant::now(), 0).unwrap();
+    tool.cam = camera_on(position);
+    world.agent.position = tool.cam.eye;
+    // 20 px outside the part: outside the rotate handles of the pair
+    let rect = screen_footprint(&tool, &world, child).unwrap().expand(20.0);
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    tool.mouse_down(&mut world, &mut settings, None, None, None, (rect.min.x, rect.min.y), ctrl);
+    tool.update(&mut world, &settings, None, (rect.max.x, rect.max.y), false, ctrl);
+    tool.mouse_up(&mut world, &settings, None, (rect.max.x, rect.max.y), ctrl);
+    assert_eq!(tool.selection, [root_key], "only the part the rectangle surrounds leaves");
+    assert!(
+        tool.out
+            .iter()
+            .any(|c| matches!(c, NetCommand::Build(BuildCmd::Deselect { local_ids, .. }) if local_ids == &[child_key.local_id]))
+    );
+}
+
+#[test]
+fn a_ctrl_rectangle_leaves_a_selection_its_picking_filters_refuse() {
+    use crate::ui::context::flags::OBJECT_GROUP_OWNED;
+    let (mut world, mut tool, mut settings) = fixture();
+    let target = object(&world, 99614);
+    let (position, _, _) = Scene::object_transform(&world, target, Instant::now(), 0).unwrap();
+    tool.cam = camera_on(position);
+    world.agent.position = tool.cam.eye;
+    let key = world.objects.get(root_of(&world, target)).unwrap().key;
+    tool.click_select(&mut world, &settings, Some(target), false);
+    // neither ours nor group-owned-selected
+    set_root_flags(&mut world, target, OBJECT_GROUP_OWNED);
+    settings.select_owned_only = true;
+    settings.select_group_owned = false;
+    tool.out.clear();
+    let rect = screen_footprint(&tool, &world, target).unwrap().expand(2.0);
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    tool.mouse_down(&mut world, &mut settings, None, None, None, (rect.min.x, rect.min.y), ctrl);
+    tool.update(&mut world, &settings, None, (rect.max.x, rect.max.y), false, ctrl);
+    tool.mouse_up(&mut world, &settings, None, (rect.max.x, rect.max.y), ctrl);
+    // LLSelectMgr::highlightObjectOnly applies the picking filters in the
+    // deselect mode too (llselectmgr.cpp)
+    assert!(tool.is_selected(&key), "a picking filter keeps it in: {:?}", tool.out);
+    assert!(
+        !tool
+            .out
+            .iter()
+            .any(|c| matches!(c, NetCommand::Build(BuildCmd::Deselect { local_ids, .. }) if local_ids.contains(&key.local_id)))
+    );
+}
+
+#[test]
+fn a_rectangle_from_a_hud_stays_in_hud_space_after_clearing_the_selection() {
+    let (mut world, mut tool, mut settings) = seated_fixture(false);
+    let hud = world.objects.index_of_uuid(&crate::demo::hud::object(31, false).full_id).unwrap();
+    tool.click_select(&mut world, &settings, Some(hud), false);
+    assert!(tool.hud_selected(&world));
+    tool.mouse_down(&mut world, &mut settings, None, Some(hud), None, (10.0, 10.0), Mods::default());
+    tool.update(&mut world, &settings, None, (40.0, 40.0), false, Mods::default());
+    assert!(tool.selection.is_empty(), "the drag cleared it");
+    assert!(tool.hud_selected(&world), "the rectangle is still drawn over the HUD");
+    tool.mouse_up(&mut world, &settings, None, (40.0, 40.0), Mods::default());
+    assert!(!tool.hud_selected(&world), "it was only for the drag");
+}
+
+#[test]
+fn a_rectangle_keeps_to_the_space_of_its_press_and_never_mixes_two() {
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    let (mut world, mut tool, mut settings) = seated_fixture(false);
+    let hud = world.objects.index_of_uuid(&crate::demo::hud::object(31, false).full_id).unwrap();
+    let floor = world
+        .objects
+        .iter()
+        .find(|(idx, _)| selectable(&world, *idx) && select_type(&world, *idx) == SelectType::World)
+        .unwrap()
+        .0;
+
+    // from the world, or from nothing, a selected HUD does not keep it in HUD space
+    for target in [Some(floor), None] {
+        tool.click_select(&mut world, &settings, Some(hud), false);
+        tool.mouse_down(&mut world, &mut settings, None, target, None, (10.0, 10.0), Mods::default());
+        tool.update(&mut world, &settings, None, (40.0, 40.0), false, Mods::default());
+        assert!(tool.selection.is_empty());
+        assert!(!tool.hud_selected(&world), "the rectangle is drawn in the world");
+        tool.mouse_up(&mut world, &settings, None, (40.0, 40.0), Mods::default());
+    }
+
+    // Shift from the HUD drops a world selection instead of adding to it
+    tool.click_select(&mut world, &settings, Some(floor), false);
+    tool.mouse_down(&mut world, &mut settings, None, Some(hud), None, (10.0, 10.0), shift);
+    tool.update(&mut world, &settings, None, (40.0, 40.0), false, shift);
+    assert!(tool.selection.is_empty());
+    assert!(tool.hud_selected(&world), "the rectangle is drawn over the HUD");
+    tool.mouse_up(&mut world, &settings, None, (40.0, 40.0), Mods::default());
+
+    // Shift from the world drops a HUD selection the same way
+    tool.click_select(&mut world, &settings, Some(hud), false);
+    tool.mouse_down(&mut world, &mut settings, None, Some(floor), None, (10.0, 10.0), shift);
+    tool.update(&mut world, &settings, None, (40.0, 40.0), false, shift);
+    assert!(tool.selection.is_empty());
+    assert!(!tool.hud_selected(&world));
+    tool.mouse_up(&mut world, &settings, None, (40.0, 40.0), Mods::default());
+
+    // A Ctrl rectangle can only remove selected objects in its own space.
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    for (selected_idx, pressed_idx) in [(hud, floor), (floor, hud)] {
+        tool.click_select(&mut world, &settings, Some(selected_idx), false);
+        let before = tool.selection.clone();
+        tool.out.clear();
+        tool.mouse_down(&mut world, &mut settings, None, Some(pressed_idx), None, (10.0, 10.0), ctrl);
+        tool.update(&mut world, &settings, None, (40.0, 40.0), false, ctrl);
+        assert!(tool.rect_walked);
+        assert_eq!(tool.selection, before);
+        tool.mouse_up(&mut world, &settings, None, (40.0, 40.0), ctrl);
+        assert_eq!(tool.selection, before);
+        assert!(
+            !tool
+                .out
+                .iter()
+                .any(|cmd| matches!(cmd, NetCommand::Build(BuildCmd::Select { .. } | BuildCmd::Deselect { .. })))
+        );
+    }
+
+    // Shift from nothing keeps the selection and its space
+    tool.click_select(&mut world, &settings, Some(hud), false);
+    tool.mouse_down(&mut world, &mut settings, None, None, None, (10.0, 10.0), shift);
+    tool.update(&mut world, &settings, None, (40.0, 40.0), false, shift);
+    assert!(!tool.selection.is_empty());
+    assert!(tool.hud_selected(&world));
+}
+
+#[test]
+fn a_press_ended_without_its_release_selects_nothing() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let idx = object(&world, 99610);
+    // the focus goes with the button down: the release that follows is the app's own
+    tool.mouse_down(&mut world, &mut settings, None, Some(idx), None, (10.0, 10.0), Mods::default());
+    tool.drop_press();
+    tool.mouse_up(&mut world, &settings, None, (10.0, 10.0), Mods::default());
+    assert!(tool.selection.is_empty());
+    // the tool changes with the button down
+    tool.mouse_down(&mut world, &mut settings, None, Some(idx), None, (10.0, 10.0), Mods::default());
+    tool.set_tool(Tool::Grab);
+    tool.mouse_up(&mut world, &settings, None, (10.0, 10.0), Mods::default());
+    assert!(tool.selection.is_empty());
+    assert!(tool.rect.is_none());
 }
 
 #[test]
@@ -1333,6 +2742,8 @@ fn scripts_and_derez_send_the_current_active_group_instead_of_the_parcel_group()
     assert!(settings.rez_under_land_group);
     let roots = [object(&world, 99610), object(&world, 99614)];
     let keys: Vec<_> = roots.iter().map(|&idx| world.objects.get(idx).unwrap().key).collect();
+    // RezScript is the fallback of a region without CreateTaskInventoryItem
+    Arc::make_mut(&mut world.regions.get_mut(&keys[0].region).unwrap().caps).remove(contents::CREATE_TASK_ITEM_CAP);
     for active in [Uuid::from_u128(8800), Uuid::from_u128(8801), Uuid::nil()] {
         world.apply(NetEvent::ActiveGroup {
             id: active,
@@ -1564,6 +2975,32 @@ fn right_click_outside_build_selects_one_object_at_a_time() {
 }
 
 #[test]
+fn select_same_faces_picks_the_matching_faces_of_the_whole_linkset() {
+    let (mut world, mut tool, settings) = seated_fixture(false);
+    let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+    let child = family(&world, root)[1];
+    let (other, wanted) = (uuid::Uuid::from_u128(5), uuid::Uuid::from_u128(77));
+    for (idx, face) in [(root, 0), (child, 1)] {
+        let o = world.objects.get_mut(idx).unwrap();
+        let mut te = o.te.as_deref().unwrap().clone();
+        te.faces.resize(aurora_prim::te::MAX_TES, te.faces[0]);
+        te.faces.iter_mut().for_each(|f| f.texture = other);
+        te.faces[face].texture = wanted;
+        o.te = Some(Arc::new(te));
+    }
+    tool.click_select(&mut world, &settings, Some(child), false);
+    let diffuse = |_: &mut BuildTool, w: &World, idx: usize, f: u8| w.objects.get(idx)?.te.as_ref().map(|te| te.face(f as usize).texture);
+    tool.select_same_faces(&world, uuid::Uuid::from_u128(404), diffuse);
+    assert_eq!(selected(&tool), [950], "no matching face keeps the selection");
+    tool.select_same_faces(&world, wanted, diffuse);
+    let (root_key, child_key) = (world.objects.get(root).unwrap().key, world.objects.get(child).unwrap().key);
+    assert_eq!(tool.selection, [root_key, child_key], "the root stays primary");
+    assert!(tool.selection_linked);
+    assert_eq!(tool.faces[&root_key], [0]);
+    assert_eq!(tool.faces[&child_key], [1]);
+}
+
+#[test]
 fn photo_mode_releases_menu_selection_and_deselects_objects() {
     let (mut world, mut tool, settings) = fixture();
     tool.open = false;
@@ -1685,22 +3122,560 @@ fn animated_mesh_checkbox_takes_a_whole_linkset_like_the_legacy_panel() {
     // A whole two-prim linkset: one root, its two prims.
     tool.click_select(&mut world, &settings, Some(child), false);
     assert_eq!(tool.sel_prims(&world).len(), 2);
-    assert!(tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((root, 0, true)));
     // A lone mesh prim.
     tool.click_select(&mut world, &settings, Some(lone), false);
-    assert!(tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((lone, 0, true)));
     // Two linksets.
     tool.click_select(&mut world, &settings, Some(root), true);
-    assert!(!tool.animated_mesh_editable(&world));
-    // Edit linked: the root prim alone, then the child prim alone.
+    assert_eq!(tool.animated_mesh_root(&world), None);
+    // A plain prim root is eligible and owns the flags in either selection.
+    let root_object = world.objects.get_mut(root).unwrap();
+    root_object.volume.sculpt = None;
+    root_object.extra.extended_mesh_flags = Some(1);
     settings.edit_linked = true;
     tool.click_select(&mut world, &settings, Some(root), false);
-    assert!(tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((root, 1, true)));
     tool.click_select(&mut world, &settings, Some(child), false);
-    assert!(!tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((root, 1, true)));
 
     // No modify right on the linkset.
-    let (mut world, mut tool, settings, [_, child, _]) = mesh_linkset_fixture(OBJECT_MOVE);
+    let (mut world, mut tool, settings, [root, child, _]) = mesh_linkset_fixture(OBJECT_MOVE);
     tool.click_select(&mut world, &settings, Some(child), false);
-    assert!(!tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((root, 0, false)));
+}
+
+#[test]
+fn creator_navigation_crosses_single_face_links_and_wraps_both_ways() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let root = object(&world, 99610);
+    let child = object(&world, 99611);
+    tool.face_counts.insert(world.objects.get(root).unwrap().full_id, 3);
+    tool.face_counts.insert(world.objects.get(child).unwrap().full_id, 1);
+    settings.edit_linked = true;
+    tool.set_edit_mode(&mut world, &mut settings, EditMode::Face);
+    tool.face_click(&mut world, Some(root), Some(2), false);
+    for expected in [(child, 0), (root, 0), (root, 1), (root, 2), (child, 0)] {
+        tool.select_next_part(&mut world, &mut settings, true, false);
+        assert_eq!(tool.sel_te(&world), [expected]);
+    }
+    tool.select_next_part(&mut world, &mut settings, false, false);
+    assert_eq!(tool.sel_te(&world), [(root, 2)]);
+}
+
+#[test]
+fn creator_navigation_shift_skips_selected_neighbors_in_both_directions() {
+    for next in [true, false] {
+        let (mut world, mut tool, mut settings) = fixture();
+        let root = object(&world, 99610);
+        let child = object(&world, 99611);
+        let handle = world.objects.get(root).unwrap().key.region;
+        let mut extra = crate::demo::worn::root();
+        extra.local_id = 99615;
+        extra.full_id = crate::demo::action_id(99615);
+        extra.parent_id = 99610;
+        extra.name_values.clear();
+        let last = world.objects.upsert(handle, extra);
+        settings.edit_linked = true;
+        tool.selection_linked = true;
+        let anchor = if next { root } else { last };
+        let wanted = if next { last } else { root };
+        tool.add(&world, world.objects.get(child).unwrap().key);
+        tool.add(&world, world.objects.get(anchor).unwrap().key);
+        tool.select_next_link(&mut world, &mut settings, next, true);
+        assert_eq!(tool.selection.first(), Some(&world.objects.get(wanted).unwrap().key));
+        assert_eq!(tool.selection.len(), 3);
+        let full = tool.selection.clone();
+        tool.select_next_link(&mut world, &mut settings, next, true);
+        assert_eq!(tool.selection, full);
+    }
+}
+
+/// LLToolSelectRect::handleRectangleSelection (llglsandbox.cpp): under
+/// @fartouch its distance stands for MaxSelectDistance, limit or no limit,
+/// and under @interact no rectangle selects anything.
+#[test]
+fn rlva_rectangles_follow_fartouch_and_select_nothing_under_interact() {
+    use crate::ui::context::flags::{OBJECT_MOVE, OBJECT_YOU_OWNER};
+    let (mut world, mut tool, mut settings) = fixture();
+    let mine = object(&world, 99614);
+    let position = world.objects.get(mine).unwrap().position;
+    let eye = position - Vec3::X * 10.0;
+    let view = glam::camera::rh::view::look_at_mat4(eye, position, Vec3::Z);
+    let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1);
+    tool.cam = geom::Cam::new(eye, position, projection * view, 1.0, 800.0, 800.0, 1.0);
+    world.agent.position = eye;
+    set_root_flags(&mut world, mine, OBJECT_YOU_OWNER | OBJECT_MOVE);
+    let root = world.objects.get(root_of(&world, mine)).unwrap().key;
+    let issuer = world.objects.get(mine).unwrap().full_id;
+    let agent = world.agent_id;
+    world.rlva_configure(true);
+    let restrict = |world: &mut World, text: &str| {
+        assert!(world.rlva.receive(&aurora_net::ChatMessage {
+            from_name: "Controller".to_owned(),
+            source_id: issuer,
+            owner_id: agent,
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            region: None,
+            position: glam::Vec3::ZERO,
+            message: text.to_owned(),
+        }));
+    };
+    let take = |world: &mut World, tool: &mut BuildTool, settings: &BuildSettings| {
+        tool.deselect_all(world);
+        tool.rect_select(world, settings, None, (0.0, 0.0), (800.0, 800.0), false);
+        tool.selection.contains(&root)
+    };
+    settings.select_owned_only = true;
+    (settings.limit_select_distance, settings.max_select_distance) = (true, 5.0);
+    assert!(!take(&mut world, &mut tool, &settings), "farther than MaxSelectDistance");
+    restrict(&mut world, "@fartouch:12=n");
+    assert!(take(&mut world, &mut tool, &settings), "the @fartouch distance stands for it");
+    restrict(&mut world, "@fartouch:12=y");
+    settings.limit_select_distance = false;
+    assert!(take(&mut world, &mut tool, &settings));
+    restrict(&mut world, "@fartouch:5=n");
+    assert!(!take(&mut world, &mut tool, &settings), "@fartouch limits with the setting off");
+    restrict(&mut world, "@fartouch:5=y");
+    restrict(&mut world, "@interact=n");
+    assert!(!take(&mut world, &mut tool, &settings) && tool.selection.is_empty());
+}
+
+#[test]
+fn large_selections_keep_face_counts_and_follow_mesh_arrival_and_shape_changes() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let handle = world.main_region.unwrap();
+    let prim = cycle_update(99614);
+    let mesh = uuid::Uuid::from_u128(52);
+    let objects = (0..1030)
+        .map(|n| {
+            let mut object = prim.clone();
+            object.local_id = 980_000 + n;
+            object.full_id = uuid::Uuid::from_u128(u128::from(object.local_id));
+            object.parent_id = 0;
+            if n == 0 {
+                object.volume.sculpt = Some(aurora_prim::params::SculptParams {
+                    texture: mesh,
+                    sculpt_type: aurora_prim::params::LL_SCULPT_TYPE_MESH,
+                });
+            }
+            object
+        })
+        .collect();
+    world.apply(NetEvent::ObjectUpdates { handle, objects });
+    tool.selection = (980_000..981_030).map(|local_id| ObjKey { region: handle, local_id }).collect();
+    settings.show_detailed_selection = true;
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).wire.len(), tool.selection.len());
+    settings.show_detailed_selection = false;
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).contours.len(),
+        tool.selection.len()
+    );
+    let first = world.objects.index_of(&tool.selection[0]).unwrap();
+    let second = world.objects.index_of(&tool.selection[1]).unwrap();
+
+    tool.refresh_selection_face_counts(&world, |_| None);
+    assert_eq!(tool.face_counts.len(), 1029);
+    assert!(!tool.face_count_known(&world, first));
+    assert_eq!(tool.num_faces(&world, second), 6);
+    for count in [2, 4, 4] {
+        tool.refresh_selection_face_counts(&world, |id| (*id == mesh).then_some(count));
+        assert_eq!(tool.num_faces(&world, first), count);
+        assert_eq!(tool.face_counts.len(), 1030);
+    }
+    tool.refresh_selection_face_counts(&world, |_| None);
+    assert!(!tool.face_count_known(&world, first), "a rejected LOD revokes its previous count");
+    assert_eq!(tool.num_faces(&world, first), 8);
+
+    world.objects.get_mut(second).unwrap().volume.profile.hollow = 0.5;
+    tool.selection.truncate(2);
+    tool.refresh_selection_face_counts(&world, |_| Some(4));
+    assert_eq!(tool.num_faces(&world, second), 7);
+    assert_eq!(tool.face_counts.len(), 2);
+    assert_eq!(tool.face_count_shapes.len(), 2);
+}
+
+#[test]
+fn a_prim_is_counted_again_when_a_hollow_gives_it_a_seventh_face() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let idx = object(&world, 99614);
+    // the box's count, kept by the app for its shape
+    let count = tool.num_faces(&world, idx);
+    assert_eq!(count, 6);
+    tool.set_face_count(&world, idx, count);
+    assert!(tool.face_count_known(&world, idx));
+    // LLPrimitive::setVolume: the TE count follows the new volume
+    world.objects.get_mut(idx).unwrap().volume.profile.hollow = 0.5;
+    assert!(!tool.face_count_known(&world, idx));
+    assert_eq!(tool.num_faces(&world, idx), 7);
+    tool.set_edit_mode(&mut world, &mut settings, EditMode::Face);
+    tool.face_click(&mut world, Some(idx), Some(6), false);
+    assert_eq!(tool.sel_te(&world), [(idx, 6)]);
+    tool.set_face_count(&world, idx, 7);
+    assert!(tool.face_count_known(&world, idx));
+    tool.forget_face_count(&world.objects.get(idx).unwrap().full_id);
+    assert!(!tool.face_count_known(&world, idx));
+}
+
+/// The demo object `local_id` of the selection cycle, as the simulator
+/// sends it.
+pub(super) fn cycle_update(local_id: u32) -> aurora_net::objects::ObjectUpdate {
+    crate::demo::selection_cycle_events()
+        .into_iter()
+        .find_map(|event| match event {
+            NetEvent::ObjectUpdates { objects, .. } => objects.into_iter().find(|o| o.local_id == local_id),
+            _ => None,
+        })
+        .expect("demo object")
+}
+
+/// The object of `update` comes from the region east of its own under a
+/// new number, as after a border crossing; its new key.
+pub(super) fn cross_east(world: &mut World, mut update: aurora_net::objects::ObjectUpdate, new_local_id: u32) -> ObjKey {
+    let idx = world.objects.index_of_uuid(&update.full_id).expect("object");
+    let old = world.objects.get(idx).unwrap().key;
+    let there = old.region + (256u64 << 32);
+    update.local_id = new_local_id;
+    update.position.x -= 256.0;
+    world.apply(NetEvent::ObjectUpdates {
+        handle: there,
+        objects: vec![update],
+    });
+    let new = ObjKey {
+        region: there,
+        local_id: new_local_id,
+    };
+    assert_eq!(world.objects.index_of(&new), Some(idx), "the same object, rekeyed");
+    new
+}
+
+#[test]
+fn a_selected_object_stays_selected_when_it_crosses_into_another_region() {
+    // #4483: LLSelectMgr keeps the same LLViewerObject across the border
+    let (mut world, mut tool, settings) = fixture();
+    let idx = object(&world, 99614);
+    tool.click_select(&mut world, &settings, Some(idx), false);
+    let old = world.objects.get(idx).unwrap().key;
+    assert_eq!(tool.selection, [old]);
+    tool.faces.insert(old, vec![2]);
+    tool.grid_objects = vec![old];
+    tool.point_pick = Some((old, glam::DVec3::new(0.1, 0.2, 0.3)));
+    tool.physics.insert(old.local_id, aurora_net::build::PhysicsParams::default());
+    tool.physics_materials_known.insert(old.local_id);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+
+    let new = cross_east(&mut world, cycle_update(99614), 7614);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert_eq!(tool.selection, [new]);
+    assert_eq!(tool.faces.get(&new), Some(&vec![2]));
+    assert!(!tool.faces.contains_key(&old));
+    assert_eq!(tool.grid_objects, [new]);
+    assert_eq!(tool.point_pick.map(|(k, _)| k), Some(new));
+    assert!(tool.physics.contains_key(&new.local_id) && !tool.physics.contains_key(&old.local_id));
+    assert!(tool.physics_materials_known.contains(&new.local_id));
+    assert!(world.take_rekeyed().is_empty(), "taken by the build tool");
+}
+
+#[test]
+fn rekeys_are_followed_in_order_and_leave_other_keys_alone() {
+    let key = |region: u64, local_id: u32| ObjKey { region, local_id };
+    let pairs = [(key(1, 10), key(2, 50)), (key(2, 50), key(3, 7))];
+    assert_eq!(rekeyed(key(1, 10), &pairs), key(3, 7), "two crossings between two frames");
+    assert_eq!(rekeyed(key(1, 11), &pairs), key(1, 11));
+    let mut keys = [key(1, 10), key(2, 9)];
+    rekey_all(&mut keys, &pairs);
+    assert_eq!(keys, [key(3, 7), key(2, 9)]);
+    let mut faces = HashMap::from([(key(1, 10), vec![1u8]), (key(4, 4), vec![3])]);
+    rekey_map(&mut faces, &pairs);
+    assert_eq!(faces, HashMap::from([(key(3, 7), vec![1u8]), (key(4, 4), vec![3])]));
+    // the physics values (by local id) follow the whole chain: two crossings
+    // in one frame move 10's entry to 7, not to 50 nor nowhere
+    let selected = HashSet::from([key(3, 7)]);
+    assert_eq!(local_id_moves(&pairs, &selected), [(10, 7)]);
+    assert!(
+        local_id_moves(&pairs, &HashSet::from([key(2, 50)])).is_empty(),
+        "not the selected key any more"
+    );
+    // a crossing that keeps its local id moves nothing
+    assert!(local_id_moves(&[(key(1, 10), key(2, 10))], &HashSet::from([key(2, 10)])).is_empty());
+}
+
+#[test]
+fn a_grab_follows_its_object_into_the_next_region() {
+    // #4483: LLToolGrab reads the object's region and local ID each time
+    let (mut world, mut tool, _) = fixture();
+    let idx = object(&world, 99614);
+    let movable = 1 << 8; // FLAGS_OBJECT_MOVE
+    world.objects.get_mut(idx).unwrap().update_flags |= movable;
+    let old = world.objects.get(idx).unwrap().key;
+    let point = world.objects.get(idx).unwrap().position + world.region_offset(old.region).unwrap();
+    tool.grab_down(
+        &mut world,
+        idx,
+        point,
+        aurora_net::TouchSurface::default(),
+        (0.0, 0.0),
+        Mods::default(),
+    );
+    let mut update = cycle_update(99614);
+    update.update_flags |= movable;
+    let new = cross_east(&mut world, update, 7614);
+    let rekeys = world.take_rekeyed();
+    tool.follow_rekeyed(&world, &rekeys);
+    tool.out.clear();
+    tool.grab_hover(&world, (12.0, 0.0), Mods::default());
+    let Some(aurora_net::NetCommand::ObjectGrabUpdate { handle, position, .. }) = tool.out.last() else {
+        panic!("the drag goes on: {:?}", tool.out);
+    };
+    assert_eq!(*handle, new.region);
+    // the demo object stands at x = 138 of the region left: about 118 m
+    // west of the corner of the one it entered
+    assert!((-130.0..-100.0).contains(&position.x), "{position}");
+    tool.grab_up();
+    assert!(
+        matches!(tool.out.last(), Some(aurora_net::NetCommand::ObjectRelease { handle, local_id, .. })
+        if *handle == new.region && *local_id == new.local_id)
+    );
+}
+
+/// #5499: LLSelectMgr::selectDuplicate's NoCopyPermsNoObject names the
+/// first root as its properties gave it, and leaves the name out before
+/// they come (the reference viewers show '' there). One notification, as
+/// the reference viewers' toast, and no nearby chat line to toast twice.
+#[test]
+fn a_refused_shift_drag_copy_names_the_object_when_its_name_is_known() {
+    let (mut world, mut tool, _) = fixture();
+    let (_, o) = world.objects.iter().find(|(_, o)| o.parent_id == 0 && !o.is_avatar()).unwrap();
+    let (key, full_id) = (o.key, o.full_id);
+    let (notices, chat) = (world.notifications.list.len(), world.chat.len());
+    tool.copy_refused_notice(&mut world, key);
+    assert_eq!(
+        world.notifications.list.last().map(|n| n.body.clone()),
+        Some(aurora_i18n::tr!("build-copy-no-permission-unnamed").to_string())
+    );
+    tool.props.insert(
+        full_id,
+        ObjectProps {
+            object_id: full_id,
+            name: "Garden bench".into(),
+            ..Default::default()
+        },
+    );
+    tool.copy_refused_notice(&mut world, key);
+    let text = world.notifications.list.last().map(|n| n.body.clone()).unwrap_or_default();
+    assert!(text.contains("Garden bench"), "{text}");
+    assert_eq!(world.notifications.list.len(), notices + 2);
+    assert_eq!(world.chat.len(), chat, "no nearby chat line");
+}
+
+/// The region puts a Create prim where its own raycast lands, which may be
+/// away from the clicked point (a phantom prim, a mesh's physics shape):
+/// with nothing else on its way, the prim of the requested size still takes
+/// the new objects' look, as Firestorm gives it to every created prim.
+#[test]
+fn a_create_prim_the_region_put_elsewhere_still_takes_its_look() {
+    let (mut world, mut tool, settings) = fixture();
+    let point = anchor_point(&world);
+    let scale = Vec3::new(0.3, 0.4, 0.5);
+    tool.expect_new_defaults(None);
+    tool.note_placed(scale, point);
+    tool.expect_created(&world);
+    tool.out.clear();
+    arrive_at(&mut world, 99941, scale, point + Vec3::new(6.0, 0.0, 0.0));
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert_eq!(sent_defaults(&tool), (1, 1), "the look is given");
+    assert!(tool.new_asked.is_empty(), "the request answered");
+}
+
+/// The places of the prims asked for move with the world frame: after a
+/// teleport the same local coordinates in another region are not the place
+/// of a request asked in the last one; a logout forgets them all.
+#[test]
+fn a_teleport_moves_the_places_asked_and_a_logout_forgets_them() {
+    let (mut world, mut tool, settings) = fixture();
+    let point = anchor_point(&world);
+    let scale = Vec3::new(0.3, 0.4, 0.5);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    tool.expect_new_defaults(None);
+    tool.note_placed(scale, point);
+    asked_ago(&mut tool, 20);
+    let now = std::time::Instant::now();
+    assert!(tool.late_near(scale, point, now), "a late request there");
+    // another region, 2 km east, is now the main one
+    let (x, y) = world.main_origin().expect("main region");
+    world.main_region = Some(aurora_net::origin_to_handle(x + 2048, y));
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(!tool.late_near(scale, point, now), "not this region's place");
+    assert!(
+        tool.late_near(scale, point - Vec3::new(2048.0, 0.0, 0.0), now),
+        "still where it was asked"
+    );
+    world.main_region = None;
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(tool.new_asked.is_empty() && tool.late.is_empty() && tool.late_evicted.is_empty());
+}
+
+/// A confirmed placement the build tools then refuse (beyond the
+/// selection distance) leaves the late requests there in place: the next
+/// click asks again.
+#[test]
+fn a_refused_confirmed_placement_keeps_the_late_requests() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let point = anchor_point(&world);
+    let size = Some(Vec3::new(0.3, 0.4, 0.5));
+    tool.expect_new_defaults(None);
+    tool.note_placed(Vec3::new(0.3, 0.4, 0.5), point);
+    asked_ago(&mut tool, 80);
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let mut limited = settings.clone();
+    limited.limit_select_distance = true;
+    limited.max_select_distance = 0.1;
+    let now = std::time::Instant::now();
+    let click = |imports: &mut crate::imports::Imports, tool: &mut BuildTool, world: &mut World, s: &BuildSettings, at| {
+        imports.send_anchor(tool, world, s, size, point, None, (0.0, 0.0), at)
+    };
+    assert!(!click(&mut imports, &mut tool, &mut world, &limited, now), "asks first");
+    let second = now + std::time::Duration::from_secs(2);
+    assert!(!click(&mut imports, &mut tool, &mut world, &limited, second), "refused: too far");
+    assert!(!tool.late.is_empty(), "the late request is still remembered");
+    let third = second + std::time::Duration::from_secs(1);
+    assert!(!click(&mut imports, &mut tool, &mut world, &settings, third), "asks again");
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-unsure"));
+}
+
+/// The armed preview's click belongs to the import window: closed (by
+/// Ctrl+U before its close runs), the next click is the world's.
+#[test]
+fn a_preview_is_placed_only_while_the_import_window_is_open() {
+    let (world, _, _) = fixture();
+    let mut imports = armed_preview(&world);
+    imports.open = true;
+    assert!(imports.anchor_armed());
+    imports.open = false;
+    assert!(!imports.anchor_armed(), "closed: the click is the world's");
+}
+
+/// The anchor's cube takes the mesh's own size: before its preparation has
+/// given it, nothing is sent, and the window says to click again.
+#[test]
+fn a_preview_waits_for_the_size_of_its_mesh() {
+    let (mut world, mut tool, settings) = fixture();
+    let point = anchor_point(&world);
+    let mut imports = armed_preview(&world);
+    let now = std::time::Instant::now();
+    assert!(!imports.send_anchor(&mut tool, &mut world, &settings, None, point, None, (0.0, 0.0), now));
+    assert!(tool.new_asked.is_empty(), "no cube of another size sent");
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-preparing"));
+    let size = Some(Vec3::new(0.3, 0.4, 0.5));
+    assert!(imports.send_anchor(&mut tool, &mut world, &settings, size, point, None, (0.0, 0.0), now));
+    assert!(imports.message.is_empty(), "then placed");
+}
+
+/// A Create click while the anchor is on its way: the anchor refused by
+/// the region would leave that prim to be taken for it, so the anchor is
+/// given up and neither prim takes the preview nor the anchor's look.
+#[test]
+fn a_create_click_while_a_preview_is_on_its_way_gives_the_preview_up() {
+    let (mut world, mut tool, settings) = fixture();
+    let point = anchor_point(&world);
+    let size = Vec3::new(0.3, 0.4, 0.5);
+    let mut imports = armed_preview(&world);
+    let now = std::time::Instant::now();
+    assert!(imports.send_anchor(&mut tool, &mut world, &settings, Some(size), point, None, (0.0, 0.0), now));
+    tool.expect_new_defaults(None);
+    tool.note_placed(size, point);
+    assert!(tool.take_anchor_abandoned(), "the anchor is given up");
+    let idx = arrive_at(&mut world, 99957, size, point);
+    assert!(!tool.awaited_anchor(&world, idx), "no prim of that place is the anchor's");
+}
+
+/// A copy or a rez the build tools stopped waiting for can still come,
+/// anywhere: it holds the preview back for a minute, then asks the person
+/// first, as a late Create does.
+#[test]
+fn a_late_copy_holds_the_preview_back_like_a_late_create() {
+    let (world, mut tool, _) = fixture();
+    let point = anchor_point(&world);
+    let size = Vec3::new(0.3, 0.4, 0.5);
+    tool.expect_copies(&world, 1);
+    let start = std::time::Instant::now();
+    let after = start + std::time::Duration::from_secs(20);
+    assert!(tool.late_near(size, point, after), "its prim could still come");
+    let past = start + std::time::Duration::from_secs(90);
+    assert!(!tool.late_near(size, point, past), "not expected any more");
+    assert!(tool.late_unsure_near(size, point, past), "but the person is asked first");
+    tool.forget_late_near(size, point);
+    assert!(!tool.late_unsure_near(size, point, past), "then forgotten");
+}
+
+/// A scene preview's cube takes the size its current preparation gave: a
+/// size kept from before a reload with other bounds makes the click wait.
+#[test]
+fn a_scene_preview_waits_for_the_size_of_its_current_preparation() {
+    let (world, _, _) = fixture();
+    let mut imports = armed_preview(&world);
+    let entry = &mut imports.entries[0];
+    entry.local_scene = true;
+    entry.local_scene_size = Some(Vec3::new(1.0, 2.0, 3.0));
+    entry.local_published = true;
+    entry.local_generation = entry.preview_generation;
+    assert_eq!(imports.anchor_size(), Some(Vec3::new(1.0, 2.0, 3.0)));
+    imports.entries[0].preview_generation += 1;
+    assert_eq!(imports.anchor_size(), None, "reloaded: the old size is not used");
+}
+
+/// `local_model` is the instance chosen in the list: with two instances of
+/// one model, the second gives the anchor its own size and the hologram
+/// that model's mesh.
+#[test]
+fn a_preview_anchor_follows_the_instance_chosen() {
+    let (world, _, _) = fixture();
+    let mut imports = armed_preview(&world);
+    imports.open = true;
+    let mesh = uuid::Uuid::from_u128(7);
+    let entry = &mut imports.entries[0];
+    entry.local_mesh_ids = vec![mesh];
+    entry.local_model = 1;
+    entry.local_scene = false;
+    let Some(crate::imports::Source::Mesh(draft)) = &mut entry.source else {
+        panic!("mesh")
+    };
+    let scene = std::sync::Arc::make_mut(&mut draft.scene);
+    scene.instances.truncate(1);
+    scene.instances[0].model = 0;
+    let mut second = scene.instances[0].clone();
+    second.transform = glam::Mat4::from_scale(Vec3::new(2.0, 3.0, 4.0));
+    scene.instances.push(second);
+    let scale = draft.options.scale;
+    assert_eq!(
+        imports.anchor_size(),
+        Some(Vec3::new(2.0, 3.0, 4.0) * scale),
+        "the second instance's size"
+    );
+    assert_eq!(imports.anchor_mesh(), Some(mesh), "its model's mesh");
+}
+
+/// A Create placed where a given-up anchor's prim could stand, of its
+/// size, takes no look nor place: either prim may answer either request.
+/// One of another size is told apart by its size and keeps both.
+#[test]
+fn a_create_beside_a_given_up_preview_takes_no_look_of_its_own() {
+    let (mut world, mut tool, settings) = fixture();
+    let point = anchor_point(&world);
+    let size = Vec3::new(0.3, 0.4, 0.5);
+    let mut imports = armed_preview(&world);
+    let now = std::time::Instant::now();
+    assert!(imports.send_anchor(&mut tool, &mut world, &settings, Some(size), point, None, (0.0, 0.0), now));
+    let region = world.objects.get(object(&world, 99610)).unwrap().key.region;
+    let pose = Some((region, Vec3::ONE, glam::Quat::IDENTITY));
+    tool.expect_new_defaults(pose);
+    tool.note_placed(size, point + Vec3::X);
+    let last = tool.new_asked.back().unwrap();
+    assert!(last.no_defaults && last.pose.is_none(), "ambiguous: nothing of its own");
+    tool.expect_new_defaults(pose);
+    tool.note_placed(Vec3::splat(2.0), point + Vec3::X);
+    let last = tool.new_asked.back().unwrap();
+    assert!(!last.no_defaults && last.pose.is_some(), "another size: its look and place");
 }

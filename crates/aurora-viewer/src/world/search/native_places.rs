@@ -1,0 +1,612 @@
+//! Main-grid Places queries use the service's own sort and page order.
+use super::{Key, List, Row, RowIcon, Search, Status, Tab, Value, web_places};
+use aurora_net::search::{AgentAccess, PLACE_CATEGORY_ANY, Ratings};
+use tokio::{runtime::Handle, sync::oneshot, task::AbortHandle};
+use uuid::Uuid;
+use web_places::{Client, Kind, Maturity, Page, Request, Sort};
+
+#[derive(Clone)]
+struct Query {
+    text: String,
+    category: &'static str,
+    maturity: Maturity,
+}
+
+struct Pending {
+    query: Query,
+    sort: Sort,
+    page: usize,
+}
+
+type Answer = Result<Page, &'static str>;
+
+struct Flight {
+    rx: oneshot::Receiver<Answer>,
+    abort: AbortHandle,
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.abort.abort();
+    }
+}
+
+pub(super) struct State {
+    session: Option<Uuid>,
+    client: Option<Client>,
+    has_cookie: bool,
+    query: Option<Query>,
+    directory: Option<Result<aurora_net::search::DirQuery, aurora_net::search::QueryError>>,
+    sort: Sort,
+    next: Option<usize>,
+    pending: Option<Pending>,
+    flight: Option<Flight>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            session: None,
+            client: None,
+            has_cookie: false,
+            query: None,
+            directory: None,
+            sort: Sort::Relevance,
+            next: None,
+            pending: None,
+            flight: None,
+        }
+    }
+}
+
+impl State {
+    pub(super) fn enabled(&self) -> bool {
+        self.session.is_some()
+    }
+}
+
+fn category_parameter(category: i8) -> Option<&'static str> {
+    Some(match category {
+        PLACE_CATEGORY_ANY => "",
+        1 => "linden",
+        3 => "arts",
+        4 => "store",
+        5 => "educational",
+        6 => "game",
+        7 => "gather",
+        8 => "newcomer",
+        9 => "park",
+        10 => "home",
+        11 => "shopping",
+        13 => "other",
+        _ => return None,
+    })
+}
+
+fn maturity(ratings: Ratings, access: AgentAccess) -> Option<Maturity> {
+    match (
+        ratings.pg,
+        ratings.mature && access.can_access_mature(),
+        ratings.adult && access.can_access_adult(),
+    ) {
+        (true, false, false) => Some(Maturity::General),
+        (true, true, false) => Some(Maturity::GeneralModerate),
+        (true, true, true) => Some(Maturity::All),
+        (false, false, true) => Some(Maturity::Adult),
+        _ => None,
+    }
+}
+
+impl Search {
+    pub fn web_places_enabled(&self) -> bool {
+        self.web.enabled()
+    }
+
+    pub fn web_places_sort(&self) -> Sort {
+        self.web.sort
+    }
+
+    pub fn web_places_fell_back(&self) -> bool {
+        self.list(Tab::Places).is_some_and(|list| list.web_fallback)
+    }
+
+    pub fn set_web_places_session(&mut self, session: Option<Uuid>) {
+        if self.web.session == session {
+            return;
+        }
+        self.web = State {
+            session,
+            ..State::default()
+        };
+        self.lists[Tab::Places.list_index().unwrap()] = List::new(Tab::Places);
+        self.out.retain(|command| {
+            !matches!(
+                command,
+                aurora_net::NetCommand::DirQuery {
+                    query: aurora_net::search::DirQuery::Places { .. },
+                    ..
+                }
+            )
+        });
+    }
+
+    pub fn sort_web_places(&mut self, sort: Sort) {
+        if !self.web.enabled() || self.web_places_fell_back() || self.web.sort == sort {
+            return;
+        }
+        self.web.sort = sort;
+        if self.web.query.is_some() {
+            self.begin_web_page(1);
+        }
+    }
+
+    pub fn sort_web_column(&mut self, column: usize) {
+        // A list that fell back is a directory list: its headers sort the
+        // page in the viewer, as on the grids without the web search.
+        if self.web_places_fell_back() {
+            if let Some(list) = self.list_mut(Tab::Places) {
+                list.sort_by(column);
+            }
+            return;
+        }
+        let sort = match (column, self.web.sort) {
+            (0, Sort::NameAscending) => Sort::NameDescending,
+            (0, _) => Sort::NameAscending,
+            (1, _) => Sort::TrafficDescending,
+            _ => return,
+        };
+        self.sort_web_places(sort);
+    }
+
+    pub(super) fn find_web_places(&mut self, text: &str, ratings: Ratings, category: i8, access: AgentAccess) {
+        self.web.query = None;
+        self.web.directory = None;
+        self.web.pending = None;
+        self.web.flight = None;
+        self.web.next = None;
+        let list = &mut self.lists[Tab::Places.list_index().unwrap()];
+        *list = List::new(Tab::Places);
+        list.text = text.trim().to_owned();
+        list.web_page = Some(1);
+        if list.text.is_empty() {
+            list.status = Status::NoQuery;
+            return;
+        }
+        if !ratings.any() {
+            list.status = Status::NoContent;
+            return;
+        }
+        self.web.directory = Some(aurora_net::search::places_query(text, ratings, category, access));
+        let Some(maturity) = maturity(ratings, access) else {
+            self.fallback_web_places();
+            return;
+        };
+        let Some(category) = category_parameter(category) else {
+            self.fallback_web_places();
+            return;
+        };
+        self.web.query = Some(Query {
+            text: list.text.clone(),
+            category,
+            maturity,
+        });
+        self.begin_web_page(1);
+    }
+
+    /// Use the original directory request, not a widened web filter. The
+    /// directory's pages have a different size, so start at its first page.
+    fn fallback_web_places(&mut self) {
+        let Some(query) = self.web.directory.take() else {
+            return;
+        };
+        self.web.query = None;
+        self.web.pending = None;
+        self.web.flight = None;
+        self.web.next = None;
+        let list = &mut self.lists[Tab::Places.list_index().unwrap()];
+        let text = std::mem::take(&mut list.text);
+        *list = List::new(Tab::Places);
+        list.text = text;
+        match query {
+            Ok(query) => {
+                list.web_fallback = true;
+                list.sort = Some((1, true));
+                self.out.push(list.begin(query));
+            }
+            Err(error) => list.refuse(error),
+        }
+    }
+
+    fn begin_web_page(&mut self, page: usize) {
+        let Some(query) = self.web.query.clone() else {
+            return;
+        };
+        self.web.flight = None;
+        self.web.next = None;
+        self.web.pending = Some(Pending {
+            query: query.clone(),
+            sort: self.web.sort,
+            page,
+        });
+        let list = &mut self.lists[Tab::Places.list_index().unwrap()];
+        *list = List::new(Tab::Places);
+        list.text = query.text;
+        list.web_page = Some(page);
+        list.sort = match self.web.sort {
+            Sort::Relevance => None,
+            Sort::NameAscending => Some((0, false)),
+            Sort::NameDescending => Some((0, true)),
+            Sort::TrafficDescending => Some((1, true)),
+        };
+        list.status = Status::Searching;
+    }
+
+    pub(super) fn turn_web_page(&mut self, forward: bool) {
+        let list = &self.lists[Tab::Places.list_index().unwrap()];
+        if list.status == Status::Searching {
+            return;
+        }
+        let target = if forward {
+            self.web.next
+        } else {
+            list.web_page.filter(|p| *p > 1).map(|p| p - 1)
+        };
+        if let Some(page) = target {
+            self.begin_web_page(page);
+        }
+    }
+
+    /// Called on the UI thread; HTTP and HTML parsing run on the network runtime.
+    pub fn poll_web_places(&mut self, runtime: &Handle, cookie: Option<&aurora_media::Cookie>) {
+        if let Some(pending) = self.web.pending.take() {
+            if self.web.client.is_none() || (cookie.is_some() && !self.web.has_cookie) {
+                match Client::new(super::SearchGrid::Main, self.web.session, cookie) {
+                    Ok(client) => {
+                        self.web.client = Some(client);
+                        self.web.has_cookie = cookie.is_some();
+                    }
+                    Err(_) => {
+                        self.finish_web_page(Err("client"));
+                        return;
+                    }
+                }
+            }
+            let client = self.web.client.as_ref().unwrap().clone();
+            let (tx, rx) = oneshot::channel();
+            let task = runtime.spawn(async move {
+                let answer = client
+                    .fetch(&Request {
+                        query: &pending.query.text,
+                        category: pending.query.category,
+                        maturity: pending.query.maturity,
+                        sort: pending.sort,
+                        page: pending.page,
+                    })
+                    .await;
+                let _ = tx.send(answer);
+            });
+            self.web.flight = Some(Flight {
+                rx,
+                abort: task.abort_handle(),
+            });
+        }
+        let answer = match self.web.flight.as_mut().map(|f| f.rx.try_recv()) {
+            Some(Ok(answer)) => answer,
+            Some(Err(oneshot::error::TryRecvError::Closed)) => Err("request cancelled"),
+            _ => return,
+        };
+        self.web.flight = None;
+        self.finish_web_page(answer);
+    }
+
+    fn finish_web_page(&mut self, answer: Answer) {
+        let list = &mut self.lists[Tab::Places.list_index().unwrap()];
+        let Ok(page) = answer else {
+            self.fallback_web_places();
+            return;
+        };
+        let current = list.page();
+        if page.next.is_some_and(|next| current.checked_add(1) != Some(next)) {
+            self.fallback_web_places();
+            return;
+        }
+        self.web.next = page.next;
+        list.has_next = page.next.is_some();
+        list.web_total = Some(page.total);
+        for place in page.places {
+            let key = match place.kind {
+                Kind::Parcel => Key::Id(place.id),
+                Kind::Region => Key::Region(place.id),
+            };
+            list.rows.push(Row {
+                key,
+                name: place.name.clone(),
+                icon: RowIcon::Place,
+                values: vec![place.traffic.and_then(|n| i64::try_from(n).ok()).map_or(Value::None, Value::Int)],
+            });
+            list.web_results.insert(key, place);
+        }
+        list.status = if list.rows.is_empty() {
+            Status::NotFound(list.text.clone())
+        } else {
+            Status::Found
+        };
+        if let Some(key) = list.rows.first().map(|row| row.key) {
+            self.select(Tab::Places, key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use web_places::Place;
+
+    #[test]
+    fn web_places_server_order_and_page_changes() {
+        let mut search = Search::default();
+        search.set_web_places_session(Some(Uuid::from_u128(1)));
+        search.find_web_places("example", Ratings::default(), PLACE_CATEGORY_ANY, AgentAccess::default());
+        let place = |id, name: &str, kind| Place {
+            id: Uuid::from_u128(id),
+            index: id as usize,
+            kind,
+            name: name.to_owned(),
+            description: None,
+            teleport: "secondlife:///app/teleport/Example/1/2/3".into(),
+            traffic: Some(id as u64),
+            maturity: 'g',
+        };
+        search.web.pending = None;
+        search.finish_web_page(Ok(Page {
+            total: 21,
+            next: Some(2),
+            places: vec![place(2, "Z", Kind::Region), place(3, "A", Kind::Parcel)],
+        }));
+        let list = search.list(Tab::Places).unwrap();
+        assert_eq!(list.sorted()[0].name, "Z");
+        assert_eq!(list.selected, Some(Key::Region(Uuid::from_u128(2))));
+        assert!(search.take_commands().is_empty());
+        search.turn_page(Tab::Places, true);
+        assert_eq!(search.web.pending.as_ref().unwrap().page, 2);
+        search.sort_web_places(Sort::NameAscending);
+        let pending = search.web.pending.as_ref().unwrap();
+        assert_eq!(pending.page, 1);
+        assert_eq!(pending.sort, Sort::NameAscending);
+        assert!(search.list(Tab::Places).unwrap().rows.is_empty());
+        search.set_web_places_session(None);
+        assert!(search.web.pending.is_none());
+        assert!(!search.web_places_enabled());
+    }
+
+    #[test]
+    fn web_places_traffic_header_keeps_descending_order() {
+        let mut search = Search::default();
+        search.set_web_places_session(Some(Uuid::from_u128(1)));
+        search.find_web_places("example", Ratings::default(), PLACE_CATEGORY_ANY, AgentAccess::default());
+        assert_eq!(search.web_places_sort(), Sort::Relevance);
+        search.sort_web_column(1);
+        assert_eq!(search.web.pending.as_ref().unwrap().sort, Sort::TrafficDescending);
+        search.sort_web_column(1);
+        assert_eq!(search.web_places_sort(), Sort::TrafficDescending);
+        search.sort_web_places(Sort::Relevance);
+        assert_eq!(search.web.pending.as_ref().unwrap().sort, Sort::Relevance);
+    }
+
+    const ACCESS: AgentAccess = AgentAccess { max: 42, preferred: 42 };
+
+    fn find_places(search: &mut Search, ratings: Ratings, category: i8) {
+        search.find(
+            super::super::Request::Places {
+                text: "example store".into(),
+                ratings,
+                category,
+            },
+            ACCESS,
+            std::time::Instant::now(),
+        );
+    }
+
+    fn directory_command(search: &mut Search, ratings: Ratings, category: i8, offset: i32) -> Uuid {
+        let expected = aurora_net::search::places_query("example store", ratings, category, ACCESS).unwrap();
+        let commands = search.take_commands();
+        let mut queries = commands.into_iter().filter_map(|command| match command {
+            aurora_net::NetCommand::DirQuery { id, start, query } => Some((id, start, query)),
+            _ => None,
+        });
+        let (id, start, query) = queries.next().expect("directory request");
+        assert!(queries.next().is_none());
+        assert_eq!(start, offset);
+        assert_eq!(query, expected);
+        let list = search.list(Tab::Places).unwrap();
+        assert!(list.web_fallback);
+        assert_eq!(list.web_page, None);
+        assert_eq!(list.web_total, None);
+        assert!(list.web_results.is_empty());
+        assert_eq!(list.sort, Some((1, true)));
+        assert_eq!(list.status, Status::Searching);
+        assert!(search.web.pending.is_none());
+        assert!(search.web.flight.is_none());
+        assert!(search.web.query.is_none());
+        id
+    }
+
+    fn directory_reply(search: &mut Search, id: Uuid, count: usize) {
+        let rows = (0..count)
+            .map(|i| aurora_net::search::PlaceRow {
+                parcel: Uuid::from_u128(100 + i as u128),
+                name: format!("Example {i}"),
+                for_sale: false,
+                auction: false,
+                dwell: (count - i) as f32,
+            })
+            .collect();
+        search.apply_reply(&aurora_net::search::DirReply {
+            query_id: id,
+            status: None,
+            rows: aurora_net::search::DirRows::Places(rows),
+        });
+        let list = search.list(Tab::Places).unwrap();
+        assert_eq!(list.status, Status::Found);
+        assert!(list.web_fallback);
+        assert_eq!(list.rows.len(), count.min(aurora_net::search::RESULT_PAGE_SIZE));
+        assert_eq!(list.sorted()[0].name, "Example 0");
+        assert_eq!(list.selected, Some(Key::Id(Uuid::from_u128(100))));
+    }
+
+    #[test]
+    fn web_places_fetch_and_parse_failures_use_the_original_directory_query() {
+        let ratings = Ratings {
+            pg: true,
+            mature: true,
+            adult: true,
+        };
+        for answer in [Err("Places HTTP request failed"), web_places::parse("<html>Unexpected page</html>")] {
+            assert!(answer.is_err());
+            let mut search = Search::default();
+            search.set_web_places_session(Some(Uuid::from_u128(1)));
+            find_places(&mut search, ratings, 4);
+            assert!(search.take_commands().is_empty());
+            search.finish_web_page(answer);
+            let id = directory_command(&mut search, ratings, 4, 0);
+            directory_reply(&mut search, id, 2);
+        }
+    }
+
+    #[test]
+    fn web_places_unsupported_filters_use_the_original_directory_query() {
+        let ratings = [
+            Ratings {
+                pg: false,
+                mature: true,
+                adult: false,
+            },
+            Ratings {
+                pg: true,
+                mature: false,
+                adult: true,
+            },
+            Ratings {
+                pg: false,
+                mature: true,
+                adult: true,
+            },
+        ];
+        let cases = ratings
+            .into_iter()
+            .map(|r| (r, 4))
+            .chain([2, 12, 14].map(|c| (Ratings::default(), c)));
+        for (ratings, category) in cases {
+            let mut search = Search::default();
+            search.set_web_places_session(Some(Uuid::from_u128(1)));
+            find_places(&mut search, ratings, category);
+            let id = directory_command(&mut search, ratings, category, 0);
+            directory_reply(&mut search, id, 2);
+        }
+    }
+
+    #[test]
+    fn web_places_fallback_pages_stay_on_the_directory_until_a_new_search() {
+        let mut search = Search::default();
+        let ratings = Ratings::default();
+        let category = 4;
+        let page_size = aurora_net::search::RESULT_PAGE_SIZE;
+        search.set_web_places_session(Some(Uuid::from_u128(1)));
+        find_places(&mut search, ratings, category);
+        search.begin_web_page(3);
+        search.finish_web_page(Err("Places HTTP request failed"));
+        let id = directory_command(&mut search, ratings, category, 0);
+        directory_reply(&mut search, id, page_size + 1);
+        assert!(search.list(Tab::Places).unwrap().has_next);
+        search.sort_web_places(Sort::NameAscending);
+        search.turn_page(Tab::Places, true);
+        let id = directory_command(&mut search, ratings, category, page_size as i32);
+        directory_reply(&mut search, id, 2);
+        assert_eq!(search.list(Tab::Places).unwrap().page(), 2);
+        assert!(search.list(Tab::Places).unwrap().has_back());
+        search.turn_page(Tab::Places, false);
+        let id = directory_command(&mut search, ratings, category, 0);
+        directory_reply(&mut search, id, page_size + 1);
+        assert_eq!(search.list(Tab::Places).unwrap().page(), 1);
+        search.take_commands();
+        find_places(&mut search, ratings, category);
+        assert!(!search.web_places_fell_back());
+        assert!(search.web.pending.is_some());
+        assert_eq!(search.web_places_sort(), Sort::Relevance);
+        assert!(search.take_commands().is_empty());
+        // A late directory reply from the previous search cannot replace the web list.
+        search.apply_reply(&aurora_net::search::DirReply {
+            query_id: id,
+            status: None,
+            rows: aurora_net::search::DirRows::Places(Vec::new()),
+        });
+        assert_eq!(search.list(Tab::Places).unwrap().status, Status::Searching);
+    }
+
+    #[test]
+    fn web_places_fallback_headers_sort_the_page_like_a_directory_list() {
+        let mut search = Search::default();
+        let ratings = Ratings {
+            pg: false,
+            mature: true,
+            adult: false,
+        };
+        search.set_web_places_session(Some(Uuid::from_u128(1)));
+        find_places(&mut search, ratings, 4);
+        let id = directory_command(&mut search, ratings, 4, 0);
+        directory_reply(&mut search, id, 3);
+        // the selected row asked for its parcel
+        search.take_commands();
+        let names = |search: &Search| -> Vec<String> {
+            let list = search.list(Tab::Places).unwrap();
+            list.sorted().iter().map(|row| row.name.clone()).collect()
+        };
+        assert_eq!(names(&search), ["Example 0", "Example 1", "Example 2"]);
+        // the traffic header reverses the order, the name header sorts by name
+        for (column, sort, first) in [
+            (1, (1, false), "Example 2"),
+            (0, (0, false), "Example 0"),
+            (0, (0, true), "Example 2"),
+            (1, (1, false), "Example 2"),
+            (1, (1, true), "Example 0"),
+        ] {
+            search.sort_web_column(column);
+            assert_eq!(search.list(Tab::Places).unwrap().sort, Some(sort));
+            assert_eq!(names(&search)[0], first);
+        }
+        // nothing is asked again: the page is sorted in the viewer
+        assert!(search.take_commands().is_empty());
+        assert!(search.web.pending.is_none());
+        assert!(search.web_places_fell_back());
+        assert_eq!(search.web_places_sort(), Sort::Relevance);
+    }
+
+    #[test]
+    fn web_places_never_expands_requested_maturity_or_category() {
+        let access = AgentAccess { max: 42, preferred: 42 };
+        assert_eq!(
+            maturity(
+                Ratings {
+                    pg: false,
+                    mature: true,
+                    adult: false
+                },
+                access
+            ),
+            None
+        );
+        assert_eq!(
+            maturity(
+                Ratings {
+                    pg: true,
+                    mature: true,
+                    adult: true
+                },
+                access
+            ),
+            Some(Maturity::All)
+        );
+        assert_eq!(category_parameter(4), Some("store"));
+        assert_eq!(category_parameter(14), None);
+    }
+}

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Versioned scene presentation only. Native transfers and the inventory's
 //! COPY-aware picker follow LLPreviewNotecard's load/save cycle; no picked
 //! identities, coordinates or executable commands belong in the document.
@@ -194,7 +205,7 @@ impl State {
             let modal = widgets::Modal::new(egui::Id::unique("scene-menu-notecard-export")).show(ctx, |ui| {
                 ui.set_width(380.0);
                 ui.label(egui::RichText::new(aurora_i18n::tr!("inventory-menu-export-notecard")).color(p.violet_light));
-                ui.label(aurora_i18n::tr!("scene-menu-notecard-help"));
+                crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("scene-menu-notecard-help"));
                 ui.label(aurora_i18n::tr!("common-name-2"));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.name)
@@ -225,7 +236,10 @@ impl State {
             let pending = self.saving.is_some() || self.loading.is_some();
             let modal = widgets::Modal::new(egui::Id::unique("scene-menu-notecard-result")).show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(self.message.clone().unwrap_or_else(|| aurora_i18n::tr!("common-loading").into()));
+                crate::ui::widgets::dialog_text(
+                    ui,
+                    self.message.clone().unwrap_or_else(|| aurora_i18n::tr!("common-loading").into()),
+                );
                 if pending {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }

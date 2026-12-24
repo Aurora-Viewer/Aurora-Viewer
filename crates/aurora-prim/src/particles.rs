@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/lldatapacker.cpp, llmessage/lldatapacker.h,
+//   llmessage/llpartdata.cpp, llmessage/llpartdata.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerpartsim.cpp, newview/llviewerpartsim.h,
+//   newview/llviewerpartsource.cpp, newview/llvopartgroup.cpp,
+//   newview/llvopartgroup.h, newview/llworld.cpp, newview/llworld.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Second Life particle systems: wire-format parsing (`PSBlock`) and CPU
 //! simulation of the particles emitted by one scripted source.
 //!
@@ -6,7 +22,11 @@
 //! - `llmessage/llpartdata.{h,cpp}` (`LLPartData`, `LLPartSysData` unpacking),
 //! - `newview/llviewerpartsource.cpp` (`LLViewerPartSourceScript::update`,
 //!   `LLViewerPartSourceScript::unpackPSS`),
-//! - `newview/llviewerpartsim.cpp` (`LLViewerPartGroup::updateParticles`).
+//! - `newview/llviewerpartsim.cpp` (`LLViewerPartGroup::updateParticles`;
+//!   `LLViewerPartSim::updateSimulation` and `updatePartBurstRate`, how the
+//!   particle limit is shared between the sources: [`ParticleSim`]),
+//! - `newview/llviewerobject.cpp` (`LLViewerObject::unpackParticleSource`:
+//!   a dead source is replaced, its particles stay with it).
 //!
 //! Rendering is out of scope: [`ParticleSource::particles`] exposes everything
 //! a renderer needs (position, size, color, glow, blend funcs, ribbon links).
@@ -412,6 +432,8 @@ pub struct SourceContext {
     /// Uniform wind for [`ParticleSource::update`]. The viewer uses
     /// [`ParticleSource::update_with_wind`] to sample each particle instead.
     pub wind: Vec3,
+    /// How the source's bursts are thinned this frame ([`ParticleSim`]).
+    pub throttle: Throttle,
 }
 
 impl Default for SourceContext {
@@ -422,6 +444,150 @@ impl Default for SourceContext {
             vel: Vec3::ZERO,
             target: None,
             wind: Vec3::ZERO,
+            throttle: Throttle::default(),
+        }
+    }
+}
+
+/// How a source's bursts are thinned this frame, from [`ParticleSim`], and
+/// the camera the distance is measured from. The default keeps every
+/// particle: no limit near, no camera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Throttle {
+    /// LLViewerPartSim::getBurstRate: the share of each burst that is made,
+    /// the same for every source.
+    pub burst_rate: f32,
+    /// LLViewerPartSim::getRefRate (`sParticleAdaptiveRate`): how fast a far
+    /// source loses its particles.
+    pub ref_rate: f32,
+    /// The camera's position and LLViewerCamera::getPixelMeterRatio (pixels
+    /// per metre at 1 m, at the default field of view). `None`: no throttle
+    /// by distance.
+    pub camera: Option<(Vec3, f32)>,
+    /// Aurora's second camera, while its window shows our avatar, as
+    /// `camera`: its own picture's height and field of view. It draws the
+    /// same particles, so a source keeps what the more generous of the two
+    /// views allows (the Second Life viewer has only one camera).
+    pub second: Option<(Vec3, f32)>,
+}
+
+impl Default for Throttle {
+    fn default() -> Self {
+        Self {
+            burst_rate: 1.0,
+            ref_rate: ParticleSim::START_ADAPTIVE_RATE,
+            camera: None,
+            second: None,
+        }
+    }
+}
+
+/// The particle limit shared between every source, as LLViewerPartSim shares
+/// it (updateSimulation and updatePartBurstRate,
+/// indra/newview/llviewerpartsim.cpp, originally LGPL 2.1; the same in
+/// Firestorm and Alchemy). The sources are walked from a random one, in a
+/// random direction, so that none always gets the free places first; and as
+/// the count nears the limit, every source makes the same share of its
+/// bursts, the far ones less. Without it, a busy place gave the limit to the
+/// same emitters frame after frame, and an aura or a tip jar's hearts could
+/// get nothing at all (#4558).
+#[derive(Debug, Clone)]
+pub struct ParticleSim {
+    burst_rate: f32,
+    adaptive_rate: f32,
+    frame: u32,
+    rng: Rng,
+}
+
+impl Default for ParticleSim {
+    fn default() -> Self {
+        Self::new(0x5041_5254_5349_4d00)
+    }
+}
+
+impl ParticleSim {
+    /// `sParticleBurstRate`'s start value.
+    pub const START_BURST_RATE: f32 = 0.5;
+    /// `sParticleAdaptiveRate`'s start value.
+    pub const START_ADAPTIVE_RATE: f32 = 0.0625;
+
+    pub fn new(seed: u64) -> Self {
+        Self {
+            burst_rate: Self::START_BURST_RATE,
+            adaptive_rate: Self::START_ADAPTIVE_RATE,
+            frame: 0,
+            rng: Rng::new(seed),
+        }
+    }
+
+    /// This frame's walk over `count` sources, each index once: from a
+    /// random one, forward or backward at random (the start of
+    /// LLViewerPartSim::updateSimulation).
+    pub fn walk(&mut self, count: usize) -> impl Iterator<Item = usize> + use<> {
+        let start = ((self.rng.frand() * count as f32) as usize).min(count.saturating_sub(1));
+        let back = self.rng.frand() > 0.5;
+        (0..count).map(move |k| if back { (start + count - k) % count } else { (start + k) % count })
+    }
+
+    /// What the sources read this frame.
+    pub fn throttle(&self, camera: Option<(Vec3, f32)>, second: Option<(Vec3, f32)>) -> Throttle {
+        Throttle {
+            burst_rate: self.burst_rate,
+            ref_rate: self.adaptive_rate,
+            camera,
+            second,
+        }
+    }
+
+    pub fn burst_rate(&self) -> f32 {
+        self.burst_rate
+    }
+
+    pub fn adaptive_rate(&self) -> f32 {
+        self.adaptive_rate
+    }
+
+    /// The end of LLViewerPartSim::updateSimulation, once a frame, with the
+    /// particles then alive and the limit: every 16th frame, the adaptive
+    /// rate doubles near the limit and halves well under it, and the share
+    /// of the bursts moves halfway towards the one that keeps the count at
+    /// 90 % of the limit (updatePartBurstRate).
+    ///
+    /// One difference: updatePartBurstRate sets the share to zero once
+    /// 8 192 particles are alive (MAX_PART_COUNT), and from there it climbs
+    /// back by a ten-millionth, then a few hundredths, every 16 frames:
+    /// nearly every particle of the place went out for the lifetime of the
+    /// last ones and a few seconds more. Its default limit (4 096) rarely
+    /// meets it; Aurora's highest presets set 8 192, where a busy place met
+    /// it again and again. The share follows the same rule there as below
+    /// it, and the budget the sources share (`max` less the particles
+    /// alive) is what never lets the count pass the limit.
+    pub fn end_frame(&mut self, count: usize, max: usize) {
+        let frame = self.frame;
+        self.frame = self.frame.wrapping_add(1);
+        if !frame.is_multiple_of(16) {
+            return;
+        }
+        let (count_f, max_f) = (count as f32, max as f32);
+        if count_f > max_f * 0.875 && self.adaptive_rate < 2.0 {
+            self.adaptive_rate *= 2.0;
+        } else if count_f < max_f * 0.5 && self.adaptive_rate > 0.031_25 {
+            self.adaptive_rate *= 0.5;
+        }
+        if count > 0 {
+            if self.burst_rate > 0.000_000_1 {
+                // the particles the sources would make at a full share
+                let total = count_f / self.burst_rate;
+                let new_rate = (0.9 * max_f / total).clamp(0.0, 1.0);
+                let threshold = (0.1 * new_rate.max(self.burst_rate)).min(0.1);
+                let delta = (new_rate - self.burst_rate).clamp(-threshold, threshold);
+                self.burst_rate = (self.burst_rate + 0.5 * delta).clamp(0.0, 1.0);
+            } else {
+                self.burst_rate += 0.000_000_1;
+            }
+        } else {
+            // no clamp, as LL: the next frame with particles brings it back
+            self.burst_rate += 0.001_25;
         }
     }
 }
@@ -429,11 +595,14 @@ impl Default for SourceContext {
 /// One live particle (`LLViewerPart`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Particle {
+    /// Image at emission time. Later changes apply only to new particles.
+    pub texture: Uuid,
     pub pos: Vec3,
     /// Ribbons: position of the neighbouring segment end towards the source
     /// (LL's `mParent`, the next-newer particle of the chain); the source
-    /// position for the newest particle; own `pos` when there is no
-    /// neighbour or the particle is not a ribbon.
+    /// position for the newest particle of a source that still emits; own
+    /// `pos` when there is no neighbour (the source stopped, or was
+    /// replaced by a restart) or the particle is not a ribbon.
     pub prev_pos: Vec3,
     pub vel: Vec3,
     pub accel: Vec3,
@@ -541,12 +710,60 @@ fn quantize_glow(g: f32) -> f32 {
 /// `LLViewerPartSim::put` rejects particles beyond this squared distance.
 const MAX_PART_POS_MAG2: f32 = 1_000_000.0 * 1_000_000.0;
 
+/// What the particles of an earlier life of a source still read from it.
+/// LLViewerObject::unpackParticleSource (indra/newview/llviewerobject.cpp,
+/// originally LGPL 2.1) replaces a dead source with a new
+/// LLViewerPartSourceScript, and the particles of the dead one keep their
+/// pointer to it (LLViewerPart::mPartSourcep): its place and its target no
+/// longer move, and its object is gone (LLViewerPartSourceScript::setDead,
+/// indra/newview/llviewerpartsource.cpp).
+#[derive(Debug, Clone, Copy)]
+struct PastLife {
+    /// Its particles still alive. The lives come in order in `particles`,
+    /// the oldest first, before the particles of the current life.
+    count: usize,
+    pos: Vec3,
+    target_pos: Vec3,
+}
+
+/// Names the life of each particle, walked in order: its place in `past`, or
+/// `None` for the current life. A life's count is read as the walk enters
+/// it, so the caller may take away the particles already walked.
+struct LifeWalk {
+    life: usize,
+    left: usize,
+}
+
+impl LifeWalk {
+    fn new(past: &[PastLife]) -> Self {
+        Self {
+            life: 0,
+            left: past.first().map_or(0, |l| l.count),
+        }
+    }
+
+    fn step(&mut self, past: &[PastLife]) -> Option<usize> {
+        while self.left == 0 && self.life < past.len() {
+            self.life += 1;
+            self.left = past.get(self.life).map_or(0, |l| l.count);
+        }
+        if self.life < past.len() {
+            self.left -= 1;
+            Some(self.life)
+        } else {
+            None
+        }
+    }
+}
+
 /// A scripted particle source and its live particles
 /// (`LLViewerPartSourceScript` + the particles it owns).
 #[derive(Debug, Clone)]
 pub struct ParticleSource {
     data: PartSysData,
     particles: Vec<Particle>,
+    /// The earlier lives of the source that still have particles out.
+    past: Vec<PastLife>,
     rng: Rng,
     /// Emission-axis rotation accumulated from `angular_velocity`.
     rotation: Quat,
@@ -569,6 +786,7 @@ impl ParticleSource {
         Self {
             data,
             particles: Vec::new(),
+            past: Vec::new(),
             rng: Rng::new(seed),
             rotation: Quat::IDENTITY,
             last_update_time: 0.0,
@@ -588,9 +806,19 @@ impl ParticleSource {
     /// Like LL, the source clock restarts when the new system has a max age
     /// and its max age or start age changed. A source that was dead (expired
     /// or [`stop`](Self::stop)ped) is restarted as a fresh one, as LL
-    /// replaces a dead source with a new `LLViewerPartSourceScript`.
+    /// replaces a dead source with a new `LLViewerPartSourceScript`
+    /// (LLViewerObject::unpackParticleSource): the particles already out
+    /// stay with the dead one, where it was left ([`PastLife`]).
     pub fn set_data(&mut self, data: PartSysData) {
         if self.source_dead {
+            let count = self.particles.len().saturating_sub(self.earlier());
+            if count > 0 {
+                self.past.push(PastLife {
+                    count,
+                    pos: self.pos,
+                    target_pos: self.target_pos,
+                });
+            }
             self.source_dead = false;
             self.last_update_time = 0.0;
             self.last_part_time = 0.0;
@@ -612,7 +840,65 @@ impl ParticleSource {
     /// Remove every live particle at once (e.g. owner muted).
     pub fn clear_particles(&mut self) {
         self.particles.clear();
+        self.past.clear();
         self.has_last_part = false;
+    }
+
+    /// How many particles, the first of `particles`, are of earlier lives.
+    fn earlier(&self) -> usize {
+        self.past.iter().map(|l| l.count).sum()
+    }
+
+    /// The origin of the positions moved: the source and its particles keep
+    /// their place in the world. Port of LLViewerPartSim::shift and
+    /// LLViewerPartGroup::shift (indra/newview/llviewerpartsim.cpp,
+    /// originally LGPL 2.1), called by LLWorld::shiftRegions.
+    pub fn shift(&mut self, offset: Vec3) {
+        self.pos += offset;
+        self.target_pos += offset;
+        for l in &mut self.past {
+            l.pos += offset;
+            l.target_pos += offset;
+        }
+        for p in &mut self.particles {
+            p.pos += offset;
+            p.prev_pos += offset;
+        }
+    }
+
+    /// The particles `gone` names by their place leave at once, a ribbon's
+    /// chain patched as when they expire (`update_particles`): those of a
+    /// region that left the world (LLViewerPartSim::cleanupRegion,
+    /// indra/newview/llviewerpartsim.cpp).
+    pub fn remove_particles(&mut self, gone: impl Fn(Vec3) -> bool) {
+        let n = self.particles.len();
+        let mut w = 0;
+        let mut removed_prev: Option<bool> = None;
+        let mut walk = LifeWalk::new(&self.past);
+        for r in 0..n {
+            let mut p = self.particles[r];
+            let life = walk.step(&self.past);
+            if let Some(c) = removed_prev
+                && p.chained
+            {
+                p.chained = c;
+            }
+            if gone(p.pos) {
+                removed_prev = Some(p.chained);
+                if let Some(l) = life.and_then(|l| self.past.get_mut(l)) {
+                    l.count = l.count.saturating_sub(1);
+                }
+                if r + 1 == n {
+                    self.has_last_part = false;
+                }
+            } else {
+                self.particles[w] = p;
+                w += 1;
+                removed_prev = None;
+            }
+        }
+        self.particles.truncate(w);
+        self.past.retain(|l| l.count > 0);
     }
 
     /// Advance by `dt` seconds (clamped to [`MAX_PARTICLE_DT`] like
@@ -711,9 +997,21 @@ impl ParticleSource {
                 break;
             }
 
+            let Some(limited_rate) = self.distance_throttle(&ctx.throttle) else {
+                self.last_part_time = self.last_update_time;
+                break;
+            };
+            // the share of the burst left out: the same for every source,
+            // more for a far one
+            let skip = (1.0 - ctx.throttle.burst_rate).max(limited_rate);
             for _ in 0..self.data.burst_part_count {
                 if *budget == 0 {
                     break;
+                }
+                // (no draw when nothing is left out: the same particles as
+                // before the throttle, for the same seed)
+                if skip > 0.0 && self.rng.frand() < skip {
+                    continue;
                 }
                 if self.spawn() {
                     *budget -= 1;
@@ -722,6 +1020,45 @@ impl ParticleSource {
 
             self.last_part_time = self.last_update_time;
             dt_update -= burst_rate;
+        }
+    }
+
+    /// The share of a burst a source loses to its distance from the camera
+    /// (`limited_rate` of LLViewerPartSourceScript::update), or `None` when
+    /// the burst is not made at all: its particles would be under a pixel
+    /// even 25 cm from the camera, or would die before a camera coming at
+    /// them could see them. Within `max_dist` of the camera the particles
+    /// cover a pixel or more and lose nothing; beyond it, the faster the
+    /// adaptive rate (the nearer the limit), the more a source loses.
+    /// Aurora's second camera draws the same particles: with it, the view
+    /// that keeps more of the burst decides.
+    fn distance_throttle(&self, throttle: &Throttle) -> Option<f32> {
+        let Some(main) = throttle.camera else {
+            return Some(0.0);
+        };
+        let pd = &self.data.part;
+        let (s, e) = (pd.start_scale, pd.end_scale);
+        // the greatest length the shortest side of a particle is expected
+        // to have
+        let max_short_side = s.x.min(s.y).max(e.x.min(e.y)).max(((s.x + e.x) / 2.0).min((s.y + e.y) / 2.0));
+        let view = |(eye, pixel_meter_ratio): (Vec3, f32)| {
+            let max_dist = max_short_side * pixel_meter_ratio;
+            if max_dist.is_nan() || max_dist < 0.25 {
+                return None;
+            }
+            let beyond = self.pos.distance(eye) - max_dist;
+            if beyond > 0.0 {
+                let travel = throttle.ref_rate.min(1.0);
+                if beyond * travel > pd.max_age - 0.2 {
+                    return None;
+                }
+                return Some(beyond * travel / pd.max_age);
+            }
+            Some(0.0)
+        };
+        match (view(main), throttle.second.and_then(view)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
 
@@ -781,6 +1118,8 @@ impl ParticleSource {
         }
 
         self.particles.push(Particle {
+            // LLViewerPartSourceScript::update passes mImagep to each new part.
+            texture: sd.part_image_id,
             pos,
             prev_pos: pos,
             vel,
@@ -831,15 +1170,21 @@ impl ParticleSource {
     /// Order-preserving in-place compaction keeps the ribbon chain in spawn
     /// order without allocating.
     fn update_particles(&mut self, dt: f32, wind: impl Fn(Vec3) -> Vec3) {
-        let src_pos = self.pos;
-        let target = self.target_pos;
         let n = self.particles.len();
         let mut w = 0;
         // `Some(chained)` when the previous element was removed.
         let mut removed_prev: Option<bool> = None;
+        let mut walk = LifeWalk::new(&self.past);
 
         for r in 0..n {
             let mut p = self.particles[r];
+            // The source the particle reads is its own (mPartSourcep): the
+            // one of an earlier life stays where it was left.
+            let life = walk.step(&self.past);
+            let (src_pos, target) = match life.and_then(|l| self.past.get(l)) {
+                Some(l) => (l.pos, l.target_pos),
+                None => (self.pos, self.target_pos),
+            };
 
             // Patch up holes in the ribbon (~LLViewerPart).
             if let Some(c) = removed_prev
@@ -913,6 +1258,9 @@ impl ParticleSource {
                 removed_prev = None;
             } else {
                 removed_prev = Some(p.chained);
+                if let Some(l) = life.and_then(|l| self.past.get_mut(l)) {
+                    l.count = l.count.saturating_sub(1);
+                }
                 if r + 1 == n {
                     // The newest particle died: next spawn starts a new chain.
                     self.has_last_part = false;
@@ -920,6 +1268,7 @@ impl ParticleSource {
             }
         }
         self.particles.truncate(w);
+        self.past.retain(|l| l.count > 0);
     }
 
     /// Fill the `prev_*` fields from the ribbon chain (what
@@ -929,6 +1278,11 @@ impl ParticleSource {
         let src_alive = !self.source_dead && self.have_pos;
         let src_pos = self.pos;
         let src_axis = self.rot * Vec3::Z;
+        // The newest link of an earlier life has no parent, and its source
+        // has no object any more: "no source object, no parent, nothing to
+        // draw". Run to the restarted source instead, each trail left
+        // behind stretched to wherever the emitter went.
+        let earlier = self.earlier();
         for i in 0..n {
             let parent = self.particles.get(i + 1).filter(|q| q.chained).copied();
             let p = &mut self.particles[i];
@@ -949,7 +1303,7 @@ impl ParticleSource {
                     p.prev_glow = q.glow;
                 }
                 None => {
-                    if src_alive {
+                    if src_alive && i >= earlier {
                         p.prev_pos = src_pos;
                         p.prev_axis = src_axis;
                         p.prev_width = p.start_scale.x;
@@ -1308,6 +1662,20 @@ mod tests {
     }
 
     #[test]
+    fn a_texture_change_only_affects_new_particles() {
+        let mut data = explode_data(1, 5.0);
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+        data.part_image_id = first;
+        let mut source = ParticleSource::new(data, 42);
+        assert!(source.spawn());
+        data.part_image_id = second;
+        source.set_data(data);
+        assert!(source.spawn());
+        assert_eq!(source.particles().iter().map(|p| p.texture).collect::<Vec<_>>(), [first, second]);
+    }
+
+    #[test]
     fn zero_budget_spawns_nothing() {
         let mut src = ParticleSource::new(explode_data(10, 1.0), 7);
         let ctx = SourceContext::default();
@@ -1379,6 +1747,288 @@ mod tests {
         assert_eq!(ps[0].axis, Vec3::ZERO);
     }
 
+    /// A ribbon of a few links, its source moving along X.
+    fn ribbon(links: usize) -> (ParticleSource, SourceContext) {
+        let data = PartSysData {
+            crc: 1,
+            pattern: LL_PART_SRC_PATTERN_DROP,
+            burst_rate: 0.05,
+            burst_part_count: 1,
+            part: PartData {
+                flags: LL_PART_RIBBON_MASK,
+                max_age: 10.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut src = ParticleSource::new(data, 3);
+        let mut budget = usize::MAX;
+        let mut ctx = SourceContext::default();
+        for i in 0..links {
+            ctx.pos = Vec3::new(i as f32, 0.0, 0.0);
+            src.update(0.06, &ctx, &mut budget);
+        }
+        (src, ctx)
+    }
+
+    /// LLViewerPartSim::shift: the origin moved, the particles and their
+    /// source moved with it, and the ribbon goes on from the same place.
+    #[test]
+    fn a_shift_moves_the_particles_and_their_source_together() {
+        let (mut src, mut ctx) = ribbon(6);
+        let before: Vec<(Vec3, Vec3)> = src.particles().iter().map(|p| (p.pos, p.prev_pos)).collect();
+        let offset = Vec3::new(-256.0, 512.0, 0.0);
+        src.shift(offset);
+        for (p, (pos, prev)) in src.particles().iter().zip(&before) {
+            assert_eq!((p.pos, p.prev_pos), (*pos + offset, *prev + offset));
+        }
+        // the source seen at its shifted place: the chain is whole
+        ctx.pos += offset;
+        src.update(0.0, &ctx, &mut 0);
+        let ps = src.particles();
+        for w in ps.windows(2) {
+            assert_eq!(w[0].prev_pos, w[1].pos);
+        }
+        assert_eq!(ps[ps.len() - 1].prev_pos, ctx.pos);
+    }
+
+    /// A source that stopped keeps the place it had (its object went with
+    /// the place left, the usual case at a teleport): the particles that
+    /// follow it or are drawn to its target stay there after a shift, where
+    /// an unmoved source would bring them back around the avatar.
+    #[test]
+    fn a_shift_moves_a_stopped_source_with_what_follows_it() {
+        for flags in [LL_PART_FOLLOW_SRC_MASK, LL_PART_TARGET_POS_MASK, LL_PART_TARGET_LINEAR_MASK] {
+            let data = PartSysData {
+                crc: 1,
+                pattern: LL_PART_SRC_PATTERN_DROP,
+                burst_rate: 0.05,
+                burst_part_count: 1,
+                part: PartData {
+                    flags,
+                    max_age: 10.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let ctx = SourceContext {
+                pos: Vec3::new(10.0, 20.0, 30.0),
+                target: Some(Vec3::new(14.0, 20.0, 31.0)),
+                ..Default::default()
+            };
+            let stopped = || {
+                let mut src = ParticleSource::new(data, 5);
+                let mut budget = usize::MAX;
+                src.update(0.06, &ctx, &mut budget);
+                src.stop();
+                src
+            };
+            let offset = Vec3::new(-256.0, 512.0, 0.0);
+            let (mut stayed, mut shifted) = (stopped(), stopped());
+            assert!(!stayed.particles().is_empty());
+            shifted.shift(offset);
+            for src in [&mut stayed, &mut shifted] {
+                src.update(0.1, &SourceContext::default(), &mut 0);
+            }
+            for (a, b) in stayed.particles().iter().zip(shifted.particles()) {
+                assert!(
+                    (a.pos + offset - b.pos).length() < 1e-3,
+                    "flags {flags:#x}: {} then {}",
+                    a.pos,
+                    b.pos
+                );
+            }
+        }
+    }
+
+    /// LLViewerObject::unpackParticleSource replaces a dead source with a new
+    /// LLViewerPartSourceScript, and the links of the dead one keep their
+    /// pointer to it, whose object is gone (LLViewerPartSourceScript::
+    /// setDead): the newest of them has "no source object, no parent, nothing
+    /// to draw" (LLVOPartGroup::getGeometry). Tied to the restarted source
+    /// instead, each trail left behind stretched in a straight band to
+    /// wherever the emitter went: a kart's skid marks, started again at every
+    /// drift.
+    #[test]
+    fn a_restarted_ribbon_leaves_the_links_of_its_earlier_life_where_they_are() {
+        let (mut src, mut ctx) = ribbon(6);
+        let data = *src.data();
+        let mut budget = usize::MAX;
+        let old = src.particles().len();
+        assert!(old >= 4);
+        src.stop();
+        src.update(0.06, &ctx, &mut budget);
+        let head = src.particles()[old - 1];
+        assert_eq!(head.prev_pos, head.pos);
+        // the emitter drives away, and its script starts the trail again
+        ctx.pos = Vec3::new(50.0, 30.0, 4.0);
+        src.set_data(data);
+        for _ in 0..4 {
+            ctx.pos.x += 1.0;
+            src.update(0.06, &ctx, &mut budget);
+        }
+        let ps = src.particles();
+        assert!(ps.len() >= old + 3);
+        // the trail left behind is whole, and ends where it ended
+        for w in ps[..old].windows(2) {
+            assert_eq!(w[0].prev_pos, w[1].pos);
+        }
+        assert_eq!(ps[old - 1].prev_pos, ps[old - 1].pos);
+        // the new one begins at the new place and runs to the source
+        assert!(!ps[old].chained);
+        assert!(ps[old].pos.x >= 50.0);
+        for w in ps[old..].windows(2) {
+            assert_eq!(w[0].prev_pos, w[1].pos);
+        }
+        assert_eq!(ps[ps.len() - 1].prev_pos, ctx.pos);
+    }
+
+    /// Three lives, the second of short links that run out first: the first
+    /// trail is still not tied to the source, and the third is whole.
+    #[test]
+    fn the_lives_of_a_ribbon_stay_apart_when_one_between_them_runs_out() {
+        let (mut src, mut ctx) = ribbon(4);
+        let long = *src.data();
+        let mut short = long;
+        short.part.max_age = 0.2;
+        let mut budget = usize::MAX;
+        let first = src.particles().len();
+        src.stop();
+        src.set_data(short);
+        for _ in 0..3 {
+            ctx.pos.y += 5.0;
+            src.update(0.06, &ctx, &mut budget);
+        }
+        assert!(src.particles().len() > first);
+        src.stop();
+        src.set_data(long);
+        for _ in 0..8 {
+            ctx.pos.y += 5.0;
+            src.update(0.06, &ctx, &mut budget);
+        }
+        let ps = src.particles();
+        // the short links are gone, the first trail is as it was left
+        assert!(ps[..first].iter().all(|p| p.pos.y == 0.0));
+        assert!(ps[first..].iter().all(|p| p.max_age == 10.0 && p.pos.y > 15.0));
+        assert_eq!(ps[first - 1].prev_pos, ps[first - 1].pos);
+        assert!(!ps[first].chained);
+        for w in ps[first..].windows(2) {
+            assert_eq!(w[0].prev_pos, w[1].pos);
+        }
+        assert_eq!(ps[ps.len() - 1].prev_pos, ctx.pos);
+        // a place that goes takes the links of every life it holds: here the
+        // two oldest of the first trail, and all of the third but its newest
+        let newest = ctx.pos.y;
+        src.remove_particles(|at| (at.y == 0.0 && at.x < 1.5) || (at.y > 15.0 && at.y < newest));
+        // (the source moves on without a new link: the newest runs to it)
+        ctx.pos.y += 5.0;
+        src.update(0.0, &ctx, &mut 0);
+        let ps = src.particles();
+        assert_eq!(ps.len(), first - 2 + 1);
+        let kept = ps.iter().filter(|p| p.pos.y == 0.0).count();
+        assert_eq!(kept, first - 2);
+        assert_eq!(ps[kept - 1].prev_pos, ps[kept - 1].pos);
+        assert_eq!((ps[kept].pos.y, ps[kept].prev_pos), (newest, ctx.pos));
+        // and with every particle gone, nothing is left of the earlier lives
+        src.clear_particles();
+        src.update(0.06, &ctx, &mut budget);
+        let at = ctx.pos;
+        ctx.pos.y += 5.0;
+        src.update(0.0, &ctx, &mut 0);
+        let ps = src.particles();
+        assert_eq!(ps.len(), 1);
+        assert_eq!((ps[0].pos, ps[0].prev_pos), (at, ctx.pos));
+    }
+
+    /// The particles of a dead source read its place and its target as it
+    /// left them (LLViewerPartGroup::updateParticles, through
+    /// LLViewerPart::mPartSourcep): the source that replaces it does not take
+    /// them along, before or after a shift of the origin.
+    #[test]
+    fn the_particles_of_an_earlier_life_keep_its_place_and_its_target() {
+        for flags in [
+            LL_PART_FOLLOW_SRC_MASK,
+            LL_PART_TARGET_POS_MASK,
+            LL_PART_TARGET_LINEAR_MASK,
+            LL_PART_BOUNCE_MASK,
+        ] {
+            let data = PartSysData {
+                crc: 1,
+                pattern: LL_PART_SRC_PATTERN_DROP,
+                burst_rate: 0.05,
+                burst_part_count: 1,
+                part_accel: Vec3::new(0.0, 0.0, -2.0),
+                part: PartData {
+                    flags,
+                    max_age: 10.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let ctx = SourceContext {
+                pos: Vec3::new(10.0, 20.0, 30.0),
+                target: Some(Vec3::new(14.0, 20.0, 31.0)),
+                ..Default::default()
+            };
+            let stopped = || {
+                let mut src = ParticleSource::new(data, 5);
+                let mut budget = usize::MAX;
+                src.update(0.06, &ctx, &mut budget);
+                src.update(0.06, &ctx, &mut budget);
+                src.stop();
+                src
+            };
+            let (mut left, mut restarted) = (stopped(), stopped());
+            let n = left.particles().len();
+            assert!(n >= 2);
+            restarted.set_data(data);
+            let offset = Vec3::new(-256.0, 512.0, 0.0);
+            let mut moved = SourceContext {
+                pos: Vec3::new(90.0, 5.0, 60.0),
+                target: Some(Vec3::new(-40.0, 8.0, 2.0)),
+                ..Default::default()
+            };
+            let mut budget = usize::MAX;
+            for step in 0..4 {
+                if step == 2 {
+                    left.shift(offset);
+                    restarted.shift(offset);
+                    moved.pos += offset;
+                    moved.target = moved.target.map(|t| t + offset);
+                }
+                left.update(0.1, &moved, &mut 0);
+                restarted.update(0.1, &moved, &mut budget);
+            }
+            assert!(restarted.particles().len() > n);
+            for (a, b) in left.particles().iter().zip(&restarted.particles()[..n]) {
+                assert!((a.pos - b.pos).length() < 1e-3, "flags {flags:#x}: {} then {}", a.pos, b.pos);
+            }
+        }
+    }
+
+    /// LLViewerPartSim::cleanupRegion: the particles of a place go at once,
+    /// and the next link of a ribbon whose newest went begins a new chain.
+    #[test]
+    fn the_particles_of_a_place_are_removed_and_a_ribbon_is_cut_there() {
+        let (mut src, ctx) = ribbon(8);
+        let n = src.particles().len();
+        assert!(n >= 6);
+        // the two oldest stay, the others go (the newest with them)
+        let kept: Vec<Vec3> = src.particles()[..2].iter().map(|p| p.pos).collect();
+        let border = (src.particles()[1].pos.x + src.particles()[2].pos.x) * 0.5;
+        src.remove_particles(|at| at.x > border);
+        assert_eq!(src.particles().iter().map(|p| p.pos).collect::<Vec<_>>(), kept);
+        // the next particle begins a new chain: not linked to the survivors
+        let mut budget = usize::MAX;
+        src.update(0.06, &ctx, &mut budget);
+        let newest = *src.particles().last().expect("a new particle");
+        assert!(!newest.chained);
+        // nothing named: nothing removed
+        let all = src.particles().len();
+        src.remove_particles(|_| false);
+        assert_eq!(src.particles().len(), all);
+    }
+
     #[test]
     fn angle_cone_emits_within_cone() {
         let data = PartSysData {
@@ -1426,5 +2076,202 @@ mod tests {
         }
         let p = src.particles()[0];
         assert!(close(p.pos.x, 10.0 * p.age));
+    }
+
+    /// A source making `per_burst` particles of `scale` every `burst_rate`
+    /// seconds (or the next frame after), each living 1.6 s.
+    fn steady(burst_rate: f32, per_burst: u8, scale: f32, seed: u64) -> ParticleSource {
+        let mut data = PartSysData {
+            pattern: LL_PART_SRC_PATTERN_DROP,
+            burst_rate,
+            burst_part_count: per_burst,
+            ..Default::default()
+        };
+        data.part.max_age = 1.6;
+        data.part.start_scale = Vec2::splat(scale);
+        data.part.end_scale = Vec2::splat(scale);
+        ParticleSource::new(data, seed)
+    }
+
+    /// `frames` frames of the viewer's walk (scene/particles.rs), each
+    /// source from its frame in `starts`: the free places under `max` go to
+    /// the sources in the order `sim` walks them, at the share it gives;
+    /// without `sim`, always in the same order, at a full share. The
+    /// particles each source has alive, summed over the last 120 frames.
+    fn share_out(sources: &mut [ParticleSource], starts: &[usize], max: usize, frames: usize, mut sim: Option<ParticleSim>) -> Vec<usize> {
+        let mut alive = vec![0; sources.len()];
+        for frame in 0..frames {
+            let live: usize = sources.iter().map(|s| s.particles().len()).sum();
+            let mut budget = max.saturating_sub(live);
+            let (order, throttle): (Vec<usize>, Throttle) = match &mut sim {
+                Some(sim) => (sim.walk(sources.len()).collect(), sim.throttle(None, None)),
+                None => ((0..sources.len()).collect(), Throttle::default()),
+            };
+            let ctx = SourceContext {
+                throttle,
+                ..Default::default()
+            };
+            for i in order {
+                if frame >= starts[i] {
+                    sources[i].update(1.0 / 60.0, &ctx, &mut budget);
+                }
+            }
+            if let Some(sim) = &mut sim {
+                sim.end_frame(sources.iter().map(|s| s.particles().len()).sum(), max);
+            }
+            if frame + 120 >= frames {
+                for (sum, s) in alive.iter_mut().zip(sources.iter()) {
+                    *sum += s.particles().len();
+                }
+            }
+        }
+        alive
+    }
+
+    #[test]
+    fn an_aura_keeps_a_share_of_the_limit_in_a_busy_place() {
+        // three greedy emitters, 50 particles every frame each, under a
+        // limit of 1 000, and an aura of 4 particles every 0.05 s turned on
+        // 5 s later: a busy club and the aura of #4558
+        let sources = || {
+            let mut sources: Vec<_> = (0..3).map(|i| steady(0.01, 50, 0.2, 100 + i)).collect();
+            sources.push(steady(0.05, 4, 0.2, 200));
+            sources
+        };
+        let starts = [0, 0, 0, 300];
+        // walked always in the same order, the emitters before the aura took
+        // every place that came free, and it got nothing
+        let unfair = share_out(&mut sources(), &starts, 1000, 1200, None);
+        assert_eq!(unfair[3], 0, "{unfair:?}");
+        // walked from a random source, every one making the same share of
+        // its bursts: the aura keeps a few particles out at all times
+        let fair = share_out(&mut sources(), &starts, 1000, 1200, Some(ParticleSim::new(9)));
+        assert!(fair[3] >= 120 * 2, "{fair:?}");
+        assert!(fair.iter().sum::<usize>() <= 120 * 1000);
+    }
+
+    #[test]
+    fn the_walk_visits_every_source_once_from_a_random_start_either_way() {
+        let mut sim = ParticleSim::new(3);
+        assert_eq!(sim.walk(0).count(), 0);
+        assert_eq!(sim.walk(1).collect::<Vec<_>>(), [0]);
+        let mut starts = std::collections::HashSet::new();
+        let (mut forward, mut backward) = (false, false);
+        for _ in 0..200 {
+            let order: Vec<usize> = sim.walk(7).collect();
+            let mut sorted = order.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..7).collect::<Vec<_>>());
+            let step = (order[1] + 7 - order[0]) % 7;
+            assert!(order.windows(2).all(|w| (w[1] + 7 - w[0]) % 7 == step), "{order:?}");
+            forward |= step == 1;
+            backward |= step == 6;
+            starts.insert(order[0]);
+        }
+        assert_eq!(starts.len(), 7);
+        assert!(forward && backward);
+    }
+
+    #[test]
+    fn the_burst_share_settles_where_the_count_stays_under_the_limit() {
+        // sources that would make 4 000 particles at a full share, under a
+        // limit of 1 000: each keeps 0.9 × 1 000 / 4 000 of its bursts
+        let mut sim = ParticleSim::default();
+        for _ in 0..4000 {
+            let count = (4000.0 * sim.burst_rate()) as usize;
+            sim.end_frame(count, 1000);
+        }
+        assert!((sim.burst_rate() - 0.225).abs() < 0.01, "{}", sim.burst_rate());
+        // at 90 % of the limit, the far sources are thinned at the top rate
+        assert_eq!(sim.adaptive_rate(), 2.0);
+    }
+
+    #[test]
+    fn the_burst_share_comes_back_to_full_when_the_place_empties() {
+        let mut sim = ParticleSim::default();
+        assert_eq!(sim.burst_rate(), ParticleSim::START_BURST_RATE);
+        // +0.05 a step up to 0.95, then half the gap left at each step
+        for _ in 0..16 * 20 {
+            sim.end_frame(100, 4096);
+        }
+        assert!(sim.burst_rate() > 0.999 && sim.burst_rate() <= 1.0, "{}", sim.burst_rate());
+        assert_eq!(sim.adaptive_rate(), 0.031_25);
+        assert_eq!(sim.throttle(None, None).burst_rate, sim.burst_rate());
+    }
+
+    #[test]
+    fn the_burst_share_at_the_hard_cap_goes_down_without_going_out() {
+        // 8 192 particles alive under a limit of 8 192 (the highest
+        // presets): LL's zero share would leave the place nearly empty
+        let mut sim = ParticleSim::default();
+        for _ in 0..16 * 20 {
+            sim.end_frame(100, LL_MAX_PARTICLE_COUNT);
+        }
+        let before = sim.burst_rate();
+        sim.end_frame(LL_MAX_PARTICLE_COUNT, LL_MAX_PARTICLE_COUNT);
+        assert!(sim.burst_rate() < before);
+        assert!(sim.burst_rate() >= 0.9, "{}", sim.burst_rate());
+    }
+
+    #[test]
+    fn a_far_source_makes_fewer_particles_and_a_tiny_one_none() {
+        // 100 pixels per metre at 1 m: 10 cm particles cover a pixel up to
+        // 10 m from the camera
+        let throttle = Throttle {
+            burst_rate: 1.0,
+            ref_rate: 1.0,
+            camera: Some((Vec3::ZERO, 100.0)),
+            second: None,
+        };
+        let made_with = |throttle: Throttle, pos: Vec3, scale: f32| {
+            let mut src = steady(0.05, 4, scale, 11);
+            let ctx = SourceContext {
+                pos,
+                throttle,
+                ..Default::default()
+            };
+            let mut budget = usize::MAX;
+            for _ in 0..600 {
+                src.update(1.0 / 60.0, &ctx, &mut budget);
+            }
+            usize::MAX - budget
+        };
+        let made = |pos: Vec3, scale: f32| made_with(throttle, pos, scale);
+        // within 10 m, every particle is made
+        let near = made(Vec3::X * 5.0, 0.1);
+        assert!(near >= 600, "{near}");
+        // 0.7 m beyond: 0.7 / 1.6 of each burst is left out
+        let kept = made(Vec3::X * 10.7, 0.1) as f32 / near as f32;
+        assert!((0.45..0.68).contains(&kept), "{kept}");
+        // 2 m beyond, more than the 1.4 m its particles live for
+        assert_eq!(made(Vec3::X * 12.0, 0.1), 0);
+        // the second camera 2 m from it: as near as the first source
+        let second = Throttle {
+            second: Some((Vec3::X * 14.0, 100.0)),
+            ..throttle
+        };
+        assert_eq!(made_with(second, Vec3::X * 12.0, 0.1), near);
+        // or as far as the main one, with a narrower view (twice the pixels
+        // per metre: its particles cover a pixel up to 20 m)
+        let narrow = Throttle {
+            second: Some((Vec3::ZERO, 200.0)),
+            ..throttle
+        };
+        assert_eq!(made_with(narrow, Vec3::X * 12.0, 0.1), near);
+        // a second view that keeps less does not take what the main one shows
+        let wide = Throttle {
+            second: Some((Vec3::X * 50.0, 10.0)),
+            ..throttle
+        };
+        assert_eq!(made_with(wide, Vec3::X * 5.0, 0.1), near);
+        // a tenth of a pixel at 1 m: under one even at 25 cm
+        assert_eq!(made(Vec3::X, 0.001), 0);
+        // without a camera, nothing is thinned
+        let mut src = steady(0.05, 4, 0.001, 11);
+        let mut budget = usize::MAX;
+        for _ in 0..600 {
+            src.update(1.0 / 60.0, &SourceContext::default(), &mut budget);
+        }
+        assert_eq!(usize::MAX - budget, near);
     }
 }

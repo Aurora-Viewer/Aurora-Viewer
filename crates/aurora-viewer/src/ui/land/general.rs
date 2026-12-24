@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llparcel.cpp, llinventory/llparcel.h, newview/llslurl.cpp,
+//   newview/llslurl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "General" (LLPanelLandGeneral::refresh / onCommitAny).
 
 use super::dialogs::{Confirm, SellForm};
@@ -43,10 +55,12 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         s.desc.sync(&parcel.desc);
         let mut out = ui
             .add_enabled_ui(can_identity, |ui| {
-                egui::TextEdit::multiline(&mut s.desc.text)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .show(ui)
+                crate::ui::widgets::text_edit_output(
+                    ui,
+                    egui::TextEdit::multiline(&mut s.desc.text)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                )
             })
             .inner;
         // spell checked, as floater_about_land.xml
@@ -302,7 +316,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         if v.region.as_ref().is_some_and(|r| r.has_land_resources)
             && button(ui, p, aurora_i18n::tr!("ui-land-general-script-info"), true).clicked()
         {
-            s.scripts.open();
+            s.scripts.open(ui.ctx());
         }
         if button(ui, p, aurora_i18n::tr!("ui-land-general-buy-a-pass"), use_pass)
             .on_hover_text(aurora_i18n::tr!("ui-land-general-a-pass-grants-temporary-access-to-this-land"))

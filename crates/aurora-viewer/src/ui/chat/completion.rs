@@ -1,5 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloaterimnearbychat.cpp, newview/llfloaterimnearbychat.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inline gesture completion from LLFloaterIMNearbyChat::onChatBoxKeystroke
-//! (Firestorm indra/newview/llfloaterimnearbychat.cpp, originally LGPL 2.1).
+//! (Firestorm indra/newview/llfloaterimnearbychat.cpp, originally LGPL 2.1),
+//! and the "/whisper" and "/shout" triggers completed when no gesture is.
 
 use crate::gestures::Manager;
 use egui::text::{CCursor, CCursorRange};
@@ -23,6 +39,17 @@ pub(super) fn complete(ui: &egui::Ui, output: &mut egui::text_edit::TextEditOutp
         return;
     }
     let Some(completed) = gestures.complete(prefix) else {
+        // no gesture: "/w" and "/sh" become "/whisper " and "/shout ", the
+        // caret after the space, nothing selected (matchChatTypeTrigger)
+        if let Some(trigger) = super::complete_chat_type_trigger(prefix) {
+            text.push_str(&trigger[prefix.len()..]);
+            text.push(' ');
+            let end = CCursorRange::one(CCursor::new(text.chars().count()));
+            output.cursor_range = Some(end);
+            output.state.cursor.set_char_range(Some(end));
+            output.state.clone().store(ui.ctx(), output.response.id);
+            ui.ctx().request_repaint();
+        }
         return;
     };
     let suffix = &completed[prefix.len()..];
@@ -125,7 +152,9 @@ mod tests {
 
     #[test]
     fn typing_selects_the_suffix_and_enter_sends_the_completed_trigger() {
-        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::CTRL, egui::Modifiers::SHIFT] {
+        // (Shift+Enter is the line break now; shout and whisper unbound by
+        // default, so Ctrl+Enter sends at the volume chosen)
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::CTRL] {
             let mut f = Fixture::new();
             f.text("/ej");
             assert_eq!(f.chat.input, "/eject");
@@ -133,16 +162,7 @@ mod tests {
             let sent = f.key(egui::Key::Enter, modifiers).expect("completed gesture sent");
             assert_eq!(sent.message, "/eject");
             assert_eq!(sent.channel, 0);
-            assert_eq!(
-                sent.chat_type,
-                if modifiers.ctrl {
-                    aurora_net::ChatType::Shout
-                } else if modifiers.shift {
-                    aurora_net::ChatType::Whisper
-                } else {
-                    aurora_net::ChatType::Normal
-                }
-            );
+            assert_eq!(sent.chat_type, aurora_net::ChatType::Normal);
             assert!(f.chat.input.is_empty());
             let (_, id) = f.gestures.revise(&sent.message);
             assert_eq!(id, Some(Uuid::from_u128(1)));
@@ -189,6 +209,59 @@ mod tests {
         f.gestures.enabled = false;
         f.text("/ej");
         assert_eq!(f.chat.input, "/ej");
+    }
+
+    /// matchChatTypeTrigger: with no gesture to complete, "/sh" becomes
+    /// "/shout " with the typed casing, the caret after the space and
+    /// nothing selected, so the message is typed straight on.
+    #[test]
+    fn chat_type_triggers_complete_when_no_gesture_does() {
+        let mut f = Fixture::new();
+        f.text("/sh");
+        assert_eq!(f.chat.input, "/shout ");
+        assert_eq!(f.selection(), 7..7);
+        f.text("hello");
+        let sent = f.key(egui::Key::Enter, egui::Modifiers::NONE).expect("line sent");
+        assert_eq!(sent.message, "/shout hello");
+        let mut f = Fixture::new();
+        f.text("/W");
+        assert_eq!(f.chat.input, "/Whisper ");
+        // a gesture wins: "/e" is the start of "/eject"
+        let mut f = Fixture::new();
+        f.text("/e");
+        assert_eq!(f.chat.input, "/eject");
+        // two gestures under "/s" with nothing in common past it: no
+        // completion, and no trigger either (any gesture match wins)
+        let mut f = Fixture::new();
+        f.gestures.entries.get_mut(&Uuid::from_u128(1)).expect("gesture").definition.trigger = "/shrug".into();
+        let smile = Uuid::from_u128(2);
+        f.gestures.entries.insert(
+            smile,
+            crate::gestures::Entry {
+                asset: Uuid::nil(),
+                definition: Gesture {
+                    trigger: "/smile".into(),
+                    ..Default::default()
+                },
+            },
+        );
+        f.gestures.active.insert(smile);
+        f.text("/s");
+        assert_eq!(f.chat.input, "/s");
+        f.text("h");
+        assert_eq!(f.chat.input, "/shrug");
+        // gestures turned off: the triggers still complete
+        let mut f = Fixture::new();
+        f.gestures.enabled = false;
+        f.text("/s");
+        assert_eq!(f.chat.input, "/shout ");
+        // past the trigger, or not its start: left as typed
+        let mut f = Fixture::new();
+        f.text("/shouting");
+        assert_eq!(f.chat.input, "/shouting");
+        let mut f = Fixture::new();
+        f.text("/x");
+        assert_eq!(f.chat.input, "/x");
     }
 
     #[test]

@@ -31,7 +31,7 @@ pub(super) fn fixture() -> (Imports, crate::world::World, crate::ui::inventory::
 }
 
 #[test]
-fn import_folder_discovery_mirrors_nested_sources_filters_formats_and_reports_limits() {
+fn import_folder_discovery_mirrors_nested_sources_and_filters_formats() {
     let root = std::env::temp_dir().join(format!("aurora-folder-discovery-{}", Uuid::new_v4()));
     std::fs::create_dir_all(root.join("Coat/Empty")).unwrap();
     std::fs::create_dir_all(root.join("Hat")).unwrap();
@@ -51,16 +51,12 @@ fn import_folder_discovery_mirrors_nested_sources_filters_formats_and_reports_li
     }
     #[cfg(windows)]
     let link = std::os::windows::fs::symlink_dir(&root, root.join("Hat/loop")).is_ok();
-    let files = discover(&root, 10).unwrap();
+    let files = discover(&root).unwrap();
     assert_eq!(files.len(), 7);
     let coat = files.iter().find(|(p, _)| p.ends_with("Coat/a.PNG")).unwrap();
     assert_eq!(
         coat.1,
         vec![root.file_name().unwrap().to_string_lossy().into_owned(), "Coat".into()]
-    );
-    assert!(
-        discover(&root, 6).is_err(),
-        "a large selection is reported, never silently truncated"
     );
     #[cfg(windows)]
     if link {
@@ -87,7 +83,7 @@ fn import_folder_discovery_uses_case_insensitive_natural_path_order() {
         std::fs::write(root.join(name), []).unwrap();
     }
 
-    let files = discover(&root, 10).unwrap();
+    let files = discover(&root).unwrap();
     let ordered: Vec<_> = files
         .iter()
         .map(|(path, _)| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
@@ -109,14 +105,8 @@ fn import_folder_discovery_uses_case_insensitive_natural_path_order() {
 }
 
 #[test]
-fn import_folder_plan_edits_whole_subtrees_and_type_or_flat_layouts_keep_distinct_files() {
-    let (mut imports, world, _) = fixture();
-    let old = vec!["Project".into(), "Coat".into()];
-    let new = vec!["Release".into(), "Clothing".into()];
-    assert!(rename(&mut imports.entries, &old, &new));
-    assert_eq!(imports.entries[0].upload_path, Some(new.clone()));
-    assert_eq!(imports.entries[2].upload_path, Some(new));
-    assert_eq!(imports.entries[1].upload_path.as_ref().unwrap()[1], "Hat");
+fn import_folder_type_or_flat_layouts_keep_distinct_files_and_paths_are_checked() {
+    let (imports, world, _) = fixture();
     assert_eq!(
         layout_path(&imports.entries[0], Layout::Type),
         vec![folder_name("Project"), folder_name(aurora_i18n::tr!("import-folders-textures"))]
@@ -293,6 +283,8 @@ fn import_folder_upload_queue_keeps_the_material_and_its_dependencies_in_the_con
                 pixels: super::super::tests::image(16, 16),
                 asset: None,
                 empty_alpha: false,
+                from_group: false,
+                stored: None,
             }),
             None,
             None,
@@ -327,7 +319,7 @@ fn import_folder_toggle_discards_mesh_quotes_even_when_the_mesh_destination_is_u
     let mut entry = Entry::new(
         "mesh.dae".into(),
         Ok(Source::Mesh(Box::new(super::super::tests::mesh_fixture()))),
-        Default::default(),
+        Preferences::default().texture(),
     );
     entry.folder = world.inventory.root;
     imports.entries.push(entry);
@@ -340,7 +332,7 @@ fn import_folder_toggle_discards_mesh_quotes_even_when_the_mesh_destination_is_u
                 cost: 10,
                 data: Default::default(),
             });
-            draft.pending = Some((Uuid::new_v4(), generation));
+            draft.pending = Some(Uuid::new_v4());
         }
         imports.sync_destinations(
             &Preferences {
@@ -413,6 +405,8 @@ fn batch_routing_preserves_folder_edits_and_sends_material_dependencies_to_the_c
                 pixels: super::super::tests::image(16, 16),
                 asset: None,
                 empty_alpha: false,
+                from_group: false,
+                stored: None,
             }),
             None,
             None,

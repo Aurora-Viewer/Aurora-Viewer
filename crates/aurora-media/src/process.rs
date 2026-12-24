@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llfilesystem/lldir_mac.cpp, llplugin/llpluginprocessparent.cpp,
+//   llplugin/llpluginprocessparent.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Plugin process parent (LLPluginProcessParent): listens on a loopback TCP
 //! port, launches SLPlugin with that port, tells it which plugin DLL to load
 //! and exchanges `\0`-terminated LLSD XML messages with it. Internal messages
@@ -8,6 +20,7 @@
 //! Research, Inc., originally LGPL 2.1). Everything runs from `idle()` with non-blocking
 //! sockets, like the parent's idle loop without its optional pump thread.
 
+use crate::cef_profile::Profile;
 use crate::message::PluginMessage;
 use crate::shm::SharedMemory;
 use std::collections::{HashMap, VecDeque};
@@ -15,6 +28,8 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 pub const CLASS_INTERNAL: &str = "internal";
@@ -31,6 +46,103 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(14);
 const INPUT_BUDGET: usize = 256 * 1024;
 /// Size of one socket read.
 const READ_CHUNK: usize = 16 * 1024;
+
+/// The web page plugins (`media_plugin_cef`) whose process runs, by id, with
+/// when each was launched: the crash report says how many ran and how long
+/// ago the newest and the oldest started. Each starts its own Chromium, with
+/// a fresh profile, whose GPU work at a set time after its start (a GPU
+/// check of its own) shows only against that time.
+static WEB_PAGES: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
+static WEB_PAGE_ID: AtomicU64 = AtomicU64::new(0);
+
+/// A web page plugin's process counted in [`WEB_PAGES`] while this lives:
+/// dropped once the process has ended. A process killed or left to quit (a
+/// failed or dropped plugin) goes to the exit thread with it, so the plugin
+/// process that hosts Chromium is counted until it has ended, not only until
+/// the viewer let go of it. Chromium's own child processes are not followed,
+/// and a process whose exit thread could not start is no longer counted.
+struct WebPageRunning(u64);
+
+impl WebPageRunning {
+    fn start(now: Instant) -> Self {
+        let id = WEB_PAGE_ID.fetch_add(1, Ordering::Relaxed);
+        WEB_PAGES.lock().unwrap_or_else(PoisonError::into_inner).push((id, now));
+        WebPageRunning(id)
+    }
+}
+
+impl Drop for WebPageRunning {
+    fn drop(&mut self) {
+        WEB_PAGES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(id, _)| *id != self.0);
+    }
+}
+
+/// The web page plugins running at `now`: how many, and the seconds since
+/// the newest and since the oldest of them started (0 and 0 with none).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WebPages {
+    pub running: usize,
+    pub newest_s: u64,
+    pub oldest_s: u64,
+}
+
+impl WebPages {
+    pub fn now(now: Instant) -> WebPages {
+        let starts: Vec<Instant> = WEB_PAGES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(_, at)| *at)
+            .collect();
+        Self::of(&starts, now)
+    }
+
+    fn of(starts: &[Instant], now: Instant) -> WebPages {
+        let ages = starts.iter().map(|at| now.saturating_duration_since(*at).as_secs());
+        WebPages {
+            running: starts.len(),
+            newest_s: ages.clone().min().unwrap_or(0),
+            oldest_s: ages.max().unwrap_or(0),
+        }
+    }
+}
+
+/// The web page plugin, whatever the system names its library
+/// (`libmedia_plugin_cef.so`, `media_plugin_cef.dll`, `media_plugin_cef.dylib`).
+fn is_web_page_plugin(plugin_file: &Path) -> bool {
+    plugin_file
+        .file_stem()
+        .is_some_and(|stem| stem.to_string_lossy().trim_start_matches("lib") == "media_plugin_cef")
+}
+
+/// Chromium's switch that states the computer's class for its on-device AI
+/// model instead of measuring it, at 8, `kGpuBlocked`: the value Chromium
+/// gives Chrome for Testing, outside the classes a model runs on (3 to 6).
+const ON_DEVICE_MODEL_CLASS: &str = "--optimization-guide-performance-class=8";
+
+/// What SLPlugin is started with: the port first, then for a web page the
+/// switch above.
+///
+/// Three minutes after its start, the Chromium of a web page plugin starts a
+/// service (OnDeviceModelService) that makes a device on the graphics card,
+/// only to rate it for an AI model the viewer does not use (#4098). With the
+/// class stated, Chromium has nothing to measure and does not start it
+/// (`PerformanceClassifier`, Chromium 152).
+///
+/// Windows only: there SLPlugin reads the port at the start of its command
+/// line (it quits if anything else comes first) and leaves the rest, which CEF
+/// reads from the process. On Linux and macOS Dullahan hands CEF an empty
+/// command line, so the switch would go nowhere.
+fn launcher_args(port: u16, plugin_file: &Path, windows: bool) -> Vec<String> {
+    let mut args = vec![port.to_string()];
+    if windows && is_web_page_plugin(plugin_file) {
+        args.push(ON_DEVICE_MODEL_CLASS.to_owned());
+    }
+    args
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcState {
@@ -66,6 +178,11 @@ pub struct PluginProcess {
     exit_deadline: Option<Instant>,
     pub plugin_version: String,
     pub cpu_usage: f64,
+    /// Counts the process in [`WEB_PAGES`] while it runs (web pages only).
+    web_page: Option<WebPageRunning>,
+    /// The folder of the process's browser profile (web pages only),
+    /// removed once the process has ended (`cef_profile.rs`).
+    profile: Option<Profile>,
 }
 
 impl PluginProcess {
@@ -74,15 +191,14 @@ impl PluginProcess {
         self.child.as_ref().map(Child::id)
     }
 
-    /// Bind the listening socket and launch `launcher` (SLPlugin) with the
-    /// port as its only argument, in `plugin_dir`, with `env` added to its
-    /// environment.
+    /// Bind the listening socket and launch `launcher` (SLPlugin) with
+    /// `launcher_args`, in `plugin_dir`, with `env` added to its environment.
     pub fn launch(launcher: &Path, plugin_dir: &Path, plugin_file: &Path, env: &[(String, String)]) -> std::io::Result<PluginProcess> {
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let mut cmd = Command::new(launcher);
-        cmd.arg(port.to_string()).current_dir(plugin_dir);
+        cmd.args(launcher_args(port, plugin_file, cfg!(windows))).current_dir(plugin_dir);
         cmd.envs(env.iter().map(|(name, value)| (name, value)));
         #[cfg(windows)]
         {
@@ -101,6 +217,7 @@ impl PluginProcess {
             }
         }
         let child = cmd.spawn()?;
+        let web_page = is_web_page_plugin(plugin_file).then(|| WebPageRunning::start(Instant::now()));
         log::info!(
             "media: launched {} (port {port}) for {}",
             launcher.display(),
@@ -126,7 +243,15 @@ impl PluginProcess {
             exit_deadline: None,
             plugin_version: String::new(),
             cpu_usage: 0.0,
+            web_page,
+            profile: None,
         })
+    }
+
+    /// Remove `profile`, the folder of this process's browser profile, once
+    /// the process has ended (`cef_profile.rs`).
+    pub(crate) fn remove_profile_after_exit(&mut self, profile: Profile) {
+        self.profile = Some(profile);
     }
 
     pub fn state(&self) -> &ProcState {
@@ -155,9 +280,14 @@ impl PluginProcess {
         self.state = ProcState::Error(why);
         self.stream = None;
         self.listener = None;
+        let web_page = self.web_page.take();
+        let profile = self.profile.take();
         if let Some(mut c) = self.child.take() {
+            // Killing returns at once; waiting for the end does not when the
+            // process is stuck in a driver (160 s in #3464), so the wait runs
+            // on a thread of its own, as on a normal close.
             let _ = c.kill();
-            let _ = c.wait();
+            end_in_background(c, None, Duration::ZERO, web_page, profile);
         }
     }
 
@@ -234,6 +364,10 @@ impl PluginProcess {
             Some(Ok(Some(status))) => {
                 log::info!("media: plugin process exited ({status})");
                 self.child = None;
+                self.web_page = None;
+                if let Some(mut profile) = self.profile.take() {
+                    profile.ended();
+                }
                 true
             }
             Some(Ok(None)) => false,
@@ -485,21 +619,80 @@ impl Drop for PluginProcess {
             self.shutdown();
         }
         // give the plugin time to shut CEF down cleanly, then make sure it is gone
-        if let Some(mut child) = self.child.take() {
-            let stream = self.stream.take();
-            let _ = std::thread::Builder::new().name("media plugin exit".into()).spawn(move || {
-                let deadline = Instant::now() + EXIT_TIMEOUT;
-                while Instant::now() < deadline {
-                    if let Ok(Some(_)) = child.try_wait() {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                drop(stream);
-                let _ = child.kill();
-                let _ = child.wait();
-            });
+        if let Some(child) = self.child.take() {
+            end_in_background(child, self.stream.take(), EXIT_TIMEOUT, self.web_page.take(), self.profile.take());
         }
+    }
+}
+
+/// Ends `child` on a thread of its own: gives it `grace` to quit by itself,
+/// then closes `stream`, kills it and waits for it to end. A web page
+/// plugin's `web_page` and `profile` are dropped once it has ended, its
+/// profile removed only when the wait saw the end (dropped at once if the
+/// thread cannot start: nothing then watches the process, and the profile
+/// stays for the start-up purge). Nothing here runs on the caller's thread,
+/// which is the UI thread. Returns the thread, for the tests.
+fn end_in_background(
+    child: Child,
+    stream: Option<TcpStream>,
+    grace: Duration,
+    web_page: Option<WebPageRunning>,
+    profile: Option<Profile>,
+) -> Option<std::thread::JoinHandle<()>> {
+    let mut child = Reap(child);
+    let spawned = std::thread::Builder::new().name("media plugin exit".into()).spawn(move || {
+        // both dropped once the process has ended
+        let mut profile = profile;
+        let _web_page = web_page;
+        let mut reaped = || {
+            if let Some(profile) = profile.as_mut() {
+                profile.ended();
+            }
+        };
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.0.try_wait() {
+                return reaped();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        drop(stream);
+        let _ = child.0.kill();
+        #[cfg(test)]
+        held_exit(child.0.id());
+        if child.0.wait().is_ok() {
+            reaped();
+        }
+    });
+    spawned
+        .map_err(|e| log::warn!("media: no thread to end the plugin process: {e}"))
+        .ok()
+}
+
+/// A plugin process handed to the exit thread. If that thread cannot start,
+/// the closure, and this with it, is dropped on the caller's thread: it then
+/// reaps the process only if it has already ended (`try_wait`), never waits,
+/// so the UI thread cannot block; a process still stuck in a driver stays
+/// until the viewer exits. Once the exit thread's `wait` has returned, std
+/// keeps the status and `try_wait` sends nothing.
+struct Reap(Child);
+
+impl Drop for Reap {
+    fn drop(&mut self) {
+        let _ = self.0.try_wait();
+    }
+}
+
+/// Tests only: the exit threads of these pids wait here before their
+/// `wait`, so a test can see that the caller did not wait (10 s at most).
+#[cfg(test)]
+static HELD_EXITS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn held_exit(pid: u32) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while HELD_EXITS.lock().is_ok_and(|held| held.contains(&pid)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -658,8 +851,162 @@ mod tests {
             exit_deadline: None,
             plugin_version: String::new(),
             cpu_usage: 0.0,
+            web_page: None,
+            profile: None,
         };
         (process, plugin)
+    }
+
+    /// A process that ends at once, on every system.
+    fn quick() -> Command {
+        if cfg!(windows) {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", "exit", "0"]);
+            cmd
+        } else {
+            Command::new("true")
+        }
+    }
+
+    #[test]
+    fn the_browser_profile_goes_once_its_process_has_ended() {
+        let root = std::env::temp_dir().join(format!("aurora-plugin-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache_path = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
+        // a web page plugin launched as `launch` does, with its profile
+        let launched = |state: ProcState| {
+            let (mut process, plugin) = running(Instant::now() + Duration::from_secs(60));
+            let child = quick().spawn().expect("spawn");
+            let profile = Profile::create(&cache_path, child.id()).expect("profile");
+            let dir = profile.dir().to_path_buf();
+            let made = dir.join("cef_cache").join(child.id().to_string()).join("Default");
+            std::fs::create_dir_all(&made).expect("profile");
+            std::fs::write(made.join("Cookies"), b"db").expect("file");
+            process.child = Some(child);
+            process.remove_profile_after_exit(profile);
+            process.state = state;
+            (process, plugin, dir)
+        };
+        let gone = |dir: &Path| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while dir.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            !dir.exists()
+        };
+        // asked to quit, and seen to have quit by `idle`
+        let (mut process, _plugin, dir) = launched(ProcState::Exiting);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !process.is_done() && Instant::now() < deadline {
+            process.idle();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(process.is_done());
+        assert!(gone(&dir));
+        // dropped while it runs: the exit thread sees its end
+        let (process, _plugin, dir) = launched(ProcState::Running);
+        drop(process);
+        assert!(gone(&dir));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn web_pages_give_their_count_and_the_newest_and_oldest_ages() {
+        let now = Instant::now() + Duration::from_secs(1000);
+        assert_eq!(WebPages::of(&[], now), WebPages::default());
+        let starts = [
+            now - Duration::from_secs(185),
+            now - Duration::from_millis(12_400),
+            now - Duration::from_secs(900),
+        ];
+        assert_eq!(
+            WebPages::of(&starts, now),
+            WebPages {
+                running: 3,
+                newest_s: 12,
+                oldest_s: 900
+            }
+        );
+        // a start noted after `now` (another thread) counts as just started
+        assert_eq!(WebPages::of(&[now + Duration::from_secs(1)], now).newest_s, 0);
+    }
+
+    #[test]
+    fn a_web_page_counts_while_its_process_runs() {
+        let listed = |id: u64| {
+            WEB_PAGES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|(i, _)| *i == id)
+        };
+        let page = WebPageRunning::start(Instant::now());
+        let id = page.0;
+        assert!(listed(id));
+        let (mut process, _plugin) = running(Instant::now() + Duration::from_secs(60));
+        process.web_page = Some(page);
+        process.fail("test".into());
+        assert!(!listed(id), "a failed plugin with no process left is not counted");
+        let page = WebPageRunning::start(Instant::now());
+        let id = page.0;
+        let (mut process, _plugin) = running(Instant::now() + Duration::from_secs(60));
+        process.web_page = Some(page);
+        drop(process);
+        assert!(!listed(id), "a dropped plugin with no process left is not counted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_web_page_counts_until_its_process_quits() {
+        let listed = |id: u64| {
+            WEB_PAGES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|(i, _)| *i == id)
+        };
+        // a plugin that quits by itself within the exit grace, as CEF does
+        // once asked to shut down
+        let (mut process, _plugin) = running(Instant::now() + Duration::from_secs(60));
+        process.child = Some(Command::new("sleep").arg("1").spawn().expect("sleep"));
+        let page = WebPageRunning::start(Instant::now());
+        let id = page.0;
+        process.web_page = Some(page);
+        drop(process);
+        assert!(listed(id), "still quitting: still counted");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while listed(id) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!listed(id), "no longer counted once it has quit");
+    }
+
+    #[test]
+    fn only_a_web_page_on_windows_gets_the_chromium_switch_after_the_port() {
+        let dir = Path::new("llplugin");
+        let args = |file: &str, windows| launcher_args(50123, &dir.join(file), windows);
+        assert_eq!(
+            args("media_plugin_cef.dll", true),
+            ["50123", "--optimization-guide-performance-class=8"]
+        );
+        assert_eq!(args("media_plugin_libvlc.dll", true), ["50123"]);
+        for file in ["media_plugin_cef.dll", "libmedia_plugin_cef.so", "media_plugin_cef.dylib"] {
+            assert_eq!(args(file, false), ["50123"], "{file}");
+        }
+    }
+
+    #[test]
+    fn only_the_web_page_plugin_is_counted() {
+        for web in ["libmedia_plugin_cef.so", "media_plugin_cef.dll", "media_plugin_cef.dylib"] {
+            assert!(is_web_page_plugin(Path::new(web)), "{web}");
+        }
+        for other in [
+            "libmedia_plugin_gstreamer.so",
+            "media_plugin_libvlc.dll",
+            "media_plugin_cef_extra.dll",
+        ] {
+            assert!(!is_web_page_plugin(Path::new(other)), "{other}");
+        }
     }
 
     /// `count` media messages numbered from 0, each ended by its `\0`.
@@ -957,5 +1304,96 @@ mod tests {
         assert!(found.launcher.is_absolute(), "{}", found.launcher.display());
         assert_eq!(found.launcher, abs.join(LAUNCHERS[0]));
         assert_eq!(found.plugin_dir, abs.join("llplugin"));
+    }
+
+    /// Whether process `pid` still exists (a zombie counts: it is gone once
+    /// reaped).
+    #[cfg(unix)]
+    fn exists(pid: u32) -> bool {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_plugin_is_killed_and_reaped_off_the_callers_thread() {
+        let (mut process, _plugin) = running(Instant::now());
+        let child = Command::new("sleep").arg("30").spawn().expect("sleep");
+        let pid = child.id();
+        process.child = Some(child);
+        // the exit thread's wait is held, as a process stuck in a driver
+        // holds it: `fail` must not be the one waiting
+        HELD_EXITS.lock().expect("held").push(pid);
+        let started = Instant::now();
+        process.fail("test".into());
+        assert!(started.elapsed() < Duration::from_secs(1), "fail returned at once");
+        assert!(exists(pid), "killed but not reaped by the caller");
+        assert!(process.child.is_none(), "the process is handed off");
+        assert!(process.error().is_some());
+        HELD_EXITS.lock().expect("held").retain(|p| *p != pid);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while exists(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!exists(pid), "killed and reaped by the exit thread");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_web_page_counts_until_its_process_is_gone() {
+        let listed = |id: u64| {
+            WEB_PAGES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|(i, _)| *i == id)
+        };
+        let (mut process, _plugin) = running(Instant::now());
+        let child = Command::new("sleep").arg("30").spawn().expect("sleep");
+        let pid = child.id();
+        process.child = Some(child);
+        let page = WebPageRunning::start(Instant::now());
+        let id = page.0;
+        process.web_page = Some(page);
+        // the exit thread's wait is held, as a process stuck in a driver holds it
+        HELD_EXITS.lock().expect("held").push(pid);
+        process.fail("test".into());
+        assert!(process.web_page.is_none(), "handed to the exit thread");
+        assert!(listed(id), "Chromium still runs: still counted");
+        HELD_EXITS.lock().expect("held").retain(|p| *p != pid);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while listed(id) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!listed(id), "no longer counted once reaped");
+        assert!(!exists(pid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_exit_thread_waits_out_the_grace_then_kills() {
+        let quick = Command::new("sleep").arg("0.1").spawn().expect("sleep");
+        let started = Instant::now();
+        end_in_background(quick, None, Duration::from_secs(20), None, None)
+            .expect("thread")
+            .join()
+            .expect("join");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "a process that quits by itself is not waited for the whole grace"
+        );
+
+        let stuck = Command::new("sleep").arg("30").spawn().expect("sleep");
+        let pid = stuck.id();
+        let started = Instant::now();
+        let exit = end_in_background(stuck, None, Duration::from_millis(200), None, None).expect("thread");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(exists(pid), "left alone during the grace");
+        exit.join().expect("join");
+        assert!(started.elapsed() >= Duration::from_millis(200), "the whole grace was given");
+        assert!(!exists(pid), "killed once the grace is over");
     }
 }

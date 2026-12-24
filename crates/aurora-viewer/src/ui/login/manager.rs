@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanellogin.cpp, newview/fspanellogin.h,
+//   newview/llfloaterforgetuser.cpp, newview/llfloaterforgetuser.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Account manager: portrait rows, credential summaries and scoped confirmation.
 //! Account identities, rather than row indices, survive catalogue refreshes.
 use super::{LoginForm, field};
@@ -126,7 +138,7 @@ fn show_impl(ctx: &Context, p: &Palette, icons: &Icons, settings: &mut Settings,
                 );
             });
             if form.manager.order_error {
-                ui.label(RichText::new(aurora_i18n::tr!("login-accounts-reorder-failed")).color(p.danger));
+                crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("login-accounts-reorder-failed")).color(p.danger));
             }
             ui.add_space(4.0);
             let pending = form.manager.pending.is_some();
@@ -150,7 +162,7 @@ fn show_impl(ctx: &Context, p: &Palette, icons: &Icons, settings: &mut Settings,
             let reserved = if pending { 450.0 } else { 303.0 };
             let list_height = (ctx.content_rect().height() - reserved).clamp(100.0, 440.0);
             let mut list_painter = None;
-            let scroll = egui::ScrollArea::vertical()
+            let scroll = crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("managed_accounts_list")
                 .vertical_scroll_offset(form.manager.drag.scroll)
                 .scroll_source(egui::scroll_area::ScrollSource {
@@ -426,36 +438,54 @@ fn show_impl(ctx: &Context, p: &Palette, icons: &Icons, settings: &mut Settings,
 }
 
 fn reorder(ctx: &Context, settings: &mut Settings, form: &mut LoginForm, moved: super::manager_drag::Move, offline: bool) {
-    let accounts = if offline {
-        let mut accounts = form.accounts.clone();
-        crate::login_accounts::move_in(&mut accounts, &moved.from, &moved.target, moved.after);
-        Ok(accounts)
+    // shown moved at once; the catalogue on the disk follows on a save
+    // thread, and a refusal comes back through `disk_answer`
+    if offline {
+        crate::login_accounts::move_in(&mut form.accounts, &moved.from, &moved.target, moved.after);
     } else {
-        crate::login_accounts::move_relative(&moved.from, &moved.target, moved.after)
+        crate::login_accounts::move_relative(&mut form.accounts, &moved.from, &moved.target, moved.after);
+    }
+    show_order(ctx, settings, form);
+    form.manager.order_error = false;
+}
+
+/// The cards after the order of `form.accounts` changed.
+fn show_order(ctx: &Context, settings: &mut Settings, form: &mut LoginForm) {
+    let key = (settings.login_uri(), settings.username.trim().to_lowercase());
+    let selected = form.accounts.iter().position(|account| account.key() == key);
+    if let Some(index) = selected {
+        form.accounts[index].apply(settings);
+    }
+    let layout = super::layout::Layout::new(ctx.content_rect(), form.accounts.len());
+    form.motion.stop();
+    form.page = if layout.paginated {
+        form.accounts
+            .iter()
+            .position(|account| account.key() == key)
+            .map_or(0, |index| (index + form.accounts.len() - layout.per_page / 2) % form.accounts.len())
+    } else {
+        0
     };
-    match accounts {
-        Ok(accounts) => {
-            form.accounts = accounts;
-            let key = (settings.login_uri(), settings.username.trim().to_lowercase());
-            let selected = form.accounts.iter().position(|account| account.key() == key);
-            if let Some(index) = selected {
-                form.accounts[index].apply(settings);
+    form.selection_shown_for = selected.map(|_| key);
+    ctx.request_repaint();
+}
+
+/// The disk's answer to the last change of the account list, once a frame
+/// on the login screen: the catalogue as it is now on the disk (another
+/// viewer's changes included), or, when it was refused, the catalogue the
+/// disk kept, as before the change was made off the frame. A refused move
+/// says so under the list.
+pub(crate) fn disk_answer(ctx: &Context, settings: &mut Settings, form: &mut LoginForm) {
+    match crate::login_accounts::answer() {
+        Some(crate::login_accounts::Answer::Saved(accounts)) => form.accounts = accounts,
+        Some(crate::login_accounts::Answer::Failed { reorder }) => {
+            form.accounts = crate::login_accounts::load();
+            if reorder {
+                form.manager.order_error = true;
+                show_order(ctx, settings, form);
             }
-            let layout = super::layout::Layout::new(ctx.content_rect(), form.accounts.len());
-            form.motion.stop();
-            form.page = if layout.paginated {
-                form.accounts
-                    .iter()
-                    .position(|account| account.key() == key)
-                    .map_or(0, |index| (index + form.accounts.len() - layout.per_page / 2) % form.accounts.len())
-            } else {
-                0
-            };
-            form.selection_shown_for = selected.map(|_| key);
-            form.manager.order_error = false;
-            ctx.request_repaint();
         }
-        Err(_) => form.manager.order_error = true,
+        None => {}
     }
 }
 
@@ -473,12 +503,21 @@ fn apply(settings: &mut Settings, form: &mut LoginForm, pending: Confirmation, o
             crate::credentials::forget_mfa(&account.uri, &account.username);
         }
     }
+    // the old settings' 2FA value of that account goes with its 2FA, from
+    // the file too, whichever account is shown
+    let legacy_forgotten = pending.action != Action::Password && settings.legacy_mfa_for(&account.key());
+    if legacy_forgotten {
+        settings.clear_legacy_mfa();
+        if form.mfa_migration.as_ref().is_some_and(|(_, key)| *key == account.key()) {
+            form.mfa_migration = None;
+        }
+    }
     match pending.action {
         Action::Remove => {
             if offline {
                 form.accounts.remove(index);
             } else {
-                form.accounts = crate::login_accounts::remove(&account);
+                crate::login_accounts::remove(&mut form.accounts, &account);
             }
             // LLFloaterForgetUser: its stored favourites go with it
             form.favorites.forget(&account.key());
@@ -510,22 +549,22 @@ fn apply(settings: &mut Settings, form: &mut LoginForm, pending: Confirmation, o
                     form.accounts[index].remember_password = false;
                 }
             } else {
-                form.accounts = crate::login_accounts::forget_preference(&account, pending.action == Action::Mfa);
+                crate::login_accounts::forget_preference(&mut form.accounts, &account, pending.action == Action::Mfa);
             }
             if current {
                 if pending.action == Action::Mfa {
                     form.remember_mfa = false;
-                    form.mfa_authorization = None;
+                    form.mfa_forgotten(account.key());
                     form.mfa_token.clear();
                 } else {
                     settings.remember_password = false;
-                    form.stored = None;
+                    form.password_forgotten(&account.key());
                     form.password.clear();
                 }
             }
         }
     }
-    if current && !offline {
+    if (current || legacy_forgotten) && !offline {
         settings.save();
     }
 }
@@ -797,5 +836,43 @@ mod tests {
             Some(form.accounts[0].key()),
             "another account's removal keeps it"
         );
+    }
+
+    #[test]
+    fn forgetting_an_accounts_2fa_drops_its_old_settings_value_whichever_is_shown() {
+        let mut settings = Settings {
+            username: "synthetic-beta".into(),
+            ..Default::default()
+        };
+        let mut alpha = Account::from_settings(&settings, true, None);
+        alpha.username = "synthetic-alpha".into();
+        let beta = Account::from_settings(&settings, true, None);
+        settings.mfa_hash = "synthetic-legacy".into();
+        settings.mfa_hash_for = Some(alpha.key());
+        let mut form = LoginForm {
+            accounts: vec![alpha.clone(), beta.clone()],
+            mfa_migration: Some((7, alpha.key())),
+            ..Default::default()
+        };
+        let forget = |settings: &mut Settings, form: &mut LoginForm, account: &Account, action| {
+            apply(
+                settings,
+                form,
+                Confirmation {
+                    account: account.clone(),
+                    action,
+                },
+                true,
+            );
+        };
+        // its password, or another account's 2FA: kept
+        forget(&mut settings, &mut form, &alpha, Action::Password);
+        forget(&mut settings, &mut form, &beta, Action::Mfa);
+        assert!(settings.legacy_mfa_for(&alpha.key()));
+        assert!(form.mfa_migration.is_some());
+        // its 2FA, while another account is shown: gone
+        forget(&mut settings, &mut form, &alpha, Action::Mfa);
+        assert!(settings.mfa_hash.is_empty() && settings.mfa_hash_for.is_none());
+        assert!(form.mfa_migration.is_none());
     }
 }

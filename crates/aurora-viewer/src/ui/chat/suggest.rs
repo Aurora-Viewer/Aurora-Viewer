@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
+//   llui/llchatentry.cpp, llui/llchatentry.h, llui/llchatmentionhelper.cpp,
+//   llui/llchatmentionhelper.h, newview/llfloaterchatmentionpicker.cpp,
+//   newview/llfloaterchatmentionpicker.h
+//     Copyright (C) 2010-2025, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychatcontrol.cpp,
+//   newview/fsnearbychatcontrol.h, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//     with changes by Satomi Ahn (original code, name completion) and Cinder
+//     Roxley (FS:CR, predictive name completion)
+//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Suggestions of the chat fields (#980): the residents to mention after
 //! `@`, the gestures after `/` and the names of the residents around.
 //!
@@ -183,11 +207,14 @@ fn expand_labels(text: &str, labels: &[(String, Uuid)]) -> String {
 
 /// A resident's names, None while they are not known.
 pub fn person(world: &World, id: Uuid) -> Option<Person> {
-    if id.is_nil() || id == world.agent_id || !world.rlva_can_name(id) {
+    if id.is_nil() || id == world.agent_id {
         return None;
     }
+    // by their name: a conversation names its people under RLVa's
+    // `@shownames` (LLChatEntry keeps its mention picker), and the nearby
+    // chat lists no one then (`nearby`)
     let names = &world.social.avatar_names;
-    if let Some(n) = names.get(&id) {
+    if let Some(n) = names.get_in(crate::world::names::NameScope::Roster, &id) {
         return Some(Person {
             id,
             display: n.display(&names.options),
@@ -204,8 +231,20 @@ pub fn person(world: &World, id: Uuid) -> Option<Person> {
 }
 
 /// The residents around, nearest first, for the nearby chat (`set_nearby`).
+///
+/// No one under RLVa's `@shownames`, an `@shownames:<uuid>` exception
+/// included: the nearby chat's fields switch their mention picker off
+/// (`setShowChatMentionPicker(canShowName(SNC_DEFAULT))`,
+/// indra/newview/fsfloaternearbychat.cpp and fsnearbychatcontrol.cpp), and
+/// the name prediction completes nothing
+/// (FSNearbyChat::handleChatBarKeystroke, indra/newview/fsnearbychathub.cpp,
+/// leaves `rest_of_match` empty under the behaviour).
 pub fn nearby(world: &World) -> Vec<(Person, f32)> {
-    crate::ui::people::nearby(world)
+    if world.rlva.has("shownames") {
+        return Vec::new();
+    }
+    // (and no @shownearby test there: `people::around`)
+    crate::ui::people::around(world)
         .into_iter()
         .filter(|(_, _, _, d)| *d <= NEAR_ME_RANGE)
         .filter_map(|(id, _, _, d)| person(world, id).map(|p| (p, d)))
@@ -596,11 +635,15 @@ fn says(text: &str) -> String {
 /// clicked, if any.
 fn draw(ui: &egui::Ui, p: &Palette, rect: egui::Rect, list: &List) -> Option<usize> {
     let mut picked = None;
-    egui::Area::new(egui::Id::unique("chat_suggest_list"))
+    let id = egui::Id::unique("chat_suggest_list");
+    // the chat bar's field is at the bars' scale, the list on the screen
+    let field = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), rect);
+    crate::ui::bar_scale::popup_from(ui.ctx(), egui::LayerId::new(egui::Order::Foreground, id), field.left_top());
+    egui::Area::new(id)
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::LEFT_BOTTOM)
-        .fixed_pos(rect.left_top() - egui::vec2(0.0, 4.0))
+        .fixed_pos(field.left_top() - egui::vec2(0.0, 4.0))
         .show(ui.ctx(), |ui| {
             crate::ui::widgets::overlay(ui, p, egui::Margin::same(4), |ui| {
                 ui.set_min_width(240.0);
@@ -631,3 +674,26 @@ fn draw(ui: &egui::Ui, p: &Palette, rect: egui::Rect, list: &List) -> Option<usi
 #[cfg(test)]
 #[path = "suggest_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+
+    /// FSNearbyChat::handleChatBarKeystroke (fsnearbychathub.cpp) tests
+    /// @shownames alone: the names around are still predicted under
+    /// @shownearby, none under @shownames.
+    #[test]
+    fn the_nearby_names_are_predicted_under_shownearby_but_not_under_shownames() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let around = nearby(&world).len();
+        assert!(around > 0, "fixture: residents around");
+        world.rlva.configure(true);
+        world.rlva_console_input("@shownearby=n");
+        assert_eq!(nearby(&world).len(), around);
+        world.rlva_console_input("@shownames=n");
+        assert!(nearby(&world).is_empty());
+    }
+}

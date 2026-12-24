@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llviewerdisplay.cpp, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/main_view.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Configurable held-key HUD gestures, editing view zoom and offline scenarios.
 use super::*;
 use aurora_render::HudView;
@@ -14,11 +31,7 @@ impl App {
     /// Own the wheel before media or camera, even on a no-modify/locked HUD.
     pub(super) fn on_hud_scroll(&mut self, steps: f32) -> bool {
         self.build.sync_hud_zoom(&mut self.world);
-        if !self.settings.show_huds
-            || self.camera.mouselook()
-            || !matches!(self.screen, Screen::World)
-            || self.mouse_mode != MouseMode::None
-        {
+        if !self.huds_shown() || self.camera.mouselook() || !matches!(self.screen, Screen::World) || self.mouse_mode != MouseMode::None {
             return false;
         }
         if !self.hud_drag_requested() {
@@ -29,7 +42,7 @@ impl App {
             // originally LGPL 2.1): a HUD selection zooms the entire HUD view.
             // No hit under the cursor is needed; local scale profiles stay intact.
             if self.hud_drag.is_none() && !self.build.manip.dragging() && self.interactions.held.is_none() {
-                self.world.hud_zoom = hud_view_zoom(self.world.hud_zoom, steps);
+                self.world.hud_zoom = hud_view_zoom(self.world.hud_zoom, steps).max(self.world.hud_zoom_min());
             }
             return true;
         }
@@ -138,10 +151,10 @@ impl App {
 
     pub(super) fn draw_hud_scale(&self, ctx: &egui::Context) {
         if !self.hud_drag_requested()
-            || !self.settings.show_huds
+            || !self.huds_shown()
             || self.camera.mouselook()
             || self.mouse_mode != MouseMode::None
-            || ctx.is_pointer_over_egui()
+            || self.interface_under_cursor()
             || ctx.egui_wants_pointer_input()
         {
             return;
@@ -185,7 +198,8 @@ impl App {
         // Build tools own their modifiers, including Ctrl for rotation.
         // The gesture's Control key is the physical key. Command is a
         // shortcut modifier on macOS and must not start the drag.
-        !self.build.open && self.settings.keybinds.held(Action::HudDrag, &self.down, self.physical_mods())
+        // (the gesture starts from a pick of the HUD: none under @interact)
+        !self.build.open && !self.world.rlva_drops_picks() && self.settings.keybinds.held(Action::HudDrag, &self.down, self.physical_mods())
     }
 
     fn demo_hud_drag_binding(&self) -> Option<crate::keybinds::Binding> {
@@ -231,6 +245,7 @@ impl App {
     pub(super) fn demo_hud_drag_steps(&mut self) {
         self.demo_hud_view_zoom_steps();
         self.demo_hud_scale_steps();
+        self.demo_hud_media_scale_steps();
         if !self.demo || !std::env::var("AURORA_DEMO_HUDS").is_ok_and(|mode| mode.starts_with("drag")) {
             return;
         }
@@ -273,7 +288,7 @@ impl App {
             );
         } else if (740..840).contains(&self.frame_count) {
             if mode == "drag-lock-camera" {
-                self.camera_mouse_delta(1.2, -0.7);
+                self.camera_mouse_delta(1.2, -0.7, false);
                 if self.frame_count == 780 {
                     log::info!(
                         "demo HUD locked camera: mode={:?}, hud_drag={}",
@@ -406,6 +421,70 @@ impl App {
             self.build.deselect_all(&self.world);
             self.build.sync_hud_zoom(&mut self.world);
             log::info!("demo HUD view with empty selection: reset={}", self.world.hud_zoom == 1.0);
+        }
+    }
+
+    /// AURORA_DEMO_HUDS=media-scale: the `media` HUD enlarged with the HUD
+    /// key + wheel (frame 720), then its page's Click button clicked where
+    /// it is drawn (frames 880–900; below the page's centre, which a resize
+    /// leaves in place): the button must take the click and read
+    /// "Clicked!" (#4111). The log compares the page's coordinates with
+    /// those of the object's own pick (a touch's).
+    fn demo_hud_media_scale_steps(&mut self) {
+        if !self.demo
+            || !matches!(self.frame_count, 700 | 720 | 840 | 880 | 900)
+            || !std::env::var("AURORA_DEMO_HUDS").is_ok_and(|mode| mode == "media-scale")
+        {
+            return;
+        }
+        let Some(idx) = self.world.objects.index_of_uuid(&crate::demo::hud::object(35, false).full_id) else {
+            return;
+        };
+        let Some(view) = self.scene.lists.hud_view else { return };
+        let now = Instant::now();
+        let Some((pos, rot, _)) = Scene::object_transform(&self.world, idx, now, 0) else {
+            return;
+        };
+        if self.frame_count == 700 {
+            // from 100 % (the size kept by the last run, otherwise)
+            if let Some(key) = self.world.objects.get(idx).map(|o| o.key) {
+                self.reset_hud_scale(key, false);
+            }
+        } else if self.frame_count == 720 {
+            self.cursor_pos = view.pixel(pos).into();
+            self.demo_hud_drag_key(true);
+            let handled = self.on_hud_scroll(5.0);
+            log::info!(
+                "demo HUD media-scale zoom: handled={handled}, scale={:.3}",
+                self.world.hud_scale(idx)
+            );
+        } else if self.frame_count == 840 {
+            self.demo_hud_drag_key(false);
+        } else if self.frame_count == 880 {
+            // the Click button: 16 % of the face's height below its centre,
+            // as drawn
+            let button = Vec3::new(0.0, 0.0, -0.16) * self.world.visual_scale_at(idx, now);
+            self.cursor_pos = view.pixel(pos + rot * button).into();
+            let page = self
+                .scene
+                .hud_click_pick(&self.world, self.cursor_pos)
+                .and_then(|(picked, point, ray)| {
+                    let distance = (point - ray.0).dot(ray.1);
+                    let media = self
+                        .media
+                        .hit_test(&self.world, &self.scene, ray.0, ray.1, Some(distance), true, Some(picked))?;
+                    Some((media.st, self.scene.touch_surface(&self.world, picked, ray)))
+                });
+            match page {
+                Some((st, touch)) => log::info!(
+                    "demo HUD media-scale click: page st={st:.3?}, the object's pick uv={:.3?} (the same when the page follows the drawn HUD)",
+                    touch.map(|t| t.uv.truncate())
+                ),
+                None => log::info!("demo HUD media-scale click: no page under the cursor"),
+            }
+            self.on_left_press();
+        } else if self.frame_count == 900 {
+            self.on_left_release();
         }
     }
 

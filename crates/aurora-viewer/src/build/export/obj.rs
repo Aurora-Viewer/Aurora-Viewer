@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/daeexport.cpp
+//     Copyright (C) 2013 Latif Khalifa
+//     Authors: Latif Khalifa, Cinder Biscuits
+//     originally LGPL 2.1 or later
+//   newview/fsexportperms.cpp
+//     Copyright (C) 2013 Cinder Biscuits
+//     Authors: Cinder Biscuits
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Wavefront OBJ and MTL files of a model. Aurora's own: the Legacy
 //! Viewer writes Collada only. The same model, rights and options as the
 //! Collada export (`collada.rs`), in the form OBJ readers expect:
@@ -102,12 +118,14 @@ mod tests {
                 color: [1.0, 0.0, 0.0, 0.5],
                 ..Default::default()
             },
+            ..Default::default()
         };
         let prim = SourcePrim {
             position: Vec3::new(100.0, 100.0, 20.0),
             rotation: Quat::IDENTITY,
             scale: Vec3::new(2.0, 2.0, 2.0),
             faces: vec![face],
+            skin: None,
         };
         build(
             &[

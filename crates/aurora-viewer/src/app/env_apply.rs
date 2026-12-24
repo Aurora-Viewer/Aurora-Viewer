@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llfloatereditenvironmentbase.cpp,
+//   newview/llfloatereditenvironmentbase.h,
+//   newview/llfloatereditextdaycycle.cpp,
+//   newview/llfloaterenvironmentadjust.cpp,
+//   newview/llfloaterenvironmentadjust.h,
+//   newview/llfloaterfixedenvironment.cpp, newview/llfloaterregioninfo.cpp,
+//   newview/llfloaterregioninfo.h, newview/llinventorybridge.cpp,
+//   newview/llinventorybridge.h, newview/llpanelenvironment.cpp,
+//   newview/llsettingsvo.cpp, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The environment editors and the parcel or region environment: "Apply To
 //! Parcel / Region" (LLFloaterEditEnvironmentBase::doApplyEnvironment), the
 //! day cycle editor's parcel and region contexts (About Land's "Custom",
@@ -215,38 +240,72 @@ impl App {
     /// The environment lists' and Personal Lighting's choices.
     pub(super) fn env_actions(&mut self, actions: impl IntoIterator<Item = crate::ui::environment::EnvAction>) {
         use crate::ui::environment::EnvAction;
+        // @setenv: the lists and presets are greyed, and whatever still
+        // asks changes nothing, neither now nor once the restriction lifts
+        if self.world.eep.rlva_locked {
+            return;
+        }
         for action in actions {
             match action {
-                EnvAction::Pick(kind, asset) => self.pick_local_settings(asset, kind, None),
+                EnvAction::Pick(kind, asset) => self.world.eep.request_local(asset, kind),
                 EnvAction::Shared => {
+                    // LLFloaterEnvironmentAdjust::onButtonReset closes "Personal
+                    // lighting" before it clears the local environment: an open
+                    // one captures any local change that is not its own again
+                    // (onEnvironmentUpdated), so the shared sky would come back
+                    // at once as a frozen personal copy. Same here, for every
+                    // way back to the shared environment (Firestorm and the
+                    // Second Life viewer share that code); the notice is
+                    // Aurora's, so that the closing window is not a surprise.
+                    if self.panels.personal_lighting {
+                        self.panels.personal_lighting = false;
+                        self.lighting_was_open = false;
+                        self.env_ui.forget_reset_question();
+                        self.world.notifications.push(
+                            Kind::Info,
+                            aurora_i18n::tr!("common-environment"),
+                            aurora_i18n::tr!("ui-environment-lighting-closed-for-shared"),
+                            Data::None,
+                        );
+                    }
                     self.world.eep.clear_local();
                     self.panels.time_of_day = 0;
                 }
                 EnvAction::Preset(n) => self.panels.time_of_day = n,
+                EnvAction::SaveParcel => self.world.save_parcel_environment(),
+                EnvAction::ForgetParcel => self.world.parcel_env.forget_here(),
             }
         }
     }
 
-    /// A sky, water or day for myself (`EnvSelector::request_local`), with
-    /// the name of the inventory item holding it: its Aurora Weather code,
-    /// typed there by hand, is not in its asset. `item`: the one picked (the
-    /// inventory's); without it (the Environment window's catalog, which
-    /// lists assets), an item holding that asset, the first found.
-    pub(super) fn pick_local_settings(
-        &mut self,
-        asset: uuid::Uuid,
-        kind: crate::world::env_select::SettingsKind,
-        item: Option<uuid::Uuid>,
-    ) {
-        let inv = &self.world.inventory;
-        let held = match item {
-            Some(id) => inv.items.get(&id).filter(|it| it.asset_id == asset),
-            None => inv.items.values().find(|it| it.asset_id == asset),
-        };
-        if let Some(it) = held {
-            self.world.eep.note_item_name(asset, &it.name);
+    /// The environments saved for parcels, each frame.
+    pub(super) fn parcel_environment_frame(&mut self) {
+        use crate::ui::environment::ParcelChoice;
+        use crate::world::parcel_env::Outcome;
+        match self.world.parcel_environment_frame() {
+            Outcome::Nothing => {}
+            Outcome::Saved(entry) => {
+                log::info!(
+                    "environment saved for parcel {} of region {}",
+                    entry.place.local_id,
+                    entry.place.region
+                );
+            }
+            Outcome::NotSaved => self.env_alert(
+                aurora_i18n::tr!("common-environment"),
+                aurora_i18n::tr!("parcel-environment-not-saved"),
+            ),
+            Outcome::Left => self.env_alert(aurora_i18n::tr!("common-environment"), aurora_i18n::tr!("parcel-environment-left")),
         }
-        self.world.eep.request_local(asset, kind);
+        let saved_here = self.world.parcel_env.saved_here();
+        let savable = self.world.parcel.is_some() && (self.world.eep.has_local() || self.panels.time_of_day != 0);
+        self.env_ui.parcel_choice = if saved_here && !(savable && self.world.parcel_environment_changed()) {
+            ParcelChoice::Saved
+        } else if savable {
+            ParcelChoice::Save
+        } else {
+            ParcelChoice::Nothing
+        };
     }
 
     /// The sunbeacon / moonbeacon settings, saved when changed.
@@ -307,11 +366,32 @@ impl App {
         false
     }
 
+    /// The selected parcel is in another region than the agent's (left by
+    /// a crossing): the request goes to the agent's region with only the
+    /// parcel's local id, so it would change the parcel of that id there.
+    /// Refused with the reason.
+    fn parcel_elsewhere(&mut self, title: &str) -> bool {
+        let elsewhere = self
+            .world
+            .land
+            .sel
+            .as_ref()
+            .is_some_and(|sel| sel.parcel.is_some() && self.world.main_region != Some(sel.handle));
+        if elsewhere {
+            log::warn!("environment: the selected parcel is in another region, not applying");
+            self.env_alert(title, aurora_i18n::tr!("ui-land-env-other-region"));
+        }
+        elsewhere
+    }
+
     /// Where "Apply To Parcel / Region" goes; WLParcelApplyFail when no
     /// parcel can be identified.
     fn apply_target(&mut self, region: bool, title: &str) -> Option<Target> {
         if region {
             return Some(Target::Region);
+        }
+        if self.parcel_elsewhere(title) {
+            return None;
         }
         match self.agent_or_selected_parcel() {
             Some(p) if p.local_id != aurora_net::land::REGION_PARCEL_ID => Some(Target::Parcel(p.local_id)),
@@ -460,6 +540,16 @@ impl App {
     pub(super) fn day_editor_commit(&mut self) {
         let Some(doc) = self.day_editor.doc.clone() else { return };
         let (context, timing) = (self.day_editor.context, self.day_editor.timing);
+        // refused before the editor closes, so the edit is not lost; the
+        // parcel's region was kept with the editor (About Land may be closed)
+        if self.day_editor.parcel_elsewhere(self.world.main_region) {
+            log::warn!("environment: the edited day's parcel is in another region, not applying");
+            self.env_alert(
+                aurora_i18n::tr!("ui-day-editor-title"),
+                aurora_i18n::tr!("ui-land-env-other-region"),
+            );
+            return;
+        }
         let day = doc.to_llsd();
         let changed = self.day_editor.committed.as_ref() != Some(&day);
         self.day_editor.close();
@@ -528,11 +618,19 @@ impl App {
     /// Open the day cycle editor on a parcel's or region's day, or on
     /// Firestorm's default day when there is none (onBtnEdit).
     fn open_day_editor_in(&mut self, context: DayContext, day: Option<DayDoc>, timing: (i32, i32)) {
+        // env_edit_extdaycycle is filtered under @setenv (rlvhandler.cpp)
+        if self.rlva_environment_windows_locked() {
+            return;
+        }
         self.day_editor.close();
         self.day_fetch = None;
         let extended = self.extended_environment();
         self.day_editor.open = true;
         self.day_editor.context = context;
+        self.day_editor.parcel_region = match context {
+            DayContext::Parcel(_) => self.world.land.sel.as_ref().map(|sel| sel.handle),
+            _ => None,
+        };
         self.day_editor.timing = timing;
         self.day_editor.extended = extended;
         // onOpen: the sky tracks named by their altitude for a parcel or a region
@@ -746,15 +844,17 @@ impl App {
             ("custom", 900) if scenario == "custom-follow" => {
                 log::info!("demo environment: another day applied to the parcel");
                 let asset = crate::demo::env::library_day_asset();
-                self.world.land.environment(|local_id| LandCommand::EnvironmentApply {
-                    local_id,
-                    track: None,
-                    asset,
-                    name: "Dynamic Day".into(),
-                    flags: 0,
-                    day_length: -1,
-                    day_offset: -1,
-                });
+                self.world
+                    .land
+                    .environment(self.world.main_region, |local_id| LandCommand::EnvironmentApply {
+                        local_id,
+                        track: None,
+                        asset,
+                        name: "Dynamic Day".into(),
+                        flags: 0,
+                        day_length: -1,
+                        day_offset: -1,
+                    });
             }
             _ => {}
         }

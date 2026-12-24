@@ -1,14 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The field of a conversation in Aurora's workspace: who is typing above
 //! it, then a wide box with the emoji, the volume of the nearby chat (a
-//! menu of whisper, say, shout, kept at every width: Ctrl+Enter shouts and
-//! Shift+Enter whispers whatever is chosen, like the chat bar), the text, the
+//! menu of whisper, say, shout, kept at every width: the Shout and Whisper
+//! keys, when set, override whatever is chosen, like the chat bar), the text, the
 //! channel of the nearby chat (when Preferences show its selector) and send.
 //! The gestures are played from their
 //! window, their keys or their trigger typed in the nearby chat.
 //! Each conversation keeps its draft, and its field takes the keyboard as
 //! in the other styles (#422, #425).
 
-use super::{ChatUi, ConvAction, OutgoingChat, SendKey, ooc, send_enter, sidebar, suggest, typing};
+use super::{ChatUi, ConvAction, SendKey, ooc, send_enter, sidebar, suggest, typing};
 use crate::theme::Palette;
 use crate::ui::menu;
 use crate::world::World;
@@ -19,11 +32,32 @@ const TYPING_H: f32 = 18.0;
 pub(super) const BOX_H: f32 = 42.0;
 const BUTTON: f32 = 28.0;
 
+/// The box's margins around the field: its scroll bar runs close to the
+/// right edge, the buttons beside it keep the left side's gap.
+const BOX_MARGIN: egui::Margin = egui::Margin {
+    left: 6,
+    right: 2,
+    top: 7,
+    bottom: 7,
+};
+/// Rows the field shows before it scrolls (human request of 2026-11-15;
+/// the Legacy Viewer's field stops at 5, expand_lines_count).
+const ROWS: f32 = 30.0;
+/// The messages keep at least this much of the pane while the box grows.
+const MIN_MESSAGES: f32 = 120.0;
+
 /// What the field takes under the messages: typing line, box, the recent
-/// emojis and margin.
-pub(super) fn height(ctx: &egui::Context, conversation: Option<uuid::Uuid>, recent: f32) -> f32 {
+/// emojis and margin. `cap` is `field_cap`'s.
+pub(super) fn height(ctx: &egui::Context, conversation: Option<uuid::Uuid>, recent: f32, cap: f32) -> f32 {
     let field = egui::Id::unique(("conv_input", conversation));
-    TYPING_H + BOX_H.max(super::input::height(ctx, field, BUTTON) + 8.0) + recent + 12.0
+    let margin = BOX_MARGIN.sum().y;
+    TYPING_H + BOX_H.max(super::input::height(ctx, field, BUTTON).min(cap) + margin) + recent + 12.0
+}
+
+/// The field's greatest height when the messages and the box share `room`:
+/// it grows to `ROWS` rows while the messages keep `MIN_MESSAGES`.
+pub(super) fn field_cap(room: f32, recent: f32) -> f32 {
+    (room - MIN_MESSAGES - TYPING_H - BOX_MARGIN.sum().y - recent - 12.0).max(BUTTON)
 }
 
 /// The volume of what we say in the nearby chat.
@@ -68,7 +102,7 @@ fn typing_names(world: &World, st: &ChatUi) -> Vec<String> {
     match st.selected {
         None => st.nearby_typing_names(world),
         Some(id) if sidebar::kind(world, &id) == sidebar::Kind::Private && world.social.is_typing(&id) => {
-            vec![world.social.display_name_of(&id)]
+            vec![world.social.display_name_in(crate::world::names::NameScope::Roster, &id)]
         }
         Some(_) => Vec::new(),
     }
@@ -85,6 +119,7 @@ pub(super) fn show(
     st: &mut ChatUi,
     actions: &mut Vec<ConvAction>,
     quote: Option<String>,
+    cap: f32,
 ) {
     let conv_input = egui::Id::unique(("conv_input", st.selected));
     let kind = st.selected.map(|id| sidebar::kind(world, &id));
@@ -109,6 +144,21 @@ pub(super) fn show(
                 let galley = ui.painter().layout_job(job);
                 crate::ui::widgets::paint_row_text(ui.painter(), galley, line.left() + 26.0, line.center().y, p.muted);
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+            } else if let Some(id) = st.selected.filter(|id| sidebar::kind(world, id) == sidebar::Kind::Private)
+                && world.chat_service.loading(id)
+            {
+                // the Chat Service's history is read or fetched (the IM
+                // window's loading panel, Snapshot::service_work_active)
+                // painted, not placed: `ui.put` would move the cursor up to
+                // the spinner's bottom and lift the box under the line
+                let spin = egui::Rect::from_center_size(egui::pos2(line.left() + 10.0, line.center().y), egui::vec2(12.0, 12.0));
+                egui::Spinner::new().size(12.0).color(p.violet_light).paint_at(ui, spin);
+                let galley = ui.painter().layout_no_wrap(
+                    aurora_i18n::tr!("ui-chat-history-loading").to_string(),
+                    egui::FontId::proportional(11.0),
+                    p.muted,
+                );
+                crate::ui::widgets::paint_row_text(ui.painter(), galley, line.left() + 26.0, line.center().y, p.muted);
             }
             // ---- the box
             let mut draft = std::mem::take(st.draft_mut(st.selected));
@@ -117,6 +167,7 @@ pub(super) fn show(
                 st.conv_focus_request = true;
             }
             let mut emoji_btn = None;
+            let mut gif_btn = None;
             let mut send_clicked = false;
             let local = st.selected.is_none();
             let roomy = width > 520.0;
@@ -127,14 +178,34 @@ pub(super) fn show(
             let field = egui::Frame::new()
                 .fill(p.raised)
                 .corner_radius(ui.visuals().window_corner_radius)
-                .inner_margin(egui::Margin::symmetric(6, 4))
+                .inner_margin(BOX_MARGIN)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.set_min_height(BOX_H - 8.0);
-                    ui.horizontal_centered(|ui| {
+                    ui.set_min_height(BOX_H - BOX_MARGIN.sum().y);
+                    // the buttons level with the first line, rising with
+                    // the box as it grows (human request of 2026-11-15)
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        let b = box_button(ui, p, "mood-smile-filled", aurora_i18n::tr!("ui-chat-emoji"), st.emoji_open);
+                        // the recent emojis' arrow, before the emoji button
+                        // (`emoji::recent`): up shows the row, down hides
+                        // it; none when Preferences › Chat chooses the
+                        // right click or neither
+                        if st.recent_emojis.arrow_shown() {
+                            let (arrow, tip) = st.recent_emojis.arrow();
+                            if box_button(ui, p, arrow, tip, false).clicked() {
+                                st.recent_emojis.ask_toggle();
+                                st.conv_focus_request = true;
+                            }
+                        }
+                        let tip = st.recent_emojis.emoji_tip();
+                        let b = box_button(ui, p, "mood-smile-filled", &tip, st.emoji_open);
                         emoji_btn = Some(b.rect);
+                        // its right click turns the recent emojis' row when
+                        // Preferences › Chat chooses it over the arrow
+                        if b.secondary_clicked() && st.recent_emojis.right_click_toggles() {
+                            st.recent_emojis.ask_toggle();
+                            st.conv_focus_request = true;
+                        }
                         if b.clicked() {
                             st.emoji_open = !st.emoji_open;
                             st.gif_open = false;
@@ -142,6 +213,7 @@ pub(super) fn show(
                         // shown once a key is entered (Preferences › Chat › GIFs)
                         if st.gifs.usable() {
                             let b = box_button(ui, p, "gif", aurora_i18n::tr!("ui-chat-gif"), st.gif_open);
+                            gif_btn = Some(b.rect);
                             super::gif_picker::button(&b, p, st);
                         }
                         // narrow, only its icon. An IM has no attach button:
@@ -150,26 +222,41 @@ pub(super) fn show(
                         if kind.is_none() {
                             volume_button(ui, p, st, roomy);
                         }
-                        // the right end first: what it takes fixes the field's width
+                        // the right end: the channel and send, in a column
+                        // the text leaves free inside the field's scroll
+                        // area, whose bar runs along the box's right edge.
                         // The Legacy Viewer's selector remains available at
                         // every width; `/n` also works when it is hidden.
                         let chip = local && st.show_channel;
                         let chip_w = if chip { super::channel::RESERVED_WIDTH } else { 0.0 };
-                        let field_w = (ui.available_width() - chip_w - BUTTON - 12.0).max(40.0);
+                        let beside = chip_w + BUTTON + 8.0;
+                        let area_w = ui.available_width();
+                        let strip = ui.spacing().scroll.allocated_width();
+                        let field_w = (area_w - beside - strip).max(40.0);
+                        let area_top = ui.cursor().min;
                         let hint = super::input::hint(
                             ui,
+                            conv_input,
                             match st.selected {
                                 None => aurora_i18n::tr!("ui-chat-write-local").to_owned(),
                                 Some(id) => aurora_i18n::tr!("ui-chat-write-to", name = world.session_title(&id)),
                             },
+                            field_w,
+                            false,
                         );
                         super::input::prepare(ui, conv_input, local);
                         let recalled = st.input_history.entry(st.selected).or_default().recall(ui, conv_input, &mut draft);
                         let nav = crate::ui::emoji::codes::keys(ui, conv_input);
                         let suggest_nav = if nav.is_none() { suggest::keys(ui, conv_input) } else { None };
-                        let mut output = super::input::show(ui, Some(&mut *emoji), conv_input, &mut draft, field_w, BUTTON, |edit| {
-                            edit.id(conv_input).hint_text(hint).frame(egui::Frame::NONE)
-                        });
+                        let limits = super::input::Limits {
+                            rows: ROWS,
+                            height: cap,
+                            beside,
+                        };
+                        let mut output =
+                            super::input::show_with(ui, Some(&mut *emoji), conv_input, &mut draft, area_w, BUTTON, limits, |edit| {
+                                edit.id(conv_input).hint_text(hint).frame(egui::Frame::NONE)
+                            });
                         if recalled {
                             output.response.mark_changed();
                         }
@@ -182,16 +269,34 @@ pub(super) fn show(
                             Some(id) => suggest::Scope::Session(id, &people),
                         };
                         suggest::after(ui, p, &mut output, &mut draft, suggest_nav, &mut st.suggest, scope);
-                        // `chip` is only for the nearby chat
-                        if chip {
-                            super::channel::show(ui, p, &mut st.chat_channel, sidebar::control_id("box-channel"));
-                        }
+                        // over the scroll area's free column, at its top
+                        // (added after it: they take the pointer first)
+                        let right = area_top.x + area_w - strip;
+                        let column =
+                            egui::Rect::from_min_max(egui::pos2(right - beside + 8.0, area_top.y), egui::pos2(right, area_top.y + BUTTON));
                         let has_text = !draft.trim().is_empty();
-                        send_clicked = send_button(ui, p, has_text).clicked() && has_text;
-                        output
-                            .response
-                            .response
-                            .on_hover_text(aurora_i18n::tr!("ui-chat-compose-shortcuts"))
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(column)
+                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                send_clicked = send_button(ui, p, has_text).clicked() && has_text;
+                                // `chip` is only for the nearby chat
+                                if chip {
+                                    super::channel::show(ui, p, &mut st.chat_channel, sidebar::control_id("box-channel"));
+                                }
+                            },
+                        );
+                        let field = output.response.response;
+                        // the hint of the keys hides the last line while typing (#3211)
+                        if !draft.is_empty() && field.has_focus() {
+                            field
+                        } else {
+                            field.on_hover_ui(|ui| {
+                                ui.label(super::shortcuts::tip(&super::shortcuts::get(ui.ctx()), local, false));
+                            })
+                        }
                     })
                     .inner
                 });
@@ -200,11 +305,12 @@ pub(super) fn show(
             if !st.recent_emojis.above {
                 st.recent_emojis.strip(ui, p, emoji, width - 28.0, conv_input, &mut draft);
             }
+            let picker_buttons: Vec<egui::Rect> = emoji_btn.into_iter().chain(gif_btn).collect();
             if st.emoji_open && super::popout::claim_picker(ui.ctx()) {
                 let anchor = emoji_btn.unwrap_or(resp.rect).left_top();
                 let mut close = false;
                 // one per conversation: one in each window (`popout.rs`)
-                egui::Area::new(egui::Id::unique(("emoji_picker", st.selected)))
+                let shown = egui::Area::new(egui::Id::unique(("emoji_picker", st.selected)))
                     .fade_in(false)
                     .order(egui::Order::Foreground)
                     .pivot(egui::Align2::LEFT_BOTTOM)
@@ -217,7 +323,9 @@ pub(super) fn show(
                                 st.recent_emojis.toggle_favorite(c);
                             }
                             if let Some(c) = picked.chosen {
-                                draft.push(c);
+                                // at the caret, which follows it (chat.rs,
+                                // the Legacy style, does the same)
+                                crate::ui::emoji::recent::place(ui.ctx(), conv_input, &mut draft, c);
                                 close = !ui.input(|i| i.modifiers.shift);
                             }
                             close |= picked.escape;
@@ -226,21 +334,32 @@ pub(super) fn show(
                 if close {
                     st.emoji_open = false;
                     ui.ctx().memory_mut(|m| m.request_focus(conv_input));
+                } else if super::popout::pressed_away(ui.ctx(), &shown.response, &picker_buttons) {
+                    // the click goes where it landed, the keyboard with it
+                    st.emoji_open = false;
                 }
             }
             let anchor = emoji_btn.unwrap_or(resp.rect).left_top();
             let chat_type = st.volume.chat_type();
-            super::gif_picker::popup(ui.ctx(), p, icons, st, anchor, 8.0, conv_input, chat_type, actions);
-            if st.conv_focus_request {
-                st.conv_focus_request = false;
+            super::gif_picker::popup(ui.ctx(), p, icons, st, anchor, 8.0, &picker_buttons, conv_input, chat_type, actions);
+            // the Enter that asked for the keyboard (start_chat) is not one
+            // typed in the field: taken as Enter on an empty field, it would
+            // hand the keyboard straight back to the world
+            let focusing = std::mem::take(&mut st.conv_focus_request);
+            if focusing {
                 resp.request_focus();
                 super::cursor_to_end(ui.ctx(), conv_input, &draft);
+            }
+            // clicked into, or given the keyboard: the field last used
+            if resp.gained_focus() {
+                st.used_conversation(st.selected);
             }
             let mut sent = false;
             let send = if send_clicked {
                 Some(SendKey::Normal)
-            } else if resp.has_focus() || resp.lost_focus() {
-                ui.input(send_enter)
+            } else if !focusing && (resp.has_focus() || resp.lost_focus()) {
+                let keys = super::shortcuts::get(ui.ctx());
+                ui.input(|i| send_enter(i, &keys))
             } else {
                 None
             };
@@ -254,19 +373,19 @@ pub(super) fn show(
                     st.input_history.entry(st.selected).or_default().record(conv_input, &draft);
                     match st.selected {
                         None => {
-                            let (channel, message) = super::channel::resolve(&text, st.selector_channel());
-                            let volume = st.volume.chat_type();
-                            actions.push(ConvAction::Local(OutgoingChat {
-                                message,
-                                channel,
-                                chat_type: send.chat_type(volume),
-                            }));
+                            let chat_type = send.chat_type(st.volume.chat_type());
+                            actions.push(ConvAction::Local(super::channel::resolve(&text, st.selector_channel(), chat_type)));
                         }
                         Some(to) => actions.push(ConvAction::Im { to, text }),
                     }
+                    st.used_conversation(st.selected);
                 }
                 draft.clear();
-                resp.request_focus();
+                if returns_to_world(local, st.enter_toggles_in(local), st.keep_focus, sent, send_clicked) {
+                    resp.surrender_focus();
+                } else {
+                    resp.request_focus();
+                }
             }
             st.typing_field = Some(typing::Field {
                 to: st
@@ -287,6 +406,24 @@ pub(super) fn show(
             }
         });
     });
+}
+
+/// Enter in a conversation's field gives the keyboard back to the world.
+/// After a message, the nearby chat lets go without "Keep the chat bar
+/// active after sending", like FSFloaterNearbyChat::sendChat
+/// (CloseChatOnReturn, FSUnfocusChatHistoryOnReturn); on an empty field it
+/// keeps the keyboard, as there (onChatBoxCommit sends nothing and keeps
+/// it). "Enter toggles typing in conversations" (Aurora's) gives every
+/// conversation the chat bar's rule: an empty Enter returns to the world,
+/// and a message follows "Keep the chat bar active". The Send button always
+/// keeps the keyboard.
+pub(super) fn returns_to_world(local: bool, enter_toggles: bool, keep_focus: bool, sent: bool, send_clicked: bool) -> bool {
+    !send_clicked
+        && if sent {
+            (local || enter_toggles) && !keep_focus
+        } else {
+            enter_toggles
+        }
 }
 
 /// "Nova is typing…" with the names in the ink, semi-bold, cut at `width`.
@@ -374,7 +511,9 @@ fn volume_button(ui: &mut egui::Ui, p: &Palette, st: &mut ChatUi, named: bool) {
         egui::Rect::from_min_size(egui::pos2(x + 3.0, rect.center().y - 6.0), egui::Vec2::splat(12.0)),
         tint,
     );
-    let resp = resp.on_hover_text(aurora_i18n::tr!("ui-chat-volume-tip"));
+    let resp = resp.on_hover_ui(|ui| {
+        ui.label(super::shortcuts::volume_tip(&super::shortcuts::get(ui.ctx())));
+    });
     if std::mem::take(&mut st.demo_volume_menu) {
         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
     }

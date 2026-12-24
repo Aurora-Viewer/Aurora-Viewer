@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llvieweraudio.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Volume channels and the real-time mixer.
 //!
 //! The channel model (master gain multiplied by a per-type secondary gain,
@@ -6,12 +17,12 @@
 //!
 //! Portions derived from the Second Life / Firestorm viewer source code,
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project,
-//! licensed under the GNU Lesser General Public License, version 2.1.
+//! originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, Sender};
 
 use crate::hrtf::{BLOCK, Binaural, Hrir, Hrtf};
 use crate::reverb::{Reverb, ReverbParams};
@@ -60,7 +71,7 @@ impl Channel {
     }
 
     /// Bus index (everything except `Master`, which is not a bus).
-    fn bus(self) -> Option<usize> {
+    pub(crate) fn bus(self) -> Option<usize> {
         match self {
             Channel::Master => None,
             other => Some(other.index() - 1),
@@ -69,8 +80,8 @@ impl Channel {
 }
 
 /// Number of mixing buses (every channel except master).
-const NUM_BUSES: usize = 6;
-const BUS_CHANNELS: [Channel; NUM_BUSES] = [
+pub(crate) const NUM_BUSES: usize = 6;
+pub(crate) const BUS_CHANNELS: [Channel; NUM_BUSES] = [
     Channel::Ui,
     Channel::Ambient,
     Channel::Sfx,
@@ -211,7 +222,7 @@ impl GainSmoother {
         self.current
     }
 
-    #[cfg(test)]
+    /// The gain now (the film's sound takes the reverb at it, record.rs).
     pub(crate) fn value(&self) -> f32 {
         self.current
     }
@@ -500,11 +511,22 @@ const BINAURAL_SWITCH_FRAMES: f32 = 256.0;
 /// also goes to the reverb's send (`reverb.rs`), at its distance gain times
 /// its send factor (more for a farther sound); the factor is 0, a dry
 /// voice, until the viewer gives one.
+///
+/// The Doppler shift plays the clip faster or slower: the read position
+/// moves by `rate` frames per output frame, between two frames read by
+/// linear interpolation, the rate gliding to its target over a buffer. At
+/// rate 1 from the start (the default) it reads frame after frame, bit for
+/// bit as without it.
 pub(crate) struct WorldVoice {
     pub(crate) id: u64,
     bus: usize,
     data: Arc<[f32]>,
     pos: usize,
+    /// Fraction of a frame past `pos` (0 while the rate stayed 1).
+    frac: f32,
+    /// Current and target playback rates (the Doppler shift; 1 unshifted).
+    rate: f32,
+    rate_target: f32,
     looped: bool,
     /// Current and target (left, right) gains of the panned rendering.
     gain: (f32, f32),
@@ -535,6 +557,9 @@ pub(crate) struct WorldVoice {
     /// A first placement by direction, applied when the mixer takes the
     /// voice (where the pool is).
     start_binaural: Option<(f32, [f32; 3])>,
+    /// A placement by direction that found no free slot yet: retried
+    /// each buffer until one frees (the caller does not resend it).
+    pending_binaural: Option<(f32, [f32; 3])>,
     /// Current and target send factors to the reverb.
     send: f32,
     send_target: f32,
@@ -548,6 +573,9 @@ impl WorldVoice {
             bus: channel.bus().unwrap_or(0),
             data,
             pos: 0,
+            frac: 0.0,
+            rate: 1.0,
+            rate_target: 1.0,
             looped,
             gain: g,
             target: g,
@@ -564,9 +592,52 @@ impl WorldVoice {
             blend: 0.0,
             slot: None,
             start_binaural: None,
+            pending_binaural: None,
             send: 0.0,
             send_target: 0.0,
         }
+    }
+
+    /// New playback rate (the Doppler shift, [`MIN_RATE`]..[`MAX_RATE`]):
+    /// glided to over a buffer, at once before the voice played.
+    fn set_rate(&mut self, rate: f32) {
+        let r = if rate.is_finite() { rate.clamp(MIN_RATE, MAX_RATE) } else { 1.0 };
+        self.rate_target = r;
+        if self.fresh {
+            self.rate = r;
+        }
+    }
+
+    /// The mono sample at the read position: between this frame and the
+    /// next one (linear), this frame itself while no fraction is left.
+    #[inline(always)]
+    fn mono_at(&self, len: usize) -> f32 {
+        let a = (self.data[self.pos] + self.data[self.pos + 1]) * 0.5;
+        if self.frac == 0.0 {
+            return a;
+        }
+        let next = if self.pos + 3 < len {
+            self.pos + 2
+        } else if self.looped {
+            0
+        } else {
+            self.pos
+        };
+        let b = (self.data[next] + self.data[next + 1]) * 0.5;
+        a + (b - a) * self.frac
+    }
+
+    /// Moves the read position on by `rate` frames.
+    #[inline(always)]
+    fn advance(&mut self, rate: f32) {
+        if rate == 1.0 && self.frac == 0.0 {
+            self.pos += 2;
+            return;
+        }
+        let step = self.frac + rate;
+        let whole = step as usize;
+        self.frac = step - whole as f32;
+        self.pos += 2 * whole;
     }
 
     /// New send factor to the reverb: glided to over a buffer, at once
@@ -609,6 +680,8 @@ impl WorldVoice {
     /// New (left, right) gains: panned from now on (crossfading from the
     /// binaural rendering if it was).
     fn set_gain(&mut self, g: (f32, f32)) {
+        // a panned placement supersedes a binaural one still waiting
+        self.pending_binaural = None;
         self.target = (sanitize_volume(g.0), sanitize_volume(g.1));
         if self.binaural && self.fresh {
             // placed by direction, then panned before it played: panned
@@ -620,15 +693,17 @@ impl WorldVoice {
     }
 
     /// New distance gain and direction: rendered binaurally from now on
-    /// (crossfading from the panning if it was). A voice without a state
-    /// (the pool exhausted, which `MAX_WORLD` prevents) stays panned.
-    fn set_binaural(&mut self, gain: f32, direction: [f32; 3], pool: &mut BinauralPool) {
+    /// (crossfading from the panning if it was). False when no state is
+    /// free (every slot held, fading voices included): the voice stays
+    /// panned as it was, and a new one must fall back to panned gains
+    /// instead of starting silent at zero.
+    fn set_binaural(&mut self, gain: f32, direction: [f32; 3], pool: &mut BinauralPool) -> bool {
         let g = sanitize_volume(gain);
         if self.slot.is_none() {
             self.slot = pool.free.pop();
         }
         let Some(state) = self.slot.and_then(|s| pool.states.get_mut(s)) else {
-            return;
+            return false;
         };
         Hrtf::embedded().lookup(direction, &mut pool.hrir);
         self.binaural_target = g;
@@ -644,6 +719,7 @@ impl WorldVoice {
             state.steer(&pool.hrir);
         }
         self.binaural = true;
+        true
     }
 
     /// Mixes one buffer into `bus`, and into the reverb's mono `send` when
@@ -690,21 +766,25 @@ impl WorldVoice {
             dg: (o1 - o0) / frames as f32,
         };
         let mut lowpass = self.lowpass;
+        // the Doppler rate's glide over this buffer
+        let rate = (self.rate, (self.rate_target - self.rate) / frames as f32);
+        self.rate = self.rate_target;
         let state = self.slot.and_then(|s| pool.get_mut(s));
         match state {
             Some(state) if self.binaural || self.blend > 0.0 => {
-                self.mix_binaural(bus, state, &mut ramp, &mut lowpass, (gl, gr), (dl, dr), &mut send);
+                self.mix_binaural(bus, state, &mut ramp, &mut lowpass, (gl, gr), (dl, dr), &mut send, rate);
             }
             _ => {
                 // panned (the Legacy Viewer's rendering)
+                let (mut rate, rate_step) = rate;
                 for f in 0..frames {
                     if self.pos + 1 >= len {
                         if !self.looped {
                             break;
                         }
-                        self.pos = 0;
+                        self.pos %= len;
                     }
-                    let m = ramp.apply((self.data[self.pos] + self.data[self.pos + 1]) * 0.5, &mut lowpass);
+                    let m = ramp.apply(self.mono_at(len), &mut lowpass);
                     gl += dl;
                     gr += dr;
                     bus[2 * f] += m * gl;
@@ -714,7 +794,8 @@ impl WorldVoice {
                         // panning)
                         s.add(f, m * gl.max(gr));
                     }
-                    self.pos += 2;
+                    rate += rate_step;
+                    self.advance(rate);
                 }
                 self.blend = 0.0;
             }
@@ -735,6 +816,7 @@ impl WorldVoice {
         (mut gl, mut gr): (f32, f32),
         (dl, dr): (f32, f32),
         send: &mut Option<Send>,
+        (mut rate, rate_step): (f32, f32),
     ) {
         let frames = bus.len() / 2;
         let len = self.data.len() & !1;
@@ -753,7 +835,7 @@ impl WorldVoice {
             for (i, x) in input.iter_mut().enumerate() {
                 if !ended && self.pos + 1 >= len {
                     if self.looped {
-                        self.pos = 0;
+                        self.pos %= len;
                     } else {
                         ended = true;
                     }
@@ -761,8 +843,9 @@ impl WorldVoice {
                 let m = if ended {
                     0.0
                 } else {
-                    let m = ramp.apply((self.data[self.pos] + self.data[self.pos + 1]) * 0.5, lowpass);
-                    self.pos += 2;
+                    let m = ramp.apply(self.mono_at(len), lowpass);
+                    rate += rate_step;
+                    self.advance(rate);
                     m
                 };
                 gl += dl;
@@ -789,6 +872,12 @@ impl WorldVoice {
 
 /// Most a voice sends to the reverb, over its distance gain.
 const MAX_SEND: f32 = 4.0;
+
+/// Bounds of a world voice's playback rate (the Doppler shift): an octave
+/// down or up at most, so that a glitch in a velocity (an object warped
+/// across the region) never sends a sound out of hearing.
+pub const MIN_RATE: f32 = 0.5;
+pub const MAX_RATE: f32 = 2.0;
 
 /// A voice's share of the reverb's mono send over one buffer, its factor
 /// ramped from the last value to the new one.
@@ -848,14 +937,19 @@ pub(crate) enum Command {
     WorldOcclusion(u64, f32),
     /// New send factor of a world voice to the reverb.
     WorldReverbSend(u64, f32),
+    /// New playback rate of a world voice (the Doppler shift).
+    WorldRate(u64, f32),
     /// The reverb of the surroundings on with these parameters, or off.
     Reverb(Option<ReverbParams>),
     /// Fade a world voice out and drop it.
     StopWorld(u64),
+    /// The Director's film takes the mix of these channels (record.rs),
+    /// or no longer.
+    Record(Option<Box<crate::record::RecordSink>>),
 }
 
 /// Upper bound on simultaneous world voices (extra requests are dropped).
-const MAX_WORLD: usize = 48;
+const MAX_WORLD: usize = crate::MAX_WORLD_VOICES;
 
 /// Upper bound on simultaneous one-shot clips (extra requests are dropped).
 const MAX_CLIPS: usize = 64;
@@ -886,6 +980,13 @@ pub(crate) struct Mixer {
     /// and output (master), so that muting the master silences its tail
     /// at once.
     reverb_gains: [GainSmoother; 3],
+    /// World plays dropped at the voice cap, by id: the engine hands them
+    /// to the caller, who must not keep believing those voices play.
+    dropped_tx: Sender<u64>,
+    /// The film's own mix, while one records (record.rs).
+    record: Option<Box<crate::record::RecordSink>>,
+    /// That mix's dry part of a buffer, with the reverb.
+    rec_buf: Vec<f32>,
 }
 
 /// Buses whose world voices feed the reverb.
@@ -896,7 +997,7 @@ fn feeds_reverb(bus: usize) -> bool {
 }
 
 impl Mixer {
-    pub(crate) fn new(params: Arc<SharedParams>, cmd_rx: Receiver<Command>) -> Self {
+    pub(crate) fn new(params: Arc<SharedParams>, cmd_rx: Receiver<Command>, dropped_tx: Sender<u64>) -> Self {
         // the filters decoded here, off the audio callback
         Hrtf::embedded();
         let smoothers =
@@ -919,11 +1020,21 @@ impl Mixer {
             send: Vec::with_capacity(4096),
             wet: Vec::with_capacity(4096),
             reverb_gains,
+            dropped_tx,
+            record: None,
+            rec_buf: Vec::with_capacity(4096),
         }
     }
 
     /// Renders interleaved stereo frames at [`ENGINE_SAMPLE_RATE`] into `out`.
+    #[cfg(test)]
     pub(crate) fn render(&mut self, out: &mut [f32]) {
+        self.render_split(out, &mut [], false);
+    }
+
+    /// Renders the authoritative mix once, optionally separating the Voice
+    /// bus into `voice_out` while keeping every source on this mix clock.
+    pub(crate) fn render_split(&mut self, out: &mut [f32], voice_out: &mut [f32], separate_voice: bool) {
         for _ in 0..64 {
             match self.cmd_rx.try_recv() {
                 Ok(Command::AddPcm(src)) => self.pcm.push(*src),
@@ -942,11 +1053,26 @@ impl Mixer {
                         }
                         keep
                     });
-                    if self.world.len() < MAX_WORLD {
-                        if let Some((gain, direction)) = v.start_binaural.take() {
-                            v.set_binaural(gain, direction, &mut self.binaural);
+                    // a voice fading out (stopping) leaves below in this
+                    // same buffer, so it holds no slot against a play
+                    // drained after its stop (a loop restarting at a
+                    // crossing, while the mixer is full)
+                    if self.world.iter().filter(|w| !w.stopping).count() < MAX_WORLD {
+                        if let Some((gain, direction)) = v.start_binaural.take()
+                            && !v.set_binaural(gain, direction, &mut self.binaural)
+                        {
+                            // no spatial slot free (fading voices hold
+                            // theirs this buffer): panned at the distance
+                            // gain, not silent at the binaural start gain 0,
+                            // and the placement retries once a slot frees
+                            v.set_gain((gain, gain));
+                            v.pending_binaural = Some((gain, direction));
                         }
                         self.world.push(v);
+                    } else {
+                        // past the cap the play never sounds: tell the
+                        // caller, who must not keep believing it plays
+                        let _ = self.dropped_tx.try_send(v.id);
                     }
                 }
                 Ok(Command::WorldGain(id, g)) => {
@@ -956,7 +1082,13 @@ impl Mixer {
                 }
                 Ok(Command::WorldBinaural(id, gain, direction)) => {
                     if let Some(w) = self.world.iter_mut().find(|w| w.id == id) {
-                        w.set_binaural(gain, direction, &mut self.binaural);
+                        if w.set_binaural(gain, direction, &mut self.binaural) {
+                            // the newer placement supersedes any older one
+                            // still waiting for a slot
+                            w.pending_binaural = None;
+                        } else {
+                            w.pending_binaural = Some((gain, direction));
+                        }
                     }
                 }
                 Ok(Command::WorldOcclusion(id, amount)) => {
@@ -969,7 +1101,13 @@ impl Mixer {
                         w.set_reverb_send(factor);
                     }
                 }
+                Ok(Command::WorldRate(id, rate)) => {
+                    if let Some(w) = self.world.iter_mut().find(|w| w.id == id) {
+                        w.set_rate(rate);
+                    }
+                }
                 Ok(Command::Reverb(params)) => self.reverb.set(params),
+                Ok(Command::Record(sink)) => self.record = sink,
                 Ok(Command::StopWorld(id)) => {
                     for w in self.world.iter_mut().filter(|w| w.id == id) {
                         w.stopping = true;
@@ -978,8 +1116,23 @@ impl Mixer {
                 Err(_) => break,
             }
         }
+        // binaural placements that found no free slot when drained (the
+        // fading voices held them) retry now that cleanup freed slots
+        for w in &mut self.world {
+            if w.stopping {
+                w.pending_binaural = None;
+            } else if let Some((gain, direction)) = w.pending_binaural.take()
+                && !w.set_binaural(gain, direction, &mut self.binaural)
+            {
+                w.pending_binaural = Some((gain, direction));
+            }
+        }
 
         let len = out.len() & !1;
+        // A voice buffer shorter than the mix (a caller's mistake) keeps the
+        // voice in the main mix rather than stopping the audio thread.
+        debug_assert!(!separate_voice || voice_out.len() >= len, "voice buffer shorter than the mix");
+        let separate_voice = separate_voice && voice_out.len() >= len;
         for bus in &mut self.buses {
             bus.clear();
             bus.resize(len, 0.0);
@@ -1017,19 +1170,34 @@ impl Mixer {
         let targets: [f32; NUM_BUSES] = std::array::from_fn(|i| self.params.bus_target(BUS_CHANNELS[i]));
 
         if !reverb {
+            let mut record = self.record.as_deref_mut();
             for (f, frame) in out[..len].as_chunks_mut::<ENGINE_CHANNELS>().0.iter_mut().enumerate() {
                 let mut l = 0.0f32;
                 let mut r = 0.0f32;
-                for ((smoother, bus), &target) in self.smoothers.iter_mut().zip(&self.buses).zip(&targets) {
+                // (the film's mix: the channels it takes, at the same gains)
+                let (mut rl, mut rr) = (0.0f32, 0.0f32);
+                for (i, ((smoother, bus), &target)) in self.smoothers.iter_mut().zip(&self.buses).zip(&targets).enumerate() {
                     let g = smoother.next(target);
-                    l += bus[2 * f] * g;
-                    r += bus[2 * f + 1] * g;
+                    if separate_voice && Some(i) == Channel::Voice.bus() {
+                        voice_out[2 * f] = (bus[2 * f] * g).clamp(-1.0, 1.0);
+                        voice_out[2 * f + 1] = (bus[2 * f + 1] * g).clamp(-1.0, 1.0);
+                    } else {
+                        l += bus[2 * f] * g;
+                        r += bus[2 * f + 1] * g;
+                    }
+                    if record.as_ref().is_some_and(|sink| sink.takes(i)) {
+                        rl += bus[2 * f] * g;
+                        rr += bus[2 * f + 1] * g;
+                    }
                 }
                 frame[0] = l.clamp(-1.0, 1.0);
                 frame[1] = r.clamp(-1.0, 1.0);
+                if let Some(sink) = record.as_deref_mut() {
+                    sink.push(rl, rr);
+                }
             }
         } else {
-            self.mix_with_reverb(&mut out[..len], &targets);
+            self.mix_with_reverb(&mut out[..len], &targets, voice_out, separate_voice);
         }
         for s in &mut out[len..] {
             *s = 0.0;
@@ -1039,20 +1207,35 @@ impl Mixer {
     /// The final mix with the reverb: the buses as without it, the sends
     /// summed at their channels' volumes into the reverb, its output at the
     /// master volume, then the clamp.
-    fn mix_with_reverb(&mut self, out: &mut [f32], targets: &[f32; NUM_BUSES]) {
+    fn mix_with_reverb(&mut self, out: &mut [f32], targets: &[f32; NUM_BUSES], voice_out: &mut [f32], separate_voice: bool) {
         let frames = out.len() / 2;
         let gain = |ch: Channel| self.params.get(ch).effective_gain();
         let reverb_targets = [gain(Channel::Master), gain(REVERB_BUSES[0]), gain(REVERB_BUSES[1])];
         let reverb_buses = REVERB_BUSES.map(|c| c.bus().unwrap_or(0));
         self.send.clear();
         self.send.resize(frames, 0.0);
+        // the film's mix, dry here, its reverb added below (record.rs)
+        let recording = self.record.is_some();
+        self.rec_buf.clear();
+        if recording {
+            self.rec_buf.resize(out.len(), 0.0);
+        }
         for (f, frame) in out.as_chunks_mut::<ENGINE_CHANNELS>().0.iter_mut().enumerate() {
             let mut l = 0.0f32;
             let mut r = 0.0f32;
-            for ((smoother, bus), &target) in self.smoothers.iter_mut().zip(&self.buses).zip(targets) {
+            for (i, ((smoother, bus), &target)) in self.smoothers.iter_mut().zip(&self.buses).zip(targets).enumerate() {
                 let g = smoother.next(target);
-                l += bus[2 * f] * g;
-                r += bus[2 * f + 1] * g;
+                if separate_voice && Some(i) == Channel::Voice.bus() {
+                    voice_out[2 * f] = (bus[2 * f] * g).clamp(-1.0, 1.0);
+                    voice_out[2 * f + 1] = (bus[2 * f + 1] * g).clamp(-1.0, 1.0);
+                } else {
+                    l += bus[2 * f] * g;
+                    r += bus[2 * f + 1] * g;
+                }
+                if self.record.as_ref().is_some_and(|sink| sink.takes(i)) {
+                    self.rec_buf[2 * f] += bus[2 * f] * g;
+                    self.rec_buf[2 * f + 1] += bus[2 * f + 1] * g;
+                }
             }
             frame[0] = l;
             frame[1] = r;
@@ -1073,6 +1256,19 @@ impl Mixer {
             let g = master.next(reverb_targets[0]);
             frame[0] = (frame[0] + wet[0] * g).clamp(-1.0, 1.0);
             frame[1] = (frame[1] + wet[1] * g).clamp(-1.0, 1.0);
+        }
+        if let Some(sink) = self.record.as_deref_mut() {
+            let master = self.reverb_gains[0].value();
+            for (dry, wet) in self
+                .rec_buf
+                .as_chunks::<ENGINE_CHANNELS>()
+                .0
+                .iter()
+                .zip(self.wet.as_chunks::<ENGINE_CHANNELS>().0)
+            {
+                let g = if sink.wet { master } else { 0.0 };
+                sink.push(dry[0] + wet[0] * g, dry[1] + wet[1] * g);
+            }
         }
     }
 
@@ -1095,12 +1291,39 @@ mod tests {
     fn mixer() -> (Mixer, Arc<SharedParams>, Sender<Command>) {
         let params = Arc::new(SharedParams::new());
         let (tx, rx) = unbounded();
-        (Mixer::new(params.clone(), rx), params, tx)
+        let (dropped_tx, _dropped_rx) = crossbeam_channel::bounded(1);
+        (Mixer::new(params.clone(), rx, dropped_tx), params, tx)
     }
 
     fn settle(m: &mut Mixer) {
         let mut buf = vec![0.0; 48_000];
         m.render(&mut buf);
+    }
+
+    #[test]
+    fn split_render_keeps_one_mix_clock_and_routes_the_voice_bus_separately() {
+        let (mut m, _params, tx) = mixer();
+        let (mut producer, consumer) = rtrb::RingBuffer::new(4_096);
+        producer.push_entire_slice(&vec![0.5f32; 4_096]).expect("voice samples");
+        tx.send(Command::AddPcm(Box::new(PcmSource::new(Channel::Voice, consumer, 0, None, None))))
+            .expect("voice source");
+        tx.send(Command::PlayClip(ClipVoice::new(Channel::Sfx, vec![0.25f32; 4_096].into(), 1.0)))
+            .expect("world sound");
+
+        let mut main = vec![0.0; 2_048];
+        let mut voice = vec![0.0; 2_048];
+        m.render_split(&mut main, &mut voice, true);
+        assert!(main[1_000..].iter().all(|sample| (*sample - 0.25).abs() < 0.02));
+        assert!(voice[1_000..].iter().all(|sample| (*sample - 0.5).abs() < 0.02));
+
+        let (mut same, _params, tx) = mixer();
+        let (mut producer, consumer) = rtrb::RingBuffer::new(4_096);
+        producer.push_entire_slice(&vec![0.5f32; 4_096]).expect("voice samples");
+        tx.send(Command::AddPcm(Box::new(PcmSource::new(Channel::Voice, consumer, 0, None, None))))
+            .expect("voice source");
+        let mut combined = vec![0.0; 2_048];
+        same.render(&mut combined);
+        assert!(combined[1_000..].iter().all(|sample| (*sample - 0.5).abs() < 0.02));
     }
 
     #[test]
@@ -1655,6 +1878,60 @@ mod tests {
         assert!(voice.slot.is_none(), "a panned voice never takes a binaural state");
     }
 
+    #[test]
+    fn a_doppler_rate_reads_the_clip_faster_or_slower_within_an_octave() {
+        // a ramp: frame i holds i on both sides, so the output shows where
+        // the voice read
+        let ramp: Arc<[f32]> = (0..4_000).flat_map(|i| [i as f32, i as f32]).collect::<Vec<_>>().into();
+        let mut pool = BinauralPool::new();
+        let read = |rate: f32, frames: usize, pool: &mut BinauralPool| {
+            let mut v = WorldVoice::new(1, Channel::Sfx, ramp.clone(), true, (1.0, 1.0));
+            v.set_rate(rate);
+            let mut out = vec![0.0f32; frames * 2];
+            v.mix_into(&mut out, &mut pool.states, None);
+            (v, out)
+        };
+        // set before the voice played: taken at once
+        let (v, out) = read(2.0, 100, &mut pool);
+        assert!(
+            out.as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+                .all(|(f, s)| s[0] == 2.0 * f as f32 && s[1] == s[0])
+        );
+        assert_eq!((v.pos, v.frac), (400, 0.0));
+        let (_, out) = read(0.5, 100, &mut pool);
+        assert!(
+            out.as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+                .all(|(f, s)| (s[0] - 0.5 * f as f32).abs() < 1e-4)
+        );
+        // clamped to an octave, and a broken value plays unshifted
+        assert_eq!(read(10.0, 1, &mut pool).0.rate, MAX_RATE);
+        assert_eq!(read(0.01, 1, &mut pool).0.rate, MIN_RATE);
+        assert_eq!(read(f32::NAN, 1, &mut pool).0.rate, 1.0);
+        // a later change glides over the next buffer, then holds
+        let (mut v, _) = read(1.0, 10, &mut pool);
+        v.set_rate(1.5);
+        assert_eq!(v.rate, 1.0, "a playing voice glides");
+        let mut out = vec![0.0f32; 200];
+        v.mix_into(&mut out, &mut pool.states, None);
+        let steps: Vec<f32> = out.as_chunks::<2>().0.windows(2).map(|w| w[1][0] - w[0][0]).collect();
+        assert!(steps[0] < 1.05 && steps[98] > 1.45 && steps.windows(2).all(|w| w[1] >= w[0] - 1e-3));
+        assert_eq!(v.rate, 1.5);
+        // a looping voice wraps round past the end at any rate
+        let short: Arc<[f32]> = (0..5).flat_map(|i| [i as f32, i as f32]).collect::<Vec<_>>().into();
+        let mut v = WorldVoice::new(1, Channel::Sfx, short, true, (1.0, 1.0));
+        v.set_rate(2.0);
+        let mut out = vec![0.0f32; 12];
+        v.mix_into(&mut out, &mut pool.states, None);
+        let left: Vec<f32> = out.as_chunks::<2>().0.iter().map(|s| s[0]).collect();
+        assert_eq!(left, [0.0, 2.0, 4.0, 1.0, 3.0, 0.0]);
+    }
+
     /// Renders voice 1 by buffers of `frames`, calling `between` before
     /// each one, the left and right channels interleaved.
     fn run(m: &mut Mixer, tx: &Sender<Command>, buffers: usize, frames: usize, between: impl Fn(usize, &Sender<Command>)) -> Vec<f32> {
@@ -1831,7 +2108,7 @@ mod tests {
     fn binaural_render_cost() {
         const VOICES: u64 = 30;
         const FRAMES: usize = 480;
-        let measure = |binaural: bool| {
+        let measure = |binaural: bool, shifted: bool| {
             let (mut m, _p, tx) = mixer();
             for id in 0..VOICES {
                 let data = noise(id as u32, 24_000);
@@ -1854,6 +2131,10 @@ mod tests {
                     } else {
                         tx.send(Command::WorldGain(id, (0.2 + 0.1 * a.sin(), 0.2 - 0.1 * a.sin()))).unwrap();
                     }
+                    if shifted {
+                        // every voice Doppler-shifted, its rate changing
+                        tx.send(Command::WorldRate(id, 1.0 + 0.06 * a.cos())).unwrap();
+                    }
                 }
                 let t = std::time::Instant::now();
                 m.render(&mut buf);
@@ -1863,12 +2144,14 @@ mod tests {
             (times[0], times[times.len() / 2], times[times.len() * 99 / 100])
         };
         let period = FRAMES as f64 / ENGINE_SAMPLE_RATE as f64 * 1e6;
-        let panned = measure(false);
-        let binaural = measure(true);
+        let panned = measure(false, false);
+        let binaural = measure(true, false);
+        let shifted = measure(false, true);
+        let binaural_shifted = measure(true, true);
         eprintln!(
             "mixer render, {VOICES} world sounds, {FRAMES} frames ({period:.0} us): panned min {:.0} / median {:.0} / p99 {:.0} us, \
-             binaural min {:.0} / median {:.0} / p99 {:.0} us",
-            panned.0, panned.1, panned.2, binaural.0, binaural.1, binaural.2
+             binaural min {:.0} / median {:.0} / p99 {:.0} us; Doppler-shifted: panned median {:.0} us, binaural median {:.0} us",
+            panned.0, panned.1, panned.2, binaural.0, binaural.1, binaural.2, shifted.1, binaural_shifted.1
         );
         if !cfg!(debug_assertions) {
             // a small share of the buffer's time, even on a loaded PC
@@ -2095,5 +2378,134 @@ mod tests {
         if !cfg!(debug_assertions) {
             assert!(wet.0 - dry.0 < period * 0.05, "reverb {:.0} us of {period:.0}", wet.0 - dry.0);
         }
+    }
+
+    /// A play past the voice cap is reported by id, and a voice fading out
+    /// holds no slot against a play drained after its stop: a loop
+    /// restarting while the mixer is full (a region crossing) still plays.
+    #[test]
+    fn plays_past_the_cap_are_reported_and_stopping_voices_hold_no_slot() {
+        let params = Arc::new(SharedParams::new());
+        let (tx, rx) = unbounded();
+        let (dropped_tx, dropped_rx) = crossbeam_channel::bounded(MAX_WORLD + 2);
+        let mut m = Mixer::new(params, rx, dropped_tx);
+        let data: Arc<[f32]> = vec![0.1f32; 4_800].into();
+        let play = |id: u64| Command::PlayWorld(WorldVoice::new(id, Channel::Sfx, data.clone(), true, (0.0, 0.0)));
+        // fill the mixer, then one play too many, drained in one batch
+        for id in 0..MAX_WORLD as u64 {
+            tx.send(play(id)).unwrap();
+        }
+        tx.send(play(999)).unwrap();
+        settle(&mut m);
+        assert_eq!(dropped_rx.try_recv().ok(), Some(999), "the play past the cap is reported");
+        assert!(dropped_rx.try_recv().is_err());
+        // stop one voice and restart a loop in the same batch: the fading
+        // voice frees its slot for the new play
+        tx.send(Command::StopWorld(0)).unwrap();
+        tx.send(play(1000)).unwrap();
+        settle(&mut m);
+        assert!(dropped_rx.try_recv().is_err(), "the restart plays, nothing is reported");
+        assert!(m.world.iter().any(|w| w.id == 1000), "the restarted voice is in the mix");
+        assert!(!m.world.iter().any(|w| w.id == 0), "the stopped voice faded out");
+    }
+
+    /// A binaural play admitted while every spatial slot is held by
+    /// fading voices falls back to panned at its distance gain instead
+    /// of starting silent at the binaural start gain of zero.
+    #[test]
+    fn a_binaural_play_without_a_free_slot_falls_back_to_panned() {
+        let params = Arc::new(SharedParams::new());
+        let (tx, rx) = unbounded();
+        let (dropped_tx, dropped_rx) = crossbeam_channel::bounded(4);
+        let mut m = Mixer::new(params, rx, dropped_tx);
+        let data: Arc<[f32]> = vec![0.1f32; 4_800].into();
+        for id in 0..MAX_WORLD as u64 {
+            tx.send(Command::PlayWorld(WorldVoice::new_binaural(
+                id,
+                Channel::Sfx,
+                data.clone(),
+                true,
+                0.5,
+                [0.0, 1.0, 0.0],
+            )))
+            .unwrap();
+        }
+        settle(&mut m);
+        assert!(m.binaural.free.is_empty(), "every spatial slot is held");
+        // one voice fades out in the same batch as a new binaural play:
+        // admitted past the fading voice, but no slot is free for it yet
+        tx.send(Command::StopWorld(0)).unwrap();
+        tx.send(Command::PlayWorld(WorldVoice::new_binaural(
+            999,
+            Channel::Sfx,
+            data.clone(),
+            true,
+            0.4,
+            [0.0, 1.0, 0.0],
+        )))
+        .unwrap();
+        settle(&mut m);
+        assert!(dropped_rx.try_recv().is_err(), "the play was admitted, not dropped");
+        let v = m.world.iter().find(|w| w.id == 999).expect("the new voice is in the mix");
+        assert!(!v.binaural && v.slot.is_none(), "it plays panned without a slot");
+        assert!(
+            (v.target.0 - 0.4).abs() < 1e-6 && (v.target.1 - 0.4).abs() < 1e-6,
+            "at its distance gain, not silent: {:?}",
+            v.target
+        );
+        // the fading voice's slot was released when it left: the placement
+        // retries into it without the caller resending
+        settle(&mut m);
+        let v = m.world.iter().find(|w| w.id == 999).expect("the new voice is still in the mix");
+        assert!(v.binaural && v.slot.is_some(), "the placement retried into the freed slot");
+        assert!(v.pending_binaural.is_none());
+    }
+
+    /// A placement applied by command supersedes an older placement
+    /// still waiting for a slot: the retry must not overwrite it.
+    #[test]
+    fn a_newer_binaural_placement_supersedes_the_pending_one() {
+        let params = Arc::new(SharedParams::new());
+        let (tx, rx) = unbounded();
+        let (dropped_tx, _dropped_rx) = crossbeam_channel::bounded(4);
+        let mut m = Mixer::new(params, rx, dropped_tx);
+        let data: Arc<[f32]> = vec![0.1f32; 4_800].into();
+        for id in 0..MAX_WORLD as u64 {
+            tx.send(Command::PlayWorld(WorldVoice::new_binaural(
+                id,
+                Channel::Sfx,
+                data.clone(),
+                true,
+                0.5,
+                [0.0, 1.0, 0.0],
+            )))
+            .unwrap();
+        }
+        settle(&mut m);
+        // an older placement waits for a slot (the fading voice holds it)
+        tx.send(Command::StopWorld(0)).unwrap();
+        tx.send(Command::PlayWorld(WorldVoice::new_binaural(
+            999,
+            Channel::Sfx,
+            data.clone(),
+            true,
+            0.4,
+            [0.0, 1.0, 0.0],
+        )))
+        .unwrap();
+        settle(&mut m);
+        let v = m.world.iter().find(|w| w.id == 999).expect("the new voice is in the mix");
+        assert!(v.pending_binaural.is_some(), "the older placement is waiting");
+        // a slot is free now; a newer placement arrives by command in the
+        // same batch the retry would run in
+        tx.send(Command::WorldBinaural(999, 0.9, [1.0, 0.0, 0.0])).unwrap();
+        settle(&mut m);
+        let v = m.world.iter().find(|w| w.id == 999).expect("the voice is still in the mix");
+        assert!(v.pending_binaural.is_none(), "the newer placement cleared the pending one");
+        assert!(
+            v.binaural && (v.binaural_target - 0.9).abs() < 1e-6,
+            "the newer gain stands: {}",
+            v.binaural_target
+        );
     }
 }
