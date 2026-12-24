@@ -80,8 +80,8 @@
 //     static eyes, object IM flash), Tonya Souther (FS:TS, online notices in
 //     chat) after a patch by Peyton Menges, Kitty Barnett (SL:KB, Refresh
 //     Attachments), Arrehn Oberlander (FS:AO, always fly), Selo Jacobus
-//     (FIRE-2434, unnamed objects marked) and Oren Hurvitz (FS:Oren, var
-//     region SLURLs)
+//     (FIRE-2434, unnamed objects marked), Oren Hurvitz (FS:Oren, var
+//     region SLURLs) and Armin Weatherwax (AW, OpenSim limits)
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
@@ -2880,7 +2880,7 @@ impl World {
         let mut clipped = local - delta * factor;
         clipped.x = clipped.x.clamp(0.0, size.x - 1e-5);
         clipped.y = clipped.y.clamp(0.0, size.y - 1e-5);
-        clipped.z = clipped.z.clamp(0.0, 4096.0 - 1e-5);
+        clipped.z = clipped.z.clamp(0.0, self.max_object_height() - 1e-5);
         origin + clipped
     }
 
@@ -7359,6 +7359,16 @@ impl World {
         self.main().and_then(|r| r.max_link_children).unwrap_or(default) as usize + 1
     }
 
+    /// LLWorld::getRegionMaxHeight: how high an object may go, by the grid
+    /// logged in to (refreshLimits, isInOpenSim).
+    pub fn max_object_height(&self) -> f32 {
+        if self.home_grid.is_some() {
+            crate::build::OPENSIM_MAX_OBJECT_Z
+        } else {
+            crate::build::MAX_OBJECT_Z
+        }
+    }
+
     pub fn prim_limits(&self) -> crate::build::PrimLimits {
         crate::build::PrimLimits::from_extras(self.opensim_extras())
     }
@@ -9707,6 +9717,19 @@ mod motion_tests {
         let neighbor = handle + (256_u64 << 32);
         world.ensure_region(neighbor, (256, 256));
         assert_eq!(world.clip_to_visible_regions(start, end), end);
+    }
+
+    /// Past the last region, the height stops at the grid's own limit.
+    #[test]
+    fn the_clip_at_the_last_region_keeps_the_height_the_grid_allows() {
+        let (mut world, _, _) = fixture();
+        let start = Vec3::new(255.0, 100.0, 6000.0);
+        let end = Vec3::new(258.0, 100.0, 6000.0);
+        assert!((world.clip_to_visible_regions(start, end).z - 4096.0).abs() < 0.01);
+        world.home_grid = Some("example.invalid:8002".into());
+        assert_eq!(world.clip_to_visible_regions(start, end).z, 6000.0);
+        let (from, above) = (Vec3::new(255.0, 100.0, 12_000.0), Vec3::new(258.0, 100.0, 12_000.0));
+        assert!((world.clip_to_visible_regions(from, above).z - 10_000.0).abs() < 0.01);
     }
 
     /// LLHUDEffectResetSkeleton::update: only an avatar resetting itself.
