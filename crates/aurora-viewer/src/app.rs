@@ -613,6 +613,13 @@ fn login_portrait_is_full(width: u32, height: u32, target_w: u32, target_h: u32)
     width >= target_w && height >= target_h
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VrPressOwner {
+    Ui,
+    Hud,
+    World,
+}
+
 pub struct App {
     settings: Settings,
     disk_cache: crate::cache::DiskCache,
@@ -734,6 +741,8 @@ pub struct App {
     vr_world_secondary_down: bool,
     vr_hud_primary_down: bool,
     vr_hud_secondary_down: bool,
+    vr_primary_owner: Option<VrPressOwner>,
+    vr_secondary_owner: Option<VrPressOwner>,
     vr_keyboard: crate::ui::vr_keyboard::VrKeyboard,
     vr_sync: crate::vr_sync::VrSync,
     input: MoveInput,
@@ -2539,6 +2548,8 @@ impl App {
             vr_world_secondary_down: false,
             vr_hud_primary_down: false,
             vr_hud_secondary_down: false,
+            vr_primary_owner: None,
+            vr_secondary_owner: None,
             vr_keyboard: crate::ui::vr_keyboard::VrKeyboard::default(),
             vr_sync: crate::vr_sync::VrSync::default(),
             vr_world_since: None,
@@ -15748,10 +15759,37 @@ impl App {
                     interactive: false,
                 });
             }
-            let allow_ui_buttons = ui_owns
+            let phys_primary = vr_ui.primary_down || vr_ui.world_primary_down;
+            if !phys_primary {
+                self.vr_primary_owner = None;
+            } else if self.vr_primary_owner.is_none() {
+                self.vr_primary_owner = Some(if ui_owns {
+                    VrPressOwner::Ui
+                } else if over_hud {
+                    VrPressOwner::Hud
+                } else {
+                    VrPressOwner::World
+                });
+            }
+            let phys_secondary = vr_ui.secondary_down || vr_ui.world_secondary_down;
+            if !phys_secondary {
+                self.vr_secondary_owner = None;
+            } else if self.vr_secondary_owner.is_none() {
+                self.vr_secondary_owner = Some(if ui_owns {
+                    VrPressOwner::Ui
+                } else if over_hud {
+                    VrPressOwner::Hud
+                } else {
+                    VrPressOwner::World
+                });
+            }
+            let allow_ui_primary = ui_owns
+                && self.vr_primary_owner.is_none_or(|o| o == VrPressOwner::Ui)
                 && !self.vr_world_primary_down
+                && !self.vr_hud_primary_down;
+            let allow_ui_secondary = ui_owns
+                && self.vr_secondary_owner.is_none_or(|o| o == VrPressOwner::Ui)
                 && !self.vr_world_secondary_down
-                && !self.vr_hud_primary_down
                 && !self.vr_hud_secondary_down;
 
             if vr_ui.ui_visible {
@@ -15776,8 +15814,8 @@ impl App {
                 if let Some(uv) = vr_ui.pointer_uv {
                     let pos = uv_to_pos(uv);
                     raw.events.push(egui::Event::PointerMoved(pos));
-                    let ui_primary = allow_ui_buttons && !kb_suppressed && vr_ui.primary_down;
-                    let ui_secondary = allow_ui_buttons && vr_ui.secondary_down;
+                    let ui_primary = allow_ui_primary && !kb_suppressed && vr_ui.primary_down;
+                    let ui_secondary = allow_ui_secondary && vr_ui.secondary_down;
                     if ui_primary != self.vr_ui_prev_primary {
                         raw.events.push(egui::Event::PointerButton {
                             pos,
@@ -15829,6 +15867,7 @@ impl App {
             // SL HUD attachment left click on VR screen
             if vr_ui.primary_down
                 && !self.vr_hud_primary_down
+                && self.vr_primary_owner == Some(VrPressOwner::Hud)
                 && over_hud
                 && !ui_owns
                 && !self.vr_world_primary_down
@@ -15874,6 +15913,7 @@ impl App {
             // SL HUD attachment right click on VR screen
             if vr_ui.secondary_down
                 && !self.vr_hud_secondary_down
+                && self.vr_secondary_owner == Some(VrPressOwner::Hud)
                 && !vr_ui.primary_down
                 && !self.vr_hud_primary_down
                 && over_hud
@@ -15895,6 +15935,7 @@ impl App {
             // World left click (Trigger / A button)
             if vr_ui.world_primary_down
                 && !self.vr_world_primary_down
+                && self.vr_primary_owner == Some(VrPressOwner::World)
                 && !screen_owns
                 && !self.vr_hud_primary_down
                 && !self.vr_hud_secondary_down
@@ -15986,6 +16027,7 @@ impl App {
             // World right click (Grip / Squeeze)
             if vr_ui.world_secondary_down
                 && !self.vr_world_secondary_down
+                && self.vr_secondary_owner == Some(VrPressOwner::World)
                 && !vr_ui.world_primary_down
                 && !self.vr_world_primary_down
                 && !screen_owns
@@ -16025,6 +16067,8 @@ impl App {
                 self.vr_world_secondary_down = false;
             }
         } else {
+            self.vr_primary_owner = None;
+            self.vr_secondary_owner = None;
             if self.vr_world_primary_down {
                 self.vr_world_primary_down = false;
                 self.release_object_hold();
@@ -22419,6 +22463,13 @@ impl App {
                             show_own,
                             avatar_tags,
                             &mut self.name_tag_visibility,
+                            chat_bubbles.then(|| ui::chat_bubbles::Frame {
+                                chat: &self.world.bubble_chat,
+                                typing: self.settings.typing_bubbles || (self.demo && crate::demo::tags::chat_bubbles() == Some(true)),
+                                own_typing: self.chat_ui.local_typing(),
+                                opacity: self.settings.chat_bubble_opacity,
+                                now: Instant::now(),
+                            }),
                         )
                     } else {
                         if held || filming || !renderer.vr_ui_visible() || self.interface.ui_off || !self.in_world() {

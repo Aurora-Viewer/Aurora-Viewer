@@ -256,10 +256,17 @@ pub(super) fn apply(rig: &Rig, rotations: &mut [Quat], positions: &[Vec3], pelvi
             pole,
         );
         if let Some([mut s, mut e, mut w]) = solved {
-            let arm_axis = if is_right { Vec3::NEG_Y } else { Vec3::Y };
+            let fallback_axis = if is_right { Vec3::NEG_Y } else { Vec3::Y };
+            let shoulder_scale = scale.get(shoulder).copied().unwrap_or(rig.scale[shoulder]);
+            let elbow_scale = scale.get(elbow).copied().unwrap_or(rig.scale[elbow]);
+            let upper_offset = positions.get(elbow).copied().unwrap_or(rig.local_pos[elbow]) * shoulder_scale;
+            let fore_offset = positions.get(wrist).copied().unwrap_or(rig.local_pos[wrist]) * elbow_scale;
+            let upper_axis = upper_offset.try_normalize().unwrap_or(fallback_axis);
+            let fore_axis = fore_offset.try_normalize().unwrap_or(fallback_axis);
+
             let s_world = (parent_rot.normalize() * s).normalize();
-            let upper_dir = (s_world * arm_axis).normalize_or(arm_axis);
-            let fore_dir = (s_world * e * arm_axis).normalize_or(upper_dir);
+            let upper_dir = (s_world * upper_axis).normalize_or(upper_axis);
+            let fore_dir = (s_world * e * fore_axis).normalize_or(upper_dir);
             let bend_sin = upper_dir.cross(fore_dir).length().clamp(0.0, 1.0);
             if bend_sin > 0.08 {
                 let bend_out = (-fore_dir - upper_dir * (-fore_dir).dot(upper_dir)).try_normalize();
@@ -268,20 +275,21 @@ pub(super) fn apply(rig: &Rig, rotations: &mut [Quat], positions: &[Vec3], pelvi
                 if let (Some(bo), Some(cb)) = (bend_out, cur_back_perp) {
                     let ang = cb.cross(bo).dot(upper_dir).atan2(cb.dot(bo));
                     let weight = ((bend_sin - 0.08) / 0.25).clamp(0.0, 1.0);
-                    let s_align = Quat::from_axis_angle(arm_axis, ang * weight).normalize();
+                    let s_align = Quat::from_axis_angle(upper_axis, ang * weight).normalize();
                     s = (s * s_align).normalize();
                     e = (s_align.inverse() * e).normalize();
                 }
             }
 
-            let wrist_twist = extract_twist(w, arm_axis);
+            let wrist_twist = extract_twist(w, fore_axis);
             let elbow_twist = Quat::IDENTITY.slerp(wrist_twist, 0.65).normalize();
             e = (e * elbow_twist).normalize();
             w = (elbow_twist.inverse() * w).normalize();
 
             let straight = (1.0 - bend_sin / 0.30).clamp(0.0, 1.0);
             if straight > 0.0 {
-                let shoulder_roll = Quat::IDENTITY.slerp(elbow_twist, 0.35 * straight).normalize();
+                let shoulder_roll_twist = extract_twist(elbow_twist, upper_axis);
+                let shoulder_roll = Quat::IDENTITY.slerp(shoulder_roll_twist, 0.35 * straight).normalize();
                 s = (s * shoulder_roll).normalize();
                 e = (shoulder_roll.inverse() * e).normalize();
             }
@@ -858,5 +866,42 @@ mod tests {
         assert!((clamped.truncate().length() - MAX_VR_VISUAL_SHIFT_XY).abs() < 1e-4);
         assert!((clamped.z - (-MAX_VR_VISUAL_SHIFT_Z_DOWN)).abs() < 1e-4);
         assert_eq!(visual_head_shift(Vec3::splat(f32::NAN), base_pos, base_rot, eye_local), Vec3::ZERO);
+    }
+
+    #[test]
+    fn vr_arm_ik_preserves_hand_contact_with_joint_offset_override() {
+        let rig = test_rig();
+        let mut local_pos = rig.local_pos.clone();
+        let shoulder_l = rig.names["mShoulderLeft"];
+        let wrist_l = rig.names["mWristLeft"];
+        // Simulate a mesh joint-position override with a substantial X component.
+        local_pos[wrist_l] = Vec3::new(0.10, 0.205, 0.0);
+
+        let mut rotations = vec![Quat::IDENTITY; rig.len()];
+        let rest_world = rig.world_with(&rotations, Vec3::ZERO, &local_pos, &rig.scale);
+        let (_, _, shoulder_pos) = rest_world[shoulder_l].to_scale_rotation_translation();
+        let target_pos = shoulder_pos + Vec3::new(0.28, 0.10, -0.18);
+        let target_rot = (Quat::from_rotation_y(0.75) * Quat::from_rotation_x(0.4)).normalize();
+        let targets = VrLocalTargets {
+            head_rotation: None,
+            hands: [
+                Some(VrHandLocal {
+                    position: target_pos,
+                    rotation: target_rot,
+                    fingers: [0.0; 5],
+                }),
+                None,
+            ],
+            body_offset: None,
+        };
+        apply(&rig, &mut rotations, &local_pos, Vec3::ZERO, &rig.scale, &targets);
+        let solved = rig.world_with(&rotations, Vec3::ZERO, &local_pos, &rig.scale);
+        let (_, w_rot, w_pos) = solved[wrist_l].to_scale_rotation_translation();
+        let contact = Vec3::new(0.0, 0.065, -0.02) * rig.scale[wrist_l];
+        let palm_pos = w_pos + w_rot.normalize() * contact;
+        assert!(
+            palm_pos.distance(target_pos) < 0.015,
+            "palm left target with joint override: palm={palm_pos:?}, target={target_pos:?}"
+        );
     }
 }

@@ -867,7 +867,13 @@ impl Scene {
         let ray = (ray.0, dir);
         let skip_own = self.first_person.is_some();
         let (mut hit_point, mut hit_idx) = if left && !build {
-            self.selection_pick_mode(world, Some(ray), None, false, false, far, FacePick::Left, false, skip_own)
+            let (base_point, base_idx) =
+                self.selection_pick_mode(world, Some(ray), None, false, false, far, FacePick::Left, false, skip_own);
+            let action_pt = self.action_point(world, Some(ray), base_point, false, far);
+            let resolved_idx = action_pt
+                .and_then(|pt| self.left_interaction_at_ray(world, pt, ray, false))
+                .or(base_idx);
+            (action_pt.or(base_point), resolved_idx)
         } else {
             self.selection_pick_mode(
                 world,

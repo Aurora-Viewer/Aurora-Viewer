@@ -194,7 +194,11 @@ impl App {
             if self.vr_mode == Some(crate::camera::VrView::FirstPerson) {
                 self.vr_rig_yaw += std::mem::take(&mut self.input.joystick_yaw) * dt.clamp(0.0, 0.05) + vr_delta;
             } else if self.vr_mode == Some(crate::camera::VrView::Avatar) {
-                self.camera.joystick_orbit_yaw_delta(vr_delta, &mut self.world.agent);
+                if self.settings.camera.vr.snap_turn {
+                    self.camera.joystick_orbit_yaw_snap(vr_delta, &mut self.world.agent);
+                } else {
+                    self.camera.joystick_orbit_yaw_delta(vr_delta, &mut self.world.agent);
+                }
             }
             self.world.agent.yaw = previous_body_yaw;
             return;
@@ -224,7 +228,11 @@ impl App {
             // the same yaw into the VR boom, even when focus is unlocked.
             self.camera.vr_request_orbit_framing(key_yaw != 0.0);
             self.camera.joystick_orbit_yaw(orbit_rate, turn_dt, &mut self.world.agent);
-            self.camera.joystick_orbit_yaw_delta(vr_delta, &mut self.world.agent);
+            if self.settings.camera.vr.snap_turn {
+                self.camera.joystick_orbit_yaw_snap(vr_delta, &mut self.world.agent);
+            } else {
+                self.camera.joystick_orbit_yaw_delta(vr_delta, &mut self.world.agent);
+            }
         } else {
             self.vr_rig_yaw += turn;
         }

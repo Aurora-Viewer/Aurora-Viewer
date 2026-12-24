@@ -14384,25 +14384,30 @@ impl Backend {
                 vr_ui.pixels_per_point,
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut vr_ui.primitives);
-            self.ui_kept.resolve(
-                &self.device,
-                &self.queue,
-                &mut vr_ui.primitives,
-                sd.size_in_pixels,
-                vr_ui.pixels_per_point,
-            );
             let pad_offset = egui::vec2(
                 (panel_size[0] as f32 / vr_ui.pixels_per_point) * (crate::VR_UI_CYL_WIDTH_MULT - 1.0) * 0.5,
                 (panel_size[1] as f32 / vr_ui.pixels_per_point) * (crate::VR_UI_CYL_HEIGHT_MULT - 1.0) * 0.5,
             );
             for prim in &mut vr_ui.primitives {
                 prim.clip_rect = prim.clip_rect.translate(pad_offset);
-                if let egui::epaint::Primitive::Mesh(mesh) = &mut prim.primitive {
-                    for v in &mut mesh.vertices {
-                        v.pos += pad_offset;
+                match &mut prim.primitive {
+                    egui::epaint::Primitive::Mesh(mesh) => {
+                        for v in &mut mesh.vertices {
+                            v.pos += pad_offset;
+                        }
+                    }
+                    egui::epaint::Primitive::Callback(cb) => {
+                        cb.rect = cb.rect.translate(pad_offset);
                     }
                 }
             }
+            self.ui_kept.resolve(
+                &self.device,
+                &self.queue,
+                &mut vr_ui.primitives,
+                sd.size_in_pixels,
+                sd.pixels_per_point,
+            );
             let uploaded = crate::device_lost::ui_upload_guarded(&self.lost, || {
                 self.egui
                     .update_buffers(&self.device, &self.queue, &mut encoder, &vr_ui.primitives, &sd)

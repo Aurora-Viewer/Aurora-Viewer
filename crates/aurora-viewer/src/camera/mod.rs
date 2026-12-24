@@ -2660,6 +2660,16 @@ impl Camera {
         self.gamepad_pan(glam::Vec2::new(0.0, meters), agent, s);
     }
 
+    /// Apply a discrete snap-turn yaw delta (radians) to the third-person orbit
+    /// without feeding the step through third-person camera smoothing.
+    pub fn joystick_orbit_yaw_snap(&mut self, radians: f32, agent: &mut AgentState) {
+        if radians == 0.0 {
+            return;
+        }
+        self.joystick_orbit_yaw_delta(radians, agent);
+        self.smoothing_stop = true;
+    }
+
     /// Apply a discrete or pre-smoothed yaw delta (radians) to the third-person orbit.
     pub fn joystick_orbit_yaw_delta(&mut self, radians: f32, agent: &mut AgentState) {
         if radians == 0.0 {

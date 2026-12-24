@@ -105,18 +105,22 @@ fn hand_joints_to_curls(joints: &[xr::HandJointLocation; xr::HAND_JOINT_COUNT]) 
     (valid_fingers >= 3).then_some(curls)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_hand_buttons(
     active_hand: &mut usize,
     trigger_latched: &mut [bool; 2],
     squeeze_latched: &mut [bool; 2],
+    prev_primary_btn: &mut [bool; 2],
     trig: [f32; 2],
     sqz: [f32; 2],
     has_ray: [bool; 2],
-    primary_btn_down: bool,
+    primary_btn_down: [bool; 2],
     focused: bool,
 ) -> (bool, bool) {
     let prev_trig = *trigger_latched;
     let prev_sqz = *squeeze_latched;
+    let prev_pbtn = *prev_primary_btn;
+    *prev_primary_btn = primary_btn_down;
 
     for idx in 0..2 {
         if !trigger_latched[idx] && trig[idx] > TRIGGER_PRESS_THRESHOLD {
@@ -134,10 +138,11 @@ fn update_hand_buttons(
 
     let trig_edge = [trigger_latched[0] && !prev_trig[0], trigger_latched[1] && !prev_trig[1]];
     let sqz_edge = [squeeze_latched[0] && !prev_sqz[0], squeeze_latched[1] && !prev_sqz[1]];
+    let pbtn_edge = [primary_btn_down[0] && !prev_pbtn[0], primary_btn_down[1] && !prev_pbtn[1]];
 
-    if trig_edge[1] && has_ray[1] {
+    if (trig_edge[1] || pbtn_edge[1]) && has_ray[1] {
         *active_hand = 1;
-    } else if trig_edge[0] && has_ray[0] {
+    } else if (trig_edge[0] || pbtn_edge[0]) && has_ray[0] {
         *active_hand = 0;
     } else if sqz_edge[1] && has_ray[1] {
         *active_hand = 1;
@@ -151,7 +156,7 @@ fn update_hand_buttons(
         }
     }
 
-    let ctrl_primary_down = focused && (trigger_latched[*active_hand] || primary_btn_down);
+    let ctrl_primary_down = focused && (trigger_latched[*active_hand] || primary_btn_down[*active_hand]);
     let ctrl_secondary_down =
         focused && squeeze_latched[*active_hand] && !ctrl_primary_down && trig[*active_hand] < TRIGGER_SQUEEZE_LOCKOUT;
     (ctrl_primary_down, ctrl_secondary_down)
@@ -786,6 +791,7 @@ pub(crate) struct Session {
     active_hand: usize,
     trigger_latched: [bool; 2],
     squeeze_latched: [bool; 2],
+    prev_primary_btn: [bool; 2],
     prev_toggle_btn: bool,
     prev_recenter_btn: bool,
     ui_seq: u64,
@@ -960,7 +966,7 @@ fn setup_ui_actions(instance: &xr::Instance, session: &xr::Session<GraphicsApi>)
     let thumbstick = set.create_action::<xr::Vector2f>("ui_scroll", "Move / Turn / Scroll", &hands)?;
     let toggle_ui = set.create_action::<bool>("toggle_ui", "Toggle Menu", &[])?;
     let recenter_ui = set.create_action::<bool>("recenter_ui", "Recenter Menu", &[])?;
-    let primary_btn = set.create_action::<bool>("ui_primary_btn", "Alternate Select", &[])?;
+    let primary_btn = set.create_action::<bool>("ui_primary_btn", "Alternate Select", &hands)?;
 
     #[derive(Clone, Copy)]
     enum BindKind {
@@ -1873,6 +1879,7 @@ impl Session {
             active_hand: 1,
             trigger_latched: [false; 2],
             squeeze_latched: [false; 2],
+            prev_primary_btn: [false; 2],
             prev_toggle_btn: false,
             prev_recenter_btn: false,
             ui_seq: 0,
@@ -2421,7 +2428,7 @@ impl Session {
 
         let mut toggle_pressed = false;
         let mut recenter_pressed = false;
-        let mut primary_btn_down = false;
+        let mut primary_btn_down = [false; 2];
         let mut left_stick = [0.0f32; 2];
         let mut right_stick = [0.0f32; 2];
         let mut hand_rays: [Option<(glam::Vec3, glam::Vec3)>; 2] = [None, None];
@@ -2444,13 +2451,13 @@ impl Session {
                 .state(&self.session, xr::Path::NULL)
                 .ok()
                 .is_some_and(|s| s.is_active && s.current_state);
-            primary_btn_down = actions
-                .primary_btn
-                .state(&self.session, xr::Path::NULL)
-                .ok()
-                .is_some_and(|s| s.is_active && s.current_state);
 
             for (idx, hand_path) in actions.hands.iter().enumerate() {
+                primary_btn_down[idx] = actions
+                    .primary_btn
+                    .state(&self.session, *hand_path)
+                    .ok()
+                    .is_some_and(|s| s.is_active && s.current_state);
                 let trig = actions
                     .trigger
                     .state(&self.session, *hand_path)
@@ -2589,6 +2596,7 @@ impl Session {
             &mut self.active_hand,
             &mut self.trigger_latched,
             &mut self.squeeze_latched,
+            &mut self.prev_primary_btn,
             trig_vals,
             sqz_vals,
             [hand_rays[0].is_some(), hand_rays[1].is_some()],
@@ -2708,7 +2716,7 @@ impl Session {
                             pressed: true,
                         });
                     }
-                    if !self.trigger_latched[hand] && !primary_btn_down || primary_released_edge {
+                    if !self.trigger_latched[hand] && !primary_btn_down[hand] || primary_released_edge {
                         if !moved && started.elapsed().as_secs_f32() <= GRAB_CLICK_MAX_SECS {
                             self.ui_grab = GrabMode::Latched { hand };
                         } else {
@@ -3320,24 +3328,55 @@ mod tests {
         let mut active = 1;
         let mut trig = [false; 2];
         let mut sqz = [false; 2];
+        let mut pbtn = [false; 2];
 
         // Casual Quest grip (0.55) resting under middle finger must NOT trigger right click.
         assert_eq!(
-            update_hand_buttons(&mut active, &mut trig, &mut sqz, [0.0, 0.0], [0.0, 0.55], [true, true], false, true),
+            update_hand_buttons(
+                &mut active,
+                &mut trig,
+                &mut sqz,
+                &mut pbtn,
+                [0.0, 0.0],
+                [0.0, 0.55],
+                [true, true],
+                [false, false],
+                true
+            ),
             (false, false)
         );
         assert!(!sqz[1]);
 
         // Deliberate grip (0.88) with trigger released DOES trigger right click only.
         assert_eq!(
-            update_hand_buttons(&mut active, &mut trig, &mut sqz, [0.0, 0.0], [0.0, 0.88], [true, true], false, true),
+            update_hand_buttons(
+                &mut active,
+                &mut trig,
+                &mut sqz,
+                &mut pbtn,
+                [0.0, 0.0],
+                [0.0, 0.88],
+                [true, true],
+                [false, false],
+                true
+            ),
             (false, true)
         );
         assert!(sqz[1]);
 
         // Release grip below release threshold.
         assert_eq!(
-            update_hand_buttons(&mut active, &mut trig, &mut sqz, [0.0, 0.0], [0.0, 0.30], [true, true], false, true),
+            update_hand_buttons(
+                &mut active,
+                &mut trig,
+                &mut sqz,
+                &mut pbtn,
+                [0.0, 0.0],
+                [0.0, 0.30],
+                [true, true],
+                [false, false],
+                true
+            ),
             (false, false)
         );
 
@@ -3347,10 +3386,11 @@ mod tests {
                 &mut active,
                 &mut trig,
                 &mut sqz,
+                &mut pbtn,
                 [0.0, 0.70],
                 [0.0, 0.90],
                 [true, true],
-                false,
+                [false, false],
                 true
             ),
             (true, false)
@@ -3360,14 +3400,34 @@ mod tests {
 
         // Release both.
         assert_eq!(
-            update_hand_buttons(&mut active, &mut trig, &mut sqz, [0.0, 0.0], [0.0, 0.0], [true, true], false, true),
+            update_hand_buttons(
+                &mut active,
+                &mut trig,
+                &mut sqz,
+                &mut pbtn,
+                [0.0, 0.0],
+                [0.0, 0.0],
+                [true, true],
+                [false, false],
+                true
+            ),
             (false, false)
         );
 
         // Holding grip on left hand (0) while pulling trigger on right hand (1)
         // must switch active_hand to 1 and fire ONLY primary (left click).
         assert_eq!(
-            update_hand_buttons(&mut active, &mut trig, &mut sqz, [0.0, 0.0], [0.90, 0.0], [true, true], false, true),
+            update_hand_buttons(
+                &mut active,
+                &mut trig,
+                &mut sqz,
+                &mut pbtn,
+                [0.0, 0.0],
+                [0.90, 0.0],
+                [true, true],
+                [false, false],
+                true
+            ),
             (false, true)
         );
         assert_eq!(active, 0);
@@ -3376,10 +3436,11 @@ mod tests {
                 &mut active,
                 &mut trig,
                 &mut sqz,
+                &mut pbtn,
                 [0.0, 0.75],
                 [0.90, 0.0],
                 [true, true],
-                false,
+                [false, false],
                 true
             ),
             (true, false)
@@ -3388,10 +3449,37 @@ mod tests {
 
         // Continuing to hold left grip must NOT steal active_hand back from right hand.
         assert_eq!(
-            update_hand_buttons(&mut active, &mut trig, &mut sqz, [0.0, 0.0], [0.90, 0.0], [true, true], false, true),
+            update_hand_buttons(
+                &mut active,
+                &mut trig,
+                &mut sqz,
+                &mut pbtn,
+                [0.0, 0.0],
+                [0.90, 0.0],
+                [true, true],
+                [false, false],
+                true
+            ),
             (false, false)
         );
         assert_eq!(active, 1);
+
+        // Rising edge of alternate select on left hand switches active_hand to 0.
+        assert_eq!(
+            update_hand_buttons(
+                &mut active,
+                &mut trig,
+                &mut sqz,
+                &mut pbtn,
+                [0.0, 0.0],
+                [0.0, 0.0],
+                [true, true],
+                [true, false],
+                true
+            ),
+            (true, false)
+        );
+        assert_eq!(active, 0);
     }
 
     #[test]

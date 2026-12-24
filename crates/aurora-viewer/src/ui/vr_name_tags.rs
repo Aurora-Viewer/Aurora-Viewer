@@ -25,11 +25,14 @@ const MAX_CELL_W: f32 = 480.0;
 const MIN_CELL_W: f32 = 72.0;
 const MIN_EYE_DIST_M: f32 = 0.8;
 
+const MAX_BUBBLE_LINES: usize = 2;
+
 struct TagEntry {
     head_pos: Vec3,
     distance: f32,
-    name: String,
+    name: Option<String>,
     subtitle: Option<String>,
+    bubble_lines: Vec<String>,
     name_color: Color32,
     border_color: Color32,
     alpha: f32,
@@ -51,8 +54,9 @@ pub fn build_batch(
     show_own: bool,
     avatar_tags: super::hud::AvatarTags,
     visibility: &mut super::hud::NameTagVisibility,
+    bubbles: Option<super::chat_bubbles::Frame<'_>>,
 ) -> Option<VrNameTagBatch> {
-    if avatar_tags != super::hud::AvatarTags::Shown {
+    if avatar_tags == super::hud::AvatarTags::Hidden {
         visibility.clear();
         return None;
     }
@@ -78,15 +82,20 @@ pub fn build_batch(
             .and_then(|model| world.couple_shift(o.full_id, *model))
             .map_or(pos, |shift| shift.transform_point3(pos));
         let dist = pos.distance(eye);
-        if dist < MIN_EYE_DIST_M || dist > settings.name_tag_distance {
+        if dist < MIN_EYE_DIST_M {
             continue;
         }
         let agent_dist = pos.distance(world.agent.position);
-        if !world.rlva.nametag_visible(o.full_id, world.agent_id, agent_dist) {
-            continue;
-        }
+        let rlva_tag = world.rlva.nametag_visible(o.full_id, world.agent_id, agent_dist);
         let friend = !own && world.rlva_shown_friend(&o.full_id);
-        if !super::hud::name_tag_enabled(settings, own, friend) {
+        let chatting = bubbles
+            .as_ref()
+            .is_some_and(|b| super::chat_bubbles::shows(world, b, o.full_id, dist));
+        let show_name = avatar_tags == super::hud::AvatarTags::Shown
+            && rlva_tag
+            && dist <= settings.name_tag_distance
+            && super::hud::name_tag_enabled(settings, own, friend);
+        if !chatting && !show_name {
             continue;
         }
         let head_pos = scene.name_tag_anchor(&o.full_id, pos);
@@ -99,7 +108,11 @@ pub fn build_batch(
         if !scene.portal_keeps_point(idx, head_pos) {
             continue;
         }
-        let vis_alpha = visibility.alpha(o.full_id, egui_now, settings);
+        let vis_alpha = if chatting {
+            1.0
+        } else {
+            visibility.alpha(o.full_id, egui_now, settings)
+        };
         if vis_alpha <= 0.0 {
             continue;
         }
@@ -107,7 +120,7 @@ pub fn build_batch(
         let named = world.rlva_can_name(o.full_id);
         let blocked = !own && world.is_avatar_blocked(&o.full_id);
         let names = &world.social.avatar_names;
-        let (name, username, legacy) = match names.get(&o.full_id) {
+        let (raw_name, username, legacy) = match names.get(&o.full_id) {
             Some(n) => {
                 let (main, user) = n.tag_lines(&names.options);
                 (main, user, n.user_name_for_display(&names.options))
@@ -117,11 +130,28 @@ pub fn build_batch(
                 (legacy.clone(), None, legacy)
             }
         };
-        if name.trim().is_empty() {
+        let name = (show_name || chatting).then_some(raw_name).filter(|n| !n.trim().is_empty());
+        let mut bubble_lines: Vec<String> = Vec::new();
+        if chatting && let Some(b) = bubbles.as_ref() {
+            let all_lines: Vec<String> = b
+                .chat
+                .lines(&o.full_id, b.now)
+                .map(|(u, _)| u.text.trim().to_owned())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let start = all_lines.len().saturating_sub(MAX_BUBBLE_LINES);
+            bubble_lines.extend(all_lines[start..].iter().cloned());
+            if bubble_lines.is_empty() {
+                bubble_lines.push("...".to_owned());
+            }
+        }
+        if name.is_none() && bubble_lines.is_empty() {
             continue;
         }
         let typing = settings.typing_in_name_tags && !own && world.is_typing_nearby(&o.full_id);
-        let subtitle = if typing {
+        let subtitle = if !show_name {
+            None
+        } else if typing {
             Some(aurora_i18n::tr!("radar-col-typing").into())
         } else if let Some(user) = username.filter(|u| !u.is_empty()) {
             Some(user)
@@ -147,6 +177,7 @@ pub fn build_batch(
             distance: dist,
             name,
             subtitle,
+            bubble_lines,
             name_color,
             border_color,
             alpha,
@@ -167,8 +198,9 @@ pub fn build_batch(
         entry: TagEntry,
         rect: Rect,
         height_mult: f32,
-        name_galley: std::sync::Arc<egui::Galley>,
+        name_galley: Option<std::sync::Arc<egui::Galley>>,
         sub_galley: Option<std::sync::Arc<egui::Galley>>,
+        bubble_galleys: Vec<std::sync::Arc<egui::Galley>>,
     }
 
     let mut packed: Vec<Packed> = Vec::with_capacity(entries.len());
@@ -180,14 +212,42 @@ pub fn build_batch(
     ctx.fonts_mut(|fonts| {
         for entry in entries {
             let name_color = entry.name_color.gamma_multiply(entry.alpha);
-            let name_galley = fonts.layout_no_wrap(entry.name.clone(), name_font.clone(), name_color);
+            let name_galley = entry
+                .name
+                .as_ref()
+                .map(|n| fonts.layout_no_wrap(n.clone(), name_font.clone(), name_color));
             let sub_galley = entry.subtitle.as_ref().map(|sub| {
                 let sub_color = p.muted.gamma_multiply(entry.alpha);
                 fonts.layout_no_wrap(sub.clone(), sub_font.clone(), sub_color)
             });
-            let content_w = name_galley.size().x.max(sub_galley.as_ref().map_or(0.0, |g| g.size().x));
+            let bubble_color = p.ink.gamma_multiply(entry.alpha);
+            let bubble_galleys: Vec<_> = entry
+                .bubble_lines
+                .iter()
+                .map(|line| fonts.layout(line.clone(), sub_font.clone(), bubble_color, MAX_CELL_W - CELL_PAD_X * 2.0))
+                .collect();
+            let mut content_w = name_galley.as_ref().map_or(0.0, |g| g.size().x);
+            if let Some(g) = &sub_galley {
+                content_w = content_w.max(g.size().x);
+            }
+            for g in &bubble_galleys {
+                content_w = content_w.max(g.size().x);
+            }
             let cell_w = (content_w + CELL_PAD_X * 2.0).clamp(MIN_CELL_W, MAX_CELL_W).ceil();
-            let content_h = name_galley.size().y + sub_galley.as_ref().map_or(0.0, |g| g.size().y + 2.0);
+            let mut content_h = 0.0_f32;
+            let mut first = true;
+            if let Some(g) = &name_galley {
+                content_h += g.size().y;
+                first = false;
+            }
+            if let Some(g) = &sub_galley {
+                content_h += g.size().y + if first { 0.0 } else { 2.0 };
+                first = false;
+            }
+            for g in &bubble_galleys {
+                content_h += g.size().y + if first { 0.0 } else { 3.0 };
+                first = false;
+            }
             let cell_h = (content_h + CELL_PAD_Y * 2.0).ceil();
             if cursor_x + cell_w + ROW_GAP > ATLAS_W as f32 {
                 cursor_x = ROW_GAP;
@@ -198,7 +258,8 @@ pub fn build_batch(
                 break;
             }
             let rect = Rect::from_min_size(Pos2::new(cursor_x, cursor_y), egui::vec2(cell_w, cell_h));
-            let height_mult = if sub_galley.is_some() { 1.38 } else { 1.0 };
+            let base_h = NAME_FONT_SIZE + CELL_PAD_Y * 2.0;
+            let height_mult = (cell_h / base_h).clamp(1.0, 2.8);
             cursor_x += cell_w + ROW_GAP;
             row_h = row_h.max(cell_h);
             packed.push(Packed {
@@ -207,6 +268,7 @@ pub fn build_batch(
                 height_mult,
                 name_galley,
                 sub_galley,
+                bubble_galleys,
             });
         }
     });
@@ -239,18 +301,30 @@ pub fn build_batch(
         });
         let cx = item.rect.center().x;
         let mut y = item.rect.top() + CELL_PAD_Y;
-        let name_pos = Pos2::new(cx - item.name_galley.size().x * 0.5, y);
-        shapes.push(ClippedShape {
-            clip_rect: clip,
-            shape: Shape::galley(name_pos, item.name_galley.clone(), p.ink),
-            transform_after_tessellation: Default::default(),
-        });
-        y += item.name_galley.size().y + 2.0;
+        if let Some(name_galley) = item.name_galley {
+            let name_pos = Pos2::new(cx - name_galley.size().x * 0.5, y);
+            y += name_galley.size().y + 2.0;
+            shapes.push(ClippedShape {
+                clip_rect: clip,
+                shape: Shape::galley(name_pos, name_galley, p.ink),
+                transform_after_tessellation: Default::default(),
+            });
+        }
         if let Some(sub) = item.sub_galley {
             let sub_pos = Pos2::new(cx - sub.size().x * 0.5, y);
+            y += sub.size().y + 3.0;
             shapes.push(ClippedShape {
                 clip_rect: clip,
                 shape: Shape::galley(sub_pos, sub, p.ink),
+                transform_after_tessellation: Default::default(),
+            });
+        }
+        for bubble in item.bubble_galleys {
+            let b_pos = Pos2::new(cx - bubble.size().x * 0.5, y);
+            y += bubble.size().y + 3.0;
+            shapes.push(ClippedShape {
+                clip_rect: clip,
+                shape: Shape::galley(b_pos, bubble, p.ink),
                 transform_after_tessellation: Default::default(),
             });
         }
