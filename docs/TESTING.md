@@ -939,6 +939,64 @@ log then says `demo sky view: the camera was moved before the capture; put
 back`. Without `AURORA_CAPTURE`, or once the last frame is captured, the
 camera is free.
 
+For #6239, #6185 and #7051, open the viewfinder with Keep the framing enabled,
+compose a shot, close the window, move the ordinary camera without moving
+the avatar, and reopen the viewfinder. The saved composition must return.
+Repeat with Keep the framing disabled: the current camera must remain.
+Check that a vehicle or scripted camera is not overridden, and that
+walking more than four meters still discards the old framing (#4604).
+With Keep the framing enabled, repeat using a tilted shot with a changed
+lens and, separately, a free-camera shot. Close the viewfinder and open
+Appearance › an outfit › Photo mode. The square viewfinder must frame the
+outfit from the front, rather than restoring the previous lens, tilt or free
+camera. Change the square viewfinder's framing and tilt, then close it
+without saving a photo. Open the ordinary viewfinder again: the original
+shot, its lens, free-camera choice and tilt must return, not the outfit's
+framing. Also open and close an outfit's square viewfinder before composing
+any ordinary shot; it must not create a kept ordinary framing.
+Change the ordinary viewfinder's tilt with Ctrl + Shift + wheel or the
+tilt pad and immediately close it. Reopen it with Keep the framing on:
+the last tilt must return, including a change to zero. Repeat a tilt
+change and immediate close in the outfit's square viewfinder; the
+ordinary shot must still have its own tilt. With a saved ordinary shot,
+repeat while Director owns a sampled scrub or playback, and while the
+joystick flycam is active. Neither opening nor closing Photo Mode may
+replace the owner's view or save that temporary pose as the ordinary shot.
+After handback, the ordinary shot must still be available. Stop a joystick
+flycam with a lens different from the camera preference, reopen Photo Mode
+on a different saved shot and close it: the handed-back lens must return.
+Repeat with the Controls window's rear-view reset button during Photo Mode:
+the old handed-back lens must not be revived. Escape does not reset the
+camera inside the Aurora viewfinder: it first dismisses an open menu,
+ends the free camera or exits mouselook as applicable, then closes the
+viewfinder. Repeat with a new joystick flycam flight during the restored
+photo, choose a different lens, and close Photo Mode both while flying and
+after handing back the new view. The new lens must survive the next camera
+update; a subsequent deliberate lens edit must take effect normally.
+Repeat handback under RLVa FOV limits that bound the temporary photo
+preference: an allowed flycam lens must survive handback and closure, and
+an out-of-range lens must be bounded by the active limits. In ordinary
+Photo Mode, change the lens, let the new angle appear on screen, and
+immediately close the viewfinder. Reopening with Keep the framing on must
+restore the last displayed lens, not the preceding frame's lens. Finally,
+with a photo lens different from the ordinary preference, quit the viewer
+normally without closing Photo Mode first and restart it. The ordinary
+camera preference must be unchanged. Repeat with logout instead of quit:
+the photo panel must close and must not reopen on the login screen.
+Open Photo Mode in Avatar Studio with a different ordinary saved shot:
+Studio must retain its own framing. Adjust Studio's lens and tilt, close
+Photo Mode, then close Avatar Studio and reopen ordinary Photo Mode;
+the ordinary shot and tilt must return.
+With a saved ordinary shot, apply a standalone RLVa FOV force, open and
+close Photo Mode, clear the force through a manual viewing-angle change,
+and reopen. The forced angle must not
+become the kept ordinary composition. Repeat after restoring a shot that
+temporarily displaces a handed-back flycam lens. Apply a force during the
+photo, clear it through a manual viewing-angle change, then close Photo
+Mode: the superseded lens must not return. Repeat with the force arriving
+immediately before closure, clearing it through a manual viewing-angle
+change after closing Photo Mode.
+
 `AURORA_DEMO_SNAPSHOT`: `viewfinder` opens the photo mode in its
 viewfinder at frame 600 (whatever Preferences › Aurora › Photo window
 says), with the depth of field on at f/1.8 in AF-S on the Avatar area;
