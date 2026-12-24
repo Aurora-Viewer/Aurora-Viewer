@@ -2869,10 +2869,16 @@ app-graphics-start-failed-advice =
 
     Détails : { $e }
 app-graphics-start-unlisted =
-    Windows voit une carte graphique ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Le pilote Vulkan de la carte est probablement absent ou endommagé.
+    { $count ->
+        [one] Windows voit une carte graphique ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Le pilote Vulkan de la carte est probablement absent ou endommagé.
+       *[other] Windows voit { $count } cartes graphiques ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Leurs pilotes Vulkan sont probablement absents ou endommagés.
+    }
 
     À essayer :
-    • installer le pilote le plus récent depuis le site du fabricant de la carte ({ $site }), avec son option d'installation propre s'il en a une : le pilote du fabricant de l'ordinateur ou de Windows Update peut être fourni sans Vulkan ;
+    { $count ->
+        [one] • installer le pilote le plus récent depuis le site du fabricant de la carte ({ $site }), avec son option d'installation propre s'il en a une : le pilote du fabricant de l'ordinateur ou de Windows Update peut être fourni sans Vulkan ;
+       *[other] • installer le pilote le plus récent de chaque carte depuis le site de son fabricant ({ $site }), avec son option d'installation propre s'il en a une : les pilotes du fabricant de l'ordinateur ou de Windows Update peuvent être fournis sans Vulkan ;
+    }
     • redémarrer le PC ;
     • si cela échoue encore, désactiver les programmes qui ajoutent un écran virtuel ou dessinent par-dessus les jeux, puis relancer Aurora Viewer.
 

@@ -198,6 +198,7 @@ pub(super) fn text(failure: &Failure, windows: bool, log: &Log) -> (String, Stri
             }
             aurora_i18n::tr!(
                 "app-graphics-start-unlisted",
+                count = cards.len(),
                 gpu = names.join(", "),
                 site = sites.join(", "),
                 e = error.to_string()
@@ -291,6 +292,7 @@ mod tests {
         );
         assert!(!one.contains("amd.com") && !one.contains("intel.com"), "only its maker's: {one}");
         assert!(one.contains(error) && one.contains("aurora.log"), "{one}");
+        assert!(one.contains("shows a graphics card (NVIDIA"), "{one}");
         // a laptop with two: both, each site once
         let mut two = rtx().to_vec();
         two.push(Present {
@@ -302,6 +304,7 @@ mod tests {
             two.contains("SUPER, Intel(R) UHD Graphics") && two.contains("nvidia.com, intel.com"),
             "{two}"
         );
+        assert!(two.contains("2 graphics cards") && two.contains("driver of each card"), "{two}");
     }
 
     #[test]
