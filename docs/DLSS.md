@@ -438,7 +438,11 @@ fallback way, and Preferences says why.
 
 DLSS makes the frame from the drawn one before
 the interface; the interface on the generated frame is the drawn frame's,
-laid over it wherever the interface drew. While it runs the window presents under Fifo,
+laid over it wherever the interface drew, except the world labels (name
+tags, floating texts): those are drawn again on the generated frame, each
+moved half way back to where the last drawn frame drew it, so that they
+move with the scene (`fg_labels.rs`; `AURORA_FG_LABELS=0` lays the
+drawn frame's over it, as before). While it runs the window presents under Fifo,
 whatever the vsync setting (not an `AURORA_PRESENT_MODE` forced for a
 test: *For a test*, below). The frame rate limit of Preferences counts the
 frames shown, as the top bar does: the viewer draws half of it (the
@@ -557,6 +561,9 @@ Windows.
   so it does not move with the scene. `AURORA_DLSS_FG_UI=0` leaves the
   interface out, as before, for a comparison: Streamline then takes it from
   the difference itself, and moved it with the scene.
+  The world labels are part of that interface: on Windows they stand
+  where the drawn frame has them on the generated frame too (they move
+  with the scene on Linux, above).
 - **Off for a frame** DLSS did not draw, under a modal's blur, and before
   the window's size or vsync changes (NVIDIA's guide: not while the
   swapchain is made again): the swapchain is made again once a present has

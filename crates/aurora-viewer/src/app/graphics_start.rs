@@ -42,6 +42,12 @@
 //! says only that this card went through Dozen, and that the other driver
 //! failed too (`adapter_choice::Driver`).
 //!
+//! Where Vulkan lists no card at all while Windows has one turned on
+//! (`gpu_driver::present`, #4190: an RTX card and a virtual monitor), the
+//! box names that card, says that its Vulkan driver is missing or does not
+//! work, and which website has it: the generic advice did not say that the
+//! card was there.
+//!
 //! Each box ends with where this start's lines can be read ([`Log`]): the
 //! viewer's log, or, when `logging::init` could not create it (a logs
 //! folder that cannot be written) or a write to it failed (a full disk
@@ -52,6 +58,7 @@
 //! next start); with neither, the box says no log could be written rather
 //! than name a file that does not exist (#6694).
 
+use crate::gpu_driver::{Present, Vendor};
 use aurora_render::adapter_choice::{Driver, Lack, dozen_card};
 
 /// Why the start failed, as the message box tells it.
@@ -64,13 +71,41 @@ pub(super) enum Failure<'a> {
     /// The card lacks a feature Aurora needs; `driver`: the Vulkan driver
     /// that showed it.
     Lacks { gpu: &'a str, lack: Lack, driver: Driver },
+    /// Vulkan lists no card, but Windows has these turned on (one at least);
+    /// `error`: the error as it reads.
+    Unlisted { cards: &'a [Present], error: &'a str },
+}
+
+/// The cards Windows has turned on when Vulkan listed none, for
+/// `Failure::of`; none for any other error, or off Windows.
+pub(super) fn unlisted_cards(e: &aurora_render::RenderError) -> Vec<Present> {
+    if !e.is_no_card_listed() {
+        return Vec::new();
+    }
+    let cards = if std::env::var("AURORA_GPU_START_FAIL").is_ok_and(|mode| mode.trim() == "unlisted") {
+        vec![Present {
+            vendor: Vendor::Nvidia,
+            name: "NVIDIA GeForce RTX 4070 Ti SUPER".into(),
+        }]
+    } else {
+        crate::gpu_driver::present()
+    };
+    if !cards.is_empty() {
+        let names: Vec<String> = cards.iter().map(Present::label).collect();
+        log::error!(
+            "Windows shows these graphics cards, which Vulkan does not list: {}",
+            names.join(", ")
+        );
+    }
+    cards
 }
 
 impl<'a> Failure<'a> {
     /// The failure of a renderer that could not be created; `text` holds
-    /// the error's words for `Other`.
-    pub(super) fn of(e: &'a aurora_render::RenderError, text: &'a str) -> Self {
+    /// the error's words for `Other`, `cards` what `unlisted_cards` gave.
+    pub(super) fn of(e: &'a aurora_render::RenderError, text: &'a str, cards: &'a [Present]) -> Self {
         match e {
+            _ if !cards.is_empty() => Failure::Unlisted { cards, error: text },
             aurora_render::RenderError::VideoMemoryFull => Failure::MemoryFull,
             aurora_render::RenderError::Lacks { gpu, lack, driver } => Failure::Lacks {
                 gpu,
@@ -153,6 +188,24 @@ pub(super) fn text(failure: &Failure, windows: bool, log: &Log) -> (String, Stri
     let advice = match failure {
         Failure::MemoryFull => aurora_i18n::tr!("app-graphics-start-memory-full-advice").to_string(),
         Failure::Other(error) => aurora_i18n::tr!("app-graphics-start-failed-advice", e = error.to_string()),
+        Failure::Unlisted { cards, error } => {
+            let names: Vec<String> = cards.iter().map(Present::label).collect();
+            let mut sites: Vec<&str> = Vec::new();
+            for site in cards.iter().map(|card| card.vendor.site()) {
+                if !sites.contains(&site) {
+                    sites.push(site);
+                }
+            }
+            aurora_i18n::tr!(
+                "app-graphics-start-unlisted",
+                // (how many kinds: Windows gives a card once per output, so
+                // two of the same name are told as one)
+                count = cards.len(),
+                gpu = names.join(", "),
+                site = sites.join(", "),
+                e = error.to_string()
+            )
+        }
         Failure::Lacks { gpu, lack, driver } => {
             // Dozen's name for the card is "Microsoft Direct3D12 (<card>)":
             // the card's own name is the one the user knows
@@ -185,11 +238,15 @@ pub(super) fn report(failure: &Failure, automated: bool) {
         .show();
 }
 
-/// `AURORA_GPU_START_FAIL`'s cases of a card that lacks a feature, with the
-/// cards of #3740 and #6148: `lacks` a card with its own driver, `dozen`
-/// one shown only through Dozen, `dozen-beside` one shown through Dozen
-/// while Vulkan also lists another GPU driver (`AURORA_VULKAN_DRIVERS=keep`).
+/// `AURORA_GPU_START_FAIL`'s cases of a card, those of #4190 (`unlisted`:
+/// Vulkan lists none, Windows shows one), #3740 and #6148: `lacks` a card
+/// with its own driver, `dozen` one shown only through Dozen, `dozen-beside`
+/// one shown through Dozen while Vulkan also lists another GPU driver
+/// (`AURORA_VULKAN_DRIVERS=keep`).
 pub(super) fn demo_lacks(mode: &str) -> Option<aurora_render::RenderError> {
+    if mode == "unlisted" {
+        return Some(aurora_render::RenderError::no_card_listed());
+    }
     const DOZEN_XE: &str = "Microsoft Direct3D12 (Intel(R) Iris(R) Xe Graphics)";
     let (gpu, driver) = match mode {
         "lacks" => ("Intel(R) HD Graphics 5500", Driver::Own),
@@ -207,12 +264,82 @@ pub(super) fn demo_lacks(mode: &str) -> Option<aurora_render::RenderError> {
 #[cfg(test)]
 mod tests {
     use super::{Failure, Log, demo_lacks, text};
+    use crate::gpu_driver::{Present, Vendor};
     use aurora_render::adapter_choice::{Driver, Lack};
     use std::path::PathBuf;
 
     fn log() -> &'static Log {
         static LOG: std::sync::OnceLock<Log> = std::sync::OnceLock::new();
         LOG.get_or_init(|| Log::Own(PathBuf::from("C:/logs/aurora.log")))
+    }
+
+    fn rtx() -> &'static [Present] {
+        static CARD: std::sync::OnceLock<Vec<Present>> = std::sync::OnceLock::new();
+        CARD.get_or_init(|| {
+            vec![Present {
+                vendor: Vendor::Nvidia,
+                name: "NVIDIA GeForce RTX 4070 Ti SUPER".into(),
+            }]
+        })
+    }
+
+    #[test]
+    fn a_card_vulkan_does_not_list_is_named_with_its_makers_site() {
+        let error = "Vulkan lists no graphics card";
+        let of = |cards| text(&Failure::Unlisted { cards, error }, true, log()).1;
+        let one = of(rtx());
+        assert!(
+            one.contains("NVIDIA GeForce RTX 4070 Ti SUPER") && one.contains("nvidia.com"),
+            "{one}"
+        );
+        assert!(!one.contains("amd.com") && !one.contains("intel.com"), "only its maker's: {one}");
+        assert!(one.contains(error) && one.contains("aurora.log"), "{one}");
+        // a laptop with two: both, each site once
+        let mut two = rtx().to_vec();
+        two.push(Present {
+            vendor: Vendor::Intel,
+            name: "Intel(R) UHD Graphics".into(),
+        });
+        let two = of(&two);
+        assert!(
+            two.contains("SUPER, Intel(R) UHD Graphics") && two.contains("nvidia.com, intel.com"),
+            "{two}"
+        );
+    }
+
+    /// The words themselves, each language asked for by name: the tests run
+    /// in the system's.
+    #[test]
+    fn the_unlisted_cards_box_speaks_of_one_card_or_of_several() {
+        let said = |language: &str, count: usize| {
+            let mut args = aurora_i18n::Args::new();
+            args.set("count", count);
+            args.set("gpu", "A, B");
+            args.set("site", "nvidia.com");
+            args.set("e", "x");
+            aurora_i18n::format_in(language, "app-graphics-start-unlisted", &args)
+        };
+        for (language, one, several) in [
+            ("en", "a graphics card (", "driver of each card"),
+            ("fr", "une carte graphique (", "de chaque carte"),
+        ] {
+            let (single, two) = (said(language, 1), said(language, 2));
+            assert!(single.contains(one) && !single.contains(several), "{single}");
+            assert!(two.contains(several) && !two.contains(one), "{two}");
+        }
+    }
+
+    #[test]
+    fn only_a_start_without_any_card_looks_for_windows_ones() {
+        let none = aurora_render::RenderError::no_card_listed();
+        assert!(none.is_no_card_listed());
+        assert!(matches!(Failure::of(&none, "x", rtx()), Failure::Unlisted { .. }));
+        // Windows shows none either (or another system): the general advice
+        assert!(matches!(Failure::of(&none, "x", &[]), Failure::Other("x")));
+        let other = aurora_render::RenderError::NoAdapter("no native GPU adapter can present to the window".into());
+        assert!(!other.is_no_card_listed() && super::unlisted_cards(&other).is_empty());
+        assert!(super::unlisted_cards(&aurora_render::RenderError::VideoMemoryFull).is_empty());
+        assert!(demo_lacks("unlisted").is_some_and(|e| e.is_no_card_listed()));
     }
 
     /// Every kind of box, for the checks that hold for all of them.
@@ -225,6 +352,10 @@ mod tests {
         vec![
             Failure::Other("Vulkan lists no graphics card"),
             Failure::MemoryFull,
+            Failure::Unlisted {
+                cards: rtx(),
+                error: "Vulkan lists no graphics card",
+            },
             lacks(Driver::Own),
             lacks(Driver::DozenOnly),
             lacks(Driver::Dozen),
@@ -376,7 +507,7 @@ mod tests {
         let lacks = demo_lacks("dozen").expect("a demo case");
         let words = lacks.to_string();
         assert!(matches!(
-            Failure::of(&lacks, &words),
+            Failure::of(&lacks, &words, &[]),
             Failure::Lacks {
                 driver: Driver::DozenOnly,
                 ..
@@ -394,8 +525,8 @@ mod tests {
         ));
         assert!(demo_lacks("1").is_none() && demo_lacks("lost").is_none());
         let full = aurora_render::RenderError::VideoMemoryFull;
-        assert!(matches!(Failure::of(&full, ""), Failure::MemoryFull));
+        assert!(matches!(Failure::of(&full, "", &[]), Failure::MemoryFull));
         let other = aurora_render::RenderError::NoAdapter("x".into());
-        assert!(matches!(Failure::of(&other, "x"), Failure::Other("x")));
+        assert!(matches!(Failure::of(&other, "x", &[]), Failure::Other("x")));
     }
 }
