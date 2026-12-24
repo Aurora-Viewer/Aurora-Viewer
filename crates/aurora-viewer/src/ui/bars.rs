@@ -4910,11 +4910,7 @@ pub fn bottom_bar(
     };
     let entries: Vec<&crate::ui::widgets::tray::Entry> = match &snapshot {
         Some(snapshot) => {
-            let claimed: std::collections::HashSet<&str> = crate::ui::toolbar::Bar::ALL
-                .iter()
-                .flat_map(|bar| toolbar_settings.bar(*bar, layout))
-                .map(|button| crate::ui::widgets::tray::bar_command(&button.command))
-                .collect();
+            let claimed = crate::ui::widgets::tray::bar_commands(toolbar_settings, layout);
             crate::ui::widgets::tray::orphans(snapshot, &claimed)
         }
         None => Vec::new(),

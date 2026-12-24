@@ -259,7 +259,7 @@ fn menu_side(ui: &Ui) -> Option<Side> {
 
 /// The height left in the menu for a list from `ui`'s cursor on, and the
 /// menu's bottom edge ([`side_room`]).
-fn list_room(ui: &Ui) -> f32 {
+pub(crate) fn list_room(ui: &Ui) -> f32 {
     let room = menu_side(ui).map_or_else(|| ui.ctx().content_rect().height(), |side| side.room);
     // (what stands above the list in the menu, wherever the menu is)
     let above = ui.cursor().top() - ui.max_rect().top();

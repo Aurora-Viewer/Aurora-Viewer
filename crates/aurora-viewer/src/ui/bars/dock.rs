@@ -383,11 +383,7 @@ pub fn bottom(
     };
     let tray_entries: Vec<&crate::ui::widgets::tray::Entry> = match &tray_snapshot {
         Some(snapshot) => {
-            let claimed: std::collections::HashSet<&str> = crate::ui::toolbar::Bar::ALL
-                .iter()
-                .flat_map(|bar| toolbar_settings.bar(*bar, layout))
-                .map(|button| crate::ui::widgets::tray::bar_command(&button.command))
-                .collect();
+            let claimed = crate::ui::widgets::tray::bar_commands(toolbar_settings, layout);
             crate::ui::widgets::tray::orphans(snapshot, &claimed)
         }
         None => Vec::new(),
@@ -783,19 +779,28 @@ pub(super) fn tray_island(
                 egui::PopupCloseBehavior::CloseOnClickOutside,
                 Some((egui::RectAlign::TOP, 10.0)),
                 |ui| {
-                    for entry in &entries[shown..] {
-                        let state = if entry.minimized {
-                            aurora_i18n::tr!("window-tray-minimized")
-                        } else if front.as_deref() == Some(entry.id.as_str()) {
-                            aurora_i18n::tr!("window-tray-active")
-                        } else {
-                            aurora_i18n::tr!("window-tray-open")
-                        };
-                        let label = format!("{} — {}", entry.title, state);
-                        if crate::ui::menu::item(ui, p, entry.icon(), &label) {
-                            crate::ui::widgets::tray::click(&ctx, &entry.id);
-                        }
-                    }
+                    // more windows than fit: the rows scroll in the room
+                    // above the tray, so none is cut off while its title
+                    // bar is suppressed
+                    let room = crate::ui::menu::list_room(ui);
+                    crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt("window_tray_overflow")
+                        .max_height(room)
+                        .show(ui, |ui| {
+                            for entry in &entries[shown..] {
+                                let state = if entry.minimized {
+                                    aurora_i18n::tr!("window-tray-minimized")
+                                } else if front.as_deref() == Some(entry.id.as_str()) {
+                                    aurora_i18n::tr!("window-tray-active")
+                                } else {
+                                    aurora_i18n::tr!("window-tray-open")
+                                };
+                                let label = format!("{} — {}", entry.title, state);
+                                if crate::ui::menu::item(ui, p, entry.icon(), &label) {
+                                    crate::ui::widgets::tray::click(&ctx, &entry.id);
+                                }
+                            }
+                        });
                 },
             );
         }

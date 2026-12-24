@@ -556,6 +556,25 @@ pub fn bar_command(command: &str) -> &str {
     crate::ui::toolbar::catalogue_view::alias(command).unwrap_or(command)
 }
 
+/// Every command the bars configure, through `bar_command`: the buttons of
+/// the four bars, the contents of the drawers placed on them, and the
+/// contents of configured floating blocks.
+pub fn bar_commands<'a>(settings: &'a crate::ui::toolbar::ToolbarSettings, layout: &'a crate::ui::skin::Layout) -> HashSet<&'a str> {
+    let mut commands = HashSet::new();
+    for bar in crate::ui::toolbar::Bar::ALL {
+        for button in settings.bar(bar, layout) {
+            commands.insert(bar_command(&button.command));
+            if let Some(drawer) = settings.drawers.get(&button.command) {
+                commands.extend(drawer.buttons.iter().map(|button| bar_command(&button.command)));
+            }
+        }
+    }
+    for drawer in settings.drawers.values().filter(|drawer| drawer.floating.is_some()) {
+        commands.extend(drawer.buttons.iter().map(|button| bar_command(&button.command)));
+    }
+    commands
+}
+
 /// Does any bar's button toggle floater `id`? `claimed` holds the commands
 /// configured in the bars, through `bar_command`.
 pub fn claimed(id: &str, claimed: &HashSet<&str>) -> bool {
@@ -711,6 +730,47 @@ mod tests {
         let commands: HashSet<&str> = [bar_command("menu:common-contents/common-inventory")].into_iter().collect();
         assert!(claimed("inventory", &commands));
         assert!(orphans(&[entry("inventory")], &commands).is_empty());
+    }
+
+    #[test]
+    fn drawer_and_floating_block_buttons_claim_their_windows() {
+        use crate::ui::skin::{Layout, ToolButton};
+        use crate::ui::toolbar::{ToolbarSettings, drawers};
+        let button = |command: &str| ToolButton {
+            icon: String::new(),
+            command: command.into(),
+            tooltip: String::new(),
+        };
+        let mut settings = ToolbarSettings {
+            buttons: Some(Vec::new()),
+            ..ToolbarSettings::default()
+        };
+        let drawer = "drawer:test";
+        settings.buttons = Some(vec![button(drawer)]);
+        settings.drawers.insert(
+            drawer.into(),
+            drawers::Drawer {
+                buttons: vec![button("inventory")],
+                ..drawers::Drawer::default()
+            },
+        );
+        let floating = "drawer:floating";
+        settings.drawers.insert(
+            floating.into(),
+            drawers::Drawer {
+                buttons: vec![button("people")],
+                floating: Some(drawers::Floating::default()),
+                ..drawers::Drawer::default()
+            },
+        );
+        let layout = Layout::default();
+        let claimed = bar_commands(&settings, &layout);
+        assert!(claimed.contains("inventory"), "a placed drawer's button claims its window");
+        assert!(claimed.contains("people"), "a floating block's button claims its window");
+        let entries = vec![entry("inventory"), entry("people"), entry("script_inventory")];
+        let orphans = orphans(&entries, &claimed);
+        let got: Vec<&str> = orphans.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(got, ["script_inventory"]);
     }
 
     #[test]
