@@ -1875,9 +1875,9 @@ pub struct Settings {
     /// Preferences › Accessibility › Scrolling: the width, look and
     /// behaviour of every scroll bar (`crate::scroll_bars`).
     pub scroll_bars: crate::scroll_bars::ScrollBars,
-    /// Preferences › Appearance › Skin: the accent, background and text
-    /// colours of the interface (`crate::interface_colors`), each the
-    /// skin's by default.
+    /// Preferences › Appearance › Skin: the accent, background, text and
+    /// teal of the interface (`crate::interface_colors`), each the skin's
+    /// by default.
     pub interface_colors: crate::interface_colors::InterfaceColors,
     /// Firestorm's camera and movement windows (floater_camera.xml,
     /// floater_moveview.xml) instead of `ui/controls.rs`.
