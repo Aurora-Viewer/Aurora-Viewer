@@ -132,6 +132,8 @@ struct Busy {
     at: Instant,
     /// The request it has the bridge forget.
     forgets: Option<Uuid>,
+    /// It has the bridge show a dialog.
+    dialog: bool,
 }
 /// A consent handed to our bridge, until it answers.
 #[derive(Clone, Copy)]
@@ -593,12 +595,17 @@ impl State {
         let Some(endpoint) = endpoint else { return Vec::new() };
         self.busy.retain(|_, busy| now.duration_since(busy.at) < BUSY);
         let mut commands = Vec::new();
-        let mut query = |busy: &mut HashMap<Uuid, Busy>, request, target, action| {
+        let mut query = |busy: &mut HashMap<Uuid, Busy>, request, target, action: PoseAction| {
             let id = Uuid::new_v4();
             let asked = Busy {
                 peer: target,
                 at: now,
                 forgets: matches!(action, PoseAction::Forget).then_some(request),
+                dialog: match &action {
+                    PoseAction::Ask(_) => true,
+                    PoseAction::Hold(hold) => !hold.notice.is_empty(),
+                    PoseAction::Forget => false,
+                },
             };
             busy.insert(id, asked);
             commands.push(NetCommand::BridgeQuery {
@@ -610,7 +617,14 @@ impl State {
         };
         for out in std::mem::take(&mut self.out) {
             let paused = self.retry.get(&out.peer()).is_some_and(|at| now < *at);
-            if paused || self.is_busy(out.peer()) {
+            // One dialog at a time, until the bridge replies (never until the
+            // resident answers): llDialog sleeps its script for 1 s, and a
+            // query with no reply after 3 s fails (`bridge::query::send`). The
+            // last notices of a burst would be shown, taken for lost, then
+            // shown again to the same residents. A question waits its turn
+            // too: it delays the notices behind it as much.
+            let waits = !matches!(out, Out::Forget { .. }) && self.busy.values().any(|busy| busy.dialog);
+            if paused || waits || self.is_busy(out.peer()) {
                 self.out.push_back(out);
                 continue;
             }
