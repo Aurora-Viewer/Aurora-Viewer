@@ -125,6 +125,14 @@ struct Grant {
     /// A saved permission our bridge does not hold, and since when.
     unheard: Option<Instant>,
 }
+/// A bridge query without a reply yet.
+struct Busy {
+    /// The resident it is about.
+    peer: Uuid,
+    at: Instant,
+    /// The request it has the bridge forget.
+    forgets: Option<Uuid>,
+}
 /// A consent handed to our bridge, until it answers.
 #[derive(Clone, Copy)]
 struct Holding {
@@ -149,12 +157,12 @@ pub struct State {
     held: HashSet<Uuid>,
     /// By the id of the bridge query.
     holding: HashMap<Uuid, Holding>,
-    /// The bridge queries without a reply yet, by their id: about whom, and
-    /// since when. It is asked one thing at a time about a resident: each
-    /// query is an HTTP request of its own, and a consent handed to it that
-    /// arrived after its end would be held for good.
-    busy: HashMap<Uuid, (Uuid, Instant)>,
-    /// Not handed to the bridge again before then.
+    /// The bridge queries without a reply yet, by their id. It is asked one
+    /// thing at a time about a resident: each query is an HTTP request of its
+    /// own, and a consent handed to it that arrived after its end would be
+    /// held for good.
+    busy: HashMap<Uuid, Busy>,
+    /// Who the bridge is not asked anything about again before then.
     retry: HashMap<Uuid, Instant>,
     /// Who knows that their saved permission serves at this meeting, and when
     /// they were last here.
@@ -351,7 +359,7 @@ impl State {
     /// confirmed that it forgot.
     fn crowd(&self) -> usize {
         let asked = self.accepted.keys().chain(self.outgoing.keys()).copied();
-        let on_their_way = self.busy.values().map(|(peer, _)| *peer);
+        let on_their_way = self.busy.values().map(|busy| busy.peer);
         let queued = self.out.iter().map(|out| out.peer());
         asked.chain(on_their_way).chain(queued).collect::<HashSet<_>>().len()
     }
@@ -567,7 +575,7 @@ impl State {
         lost.chain(saved).take(HOLDS.saturating_sub(handed.len())).collect()
     }
     fn is_busy(&self, peer: Uuid) -> bool {
-        self.busy.values().any(|(about, _)| *about == peer)
+        self.busy.values().any(|busy| busy.peer == peer)
     }
     /// What our bridge is asked to do now; its answers come back through
     /// [`Self::reply`].
@@ -583,11 +591,16 @@ impl State {
         }
         self.end_unheard(endpoint.is_some(), now);
         let Some(endpoint) = endpoint else { return Vec::new() };
-        self.busy.retain(|_, (_, at)| now.duration_since(*at) < BUSY);
+        self.busy.retain(|_, busy| now.duration_since(busy.at) < BUSY);
         let mut commands = Vec::new();
-        let mut query = |busy: &mut HashMap<Uuid, (Uuid, Instant)>, request, target, action| {
+        let mut query = |busy: &mut HashMap<Uuid, Busy>, request, target, action| {
             let id = Uuid::new_v4();
-            busy.insert(id, (target, now));
+            let asked = Busy {
+                peer: target,
+                at: now,
+                forgets: matches!(action, PoseAction::Forget).then_some(request),
+            };
+            busy.insert(id, asked);
             commands.push(NetCommand::BridgeQuery {
                 request: id,
                 endpoint: endpoint.clone(),
@@ -596,7 +609,8 @@ impl State {
             id
         };
         for out in std::mem::take(&mut self.out) {
-            if self.is_busy(out.peer()) {
+            let paused = self.retry.get(&out.peer()).is_some_and(|at| now < *at);
+            if paused || self.is_busy(out.peer()) {
                 self.out.push_back(out);
                 continue;
             }
@@ -642,7 +656,18 @@ impl State {
     /// the consents handed to it. From here on it hears the resident's Stop,
     /// so their saved permission can serve.
     pub fn reply(&mut self, request: Uuid, taken: bool, now: Instant) -> bool {
-        self.busy.remove(&request);
+        // a resident it did not hear that it should forget: said again, before
+        // anything newer about them
+        if let Some(Busy {
+            peer,
+            forgets: Some(request),
+            ..
+        }) = self.busy.remove(&request)
+            && !taken
+        {
+            self.retry.insert(peer, now + HOLD_RETRY);
+            self.out.push_front(Out::Forget { request, peer });
+        }
         let Some(Holding { peer, id, tells }) = self.holding.remove(&request) else {
             return false;
         };

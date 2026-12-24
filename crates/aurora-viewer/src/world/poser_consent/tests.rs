@@ -539,8 +539,18 @@ fn the_bridge_is_asked_one_thing_at_a_time_about_a_resident() {
         matches!(forget.as_slice(), [s] if s.request == first && s.what == "forget"),
         "{forget:?}"
     );
+    // not heard: it is said again, not at once, and still before the new ask
     state.reply(forget[0].query, false, now);
-    let again = queries(&mut state, &world, endpoint(), now);
+    assert!(queries(&mut state, &world, endpoint(), now).is_empty());
+    assert!(state.crowd() == 1, "the script may still keep her");
+    let later = now + HOLD_RETRY;
+    let forget = queries(&mut state, &world, endpoint(), later);
+    assert!(
+        matches!(forget.as_slice(), [s] if s.request == first && s.what == "forget"),
+        "{forget:?}"
+    );
+    state.reply(forget[0].query, true, later);
+    let again = queries(&mut state, &world, endpoint(), later);
     assert!(
         matches!(again.as_slice(), [s] if s.request == second && s.what == "ask"),
         "{again:?}"
