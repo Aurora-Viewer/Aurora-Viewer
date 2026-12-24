@@ -361,18 +361,19 @@ pub struct Faces {
     /// one for other faces: an allocation and a build from scratch on the
     /// render thread), and their triangles.
     pub made: (u64, u64),
-    /// The index ranges of the meshes freed since the last frame (sorted,
+    /// The index ranges given to meshes since the last frame (sorted,
     /// merged), or all of them, more than were kept
-    /// (`GeometryArena::take_freed`): the placed faces' levels built from
-    /// them are let go of.
-    pub freed: Vec<std::ops::Range<u32>>,
-    pub freed_all: bool,
+    /// (`GeometryArena::take_refilled`): the placed faces' levels built
+    /// from what they held before are let go of.
+    pub refilled: Vec<std::ops::Range<u32>>,
+    pub refilled_all: bool,
     /// The frames the one of them that waited longest has waited.
     pub waited: u32,
-    /// How far from the eye the nearest of them that has a level stands
-    /// (m), if any has: the frame traces it in the pose its level was built
-    /// in, and a ray from there on starts further off its surface
-    /// ([`ray_late`]).
+    /// How far from the eye the nearest skeleton stands (m) whose level is
+    /// behind its pose, waiting its turn or its new faces to settle
+    /// ([`SETTLE_FRAMES`]), if any is: the frame traces it in the pose its
+    /// level was built in, and a ray from there on starts further off its
+    /// surface ([`ray_late`]).
     pub late: Option<f32>,
     /// The times the world's origin changed since the start (a border
     /// crossing, a teleport): every place the frames before it knew is
@@ -1612,7 +1613,7 @@ struct Skeleton {
     level: bool,
     quiet: u32,
     stale: u32,
-    /// The faces its level was last built for, by record.
+    /// The faces its level was last built for, as `built_models`.
     built_faces: Vec<Posed>,
     /// Where it stood when its level was built ([`Skeleton::origin`]), and
     /// its anchor then ([`Skeleton::anchor`]).
@@ -1669,11 +1670,13 @@ impl Skeleton {
             self.built = false;
             self.quiet = 0;
         }
-        self.moved = if self.built_models.len() == self.models.len() {
-            self.built_models.iter().zip(&self.models).fold(0.0, |d, (a, b)| d.max(drift(a, b)))
-        } else {
-            f32::INFINITY
-        };
+        // (each face of its level against the same one now: those that came
+        // since stand between them, in the same order)
+        let mut now = self.faces.iter().zip(&self.models);
+        self.moved = self.built_faces.iter().zip(&self.built_models).fold(0.0, |d, (built, then)| {
+            let model = now.find(|(face, _)| face.record == built.record).map(|(_, model)| model);
+            model.map_or(f32::INFINITY, |model| d.max(drift(then, model)))
+        });
         self.dirty = false;
     }
 
@@ -2576,28 +2579,28 @@ pub(crate) fn merge(ranges: &mut Vec<std::ops::Range<usize>>) {
     ranges.truncate(kept + 1);
 }
 
-/// Whether the indices `range` meet one of `freed` (sorted by start, none
-/// overlapping: `GeometryArena::take_freed`).
-fn in_freed(freed: &[std::ops::Range<u32>], range: std::ops::Range<u32>) -> bool {
-    let i = freed.partition_point(|f| f.end <= range.start);
-    freed.get(i).is_some_and(|f| f.start < range.end)
+/// Whether the indices `range` meet one of `refilled` (sorted by start,
+/// none overlapping: `GeometryArena::take_refilled`).
+fn in_refilled(refilled: &[std::ops::Range<u32>], range: std::ops::Range<u32>) -> bool {
+    let i = refilled.partition_point(|r| r.end <= range.start);
+    refilled.get(i).is_some_and(|r| r.start < range.end)
 }
 
-/// Takes out of `levels` those of the meshes in `freed`, or `all` of them:
-/// another mesh may take their place in the arena with the same counts
+/// Takes out of `levels` those whose place in the arena was given to
+/// another mesh (`refilled`), or `all` of them: it may have the same counts
 /// (their key) and other triangles.
-fn loosened<T>(levels: &mut HashMap<Key, T>, freed: &[std::ops::Range<u32>], all: bool) -> Vec<T> {
-    if !all && freed.is_empty() {
+fn loosened<T>(levels: &mut HashMap<Key, T>, refilled: &[std::ops::Range<u32>], all: bool) -> Vec<T> {
+    if !all && refilled.is_empty() {
         return Vec::new();
     }
     levels
-        .extract_if(|key, _| all || in_freed(freed, key.first_index..key.first_index + key.index_count))
+        .extract_if(|key, _| all || in_refilled(refilled, key.first_index..key.first_index + key.index_count))
         .map(|(_, level)| level)
         .collect()
 }
 
-/// Whether every face of a level built for `built` (sorted by record)
-/// stands among `now` as it was: the level's hits still read their own
+/// Whether every face of a level built for `built` stands among `now`
+/// (sorted by record) as it was: the level's hits still read their own
 /// faces' records ([`SETTLE_FRAMES`]).
 fn keeps_all(built: &[Posed], now: &[Posed]) -> bool {
     !built.is_empty()
@@ -2666,6 +2669,7 @@ fn choose_rebuilds(
     let mut must: Vec<u32> = Vec::new();
     let mut units: Vec<Unit> = Vec::new();
     let mut next = 0;
+    let mut late: Option<f32> = None;
     for (&key, s) in skeletons.iter_mut() {
         let distance = s.origin(key, palettes).distance(camera);
         let allowed = drift_allowed(distance);
@@ -2678,13 +2682,11 @@ fn choose_rebuilds(
         // stands in for it
         s.quiet = s.quiet.saturating_add(1);
         s.stale = if s.built { 0 } else { s.stale.saturating_add(1) };
-        if settling() && !s.built && s.level && s.quiet <= SETTLE_FRAMES && s.stale <= SETTLE_MOST && {
+        let settles = settling() && !s.built && s.level && s.quiet <= SETTLE_FRAMES && s.stale <= SETTLE_MOST && {
             let mut now = s.faces.clone();
             now.sort_unstable_by_key(|f| f.record);
             keeps_all(&s.built_faces, &now)
-        } {
-            continue;
-        }
+        };
         if s.joints.len() != joints.len() {
             s.drifted = f32::INFINITY;
         }
@@ -2703,7 +2705,16 @@ fn choose_rebuilds(
             }
             at += 1;
         }
-        if !s.built || s.moved > allowed || s.drifted > allowed {
+        let past = s.moved > allowed || s.drifted > allowed;
+        if settles {
+            // (its level stands in the pose it was built in: late as one
+            // that waits its turn)
+            if past {
+                late = Some(late.map_or(distance, |nearest| nearest.min(distance)));
+            }
+            continue;
+        }
+        if !s.built || past {
             must.push(key);
             let slot = key / stride as u32;
             let triangles: u64 = s.faces.iter().map(|f| f.index_count as u64 / 3).sum();
@@ -2756,7 +2767,7 @@ fn choose_rebuilds(
         .copied()
         .filter(|key| slots.binary_search(&(key / stride as u32)).is_ok())
         .collect();
-    (out.waiting, out.waited, out.behind, out.late, out.made) = (0, 0, 0.0, None, (0, 0));
+    (out.waiting, out.waited, out.behind, out.made) = (0, 0, 0.0, (0, 0));
     for &key in &must {
         let Some(s) = skeletons.get_mut(&key) else {
             continue;
@@ -2770,10 +2781,15 @@ fn choose_rebuilds(
         out.waited = out.waited.max(s.waited);
         if s.built {
             out.behind = out.behind.max(s.lag(key, palettes));
-            let distance = s.origin(key, palettes).distance(camera);
-            out.late = Some(out.late.map_or(distance, |nearest| nearest.min(distance)));
+        }
+        // (a level of earlier faces is traced too, while it waits)
+        let distance = s.origin(key, palettes).distance(camera);
+        let allowed = drift_allowed(distance);
+        if s.level && (s.moved > allowed || s.drifted > allowed) {
+            late = Some(late.map_or(distance, |nearest| nearest.min(distance)));
         }
     }
+    out.late = late;
     for (&key, s) in skeletons.iter_mut() {
         let rebuild = chosen.binary_search(&key).is_ok();
         let first = out.posed.len() as u32;
@@ -2795,7 +2811,6 @@ fn choose_rebuilds(
             s.built = true;
             (s.level, s.stale) = (true, 0);
             s.built_faces.clone_from(&s.faces);
-            s.built_faces.sort_unstable_by_key(|f| f.record);
             s.joints.clear();
             s.joints.extend_from_slice(joints_of(key));
             s.built_models.clone_from(&s.models);
@@ -6864,14 +6879,15 @@ impl RtShadows {
         }
     }
 
-    /// Lets go of the placed faces' levels whose meshes were freed since
-    /// the last frame ([`Faces::freed`]). For every frame handed over, also
-    /// one that is skipped or not traced (a window without an image,
-    /// pipelines that compile): the main thread names each range once.
+    /// Lets go of the placed faces' levels whose place in the arena another
+    /// mesh was given since the last frame ([`Faces::refilled`]). For every
+    /// frame handed over, also one that is skipped or not traced (a window
+    /// without an image, pipelines that compile): the main thread names
+    /// each range once.
     pub(crate) fn let_go(&mut self, faces: &Faces) {
         // (retired on the frame to come: the last one traced may use them)
         let frame = self.frame + 1;
-        for b in loosened(&mut self.bottoms, &faces.freed, faces.freed_all) {
+        for b in loosened(&mut self.bottoms, &faces.refilled, faces.refilled_all) {
             self.loosened |= b.held;
             self.retired.push_back((frame, b.blas));
         }
@@ -11483,8 +11499,8 @@ fn rule(v: vec4<f32>) -> f32 {{
 
     /// An avatar that loads near the eye: its first faces have a level at
     /// once, then each piece that arrives waits for the set to settle, the
-    /// level of the earlier faces standing meanwhile (placed where the
-    /// avatar goes), and the settled set has its level.
+    /// level of the earlier faces standing meanwhile, and the settled set
+    /// has its level.
     #[test]
     fn rt_shadows_a_skeleton_s_new_faces_settle_before_a_new_level() {
         let mut t = BTreeMap::new();
@@ -11498,8 +11514,8 @@ fn rule(v: vec4<f32>) -> f32 {{
                 assert_eq!(choose(&mut t), vec![(0, false)]);
             }
         }
-        // the last piece, the avatar moving meanwhile (the old level
-        // follows it): the set settles, and has its level
+        // the last piece, the avatar moving meanwhile: the set settles all
+        // the same, and has its level
         read(&mut t, 0, &(1..=12).collect::<Vec<_>>(), 300, 2.5);
         for _ in 0..SETTLE_FRAMES {
             assert_eq!(choose(&mut t), vec![(0, false)]);
@@ -11567,35 +11583,63 @@ fn rule(v: vec4<f32>) -> f32 {{
     }
 
     #[test]
-    fn rt_shadows_freed_index_ranges_are_met() {
-        let freed = [0..6, 10..20, 40..42];
-        assert!(in_freed(&freed, 0..3));
-        assert!(in_freed(&freed, 18..30));
-        assert!(in_freed(&freed, 41..44));
-        assert!(!in_freed(&freed, 6..10));
-        assert!(!in_freed(&freed, 20..40));
-        assert!(!in_freed(&freed, 42..50));
-        assert!(!in_freed(&[], 0..3));
+    fn rt_shadows_refilled_index_ranges_are_met() {
+        let refilled = [0..6, 10..20, 40..42];
+        assert!(in_refilled(&refilled, 0..3));
+        assert!(in_refilled(&refilled, 18..30));
+        assert!(in_refilled(&refilled, 41..44));
+        assert!(!in_refilled(&refilled, 6..10));
+        assert!(!in_refilled(&refilled, 20..40));
+        assert!(!in_refilled(&refilled, 42..50));
+        assert!(!in_refilled(&[], 0..3));
     }
 
-    /// The levels of the meshes freed go, those beside them stay: a mesh
-    /// that takes a freed place with the same counts has a level of its own.
+    /// The levels whose place another mesh was given go, those beside them
+    /// stay: a mesh of the same counts has a level of its own.
     #[test]
-    fn rt_shadows_the_levels_of_freed_meshes_are_let_go() {
+    fn rt_shadows_the_levels_of_refilled_places_are_let_go() {
         let key = |first_index: u32| Key {
             base_vertex: 0,
             first_index,
             index_count: 6,
             opaque: true,
         };
+        let refilled = [6..12, 40..46];
         let all = || HashMap::from([(key(0), 'a'), (key(6), 'b'), (key(12), 'c')]);
         let mut levels = all();
         assert_eq!(loosened(&mut levels, &[], false), vec![]);
         assert_eq!(levels.len(), 3);
-        assert_eq!(loosened(&mut levels, &[6..12], false), vec!['b']);
+        assert_eq!(loosened(&mut levels, &refilled, false), vec!['b']);
         assert!(levels.contains_key(&key(0)) && levels.contains_key(&key(12)));
-        // more ranges freed than were kept: all of them
-        assert_eq!(loosened(&mut all(), &[6..12], true).len(), 3);
+        // more ranges than were kept: all of them
+        assert_eq!(loosened(&mut all(), &refilled, true).len(), 3);
+    }
+
+    /// An avatar that moves while its new faces settle is traced in the
+    /// pose its level was built in: late, as one that waits its turn. One
+    /// that stands still is not, new faces or not.
+    #[test]
+    fn rt_shadows_a_skeleton_that_moves_while_it_settles_is_late() {
+        let mut t = BTreeMap::new();
+        let choose = |t: &mut BTreeMap<u32, Skeleton>, ceiling: u64| {
+            let mut out = Faces::default();
+            choose_rebuilds(&[], &[], glam::Vec3::ZERO, None, ceiling, POSED_VERTICES, t, &mut out);
+            (out.groups[0].rebuild, out.late)
+        };
+        read(&mut t, 0, &[2], 300, 3.0);
+        assert_eq!(choose(&mut t, NEAREST_VERTICES), (true, None));
+        // a piece comes, before its own in their order: nothing moved
+        read(&mut t, 0, &[1, 2], 300, 3.0);
+        assert_eq!(choose(&mut t, NEAREST_VERTICES), (false, None));
+        // it walks while they settle: late, that far from the eye
+        read(&mut t, 0, &[1, 2], 300, 3.5);
+        for _ in 1..SETTLE_FRAMES {
+            assert_eq!(choose(&mut t, NEAREST_VERTICES), (false, Some(3.5)));
+        }
+        // settled, with no room in the frame: the old level still stands
+        assert_eq!(choose(&mut t, 0), (false, Some(3.5)));
+        assert_eq!(choose(&mut t, NEAREST_VERTICES), (true, None));
+        assert_eq!(choose(&mut t, NEAREST_VERTICES), (false, None));
     }
 
     /// A skeleton whose level the render thread lost has its new one at
