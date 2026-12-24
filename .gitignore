@@ -56,6 +56,3 @@ Thumbs.db
 
 # Python's bytecode caches (scripts/*.py)
 __pycache__/
-
-# Steam Frame packages (packaging/steamframe)
-/dist/
