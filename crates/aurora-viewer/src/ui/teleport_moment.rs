@@ -400,9 +400,9 @@ impl TeleportMomentUi {
             .collect()
     }
 
-    /// Everything leaves the screen at once (mouselook, do not disturb); the
-    /// teleport goes on.
-    fn clear(&mut self) {
+    /// Everything leaves the screen at once (mouselook, do not disturb,
+    /// what RLVa hides); the teleport goes on.
+    pub fn clear(&mut self) {
         self.stage = None;
         self.shown = None;
         self.gone = None;

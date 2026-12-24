@@ -2,6 +2,10 @@
 //! `teleport_moment.rs`, `friend_moment.rs`): the spark, the line of light and its times, the
 //! words without a panel, and the light on the buttons' borders. The light
 //! itself is `aurora_render::ui_moment`. An Aurora addition.
+//!
+//! They have no surface of their own, so none goes through
+//! `widgets::overlay`: words, buttons and light stand on the view itself,
+//! softened behind them (`aurora_render::ui_soft`).
 
 use super::icons::Icons;
 use super::widgets::{self, ActionKind};
@@ -99,9 +103,20 @@ pub(crate) struct Turns {
     now: f64,
     /// Nothing opens before.
     rest: f64,
+    /// What RLVa hid in the last frame: the names (`hidden_key`), the places.
+    hidden: (u64, bool),
 }
 
 impl Turns {
+    /// RLVa has just hidden more, or something else, than in the last frame:
+    /// what is on screen leaves at once. A spark on its way to someone, the
+    /// picture that sinks behind the line and the welcome hold what they
+    /// showed; what still waits comes back as it may be shown now.
+    pub(crate) fn hides(&mut self, names: u64, places: bool) -> bool {
+        let before = std::mem::replace(&mut self.hidden, (names, places));
+        (names != 0 && names != before.0) || (places && !before.1)
+    }
+
     /// A new frame, with the moment on screen now.
     pub(crate) fn begin(&mut self, now: f64, staged: Option<Turn>) {
         (self.now, self.holder) = (now, staged);
@@ -809,6 +824,18 @@ pub(crate) fn linear(c: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_rlva_hides_clears_the_view_once() {
+        let mut turns = Turns::default();
+        assert!(!turns.hides(0, false));
+        assert!(turns.hides(0, true) && !turns.hides(0, true));
+        assert!(turns.hides(5, true) && !turns.hides(5, true));
+        // an exception taken back
+        assert!(turns.hides(3, true));
+        // lifted
+        assert!(!turns.hides(0, true) && !turns.hides(0, false));
+    }
 
     #[test]
     fn moments_take_turns() {

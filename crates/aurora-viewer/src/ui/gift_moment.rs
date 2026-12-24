@@ -1,7 +1,7 @@
 //! A gift in the middle of the view: a resident's inventory offer opens on
 //! one line of light instead of a toast. An Aurora addition, on by default
-//! (Preferences › Chat › Notifications); the Legacy Viewer has only the toast of
-//! UserGiveItem.
+//! (Preferences › Chat › Notifications); Firestorm and the Second Life viewer
+//! have only the toast of UserGiveItem.
 //!
 //! The offer stays the notification centre's, as a friendship's is
 //! (`friend_moment.rs`): answering here answers it there with the same
@@ -378,8 +378,9 @@ impl GiftMomentUi {
             .collect()
     }
 
-    /// Everything leaves the screen at once (mouselook, do not disturb).
-    fn clear(&mut self) {
+    /// Everything leaves the screen at once (mouselook, do not disturb,
+    /// what RLVa hides).
+    pub fn clear(&mut self) {
         self.pulses.clear();
         self.stage = None;
         self.middle = None;
@@ -1194,6 +1195,40 @@ mod tests {
         ui.follow(14.0, &[], LINE, screen(), false);
         ui.follow(14.5, &[], LINE, screen(), false);
         assert!(ui.stage.is_none() && ui.middle.is_none());
+    }
+
+    /// What "You can" says is what `agent_mask` gives: the rights of the
+    /// owner on what is ours, everyone's on anything else.
+    #[test]
+    fn you_can_says_the_rights_we_hold() {
+        const ME: Uuid = Uuid::from_u128(1);
+        let said = |own: u32, change: &dyn Fn(&mut aurora_net::inventory::InvItem)| {
+            let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            world.agent_id = ME;
+            let (mut item, offer) =
+                crate::demo::gift::event("1", crate::demo::gift::FIRST_AT, ME, Uuid::from_u128(8), None).expect("the first gift");
+            item.owner_mask = own;
+            change(&mut item);
+            world.inventory.add_items(vec![item]);
+            world.apply(offer);
+            let id = world
+                .notifications
+                .list
+                .iter()
+                .find(|n| gives(&n.data))
+                .map(|n| n.id)
+                .expect("its offer");
+            gifts(&world, &[id]).remove(0).can.unwrap_or_default().split("  ·  ").count()
+        };
+        let (copy, modify, transfer) = (1 << 15, 1 << 14, 1 << 13);
+        let full = copy | modify | transfer;
+        assert_eq!(said(full, &|_| {}), 3);
+        for lost in [copy, modify, transfer] {
+            assert_eq!(said(full & !lost, &|_| {}), 2);
+        }
+        // a group's, someone else's: ours says nothing of what they allow
+        assert_eq!(said(full, &|it| it.group_owned = true), 1);
+        assert_eq!(said(full, &|it| (it.owner, it.everyone_mask) = (NOVA, copy | modify)), 2);
     }
 
     /// The next one does not step aside for the time the first was left.

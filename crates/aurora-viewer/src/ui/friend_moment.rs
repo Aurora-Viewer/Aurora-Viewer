@@ -239,8 +239,9 @@ impl FriendMomentUi {
         out
     }
 
-    /// Everything leaves the screen at once (mouselook, do not disturb).
-    fn clear(&mut self) {
+    /// Everything leaves the screen at once (mouselook, do not disturb,
+    /// what RLVa hides).
+    pub fn clear(&mut self) {
         self.stage = None;
         self.middle = None;
         self.beside.clear();

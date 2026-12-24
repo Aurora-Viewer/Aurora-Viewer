@@ -89,6 +89,12 @@ impl App {
     /// Whose turn it is in the middle of the view, before they are shown.
     pub(super) fn begin_moments(&mut self, now: f64) {
         self.follow_teleport_moment(!self.settings.reduce_motion);
+        let names = self.world.social.avatar_names.hidden_key();
+        if self.moment_turns.hides(names, self.world.rlva.has("showloc")) {
+            self.teleport_moment.clear();
+            self.friend_moment.clear();
+            self.gift_moment.clear();
+        }
         let staged = [
             (Turn::Teleport, self.teleport_moment.staged()),
             (Turn::Friend, self.friend_moment.staged()),
