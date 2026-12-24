@@ -138,32 +138,58 @@ impl Load {
     }
 }
 
-/// The renderer's last GPU measure, as the steps read it. The renderer
-/// gives its last measure again each frame until a new one comes back from
-/// the GPU (app/busy_pause.rs filters it the same way): a heavy frame seen
-/// again is not a heavy run.
+/// The renderer's last GPU measure (`aurora_render::RenderStats`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Measure {
+    /// Which measure it is (`gpu_read`; 0: none yet).
+    pub read: u64,
+    pub gpu_ms: Option<f32>,
+    pub shadow_ms: Option<f32>,
+    /// A photo's or a capture's frame, not the view's.
+    pub photo: bool,
+}
+
+/// The measures that may still come of frames sent before an arrival: three
+/// waiting to be read back, one with the render thread, and one read but not
+/// told yet.
+const READS_IN_FLIGHT: u64 = 5;
+
+/// The renderer's measures, as the steps follow them. The renderer gives its
+/// last one again each frame until a new one comes back from the GPU: a
+/// heavy frame seen again is not a heavy run. Its number tells a new one,
+/// which may take exactly as long as the last.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Readback {
-    last: Option<(Option<f32>, Option<f32>)>,
+    last: u64,
+    /// The measures up to this one are of the place left.
+    left: u64,
     /// The last measure of the world's own frames.
     world: (Option<f32>, Option<f32>),
 }
 
 impl Readback {
+    /// An arrival: the times of the place left say nothing of this one, nor
+    /// do those of its frames that are still to come back.
+    pub fn arrived(&mut self) {
+        self.left = self.last + READS_IN_FLIGHT;
+        self.world = (None, None);
+    }
+
     /// The [`Load`] of this frame. Its GPU times are not `fresh` when they
     /// are the last ones again, or a photo's (its frames, drawn larger and
     /// at the photo's quality, are not the world's load): the
     /// world's last times then stand, so that a slow scene is not taken for
     /// a fast one between two measures.
-    pub fn load(&mut self, waiting: u32, gpu_ms: Option<f32>, shadow_ms: Option<f32>, photo: bool) -> Load {
-        let measure = (gpu_ms, shadow_ms);
-        let new = self.last != Some(measure);
-        if gpu_ms.is_some() || shadow_ms.is_some() {
-            self.last = Some(measure);
+    pub fn load(&mut self, waiting: u32, m: Measure) -> Load {
+        if m.read < self.last {
+            // a new renderer (a lost card) counts from the start
+            self.left = 0;
         }
-        let fresh = new && !photo && (gpu_ms.is_some() || shadow_ms.is_some());
+        let new = m.read != self.last && m.read > self.left;
+        self.last = m.read;
+        let fresh = new && !m.photo && (m.gpu_ms.is_some() || m.shadow_ms.is_some());
         if fresh {
-            self.world = measure;
+            self.world = (m.gpu_ms, m.shadow_ms);
         }
         Load {
             waiting,
@@ -256,6 +282,9 @@ pub fn start(current: Option<Stepping>, draw_distance: f32, now: Instant) -> (St
 /// starts the steps in `s` when the option is on. Not under the photo
 /// quality, which holds the draw distance itself: a step written under it
 /// would become the user's value when the photo ends.
+/// Nor when the photo ends: the region has been sending all that the photo's
+/// distance reaches since the arrival, and steps from 32 m would only hide a
+/// place already there.
 pub fn begin(s: &mut Settings, now: Instant) -> Option<Stepping> {
     if !s.draw_distance_stepping || s.photo_held.is_some() {
         return None;
@@ -724,22 +753,47 @@ mod tests {
         assert_eq!(settings.to_saved().draw_distance, 256.0);
     }
 
+    fn world(read: u64, gpu: f32, shadow: f32) -> Measure {
+        Measure {
+            read,
+            gpu_ms: Some(gpu),
+            shadow_ms: Some(shadow),
+            photo: false,
+        }
+    }
+
+    fn stale(gpu: f32, shadow: f32) -> Load {
+        Load {
+            fresh: false,
+            ..load(0, gpu, shadow)
+        }
+    }
+
     #[test]
     fn a_stale_or_photo_readback_does_not_count() {
         let mut r = Readback::default();
-        let stale = |gpu, shadow| Load {
-            fresh: false,
-            ..load(0, gpu, shadow)
-        };
-        assert_eq!(r.load(0, Some(120.0), Some(4.0), false), load(0, 120.0, 4.0));
+        assert_eq!(r.load(0, world(1, 120.0, 4.0)), load(0, 120.0, 4.0));
         // the same measure given again: no new frame measured
-        assert_eq!(r.load(0, Some(120.0), Some(4.0), false), stale(120.0, 4.0));
-        assert_eq!(r.load(0, Some(121.0), Some(4.0), false), load(0, 121.0, 4.0));
+        assert_eq!(r.load(0, world(1, 120.0, 4.0)), stale(120.0, 4.0));
+        // another frame that took exactly as long
+        assert_eq!(r.load(0, world(2, 120.0, 4.0)), load(0, 120.0, 4.0));
         // a photo's frames are not the world's load
-        assert_eq!(r.load(0, Some(300.0), Some(90.0), true), stale(121.0, 4.0));
-        assert_eq!(r.load(0, Some(300.0), Some(90.0), false), stale(121.0, 4.0));
+        let photo = Measure {
+            photo: true,
+            ..world(3, 300.0, 90.0)
+        };
+        assert_eq!(r.load(0, photo), stale(120.0, 4.0));
+        assert_eq!(r.load(0, photo), stale(120.0, 4.0));
+        // the world's frame a photo's job waits through is the world's
+        assert_eq!(r.load(0, world(4, 130.0, 4.0)), load(0, 130.0, 4.0));
         // a device without timestamps
-        assert_eq!(Readback::default().load(0, None, None, false), quiet());
+        let none = Measure {
+            read: 0,
+            gpu_ms: None,
+            shadow_ms: None,
+            photo: false,
+        };
+        assert_eq!(Readback::default().load(0, none), quiet());
         // a heavy readback seen again and again never steps back
         let t0 = Instant::now();
         let (s, dd) = start(None, 256.0, t0);
@@ -750,7 +804,7 @@ mod tests {
         let t1 = t0 + MIN_GAP * 2;
         let mut t = Duration::ZERO;
         while t <= Duration::from_secs(5) {
-            let load = r.load(0, Some(120.0), Some(60.0), false);
+            let load = r.load(0, world(1, 120.0, 60.0));
             match at(s, dd, true, false, load, t1 + t) {
                 Tick::Hold(next) => s = next,
                 Tick::Step(next, value) => (s, dd) = (next, value),
@@ -759,6 +813,24 @@ mod tests {
             t += FRAME;
         }
         assert_eq!(dd, 128.0, "one heavy frame, seen 50 times");
+    }
+
+    #[test]
+    fn an_arrival_forgets_the_times_of_the_place_left() {
+        let mut r = Readback::default();
+        r.load(0, world(7, 120.0, 60.0));
+        r.arrived();
+        assert_eq!(r.load(0, world(7, 120.0, 60.0)), quiet());
+        // its frames still in flight
+        for read in 8..=7 + READS_IN_FLIGHT {
+            assert_eq!(r.load(0, world(read, 120.0, 60.0)), quiet());
+        }
+        let first = 8 + READS_IN_FLIGHT;
+        assert_eq!(r.load(0, world(first, 90.0, 4.0)), load(0, 90.0, 4.0));
+        // a renderer started again after a lost card counts from 1
+        r.arrived();
+        assert_eq!(r.load(0, world(1, 50.0, 4.0)), load(0, 50.0, 4.0));
+        assert_eq!(r.load(0, world(2, 51.0, 4.0)), load(0, 51.0, 4.0));
     }
 
     /// Between two measures a slow scene keeps its pace: the frames without

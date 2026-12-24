@@ -3152,6 +3152,9 @@ pub struct RenderStats {
     pub gpu_snapshot: Option<SnapshotTime>,
     /// `gpu_ms` measures a photo's or a capture's frame, not the view's.
     pub gpu_is_photo: bool,
+    /// Which measure `gpu_ms` is, counted by the renderer from 1 (0: none
+    /// yet). The same until the next one comes back from the GPU.
+    pub gpu_read: u64,
     /// Video memory the render targets that follow the image's size take
     /// for each of its pixels, with the MSAA samples, the effects and the
     /// TAA history of the current settings: measured with wgpu's counters

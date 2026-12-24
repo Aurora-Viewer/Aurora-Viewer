@@ -29,6 +29,7 @@ impl App {
     /// The login's first arrival, or a teleport to another region finished
     /// (LLStartUp STATE_STARTED, LLAgent::teleportCore).
     pub(super) fn start_draw_stepping(&mut self, why: &str) {
+        self.draw_stepping_readback.arrived();
         if let Some(steps) = draw_stepping::begin(&mut self.settings, Instant::now()) {
             log::info!("draw distance stepping ({why}): {} m, up to {} m", steps.step, steps.user);
         }
@@ -37,6 +38,7 @@ impl App {
     /// An arrival: the gaps count from it (gTeleportArrivalTimer.reset in
     /// process_agent_movement_complete).
     pub(super) fn draw_stepping_arrived(&mut self) {
+        self.draw_stepping_readback.arrived();
         if let Some(steps) = &mut self.settings.draw_stepping {
             steps.changed = Instant::now();
         }
@@ -85,13 +87,10 @@ impl App {
     /// The arrival queue and the last finished frame. Absent GPU times stay
     /// absent: a device without timestamps does not pretend the frame was
     /// slow. Only a new measure makes a heavy run, and not a photo's
-    /// (`draw_stepping::Readback`): while a photo's own frame is drawn, and
-    /// when the measure is a photo's, which comes back from the GPU a few
-    /// frames later, its job done. Not while one is saved or its file dialog
-    /// is open, when the frames are the world's and must still be able to
-    /// step back.
+    /// (`draw_stepping::Readback`). The measure itself says whose it is: it
+    /// comes back from the GPU a few frames late, and a photo's job also
+    /// waits through frames that are the world's.
     fn draw_load(&mut self) -> draw_stepping::Load {
-        let photo = self.photo_frame_drawn() || self.last_render.gpu_is_photo;
         let tex = &self.scene.textures.stats;
         let waiting = tex
             .fetching
@@ -103,6 +102,14 @@ impl App {
             .gpu_elements
             .map(|elements| elements[aurora_render::GpuElement::ShadowsDepth as usize]);
         let waiting = waiting.min(u32::MAX as usize) as u32;
-        self.draw_stepping_readback.load(waiting, self.last_render.gpu_ms, shadow_ms, photo)
+        self.draw_stepping_readback.load(
+            waiting,
+            draw_stepping::Measure {
+                read: self.last_render.gpu_read,
+                gpu_ms: self.last_render.gpu_ms,
+                shadow_ms,
+                photo: self.last_render.gpu_is_photo,
+            },
+        )
     }
 }
