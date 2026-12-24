@@ -57,9 +57,10 @@ static PROMOTED: AtomicU64 = AtomicU64::new(0);
 static VALIDATED: parking_lot::Mutex<Option<HashMap<&'static str, Arc<str>>>> = parking_lot::Mutex::new(None);
 /// A module was made from the baked copy because a checkout file could not
 /// be read, or a reload could not read one: the next complete look of
-/// `watch` then asks for a reload, once ([`Looks::asks`]). That look alone
-/// clears it: a reload that validates in one backend says nothing of another
-/// (a VR eye, a second view) that could not read its files.
+/// `watch` then asks for a reload, three times at most until a file is saved
+/// ([`Looks::asks`]). That look alone clears it: a reload that validates in
+/// one backend says nothing of another (a VR eye, a second view) that could
+/// not read its files.
 static FELL_BACK: AtomicBool = AtomicBool::new(false);
 /// What the interface has not shown yet.
 static OUTCOME: parking_lot::Mutex<Option<Outcome>> = parking_lot::Mutex::new(None);
@@ -113,7 +114,8 @@ pub(crate) fn demo_folder() -> Option<&'static std::path::Path> {
             let starts = [cargo_run_package(), std::env::current_exe().ok()];
             let found = find_checkout(starts.iter().flatten().map(std::path::PathBuf::as_path), std::path::Path::is_file);
             match &found {
-                Some(dir) => log::info!("demo water shaders: WGSL from {}", dir.display()),
+                Some(dir) if dir.is_dir() => log::info!("demo water shaders: WGSL from {}", dir.display()),
+                Some(dir) => log::warn!("demo water shaders: {} is missing; using baked source", dir.display()),
                 None => log::warn!("demo water shaders: {NO_CHECKOUT}; using baked source"),
             }
             found
@@ -273,7 +275,7 @@ impl std::fmt::Display for Failure {
 
 /// Reads every file of [`files`] from the checkout.
 pub(crate) fn load() -> Result<Candidate, Failure> {
-    // (no file to name: the whole folder is missing)
+    // (no file to name: there is no checkout)
     if folder().is_none() {
         return Err(Failure {
             place: None,
