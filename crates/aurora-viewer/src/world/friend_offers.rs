@@ -133,7 +133,10 @@ fn same_offer(v: &Offer, im: &InstantMessage) -> bool {
     if !im.session_id.is_nil() {
         return v.tx == im.session_id;
     }
-    im.offline && (im.timestamp == 0 || im.timestamp <= v.sent.saturating_add(SAME_OFFER_MARGIN_SECS))
+    // the grid's clock, as the offline copy's date: the receipt time of an
+    // offer received online (its `sent` is this computer's clock)
+    let at = if v.received != 0 { v.received } else { v.sent };
+    im.offline && (im.timestamp == 0 || im.timestamp <= at.saturating_add(SAME_OFFER_MARGIN_SECS))
 }
 
 fn unix_now() -> u64 {
@@ -341,6 +344,31 @@ impl World {
         }
         if let Some(from) = settled {
             self.friend_offers_settled(from);
+        }
+    }
+
+    /// The entry of `from`'s newest friendship offer still listed: what an
+    /// Accept of any of their offers answers (`World::respond_notification`).
+    pub(super) fn newest_friend_offer_entry(&self, from: Uuid) -> Option<u64> {
+        self.notifications
+            .list
+            .iter()
+            .rev()
+            .find(|n| matches!(n.data, Data::Friend { from: f, .. } if f == from))
+            .map(|n| n.id)
+    }
+
+    /// The offer of entry `notification` was accepted through the
+    /// resident's newer one: its card reads "Accepted" too, not "No
+    /// longer waiting".
+    pub(super) fn friend_offer_accepted_through(&mut self, notification: u64) {
+        if let Some(v) = self
+            .friend_offers
+            .list
+            .iter_mut()
+            .find(|v| v.notification == notification && v.answer == Answer::Gone)
+        {
+            v.answer = Answer::Accepted;
         }
     }
 
@@ -924,6 +952,15 @@ mod tests {
         w.record_notification_history();
         offline(&mut w, 0x10, now - 60);
         assert_eq!(pending(&w), 1, "shown once");
+        // this computer's clock an hour fast: the grid's receipt time decides
+        let mut w = world();
+        w.friend_offers.carried = vec![Kept {
+            sent: now,
+            ..first.clone()
+        }];
+        w.record_notification_history();
+        offline(&mut w, 0, now - 1800);
+        assert_eq!(pending(&w), 2, "the new offer shows");
         // another transaction: a new offer
         let mut w = world();
         w.friend_offers.carried = vec![first];
@@ -949,6 +986,26 @@ mod tests {
         assert_eq!(w.friend_offers.get(ids[1]).expect("second").answer, Answer::Accepted);
         assert!(w.waiting_friend_offers().is_empty());
         assert!(w.kept_friend_offers().is_empty());
+        assert!(!w.notifications.list.iter().any(|n| matches!(n.data, Data::Friend { .. })));
+    }
+
+    /// Two offers from one resident, the OLDER card accepted (the prompt
+    /// shows the oldest first): the newest offer's transaction is the one
+    /// answered, both cards read "Accepted", and nothing waits any more.
+    #[test]
+    fn accepting_the_older_card_answers_the_newest_offer() {
+        let mut w = world();
+        offer(&mut w, 0x10);
+        offer(&mut w, 0x20);
+        let ids: Vec<u64> = w.friend_offers.list.iter().map(|v| v.id).collect();
+        let out = w.answer_friend_offer(ids[0], true);
+        assert!(
+            matches!(&out[..], [NetCommand::AcceptFriendship { transaction, .. }] if *transaction == Uuid::from_u128(0x20)),
+            "{out:?}"
+        );
+        assert_eq!(w.friend_offers.get(ids[0]).expect("first").answer, Answer::Accepted);
+        assert_eq!(w.friend_offers.get(ids[1]).expect("second").answer, Answer::Accepted);
+        assert!(w.waiting_friend_offers().is_empty());
         assert!(!w.notifications.list.iter().any(|n| matches!(n.data, Data::Friend { .. })));
     }
 

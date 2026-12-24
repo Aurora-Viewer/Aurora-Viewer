@@ -6791,6 +6791,21 @@ impl World {
     /// Answer a notification: messages to send and a URL to open.
     pub fn respond_notification(&mut self, id: u64, r: notifications::Response) -> (Vec<aurora_net::NetCommand>, Option<String>) {
         let data = self.notifications.list.iter().find(|n| n.id == id).map(|n| n.data.clone());
+        // a friendship accepted answers the resident's newest offer still
+        // waiting, whichever of their cards or entries was clicked: its
+        // transaction is the one the server waits on (friend_offers.rs)
+        let clicked = id;
+        let id = match (&r, &data) {
+            (notifications::Response::Accept, Some(notifications::Data::Friend { from, .. })) => {
+                self.newest_friend_offer_entry(*from).unwrap_or(id)
+            }
+            _ => id,
+        };
+        let data = if id == clicked {
+            data
+        } else {
+            self.notifications.list.iter().find(|n| n.id == id).map(|n| n.data.clone())
+        };
         if let Some(notifications::Data::RlvaQuery { from, exceptions }) = data {
             self.rlva_answer_im_query(from, exceptions, &r);
             self.notifications.respond(id, r, |_| Uuid::nil(), Uuid::nil());
@@ -7035,6 +7050,9 @@ impl World {
         }
         if let Some(accepted) = friend_accepted {
             self.friend_offer_answered(id, accepted);
+            if id != clicked {
+                self.friend_offer_accepted_through(clicked);
+            }
         }
         if let Some((object, task)) = kept {
             self.reveal_kept_offer(object, task);
