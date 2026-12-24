@@ -844,7 +844,7 @@ pub(super) fn tray_island(
         if let Some((id, anchor)) = shown
             && let Some(entry) = entries.iter().find(|entry| entry.id == id)
             && hovered_popup.is_none_or(|popup| !egui::Popup::is_id_open(&ctx, popup))
-            && let Some(cached) = crate::ui::widgets::tray::preview(&ctx, &id)
+            && let Some(cached) = crate::ui::widgets::tray::preview(&ctx, &id, entry.instance)
         {
             tray_preview_card(ui, p, icons, entry, anchor, &cached);
         }
@@ -1593,6 +1593,7 @@ mod tests {
             closable: true,
             attention: false,
             badge: false,
+            instance: 0,
         };
         let entry_a = entry("tray_a", "Tray A");
         let entry_b = entry("tray_b", "Tray B");
@@ -1704,6 +1705,7 @@ mod tests {
             closable: true,
             attention: false,
             badge: false,
+            instance: 0,
         };
         let entries: Vec<&tray::Entry> = vec![&entry];
         let geo = |width: f32| Geometry {
@@ -1847,6 +1849,7 @@ mod tests {
             closable: true,
             attention: false,
             badge: false,
+            instance: 0,
         };
         let entry_a = entry("tray_a", "Tray A");
         let entry_b = entry("tray_b", "Tray B");

@@ -1361,7 +1361,7 @@ impl<'a> Floater<'a> {
         // minimized with its compact body: sized by that body
         let compact = minimized && self.compact_minimized.is_some();
         // the dock's tray (`tray`): this open window, for its chicklet
-        tray::record(
+        let tray_instance = tray::record(
             ctx,
             tray::Entry {
                 id: self.id.to_string(),
@@ -1372,6 +1372,7 @@ impl<'a> Floater<'a> {
                 closable: self.closable,
                 attention: self.attention,
                 badge: self.tray_badge,
+                instance: 0,
             },
         );
         if !self.silent {
@@ -2144,8 +2145,8 @@ impl<'a> Floater<'a> {
             }
             // the tray's preview cache (`tray`): this window's last visible
             // frame, taken here while drawing, never on the hover path
-            if !minimized && !self.headless && tray::previews_enabled(ctx) {
-                tray::capture(ctx, window_id, response.response.layer_id, response.response.rect);
+            if tray_instance != 0 && !minimized && !self.headless && tray::previews_enabled(ctx) {
+                tray::capture(ctx, window_id, tray_instance, response.response.layer_id, response.response.rect);
             }
         }
         title_draft_end(ctx, window_id, self.title_rename.as_ref(), title_draft, title_finished);

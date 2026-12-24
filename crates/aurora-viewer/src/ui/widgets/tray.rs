@@ -35,6 +35,10 @@ pub struct Entry {
     pub attention: bool,
     /// A badge the window asked for (a script editor's unsaved changes).
     pub badge: bool,
+    /// The window's lifetime: a new value each time its floater id opens
+    /// again, so a preview captured from an earlier window never serves a
+    /// later one that has the same id.
+    pub(crate) instance: u64,
 }
 
 impl Entry {
@@ -53,6 +57,7 @@ struct Snapshot {
     current: Arc<Vec<Entry>>,
     previous: Arc<Vec<Entry>>,
     known: Arc<HashSet<Id>>,
+    next_instance: u64,
 }
 
 /// The orphan ids the dock published, and the frame it published them in:
@@ -75,11 +80,11 @@ fn frame_of(ctx: &Context) -> u64 {
 /// Note one open window (called by `Floater::show_dyn` for the windows
 /// drawn inside the viewer's own window; a window outside has the
 /// system's task bar and never reaches the tray).
-pub fn record(ctx: &Context, entry: Entry) {
+pub fn record(ctx: &Context, mut entry: Entry) -> u64 {
     // only the root viewport records: a floater drawn in an outside
     // (torn-off) viewport has the system's task bar and never the tray
     if ctx.viewport_id() != ViewportId::ROOT {
-        return;
+        return 0;
     }
     let frame = frame_of(ctx);
     let layer = Id::unique(entry.id.as_str());
@@ -98,6 +103,22 @@ pub fn record(ctx: &Context, entry: Entry) {
             snap.current = Arc::new(Vec::new());
             snap.frame = frame;
         }
+        // a window that was not here the frame before is a new instance:
+        // its id may be reused by another window, whose content differs
+        let instance = snap
+            .current
+            .iter()
+            .find(|e| e.id == entry.id)
+            .map(|e| e.instance)
+            .or_else(|| snap.previous.iter().find(|e| e.id == entry.id).map(|e| e.instance));
+        let instance = match instance {
+            Some(instance) => instance,
+            None => {
+                snap.next_instance += 1;
+                snap.next_instance
+            }
+        };
+        entry.instance = instance;
         Arc::make_mut(&mut snap.known).insert(layer);
         let current = Arc::make_mut(&mut snap.current);
         match current.iter_mut().find(|e| e.id == entry.id) {
@@ -116,7 +137,17 @@ pub fn record(ctx: &Context, entry: Entry) {
             Arc::make_mut(&mut snap.known).retain(|id| live.contains(id));
         }
         d.insert_temp(Id::unique("window_tray_snapshot"), snap);
-    });
+        instance
+    })
+}
+
+/// The live window instances by floater layer id, for pruning previews.
+fn live_instances(snap: &Snapshot) -> HashMap<Id, u64> {
+    snap.previous
+        .iter()
+        .chain(snap.current.iter())
+        .map(|e| (Id::unique(e.id.as_str()), e.instance))
+        .collect()
 }
 
 /// The windows open as of the last completed frame, in draw order: the
@@ -165,16 +196,12 @@ pub fn publish(ctx: &Context, ids: HashSet<Id>, previews: bool) {
             && let Some(mut arc) = d.remove_temp::<Arc<Cache>>(Id::unique("window_tray_cache"))
         {
             // closed windows leave the cache on publish too, not only on
-            // the next capture of some other floater
-            let live: HashSet<Id> = snap
-                .current
-                .iter()
-                .chain(snap.previous.iter())
-                .map(|e| Id::unique(e.id.as_str()))
-                .collect();
+            // the next capture of some other floater; a reopened id is a
+            // new instance, so its old thumbnail leaves as well
+            let live = live_instances(&snap);
             let cache = Arc::make_mut(&mut arc);
-            cache.map.retain(|key, _| live.contains(key));
-            cache.order.retain(|key| live.contains(key));
+            cache.map.retain(|key, _| live.get(&key.0) == Some(&key.1));
+            cache.order.retain(|key| live.get(&key.0) == Some(&key.1));
             d.insert_temp(Id::unique("window_tray_cache"), arc);
         }
         d.insert_temp(Id::unique("window_tray_published"), Published { frame, ids, previews });
@@ -210,8 +237,8 @@ pub struct Cached {
 
 #[derive(Default, Clone)]
 struct Cache {
-    map: HashMap<Id, Arc<Cached>>,
-    order: VecDeque<Id>,
+    map: HashMap<(Id, u64), Arc<Cached>>,
+    order: VecDeque<(Id, u64)>,
 }
 
 /// Thumbnails kept at most, and shapes in one at most: a floater with
@@ -230,11 +257,12 @@ const MAX_SHAPES: usize = 8000;
 /// capture in the same frame: a hover thumbnail does not need every
 /// frame. Windows that closed drop out with the next capture of any
 /// floater.
-pub fn capture(ctx: &Context, id: Id, layer: LayerId, rect: Rect) {
+pub fn capture(ctx: &Context, id: Id, instance: u64, layer: LayerId, rect: Rect) {
     let reachable = previews_enabled(ctx) && published(ctx).is_some_and(|published| published.ids.contains(&id));
     if !reachable {
         return;
     }
+    let key = (id, instance);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     id.hash(&mut hasher);
     if !(frame_of(ctx) + hasher.finish()).is_multiple_of(6) {
@@ -248,7 +276,7 @@ pub fn capture(ctx: &Context, id: Id, layer: LayerId, rect: Rect) {
     }
     let prior = ctx
         .data(|d| d.get_temp::<Arc<Cache>>(Id::unique("window_tray_cache")))
-        .and_then(|cache| cache.map.get(&id).cloned());
+        .and_then(|cache| cache.map.get(&key).cloned());
     if let Some(prior) = prior
         && prior.rect == rect
         && prior.shapes.len() == count
@@ -276,21 +304,17 @@ pub fn capture(ctx: &Context, id: Id, layer: LayerId, rect: Rect) {
             .remove_temp::<Arc<Cache>>(Id::unique("window_tray_cache"))
             .unwrap_or_else(|| Arc::new(Cache::default()));
         let cache = Arc::make_mut(&mut arc);
-        // closed windows leave: only the recorded ones stay
+        // closed windows and superseded instances leave: only the
+        // recorded instances stay
         if let Some(snap) = d.get_temp::<Snapshot>(Id::unique("window_tray_snapshot")) {
-            let live: HashSet<Id> = snap
-                .current
-                .iter()
-                .chain(snap.previous.iter())
-                .map(|e| Id::unique(e.id.as_str()))
-                .collect();
-            cache.map.retain(|key, _| live.contains(key));
-            cache.order.retain(|key| live.contains(key));
+            let live = live_instances(&snap);
+            cache.map.retain(|key, _| live.get(&key.0) == Some(&key.1));
+            cache.order.retain(|key| live.get(&key.0) == Some(&key.1));
         }
-        if !cache.map.contains_key(&id) {
-            cache.order.push_back(id);
+        if !cache.map.contains_key(&key) {
+            cache.order.push_back(key);
         }
-        cache.map.insert(id, cached);
+        cache.map.insert(key, cached);
         while cache.order.len() > MAX_PREVIEWS {
             let old = cache.order.pop_front().expect("over the cap");
             if !cache.order.contains(&old) {
@@ -301,10 +325,11 @@ pub fn capture(ctx: &Context, id: Id, layer: LayerId, rect: Rect) {
     });
 }
 
-/// The cached thumbnail for floater `id`, if it was captured expanded.
-pub fn preview(ctx: &Context, id: &str) -> Option<Arc<Cached>> {
+/// The cached thumbnail for floater `id` at `instance`, if that window
+/// instance was captured expanded.
+pub fn preview(ctx: &Context, id: &str, instance: u64) -> Option<Arc<Cached>> {
     let cache = ctx.data(|d| d.get_temp::<Arc<Cache>>(Id::unique("window_tray_cache")))?;
-    cache.map.get(&Id::unique(id)).cloned()
+    cache.map.get(&(Id::unique(id), instance)).cloned()
 }
 
 /// The chicklet under the pointer and since when, for the hover delay.
@@ -605,6 +630,7 @@ mod tests {
             closable: true,
             attention: false,
             badge: false,
+            instance: 0,
         }
     }
 
@@ -635,7 +661,9 @@ mod tests {
                 .collect(),
                 ..Default::default()
             },
-            |ui| record(ui.ctx(), entry("one")),
+            |ui| {
+                record(ui.ctx(), entry("one"));
+            },
         );
         output.textures_delta.clear();
         run_frame(&ctx);
@@ -878,12 +906,14 @@ mod tests {
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 80.0));
         let frame = |published_one: bool, capture_id: &str, shifted: bool| {
+            let mut instance = 0;
             let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
                     ..Default::default()
                 },
                 |ui| {
+                    instance = record(ui.ctx(), entry(capture_id));
                     let ids: HashSet<Id> = if published_one {
                         [Id::unique("one")].into_iter().collect()
                     } else {
@@ -894,39 +924,81 @@ mod tests {
                     let painter = ui.ctx().layer_painter(layer);
                     let center = if shifted { Pos2::new(60.0, 40.0) } else { Pos2::new(50.0, 40.0) };
                     painter.circle_filled(center, 10.0, egui::Color32::WHITE);
-                    capture(ui.ctx(), Id::unique(capture_id), layer, rect);
+                    capture(ui.ctx(), Id::unique(capture_id), instance, layer, rect);
                 },
             );
             out.textures_delta.clear();
+            instance
         };
         // capture runs at most every sixth frame, so run until one lands
+        let mut one = 0;
         for _ in 0..8 {
-            frame(true, "one", false);
-            if preview(&ctx, "one").is_some() {
+            one = frame(true, "one", false);
+            if preview(&ctx, "one", one).is_some() {
                 break;
             }
         }
-        let first = preview(&ctx, "one").expect("a published orphan is captured");
+        let first = preview(&ctx, "one", one).expect("a published orphan is captured");
         // the same shapes again: the stored copy stands (no second clone)
         for _ in 0..8 {
-            frame(true, "one", false);
+            one = frame(true, "one", false);
         }
-        let again = preview(&ctx, "one").expect("still captured");
+        let again = preview(&ctx, "one", one).expect("still captured");
         assert!(Arc::ptr_eq(&first, &again), "unchanged shapes keep the stored thumbnail");
         // changed shapes recapture, on the next due frame at the latest
         for _ in 0..8 {
-            frame(true, "one", true);
-            if preview(&ctx, "one").is_some_and(|now| !Arc::ptr_eq(&first, &now)) {
+            one = frame(true, "one", true);
+            if preview(&ctx, "one", one).is_some_and(|now| !Arc::ptr_eq(&first, &now)) {
                 break;
             }
         }
-        let changed = preview(&ctx, "one").expect("recaptured");
+        let changed = preview(&ctx, "one", one).expect("recaptured");
         assert!(!Arc::ptr_eq(&first, &changed), "changed shapes replace the thumbnail");
         // an unpublished window is never captured, previews on or not
-        frame(false, "two", false);
-        assert!(preview(&ctx, "two").is_none(), "only published orphans are captured");
+        let two = frame(false, "two", false);
+        assert!(preview(&ctx, "two", two).is_none(), "only published orphans are captured");
         // previews off drops the whole cache
         publish(&ctx, HashSet::new(), false);
-        assert!(preview(&ctx, "one").is_none(), "previews off drops cached thumbnails");
+        assert!(preview(&ctx, "one", one).is_none(), "previews off drops cached thumbnails");
+    }
+
+    /// A thumbnail belongs to the window instance that produced it: when a
+    /// floater id closes and later opens again (perhaps minimized, so it
+    /// never captures), the earlier window's content is never shown.
+    #[test]
+    fn a_preview_never_serves_a_later_window_with_the_same_id() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 80.0));
+        let mut old = 0;
+        for _ in 0..8 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                old = record(ui.ctx(), entry("one"));
+                publish(ui.ctx(), [Id::unique("one")].into_iter().collect(), true);
+                let layer = LayerId::new(egui::Order::Middle, Id::unique("one"));
+                ui.ctx()
+                    .layer_painter(layer)
+                    .circle_filled(Pos2::new(50.0, 40.0), 10.0, egui::Color32::WHITE);
+                capture(ui.ctx(), Id::unique("one"), old, layer, rect);
+            });
+            out.textures_delta.clear();
+            if preview(&ctx, "one", old).is_some() {
+                break;
+            }
+        }
+        assert!(preview(&ctx, "one", old).is_some(), "the first window is captured");
+        // a frame with no floaters: the window closed
+        run_frame(&ctx);
+        let mut new = 0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            new = record(ui.ctx(), entry("one"));
+            publish(ui.ctx(), [Id::unique("one")].into_iter().collect(), true);
+        });
+        out.textures_delta.clear();
+        assert_ne!(new, old, "reopening the id starts a new instance");
+        assert!(
+            preview(&ctx, "one", new).is_none(),
+            "the old thumbnail does not serve the new window"
+        );
+        assert!(preview(&ctx, "one", old).is_none(), "the old instance's thumbnail is pruned");
     }
 }
