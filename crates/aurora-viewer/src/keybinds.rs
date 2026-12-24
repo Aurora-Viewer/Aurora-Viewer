@@ -1734,6 +1734,9 @@ pub fn text_field_keeps(code: KeyCode, mods: Mods) -> bool {
     if !mods.ctrl && !mods.alt {
         return false;
     }
+    if types_cedilla(code, mods, cfg!(target_os = "macos")) {
+        return true;
+    }
     use KeyCode as K;
     match code {
         K::KeyA | K::KeyQ | K::KeyC | K::KeyX | K::KeyV | K::KeyY => mods.ctrl && !mods.alt && !mods.shift,
@@ -1742,6 +1745,13 @@ pub fn text_field_keeps(code: KeyCode, mods: Mods) -> bool {
         K::ArrowLeft | K::ArrowRight | K::ArrowUp | K::ArrowDown | K::Home | K::End | K::Backspace | K::Delete => true,
         _ => false,
     }
+}
+
+/// Option+Shift+C types a capital C with a cedilla on a Mac: a focused field
+/// keeps it for its text, and the shortcut of the HUDs on the same keys
+/// (`Action::ShowHuds`) runs everywhere else.
+fn types_cedilla(code: KeyCode, mods: Mods, mac: bool) -> bool {
+    mac && code == KeyCode::KeyC && mods.alt && mods.shift && !mods.ctrl
 }
 
 /// [`text_field_keeps`] for a real key press: a Latin letter is judged by
@@ -3418,6 +3428,29 @@ mod tests {
         if letter(KeyCode::KeyC) == KeyCode::KeyC {
             assert!(!kb.held(Action::Down, &down, mods(false, true, true)));
         }
+    }
+
+    /// On a Mac, a text field keeps Option+Shift+C, which types a letter
+    /// there; the other keys of the HUDs, and every other system, run the
+    /// shortcut while typing.
+    #[test]
+    fn a_mac_text_field_keeps_the_cedilla_of_the_second_huds_key() {
+        let alt_shift = Mods {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert!(types_cedilla(KeyCode::KeyC, alt_shift, true));
+        assert!(!types_cedilla(KeyCode::KeyC, alt_shift, false));
+        assert!(!types_cedilla(KeyCode::KeyH, alt_shift, true));
+        let contact_sets = Mods { ctrl: true, ..alt_shift };
+        assert!(!types_cedilla(KeyCode::KeyC, contact_sets, true));
+        assert_eq!(text_field_keeps(KeyCode::KeyC, alt_shift), cfg!(target_os = "macos"));
+        let typed = winit::keyboard::Key::Character("\u{c7}".into());
+        assert_eq!(
+            text_field_keeps_key(KeyCode::KeyC, Some(&typed), alt_shift),
+            cfg!(target_os = "macos")
+        );
     }
 
     /// A profile from before the second key gets it once, unless the user
