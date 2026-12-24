@@ -11,7 +11,7 @@ use crate::world::notifications::Response;
 
 impl App {
     /// Those who offer friendship, drawn in the middle of the view unless
-    /// something else has it. "Show prompts from" is not for them: they are
+    /// something else has it. "Show these from" is not for them: they are
     /// not friends yet. Returns the answers to give to their notifications.
     pub(super) fn show_friend_moment(&mut self, ctx: &egui::Context, p: &Palette, allowed: bool) -> Vec<(u64, Response)> {
         let demo = self.demo && crate::demo::friend_prompt::mode().is_some();

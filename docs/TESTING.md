@@ -10189,7 +10189,7 @@ Viewer's upload window.
   `790,1100,1390,1560,1610,2000`. A very low window (`1280,360`) shows only
   the newest toasts that fit.
 - **`AURORA_DEMO_GIFT=1|…`**: a resident's gift in the middle of the view,
-  turned on for this run only (Preferences › Chat › Immersive prompts is
+  turned on for this run only (Preferences › Chat › Immersive notifications is
   not changed; the prompt shows whoever gives).
   The nearest resident in front of the camera gives a red cardigan at frame
   700: light gathers at them, a spark flies to the middle, opens into a line,
@@ -10217,7 +10217,7 @@ Viewer's upload window.
   (RLVa) and Reduce animations show no spark from an avatar.
 - **`AURORA_DEMO_TELEPORT_OFFER=1|…`**: a resident's teleport offer in the
   middle of the view, turned on for this run only (Preferences › Chat ›
-  Immersive prompts is not changed). It comes at frame 700, with a drawn
+  Immersive notifications is not changed). It comes at frame 700, with a drawn
   picture of the place. `plain`: no picture, a map pin. `wide`: a
   picture twice as wide as high, its middle shown in the same square. `near`: a resident of
   the plaza invites us, the spark leaves them. `two`: another offer at 1000
