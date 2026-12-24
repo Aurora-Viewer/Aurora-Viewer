@@ -190,6 +190,9 @@ impl Readback {
         self.left = self.last + READS_IN_FLIGHT;
         self.world = (None, None);
         self.waiting = true;
+        // (told again by the next statistics: a lost card may have been
+        // replaced by one without timers)
+        self.timed = false;
     }
 
     /// The [`Load`] of this frame. Its GPU times are not `fresh` when they
@@ -907,6 +910,10 @@ mod tests {
         // statistics left empty do not take the timers away
         assert!(r.load(0, none(false)).unknown);
         assert_eq!(r.load(0, world(1 + READS_IN_FLIGHT, 90.0, 4.0)), load(0, 90.0, 4.0));
+        // a lost card replaced by one without timers: from the next arrival
+        // on there is nothing to wait for
+        r.arrived(0);
+        assert_eq!(r.load(0, none(false)), quiet());
         // the login screen's frames, measured before any step, are not the
         // place's
         let mut r = Readback::default();
