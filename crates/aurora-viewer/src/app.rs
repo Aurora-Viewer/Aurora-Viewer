@@ -1359,8 +1359,10 @@ pub struct App {
     media_ui: ui::media::MediaUi,
     /// Cursor asked by the focused media page (link hand, text beam).
     media_cursor: Option<egui::CursorIcon>,
-    /// Audio output (None: no device / failed to start).
+    /// Audio output (None: no device / failed to start / still opening).
     audio_engine: Option<aurora_audio::AudioEngine>,
+    /// The audio output while its device opens (`take_audio_engine`).
+    audio_start: Option<aurora_audio::EngineStart>,
     /// Settings last applied to the engine and the authorized stream URL.
     applied_audio: Option<crate::settings::AudioSettings>,
     stream_url: String,
@@ -2345,8 +2347,12 @@ impl App {
         settings.media.pack_consent = plugin_pack.consent();
         let mut media = crate::media::MediaManager::default();
         media.set_pack_dir(plugin_pack.dir());
+        if std::env::var_os("AURORA_DEMO").is_some() {
+            crate::demo::audio_system::start();
+        }
+        // opened in the background: the audio system can take minutes to answer
         let out_device = (!settings.audio.output_device.is_empty()).then(|| settings.audio.output_device.clone());
-        let voice_output = aurora_audio::voice_stream_for(&settings.audio.output_device, &settings.audio.voice_output_device);
+        let audio_start = aurora_audio::AudioEngine::start(out_device);
         let lib = Arc::new(AvatarLibrary::load());
         // the asset cache store: its key first (the credential store, read
         // here rather than by the first streamer thread), then the folders
@@ -2870,21 +2876,8 @@ impl App {
             music_status: Default::default(),
             music_error_said: Default::default(),
             music_certificate_said: Default::default(),
-            audio_engine: match aurora_audio::AudioEngine::new_with_device(out_device) {
-                Ok(e) => {
-                    let o = e.output_info();
-                    log::info!("audio: {} ({} Hz, {} canaux)", o.device_name, o.sample_rate, o.channels);
-                    match voice_output {
-                        aurora_audio::VoiceStream::Same => e.set_voice_output_device(None),
-                        aurora_audio::VoiceStream::Separate(name) => e.set_voice_output_device(Some(name)),
-                    }
-                    Some(e)
-                }
-                Err(e) => {
-                    log::warn!("audio disabled: {e}");
-                    None
-                }
-            },
+            audio_engine: None,
+            audio_start: Some(audio_start),
             applied_audio: None,
             stream_url: String::new(),
             music_fade: Default::default(),
@@ -8315,7 +8308,28 @@ impl App {
         id
     }
 
+    /// Takes the audio output once its device plays, or says why there is
+    /// none. Until then the viewer runs as without an output: voice waits
+    /// for it (`Voice::update`), and the settings are applied to it once
+    /// it is there (`update_audio`).
+    fn take_audio_engine(&mut self) {
+        let Some(answer) = self.audio_start.as_mut().and_then(aurora_audio::EngineStart::poll) else {
+            return;
+        };
+        self.audio_start = None;
+        match answer {
+            Ok(engine) => {
+                let o = engine.output_info();
+                log::info!("audio: {} ({} Hz, {} channels)", o.device_name, o.sample_rate, o.channels);
+                self.scene.sounds.engine_arrived(Instant::now());
+                self.audio_engine = Some(engine);
+            }
+            Err(e) => log::warn!("audio disabled: {e}"),
+        }
+    }
+
     fn update_audio(&mut self) {
+        self.take_audio_engine();
         let in_world = self.in_world();
         if in_world {
             self.parcel_music.update(
@@ -8371,9 +8385,8 @@ impl App {
         }
         if self.applied_audio.as_ref() != Some(&self.settings.audio) {
             let a = &self.settings.audio;
-            if self.applied_audio.as_ref().map(|p| p.output_device.as_str()) != Some(a.output_device.as_str())
-                && self.applied_audio.is_some()
-            {
+            // (the first time too: it may have changed while the output opened)
+            if self.applied_audio.as_ref().map(|p| p.output_device.as_str()) != Some(a.output_device.as_str()) {
                 engine.set_output_device((!a.output_device.is_empty()).then(|| a.output_device.clone()));
             }
             if self
