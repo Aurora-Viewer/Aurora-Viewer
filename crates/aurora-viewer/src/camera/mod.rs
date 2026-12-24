@@ -2938,7 +2938,9 @@ impl Camera {
             self.set_focus_on_avatar(true, false, false, &mut world.agent, &settings);
         }
         self.update_unrestricted(world, &settings, s.fov, f);
-        if self.mode != CameraMode::Mouselook || self.shoulder_view() {
+        // (on its way from the shoulder to the eyes too: a seat may take the
+        // avatar further from the camera than the limit)
+        if self.mode != CameraMode::Mouselook || self.shoulder_view() || self.leaving_shoulder && self.anim.is_some() {
             self.limit_rlva_distance(world, &settings, f);
         }
         if let Some((min, max)) = world.rlva.camera_fov_limits(f.aspect) {
@@ -8340,6 +8342,37 @@ mod tests {
             assert!(camera.mouselook());
             assert_eq!(camera.shoulder_view(), shoulder, "limit {limit}");
         }
+    }
+
+    /// The way from the shoulder to the eyes keeps to the limit when the
+    /// avatar is taken away from the camera meanwhile (a seat that moves it).
+    #[test]
+    fn an_rlva_distance_limit_holds_on_the_way_from_the_shoulder_to_the_eyes() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            ..Default::default()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        rlva_command(&mut world, "@setcam_avdistmax:10=n");
+        settle(&mut camera, &mut world, &s);
+        assert!(camera.shoulder_view());
+        camera.change_to_mouselook(&mut world.agent, &s, true);
+        world.agent.position += Vec3::X * 40.0;
+        let mut frames = 0;
+        for _ in 0..120 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            if camera.anim.is_none() {
+                break;
+            }
+            frames += 1;
+            let distance = camera.position.distance(camera.posed_head(&frame(1.0 / 60.0)));
+            assert!(distance <= 10.01, "{distance} m on frame {frames}");
+        }
+        assert!(frames > 5 && camera.first_person_view());
     }
 
     #[test]
