@@ -37,8 +37,10 @@
 //!
 //! What takes none: a face showing a bake (`contact_skin` in common.wgsl,
 //! `flags::SKIN` in types.rs: a system avatar part, or a worn rigged face
-//! whose base texture is a bake placeholder — a mesh head or body after
-//! its bakes; rigged clothing on its own texture still takes them). At the
+//! whose base texture is a bake placeholder with a bake wearer — a mesh
+//! head or body after its bakes; rigged clothing on its own texture, and
+//! an animesh face showing the placeholder as an ordinary texture, still
+//! take them). At the
 //! millimetres of a face the march lays the lips' own lip-shaped band on
 //! the philtrum and the chin, which
 //! no guard covers; such a face still casts (the ground under the feet),

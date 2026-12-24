@@ -5832,13 +5832,15 @@ impl Scene {
                 rec.flags[0] |= flags::SKINNED;
                 rec.flags[1] = self.palette_base(owner);
                 rec.flags[2] = binds;
-                // (a face on a bake placeholder is skin, head or body: the
-                // contact shadows leave it alone, common.wgsl `contact_skin`;
-                // rigged clothing on its own texture keeps them. The marker
-                // rides the top bit of `flags[2]`, outside the HUD zoom
-                // packed into `flags[0]`, whose top bit it shared with the
-                // binds readers masked off there.)
-                if skin_face {
+                // (a face on a bake placeholder, with a bake wearer to fill
+                // it, is skin, head or body: the contact shadows leave it
+                // alone, common.wgsl `contact_skin`; rigged clothing on its
+                // own texture keeps them, and an animesh or HUD face showing
+                // the placeholder as an ordinary texture has no wearer and
+                // keeps them too. The marker rides the top bit of `flags[2]`,
+                // outside the HUD zoom packed into `flags[0]`, whose top bit
+                // it shared with the binds readers masked off there.)
+                if skin_face && bake_wearer.is_some() {
                     rec.flags[2] |= flags::SKIN;
                 }
             }

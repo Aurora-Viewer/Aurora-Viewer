@@ -2467,7 +2467,8 @@ var<private> contact_share: f32 = 1.0;
 
 // Whether the fragment being shaded shows a bake (`FLAG_SKIN`, set in
 // object.wgsl from the record: a system avatar part, or a worn rigged face
-// on a bake placeholder — a mesh head or body after its bakes). Rigged
+// on a bake placeholder with a bake wearer — a mesh head or body after
+// its bakes). Rigged
 // clothing with its own textures keeps the contact shadows its folds take.
 // Such a face takes no contact shadow of its own: at the few millimetres
 // of a face the march finds the lips, the nose and the brow in front of
