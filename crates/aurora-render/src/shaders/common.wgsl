@@ -3125,9 +3125,9 @@ fn traced_ambient() -> f32 {
 // all of it under every sky, where that light is of what arrives alone (the
 // sun's, the lamps', a glow, the sky's where the probes see it; never the
 // ambient `traced_ambient` leaves a face whatever stands over it, gi.rs
-// `traced_shares`). Aurora's own over the Legacy Viewer's lighting, as the
-// screen-space indirect light is. `traced_ambient`'s share where the kept
-// ambient bounces too (the diagnosis `AURORA_RT_AB=bounce` taken out).
+// `traced_shares`). Aurora's own over the Second Life viewer's lighting, as
+// the screen-space indirect light is. `traced_ambient`'s share where the
+// kept ambient bounces too (the diagnosis `AURORA_RT_AB=bounce` taken out).
 fn traced_bounced() -> f32 {
     let w = frame.sky_optics.w;
     return select(w, 1.0, w >= 2.0);

@@ -677,7 +677,8 @@ pub const ARRIVING: f32 = 2.0;
 /// share `ambient_share` gives the traced light). A face then takes that
 /// bounced light whole under every sky, over the ambient `ambient_share`
 /// leaves it: Aurora's own, as the screen-space indirect light is over the
-/// Legacy Viewer's lighting, and the same rule with and without the probes.
+/// Second Life viewer's lighting, and the same rule with and without the
+/// probes.
 ///
 /// Without `arriving` (the diagnosis `AURORA_RT_AB=bounce` taken out): the
 /// kept ambient bounces as light and a face takes the bounced light by
