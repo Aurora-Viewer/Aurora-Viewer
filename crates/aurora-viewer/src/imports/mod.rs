@@ -38,6 +38,7 @@ pub mod preview;
 pub mod quick;
 pub mod sound;
 mod stage;
+mod stored;
 #[cfg(test)]
 pub(crate) mod tests;
 pub mod try_on;
@@ -50,7 +51,7 @@ use crossbeam_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 use uuid::Uuid;
@@ -136,6 +137,113 @@ impl ImageSizeLimit {
     }
 }
 
+/// What wears a rigged mesh in its preview's Weights view (human request,
+/// 2026-12-21): our own avatar in what it wears, the standard body, or the
+/// skeleton alone (the rig preview, as before).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MeshBody {
+    #[default]
+    Own,
+    Standard,
+    Skeleton,
+}
+
+/// What the body of a rigged mesh's Weights view does (human request,
+/// 2026-12-21): a still T-pose or A-pose, made by this viewer, or a move,
+/// played from the Aurora AO's list for that state (the animation its list
+/// is on now) and offered only where it has one, the AO on or off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MeshPose {
+    TPose,
+    /// The default: the same for everyone, whatever their AO has (human
+    /// request, 2026-12-22).
+    #[default]
+    APose,
+    Standing,
+    Walking,
+    Running,
+    Sitting,
+    Flying,
+}
+
+impl MeshPose {
+    pub const ALL: [Self; 7] = [
+        Self::TPose,
+        Self::APose,
+        Self::Standing,
+        Self::Walking,
+        Self::Running,
+        Self::Sitting,
+        Self::Flying,
+    ];
+    /// The moves, in `AoMoves`' order.
+    pub const MOVES: [crate::ao::State; 5] = [
+        crate::ao::State::Standing,
+        crate::ao::State::Walking,
+        crate::ao::State::Running,
+        crate::ao::State::Sitting,
+        crate::ao::State::Flying,
+    ];
+
+    /// The AO state of a move; None for the still poses.
+    pub fn state(self) -> Option<crate::ao::State> {
+        match self {
+            Self::TPose | Self::APose => None,
+            Self::Standing => Some(Self::MOVES[0]),
+            Self::Walking => Some(Self::MOVES[1]),
+            Self::Running => Some(Self::MOVES[2]),
+            Self::Sitting => Some(Self::MOVES[3]),
+            Self::Flying => Some(Self::MOVES[4]),
+        }
+    }
+
+    /// Whether it can be shown: a still pose always, a move once our AO has
+    /// an animation for it (human request, 2026-12-22).
+    pub fn usable(self, ao: &AoMoves) -> bool {
+        self.state().is_none() || ao.of(self).is_some()
+    }
+
+    /// The pose shown for this choice: the T-pose stands in for a move our AO
+    /// has nothing for. The choice itself is kept.
+    pub fn shown(self, ao: &AoMoves) -> Self {
+        if self.usable(ao) { self } else { Self::TPose }
+    }
+
+    /// The animations it plays: the still poses' own, or our AO's for the
+    /// move (all of an entry that plays several together, and its layers').
+    pub fn animations(self, ao: &AoMoves) -> Vec<Uuid> {
+        match self.shown(ao) {
+            Self::APose => vec![mesh::preview::A_POSE],
+            pose => ao.of(pose).map_or_else(|| vec![mesh::preview::T_POSE], <[Uuid]>::to_vec),
+        }
+    }
+}
+
+/// What the Aurora AO's set has for the mesh preview's moves.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AoMoves {
+    /// In `MeshPose::MOVES`' order; empty: nothing usable for that move.
+    pub animations: [Vec<Uuid>; 5],
+    pub folders: AoFolders,
+}
+
+/// How far the AO's folders are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AoFolders {
+    #[default]
+    Loading,
+    Failed,
+    Read,
+}
+
+impl AoMoves {
+    fn of(&self, pose: MeshPose) -> Option<&[Uuid]> {
+        let state = pose.state()?;
+        let index = MeshPose::MOVES.iter().position(|s| *s == state)?;
+        Some(self.animations[index].as_slice()).filter(|a| !a.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -179,6 +287,12 @@ pub struct Preferences {
     #[serde(deserialize_with = "animation_model::deserialize_local_models")]
     pub animation_models: Vec<animation_model::Saved>,
     pub animation_model_last: Option<Uuid>,
+    /// What wears a rigged mesh in the Weights view (our own avatar by
+    /// default, as the animation preview; the standard body stands in while
+    /// we are not in the world).
+    pub mesh_preview_body: MeshBody,
+    /// What that body does (T-pose, A-pose or a move).
+    pub mesh_preview_pose: MeshPose,
     pub mesh_auto_weights: bool,
     pub mesh_auto_preview_weights: bool,
     pub mesh_reliable_default: bool,
@@ -220,6 +334,8 @@ impl Default for Preferences {
             animation_own_avatar: true,
             animation_models: Vec::new(),
             animation_model_last: None,
+            mesh_preview_body: MeshBody::Own,
+            mesh_preview_pose: MeshPose::APose,
             mesh_auto_weights: true,
             mesh_auto_preview_weights: true,
             mesh_reliable_default: false,
@@ -291,6 +407,9 @@ pub struct LocalImage {
     /// One of a loose material's own maps, as its group built it (packed or
     /// converted): saved as the group's, never as a raw file.
     pub from_group: bool,
+    /// Set once the row let go of the map's pixels (`stored`): `pixels` then
+    /// has its size and channels only, and `loaded` decodes it again.
+    pub stored: Option<Arc<stored::Stored>>,
 }
 impl LocalImage {
     /// The local preview texture this image becomes once prepared with
@@ -335,6 +454,9 @@ impl LocalImage {
 #[derive(Clone)]
 pub enum Source {
     Texture(Arc<DecodedImage>),
+    /// A texture whose pixels are decoded again from its file when they are
+    /// needed (`stored`): its size and channels, with no pixels.
+    Stored(Arc<DecodedImage>, Arc<stored::Stored>),
     Sound(Arc<Sound>),
     Animation {
         bytes: Arc<Vec<u8>>,
@@ -352,7 +474,8 @@ pub struct BvhInfo {
     pub frame_time: f32,
 }
 impl Source {
-    /// Conservative size of retained input; shared maps may be counted twice.
+    /// Conservative size of retained input: the buffers of the images, not
+    /// their pixels alone. Shared maps may be counted twice.
     pub fn retained_bytes(&self) -> usize {
         let model = |model: &aurora_assets::import_mesh::Model| {
             model
@@ -362,7 +485,7 @@ impl Source {
                 .sum::<usize>()
         };
         match self {
-            Self::Texture(image) => image.data.len(),
+            Self::Texture(image) | Self::Stored(image, _) => image.data.capacity(),
             Self::Sound(sound) => sound.mono.len() * 4,
             Self::Animation { bytes, animation, .. } => {
                 bytes.len()
@@ -375,10 +498,10 @@ impl Source {
                         })
                         .sum::<usize>()
             }
-            Self::Material { images, .. } => images.iter().flatten().map(|i| i.pixels.data.len()).sum(),
+            Self::Material { images, .. } => images.iter().flatten().map(|i| i.pixels.data.capacity()).sum(),
             Self::Mesh(draft) => {
                 draft.scene.models.iter().map(model).sum::<usize>()
-                    + draft.images.values().map(|i| i.pixels.data.len()).sum::<usize>()
+                    + draft.images.values().map(|i| i.pixels.data.capacity()).sum::<usize>()
                     + draft
                         .lods
                         .iter()
@@ -391,7 +514,7 @@ impl Source {
     }
     pub fn kind(&self) -> Kind {
         match self {
-            Self::Texture(_) => Kind::Texture,
+            Self::Texture(_) | Self::Stored(..) => Kind::Texture,
             Self::Sound(_) => Kind::Sound,
             Self::Animation { .. } => Kind::Animation,
             Self::Material { .. } => Kind::Material,
@@ -400,7 +523,7 @@ impl Source {
     }
     pub fn dimensions(&self, options: import_texture::Options) -> (u32, u32) {
         match self {
-            Self::Texture(image) => import_texture::dimensions(image.width, image.height, options),
+            Self::Texture(image) | Self::Stored(image, _) => import_texture::dimensions(image.width, image.height, options),
             _ => (0, 0),
         }
     }
@@ -425,8 +548,15 @@ pub struct Entry {
     pub source_folders: Vec<String>,
     pub upload_path: Option<Vec<String>>,
     pub selected: bool,
+    /// Why its files could not be read again (`stored`), found while the
+    /// upload under way still had its step to come.
+    unreadable: Option<String>,
     /// The tick a failed step took: `restore_draft` gives it back.
     pub reselect: bool,
+    /// What an upload of the row said when it could not tell whether the item
+    /// is in the inventory: `restore_draft` keeps it, and it stays with the
+    /// row until it is in, whatever the footer says meanwhile.
+    pub unsure: Option<String>,
     pub source: Option<Source>,
     pub options: import_texture::Options,
     pub image_size_limit: ImageSizeLimit,
@@ -451,6 +581,10 @@ pub struct Entry {
     pub material_previews: [Option<(Uuid, egui::TextureHandle)>; 4],
     pub material_large_previews: [Option<(Uuid, u64, egui::TextureHandle)>; 4],
     pub material_large_pending: [bool; 4],
+    /// The enlarged maps that could not be made, by the map and the preview
+    /// generation asked for: not asked for again until one of them changes or
+    /// the loupe is opened again.
+    pub material_large_failed: [Option<(Uuid, u64)>; 4],
     material_map_requests: [Option<Uuid>; 4],
     pub texture_target: usize,
     pub player: animation::Player,
@@ -462,6 +596,12 @@ pub struct Entry {
     pub local_published: bool,
     pub local_generation: u64,
     pub local_failed_generation: Option<u64>,
+    /// What was being prepared for the world was out of date once ready (the
+    /// row or its preview changed meanwhile): it is prepared again, a first
+    /// Try it on included.
+    pub local_again: bool,
+    /// The generation being prepared (`local_pending`).
+    pub local_job_generation: u64,
     pub local_slots: HashMap<Uuid, u32>,
     pub local_mesh_ids: Vec<Uuid>,
     /// A local mesh's faces' two looks (`local::UPLOAD_LOOK`, `FULL_LOOK`):
@@ -482,6 +622,8 @@ pub struct Entry {
     /// the frame loop starts from, so a save made since is still noticed
     /// and no file is asked about there (`local::Watch::new`).
     pub read_stamp: local::Stamp,
+    /// The hash of a texture's pixels as the worker read them (`stored`).
+    fingerprint: Option<stored::Fingerprint>,
     /// The load preferences a mesh of the queue was first loaded with
     /// (level file endings, model limit, weights, Reliable): what Reset
     /// settings loads it with again, whatever they are now.
@@ -509,6 +651,11 @@ pub struct Entry {
     /// own path is only its base colour, so Reload and a saved local preview
     /// build it again from these. Empty for every other row.
     pub loose_maps: Vec<PathBuf>,
+    /// The folder the user picked, for a row found in it: the scan leaves out
+    /// links (`folders::discover`), so its files read again are no links
+    /// either. None for files picked one by one, links or not, and for a row
+    /// loaded again, which is whatever Reload found.
+    pub scanned: Option<Arc<Path>>,
     /// The row's `preview_generation` this twin last took its source from.
     pub twin_synced: u64,
     pub status: Status,
@@ -535,9 +682,13 @@ impl Entry {
         self.reselect |= std::mem::take(&mut self.selected);
     }
     /// Keep the cached preparation options and preview revisions in step with
-    /// the effective limit; the original decoded pixels remain available.
+    /// the effective limit; the original pixels remain available, decoded
+    /// again if the row let go of them (`stored`).
     pub fn sync_image_size(&mut self, limit_texture_size: bool) -> bool {
-        if !matches!(self.source, Some(Source::Texture(_) | Source::Material { .. } | Source::Mesh(_))) {
+        if !matches!(
+            self.source,
+            Some(Source::Texture(_) | Source::Stored(..) | Source::Material { .. } | Source::Mesh(_))
+        ) {
             return false;
         }
         let maximum = self.image_size_limit.maximum(limit_texture_size);
@@ -559,6 +710,30 @@ impl Entry {
         }
         self.invalidate_preview();
         true
+    }
+
+    /// Its local look is to be prepared (again) for the world: one already
+    /// there, coming back or dropped on the way and out of date, or an image
+    /// or a material, selectable before its first application (a mesh's
+    /// resources load on demand).
+    pub fn wants_local(&self) -> bool {
+        (self.local_published
+            || self.local_restore_active
+            || self.local_again
+            || (self.local && matches!(self.source, Some(Source::Texture(_) | Source::Stored(..) | Source::Material { .. }))))
+            && self.source.is_some()
+            && !self.local_pending
+            && (!self.local_published || self.local_generation != self.preview_generation)
+            && self.local_failed_generation != Some(self.preview_generation)
+    }
+
+    /// What was prepared for `generation` came out of date: prepared again,
+    /// unless a newer one is already on its way.
+    pub fn local_outdated(&mut self, generation: u64) {
+        if self.local_job_generation == generation {
+            self.local_pending = false;
+            self.local_again = true;
+        }
     }
 
     pub fn invalidate_preview(&mut self) -> Option<String> {
@@ -597,7 +772,9 @@ impl Entry {
             source_folders: Vec::new(),
             upload_path: None,
             selected: source.is_some(),
+            unreadable: None,
             reselect: false,
+            unsure: None,
             empty_alpha: empty_alpha
                 .unwrap_or_else(|| matches!(&source,Some(Source::Texture(image)) if import_texture::empty_alpha(image))),
             sound: sound::Editor::new(source.as_ref()),
@@ -621,6 +798,7 @@ impl Entry {
             material_previews: std::array::from_fn(|_| None),
             material_large_previews: std::array::from_fn(|_| None),
             material_large_pending: [false; 4],
+            material_large_failed: [None; 4],
             material_map_requests: [None; 4],
             texture_target: 0,
             player: Default::default(),
@@ -631,6 +809,8 @@ impl Entry {
             local_published: false,
             local_generation: 0,
             local_failed_generation: None,
+            local_again: false,
+            local_job_generation: 0,
             local_slots: HashMap::new(),
             local_mesh_ids: Vec::new(),
             local_mesh_materials: Vec::new(),
@@ -641,6 +821,7 @@ impl Entry {
             local_scene_size: None,
             watch: None,
             read_stamp: Vec::new(),
+            fingerprint: None,
             loaded_with: None,
             resetting: false,
             dependencies: Vec::new(),
@@ -652,6 +833,7 @@ impl Entry {
             twin_of: None,
             staged: false,
             loose_maps: Vec::new(),
+            scanned: None,
             twin_synced: 0,
             status,
         }
@@ -666,7 +848,7 @@ pub(super) enum Worker {
     /// A row's new levels from Blender: the row, the object, the levels,
     /// their digest, and whether a person asked for them.
     LiveUpdated(Uuid, Uuid, Box<Entry>, u64, bool),
-    Encoded(Uuid, Result<Vec<u8>, String>),
+    Encoded(Uuid, Result<Vec<u8>, stored::Unread>),
     Preview(Uuid, u64, egui::ColorImage, Option<egui::ColorImage>),
     /// A preview model made, with its floor as the worker measured it
     /// (`ui::preview_column::lowest`).
@@ -674,6 +856,13 @@ pub(super) enum Worker {
     MaterialPreviews(Uuid, u64, [Option<(Uuid, egui::ColorImage)>; 4]),
     MaterialLargePreview(Uuid, u64, usize, Uuid, Option<egui::ColorImage>),
     PreviewFailed(Uuid, u64, String),
+    /// The files of a row that let go of its pixels changed, are gone or
+    /// cannot be opened (`stored`): found by the preview of this generation,
+    /// its own or its twin's.
+    Unreadable(Uuid, u64, stored::Unread),
+    /// The rows of an upload whose files cannot be read again, found before
+    /// its first step (`Imports::files_checked`).
+    Checked(Uuid, Vec<(Uuid, stored::Unread)>),
     MeshPrepared(
         Uuid,
         Uuid,
@@ -786,6 +975,9 @@ pub struct Imports {
     /// The entry whose failed preview wrote `message`, and that message: the
     /// next preview of that entry takes it away, since its settings changed.
     pub message_preview: Option<(Uuid, String)>,
+    /// The entry whose price could not be had, which wrote `message`, and
+    /// that message: it goes when that entry's price is asked again.
+    pub message_quote: Option<(Uuid, String)>,
     pub confirm: bool,
     /// Whether the window showed at the end of the last frame: a close by
     /// its button or Ctrl+U (`toggle_window`) happens outside the window's
@@ -808,7 +1000,13 @@ pub struct Imports {
     /// back before it ended: applied to the draft the reset installs.
     after_reset: Vec<Worker>,
     queue: VecDeque<Step>,
+    /// Whether the files of the queue's rows were looked at (`stored`).
+    check: stored::Check,
+    /// Held by the preview that decodes a row's files again (`stored::Turn`).
+    reading: Arc<()>,
     current: Option<(Uuid, Step)>,
+    /// The current step while a worker reads and encodes it: not sent yet.
+    encoding: Option<Uuid>,
     pending_confirmed: Option<automatic::Confirmed>,
     /// The toolbar's quick import under way (`quick`).
     pub quick: Option<quick::Quick>,
@@ -836,6 +1034,11 @@ pub struct Imports {
     pub demo_upload_started: bool,
     /// `bulk-failed` has answered its one failure.
     pub demo_upload_failed: bool,
+    /// `bulk-slow`: the upload its server has not answered yet, and when it
+    /// was sent.
+    pub demo_slow_upload: Option<(std::time::Instant, Uuid, Request)>,
+    /// `bulk-mesh-refused` has answered its one refused price.
+    pub demo_price_refused: bool,
     pub demo_animation_positioned: bool,
     pub own_avatar_preview: Option<Uuid>,
     /// The animation preview's stage of our own outfit (Inspect's 3D view,
@@ -847,14 +1050,26 @@ pub struct Imports {
     /// Our avatar is in the world: the own stage can be made (else the
     /// chosen model stands in). Set by the app each frame.
     pub own_stage_possible: bool,
+    /// The Aurora AO's animation for each of `MeshPose::MOVES`, the one its
+    /// list is on now (set by the app each frame).
+    pub ao_moves: AoMoves,
     /// The animation the own stage's copy put in the scene's store.
     pub own_stage_bound: Option<Uuid>,
+    /// The preview fills the window beside the queue, the settings column
+    /// set aside (its expand button, Esc back; human request, 2026-12-21).
+    /// Not kept between sessions.
+    pub preview_expanded: bool,
+    /// The layer the window was last drawn on (`takes_escape`).
+    pub window_layer: Option<egui::LayerId>,
     pub animation_model_cache: HashMap<Uuid, std::sync::Weak<animation_model::Model>>,
     animation_model_selection: animation_model::Selection,
     pub animation_models_dirty: bool,
     pub load_preferences: Preferences,
     cost_overrides: HashMap<(Kind, bool), i32>,
     pub spent: i32,
+    /// The rows the last Upload took, less those cancelled since
+    /// (`upload_progress`).
+    batch: usize,
     pub discarded_quotes: Vec<Uuid>,
     pub local_targets: HashMap<Uuid, local::Target>,
     pub local_appearance_targets: HashMap<(Uuid, Option<u8>), crate::world::objects::LocalAppearance>,
@@ -898,6 +1113,7 @@ impl Default for Imports {
             active: None,
             message: String::new(),
             message_preview: None,
+            message_quote: None,
             confirm: false,
             shown_last_frame: false,
             pending_files: None,
@@ -910,7 +1126,10 @@ impl Default for Imports {
             reset_cutoffs: HashMap::new(),
             after_reset: Vec::new(),
             queue: VecDeque::new(),
+            check: Default::default(),
+            reading: Default::default(),
             current: None,
+            encoding: None,
             pending_confirmed: None,
             quick: None,
             only: None,
@@ -931,18 +1150,24 @@ impl Default for Imports {
             demo_live_added: false,
             demo_upload_started: false,
             demo_upload_failed: false,
+            demo_slow_upload: None,
+            demo_price_refused: false,
             demo_animation_positioned: false,
             own_avatar_preview: None,
             own_stage: Default::default(),
             own_stage_wanted: None,
             own_stage_possible: false,
+            ao_moves: AoMoves::default(),
             own_stage_bound: None,
+            preview_expanded: false,
+            window_layer: None,
             animation_model_cache: HashMap::new(),
             animation_model_selection: Default::default(),
             animation_models_dirty: false,
             load_preferences: Default::default(),
             cost_overrides: HashMap::new(),
             spent: 0,
+            batch: 0,
             discarded_quotes: Vec::new(),
             local_targets: HashMap::new(),
             local_appearance_targets: HashMap::new(),
@@ -1071,6 +1296,7 @@ impl Imports {
     /// dialog could not be left open behind it (a waiting confirmation holds
     /// Live rows, Add to the upload and folders).
     pub fn window_closed(&mut self) {
+        self.preview_expanded = false;
         let quick = self.quick.as_ref().is_some_and(|quick| self.pending_files == Some(quick.request()));
         if !quick && let Some(owner) = self.pending_picker.as_ref().and_then(|picker| picker.owner) {
             self.cancel_file_picker(owner);
@@ -1085,6 +1311,20 @@ impl Imports {
         {
             self.local_rez = None;
         }
+    }
+
+    /// Escape sets the expanded preview back, and does nothing else: the
+    /// window is the one in front, with nothing over it (a menu, a dialog, a
+    /// text being typed). The app asks too, so that the key does not also
+    /// put the world's camera back.
+    pub fn takes_escape(&self, ctx: &egui::Context) -> bool {
+        self.open
+            && self.preview_expanded
+            && !ctx.text_edit_focused()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer()).is_none()
+            && self.window_layer.is_some()
+            && ctx.top_layer_id() == self.window_layer
     }
 
     /// Open the queue without requesting a native file picker.
@@ -1116,6 +1356,21 @@ impl Imports {
     }
     pub fn busy(&self) -> bool {
         self.pending_confirmed.is_some() || self.current.is_some() || !self.queue.is_empty() || self.folders.busy()
+    }
+    /// How far the upload is: the rows gone through, sent or refused, and
+    /// the rows it took. A row leaves the queue as soon as it is in
+    /// (`poll`), so those still to go are counted, never those sent.
+    pub fn upload_progress(&self) -> (usize, usize) {
+        if self.current.is_none() && self.queue.is_empty() {
+            // its folders are made first: nothing has left yet
+            let takes = |confirmed: &automatic::Confirmed| self.entries.iter().filter(|e| confirmed.takes(e)).count();
+            return (0, self.pending_confirmed.as_ref().map_or(0, takes));
+        }
+        // (a local preview read again meanwhile is no row of the upload)
+        let left = |e: &&Entry| !e.reloading && matches!(e.status, Status::Preparing | Status::Uploading);
+        let left = self.entries.iter().filter(left).count();
+        let all = self.batch.max(left);
+        (all - left, all)
     }
     pub fn open(&mut self, choice: Choice) {
         self.open = true;
@@ -1375,7 +1630,10 @@ impl Imports {
                             },
                             name: files::texture_names::upload_name(&entry.name, &image.name),
                             description: String::new(),
-                            source: Source::Texture(image.pixels.clone()),
+                            source: match &image.stored {
+                                Some(stored) => Source::Stored(image.pixels.clone(), stored.clone()),
+                                None => Source::Texture(image.pixels.clone()),
+                            },
                             options,
                             sound_options: Default::default(),
                             cost: self
@@ -1426,15 +1684,19 @@ impl Imports {
                 });
             }
         }
+        self.batch = 0;
         for entry in &mut self.entries {
             if self.choice.accepts(entry) && entry.selected && matches!(entry.status, Status::Ready) {
+                self.batch += 1;
                 entry.status = Status::Preparing;
+                entry.unreadable = None;
                 if entry.sound.completed_options != entry.sound.options {
                     entry.sound.completed.clear();
                     entry.sound.completed_options = entry.sound.options;
                 }
             }
         }
+        self.check = stored::Check::Due;
         self.confirm = false;
         self.spent = 0;
         self.message.clear();
@@ -1443,13 +1705,35 @@ impl Imports {
         self.pending_confirmed = None;
         self.folders.cancel();
         self.queue.clear();
+        self.check = stored::Check::Done;
+        // not sent yet, so not paid for: its worker's answer finds no step
+        let encoding = self.encoding.take();
+        self.current.take_if(|(request, _)| Some(*request) == encoding);
         for entry in &mut self.entries {
             if matches!(entry.status, Status::Preparing) {
-                entry.status = Status::Cancelled;
+                self.batch = self.batch.saturating_sub(1);
+                entry.status = entry.unreadable.take().map_or(Status::Cancelled, Status::Error);
             }
         }
         // An in-flight paid upload runs to its confirmed result. Cancelling a
         // future step never discards the current server acknowledgement.
+    }
+    /// Takes back what the row's last failed preview said in the footer, if
+    /// it still says it.
+    fn clear_preview_message(&mut self, id: Uuid) {
+        if let Some((_, error)) = self.message_preview.take_if(|(from, _)| *from == id)
+            && error == self.message
+        {
+            self.message.clear();
+        }
+    }
+    /// The same for what the row's last price request said.
+    fn clear_quote_message(&mut self, id: Uuid) {
+        if let Some((_, error)) = self.message_quote.take_if(|(from, _)| *from == id)
+            && error == self.message
+        {
+            self.message.clear();
+        }
     }
     pub fn restore_draft(&mut self, id: Uuid) {
         if self.busy() {
@@ -1468,9 +1752,17 @@ impl Imports {
             entry.preview_error = None;
             entry.preview_pending = false;
             entry.preview_generation += 1;
+            if matches!(entry.source, Some(Source::Stored(..))) {
+                // previewed again, so that a file still not the one imported
+                // fails the row again
+                entry.preview = None;
+                entry.preview_alpha = None;
+            }
+            self.clear_preview_message(id);
         }
-        // Keep the outcome/verification warning visible. Restoring editing
-        // never sends a request; a new paid upload requires confirmation.
+        // Keep the outcome/verification warning visible (`Entry::unsure`).
+        // Restoring editing never sends a request; a new paid upload requires
+        // confirmation.
     }
     pub fn uploaded(&mut self, request: Uuid, result: Result<Receipt, Error>) -> Option<aurora_net::inventory::InvItem> {
         if self.current.as_ref().is_none_or(|(id, _)| *id != request) {
@@ -1488,6 +1780,7 @@ impl Imports {
                     entry.status = if self.queue.iter().any(|pending| pending.entry == Some(entry.id)) {
                         Status::Preparing
                     } else {
+                        entry.unsure = None;
                         Status::Done(item.id)
                     };
                 }
@@ -1502,7 +1795,15 @@ impl Imports {
                 }
                 // A price change stops the batch: the user confirms the new price.
                 let price_changed = matches!(error, Error::PriceChanged(_));
-                self.step_failed(&step, ui::error(error), price_changed);
+                let unsure = matches!(error, Error::Unknown | Error::Uncertain(_) | Error::Verification);
+                let reason = ui::error(error);
+                if unsure {
+                    let rows = self.rows_of(&step);
+                    for entry in self.entries.iter_mut().filter(|e| rows.contains(&e.id)) {
+                        entry.unsure = Some(reason.clone());
+                    }
+                }
+                self.step_failed(&step, reason, price_changed);
                 None
             }
         }
@@ -1595,9 +1896,11 @@ impl Imports {
             }
         }
     }
-    fn fail_material_batch_step(&mut self, step: &Step, reason: String) {
-        let failed: HashSet<Uuid> = if let Some(entry) = step.entry {
-            HashSet::from([entry])
+    /// The rows that a step uploads for: its own, or every material still
+    /// waiting for the map.
+    fn rows_of(&self, step: &Step) -> Vec<Uuid> {
+        if let Some(entry) = step.entry {
+            vec![entry]
         } else if step.kind == Kind::Texture {
             self.entries
                 .iter()
@@ -1607,17 +1910,20 @@ impl Imports {
                     }
                     // The same effective image limit as the map's step in `start`.
                     let options = self.options(entry);
-                    let depends_on_failed_texture = matches!(
+                    let needs_the_map = matches!(
                         &entry.source,
                         Some(Source::Material { images, .. })
                             if map_images(images).any(|(slot, image)| image.upload_key(map_options(options, slot)) == step.key)
                     );
-                    depends_on_failed_texture.then_some(entry.id)
+                    needs_the_map.then_some(entry.id)
                 })
                 .collect()
         } else {
-            HashSet::new()
-        };
+            Vec::new()
+        }
+    }
+    fn fail_material_batch_step(&mut self, step: &Step, reason: String) {
+        let failed = self.rows_of(step);
         for entry in &mut self.entries {
             if failed.contains(&entry.id) {
                 entry.failed(reason.clone());
@@ -1648,6 +1954,17 @@ impl Imports {
         }
         if self.active.is_some_and(|id| self.entries.iter().all(|entry| entry.id != id)) {
             self.active = self.entries.iter().find(|entry| self.choice.accepts(entry)).map(|entry| entry.id);
+        }
+        // the footer says nothing of a row taken out by any way
+        if let Some((id, _)) = self.message_preview
+            && self.entries.iter().all(|entry| entry.id != id)
+        {
+            self.clear_preview_message(id);
+        }
+        if let Some((id, _)) = self.message_quote
+            && self.entries.iter().all(|entry| entry.id != id)
+        {
+            self.clear_quote_message(id);
         }
         // animations bound with a timing changed meanwhile, bound again below
         let mut rebind = Vec::new();
@@ -1686,6 +2003,7 @@ impl Imports {
                         .flatten();
                     self.quick_loaded(request, &entries);
                     self.entries.extend(entries);
+                    self.release_pixels(jobs);
                     self.sync_folder_plan(world);
                     demo::apply_quotes(ctx, &mut self.entries);
                     if let Some(id) = failed {
@@ -1804,6 +2122,8 @@ impl Imports {
                                 // what it was made from, stamped on the
                                 // worker before the read
                                 entry.read_stamp = std::mem::take(&mut updated.read_stamp);
+                                entry.fingerprint = updated.fingerprint.take();
+                                entry.scanned = None;
                                 let old = entry.watch.take();
                                 // A watched reload keeps the stamp it noticed,
                                 // a manual one the stamp taken before its
@@ -1846,12 +2166,23 @@ impl Imports {
                             Err(error) => entry.status = Status::Error(error),
                         }
                     }
+                    if matches!(
+                        self.entries.iter().find(|entry| entry.id == id),
+                        Some(Entry { status: Status::Ready, .. })
+                    ) {
+                        self.clear_preview_message(id);
+                    }
+                    self.release_pixels(jobs);
                     for reply in replay {
                         let _ = self.tx.send(reply);
                     }
                 }
                 Worker::Encoded(request, result) if self.current.as_ref().is_some_and(|(id, _)| *id == request) => {
-                    commands.extend(self.encoded(result));
+                    self.encoding = None;
+                    match result {
+                        Err(error @ stored::Unread::Held(_)) => self.held(&error),
+                        result => commands.extend(self.encoded(result.map_err(String::from))),
+                    }
                 }
                 Worker::Preview(id, generation, pixels, alpha) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) {
@@ -1884,6 +2215,9 @@ impl Imports {
                 Worker::MaterialLargePreview(id, generation, slot, key, pixels) => {
                     if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
                         entry.material_large_pending[slot] = false;
+                        if pixels.is_none() {
+                            entry.material_large_failed[slot] = Some((key, generation));
+                        }
                         if self.preview_zoom == Some((id, slot))
                             && entry.preview_generation == generation
                             && matches!(&entry.source, Some(Source::Material { images, .. }) if images[slot].as_ref().is_some_and(|image| image.key == key))
@@ -1921,6 +2255,8 @@ impl Imports {
                         }
                     }
                 }
+                Worker::Unreadable(id, generation, error) => self.unreadable(id, generation, error),
+                Worker::Checked(request, failed) => self.checked(request, failed),
                 Worker::PreviewFailed(id, generation, error) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) {
                         entry.preview_pending = false;
@@ -1937,7 +2273,10 @@ impl Imports {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                         if generation == entry.preview_generation {
                             match result {
-                                Ok(prepared) => self.local_uploads.push(prepared),
+                                Ok(prepared) => {
+                                    self.local_uploads.push(prepared);
+                                    self.read_at_last(id);
+                                }
                                 Err(error) => {
                                     entry.local_pending = false;
                                     entry.local_failed_generation = Some(generation);
@@ -1945,7 +2284,7 @@ impl Imports {
                                 }
                             }
                         } else {
-                            entry.local_pending = false;
+                            entry.local_outdated(generation);
                         }
                     }
                 }
@@ -2045,6 +2384,7 @@ impl Imports {
                                 draft.pending = None;
                                 draft.inspector.push(&error, true);
                                 draft.quote_error = Some(error.clone());
+                                self.message_quote = Some((id, error.clone()));
                                 self.message = error;
                             }
                         }
@@ -2223,6 +2563,7 @@ impl Imports {
         self.restore_animation_model(jobs, ctx, world.avatar_lib.clone());
         self.sync_animation_models();
         if self.current.is_none()
+            && self.files_checked(jobs, ctx)
             && let Some(mut step) = self.queue.pop_front()
         {
             if let Source::Mesh(draft) = &step.source {
@@ -2280,6 +2621,7 @@ impl Imports {
                 let _ = tx.send(Worker::Encoded(request, result));
                 wake.request_repaint();
             });
+            self.encoding = Some(request);
             self.current = Some((request, step));
         }
         commands
@@ -2288,31 +2630,47 @@ impl Imports {
         let Some(entry) = self.entries.iter().find(|e| e.id == id) else {
             return;
         };
-        let Some(Source::Texture(source)) = &entry.source else {
+        let Some(source @ (Source::Texture(_) | Source::Stored(..))) = &entry.source else {
             return;
         };
-        let source = source.clone();
+        let turn = self.preview_turn(source, ctx);
+        let source = match source {
+            Source::Stored(_, stored) => Err(stored.clone()),
+            Source::Texture(pixels) => Ok(pixels.clone()),
+            _ => return,
+        };
         let options = self.options(entry);
         let tx = self.tx.clone();
         let wake = ctx.clone();
         let generation = entry.preview_generation;
         let entry = self.entries.iter_mut().find(|e| e.id == id).expect("entry exists");
+        entry.preview_error = None;
+        let Some(turn) = turn else {
+            // the window asks again for a row with no preview
+            entry.preview = None;
+            entry.preview_alpha = None;
+            return;
+        };
         entry.preview_pending = true;
         entry.preview_job_generation = generation;
-        entry.preview_error = None;
-        jobs.execute(move || match import_texture::prepare(&source, options) {
-            Ok(image) => {
-                let rgba = crate::scene::jobs::to_rgba(image.components, &image.data, image.width as usize * image.height as usize);
-                let size = [image.width as usize, image.height as usize];
-                let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
-                let alpha = matches!(image.components, 2 | 4).then(|| alpha_picture(size, &rgba));
-                let _ = tx.send(Worker::Preview(id, generation, pixels, alpha));
-                wake.request_repaint();
-            }
-            Err(error) => {
-                let _ = tx.send(Worker::PreviewFailed(id, generation, error.to_string()));
-                wake.request_repaint();
-            }
+        self.clear_preview_message(id);
+        jobs.execute(move || {
+            let reply = match source.or_else(|stored| stored.read()) {
+                Err(error) => Worker::Unreadable(id, generation, error),
+                Ok(pixels) => match import_texture::prepare(&pixels, options) {
+                    Err(error) => Worker::PreviewFailed(id, generation, error.to_string()),
+                    Ok(image) => {
+                        let size = [image.width as usize, image.height as usize];
+                        let rgba = crate::scene::jobs::to_rgba(image.components, &image.data, size[0] * size[1]);
+                        let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                        let alpha = matches!(image.components, 2 | 4).then(|| alpha_picture(size, &rgba));
+                        Worker::Preview(id, generation, pixels, alpha)
+                    }
+                },
+            };
+            drop(turn);
+            let _ = tx.send(reply);
+            wake.request_repaint();
         });
     }
     pub fn play(&mut self, id: Uuid, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context, rig: Arc<crate::scene::anim::Rig>) {
