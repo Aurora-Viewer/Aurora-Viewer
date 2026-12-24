@@ -160,7 +160,7 @@ pub(super) fn show(
                     ui,
                     RichText::new(aurora_i18n::tr!("ao-combine-existing-help")).small().color(p.muted),
                 );
-                egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
                     for step in c.steps.iter().filter(|s| !s.group && s.members.len() == 1) {
                         let mut checked = dialog.selected.contains(&step.id);
                         if widgets::checkbox(ui, p, &mut checked, &step.name).changed() {

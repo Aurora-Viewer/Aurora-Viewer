@@ -721,12 +721,14 @@ fn vs_terrain(in: VsIn) -> TerrainOut {
     // coordinates here, the depth differed by a rounding and patches of
     // terrain were rejected, showing the sky.
     let model = eye_model(rec, in);
-    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
+    let morph = lip_delta(rec, in);
+    let rest = vec4<f32>(in.pos + morph[0], 1.0);
+    let ep = model * rest;
     var out: TerrainOut;
     out.clip = eye_clip(rec, ep);
     // (lighting, shadows and fog keep region coordinates)
     out.world_pos = ep.xyz + frame.eye.xyz;
-    out.normal = vertex_normal(rec, in);
+    out.normal = vertex_normal(rec, in, morph[1]);
     // region metres; the composition in uv.x (world/terrain.rs build_chunk)
     out.uv = in.pos.xy;
     out.comp = in.uv.x;
@@ -739,16 +741,20 @@ fn vs_terrain_pbr(in: VsIn) -> TerrainPbrOut {
     let rec = records[in.instance];
     // the position of vs_terrain, operation for operation (same prepass)
     let model = eye_model(rec, in);
-    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
+    let morph = lip_delta(rec, in);
+    let rest = vec4<f32>(in.pos + morph[0], 1.0);
+    let ep = model * rest;
     var out: TerrainPbrOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
-    out.normal = vertex_normal(rec, in);
-    let raw = vec4<f32>(terrain_tangent(in.weights), in.normal.w);
-    out.tangent0 = terrain_transform_tangent(records[rec.tex.x], out.normal, raw);
-    out.tangent1 = terrain_transform_tangent(records[rec.tex.y], out.normal, raw);
-    out.tangent2 = terrain_transform_tangent(records[rec.tex.z], out.normal, raw);
-    out.tangent3 = terrain_transform_tangent(records[rec.tex.w], out.normal, raw);
+    out.normal = vertex_normal(rec, in, morph[1]);
+    if (rec.legacy.w >= 0.0) {
+        let raw = vec4<f32>(terrain_tangent(in.weights), in.normal.w);
+        out.tangent0 = terrain_transform_tangent(records[rec.tex.x], out.normal, raw);
+        out.tangent1 = terrain_transform_tangent(records[rec.tex.y], out.normal, raw);
+        out.tangent2 = terrain_transform_tangent(records[rec.tex.z], out.normal, raw);
+        out.tangent3 = terrain_transform_tangent(records[rec.tex.w], out.normal, raw);
+    }
     out.uv = in.pos.xy;
     out.region_pos = in.pos;
     out.comp = in.uv.x;
@@ -908,6 +914,9 @@ fn terrain_layer(rec: DrawRecord, p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, n:
 
 fn terrain_material(in: TerrainPbrOut, dx: vec3<f32>, dy: vec3<f32>, blend_dx: vec2<f32>, blend_dy: vec2<f32>, alpha_only: bool, clamp_sampler: sampler) -> TerrainMaterial {
     let rec = records[in.record];
+    // The alpha pass already samples the whole base colour, including
+    // paint weights, triplanar projections, transforms and tint.
+    let base_only = rec.legacy.w < 0.0;
     let n = normalize(in.normal);
     let tangents = array<vec4<f32>, 4>(in.tangent0, in.tangent1, in.tangent2, in.tangent3);
     var result = TerrainMaterial(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0.0);
@@ -920,14 +929,20 @@ fn terrain_material(in: TerrainPbrOut, dx: vec3<f32>, dy: vec3<f32>, blend_dx: v
         if (weights[layer] <= 0.0) { continue; }
         let layer_record = records[rec.tex[layer]];
         let tangent = tangents[layer];
-        let sample = terrain_layer(layer_record, in.region_pos, dx, dy, n, tangent, planes, alpha_only);
+        let sample = terrain_layer(layer_record, in.region_pos, dx, dy, n, tangent, planes, alpha_only || base_only);
         result.color += sample.color * weights[layer];
         result.orm += sample.orm * weights[layer];
         result.normal += sample.normal * weights[layer];
         result.emissive += sample.emissive * weights[layer];
         result.cutoff += sample.cutoff * weights[layer];
     }
-    result.normal = normalize(result.normal + n * 0.000001);
+    if (base_only) {
+        // The rough, nonmetallic surface of the classic terrain.
+        result.normal = n;
+        result.orm = vec3<f32>(1.0, 0.92, 0.0);
+    } else {
+        result.normal = normalize(result.normal + n * 0.000001);
+    }
     return result;
 }
 
@@ -1003,6 +1018,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
     let n = normalize(in.normal);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let dist = distance(in.world_pos, frame.camera_pos.xyz);
+    set_shadow_surface(in.clip, in.world_pos, in.normal);
     let sh = sun_shadow(in.world_pos, n, dist, in.clip.xy);
     var wet_light=vec3<f32>(0.0);
     if(wet>0.0) {
@@ -1041,8 +1057,10 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
     let dy = dpdy(in.region_pos);
     let blend_dx = dpdx(vec2<f32>(in.comp, in.blend_noise));
     let blend_dy = dpdy(vec2<f32>(in.comp, in.blend_noise));
+    set_shadow_surface(in.clip, in.world_pos, in.normal);
     let geo = normalize(in.normal);
     let material = terrain_material(in, dx, dy, blend_dx, blend_dy, false, lin_clamp);
+    let base_only = records[in.record].legacy.w < 0.0;
     surface_occlusion = normal_map_occlusion(geo, material.normal, in.world_pos, 1.0 / in.clip.w);
     screen_share = 1.0;
     contact_share = 1.0;
@@ -1065,9 +1083,15 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
         let in_water = water_fogs_source(in.world_pos);
         if (is_classic_sky()) {
             let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
-            let local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
-            color = (ll_classic_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
-                + emissive) * ll_final_scale() + local;
+            var local: vec3<f32>;
+            if (base_only) {
+                local = ll_local_diffuse(material.color.rgb, n, in.world_pos, in.clip.xy);
+                color = ll_classic_sun_ambient(material.color.rgb, n, sh, in.clip.xy, a) * ll_final_scale() + local;
+            } else {
+                local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
+                color = (ll_classic_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
+                    + emissive) * ll_final_scale() + local;
+            }
             // (the caustics lift the classic sky's shadow themselves, as above)
             color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
             if (in_water) {
@@ -1076,7 +1100,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
                 color = weather_fog(color, in.world_pos);
             }
         } else {
-            color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, false) + emissive;
+            color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, base_only) + emissive;
             let own = shade_pbr_local + emissive;
             color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
             color = apply_fog_known(water_scene_lit(color, own, in.world_pos), in.world_pos, in_water);
@@ -1161,12 +1185,13 @@ struct TerrainShadowOut {
 @vertex
 fn vs_shadow_terrain(in: VsIn) -> TerrainShadowOut {
     let rec = records[in.instance];
-    let wp = skinned_model(rec, in) * vec4<f32>(vertex_position(rec, in), 1.0);
+    let morph = lip_delta(rec, in);
+    let wp = skinned_model(rec, in) * vec4<f32>(in.pos + morph[0], 1.0);
     var out: TerrainShadowOut;
     out.clip = shadow_params.vp * wp;
     out.record = in.instance;
     out.world_pos = wp.xyz;
-    out.normal = vertex_normal(rec, in);
+    out.normal = vertex_normal(rec, in, morph[1]);
     out.region_pos = in.pos;
     out.comp = in.uv.x;
     out.blend_noise = in.uv.y;
@@ -1251,11 +1276,15 @@ fn water_lod_params(q: u32) -> vec2<f32> {
 // patches of different levels meet on the same vertices (no crack) and a
 // patch changing level changes nothing on the screen (no pop). By where the
 // vertex is in the world and not by its patch, so nothing swims as the
-// camera moves. scene/water.rs `lod_morph` is the same, for its tests.
-fn water_lod_morph(p: vec2<f32>, cell: f32, z: f32) -> vec2<f32> {
+// camera moves. It also gives the cells the vertex stands in, slid part way
+// to the coarser ones (z), for the waves' shape they can show
+// (water_fx_wave_mesh). scene/water.rs `lod_morph` gives the same place, for
+// its tests; nothing on the CPU needs the cells.
+fn water_lod_morph(p: vec2<f32>, cell: f32, z: f32) -> vec3<f32> {
     let k = water_lod_params(water_fx.counts.w).y;
     var q = p;
     var c = cell;
+    var cells = cell;
     // (levels up to the coarsest's, 32 m)
     for (var i = 0; i < 9 && c < 32.5; i++) {
         let top = k * c;
@@ -1265,18 +1294,22 @@ fn water_lod_morph(p: vec2<f32>, cell: f32, z: f32) -> vec2<f32> {
         let index = round(q / c);
         let odd = index - floor(index * 0.5) * 2.0;
         q -= odd * c * m;
+        cells = c * (1.0 + m);
         c *= 2.0;
     }
-    return q;
+    return vec3<f32>(q, cells);
 }
 fn water_vertex(in: VsIn) -> WaterOut {
     let rec = records[in.instance];
     var wp = rec.model * vec4<f32>(in.pos, 1.0);
     // a waves' grid (scene/water.rs `lod_mesh`): its u.y marks it, past 999,
     // with its cells across its patch
+    var cells = 0.0;
     if (in.uv.y > 999.0) {
         let cell = length(rec.model[0].xyz) / max(in.uv.y - 1000.0, 1.0);
-        wp = vec4<f32>(water_lod_morph(wp.xy, cell, wp.z), wp.z, 1.0);
+        let morphed = water_lod_morph(wp.xy, cell, wp.z);
+        wp = vec4<f32>(morphed.xy, wp.z, 1.0);
+        cells = morphed.z;
     }
     // (on a 4 mm lattice: a vertex on the edge two patches share comes out
     // of each one's own transform a hair apart, the waves are read at the
@@ -1288,7 +1321,7 @@ fn water_vertex(in: VsIn) -> WaterOut {
     wp = vec4<f32>(round(wp.xy * 256.0) / 256.0, wp.z, 1.0);
     let still = wp.xyz;
     var wave = vec3<f32>(0.0);
-    if (water_fx_on(1u) || water_fx_on(16u)) { wave = water_fx_wave(wp.xy, wp.z); }
+    if (water_fx_on(1u) || water_fx_on(16u)) { wave = water_fx_wave_mesh(wp.xy, wp.z, cells); }
     // Huge void tiles cannot resolve waves. Fade their geometry to avoid aliasing.
     let tile = max(length(rec.model[0].xyz), length(rec.model[1].xyz));
     let geometry = 1.0 - smoothstep(70.0, 140.0, tile);
@@ -1554,16 +1587,25 @@ fn legacy_water_punctual(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f3
 // The water line on what stands in the water, from the water's side
 // (water_pixel): a thin pale line of the sky and the sun in the water
 // climbing it, on the pixels whose scene behind the surface (`d0` at `uv`)
-// lies within about a pixel (`footprint`, m) under it. Only on steep faces
-// standing clear of the terrain under them, within the grid that knows that
-// terrain: never along a beach, nor over a deck awash.
-fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32,footprint:f32)->vec3<f32> {
+// lies within about a pixel under it. Only on steep faces standing clear of
+// the terrain under them, within the grid that knows that terrain: never
+// along a beach, nor over a deck awash.
+fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f32> {
     let hit=world_from_depth(uv,d0);
     let g=water_fx_uv(hit.xy);
     if(any(g<vec2<f32>(0.0)) || any(g>vec2<f32>(1.0))){return color;}
     let clearance=surface.z-hit.z;
-    let width=max(0.006,footprint*1.2);
-    if(clearance<-0.01 || clearance>width){return color;}
+    if(clearance<-0.01 || clearance>2.0){return color;}
+    // (some two and a half pixels up the face, where it stands, as it drew
+    // near the camera: by the water's own footprint, a pixel along the
+    // water, metres long seen low across it, the line stood many pixels
+    // tall and white on every far wall, post and buoy; at a pixel and a
+    // fifth up the face, it was gone near the camera, 2026-12-11. Measured
+    // on the screen, 10 cm up the face: any field of view, any zoom.)
+    let a=world_clip(hit);let b=world_clip(hit+vec3<f32>(0.0,0.0,0.1));
+    let pixels=abs(b.y/max(b.w,1e-4)-a.y/max(a.w,1e-4))*0.5*frame.screen.y/0.1;
+    let width=max(0.006,2.5/max(pixels,1e-3));
+    if(clearance>width){return color;}
     let obstacle=smoothstep(0.15,0.4,hit.z-water_fx_bed(hit.xy).x);
     if(obstacle<=0.0){return color;}
     let wall=1.0-smoothstep(0.55,0.8,abs(rain_depth_normal(uv,hit).z));
@@ -1584,6 +1626,94 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32,footprin
 // The sun glint under which its shadow is not looked up (water_pixel):
 // 1 / 255 / 1000 of the white the surface is capped at.
 const WATER_GLINT_FLOOR: f32 = 0.0000039;
+
+// The planar reflection as a wave's facet sees it, along its own reflected
+// ray. The picture is the world turned over the still water, seen by the
+// main camera: the same ray turned over goes through it as a ray goes
+// through the screen, and the picture's depth tells where it meets
+// something. A point seen in still water sends its ray along the view's own
+// line, which is one pixel of the picture: a mirror-flat sea's reflection is
+// the plain one. (The picture was read at the pixel's own place, moved a few
+// pixels by the slope: an island stood across the waves' faces that look at
+// the sky, as if the sea were flat.) Aurora's own: the reference viewers
+// have no planar reflection, their water reads the probes along the waves'
+// normal (class3/environment/waterF.glsl).
+fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let origin = vec3<f32>(surface.xy, 2.0 * frame.params.y - surface.z);
+    let ray = vec3<f32>(dir.xy, -dir.z);
+    let size = vec2<f32>(textureDimensions(water_refl_depth));
+    let last = vec2<i32>(size) - 1;
+    // `world_clip` along the ray, worked out once: a line, and the planet's
+    // drop (apply_curvature), which goes with the distance squared
+    let from_eye = origin.xy - frame.curvature.xy;
+    let drop = frame.curvature.z * vec3<f32>(dot(from_eye, from_eye), 2.0 * dot(from_eye, ray.xy), dot(ray.xy, ray.xy));
+    let down = frame.view_proj[2];
+    let start = frame.view_proj * vec4<f32>(origin, 1.0) - down * drop.x;
+    let along = frame.view_proj * vec4<f32>(ray, 0.0);
+    let way = along - down * drop.y;
+    let bend = down * drop.z;
+    // from 1 m to 2 km off (what is nearer is found from 0 below), 9 steps
+    // at Medium water quality to 13 at Ultra (Low has no trace)
+    let steps = 7u + water_fx.counts.w * 2u;
+    let growth = pow(2000.0, 1.0 / f32(steps - 1u));
+    var t = 1.0;
+    var before = 0.0;
+    var reached = start.w;
+    for (var i = 0u; i < steps; i++) {
+        let c = start + (way - bend * t) * t;
+        if (c.w <= 0.01) { break; }
+        // (a little past the picture's edge, what stands at the edge goes on:
+        // ripples along the screen's sides keep their reflection)
+        let out_at = c.xy / c.w * vec2<f32>(0.5, -0.5) + 0.5;
+        let at = clamp(out_at, vec2<f32>(0.0), vec2<f32>(1.0));
+        if (distance(out_at, at) > 0.15) { break; }
+        // (reversed depth, near / distance with clip z the near distance:
+        // what is drawn there stands before the ray when its own is larger)
+        let depth = textureLoad(water_refl_depth, min(vec2<i32>(at * size), last), 0);
+        if (depth * c.w > c.z) {
+            // (met on this step only if it is no nearer than the last one
+            // reached: else the ray passes behind it. With some room, as
+            // the step's pixel may show a surface a little nearer than where
+            // the ray crossed it (the ground, seen low), but less than a
+            // quarter of the step: on the first ones, a post just before
+            // the wave stays out of its reflection. None on the very first,
+            // which starts at the wave: nothing nearer can be met)
+            let floor_w = select(reached - min(0.1 * reached, 0.25 * max(c.w - reached, 0.0)), reached, i == 0u);
+            if (depth * floor_w < c.z) {
+                var lo = before;
+                var hi = t;
+                var hit = at;
+                for (var k = 0u; k < 4u; k++) {
+                    let mid = (lo + hi) * 0.5;
+                    let m = start + (way - bend * mid) * mid;
+                    let u = m.xy / m.w * vec2<f32>(0.5, -0.5) + 0.5;
+                    let d = textureLoad(water_refl_depth, clamp(vec2<i32>(u * size), vec2<i32>(0), last), 0);
+                    // (the same rule: what the ray passes behind is not met)
+                    if (d * m.w > m.z && d * floor_w < m.z) {
+                        hi = mid;
+                        hit = u;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                return textureSampleLevel(water_refl_tex, lin_clamp, hit, 0.0).rgb;
+            }
+        }
+        before = t;
+        reached = c.w;
+        t *= growth;
+    }
+    // Nothing on the way: the picture's far end, the sky with its clouds. A
+    // steep facet looks past the picture's edge, higher than it goes: it
+    // takes the sky at the edge. Where something nearer stands in front of
+    // that sky, a boat between the camera and the wave, the ray left it
+    // behind: the plain sky, or its colours would be strewn over the waves
+    // far past it.
+    let far = clamp(along.xy / max(along.w, 0.001) * vec2<f32>(0.5, -0.5) + 0.5, vec2<f32>(0.001), vec2<f32>(0.999));
+    let depth = textureLoad(water_refl_depth, min(vec2<i32>(far * size), last), 0);
+    if (depth * 2000.0 * max(along.w, 0.5) > start.z) { return sky_color(dir); }
+    return textureSampleLevel(water_refl_tex, lin_clamp, far, 0.0).rgb;
+}
 
 fn water_pixel(in: WaterOut) -> vec4<f32> {
     if(water_excluded(in.world_pos)){discard;}
@@ -1681,7 +1811,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // The wind's ripples: a shimmer in a calm, stronger as it blows, in
         // gust patches (cat's paws) drifting with it across a lake.
         let u=water_fx.sea.wind.z;
-        let gusts=smoothstep(0.35,0.75,water_fx_noise((in.world_pos.xy-water_fx.sea.wind.xy*frame.camera_pos.w*(0.5+0.08*u))*0.035));
+        let gusts=smoothstep(0.35,0.75,water_fx_noise((in.world_pos.xy-water_wind_drift(water_fx.sea,0.5,0.08))*0.035));
         let ripple=mix(0.35,1.6,smoothstep(0.5,9.0,u))*mix(1.0,mix(0.6,1.5,gusts),smoothstep(0.5,3.0,u));
         // and the wakes of those in it stand out more the calmer it is
         let stir=mix(1.6,1.0,smoothstep(0.1,0.6,water_fx.sea.frame.w));
@@ -1830,7 +1960,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // white line at its edge followed the coarse bathymetry, not the
         // real waterline, and drew a line along every beach: left out.)
         if(water_fx_on(2u) && swell.swash>0.01) {
-            let reach=water_swash_reach(water_fx.sea,swash_at,water_sets(water_fx.sea,swash_at,in.world_pos.xy,frame.camera_pos.w,water_swash_shift(swash_at)));
+            let reach=water_swash_reach(water_fx.sea,swash_at,water_sets(water_fx.sea,swash_at,flow,frame.camera_pos.w,water_swash_shift(swash_at)));
             foam=max(foam,swell.swash*water_swash_foam(p,swash_at,swash_theta,reach)*(0.7+0.25*rough)*water_fx.sea.look.x);
         }
         // Whitecaps: where the crests fold over (the displacement's Jacobian
@@ -1872,9 +2002,8 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // the breaking drove under the surface (the glow below).
         let left=clamp(swell.linger/max(cap_start,0.06),0.0,1.5);
         if(water_fx_on(8u) && (swell.breakers>veil_start-0.04 || left>0.12)) {
-            let toward=water_fx.sea.wind.xy;
-            let along=vec2<f32>(dot(p,toward),dot(p,vec2<f32>(-toward.y,toward.x)));
-            let drift=vec2<f32>(frame.camera_pos.w*(0.3+0.04*water_fx.sea.wind.z),0.0);
+            let along=water_wind_frame(water_fx.sea,p);
+            let drift=vec2<f32>(water_wind_run(water_fx.sea,0.3,0.04),0.0);
             // warped, so the patches never line up in straight dashes along
             // the wind
             let q=along-drift;
@@ -1943,9 +2072,10 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             let steep=length(fold_grad);
             let leading=smoothstep(-0.2,0.5,-dot(fold_grad,toward)/max(steep,1e-6));
             let lip=smoothstep(start,start+0.06,fine.fold)*leading;
-            // (the short waves' phase speed, some 1.5 to 3 m/s)
-            let run=rest-toward*frame.camera_pos.w*clamp(0.8+0.12*u,1.2,3.0);
-            let crest_way=vec2<f32>(dot(run,toward),dot(run,vec2<f32>(-toward.y,toward.x)));
+            // (running at the short waves' phase speed, some 1.5 to 3 m/s:
+            // as far as they have run, Sea::run, never that speed times the
+            // clock)
+            let crest_way=water_wind_frame(water_fx.sea,rest)-vec2<f32>(water_fx.sea.run.z,0.0);
             let dash=smoothstep(0.32,0.62,water_fx_noise(crest_way*vec2<f32>(0.35,0.7)+vec2<f32>(0.0,frame.camera_pos.w*0.06)));
             // (the shelter is in the fold already: the maps are read at the
             // chop it leaves)
@@ -2005,9 +2135,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 let thin=smoothstep(0.02,0.4,old_foam);
                 let cut=mix(0.86,0.5,thin);
                 let strands=smoothstep(cut,cut+0.12,streak.x);
-                let wdir=water_fx.sea.wind.xy;
-                let drifted=rest-wdir*frame.camera_pos.w*(0.02+0.004*water_fx.sea.wind.z);
-                let wl=vec2<f32>(dot(drifted,wdir),dot(drifted,vec2<f32>(-wdir.y,wdir.x)));
+                let wl=water_wind_frame(water_fx.sea,rest)-vec2<f32>(water_wind_run(water_fx.sea,0.02,0.004),0.0);
                 let bend=water_fx_noise(wl*vec2<f32>(0.05,0.2))-0.5;
                 let band=water_fx_noise(vec2<f32>(wl.x*0.18,(wl.y+bend*2.5)*2.2));
                 // (the lines give way to a faint average before a pixel
@@ -2117,10 +2245,42 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     }
     var radiance = vec3<f32>(0.0);
     if (frame_misc().z > 0.5) {
-        // the planar reflection stands for the sky and the probes: neither
-        // is read under it
-        let ruv = clamp(uv + n.xy * 0.035 / max(dmod * 0.25, 1.0), vec2<f32>(0.001), vec2<f32>(0.999));
-        radiance = textureSampleLevel(water_refl_tex, lin_clamp, ruv, 0.0).rgb;
+        // (not at Low water quality: the trace adds a third to the water's
+        // time there, 0.65 ms on an RTX 2070 at 1600 x 900, and Low is for
+        // the weakest GPUs)
+        if (water_fx_on(1u) && water_fx.counts.w > 0u) {
+            // Enhanced water's waves: each one looks along its own ray. By
+            // the waves' own slope, with a third of the ripples' on it: in
+            // full, neighbouring pixels looked at the sky, the shore and the
+            // next wave in turn, a grain over the whole sea. Far off, where
+            // a pixel spans the waves, it settles to their mean.
+            let far_off = smoothstep(0.15, 1.2, footprint);
+            // (the ripples much sooner: on a crest seen edge-on, two pixels side
+            // by side are on two ripples, and one took the sky, the other the
+            // pier over it, a speckle)
+            let ripple_off = smoothstep(0.02, 0.25, footprint);
+            let wave = -swell.gradient;
+            let ripple = n.xy / max(n.z, 0.2) - wave;
+            let tilt = wave * mix(1.0, 0.5, far_off) + ripple * mix(0.35, 0.08, ripple_off);
+            let ray = reflect(view_vec, normalize(vec3<f32>(tilt, 1.0)));
+            // What stands low over the sea is hidden from a tilted facet by
+            // the waves around it, all of it once its ray goes well down: it
+            // meets the next wave there. None of this without a slope, where
+            // every ray goes up.
+            let slope = length(tilt);
+            let hidden = (1.0 - smoothstep(-0.35 * slope - 0.05, 0.15 * slope, ray.z)) * (1.0 - far_off);
+            if (hidden < 1.0 && legacy_reflects) {
+                radiance = water_mirror(in.world_pos, normalize(vec3<f32>(ray.xy, max(ray.z, 0.001))));
+            }
+            // (the next wave's near face: mostly the water's own colour,
+            // with a little of the sky)
+            radiance = mix(radiance, mix(fb, frame.sky_horizon.rgb * 0.3, 0.25), hidden);
+        } else {
+            // the planar reflection stands for the sky and the probes:
+            // neither is read under it
+            let ruv = clamp(uv + n.xy * 0.035 / max(dmod * 0.25, 1.0), vec2<f32>(0.001), vec2<f32>(0.999));
+            radiance = textureSampleLevel(water_refl_tex, lin_clamp, ruv, 0.0).rgb;
+        }
     } else {
         radiance = sky_color(vec3<f32>(sky_dir.x, sky_dir.y, abs(sky_dir.z)));
         if (probes_on()) {
@@ -2382,7 +2542,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     // seen through the surface lies just under it, at the waves' surface
     // here, ripples and all
     if(water_fx.wet.w>0.0 && d0>0.0) {
-        color=water_meniscus(color,in.world_pos,uv,d0,footprint);
+        color=water_meniscus(color,in.world_pos,uv,d0);
     }
     color = rain_dull(color, rain.w);
     // waterF.glsl: frag_color = min(vec4(1), max(color, vec4(0))). The
@@ -2402,7 +2562,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // air fog (a mix to a fog colour) made that colour near white under
         // a hazy, bright classic sky. Through ll_haze, as the objects beside
         // it (hazeF.glsl's blend uses atten.r, ll_haze the whole atten:
-        // TASKS.md), with calcAtmosphericVars in hazeF's eye space
+        // the AV plan), with calcAtmosphericVars in hazeF's eye space
         // (ll_atmos_eye): in world space its glow put a second sun on the sea.
         color = ll_haze(color, ll_atmos_eye(in.world_pos - frame.camera_pos.xyz));
         // the weather's fog over the surface, once: what is seen through it
@@ -3035,8 +3195,7 @@ fn vs_water_crest_mist(@builtin(vertex_index) vertex: u32, @builtin(instance_ind
     let rough=sea.frame.w;
     let cap_start=water_cap_folds(sea).x;
     let toward=sea.wind.xy;
-    let along=vec2<f32>(dot(shown.xy,toward),dot(shown.xy,vec2<f32>(-toward.y,toward.x)));
-    let q=along-vec2<f32>(time*(0.3+0.04*sea.wind.z),0.0);
+    let q=water_wind_frame(sea,shown.xy)-vec2<f32>(water_wind_run(sea,0.3,0.04),0.0);
     let warp=vec2<f32>(water_fx_noise(q*0.045),water_fx_noise(q*0.045+vec2<f32>(3.1,8.7)))-0.5;
     let w=q+warp*vec2<f32>(10.0,6.0);
     let windpatch=0.65*water_fx_noise(w*vec2<f32>(0.11,0.19))+0.35*water_fx_noise(w*vec2<f32>(0.27,0.4)+vec2<f32>(9.0,2.0));
@@ -3459,6 +3618,12 @@ fn snowing() -> bool {
     return frame.rain_look.w > 0.25;
 }
 
+// Whether this frame draws the distant rain (`fs_rain_far`; renderer.rs
+// `frame_uniforms`, cam_right.w): not in a cut-out photo, nor without rain.
+fn rain_far_drawn() -> bool {
+    return frame.cam_right.w > 0.5;
+}
+
 // Whether any snow may show this frame: falling, or lying in the CPU's
 // model of it (renderer.rs `RainWet::advance`, frame.snow_cover.y). The
 // memory's texels hold at most `SNOW_PILE_MAX` times that (they melt as it
@@ -3580,7 +3745,8 @@ fn vs_rain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     // fades: right in front of the lens, and toward the box's faces
     let local = abs(pos - (cam + RAIN_BOX * vec3<f32>(0.0, 0.0, 0.15))) / (RAIN_BOX * 0.5);
     let edge = max(max(local.x, local.y), local.z);
-    var life = smoothstep(0.35, 1.6, dist) * (1.0 - smoothstep(0.62, 0.95, edge)) * pow(coverage, 0.6);
+    // and the whole box as the camera leaves my avatar's weather
+    var life = smoothstep(0.35, 1.6, dist) * (1.0 - smoothstep(0.62, 0.95, edge)) * pow(coverage, 0.6) * fall_seen();
 
     var out: RainOut;
     out.clip = world_clip(world);
@@ -4973,16 +5139,21 @@ fn sand_snakes(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     if (speed < 1.0 || n.z < 0.7) { return vec4<f32>(0.0); }
     let dist = distance(world, frame.camera_pos.xyz);
     if (dist > 40.0 || rain_sheltered(world + n * 0.05) > 0.5) { return vec4<f32>(0.0); }
-    let dir = w / speed;
-    let t = frame.camera_pos.w;
-    let along = dot(world.xy, dir);
-    let across = dot(world.xy, vec2<f32>(-dir.y, dir.x));
+    // (along the wind's steady way, not its gusts' swing, and turned with
+    // it about the camera, not the region's corner: either swept them from
+    // side to side; `frame.wind_frame`, types.rs WindFrame)
+    let fr = frame.wind_frame;
+    let dir = vec2<f32>(cos(fr.w), sin(fr.w));
+    let along = dot(world.xy, dir) + fr.x;
+    let across = dot(world.xy, vec2<f32>(-dir.y, dir.x)) + fr.y;
     // broad soft ribbons (half a metre across, a few metres long) drifting
     // downwind at about an eighth of the wind's speed, as the grains go
     // along the ground, their meanders fixed (no back and forth); faster or
-    // thinner ones raced and shimmered
+    // thinner ones raced and shimmered. As far as the wind has blown
+    // (`wind_frame.z`), not its speed now times the clock (each gust swept
+    // them away and back)
     let wave = across * 1.1 + 0.6 * sin(along * 0.25);
-    let flow = along * 0.18 - t * speed * 0.0225;
+    let flow = (along - fr.z) * 0.18;
     let a = snow_noise(vec2<f32>(flow, wave));
     let b = snow_noise(vec2<f32>(flow * 1.7 + 3.0, wave * 1.6 + 7.0));
     let wisp = smoothstep(0.55, 0.95, a * 0.75 + b * 0.25);
@@ -6090,18 +6261,7 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     // waves' faces risen over the still water too (the human, 2026-12-01)
     scene = min(scene, water_drawn_distance(uv, d));
     let behind = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
-    // only where the air along the view is open to the sky: under a roof
-    // (a big hall, a glass roof) there is none, through its windows there is.
-    // Open as soon as one point along it is (the most open of them): from
-    // under a porch or an awning the nearer points are covered while the
-    // view goes on out into the rain, and a mean of them dimmed the rain in
-    // the shape of the roof, like a shadow cast on it
-    var open = 0.0;
-    let reach = array<f32, 4>(12.0, 18.0, 26.0, 36.0);
-    for (var k = 0; k < 4; k++) {
-        if (reach[k] > scene) { break; }
-        open = max(open, 1.0 - rain_sheltered(cam + d * reach[k]));
-    }
+    let open = rain_far_open(cam, d, scene);
     if (open <= 0.01) { discard; }
 
     // the two anchors: cell centres of a grid, and of the same grid moved
@@ -6118,22 +6278,80 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     if (weight_a < 0.999) { lift += rain_far_streaks(anchor_b, d, scene, pixel, heavy) * (1.0 - weight_a); }
     lift *= horizon * open;
 
-    // the veil: drops too fine to see, more the farther the surface behind
-    // (smoothly: a step per layer drew an edge where one met the ground)
-    let veil_from = 22.0 / max(flat_len, 0.05);
+    // (the streaks, and the veil in `rain_veil`, faded with the drops as
+    // the camera leaves my avatar's weather)
+    let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) * fall_seen() + rain_veil(scene, flat_len, horizon * open);
+    if (a < 0.002) { discard; }
+    let rain = rain_far_colour(behind, cam + d * min(scene, 80.0));
+    return vec4<f32>(rain * a, a);
+}
+
+// How open to the sky the air is along the view `d` from `cam`, up to the
+// surface at `scene` m: under a roof (a big hall, a glass roof) there is
+// none, through its windows there is. Open as soon as one point along it is
+// (the most open of them): from under a porch or an awning the nearer points
+// are covered while the view goes on out into the rain, and a mean of them
+// dimmed the rain in the shape of the roof, like a shadow cast on it.
+fn rain_far_open(cam: vec3<f32>, d: vec3<f32>, scene: f32) -> f32 {
+    var open = 0.0;
+    let reach = array<f32, 4>(12.0, 18.0, 26.0, 36.0);
+    for (var k = 0; k < 4; k++) {
+        if (reach[k] > scene || open >= 1.0) { break; }
+        open = max(open, 1.0 - rain_sheltered(cam + d * reach[k]));
+    }
+    return open;
+}
+
+// The veil: drops too fine to see, more the farther the surface behind, at
+// `scene` m (smoothly: a step per layer drew an edge where one met the
+// ground). `flat_len`: the view's length on the ground; `seen`: how much of
+// the air the horizon and the cover leave. Faded with the drops as the
+// camera leaves my avatar's weather (`fall_seen`): kilometres up it laid a
+// grey band across the whole horizon.
+fn rain_veil(scene: f32, flat_len: f32, seen: f32) -> f32 {
+    let heavy = frame.rain.x;
+    let from_m = 22.0 / max(flat_len, 0.05);
     // snow hides the distance sooner, and whiter
     let snow = snowing();
-    let veil_reach = select(90.0, 55.0, snow);
-    let veil = (1.0 - exp(-max(scene - veil_from, 0.0) / veil_reach)) * 0.2 * horizon * open * select(1.0, 1.6, snow);
-    let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) + clamp(veil * heavy * heavy * 1.25, 0.0, select(0.25, 0.4, snow));
-    if (a < 0.002) { discard; }
-    // the rain's own colour: what is behind it lightened toward the sky,
-    // through the fog of where it is
-    let fog_at = cam + d * min(scene, 80.0);
+    let reach = select(90.0, 55.0, snow);
+    let veil = (1.0 - exp(-max(scene - from_m, 0.0) / reach)) * 0.2 * seen * select(1.0, 1.6, snow);
+    return clamp(veil * heavy * heavy * 1.25, 0.0, select(0.25, 0.4, snow)) * fall_seen();
+}
+
+// The distant rain's own colour: what is behind it lightened toward the sky,
+// through the fog of where it is (`fog_at`).
+fn rain_far_colour(behind: vec3<f32>, fog_at: vec3<f32>) -> vec3<f32> {
+    let snow = snowing();
     let toward = select(0.25, 0.7, snow);
     let light = select(1.12, 1.25, snow);
-    let rain = apply_fog(mix(behind, frame.sky_horizon.rgb, toward) * light, fog_at);
-    return vec4<f32>(rain * a, a);
+    return apply_fog(mix(behind, frame.sky_horizon.rgb, toward) * light, fog_at);
+}
+
+// The distant rain's veil over a blended face's colour `col` at `world`
+// (object.wgsl). The layers are drawn before the blended faces, which are
+// not in the depth they read (#6187): a far see-through tree or window stood
+// out clear from the veiled scene around it. It takes the veil of its own
+// distance, as `fs_rain_far` gives the solid scene; not the streaks, which
+// stay behind it.
+// Only in a frame that draws the distant rain (`rain_far_drawn`: not in a
+// cut-out photo, whose solid faces stay clear).
+fn rain_veiled(col: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    if (!rain_far_drawn() || in_reflection_pass() || camera_underwater()) { return col; }
+    let cam = frame.camera_pos.xyz;
+    let to = world - cam;
+    let dist = length(to);
+    // nearer than the veil starts anywhere (22 m along the ground)
+    if (dist < 22.0) { return col; }
+    let d = to / dist;
+    let horizon = 1.0 - smoothstep(0.2, 0.4, abs(d.z));
+    if (horizon <= 0.0) { return col; }
+    // the most it can be, fully open: light rain, or a face just past the
+    // veil's start, leaves before the shelter map's taps
+    let flat_len = length(d.xy);
+    if (rain_veil(dist, flat_len, horizon) < 0.002) { return col; }
+    let a = rain_veil(dist, flat_len, horizon * rain_far_open(cam, d, dist));
+    if (a < 0.002) { return col; }
+    return mix(col, rain_far_colour(col, cam + d * min(dist, 80.0)), a);
 }
 
 // ------------------------------------------------- deep snow's surface

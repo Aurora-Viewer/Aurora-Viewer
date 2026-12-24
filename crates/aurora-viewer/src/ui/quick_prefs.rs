@@ -3,6 +3,7 @@
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, name tag Z-offset)
 //   newview/quickprefs.cpp
 //     Copyright (C) 2011, WoLf Loonie @ Second Life
 //     Copyright (C) 2013, Zi Ree @ Second Life
@@ -119,7 +120,7 @@ impl Slot {
             Slot::PhysicsDetail => 0.0..=1.0,
             Slot::Lod => 0.5..=4.0,
             Slot::Avatars => 1.0..=100.0,
-            Slot::Bandwidth => 50.0..=f64::from(aurora_net::throttle::DEFAULT_KBPS),
+            Slot::Bandwidth => 50.0..=f64::from(aurora_net::throttle::MAX_SETTING_KBPS),
             Slot::TagOffset => f64::from(crate::settings::NAME_TAG_OFFSET_MIN)..=f64::from(crate::settings::NAME_TAG_OFFSET_MAX),
         }
     }

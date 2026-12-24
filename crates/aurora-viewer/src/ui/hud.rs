@@ -9,6 +9,9 @@
 //   newview/llviewerobject.h, newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2002-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by minerjr (FS:minerjr, floating text background) and
+//     Ansariel Hiller (FS:Ansariel, name tag typing and distance, name tag
+//     complexity and floating text fading)
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
 //   newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
@@ -312,6 +315,9 @@ pub struct PlateFrame<'a> {
 
 /// An object's floating text, as it will be painted.
 struct ObjectText {
+    /// Its object, which frame generation follows from frame to frame
+    /// (`aurora_render::world_label_of`).
+    id: uuid::Uuid,
     distance: f32,
     /// Where it stands in the world, for the scene to hide it.
     at: Vec3,
@@ -677,15 +683,19 @@ pub fn object_bubbles(
         .zip(lifts)
         .map(|((spot, foot, bubble), lift)| {
             let top = Pos2::new(foot.x, foot.y - lift - bubble.size.y);
-            (spot.highlighted, spot.distance, spot.at, top, bubble)
+            (spot.highlighted, spot.distance, spot.at, spot.id, top, bubble)
         })
         .collect();
     // far first; those over a highlighted text last, in front of the scene
     // as that text is (`draw`: no depth test while highlighted)
     bubbles.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
     let now_s = ctx.input(|i| i.time);
-    for (highlighted, _, at, top, bubble) in &bubbles {
-        aurora_render::world_label_at(ctx, (!highlighted).then_some(*at));
+    for (highlighted, _, at, speaker, top, bubble) in &bubbles {
+        if *highlighted {
+            aurora_render::world_label_at(ctx, None);
+        } else {
+            aurora_render::world_label_of(ctx, *at, &("object bubble", speaker));
+        }
         super::chat_bubbles::paint(&painter, p, bubble, *top, 1.0, settings.chat_bubble_opacity, plate, now_s);
     }
     aurora_render::world_label_at(ctx, None);
@@ -754,8 +764,10 @@ pub fn draw(
     // only the avatars and the objects with a text: a shop has thousands of
     // objects for a few dozen of these
     for (idx, o) in world.objects.avatars().chain(world.objects.texted()) {
+        // (AURORA_PROFILE: the avatars' turns and the texts' apart)
+        let _scope = crate::frame_profile::Scope::new(if o.is_avatar() { "tags_avatars" } else { "tags_texts" });
         // the animation editor's mirror of us has no name tag
-        if !label_visible(world, idx, &o.full_id) {
+        if !label_visible(world, idx, &o.full_id) || scene.hides_loading_label(world, idx) {
             continue;
         }
         if !o.is_avatar() && !world.rlva.hover_visible(o.full_id, scene.gpu.get(idx).is_some_and(|g| g.hud)) {
@@ -1013,6 +1025,7 @@ pub fn draw(
             let alpha = if highlighted { 255.0 } else { c[3] as f32 * fade };
             let background = floating_text_background(settings, highlighted, fade, c).filter(|_| !worn(world, idx));
             texts.push(ObjectText {
+                id: o.full_id,
                 distance: d,
                 at: anchor,
                 screen: sp,
@@ -1024,6 +1037,7 @@ pub fn draw(
         }
     }
     visibility.finish();
+    let mut ts = Instant::now();
     // the filtered texts of the objects gone are forgotten
     let cached = world.rlva.hover_texts.count();
     if cached > 256 && cached > 2 * world.objects.texted().count() {
@@ -1034,7 +1048,7 @@ pub fn draw(
     texts.sort_by(|a, b| b.distance.total_cmp(&a.distance));
     let (highlighted, texts): (Vec<_>, Vec<_>) = texts.into_iter().partition(|t| t.highlighted);
     for t in texts {
-        aurora_render::world_label_at(ctx, Some(t.at));
+        aurora_render::world_label_of(ctx, t.at, &("floating text", t.id));
         super::floating_text::paint(
             &painter,
             t.text,
@@ -1045,6 +1059,7 @@ pub fn draw(
             t.background,
         );
     }
+    ts = crate::frame_profile::step("tags_texts_paint", ts);
     // the classic tag is a small card of the theme
     let tag_radius = ctx.global_style().visuals.window_corner_radius;
     // far first so near tags draw on top
@@ -1054,8 +1069,12 @@ pub fn draw(
     // margins, as the plates (`Plates::size`)
     let k = crate::demo::tags::tag_size().unwrap_or(settings.name_tag_size) / 100.0;
     for (d, sp, lines, in_voice, progress, avatar, at, alpha, bubble) in tags {
-        // the scene hides what it has in front of this point
-        aurora_render::world_label_at(ctx, Some(at));
+        // the scene hides what it has in front of this point; frame
+        // generation follows the avatar's tag from frame to frame
+        match avatar {
+            Some(id) => aurora_render::world_label_of(ctx, at, &("name tag", id)),
+            None => aurora_render::world_label_at(ctx, Some(at)),
+        }
         let fade = (1.0 - (d - 40.0) / 24.0).clamp(0.35, 1.0) * alpha;
         let mut y = sp.y;
         // measure
@@ -1136,6 +1155,7 @@ pub fn draw(
             y += h;
         }
     }
+    ts = crate::frame_profile::step("tags_classic_paint", ts);
     if let Some(plates) = plates {
         plate_tags.sort_by(|a, b| b.distance.total_cmp(&a.distance));
         let fades: HashMap<uuid::Uuid, f32> = if plate_bubbles.is_empty() {
@@ -1156,10 +1176,12 @@ pub fn draw(
             })
         });
     }
+    crate::frame_profile::step("tags_plates_paint", ts);
     // what else is painted for the world (the tracking beacon) stands nowhere
     aurora_render::world_label_at(ctx, None);
     // the highlighted text, in front of the scene too (LLHUDText::render:
-    // no depth test while highlighted)
+    // no depth test while highlighted), timed with the other floating texts
+    let highlighted_paint = crate::frame_profile::Scope::new("tags_texts_paint");
     for t in highlighted {
         super::floating_text::paint(
             &painter,
@@ -1171,6 +1193,7 @@ pub fn draw(
             t.background,
         );
     }
+    drop(highlighted_paint);
     voice_tags.prune(now_s);
     name_tags
 }

@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+pub mod cores;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -228,6 +229,19 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
         CloseHandle(snapshot);
     }
     (out, process)
+}
+
+/// Cheap aggregate CPU counters, shared with the mesh scheduler.
+/// The per-thread probe is only needed for profiling.
+pub(crate) fn machine_times() -> Option<(u64, u64)> {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        system_times()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
 }
 
 /// The share of the machine's cores busy (all processes), from two

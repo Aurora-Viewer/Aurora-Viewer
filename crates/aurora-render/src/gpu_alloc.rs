@@ -33,6 +33,68 @@ pub fn try_buffer(device: &wgpu::Device, desc: &wgpu::BufferDescriptor) -> Resul
     refused(oom, invalid).map(|()| buffer)
 }
 
+/// Why [`try_made`] was refused.
+pub struct MadeRefused {
+    /// wgpu's reason, or `AURORA_GPU_OOM`'s.
+    pub reason: String,
+    /// The memory refused it, so it may be made later; otherwise the
+    /// device will never take it as it is ([`memory_refused`]).
+    pub memory: bool,
+    /// What the scopes caught, written as the device's handler writes it
+    /// ("wgpu error: …", the crash report's `GPU errors` row), for the
+    /// caller to log: a full memory refuses hundreds of the interface's
+    /// images in one frame, each error naming its own texture, which no
+    /// throttle keyed on the line would hold back (ui_textures.rs counts
+    /// them).
+    pub errors: Vec<String>,
+}
+
+/// What `make` asked of the device, or why it was refused: for objects a
+/// library makes itself, which cannot go through [`try_buffer`] or
+/// [`try_texture`] (egui-wgpu's texture of a whole image, ui_textures.rs).
+/// `bytes` is their size, for `AURORA_GPU_OOM` (nothing is made then).
+/// What the scopes caught is handed back unlogged ([`MadeRefused::errors`]).
+/// Its reason is the memory's when wgpu said so: the invalid view and bind
+/// group that follow a refused texture say less.
+pub fn try_made(device: &wgpu::Device, bytes: u64, make: impl FnOnce()) -> Result<(), MadeRefused> {
+    if let Some(reason) = injected_failure(bytes) {
+        return Err(MadeRefused {
+            reason,
+            memory: true,
+            errors: Vec::new(),
+        });
+    }
+    #[cfg(test)]
+    let test_refusal = tests::made_refused(bytes);
+    #[cfg(not(test))]
+    let test_refusal = None;
+    if let Some(refused) = test_refusal {
+        return Err(refused);
+    }
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    make();
+    let invalid = pollster::block_on(invalid.pop());
+    let oom = pollster::block_on(oom.pop());
+    note_if_memory(oom.as_ref(), invalid.as_ref());
+    made_refusal(oom.as_ref(), invalid.as_ref()).map_or(Ok(()), Err)
+}
+
+/// What [`try_made`]'s scopes caught, as its refusal.
+fn made_refusal(oom: Option<&wgpu::Error>, invalid: Option<&wgpu::Error>) -> Option<MadeRefused> {
+    let invalid_text = invalid.map(ToString::to_string);
+    let memory = memory_refused(oom.map(|_| ""), invalid_text.as_deref());
+    oom.or(invalid).map(|e| MadeRefused {
+        reason: reason(&e.to_string()),
+        memory,
+        errors: oom
+            .into_iter()
+            .chain(invalid)
+            .map(|e| format!("wgpu error: {}", crate::main_thread::error_text(e)))
+            .collect(),
+    })
+}
+
 /// An invalid buffer only shows when it is used: a clear of its first bytes
 /// is recorded into an encoder that is finished and dropped, never
 /// submitted (nothing reaches the GPU), for the error scope around it to
@@ -321,6 +383,14 @@ thread_local! {
 /// The [`scoped_apart`] this thread is inside, for the workers it starts.
 pub fn enclosing() -> Option<Arc<WorkerRefusals>> {
     ENCLOSING.with(|e| e.borrow().clone())
+}
+
+/// Whether this thread is inside a [`scoped`], [`scoped_apart`] or
+/// [`scoped_error`] (or a worker's [`on_worker`]): what the device refuses
+/// there goes to its scopes, not to the device's handler (device_lost.rs
+/// `submit_tracked`).
+pub fn in_scope() -> bool {
+    ENCLOSING.with(|e| e.borrow().is_some())
 }
 
 /// On a worker thread: `work` in scopes of its own when `parent` is a
@@ -958,8 +1028,68 @@ pub fn ahead_allowance(budget: u64, usage: u64) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static REFUSE_MADE: Cell<(usize, u64)> = const { Cell::new((0, 0)) };
+    }
+
+    /// The next `n` [`try_made`] of this thread for at least `bytes` are
+    /// refused as a full memory refuses them, with the two errors a refused
+    /// texture leaves (its own, and its view's), and nothing is made: the
+    /// memory's refusal without filling the card.
+    pub(crate) fn refuse_made(n: usize, bytes: u64) {
+        REFUSE_MADE.with(|c| c.set((n, bytes)));
+    }
+
+    /// How many of [`refuse_made`]'s refusals are left.
+    pub(crate) fn refusals_left() -> usize {
+        REFUSE_MADE.with(|c| c.get().0)
+    }
+
+    pub(super) fn made_refused(bytes: u64) -> Option<MadeRefused> {
+        REFUSE_MADE.with(|c| {
+            let (left, at_least) = c.get();
+            (left > 0 && bytes >= at_least).then(|| {
+                c.set((left - 1, at_least));
+                MadeRefused {
+                    reason: "Not enough memory left. (refuse_made)".to_owned(),
+                    memory: true,
+                    errors: vec!["wgpu error: out of memory".to_owned(), "wgpu error: invalid view".to_owned()],
+                }
+            })
+        })
+    }
+
+    #[test]
+    fn a_made_object_refused_says_why_and_hands_its_errors_back() {
+        let oom = wgpu::Error::OutOfMemory {
+            source: Box::new(std::io::Error::other("Not enough memory left.")),
+        };
+        let invalid = |what: &str| wgpu::Error::Validation {
+            source: Box::new(std::io::Error::other("unused")),
+            description: format!("Validation Error\n\nCaused by:\n  In Device::create_texture_view\n    {what}\n"),
+        };
+        let view = invalid("Texture with 'egui_texid_Managed(0)' label is invalid");
+        assert!(made_refusal(None, None).is_none());
+        // the memory's word first: the invalid view after it says less
+        let both = made_refusal(Some(&oom), Some(&view)).expect("refused");
+        assert_eq!((both.reason.as_str(), both.memory), ("Out of Memory", true));
+        assert_eq!(both.errors.len(), 2);
+        assert!(both.errors.iter().all(|e| e.starts_with("wgpu error: ")));
+        assert!(both.errors[0].contains("Not enough memory left."), "{:?}", both.errors);
+        assert!(both.errors[1].contains("label is invalid"));
+        // only the invalid object: the memory's, as a failed allocation shows
+        let alone = made_refusal(None, Some(&view)).expect("refused");
+        assert_eq!(alone.reason, "Texture with 'egui_texid_Managed(0)' label is invalid");
+        assert!(alone.memory);
+        // any other validation error: the device will never take it
+        let wide = made_refusal(None, Some(&invalid("Dimension X value 16385 exceeds the limit of 16384"))).expect("refused");
+        assert!(!wide.memory);
+        assert_eq!(wide.errors.len(), 1);
+    }
 
     #[test]
     fn a_renderer_refused_at_start_is_made_again_unless_the_device_was_lost() {
