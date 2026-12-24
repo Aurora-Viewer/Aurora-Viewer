@@ -54,12 +54,17 @@ fn avatar() -> Vec<Shape> {
     ]
 }
 
-/// For each pixel: whether it is on the floor, its facing, and the share of
-/// a puddle that the ground's shape lets stand there.
+/// The two ways the wet ground is drawn: with the G-buffer of the
+/// screen-space reflections (`fs_rain_wet_g`), and by the depth alone, the
+/// default (`fs_rain_wet`).
+const WAYS: [&str; 2] = ["with the G-buffer", "by the depth alone"];
+
+/// For each pixel: whether it is on the floor, its facing, and for each of
+/// `WAYS` the share of a puddle that the ground's shape lets stand there.
 struct Seen {
     floor: Vec<bool>,
     normal: Vec<Vec3>,
-    kept: Vec<f32>,
+    kept: [Vec<f32>; 2],
 }
 
 /// The floor and `shapes` from `from`, looking at `at`; `outline`: by the
@@ -155,14 +160,20 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
     let n = rain_oct_decode(textureLoad(rain_gbuf, vec2<i32>(id.xy), 0).xy);
     let level = min(rain_build_level(uv, world, n), n.z + 0.1);
     let area = rain_area_shape(uv, world);
-    // `flat_area` of `rain_wet_surface`
-    kept[id.y * u32(frame.screen.x) + id.x] = smoothstep(0.95, 0.98, area.z) * select(0.0, 1.0, area.w < 100.0)
-        * (1.0 - smoothstep(0.0, 0.02, area.w)) * smoothstep(0.985, 0.996, level);
+    // `flat_area` of `rain_wet_surface`, then by the depth alone (its
+    // `level_only`): nothing known of the build's level, the wetness by the
+    // area's facing
+    let flat_area = smoothstep(0.95, 0.98, area.z) * select(0.0, 1.0, area.w < 100.0) * (1.0 - smoothstep(0.0, 0.02, area.w));
+    let i = id.y * u32(frame.screen.x) + id.x;
+    kept[i] = flat_area * smoothstep(0.985, 0.996, level);
+    kept[i + arrayLength(&kept) / 2u] = flat_area * smoothstep(0.95, 0.985, area.z);
 }}"
     );
     // the rule tested is the one drawn
     assert!(env.contains("smoothstep(0.95, 0.98, area.z) * select(0.0, 1.0, smooth_area) * (1.0 - smoothstep(0.0, 0.02, area.w))"));
     assert!(env.contains("* smoothstep(0.985, 0.996, build_level);"));
+    assert!(env.contains("smoothstep(0.95, 0.985, area.z) * select(0.0, 1.0, smooth_area), level_only);"));
+    assert!(env.contains("rain_wet_surface(in.clip.xy, uv, world, n, 0.6, true, 1.0)"));
 
     let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
         label: Some("puddles"),
@@ -215,7 +226,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
         wgpu::util::TextureDataOrder::LayerMajor,
         bytemuck::cast_slice(&facings),
     );
-    let size = (count * 4) as u64;
+    let size = (count * 2 * 4) as u64;
     let kept = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("kept"),
         size,
@@ -262,6 +273,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
     read.map_async(wgpu::MapMode::Read, ..size, |_| {});
     device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
     let kept = crate::readback::f32s(&read.get_mapped_range(..size).expect("mapped"));
+    let kept = [kept[..count].to_vec(), kept[count..].to_vec()];
     Some(Seen { floor, normal, kept })
 }
 
@@ -291,8 +303,8 @@ fn a_puddle_goes_up_to_the_avatar_before_it_gpu() {
         ("above", Vec3::new(0.3, -2.4, 3.5), Vec3::new(0.0, 0.0, 1.2)),
         ("low", Vec3::new(0.3, -4.0, 1.9), Vec3::new(0.0, 0.0, 1.1)),
     ];
-    // (the dry pixels, and all, by the rule before)
-    let mut before = (0, 0);
+    // (for each way, the dry pixels, and all, by the rule before)
+    let mut before = [(0, 0); 2];
     for (name, from, at, outline) in views
         .iter()
         .flat_map(|&(name, from, at)| [(name, from, at, false), (name, from, at, true)])
@@ -309,34 +321,52 @@ fn a_puddle_goes_up_to_the_avatar_before_it_gpu() {
         let (far, against) = (grown(&stands, 25), grown(&stands, 2));
         let ring: Vec<usize> = (0..stands.len()).filter(|&i| seen.floor[i] && far[i] && !against[i]).collect();
         let around = ring.len();
-        let dry = ring.iter().filter(|&&i| seen.kept[i] < 0.9).count();
         assert!(around > 5_000, "{name}: {around} pixels of floor around the avatar");
-        if outline {
-            before = (before.0 + dry, before.1 + around);
-        } else {
-            assert!(dry * 1000 <= around, "{name}: {dry} dry pixels of {around} around the avatar");
+        for (way, kept) in seen.kept.iter().enumerate() {
+            let dry = ring.iter().filter(|&&i| kept[i] < 0.9).count();
+            if outline {
+                before[way] = (before[way].0 + dry, before[way].1 + around);
+            } else {
+                assert!(
+                    dry * 1000 <= around,
+                    "{name}, {}: {dry} dry pixels of {around} around the avatar",
+                    WAYS[way]
+                );
+            }
         }
     }
     // (these views do show the defect)
-    assert!(before.0 * 100 > before.1, "{before:?} by the rule before");
+    for (way, (dry, around)) in before.into_iter().enumerate() {
+        assert!(dry * 100 > around, "{}: {dry} of {around} by the rule before", WAYS[way]);
+    }
 }
 
 /// Water still runs off what is round: looking for the ground closer must
-/// not find it on a stone's top.
+/// not find it on a stone, whichever way the wet ground is drawn.
 #[test]
 fn no_puddle_stands_on_a_round_stone_gpu() {
     for radius in [0.1, 0.2, 0.35, 0.5] {
-        let stone = [Shape::Ball(Vec3::new(0.0, 0.0, radius * 0.4), radius)];
-        let Some(seen) = puddles(&stone, Vec3::new(0.3, -3.0, 2.3), Vec3::new(0.0, 0.0, 0.2), false) else {
-            eprintln!("skipped: no GPU adapter");
-            return;
-        };
-        let stone: Vec<f32> = (0..seen.kept.len())
-            .filter(|&i| !seen.floor[i] && seen.normal[i].z > 0.9)
-            .map(|i| seen.kept[i])
-            .collect();
-        assert!(stone.len() > 30, "{radius} m: {} pixels of its top", stone.len());
-        let wet = stone.iter().sum::<f32>() / stone.len() as f32;
-        assert!(wet < 0.01, "{radius} m: {:.1} % of its top under water", wet * 100.0);
+        for from in [Vec3::new(0.3, -3.0, 2.3), Vec3::new(0.3, -1.5, 1.6), Vec3::new(0.3, -4.0, 1.2)] {
+            let stone = [Shape::Ball(Vec3::new(0.0, 0.0, radius * 0.4), radius)];
+            let at = Vec3::new(0.0, 0.0, 0.2);
+            let (Some(now), Some(before)) = (puddles(&stone, from, at, false), puddles(&stone, from, at, true)) else {
+                eprintln!("skipped: no GPU adapter");
+                return;
+            };
+            let stone: Vec<usize> = (0..now.floor.len()).filter(|&i| !now.floor[i] && now.normal[i].z > 0.5).collect();
+            assert!(stone.len() > 30, "{radius} m: {} pixels of the stone", stone.len());
+            for (way, name) in WAYS.iter().enumerate() {
+                let wet = |seen: &Seen| stone.iter().filter(|&&i| seen.kept[way][i] > 0.05).count();
+                let (wet, was) = (wet(&now), wet(&before));
+                // (by the depth alone, a few pixels of a large stone's top
+                // seen from near pass for level ground, as before)
+                let most = if way == 0 { 0 } else { was };
+                assert!(
+                    wet <= most,
+                    "{radius} m from {from}, {name}: {wet} wet pixels of {}, {was} before",
+                    stone.len()
+                );
+            }
+        }
     }
 }

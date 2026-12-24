@@ -4585,7 +4585,8 @@ struct RainSides {
 // Where both are (the floor seen between an arm and the waist, or beside the
 // neck, over the shoulder and under the head), the ground is looked for
 // closer: without it the puddle stopped there, a dark outline around the
-// avatar. Not where both only drop: that is a bump, which water runs off.
+// avatar. Only between two things that rise from it: where a side drops,
+// the point may be on a stone's round top, which water runs off.
 // Closer, whole pixels: between two, the depth is a neighbour's, which
 // tilts so short a side.
 fn rain_sides(uv: vec2<f32>, world: vec3<f32>, n: vec3<f32>, r: f32, axis: vec2<f32>) -> RainSides {
@@ -4608,7 +4609,7 @@ fn rain_sides(uv: vec2<f32>, world: vec3<f32>, n: vec3<f32>, r: f32, axis: vec2<
             return RainSides(select(a, world * 2.0 - b, off_a), select(b, world * 2.0 - a, off_b), false);
         }
         reach = floor(reach * 0.5);
-        if (reach < 1.0 || max(a.z, b.z) <= world.z) { break; }
+        if (reach < 1.0 || min(a.z, b.z) <= world.z) { break; }
     }
     return RainSides(world, world, true);
 }
