@@ -51,8 +51,10 @@
 //!   exports none) is written only with an inventory item that lets it be
 //!   exported as a texture's does (a material has no upload comment) and
 //!   gives copy and modify rights, as the reference viewers ask to save an
-//!   object's material (`material_export_allowed`); each of its textures still needs its own right. The
-//!   blank material, the viewer's built-in default, needs none.
+//!   object's material (`material_export_allowed`), and from an object that
+//!   gives copy and modify itself (`BuildTool::object_gives_materials`);
+//!   each of its textures still needs its own right. The blank material, the
+//!   viewer's built-in default, needs no item.
 
 use crate::world::inventory::Inventory;
 use crate::world::inventory::actions::{ExportGrid, asset_export_allowed, material_export_allowed};

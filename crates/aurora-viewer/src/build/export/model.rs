@@ -8,6 +8,9 @@
 //     Copyright (C) 2013 Cinder Biscuits
 //     Authors: Cinder Biscuits
 //     originally LGPL 2.1 or later
+//   [Second Life viewer] newview/llface.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/llskinningutil.cpp
 //     Copyright (C) 2015, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -234,12 +237,17 @@ pub fn build(prims: &[SourcePrim], settings: &Settings) -> Model {
                 .extend((0..count).map(|i| face.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0])));
             let uv = |i: usize| face.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
             // a PBR face takes its material's own transforms, never the
-            // texture entry's repeats (LLViewerObject: a glTF face ignores
-            // its texture entry's mapping)
-            if settings.texture_params && face.pbr.is_none() {
+            // texture entry's repeats, but it is mapped from its position
+            // when it is planar (LLFace::getGeometryVolume)
+            if settings.texture_params {
                 out.uvs.extend((0..count).map(|i| {
                     let normal = face.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
-                    transform_tex_coord(uv(i), face.positions[i], normal, &face.te, prim.scale)
+                    let (position, te) = (face.positions[i], &face.te);
+                    if face.pbr.is_some() {
+                        generated_coord(uv(i), position, normal, te, prim.scale).to_array()
+                    } else {
+                        transform_tex_coord(uv(i), position, normal, te, prim.scale)
+                    }
                 }));
             } else {
                 out.uvs.extend((0..count).map(uv));
@@ -301,10 +309,9 @@ fn material(materials: &mut Vec<Material>, te: &TextureFace, pbr: &Option<Arc<Pb
     materials.len() - 1
 }
 
-/// transformTexCoord: the face's repeats, offset and rotation applied to
-/// its texture coordinates ("Apply texture params"), planar mapping
-/// computed from the position as the renderer does.
-pub fn transform_tex_coord(uv: [f32; 2], position: [f32; 3], normal: [f32; 3], te: &TextureFace, scale: Vec3) -> [f32; 2] {
+/// A vertex's texture coordinates before any repeats: its own, or planar
+/// mapping computed from the position as the renderer does.
+fn generated_coord(uv: [f32; 2], position: [f32; 3], normal: [f32; 3], te: &TextureFace, scale: Vec3) -> Vec2 {
     let mut coord = Vec2::from(uv);
     if te.planar() {
         let normal = Vec3::from(normal);
@@ -321,6 +328,13 @@ pub fn transform_tex_coord(uv: [f32; 2], position: [f32; 3], normal: [f32; 3], t
         coord.x = 1.0 + (binormal.dot(scaled) * 2.0 - 0.5);
         coord.y = -(tangent.dot(scaled) * 2.0 - 0.5);
     }
+    coord
+}
+
+/// transformTexCoord: the face's repeats, offset and rotation applied to
+/// its texture coordinates ("Apply texture params").
+pub fn transform_tex_coord(uv: [f32; 2], position: [f32; 3], normal: [f32; 3], te: &TextureFace, scale: Vec3) -> [f32; 2] {
+    let coord = generated_coord(uv, position, normal, te, scale);
     let (sin, cos) = te.rotation.sin_cos();
     let t = coord - Vec2::splat(0.5);
     [
@@ -602,5 +616,29 @@ mod tests {
         let u = 1.0 + (0.5 * 2.0 - 0.5);
         let v = -(-0.1 * 2.0 - 0.5);
         assert!((out[0] - u).abs() < 1e-6 && (out[1] - v).abs() < 1e-6, "{out:?}");
+
+        // a PBR face is planar too, without the texture entry's repeats
+        let te = TextureFace {
+            scale_s: 3.0,
+            offset_t: 0.25,
+            ..te
+        };
+        let mut face = quad(te);
+        face.pbr = Some(Arc::new(Pbr {
+            name: "Steel".to_owned(),
+            material: Default::default(),
+        }));
+        let (position, normal) = (face.positions[2], face.normals[2]);
+        let of = prim(Vec3::ZERO, vec![face]);
+        let once = TextureFace {
+            media_flags: 0b10,
+            ..Default::default()
+        };
+        let want = transform_tex_coord([0.0; 2], position, normal, &once, of.scale);
+        let got = build(&[of], &Settings::default()).prims[0].uvs[2];
+        assert!(
+            (got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6,
+            "{got:?}, {want:?}"
+        );
     }
 }

@@ -3,13 +3,13 @@
 //   llappearance/llavatarappearance.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   llprimitive/llgltfmaterial.cpp
+//   [Second Life viewer] llprimitive/llgltfmaterial.cpp
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   llprimitive/llmodel.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/llmaterialeditor.cpp
+//   [Second Life viewer] newview/llmaterialeditor.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/gltfscenemanager.cpp

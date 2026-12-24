@@ -823,15 +823,25 @@ impl App {
             }
         }
         // the PBR materials of the prims we may export, and the name each is
-        // written under when the rights let it be
+        // written under when the rights of its item and of a prim that has
+        // it let it be; a prim that does not give its materials (a creation
+        // of ours that came back restricted) keeps its texture and colour
         let mut materials: HashMap<Uuid, Option<String>> = HashMap::new();
         for selected in &allowed {
-            let Some(o) = self.world.objects.index_of(&selected.key).and_then(|i| self.world.objects.get(i)) else {
+            let index = self.world.objects.index_of(&selected.key);
+            let Some((i, o)) = index.and_then(|i| Some((i, self.world.objects.get(i)?))) else {
                 continue;
             };
+            let gives = self.build.object_gives_materials(&self.world, i);
+            if !gives {
+                drawn.remove(&selected.key);
+            }
             for (face, id) in &o.extra.render_materials {
                 if !id.is_nil() && usize::from(*face) < selected.face_count() {
-                    materials.entry(*id).or_insert_with(|| rights::material(&cx, *id));
+                    let name = materials.entry(*id).or_default();
+                    if gives && name.is_none() {
+                        *name = rights::material(&cx, *id);
+                    }
                 }
             }
         }
