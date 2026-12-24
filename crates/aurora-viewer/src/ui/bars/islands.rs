@@ -1846,7 +1846,7 @@ pub(crate) mod tests {
         panels.world_map = false;
         let status = status(false, false);
         let mut search = crate::ui::command_search::CommandSearch::default();
-        let field = egui::Id::new("chat field");
+        let field = egui::Id::unique("chat field");
         let mut draft = String::new();
         let query = egui::Event::Text(aurora_i18n::tr!("common-world-map").to_owned());
         let frames = [vec![], vec![], vec![], vec![query], vec![], vec![enter_key()], vec![], vec![]];

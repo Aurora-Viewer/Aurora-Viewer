@@ -851,7 +851,7 @@ fn popup_at_dyn(
 
 /// egui temp data: the last frame a menu row was clicked in.
 fn row_chosen_id() -> Id {
-    Id::new("aurora_menu_row_chosen")
+    Id::unique("aurora_menu_row_chosen")
 }
 
 /// A menu row, in a menu or one of its sub-menus, was clicked in this frame.
@@ -862,7 +862,7 @@ pub(crate) fn row_chosen(ctx: &egui::Context) -> bool {
 
 /// egui temp data: the last frame a menu of `popup_at` was drawn open in.
 fn menu_open_id() -> Id {
-    Id::new("aurora_menu_open")
+    Id::unique("aurora_menu_open")
 }
 
 /// A menu of `popup_at` (a right-click menu, the text field's, the mic
@@ -2600,7 +2600,7 @@ mod tests {
         let frame = |open: bool| {
             let mut open = open;
             let _ = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
-                let _ = popup_at(ui.ctx(), Id::new("menu"), egui::pos2(10.0, 10.0), &mut open, &p, |ui| {
+                let _ = popup_at(ui.ctx(), Id::unique("menu"), egui::pos2(10.0, 10.0), &mut open, &p, |ui| {
                     ui.label("row");
                 });
             }));
