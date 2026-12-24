@@ -512,8 +512,7 @@ impl App {
                 }
             }
             Action::Edit(ids) => {
-                self.area_search_select(&ids);
-                if !self.build.selection.is_empty() {
+                if self.select_objects(&ids) && !self.build.selection.is_empty() {
                     self.build.open_build(crate::build::Tool::Edit);
                     self.build.edit_mode = crate::build::EditMode::Move;
                 }
@@ -560,14 +559,28 @@ impl App {
         }
     }
 
-    fn area_search_select(&mut self, ids: &[Uuid]) {
+    /// Selects these objects for an action on them; false, with a notice,
+    /// while the build tools' Replace holds the selection: the action would
+    /// go to the object being replaced instead.
+    pub(super) fn select_objects(&mut self, ids: &[Uuid]) -> bool {
         let idxs: Vec<usize> = ids.iter().filter_map(|id| self.world.objects.index_of_uuid(id)).collect();
-        self.build.select_many(&mut self.world, &self.settings.build, &idxs);
+        let selected = self.build.select_many(&mut self.world, &self.settings.build, &idxs);
+        if !selected {
+            self.world.notifications.push(
+                crate::world::notifications::Kind::Alert,
+                aurora_i18n::tr!("replace-button"),
+                aurora_i18n::tr!("replace-holds-selection"),
+                crate::world::notifications::Data::None,
+            );
+        }
+        selected
     }
 
     /// Delete to the trash, confirmed: the objects of several rows together.
     pub(super) fn delete_objects(&mut self, ids: &[Uuid]) {
-        self.area_search_select(ids);
+        if !self.select_objects(ids) {
+            return;
+        }
         self.build.delete(&mut self.world);
         self.flush_build();
     }

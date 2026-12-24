@@ -2110,10 +2110,13 @@ impl BuildTool {
     /// Several objects selected at once, replacing the selection: the
     /// Area Search menu's selectObjectAndFamily on each row, the first one
     /// primary. Objects of another kind than the first (worn, HUD) are left
-    /// out, as LLSelectMgr keeps them in separate selections.
-    pub fn select_many(&mut self, world: &mut World, s: &BuildSettings, idxs: &[usize]) {
+    /// out, as LLSelectMgr keeps them in separate selections. False while
+    /// Replace holds the selection: it is still the object being replaced,
+    /// and what was asked for `idxs` must not be done to it.
+    #[must_use]
+    pub fn select_many(&mut self, world: &mut World, s: &BuildSettings, idxs: &[usize]) -> bool {
         if self.replacement_active() {
-            return;
+            return false;
         }
         self.deselect_all(world);
         self.selection_linked = s.edit_linked;
@@ -2125,6 +2128,9 @@ impl BuildTool {
             .filter_map(|&i| Self::unit_of(world, i, s.edit_linked))
             .filter(|u| seen.insert(*u))
             .collect();
+        for &unit in &units {
+            self.forget_face_picks(world, unit);
+        }
         for id in units
             .iter()
             .filter_map(|key| world.objects.index_of(key))
@@ -2137,6 +2143,17 @@ impl BuildTool {
             self.send(BuildCmd::Select { handle, local_ids: ids });
         }
         self.selection = units;
+        true
+    }
+
+    /// A unit comes in with all its faces: the picks its prims kept from
+    /// an earlier selection would narrow the texture edits unseen.
+    fn forget_face_picks(&mut self, world: &World, unit: ObjKey) {
+        for (idx, _) in highlighted_of(world, &[unit], self.selection_linked) {
+            if let Some(o) = world.objects.get(idx) {
+                self.faces.remove(&o.key);
+            }
+        }
     }
 
     /// Right click on an object: select it like a click while the menu is
@@ -2218,14 +2235,8 @@ impl BuildTool {
         if self.is_selected(&unit) {
             return;
         }
-        // A unit comes in with all its faces: the picks its prims kept from
-        // an earlier selection would narrow the texture edits unseen. The
-        // callers that pick faces do it after adding.
-        for (idx, _) in highlighted_of(world, &[unit], self.selection_linked) {
-            if let Some(o) = world.objects.get(idx) {
-                self.faces.remove(&o.key);
-            }
-        }
+        // (the callers that pick faces do it after adding)
+        self.forget_face_picks(world, unit);
         self.selection.insert(0, unit);
         if let Some(id) = world
             .objects

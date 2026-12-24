@@ -1848,7 +1848,7 @@ fn select_many_takes_each_linkset_once_in_one_message_and_leaves_attachments_out
         .0;
     tool.click_select(&mut world, &settings, Some(other), false);
     tool.out.clear();
-    tool.select_many(&mut world, &settings, &[child, other, root, attachment]);
+    assert!(tool.select_many(&mut world, &settings, &[child, other, root, attachment]));
     let keys = |idxs: &[usize]| idxs.iter().map(|&i| world.objects.get(i).unwrap().key).collect::<Vec<_>>();
     assert_eq!(
         tool.selection,
@@ -1867,6 +1867,31 @@ fn select_many_takes_each_linkset_once_in_one_message_and_leaves_attachments_out
     let mut sent = selects[0].clone();
     sent.sort_unstable();
     assert_eq!(sent, [950, 951, 99614]);
+}
+
+/// Area Search's Edit, Delete and Return go through it: the rows chosen, or
+/// nothing at all.
+#[test]
+fn select_many_takes_nothing_while_replace_holds_the_selection() {
+    let (mut world, mut tool, settings) = fixture();
+    let (edited, row) = (object(&world, 99610), object(&world, 99614));
+    let key = |world: &World, idx| world.objects.get(idx).unwrap().key;
+    tool.click_select(&mut world, &settings, Some(edited), false);
+    let target = world.objects.get(edited).unwrap().full_id;
+    tool.replacement.draft = Some(super::replace::Draft {
+        target,
+        number: 1,
+        source: None,
+        picking: false,
+    });
+    assert!(!tool.select_many(&mut world, &settings, &[row]));
+    assert_eq!(tool.selection, [key(&world, edited)], "still the object being replaced");
+    tool.cancel_replacement(&world);
+    // faces picked on the row earlier do not narrow what follows
+    tool.faces.insert(key(&world, row), vec![2]);
+    assert!(tool.select_many(&mut world, &settings, &[row]));
+    assert_eq!(tool.selection, [key(&world, row)]);
+    assert!(tool.faces.is_empty());
 }
 
 #[test]
@@ -1945,7 +1970,7 @@ fn select_only_my_objects_filters_clicks_lists_and_wheel_but_not_the_menu() {
     assert_eq!(selected(&tool), [mine_id]);
     click(&mut tool, &mut world, &mut settings, theirs, true);
     assert_eq!(selected(&tool), [mine_id], "Shift does not add it either");
-    tool.select_many(&mut world, &settings, &[theirs, mine]);
+    assert!(tool.select_many(&mut world, &settings, &[theirs, mine]));
     assert_eq!(selected(&tool), [mine_id], "Area Search keeps only our own");
     tool.deselect_all(&world);
     tool.cycle_under_cursor(&mut world, &settings, &[theirs, mine], -1);
@@ -2408,7 +2433,7 @@ fn a_rectangle_uses_ctrl_at_the_drag_threshold_to_keep_the_existing_selection() 
     };
     let plain = Mods::default();
     for (press, threshold) in [(plain, ctrl), (ctrl, plain)] {
-        tool.select_many(&mut world, &settings, &prims);
+        assert!(tool.select_many(&mut world, &settings, &prims));
         assert_eq!(selected(&tool), [99891, 99892, 99893]);
         tool.mouse_down(&mut world, &mut settings, None, None, None, (rect.min.x, rect.min.y), press);
         tool.update(&mut world, &settings, None, (rect.max.x, rect.max.y), false, threshold);
@@ -2431,7 +2456,7 @@ fn a_fast_ctrl_rectangle_uses_the_button_up_position() {
         ..Mods::default()
     };
     for partial_frame in [false, true] {
-        tool.select_many(&mut world, &settings, &prims);
+        assert!(tool.select_many(&mut world, &settings, &prims));
         tool.mouse_down(&mut world, &mut settings, None, None, None, (rect.min.x, rect.min.y), ctrl);
         if partial_frame {
             // The last frame drew only a strip above the middle prim.
@@ -2446,7 +2471,7 @@ fn a_fast_ctrl_rectangle_uses_the_button_up_position() {
 fn losing_capture_during_a_ctrl_rectangle_keeps_the_selection() {
     let (mut world, mut tool, mut settings) = fixture();
     let [left, middle, right] = three_prims_in_a_row(&mut world, &mut tool);
-    tool.select_many(&mut world, &settings, &[left, right]);
+    assert!(tool.select_many(&mut world, &settings, &[left, right]));
     tool.out.clear();
     let rect = screen_footprint(&tool, &world, left)
         .unwrap()

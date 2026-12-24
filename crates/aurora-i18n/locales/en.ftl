@@ -11210,6 +11210,7 @@ replace-volume-only = Choose a prim or mesh.
 replace-independent = The replacement must be one independent prim, with no links or seated avatars.
 replace-modify = The prims must be yours and modifiable, with no seated avatars.
 replace-same-region = The target and replacement must be in the same region and have the same owner.
+replace-holds-selection = Finish or cancel “Replace this prim” in the build tools first: it holds the selection. Nothing was done to the objects you chose.
 replace-missing = A part is no longer available. Reload the selection.
 replace-identity-lost = A part disappeared or changed region. Replacement has stopped; check the parts and script states before continuing.
 replace-pick-first = Choose the replacement prim first.
