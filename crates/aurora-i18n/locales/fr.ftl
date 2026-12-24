@@ -4514,6 +4514,7 @@ profile-viewer-delete-confirm = { $name } sera supprimé du dossier profiles des
 profile-viewer-delete-failed = Impossible de supprimer la trace : { $error }
 profile-viewer-status-cost = Cette vue coûte { $cost } par image
 profile-viewer-exported = SVG : { $file }
+profile-viewer-export-failed = Impossible d’enregistrer le SVG ({ $error }).
 profile-viewer-pie = Temps de frame par module
 profile-viewer-pie-graph = Temps de frame
 profile-viewer-files-none = Aucune trace enregistrée ne correspond

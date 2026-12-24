@@ -4508,6 +4508,7 @@ profile-viewer-delete-confirm = { $name } will be deleted from the logs' profile
 profile-viewer-delete-failed = Could not delete the trace: { $error }
 profile-viewer-status-cost = This view costs { $cost } per frame
 profile-viewer-exported = SVG: { $file }
+profile-viewer-export-failed = Could not save the SVG ({ $error }).
 profile-viewer-pie = Frame time by module
 profile-viewer-pie-graph = Frame time
 profile-viewer-files-none = No saved traces match

@@ -937,14 +937,22 @@ struct PlotKey {
 }
 
 /// A save dialog polling toward its answer: the pending future,
-/// the SVG it will write, and where to report the file name. Held
+/// the SVG it will write, and where to report the outcome. Held
 /// in the viewer state (not in a per-draw source), so the floater's
 /// dialog survives into the draws that poll it.
 type PendingDialog = (
     std::pin::Pin<Box<dyn std::future::Future<Output = Option<rfd::FileHandle>> + Send>>,
     String,
-    mpsc::Sender<String>,
+    mpsc::Sender<ExportOutcome>,
 );
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ExportOutcome {
+    Saved(String),
+    Failed(String),
+    Cancelled,
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct RecordingStatus {
@@ -1048,14 +1056,13 @@ pub struct ProfileViewerUi {
     /// The sidebar list's filter text (the resource monitor's
     /// table filter, copied): rows whose name contains it.
     files_filter: String,
-    /// An SVG export writing on its own thread, reporting the
-    /// file name it wrote (the resource monitor's report pattern).
-    export_rx: Option<mpsc::Receiver<String>>,
+    /// An SVG export waiting for the dialog or background writer.
+    export_rx: Option<mpsc::Receiver<ExportOutcome>>,
     /// The floater's save dialog, polling toward its answer across
     /// draws (see [`poll_export_dialog`]).
     export_dialog: Option<PendingDialog>,
-    /// The last SVG written, for the status detail.
-    exported: Option<String>,
+    /// The last SVG export outcome, for the window's feedback.
+    export_outcome: Option<ExportOutcome>,
     /// A sidebar scan in flight: raw (path, name, size) rows the
     /// scan thread reports; the row texts are made here on arrival.
     files_rx: Option<mpsc::Receiver<Vec<(PathBuf, String, u64)>>>,
@@ -1118,7 +1125,7 @@ impl Default for ProfileViewerUi {
             files_filter: String::new(),
             export_rx: None,
             export_dialog: None,
-            exported: None,
+            export_outcome: None,
             files_rx: None,
             loading: None,
             next_load: None,
@@ -1163,11 +1170,11 @@ trait ProfileSource {
     fn set_trace(&mut self, on: bool) -> Result<(), String>;
     /// Export the built SVG: ask where to save it (a native dialog,
     /// on whichever thread may show one) and write it off the
-    /// drawing path, reporting the file name through `done`. The
+    /// drawing path, reporting its outcome through `done`. The
     /// floater's async dialog future goes in `slot`, polled across
     /// draws by [`poll_export_dialog`]; the hosted window's dialog
     /// runs in the viewer process and leaves the slot alone.
-    fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>, slot: &mut Option<PendingDialog>);
+    fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<ExportOutcome>, slot: &mut Option<PendingDialog>);
 }
 
 /// The in-viewer floater's source: the frame thread's own recording.
@@ -1205,7 +1212,7 @@ impl ProfileSource for LocalSource<'_> {
         }
     }
 
-    fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>, slot: &mut Option<PendingDialog>) {
+    fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<ExportOutcome>, slot: &mut Option<PendingDialog>) {
         // the platform-appropriate async dialog: rfd's sync
         // save_file dispatches to the main thread and runs modal
         // there on macOS (and blocks its thread elsewhere), so
@@ -1219,19 +1226,19 @@ impl ProfileSource for LocalSource<'_> {
     }
 }
 
-/// Write an exported SVG on its own thread, reporting the file
-/// name through `done` (a failed write only logs).
-fn spawn_svg_write(path: PathBuf, svg: String, done: mpsc::Sender<String>) {
-    std::thread::spawn(move || match std::fs::write(&path, svg) {
-        Ok(()) => {
-            let _ = done.send(
-                path.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string()),
-            );
+/// Publish the complete SVG before reporting a save.
+fn write_svg(path: &Path, svg: &str) -> ExportOutcome {
+    match crate::atomic_file::write(path, svg.as_bytes()) {
+        Ok(()) => ExportOutcome::Saved(
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string()),
+        ),
+        Err(e) => {
+            log::warn!("profile viewer: exporting SVG to {} failed: {e}", path.display());
+            ExportOutcome::Failed(e.to_string())
         }
-        Err(e) => log::warn!("profile viewer: exporting SVG to {} failed: {e}", path.display()),
-    });
+    }
 }
 
 /// Poll the floater's save dialog toward its answer (once per
@@ -1248,29 +1255,31 @@ fn poll_export_dialog(slot: &mut Option<PendingDialog>) -> bool {
             *slot = Some((future, svg, done));
             true
         }
-        std::task::Poll::Ready(None) => false,
+        std::task::Poll::Ready(None) => {
+            let _ = done.send(ExportOutcome::Cancelled);
+            false
+        }
         std::task::Poll::Ready(Some(handle)) => {
-            spawn_svg_write(handle.path().to_path_buf(), svg, done);
+            let path = handle.path().to_path_buf();
+            std::thread::spawn(move || {
+                let _ = done.send(write_svg(&path, &svg));
+            });
             false
         }
     }
 }
 
-/// Ask where to save `svg` and write it on its own thread, reporting
-/// the file name through `done` (dropped without a report when the
-/// dialog is cancelled or the write fails). Runs on the caller's
-/// thread: the frame thread in the floater, the same in the hosted
-/// window (its thread may not show the dialog).
-fn write_svg_with_dialog(svg: String, suggested: String, done: mpsc::Sender<String>) {
+/// Ask where to save a hosted export and write it on the caller's worker thread.
+fn write_svg_with_dialog(svg: String, suggested: String) -> ExportOutcome {
     let Some(path) = rfd::FileDialog::new()
         .set_title(aurora_i18n::tr!("profile-viewer-export-svg"))
         .set_file_name(suggested)
         .add_filter("SVG", &["svg"])
         .save_file()
     else {
-        return;
+        return ExportOutcome::Cancelled;
     };
-    spawn_svg_write(path, svg, done);
+    write_svg(&path, &svg)
 }
 
 /// A recording switch just flipped: a new recording's coordinates
@@ -1821,8 +1830,7 @@ fn column(ui: &mut egui::Ui, salt: &str, rect: Rect, margin: egui::Margin, body:
 /// Export the shown window as SVG: build it here (the cache is
 /// back in the state for the footer), then hand it to the source,
 /// which asks where to save it and writes it off the drawing path,
-/// reporting the file name back for the status detail (the resource
-/// monitor's report pattern: its `exported` name in the status bar).
+/// reporting the outcome back to the window.
 fn export_svg(state: &mut ProfileViewerUi, p: &Palette, source: &mut dyn ProfileSource) {
     let Some(cache) = state.cache.as_ref() else {
         return;
@@ -1841,9 +1849,9 @@ fn export_svg(state: &mut ProfileViewerUi, p: &Palette, source: &mut dyn Profile
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::channel();
     state.export_rx = Some(rx);
-    state.exported = None;
+    state.export_outcome = None;
     source.export_svg(svg, format!("aurora-profile-{secs}.svg"), tx, &mut state.export_dialog);
 }
 
@@ -1938,9 +1946,17 @@ fn footer_row(
             {
                 fit_view(state);
             }
-            if crate::ui::widgets::action_button(ui, p, "file-download-filled", "", ActionKind::Flat, size)
-                .on_hover_text(aurora_i18n::tr!("profile-viewer-export-svg"))
-                .clicked()
+            if crate::ui::widgets::action_button_if(
+                ui,
+                p,
+                "file-download-filled",
+                "",
+                ActionKind::Flat,
+                size,
+                state.cache.is_some() && state.export_rx.is_none(),
+            )
+            .on_hover_text(aurora_i18n::tr!("profile-viewer-export-svg"))
+            .clicked()
             {
                 export_svg(state, p, source);
             }
@@ -2167,15 +2183,18 @@ fn body(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, source: &mu
     }
     if let Some(rx) = state.export_rx.as_ref() {
         match rx.try_recv() {
-            Ok(file) => {
-                state.exported = Some(file);
+            Ok(outcome) => {
+                state.export_outcome = Some(outcome);
                 state.export_rx = None;
             }
-            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(Duration::from_millis(100)),
             Err(mpsc::TryRecvError::Disconnected) => {
                 state.export_rx = None;
             }
         }
+    }
+    if let Some(ExportOutcome::Failed(error)) = &state.export_outcome {
+        ui.colored_label(p.rose, aurora_i18n::tr!("profile-viewer-export-failed", error = error.as_str()));
     }
     if state.sidebar_open && refresh_files(state) {
         ui.ctx().request_repaint();
@@ -2347,7 +2366,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, source: &mu
                 detail.push('\n');
                 detail.push_str(&aurora_i18n::tr!("profile-viewer-status-cost", cost = cost.as_str()));
             }
-            if let Some(file) = &state.exported {
+            if let Some(ExportOutcome::Saved(file)) = &state.export_outcome {
                 detail.push('\n');
                 detail.push_str(&aurora_i18n::tr!("profile-viewer-exported", file = file.as_str()));
             }
@@ -3288,19 +3307,20 @@ use std::sync::Mutex;
 /// One pipe end, line-buffered JSON both ways.
 type PipeWriter = Arc<Mutex<BufWriter<Box<dyn Write + Send>>>>;
 
-fn write_line<T: Serialize>(writer: &PipeWriter, msg: &T) {
-    let line = match serde_json::to_string(msg) {
-        Ok(line) => line,
-        Err(e) => {
-            log::warn!("profile viewer: could not encode a window message ({e})");
-            return;
-        }
-    };
-    if let Ok(mut lock) = writer.lock() {
-        let _ = lock.write_all(line.as_bytes());
-        let _ = lock.write_all(b"\n");
-        let _ = lock.flush();
+fn write_line<T: Serialize>(writer: &PipeWriter, msg: &T) -> std::io::Result<()> {
+    let result = (|| {
+        let line = serde_json::to_string(msg)?;
+        let mut lock = writer
+            .lock()
+            .map_err(|_| std::io::Error::other("profile window pipe lock poisoned"))?;
+        lock.write_all(line.as_bytes())?;
+        lock.write_all(b"\n")?;
+        lock.flush()
+    })();
+    if let Err(e) = &result {
+        log::warn!("profile viewer: could not send a window message ({e})");
     }
+    result
 }
 
 /// One laid slice on the wire.
@@ -3526,11 +3546,10 @@ enum WireFromParent {
     },
     /// Close the window (its panel was toggled off).
     Close,
-    /// An export finished: the file name for the status detail
-    /// (empty when the dialog was cancelled), for the export `id`.
+    /// The outcome for export `id`, including cancellation and write errors.
     ExportDone {
         id: u64,
-        name: String,
+        outcome: ExportOutcome,
     },
     FetchReply {
         id: u64,
@@ -3633,9 +3652,9 @@ struct RemoteSource {
     /// is false only until the first push lands.
     current_epoch_key: Option<String>,
     status_known: bool,
-    /// Exports awaiting their file name, by id (they can settle
+    /// Exports awaiting their outcome, by id (they can settle
     /// out of order on the viewer's own threads).
-    pending_exports: VecDeque<(u64, mpsc::Sender<String>)>,
+    pending_exports: VecDeque<(u64, mpsc::Sender<ExportOutcome>)>,
     next_export_id: u64,
 }
 
@@ -3671,7 +3690,7 @@ impl RemoteSource {
     }
 
     fn send(&self, msg: &WireFromChild) {
-        write_line(&self.writer, msg);
+        let _ = write_line(&self.writer, msg);
     }
 
     /// Start a snapshot fetch on its own thread: the thread
@@ -3689,7 +3708,7 @@ impl RemoteSource {
         let writer = self.writer.clone();
         let spawned = std::thread::Builder::new().name("aurora-profile-fetch".into()).spawn(move || {
             let started = Instant::now();
-            write_line(
+            let _ = write_line(
                 &writer,
                 &WireFromChild::Fetch {
                     id,
@@ -3877,18 +3896,13 @@ impl RemoteSource {
         }
     }
 
-    /// An export finished in the viewer process: forward its file
-    /// name (an empty one is a cancelled dialog, reported as
-    /// nothing).
-    fn forward_export(&mut self, id: u64, name: String) {
+    /// Forward a hosted export's outcome to the requesting window.
+    fn forward_export(&mut self, id: u64, outcome: ExportOutcome) {
         let Some(pos) = self.pending_exports.iter().position(|(pending, _)| *pending == id) else {
             return;
         };
         let (_, done) = self.pending_exports.remove(pos).expect("position checked above");
-        if name.is_empty() {
-            return;
-        }
-        let _ = done.send(name);
+        let _ = done.send(outcome);
     }
 }
 
@@ -3942,13 +3956,17 @@ impl ProfileSource for RemoteSource {
         Ok(())
     }
 
-    fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>, _slot: &mut Option<PendingDialog>) {
+    fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<ExportOutcome>, _slot: &mut Option<PendingDialog>) {
         // the dialog runs in the viewer process (see the host's
         // export arm); the slot is the floater's alone
         let id = self.next_export_id;
         self.next_export_id += 1;
-        self.pending_exports.push_back((id, done));
-        self.send(&WireFromChild::Export { id, svg, suggested });
+        match write_line(&self.writer, &WireFromChild::Export { id, svg, suggested }) {
+            Ok(()) => self.pending_exports.push_back((id, done)),
+            Err(e) => {
+                let _ = done.send(ExportOutcome::Failed(e.to_string()));
+            }
+        }
     }
 }
 
@@ -4337,17 +4355,13 @@ impl ProfileHost {
                     // the dialog and its write run on their own
                     // thread, never on this frame thread: a save
                     // dialog standing open must not freeze the
-                    // viewer behind it. The file name it reports
+                    // viewer behind it. The outcome it reports
                     // is forwarded over the pipe for the window's
                     // status detail.
-                    let (done_tx, done_rx) = mpsc::channel::<String>();
-                    std::thread::spawn(move || {
-                        write_svg_with_dialog(svg, suggested, done_tx);
-                    });
                     if let Some(writer) = self.writer.clone() {
                         std::thread::spawn(move || {
-                            let name = done_rx.recv().unwrap_or_default();
-                            let _ = writer.send(WireFromParent::ExportDone { id, name });
+                            let outcome = write_svg_with_dialog(svg, suggested);
+                            let _ = writer.send(WireFromParent::ExportDone { id, outcome });
                         });
                     }
                 }
@@ -4601,8 +4615,8 @@ impl ProfileWindowApp {
                     self.deliberate_close = true;
                     exit = true;
                 }
-                WireFromParent::ExportDone { id, name } => {
-                    self.source.forward_export(id, name);
+                WireFromParent::ExportDone { id, outcome } => {
+                    self.source.forward_export(id, outcome);
                     repaint = true;
                 }
                 WireFromParent::RecordingError { error } => {
@@ -5311,6 +5325,25 @@ mod tests {
     }
 
     #[test]
+    fn svg_export_replaces_a_file_and_reports_a_refused_destination() {
+        let dir = std::env::temp_dir().join(format!("aurora-profile-svg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("capture.svg");
+        std::fs::write(&path, "previous export").unwrap();
+        assert_eq!(write_svg(&path, "<svg/>"), ExportOutcome::Saved("capture.svg".into()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "<svg/>");
+
+        let occupied = dir.join("occupied.svg");
+        std::fs::create_dir(&occupied).unwrap();
+        let existing = occupied.join("keep.svg");
+        std::fs::write(&existing, "keep me").unwrap();
+        assert!(matches!(write_svg(&occupied, "<svg/>"), ExportOutcome::Failed(error) if !error.is_empty()));
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "keep me");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "temporary export cleaned up");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_saved_trace_parses_its_shown_slices() {
         let json = r#"{"traceEvents":[
             {"name":"main","cat":"__metadata","ph":"M","ts":0,"pid":0,"tid":1,"args":{"name":"main"}},
@@ -5477,18 +5510,24 @@ mod tests {
         assert!(source.snapshot(1_000_000).is_none());
         assert_eq!(source.ui_perf_ms(), Some(0.5));
         // an export waits for its reply, then reports the file name
-        let (done_tx, done_rx) = mpsc::channel::<String>();
+        let (done_tx, done_rx) = mpsc::channel();
         source.export_svg("<svg/>".to_owned(), "x.svg".to_owned(), done_tx, &mut None);
         assert_eq!(source.pending_exports.len(), 1);
         let first_id = source.pending_exports[0].0;
-        source.forward_export(first_id, "done.svg".to_owned());
-        assert_eq!(done_rx.try_recv(), Ok("done.svg".to_owned()));
-        // a cancelled dialog (an empty name) reports nothing
-        let (done_tx, _done_rx) = mpsc::channel::<String>();
+        source.forward_export(first_id, ExportOutcome::Saved("done.svg".into()));
+        assert_eq!(done_rx.try_recv(), Ok(ExportOutcome::Saved("done.svg".into())));
+        // cancellation and write failure reach their own request channels
+        let (done_tx, cancelled_rx) = mpsc::channel();
         source.export_svg("<svg/>".to_owned(), "x.svg".to_owned(), done_tx, &mut None);
         let second_id = source.pending_exports[0].0;
         assert_ne!(second_id, first_id);
-        source.forward_export(second_id, String::new());
+        let (done_tx, failed_rx) = mpsc::channel();
+        source.export_svg("<svg/>".to_owned(), "y.svg".to_owned(), done_tx, &mut None);
+        let third_id = source.pending_exports[1].0;
+        source.forward_export(third_id, ExportOutcome::Failed("disk full".into()));
+        source.forward_export(second_id, ExportOutcome::Cancelled);
+        assert_eq!(cancelled_rx.try_recv(), Ok(ExportOutcome::Cancelled));
+        assert_eq!(failed_rx.try_recv(), Ok(ExportOutcome::Failed("disk full".into())));
         assert!(source.pending_exports.is_empty());
         // synthetic versions: the same key, the same version; a new
         // key, a new version

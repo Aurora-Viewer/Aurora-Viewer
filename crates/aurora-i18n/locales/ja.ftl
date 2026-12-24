@@ -4420,6 +4420,7 @@ profile-viewer-delete-confirm = { $name } はログの profiles フォルダー�
 profile-viewer-delete-failed = トレースを削除できませんでした: { $error }
 profile-viewer-status-cost = このビューはフレームあたり { $cost } かかります
 profile-viewer-exported = SVG: { $file }
+profile-viewer-export-failed = SVG を保存できませんでした（{ $error }）。
 profile-viewer-pie = モジュール別のフレーム時間
 profile-viewer-pie-graph = フレーム時間
 profile-viewer-files-none = 一致する保存済みトレースはありません
