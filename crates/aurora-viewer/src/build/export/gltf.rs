@@ -50,8 +50,11 @@
 //!   asset's inverse bind matrices, its vertices placed by its bind shape
 //!   matrix (the bind pose of LLSkinningUtil, `inverse_bind × bind_shape`:
 //!   glTF has no bind shape), and each vertex's joints and weights. Every
-//!   skin also lists the file's other joints, so the tools build one
-//!   armature from mPelvis. The mesh is written in its bind pose.
+//!   skin also lists its skeleton's other joints, so the tools build one
+//!   armature from mPelvis. The mesh is written in its bind pose, where the
+//!   skeleton has it: the object's place in the region is not the rig's.
+//!   Two meshes that bind the same joint differently cannot both rest on one
+//!   skeleton: the second gets one of its own (`rigs`).
 
 use super::model::Model;
 use super::{Settings, TextureFiles};
@@ -167,7 +170,7 @@ fn written_bind(skeleton: &Skeleton, name: &str, inverse: glam::Mat4) -> glam::M
 /// The joint nodes of the rigged meshes' skins, under the root (node 0):
 /// each joint they name and its parents up to mPelvis, in the skeleton's
 /// tree. A joint a mesh weights stands at its bind transform, the inverse
-/// of the mesh's inverse bind matrix (the first mesh that names it), so
+/// of the mesh's inverse bind matrix (`rigs`: the same for each mesh), so
 /// every tool shows the mesh in its bind pose: a body kit bound in an
 /// A-pose stays in it (on the default T-pose skeleton its arms were pulled
 /// 45° away). A parent no mesh weights stands at its default place
@@ -182,6 +185,52 @@ struct Joints {
     /// The skeleton's joint nodes in order, each with its rest transform in
     /// the grid's frame (the root's turn to Y up left out).
     rest: Vec<(usize, glam::Mat4)>,
+}
+
+/// How far apart two binds of a joint may be and still be the same: a
+/// millimetre, and a turn or a scale that moves a point as little at a metre.
+const SAME_BIND: f32 = 1e-3;
+
+/// Whether a mesh bound to a joint at `b` may use the joint placed at `a`:
+/// whether it keeps its shape at rest, where the file moves its points by
+/// the joint, then by the inverse of their own bind. (Compared as they are,
+/// a joint bound very small would pass for one half its size.)
+fn same_bind(a: glam::Mat4, b: glam::Mat4) -> bool {
+    (a * b.inverse()).abs_diff_eq(glam::Mat4::IDENTITY, SAME_BIND)
+}
+
+/// The skins (their places in `skins`) that share a skeleton: those that bind
+/// every joint they have in common at the same place. One for the parts of a
+/// body kit; a mesh bound in another pose has its own, or it would show
+/// deformed at rest.
+fn rigs(skeleton: &Skeleton, skins: &[&SkinInfo]) -> Vec<Vec<usize>> {
+    let mut rigs: Vec<(Vec<usize>, HashMap<String, glam::Mat4>)> = Vec::new();
+    for (i, skin) in skins.iter().enumerate() {
+        let mut binds: HashMap<String, glam::Mat4> = HashMap::new();
+        for (name, inverse) in skin.joint_names.iter().zip(&skin.inverse_bind) {
+            let bind = written_bind(skeleton, name, *inverse).inverse();
+            if bind.is_finite() {
+                // (a name and its alias are one joint)
+                let joint = skeleton.find(name).map_or(name, |j| &skeleton.joints[j].name);
+                binds.entry(joint.clone()).or_insert(bind);
+            }
+        }
+        let agrees = |rig: &HashMap<String, glam::Mat4>| {
+            binds
+                .iter()
+                .all(|(joint, bind)| rig.get(joint).is_none_or(|b| same_bind(*b, *bind)))
+        };
+        match rigs.iter_mut().find(|(_, rig)| agrees(rig)) {
+            Some((members, rig)) => {
+                members.push(i);
+                for (joint, bind) in binds {
+                    rig.entry(joint).or_insert(bind);
+                }
+            }
+            None => rigs.push((vec![i], binds)),
+        }
+    }
+    rigs.into_iter().map(|(members, _)| members).collect()
 }
 
 fn joint_nodes(skeleton: &Skeleton, skins: &[&SkinInfo], nodes: &mut Vec<Value>) -> Joints {
@@ -263,8 +312,15 @@ fn joint_nodes(skeleton: &Skeleton, skins: &[&SkinInfo], nodes: &mut Vec<Value>)
 }
 
 /// The `.glb` bytes. `images` holds the textures fetched for the file;
-/// those missing (not allowed, or not arrived) leave the colour alone.
-pub fn write_glb(model: &Model, textures: &TextureFiles, images: &HashMap<Uuid, Embedded>, settings: &Settings, tool: &str) -> Vec<u8> {
+/// those missing (not allowed, or not arrived) leave the colour alone. An
+/// error when the file is too long for the format (4 GiB).
+pub fn write_glb(
+    model: &Model,
+    textures: &TextureFiles,
+    images: &HashMap<Uuid, Embedded>,
+    settings: &Settings,
+    tool: &str,
+) -> std::io::Result<Vec<u8>> {
     let mut buffer = Buffer::default();
     let mut accessors: Vec<Value> = Vec::new();
     let mut accessor = |buffer: &mut Buffer, data: &[u8], target: Option<u32>, value: Value| {
@@ -461,59 +517,66 @@ pub fn write_glb(model: &Model, textures: &TextureFiles, images: &HashMap<Uuid, 
     }
 
     // Each skin: the joints it weights, with the asset's bind pose, then
-    // every other joint of the file's skeleton, with the inverse of its rest
+    // every other joint of its skeleton, with the inverse of its rest
     // transform (no vertex follows them): one armature from mPelvis for all
-    // the rigged meshes in tools that build one per skin root (Blender).
-    let mut gltf_skins: Vec<Value> = Vec::new();
+    // the meshes of a rig in tools that build one per skin root (Blender).
+    let mut gltf_skins: Vec<Value> = vec![Value::Null; skins.len()];
     if let Some(skeleton) = skeleton.filter(|_| !skins.is_empty()) {
-        let joints = joint_nodes(skeleton, &skins, &mut nodes);
-        for skin in &skins {
-            let mut list: Vec<usize> = Vec::new();
-            let mut bind: Vec<[f32; 16]> = Vec::new();
-            for (name, inverse) in skin.joint_names.iter().zip(&skin.inverse_bind) {
-                // (joint_nodes made one for every skin name; a name it ever
-                // misses gets a node of its own rather than a panic that
-                // would stop the export, under the root so that it stays in
-                // the scene's tree)
-                let mut node = match joints.by_name.get(name) {
-                    Some(&node) => node,
-                    None => {
-                        nodes.push(json!({ "name": name }));
-                        let own = nodes.len() - 1;
-                        if let Some(children) = nodes[0]["children"].as_array_mut() {
-                            children.push(json!(own));
+        for rig in rigs(skeleton, &skins) {
+            let members: Vec<&SkinInfo> = rig.iter().map(|&i| skins[i]).collect();
+            let joints = joint_nodes(skeleton, &members, &mut nodes);
+            for (&at, skin) in rig.iter().zip(&members) {
+                let mut list: Vec<usize> = Vec::new();
+                let mut bind: Vec<[f32; 16]> = Vec::new();
+                for (name, inverse) in skin.joint_names.iter().zip(&skin.inverse_bind) {
+                    // (joint_nodes made one for every skin name; a name it ever
+                    // misses gets a node of its own rather than a panic that
+                    // would stop the export, under the root so that it stays in
+                    // the scene's tree)
+                    let mut node = match joints.by_name.get(name) {
+                        Some(&node) => node,
+                        None => {
+                            nodes.push(json!({ "name": name }));
+                            let own = nodes.len() - 1;
+                            if let Some(children) = nodes[0]["children"].as_array_mut() {
+                                children.push(json!(own));
+                            }
+                            own
                         }
-                        own
+                    };
+                    let inverse = written_bind(skeleton, name, *inverse);
+                    if let Some(first) = list.iter().position(|n| *n == node) {
+                        // a name and its alias both listed: glTF wants each joint
+                        // once, so the second gets a node of its own on the first,
+                        // at its own bind
+                        let local = glam::Mat4::from_cols_array(&bind[first]) * inverse.inverse();
+                        let local = if local.is_finite() { local } else { glam::Mat4::IDENTITY };
+                        nodes.push(json!({ "name": name, "matrix": local.to_cols_array() }));
+                        let own = nodes.len() - 1;
+                        if let Some(children) = nodes[node]["children"].as_array_mut() {
+                            children.push(json!(own));
+                        } else {
+                            nodes[node]["children"] = json!([own]);
+                        }
+                        node = own;
                     }
-                };
-                if list.contains(&node) {
-                    // a name and its alias both listed: glTF wants each joint
-                    // once, so the second gets a node of its own on the first
-                    nodes.push(json!({ "name": name }));
-                    let own = nodes.len() - 1;
-                    if let Some(children) = nodes[node]["children"].as_array_mut() {
-                        children.push(json!(own));
-                    } else {
-                        nodes[node]["children"] = json!([own]);
+                    list.push(node);
+                    bind.push(inverse.to_cols_array());
+                }
+                for (node, rest) in &joints.rest {
+                    if !list.contains(node) {
+                        list.push(*node);
+                        bind.push(rest.inverse().to_cols_array());
                     }
-                    node = own;
                 }
-                list.push(node);
-                bind.push(written_bind(skeleton, name, *inverse).to_cols_array());
+                let matrices = accessor(
+                    &mut buffer,
+                    &floats(&bind),
+                    None,
+                    json!({ "componentType": FLOAT, "count": bind.len(), "type": "MAT4" }),
+                );
+                gltf_skins[at] = json!({ "inverseBindMatrices": matrices, "joints": list });
             }
-            for (node, rest) in &joints.rest {
-                if !list.contains(node) {
-                    list.push(*node);
-                    bind.push(rest.inverse().to_cols_array());
-                }
-            }
-            let matrices = accessor(
-                &mut buffer,
-                &floats(&bind),
-                None,
-                json!({ "componentType": FLOAT, "count": bind.len(), "type": "MAT4" }),
-            );
-            gltf_skins.push(json!({ "inverseBindMatrices": matrices, "joints": list }));
         }
     }
 
@@ -620,7 +683,7 @@ fn pbr_material(
 
 /// The binary container: header, JSON chunk (space padded), BIN chunk (zero
 /// padded).
-fn glb(doc: &Value, mut bin: Vec<u8>) -> Vec<u8> {
+fn glb(doc: &Value, mut bin: Vec<u8>) -> std::io::Result<Vec<u8>> {
     let mut json = doc.to_string().into_bytes();
     while !json.len().is_multiple_of(4) {
         json.push(b' ');
@@ -628,20 +691,35 @@ fn glb(doc: &Value, mut bin: Vec<u8>) -> Vec<u8> {
     while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
-    let total = 12 + 8 + json.len() + if bin.is_empty() { 0 } else { 8 + bin.len() };
-    let mut out = Vec::with_capacity(total);
+    let (total, json_len, bin_len) = glb_lengths(json.len(), bin.len())?;
+    let mut out = Vec::with_capacity(total as usize);
     out.extend_from_slice(&MAGIC.to_le_bytes());
     out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&(total as u32).to_le_bytes());
-    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(&total.to_le_bytes());
+    out.extend_from_slice(&json_len.to_le_bytes());
     out.extend_from_slice(&CHUNK_JSON.to_le_bytes());
     out.extend_from_slice(&json);
     if !bin.is_empty() {
-        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&bin_len.to_le_bytes());
         out.extend_from_slice(&CHUNK_BIN.to_le_bytes());
         out.extend_from_slice(&bin);
     }
-    out
+    Ok(out)
+}
+
+/// The container's length fields: the whole file's, the JSON chunk's and the
+/// BIN chunk's (left out when empty).
+fn glb_lengths(json: usize, bin: usize) -> std::io::Result<(u32, u32, u32)> {
+    let chunks = if bin == 0 {
+        Some(json)
+    } else {
+        json.checked_add(bin).and_then(|n| n.checked_add(8))
+    };
+    let total = chunks.and_then(|n| n.checked_add(12 + 8)).and_then(|n| u32::try_from(n).ok());
+    match (total, u32::try_from(json), u32::try_from(bin)) {
+        (Some(total), Ok(json), Ok(bin)) => Ok((total, json, bin)),
+        _ => Err(std::io::Error::other("the model is too large for a .glb file (4 GiB)")),
+    }
 }
 
 #[cfg(test)]
@@ -681,6 +759,19 @@ mod tests {
             ],
             &Settings::default(),
         )
+    }
+
+    /// The container's length fields are 32 bits: a longer file is refused,
+    /// never written with its lengths cut.
+    #[test]
+    fn a_file_too_long_for_the_container_is_refused() {
+        let max = u32::MAX as usize;
+        assert_eq!(glb_lengths(100, 0).unwrap(), (120, 100, 0));
+        assert_eq!(glb_lengths(100, 40).unwrap(), (168, 100, 40));
+        assert_eq!(glb_lengths(100, max - 128).unwrap().0, u32::MAX);
+        assert!(glb_lengths(100, max - 127).is_err(), "each chunk fits, not the total");
+        assert!(glb_lengths(100, max + 1).is_err());
+        assert!(glb_lengths(usize::MAX, 4).is_err());
     }
 
     /// Reads a `.glb` back: the JSON and the binary chunk.
@@ -723,7 +814,8 @@ mod tests {
             &HashMap::new(),
             &Settings::default(),
             "Aurora Viewer",
-        );
+        )
+        .expect("glb");
         let (doc, bin) = read(&glb);
         assert_eq!(doc["asset"]["version"], "2.0");
         assert_eq!(doc["asset"]["generator"], "Aurora Viewer");
@@ -761,7 +853,7 @@ mod tests {
 
     #[test]
     fn colours_are_linear_and_transparency_blends() {
-        let glb = write_glb(&model(), &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora");
+        let glb = write_glb(&model(), &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora").expect("glb");
         let (doc, _) = read(&glb);
         let white = &doc["materials"][0];
         assert_eq!(white["alphaMode"], "OPAQUE");
@@ -796,7 +888,7 @@ mod tests {
         )]);
         let mut files = TextureFiles::default();
         files.names.insert(Uuid::from_u128(1), "Brick".into());
-        let (doc, bin) = read(&write_glb(&model, &files, &images, &Settings::default(), "Aurora"));
+        let (doc, bin) = read(&write_glb(&model, &files, &images, &Settings::default(), "Aurora").expect("glb"));
         let material = &doc["materials"][0];
         assert_eq!(material["pbrMetallicRoughness"]["baseColorFactor"], json!([1.0, 1.0, 1.0, 1.0]));
         let texture = material["pbrMetallicRoughness"]["baseColorTexture"]["index"].as_u64().unwrap() as usize;
@@ -832,7 +924,7 @@ mod tests {
             consolidate: false,
             ..Settings::default()
         };
-        let (doc, _) = read(&write_glb(&model, &files, &images, &settings, "Aurora"));
+        let (doc, _) = read(&write_glb(&model, &files, &images, &settings, "Aurora").expect("glb"));
         assert_eq!(doc["images"].as_array().unwrap().len(), 2);
         assert_eq!(doc["textures"].as_array().unwrap().len(), 2);
         for material in doc["materials"].as_array().unwrap() {
@@ -865,7 +957,7 @@ mod tests {
                 },
             ),
         ]);
-        let glb = write_glb(&model(), &files, &images, &Settings::default(), "Aurora");
+        let glb = write_glb(&model(), &files, &images, &Settings::default(), "Aurora").expect("glb");
         let (doc, bin) = read(&glb);
         assert_eq!(doc["images"].as_array().expect("images").len(), 1);
         assert_eq!(doc["images"][0]["name"], "Brick");
@@ -883,7 +975,7 @@ mod tests {
             textures: false,
             ..Settings::default()
         };
-        let (doc, _) = read(&write_glb(&model(), &files, &images, &off, "Aurora"));
+        let (doc, _) = read(&write_glb(&model(), &files, &images, &off, "Aurora").expect("glb"));
         assert!(doc.get("images").is_none());
         assert_eq!(doc["materials"][0]["alphaMode"], "OPAQUE");
     }
@@ -980,13 +1072,7 @@ mod tests {
     #[test]
     fn a_rigged_mesh_is_written_with_its_skin_joints_and_weights() {
         let (model, skin) = rigged_model();
-        let (doc, bin) = read(&write_glb(
-            &model,
-            &TextureFiles::default(),
-            &HashMap::new(),
-            &Settings::default(),
-            "Aurora",
-        ));
+        let (doc, bin) = read(&write_glb(&model, &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora").expect("glb"));
         // the rigged prim's node: its skin, no transform; the plain one keeps its matrix
         let (_, rigged) = node_named(&doc, "prim0");
         assert_eq!(rigged["skin"], 0);
@@ -1068,10 +1154,106 @@ mod tests {
         assert!(global(&doc, pelvis_node).w_axis.truncate().abs_diff_eq(pelvis, 1e-5));
     }
 
+    /// Every joint of every skin stands where its mesh was bound: the node's
+    /// transform cancels the inverse bind matrix.
+    fn assert_bind_pose(doc: &Value, bin: &[u8]) {
+        for (s, skin) in doc["skins"].as_array().expect("skins").iter().enumerate() {
+            let matrices = accessor_floats(doc, bin, skin["inverseBindMatrices"].as_u64().expect("ibm") as usize);
+            for (k, joint) in skin["joints"].as_array().expect("joints").iter().enumerate() {
+                let ibm = glam::Mat4::from_cols_slice(&matrices[k * 16..k * 16 + 16]);
+                let pose = global(doc, joint.as_u64().expect("joint") as usize) * ibm;
+                assert!(pose.abs_diff_eq(glam::Mat4::IDENTITY, 2e-3), "skin {s}, joint {k}: {pose:?}");
+            }
+        }
+    }
+
+    fn joint_list(doc: &Value, skin: usize) -> &Vec<Value> {
+        doc["skins"][skin]["joints"].as_array().expect("joints")
+    }
+
+    #[test]
+    fn meshes_bound_in_other_poses_do_not_share_a_skeleton() {
+        let glb_with = |first: SkinInfo, second: SkinInfo| {
+            let (mut model, _) = rigged_model();
+            let mut prim = model.prims[0].clone();
+            model.prims[0].skin = Some(std::sync::Arc::new(first));
+            prim.skin = Some(std::sync::Arc::new(second));
+            model.prims.push(prim);
+            read(&write_glb(&model, &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora").expect("glb"))
+        };
+        let glb_of = |change: &dyn Fn(&mut SkinInfo)| {
+            let skin = (*rigged_model().1).clone();
+            let mut other = skin.clone();
+            change(&mut other);
+            glb_with(skin, other)
+        };
+        let pelvises = |doc: &Value| {
+            let nodes = doc["nodes"].as_array().expect("nodes");
+            nodes.iter().filter(|n| n["name"] == "mPelvis").count()
+        };
+        // the same binds: one skeleton for both
+        let (doc, bin) = glb_of(&|_| {});
+        assert_eq!((pelvises(&doc), doc["skins"].as_array().expect("skins").len()), (1, 2));
+        assert_eq!(joint_list(&doc, 0), joint_list(&doc, 1));
+        assert_bind_pose(&doc, &bin);
+        // as good as the same
+        let (doc, bin) = glb_of(&|skin| skin.inverse_bind[0].w_axis.x += 1e-4);
+        assert_eq!(pelvises(&doc), 1);
+        assert_bind_pose(&doc, &bin);
+        // mChest bound very small, then half as small: not the same either,
+        // and one as good as the same shares it, its place included
+        let skeleton = skeleton().expect("skeleton");
+        let skin = |bind: glam::Mat4| {
+            let mut skin = (*rigged_model().1).clone();
+            skin.inverse_bind[0] = bind.inverse();
+            skin
+        };
+        let small = |scale: f32, x: f32| {
+            skin(glam::Mat4::from_scale_rotation_translation(
+                Vec3::splat(scale),
+                glam::Quat::IDENTITY,
+                Vec3::new(x, 0.0, 1.0),
+            ))
+        };
+        let (a, b) = (small(1.0 / 512.0, 0.0), small(1.0 / 1024.0, 0.0));
+        let (near, far) = (small(1.0 / 512.1, 5e-4), small(1.0 / 512.0, 5e-3));
+        assert_eq!(rigs(skeleton, &[&a, &b, &near, &far]), [vec![0, 2], vec![1], vec![3]]);
+        for (other, skeletons) in [(b, 2), (near, 1), (far, 2)] {
+            let (doc, bin) = glb_with(a.clone(), other);
+            assert_eq!(pelvises(&doc), skeletons);
+            assert_bind_pose(&doc, &bin);
+        }
+        // a joint long in x: what leans the other bind by 5 cm at a metre is
+        // small beside that length, and still not the same
+        let long = glam::Mat4::from_scale(Vec3::new(100.0, 1.0, 1.0));
+        let mut leaning = long;
+        leaning.y_axis.x = 0.05;
+        assert_eq!(rigs(skeleton, &[&skin(long), &skin(leaning)]), [vec![0], vec![1]]);
+        // mChest bound turned: a skeleton of its own, both in their bind pose
+        let (doc, bin) = glb_of(&|skin| skin.inverse_bind[0] = glam::Mat4::from_rotation_x(0.8) * skin.inverse_bind[0]);
+        assert_eq!((pelvises(&doc), doc["skins"].as_array().expect("skins").len()), (2, 2));
+        assert!(joint_list(&doc, 0).iter().all(|j| !joint_list(&doc, 1).contains(j)));
+        assert_bind_pose(&doc, &bin);
+    }
+
+    #[test]
+    fn a_joint_listed_again_by_an_alias_keeps_its_own_bind() {
+        let (mut model, skin) = rigged_model();
+        let skeleton = skeleton().expect("skeleton");
+        let chest = &skeleton.joints[skeleton.find("mChest").expect("mChest")];
+        let mut twice = (*skin).clone();
+        twice.joint_names[1] = chest.aliases.first().expect("mChest has an alias").clone();
+        twice.inverse_bind[1] = glam::Mat4::from_translation(Vec3::new(0.1, 0.0, -1.3));
+        model.prims[0].skin = Some(std::sync::Arc::new(twice));
+        let (doc, bin) = read(&write_glb(&model, &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora").expect("glb"));
+        assert_ne!(joint_list(&doc, 0)[0], joint_list(&doc, 0)[1]);
+        assert_bind_pose(&doc, &bin);
+    }
+
     #[test]
     fn a_rigged_glb_reads_back_in_the_importer_with_the_same_joints_and_weights() {
         let (model, _) = rigged_model();
-        let glb = write_glb(&model, &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora");
+        let glb = write_glb(&model, &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora").expect("glb");
         let doc = aurora_assets::import_gltf::Document::parse(&glb, |_| Err(aurora_assets::AssetError::invalid("no external file")))
             .expect("the importer reads the file");
         let scene = aurora_assets::import_mesh::gltf::parse(&doc, skeleton().expect("skeleton")).expect("the importer reads the scene");
@@ -1175,7 +1357,7 @@ mod tests {
     fn a_pbr_face_is_written_whole_with_its_transforms() {
         let (pbr, _) = pbr_model();
         let (files, images) = pbr_files();
-        let (doc, _) = read(&write_glb(&pbr, &files, &images, &Settings::default(), "Aurora"));
+        let (doc, _) = read(&write_glb(&pbr, &files, &images, &Settings::default(), "Aurora").expect("glb"));
         let m = &doc["materials"][0];
         assert_eq!(m["name"], "Brushed steel", "named after its item");
         let metal = &m["pbrMetallicRoughness"];
@@ -1199,13 +1381,16 @@ mod tests {
         assert_eq!(m["doubleSided"], true);
         assert_eq!(doc["images"][0]["name"], "Steel_base");
         // a model without transforms declares no extension
-        let (plain, _) = read(&write_glb(
-            &model(),
-            &TextureFiles::default(),
-            &HashMap::new(),
-            &Settings::default(),
-            "Aurora",
-        ));
+        let (plain, _) = read(
+            &write_glb(
+                &model(),
+                &TextureFiles::default(),
+                &HashMap::new(),
+                &Settings::default(),
+                "Aurora",
+            )
+            .expect("glb"),
+        );
         assert!(plain.get("extensionsUsed").is_none());
     }
 
@@ -1217,7 +1402,7 @@ mod tests {
             texture_params: false,
             ..Settings::default()
         };
-        let (doc, _) = read(&write_glb(&pbr, &files, &images, &settings, "Aurora"));
+        let (doc, _) = read(&write_glb(&pbr, &files, &images, &settings, "Aurora").expect("glb"));
         assert!(
             doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]
                 .get("extensions")
@@ -1231,7 +1416,7 @@ mod tests {
         use aurora_assets::material::AlphaMode;
         let (model, written) = pbr_model();
         let (files, images) = pbr_files();
-        let glb = write_glb(&model, &files, &images, &Settings::default(), "Aurora");
+        let glb = write_glb(&model, &files, &images, &Settings::default(), "Aurora").expect("glb");
         let doc = aurora_assets::import_gltf::Document::parse(&glb, |_| Err(aurora_assets::AssetError::invalid("no external file")))
             .expect("the importer reads the file");
         let scene = aurora_assets::import_mesh::gltf::parse(&doc, skeleton().expect("skeleton")).expect("the importer reads the scene");
@@ -1252,13 +1437,16 @@ mod tests {
 
     #[test]
     fn an_empty_model_is_still_a_valid_file() {
-        let (doc, bin) = read(&write_glb(
-            &Model::default(),
-            &TextureFiles::default(),
-            &HashMap::new(),
-            &Settings::default(),
-            "Aurora",
-        ));
+        let (doc, bin) = read(
+            &write_glb(
+                &Model::default(),
+                &TextureFiles::default(),
+                &HashMap::new(),
+                &Settings::default(),
+                "Aurora",
+            )
+            .expect("glb"),
+        );
         assert!(bin.is_empty());
         assert_eq!(doc["nodes"].as_array().expect("nodes").len(), 1);
         assert!(doc["nodes"][0].get("children").is_none());
