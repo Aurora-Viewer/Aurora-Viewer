@@ -556,6 +556,101 @@ fn the_bridge_is_asked_one_thing_at_a_time_about_a_resident() {
         "{again:?}"
     );
 }
+/// Residents whose saved permission the bridge holds, all used at once: a
+/// notice waits for each.
+fn used_at_once<const N: usize>(state: &mut State, now: Instant) -> [Uuid; N] {
+    // (a bridge already known: a new one starts from nothing)
+    state.bridge = Some(endpoint().token);
+    let residents: [Uuid; N] = std::array::from_fn(|n| Uuid::from_u128(5000 + n as u128));
+    for id in residents {
+        let grant = Grant {
+            id: Uuid::new_v4(),
+            always: true,
+            used: false,
+            unheard: None,
+        };
+        state.accepted.insert(id, grant);
+        state.held.insert(id);
+    }
+    state.in_use(residents, now);
+    residents
+}
+#[test]
+fn the_bridge_shows_one_dialog_at_a_time() {
+    // each keeps its script a second: the last of a burst would be answered
+    // too late, and shown again
+    let (world, peer, mut state) = fixture();
+    let now = Instant::now();
+    let [first, second, third, fourth, gone] = used_at_once(&mut state, now);
+    let told = queries(&mut state, &world, endpoint(), now);
+    assert!(matches!(told.as_slice(), [s] if s.peer == first && s.what == "tell"), "{told:?}");
+    // what shows nothing does not wait for it: a consent that ended, and a
+    // saved one handed to the bridge
+    state.cancel(gone);
+    state.saved.add(saved::Person {
+        id: peer,
+        name: String::new(),
+        since: 1,
+    });
+    let silent = queries(&mut state, &world, endpoint(), now);
+    assert!(
+        matches!(silent.as_slice(), [f, h] if (f.peer, f.what) == (gone, "forget") && (h.peer, h.what) == (peer, "hold")),
+        "{silent:?}"
+    );
+    for s in &silent {
+        state.reply(s.query, true, now);
+    }
+    assert!(queries(&mut state, &world, endpoint(), now).is_empty(), "the first is still shown");
+    // shown or not, the next one goes with the bridge's reply
+    state.reply(told[0].query, true, now);
+    let told = queries(&mut state, &world, endpoint(), now);
+    assert!(matches!(told.as_slice(), [s] if s.peer == second && s.what == "tell"), "{told:?}");
+    state.reply(told[0].query, false, now);
+    let told = queries(&mut state, &world, endpoint(), now);
+    assert!(matches!(told.as_slice(), [s] if s.peer == third && s.what == "tell"), "{told:?}");
+    // no reply at all: the others wait no longer than for any query
+    let tells = |state: &mut State, at| {
+        let mut sent = queries(state, &world, endpoint(), at);
+        sent.retain(|s| s.what == "tell");
+        sent.into_iter().map(|s| s.peer).collect::<Vec<_>>()
+    };
+    assert!(tells(&mut state, now + BUSY - Duration::from_millis(1)).is_empty());
+    assert_eq!(tells(&mut state, now + BUSY), [fourth]);
+}
+#[test]
+fn a_question_and_a_notice_wait_for_the_bridge_not_for_the_resident() {
+    let (world, peer, mut state) = fixture();
+    let now = Instant::now();
+    state.bridge = Some(endpoint().token);
+    assert!(state.request(&world, peer, now));
+    let [first, second] = used_at_once(&mut state, now);
+    // in the order they came
+    let ask = queries(&mut state, &world, endpoint(), now);
+    assert!(matches!(ask.as_slice(), [s] if s.peer == peer && s.what == "ask"), "{ask:?}");
+    assert!(queries(&mut state, &world, endpoint(), now).is_empty());
+    // the bridge showed the question: nobody waits for its answer
+    state.reply(ask[0].query, true, now);
+    assert!(state.status(peer) == Status::Pending);
+    let told = queries(&mut state, &world, endpoint(), now);
+    assert!(matches!(told.as_slice(), [s] if s.peer == first && s.what == "tell"), "{told:?}");
+    // cancelled: the bridge forgets it at once
+    state.cancel(peer);
+    let forget = queries(&mut state, &world, endpoint(), now);
+    assert!(
+        matches!(forget.as_slice(), [s] if s.peer == peer && s.what == "forget"),
+        "{forget:?}"
+    );
+    state.reply(forget[0].query, true, now);
+    // cancelled before its turn: it is never shown
+    assert!(state.request(&world, peer, now));
+    assert!(queries(&mut state, &world, endpoint(), now).is_empty());
+    state.cancel(peer);
+    state.reply(told[0].query, true, now);
+    let told = queries(&mut state, &world, endpoint(), now);
+    assert!(matches!(told.as_slice(), [s] if s.peer == second && s.what == "tell"), "{told:?}");
+    state.reply(told[0].query, true, now);
+    assert!(queries(&mut state, &world, endpoint(), now).is_empty());
+}
 #[test]
 fn the_bridge_is_never_handed_more_residents_than_it_keeps() {
     // a full script drops its oldest consent for one more: that resident's

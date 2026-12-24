@@ -414,7 +414,10 @@ A bridge that restarts in the middle of a session (taken off and worn again,
 repaired) is handed every consent in force the same way, a plain Yes included.
 The viewer asks its bridge one thing at a time about each resident, so that a
 Stop is never overtaken by a consent still on its way, and hands it no more than
-the 32 residents its script keeps.
+the 32 residents its script keeps. The bridge is sent one dialog at a time,
+whoever it is for, and the next one once it replied, whether or not the resident
+answered: `llDialog` stops its script for a second, and a reply later than 3
+seconds counts as lost.
 
 ### Who may pose me: the "Can pose me" list
 
