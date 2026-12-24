@@ -118,7 +118,7 @@ fn view_button(ui: &mut egui::Ui, p: &Palette, prefs: &mut InventoryPreferences,
         for (by, label) in [
             (GroupBy::None, aurora_i18n::tr!("inventory-group-none")),
             (GroupBy::Kind, aurora_i18n::tr!("common-type")),
-            (GroupBy::Date, aurora_i18n::tr!("inventory-column-modified")),
+            (GroupBy::Date, aurora_i18n::tr!("inventory-details-acquired")),
             (GroupBy::Creator, aurora_i18n::tr!("inventory-column-creator")),
         ] {
             if menu::check_keys(ui, p, "", label, details && prefs.explorer.group_by == by, details, "") {

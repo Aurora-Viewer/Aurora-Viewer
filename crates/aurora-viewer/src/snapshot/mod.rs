@@ -675,6 +675,12 @@ impl GpuCost {
         true
     }
 
+    /// The GPU time a pass of `pixels` is estimated to take (ms), None
+    /// while unmeasured: what a crash report says of a photo.
+    pub fn pass_ms(&self, pixels: u64) -> Option<f32> {
+        self.ns.map(|ns| (f64::from(ns) * pixels as f64 / 1e6) as f32)
+    }
+
     /// The most pixels one pass may draw within `ms` ([`PASS_GPU_MS`] or
     /// [`OVERLAY_PASS_GPU_MS`]), never fewer than the `window`'s frame,
     /// which is drawn every frame. Unmeasured: [`UNTIMED_PASS_PIXELS`]

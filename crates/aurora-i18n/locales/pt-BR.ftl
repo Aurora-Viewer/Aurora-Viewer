@@ -1361,7 +1361,6 @@ inventory-tile-small = Pequenas
 inventory-tile-medium = Médias
 inventory-tile-large = Grandes
 inventory-folder-empty = A pasta está vazia.
-inventory-column-modified = Modificado
 inventory-pill-link = Link
 inventory-pill-protected = Bloqueado
 inventory-take-off = Tirar
@@ -4886,7 +4885,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Abrir it
 ui-profile-this-user-has-no-picks = Este residente não tem destaques
 ui-profile-this-user-has-no-classified-listings = Este usuário não possui anúncios classificados
 ui-inventory-controls-library = Biblioteca
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = A câmera pode se mover além da distância de renderização, abaixo do solo e mais perto de objetos
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Após um teleporte dentro da região, a câmera volta para trás do seu avatar. Se desativado, ela fica onde está.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = A câmera segue seu avatar com um atraso. Valores maiores deixam o movimento mais suave e lento. 1 é o padrão. 0 elimina o atraso.
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = A câmera segue o objeto em que está focada conforme o objeto se move
@@ -6699,11 +6697,6 @@ appearance-xml-export-failed = Não foi possível salvar o arquivo de aparência
 appearance-xml-export-refused = Para exportar, é preciso ter permissão de modificar este item.
 appearance-xml-export-mine = Exportar meu XML de aparência…
 appearance-xml-saved = Aparência salva em { $file }.
-appearance-xml-left-out =
-    { $count ->
-        [1] 1 item em uso ficou de fora. A exportação exige permissão de modificá-lo.
-       *[other] { $count } itens em uso ficaram de fora. A exportação exige permissão de modificá-los.
-    }
 common-unmute = Ativar som
 ui-options-restore-default-shortcuts = Restaurar atalhos padrão
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Restaurar o ambiente local (céu, água e ciclo diurno selecionados) no próximo login
@@ -7570,7 +7563,6 @@ login-photo-quality-off = O Aurora fechou inesperadamente quando a qualidade par
 login-photo-quality-off-ok = OK
 login-photo-quality-off-back-on = Reativar
 login-camera-limits-title = Limites da câmera reativados
-login-camera-limits = Como no Legacy Viewer, a câmera volta a respeitar a distância de renderização e a parar diante de paredes e objetos. Para desligar esses limites novamente, vá a Preferências › Câmera › Comportamento e use “Câmera irrestrita” e “Desativar colisões de câmera”.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Preferências da câmera
 common-teleport-2 = Teleportar
@@ -7928,7 +7920,6 @@ photo-section-resolution = Resolução
 photo-section-destination = Destino
 photo-section-in-image = Na imagem
 photo-section-camera = Câmera
-photo-section-file = Arquivo e pasta
 photo-aspect-window = Janela
 photo-resolution-window = Janela
 photo-resolution-custom = Personalizado

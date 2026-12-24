@@ -536,6 +536,11 @@ pub struct Jobs {
     /// Free slots for queued and running picking hierarchies. Shared by
     /// support and hover rays, including every clone of this pool.
     pub(super) pick_slots: Arc<AtomicUsize>,
+    /// Admission pause for picking hierarchies (the select-traces
+    /// benchmark's saturated round, picking.rs `hold_pick_slots`): while
+    /// set, no pick asks for a build, however many slots completed jobs
+    /// hand back. Slot accounting itself is untouched.
+    pub(super) pick_paused: Arc<AtomicBool>,
     /// With just one worker a batch of disk writes would still stop every
     /// decode. In that case alone give kept batches their own thread.
     save_pool: Arc<rayon::ThreadPool>,
@@ -853,6 +858,7 @@ impl Jobs {
                 // Leave at least half the workers available for assets on
                 // a burst of new faces. Even a one-worker pool can progress.
                 pick_slots: Arc::new(AtomicUsize::new((pool.current_num_threads() / 2).max(1))),
+                pick_paused: Arc::new(AtomicBool::new(false)),
                 pool,
                 texture_worker: Arc::default(),
                 large_mesh_worker: Arc::default(),
@@ -1578,7 +1584,8 @@ pub(crate) fn mesh_order_name() -> &'static str {
     }
 }
 
-/// Both ordering algorithms preserve the Second Life viewer's triangle order.
+/// Both ordering algorithms preserve the Second Life viewer's triangle order
+/// (the adaptive one can leave a face in the order of its asset).
 /// Only the asset-order comparison bypasses sorting and skin localization.
 pub fn legacy_triangle_order() -> bool {
     mesh_order() != MeshOrder::Asset
@@ -1672,10 +1679,11 @@ pub(crate) fn order_mesh(indices: &mut [u16], count: usize) {
 pub(super) fn order_mesh_for_cache(indices: &[u16], count: usize) -> (Vec<u16>, Option<Vec<u32>>) {
     if mesh_order() == MeshOrder::Adaptive {
         let start = crate::deep_profile::timer();
-        if let Some((sorted, sources)) = aurora_assets::mesh::try_triangle_order_with_sources(indices, count) {
-            crate::deep_profile::mesh_ordered(start, true, indices.len() / 3);
-            return (sorted, Some(sources));
-        }
+        let ordered = aurora_assets::mesh::try_triangle_order_with_sources(indices, count);
+        crate::deep_profile::mesh_ordered(start, ordered.is_some(), indices.len() / 3);
+        // (a face it refuses keeps its order: an identity, with no source)
+        let (sorted, sources) = ordered.unwrap_or_else(|| (indices.to_vec(), Vec::new()));
+        return (sorted, Some(sources));
     }
     let mut sorted = indices.to_vec();
     order_mesh(&mut sorted, count);

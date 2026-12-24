@@ -811,7 +811,8 @@ fn details_below(
         widgets::divider(ui, p);
         let date = rows::short_date(st.view.folder_date(id), view::now());
         if !date.is_empty() {
-            fact(ui, p, aurora_i18n::tr!("inventory-column-modified"), |ui| {
+            // (a folder has no date of its own: its newest item's)
+            fact(ui, p, aurora_i18n::tr!("inventory-details-newest-item"), |ui| {
                 ui.label(egui::RichText::new(date).size(12.5).color(p.ink));
             });
         }

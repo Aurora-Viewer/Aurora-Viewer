@@ -26,11 +26,13 @@ struct Candidate {
 
 impl Candidate {
     fn new(index: usize, e: &MeshEntry, now: Instant) -> Option<Self> {
-        if e.retry_at.is_some_and(|at| now < at) {
+        // (until its retry time, only the levels already held)
+        let waiting = e.retry_at.is_some_and(|at| now < at);
+        if waiting && e.gone {
             return None;
         }
         let (jobs, first) = match e.stage {
-            Stage::New if e.has_work() => (1, true),
+            Stage::New if !waiting && e.has_work() => (1, true),
             Stage::Known | Stage::Failed if e.ready() && (e.stage == Stage::Known || e.retries()) => {
                 let mut jobs = 0;
                 let mut first = false;
