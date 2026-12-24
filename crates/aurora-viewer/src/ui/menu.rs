@@ -1808,7 +1808,9 @@ pub fn heading(ui: &mut Ui, p: &Palette, text: &str) {
 
 fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
     let font = FontId::new(10.5, super::fonts::semibold(ui.ctx()));
-    let galley = ui.painter().layout_no_wrap(text.ui_upper(), font, p.muted_dim);
+    // (cut like a row's label, in a menu of a set width)
+    let title = egui::RichText::new(text.ui_upper()).font(font).color(p.muted_dim);
+    let galley = super::widgets::elided_galley(ui, title, row_room(ui) - 2.0 * PAD);
     let natural = (PAD + galley.size().x + PAD).max(MIN_W).min(row_room(ui));
     let w = if ui.is_sizing_pass() {
         natural

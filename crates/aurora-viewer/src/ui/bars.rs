@@ -2862,6 +2862,11 @@ fn location_field_scoped(
     None
 }
 
+/// The rows below the location field's list, before they were first drawn.
+const LIST_REST: f32 = 90.0;
+/// The list's gap to its field, its frame, and a gap to the screen's edge.
+const LIST_FRAME: f32 = 32.0;
+
 /// MCD Next's location field (`ui/place_search.rs`, Preferences › Aurora ›
 /// Place search: in the field): the place being typed is searched at once
 /// over the places visited lately, the landmarks, the regions and the
@@ -2880,7 +2885,7 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
     let query = |t: &str| if t == slurl { String::new() } else { t.to_owned() };
     let index = crate::place_search::index(&ctx);
     let limits = crate::place_search::Limits::default();
-    let (list_id, picker_key) = (id.with("mcd_list"), id.with("mcd_picker"));
+    let (list_id, picker_key, rest_key) = (id.with("mcd_list"), id.with("mcd_picker"), id.with("mcd_rest"));
     let mut picker = Picker::load(&ctx, picker_key).with_region_lookup();
     let q = query(&text);
     picker.refresh(&index, &q, &limits);
@@ -2935,7 +2940,12 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
                 ui.set_max_width(width);
                 let mut picked = None;
                 if !q.trim().is_empty() && !picker.is_empty() {
-                    picked = picker.show(ui, p, &q, 420.0);
+                    // the room left under the field by the rows below the
+                    // list (as tall as they were last): taller, it would be
+                    // moved up over the field one types in
+                    let rest = ui.ctx().data(|d| d.get_temp::<f32>(rest_key)).unwrap_or(LIST_REST);
+                    let room = crate::ui::bar_scale::screen(ui.ctx()).bottom() - resp.rect.bottom() - rest - LIST_FRAME;
+                    picked = picker.show(ui, p, &q, room.clamp(120.0, 420.0));
                 } else {
                     ui.label(
                         RichText::new(aurora_i18n::tr!("place-search-quick-empty"))
@@ -2943,6 +2953,7 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
                             .color(p.muted),
                     );
                 }
+                let rest_top = ui.cursor().top();
                 crate::ui::menu::separator(ui, p);
                 if crate::ui::menu::item(ui, p, "info-circle-filled", aurora_i18n::tr!("common-about-land")) {
                     footer = Some(None);
@@ -2950,6 +2961,8 @@ fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: 
                 if crate::ui::menu::item(ui, p, "history", aurora_i18n::tr!("common-teleport-history")) {
                     footer = Some(Some(BarAction::TeleportHistory));
                 }
+                let rest = ui.min_rect().bottom() - rest_top;
+                ui.ctx().data_mut(|d| d.insert_temp(rest_key, rest));
                 picked
             })
             .inner

@@ -623,6 +623,10 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
 const MENU_WIDTH: f32 = 400.0;
 /// The head's star, with the room at its right.
 const HEAD_STAR: f32 = SLOT + 4.0;
+/// The list of the places found: its most and its least height.
+const LIST_H: std::ops::RangeInclusive<f32> = 120.0..=380.0;
+/// Under the menu's last row: its frame, and a gap to the screen's edge.
+const MENU_FOOT: f32 = 16.0;
 
 fn place_menu_content(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
     let mut action = None;
@@ -783,14 +787,20 @@ fn place_menu_content(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mu
     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let mut take = if enter { picker.enter(ui.ctx(), dest) } else { None };
     // what the text finds, under the field, in sections; Enter or a click
-    // takes a row
+    // takes a row. The list takes the room that the rest of the menu (as
+    // tall as it was last) leaves on the screen: a menu too tall to stand
+    // under the place moves beside it, away from the field one types in
+    let rest_key = dest_id.with("rest");
     if !dest.trim().is_empty() && !picker.is_empty() {
         crate::ui::place_search::mark_active(ui.ctx());
         ui.add_space(4.0);
-        if let Some(pick) = picker.show(ui, p, dest, 380.0) {
+        let rest = ui.ctx().data(|d| d.get_temp::<f32>(rest_key)).unwrap_or(0.0);
+        let room = crate::ui::bar_scale::screen(ui.ctx()).bottom() - ui.cursor().top() - rest - MENU_FOOT;
+        if let Some(pick) = picker.show(ui, p, dest, room.clamp(*LIST_H.start(), *LIST_H.end())) {
             take = Some(pick);
         }
     }
+    let rest_top = ui.cursor().top();
     // "Find regions named …", and a place RLVa refuses, leave the field as
     // it is
     let asks = matches!(take, Some(crate::ui::place_search::Pick::FindRegions(_)));
@@ -835,6 +845,8 @@ fn place_menu_content(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mu
             }
         }
     }
+    let rest = ui.min_rect().bottom() - rest_top;
+    ui.ctx().data_mut(|d| d.insert_temp(rest_key, rest));
     action
 }
 
@@ -899,6 +911,7 @@ mod address_tests {
         st: StatusInfo<'static>,
         rect: Rect,
         time: f64,
+        screen: Vec2,
     }
 
     const SCREEN: Vec2 = Vec2::new(1000.0, 700.0);
@@ -920,6 +933,7 @@ mod address_tests {
                 st,
                 rect,
                 time: 0.0,
+                screen: SCREEN,
             }
         }
 
@@ -936,7 +950,7 @@ mod address_tests {
         fn frame(&mut self, events: Vec<egui::Event>) -> Option<BarAction> {
             self.time += 0.1;
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.screen)),
                 time: Some(self.time),
                 events,
                 ..Default::default()
@@ -951,6 +965,20 @@ mod address_tests {
                 crate::ui::bar_scale::end_frame(ctx);
             }));
             action
+        }
+
+        fn click(&mut self) {
+            let pos = Pos2::new(self.rect.left() + 60.0, self.rect.center().y);
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.frame(vec![press(true)]);
+            self.frame(vec![press(false)]);
+            self.frame(vec![]);
         }
 
         fn focused(&self) -> bool {
@@ -985,20 +1013,69 @@ mod address_tests {
             let mut f = SearchField::new(field_rect());
             f.st.classic_bars = classic;
             f.st.place_search_inline = inline;
-            let pos = Pos2::new(f.rect.left() + 60.0, f.rect.center().y);
-            let press = |pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            f.frame(vec![egui::Event::PointerMoved(pos)]);
-            f.frame(vec![press(true)]);
-            f.frame(vec![press(false)]);
-            f.frame(vec![]);
+            f.click();
             let field = inline && !classic;
             assert_eq!(f.panels.nav_edit.is_some(), field, "classic {classic}, in the field {inline}");
             assert_eq!(egui::Popup::is_any_open(&f.ctx), !field, "classic {classic}, in the field {inline}");
+        }
+    }
+
+    /// The place menu stays under the place in a low window, whatever is
+    /// found: its list takes the room the rest of the menu leaves, where the
+    /// menu moved beside the place, away from the field one types in.
+    #[test]
+    fn the_place_menu_stays_under_the_place_while_its_list_grows() {
+        use crate::place_search::{Candidate, Index, Source, Target};
+        let mut f = SearchField::new(field_rect());
+        f.st.classic_bars = true;
+        f.screen.y = 460.0;
+        let found = (0..12).map(|n| {
+            let name = format!("Lantern {n}");
+            let source = if n % 2 == 0 { Source::Region } else { Source::Destination };
+            Candidate::new(source, &name, &name, Target::Region(name.clone()))
+        });
+        crate::place_search::publish(&f.ctx, std::sync::Arc::new(Index::new(found.collect(), 2)));
+        f.click();
+        let field = Id::unique("bars_place_destination").with("field");
+        let menu = |f: &SearchField| {
+            let id = f.ctx.data(|d| d.get_temp::<Id>(field)).expect("the field of the menu");
+            let field = f.ctx.read_response(id).expect("shown");
+            (field.rect.min, f.ctx.memory(|m| m.area_rect(field.layer_id.id)).expect("the menu"))
+        };
+        let (at, before) = menu(&f);
+        f.frame(vec![typed("lantern")]);
+        for _ in 0..4 {
+            f.frame(vec![]);
+            let (now, area) = menu(&f);
+            assert_eq!(now, at, "the field stays where one types: {area:?}");
+            assert!(area.bottom() <= f.screen.y, "{area:?}");
+            assert!(area.height() > before.height() + 100.0, "with its list: {before:?} {area:?}");
+        }
+    }
+
+    /// The field's own list in a low window: whole under its field, with the
+    /// rows below it, however many places are found.
+    #[test]
+    fn the_list_of_the_field_stays_under_it_in_a_low_window() {
+        use crate::place_search::{Candidate, Index, Source, Target};
+        for height in [380.0, 460.0, 700.0] {
+            let mut f = SearchField::new(field_rect());
+            f.screen.y = height;
+            let found = (0..20).map(|n| {
+                let name = format!("Lantern {n}");
+                let source = [Source::Region, Source::Destination, Source::Recent][n % 3];
+                Candidate::new(source, &name, &name, Target::Region(name.clone()))
+            });
+            crate::place_search::publish(&f.ctx, std::sync::Arc::new(Index::new(found.collect(), 2)));
+            f.open();
+            f.frame(vec![typed("lantern")]);
+            for _ in 0..4 {
+                f.frame(vec![]);
+                let list = Id::unique("nav_location_edit").with("mcd_list");
+                let area = f.ctx.memory(|m| m.area_rect(list)).expect("the list");
+                assert!(area.top() >= field_rect().bottom(), "{area:?} in {height}");
+                assert!(area.bottom() <= height, "{area:?} in {height}");
+            }
         }
     }
 

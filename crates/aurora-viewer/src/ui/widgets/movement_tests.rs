@@ -22,6 +22,12 @@ struct Fixture {
 
 impl Fixture {
     fn new(kind: Kind, scale: f32) -> Self {
+        let mut fixture = Self::not_shown_yet(kind, scale);
+        fixture.show_frames();
+        fixture
+    }
+
+    fn not_shown_yet(kind: Kind, scale: f32) -> Self {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(scale);
         ctx.all_styles_mut(|s| {
@@ -31,17 +37,19 @@ impl Fixture {
         if matches!(kind, Kind::Minimized) {
             ctx.data_mut(|d| d.insert_persisted(egui::Id::unique((WINDOW, "minimized")), true));
         }
-        let mut fixture = Self {
+        Self {
             ctx,
             kind,
             frame: 0,
             button: egui::Rect::NOTHING,
             clicks: 0,
-        };
-        for _ in 0..8 {
-            fixture.show(vec![]);
         }
-        fixture
+    }
+
+    fn show_frames(&mut self) {
+        for _ in 0..8 {
+            self.show(vec![]);
+        }
     }
 
     fn show(&mut self, events: Vec<egui::Event>) -> egui::Rect {
@@ -211,4 +219,32 @@ fn a_bare_window_reset_takes_its_default_size_and_place_in_one_frame() {
     let default = egui::Rect::from_min_size(egui::pos2(180.0, 140.0), egui::vec2(360.0, 280.0));
     assert_eq!(rect, default, "one reset, its default rect");
     assert_eq!(f.show(vec![]), default, "and it stays");
+}
+
+/// A window made larger grows around its middle and stays in the room the
+/// bars leave: its corner alone kept, it stood past the right edge.
+#[test]
+fn a_window_made_larger_stays_in_the_room() {
+    let mut f = Fixture::new(Kind::Resizable, 1.0);
+    let room = crate::ui::layout::work_area(&f.ctx);
+    let before = f.show(vec![]);
+    let mut grown = |size: egui::Vec2| {
+        grow_floater(&f.ctx, WINDOW, size);
+        f.show(vec![]);
+        let rect = f.show(vec![]);
+        assert!((rect.size() - size).length() < 1.0, "{size:?}: {rect:?}");
+        assert!(room.expand(0.5).contains_rect(rect), "{size:?}: {rect:?} in {room:?}");
+        rect
+    };
+    let rect = grown(egui::vec2(480.0, 380.0));
+    assert!((rect.center() - before.center()).length() < 1.5, "{before:?} -> {rect:?}");
+    let rect = grown(egui::vec2(1180.0, 700.0));
+    assert!((rect.left() - room.left()).abs() < 1.0, "moved no further than it takes: {rect:?}");
+    // asked before the first frame, which says how large the room is: in
+    // its middle
+    let mut f = Fixture::not_shown_yet(Kind::Resizable, 1.0);
+    grow_floater(&f.ctx, WINDOW, egui::vec2(1180.0, 700.0));
+    f.show_frames();
+    let rect = f.show(vec![]);
+    assert!((rect.center() - room.center()).length() < 1.5, "{rect:?} in {room:?}");
 }

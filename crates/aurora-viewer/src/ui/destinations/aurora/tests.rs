@@ -547,10 +547,10 @@ fn the_nearest_places_first_follow_the_agent() {
 }
 
 /// The best match's buttons keep clear of its name however narrow the
-/// window is.
+/// window is, and its card holds its lines however large the text is.
 #[test]
 fn the_best_match_keeps_its_buttons_beside_its_name() {
-    use crate::place_search::{Candidate, Index, Source, Target};
+    use crate::place_search::Source;
     /// The boxes and the texts drawn.
     fn drawn(shape: &egui::Shape, boxes: &mut Vec<Rect>, texts: &mut Vec<(String, Rect)>) {
         match shape {
@@ -562,11 +562,12 @@ fn the_best_match_keeps_its_buttons_beside_its_name() {
     }
     let high = |r: &Rect, height: f32| (r.height() - height).abs() < 0.5;
     let mut labelled = Vec::new();
-    for name in ["Neonvale", "Neonvale Harbour of the Northern Lights"] {
+    let (short, long) = ("Neonvale", "Neonvale Harbour of the Northern Lights");
+    for (name, scale) in [(short, 1.0), (long, 1.0), (short, 1.6)] {
         for width in [MIN_SIZE.x, 420.0, 640.0, WIDE, 880.0, 913.0, 1000.0, 1280.0] {
             let mut b = Bench::new(Vec2::new(width, 640.0));
-            let region = Candidate::new(Source::Region, name, name, Target::Region(name.to_owned()));
-            crate::place_search::publish(&b.ctx, std::sync::Arc::new(Index::new(vec![region], 1)));
+            crate::theme::Theme::default().apply(&b.ctx, scale);
+            b.find(&[(Source::Region, name)]);
             b.text = name.to_owned();
             b.frame(Vec::new());
             let (mut boxes, mut texts) = (Vec::new(), Vec::new());
@@ -578,8 +579,15 @@ fn the_best_match_keeps_its_buttons_beside_its_name() {
             let headings = texts.iter().filter(|(t, _)| t == heading).map(|(_, r)| *r);
             let (heading, card) = headings
                 .flat_map(|h| boxes.iter().map(move |r| (h, *r)))
-                .find(|(h, r)| high(r, 64.0) && r.contains(h.center()))
+                .find(|(h, r)| (64.0..120.0).contains(&r.height()) && r.contains(h.center()))
                 .unwrap_or_else(|| panic!("no best match at {width}: {texts:?} {boxes:?}"));
+            assert_eq!(high(&card, 64.0), scale == 1.0, "{scale}: {card:?}");
+            let lines = texts
+                .iter()
+                .filter(|(_, r)| (r.left() - heading.left()).abs() < 1.0 && r.top() >= heading.top());
+            let mut lines: Vec<Rect> = lines.map(|(_, r)| *r).filter(|r| r.top() < card.bottom()).collect();
+            lines.sort_by(|a, b| a.top().total_cmp(&b.top()));
+            assert!(lines.iter().all(|r| card.contains_rect(*r)), "{scale}: {lines:?} in {card:?}");
             texts.retain(|(_, r)| card.contains(r.center()));
             boxes.retain(|r| high(r, 32.0) && card.contains_rect(*r));
             let left = boxes.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
@@ -674,6 +682,167 @@ fn show_on_map_marks_the_list_until_the_map_closes() {
         b.frame(Vec::new());
         assert_eq!(b.marked(), None);
     }
+}
+
+/// Where RLVa refuses a teleport to a place (@tploc), the Teleport buttons
+/// are greyed: a click asks nothing.
+#[test]
+fn a_teleport_refused_by_rlva_is_greyed() {
+    use crate::ui::place_search::{Gate, publish_gate};
+    let label = aurora_i18n::tr!("common-teleport-3");
+    // (a tall narrow window: the picked place is under the globe)
+    let tall = Vec2::new(COMPACT_SIZE.x, 1000.0);
+    for (size, planet) in [(SIZES[0], false), (SIZES[1], false), (SIZES[0], true), (tall, true)] {
+        let mut b = Bench::new(size);
+        if planet {
+            b.click(aurora_i18n::tr!("planet-all"));
+        } else {
+            let item = &b.cache().items[0];
+            b.state.opened = Some(b.guide.categories[item.cat].places[item.idx].slug.clone());
+        }
+        for location in [true, false, true] {
+            publish_gate(&b.ctx, Gate { location, landmark: true });
+            let _ = crate::ui::context::take_requests(&b.ctx);
+            b.click(label);
+            let asked = crate::ui::context::take_requests(&b.ctx).len();
+            assert_eq!(asked, usize::from(location), "{size:?}, the planet: {planet}");
+        }
+    }
+}
+
+/// The places found above the guide's: as many as the view has room for,
+/// also when the window is widened or narrowed on the same text.
+#[test]
+fn the_places_found_follow_the_width_of_the_window() {
+    use crate::place_search::Source;
+    let mut b = Bench::new(SIZES[0]);
+    let visits = ["Lantern Quay", "Lantern Mill", "Lantern Gate"];
+    b.find(&visits.map(|name| (Source::Recent, name)));
+    b.text = "lantern".into();
+    for (size, rows) in [(SIZES[0], 2), (SIZES[1], 3), (SIZES[0], 2)] {
+        b.size = size;
+        b.frame(Vec::new());
+        let texts = b.texts(Vec::new());
+        assert_eq!(
+            visits.iter().filter(|v| texts.iter().any(|(t, _)| t == *v)).count(),
+            rows,
+            "{size:?}: {texts:?}"
+        );
+    }
+}
+
+/// In a low window the places found leave no room under them: the guide's
+/// cards are reached by scrolling, at their whole height.
+#[test]
+fn the_cards_scroll_with_the_places_found_above_them() {
+    use crate::place_search::Source;
+    let mut b = Bench::new(Vec2::new(1100.0, 340.0));
+    let found = [
+        (Source::Recent, "Lantern Quay"),
+        (Source::Recent, "Lantern Mill"),
+        (Source::Saved, "Lantern Gate"),
+        (Source::Saved, "Lantern Farm"),
+        (Source::Region, "Lantern Bay"),
+        (Source::Region, "Lantern Hill"),
+        (Source::Region, "Lantern Wood"),
+    ];
+    b.find(&found);
+    b.text = "lantern".into();
+    b.frame(Vec::new());
+    let item = &b.cache().items[0];
+    let category = b.cache().labels[item.home].clone();
+    // the card's second line, in the column between the rail and the preview
+    let card = |texts: &[(String, Rect)]| {
+        let column = RAIL_W..1100.0 - PANEL_W;
+        texts.iter().any(|(t, r)| *t == category && column.contains(&r.left()))
+    };
+    let texts = b.texts(Vec::new());
+    assert!(texts.iter().any(|(t, _)| t == found[0].1), "{texts:?}");
+    assert!(!card(&texts), "{texts:?}");
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -600.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Default::default(),
+    };
+    b.frame(vec![egui::Event::PointerMoved(Pos2::new(480.0, 200.0))]);
+    b.frame(vec![wheel]);
+    b.wait();
+    let texts = b.texts(Vec::new());
+    assert!(card(&texts), "{texts:?}");
+}
+
+/// A larger text and a narrow window: no text runs into another one nor out
+/// of the window or the card it is on, in the toolbar, on the cards, over the
+/// globe, in its legend, on the picked place's card with the list under it
+/// and in its preview. The filters' names go first, and the preview's buttons
+/// one under the other.
+#[test]
+fn a_larger_text_keeps_the_texts_apart() {
+    let wide = [WIDE, 1000.0, WIDE_SIZE.x, 1400.0];
+    let every = [MIN_SIZE.x, COMPACT_SIZE.x, 640.0].into_iter().chain(wide);
+    // the cards, the whole guide on the planet, a category's places there
+    let mut cases = wide.map(|width| ("cards", width)).to_vec();
+    cases.extend(every.clone().map(|width| ("planet", width)));
+    cases.extend(every.map(|width| ("category", width)));
+    // (the space above and below a line's letters may be shared)
+    let letters = |r: &Rect| r.shrink2(Vec2::new(1.0, r.height() * 0.12));
+    let mut clashes = Vec::new();
+    for (page, width) in cases {
+        let planet = page != "cards";
+        for scale in [1.0, 1.3, 1.6, 2.0] {
+            let mut b = Bench::new(Vec2::new(width, 700.0));
+            crate::theme::Theme::default().apply(&b.ctx, scale);
+            match page {
+                "planet" => b.state.show_planet(),
+                "category" => b.state.show_on_earth(),
+                _ => {}
+            }
+            b.wait();
+            assert_eq!(b.state.page == Page::Planet, planet);
+            let texts = b.texts_seen(Vec::new());
+            let case = format!("{page}, {width} wide, text {scale}");
+            for (i, (text, rect, seen)) in texts.iter().enumerate() {
+                // (the chips' row scrolls sideways)
+                let chip = width < WIDE && rect.top() < 40.0;
+                if !chip && (rect.left() < seen.left() - 0.5 || rect.right() > seen.right() + 0.5) {
+                    clashes.push(format!("{case}: {text:?} {rect:?} runs out of {seen:?}"));
+                }
+                for (other, at, _) in &texts[i + 1..] {
+                    if letters(rect).intersect(letters(at)).is_positive() && text != other {
+                        clashes.push(format!("{case}: {text:?} {rect:?} over {other:?} {at:?}"));
+                    }
+                }
+            }
+            let named = |name| texts.iter().any(|(t, ..)| t == name);
+            // the legend, whole or not at all: the narrow window has no room
+            // for it
+            for name in [
+                aurora_i18n::tr!("planet-activity"),
+                aurora_i18n::tr!("planet-lower"),
+                aurora_i18n::tr!("planet-higher"),
+            ] {
+                assert_eq!(named(name), planet && width >= WIDE, "{case}: {name}, {texts:?}");
+            }
+            // with the normal text, the filters keep their names in the
+            // windows' own sizes
+            if scale == 1.0 && width >= COMPACT_SIZE.x {
+                let (people, sort) = (People::Any.label(), Sort::Relevance.label());
+                let ratings = width < WIDE || named(aurora_i18n::tr!("common-moderate"));
+                assert!(named(people) && named(sort) && ratings, "{case}: {texts:?}");
+                assert!(named(aurora_i18n::tr!("destinations-maturity")), "{case}: {texts:?}");
+                // and the preview, drawn last, its buttons in pairs
+                let line = |name| texts.iter().rfind(|(t, ..)| t == name).map(|(_, r, _)| r.top());
+                let (map, earth) = (
+                    line(aurora_i18n::tr!("common-show-on-map")),
+                    line(aurora_i18n::tr!("destinations-show-on-earth")),
+                );
+                assert!(planet || (map.is_some() && map == earth), "{case}: {texts:?}");
+            }
+        }
+    }
+    assert!(clashes.is_empty(), "{}", clashes.join("\n"));
 }
 
 #[test]

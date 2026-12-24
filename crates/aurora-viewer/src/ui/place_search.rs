@@ -305,8 +305,15 @@ impl Picker {
     }
 
     /// The sections and their rows, in the ui as it is (a list that
-    /// scrolls of its own: the Search window's "All").
+    /// scrolls of its own: the Search window's "All"), as wide as it: a
+    /// longer row is cut, and neither widens the window nor runs over what
+    /// stands beside the list.
     pub fn rows(&mut self, ui: &mut egui::Ui, p: &Palette, text: &str) -> Option<Pick> {
+        let width = ui.available_width();
+        menu::fixed_width(ui, width, |ui| self.rows_inside(ui, p, text))
+    }
+
+    fn rows_inside(&mut self, ui: &mut egui::Ui, p: &Palette, text: &str) -> Option<Pick> {
         let mut picked = None;
         let moved = std::mem::take(&mut self.moved);
         let gate = gate(ui.ctx());
@@ -424,6 +431,8 @@ pub fn detail(c: &Candidate) -> String {
 }
 
 const PICTURE_ROW_H: f32 = 40.0;
+/// From the middle of its first line to the middle of its second one.
+const LINE_GAP: f32 = 16.0;
 const THUMB: Vec2 = Vec2::new(52.0, 32.0);
 
 /// A hit's row: a picture for a destination, an icon for the others.
@@ -431,7 +440,11 @@ fn hit_row(ui: &mut egui::Ui, p: &Palette, c: &Candidate, chosen: bool) -> egui:
     if c.source != Source::Destination {
         return menu::suggestion_row(ui, p, source_icon(c.source), &c.name, &detail(c), chosen);
     }
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), PICTURE_ROW_H), Sense::click());
+    let (name, under) = (FontId::proportional(12.5), FontId::proportional(11.0));
+    // a larger text spreads the lines, and the row grows by the difference
+    let gap = widgets::two_lines_gap(ui, &name, &under, LINE_GAP);
+    let height = PICTURE_ROW_H + gap - LINE_GAP;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -445,22 +458,8 @@ fn hit_row(ui: &mut egui::Ui, p: &Palette, c: &Candidate, chosen: bool) -> egui:
     place_card::picture(ui, p, tex.as_ref(), thumb, 14.0);
     let left = thumb.right() + 10.0;
     let room = (rect.right() - 8.0 - left).max(20.0);
-    let cut = widgets::paint_elided(
-        ui,
-        &c.name,
-        Pos2::new(left, rect.center().y - 8.0),
-        room,
-        FontId::proportional(12.5),
-        p.ink,
-    );
-    widgets::paint_elided(
-        ui,
-        &detail(c),
-        Pos2::new(left, rect.center().y + 8.0),
-        room,
-        FontId::proportional(11.0),
-        p.muted,
-    );
+    let cut = widgets::paint_elided(ui, &c.name, Pos2::new(left, rect.center().y - gap / 2.0), room, name, p.ink);
+    widgets::paint_elided(ui, &detail(c), Pos2::new(left, rect.center().y + gap / 2.0), room, under, p.muted);
     if cut { resp.on_hover_text(&c.name) } else { resp }
 }
 
@@ -599,6 +598,10 @@ pub struct QuickPlace {
 }
 
 const QUICK_WIDTH: f32 = 560.0;
+/// The room kept around the window on a small screen, its frame included.
+const QUICK_EDGE: f32 = 64.0;
+/// Its title, field and keys, before they were first drawn.
+const QUICK_REST: f32 = 130.0;
 
 impl QuickPlace {
     pub fn toggle(&mut self) {
@@ -642,8 +645,14 @@ impl QuickPlace {
         }
         picker.refresh(&index, &self.text, &limits);
         let mut picked = None;
+        // no larger than the screen: its title and its keys stay on it
+        let screen = ctx.content_rect().size();
+        let width = QUICK_WIDTH.min(screen.x - QUICK_EDGE);
+        let rest_key = id.with("rest");
+        let rest = ctx.data(|d| d.get_temp::<f32>(rest_key)).unwrap_or(QUICK_REST);
+        let list_height = (screen.y - QUICK_EDGE - rest).clamp(120.0, 420.0);
         let resp = widgets::Modal::new(id).show(ctx, |ui| {
-            ui.set_width(QUICK_WIDTH);
+            ui.set_width(width);
             ui.horizontal(|ui| {
                 widgets::glyph(ui, "search-filled", p.ink, 18.0);
                 ui.label(
@@ -667,7 +676,7 @@ impl QuickPlace {
                         "search-filled",
                         &mut self.text,
                         aurora_i18n::tr!("place-search-quick-hint"),
-                        QUICK_WIDTH,
+                        width,
                     )
                 })
                 .inner;
@@ -679,8 +688,9 @@ impl QuickPlace {
             }
             picker.refresh(&index, &self.text, &limits);
             ui.add_space(6.0);
+            let list_top = ui.cursor().top();
             if !picker.is_empty()
-                && let Some(pick) = picker.show(ui, p, &self.text, 420.0)
+                && let Some(pick) = picker.show(ui, p, &self.text, list_height)
             {
                 picked = Some(pick);
             } else if picker.is_empty() {
@@ -690,12 +700,15 @@ impl QuickPlace {
                         .color(p.muted),
                 );
             }
+            let list = ui.cursor().top() - list_top;
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new(aurora_i18n::tr!("place-search-quick-keys"))
                     .size(11.0)
                     .color(p.muted_dim),
             );
+            let rest = ui.min_rect().height() - list;
+            ui.ctx().data_mut(|d| d.insert_temp(rest_key, rest));
             field
         });
         let close = resp.should_close();
@@ -808,6 +821,78 @@ mod tests {
         assert_eq!(list.chosen, None);
     }
 
+    /// A larger text size: a destination's two lines stay apart, inside
+    /// their row.
+    #[test]
+    fn a_destinations_row_grows_with_the_text() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<Rect>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.visual_bounding_rect()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let mut hit = Candidate::new(
+            Source::Destination,
+            "Lantern Isle",
+            "Harbourmoor",
+            Target::Region("Harbourmoor".into()),
+        );
+        hit.population = Some(12);
+        for size in [1.0, 2.0] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, size);
+            crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+            let mut row = Rect::NOTHING;
+            let mut frame = || {
+                let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    row = hit_row(ui, &theme.palette(), &hit, false).rect;
+                });
+                crate::ui::login::test_output(out)
+            };
+            frame();
+            let mut lines = Vec::new();
+            frame().shapes.iter().for_each(|s| texts(&s.shape, &mut lines));
+            let [name, under] = lines[..] else { panic!("{lines:?}") };
+            assert!(
+                name.bottom() <= under.top() && row.contains_rect(name) && row.contains_rect(under),
+                "{size}: {row} {name} {under}"
+            );
+            assert_eq!(row.height() == PICTURE_ROW_H, size == 1.0, "{size}: {row}");
+        }
+    }
+
+    /// The list is as wide as its room: a long name, a long detail or a
+    /// larger text is cut in its row (Search's "All" has the details beside
+    /// it, the quick place search its field above).
+    #[test]
+    fn the_rows_keep_to_the_width_of_their_list() {
+        const ROOM: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(320.0, 700.0));
+        let long = "Lantern House of the Long Road by the Northern Harbour";
+        let saved = Candidate::new(Source::Saved, long, long, Target::Landmark(uuid::Uuid::from_u128(7)));
+        let index = Index::new(vec![saved], 1);
+        for size in [1.0, 1.6] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, size);
+            crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+            let mut picker = Picker::default().with_region_lookup();
+            picker.refresh(&index, "lantern", &Limits::default());
+            assert_eq!(picker.rows.len(), 3, "the landmark and the two searches");
+            let mut used = Rect::NOTHING;
+            for _ in 0..2 {
+                let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let mut list = ui.new_child(egui::UiBuilder::new().max_rect(ROOM));
+                    picker.rows(&mut list, &theme.palette(), "lantern");
+                    used = list.min_rect();
+                });
+                crate::ui::login::test_output(out);
+            }
+            assert!(used.width() <= ROOM.width() + 0.5, "{size}: {used:?}");
+        }
+    }
+
     fn key(key: egui::Key) -> egui::Event {
         egui::Event::Key {
             key,
@@ -867,6 +952,42 @@ mod tests {
         }
         let typed = vec![egui::Event::Text("harbourmoor".into()), key(egui::Key::Enter)];
         assert_eq!(frame(&mut quick, typed), Some(Pick::Go(Target::Region("Harbourmoor".into()))));
+    }
+
+    /// In a small window (800 × 560 at an interface scale of 1.5) the whole
+    /// of it stays on the screen, however many places are found.
+    #[test]
+    fn the_quick_place_search_fits_a_small_screen() {
+        let p = crate::theme::Theme::default().palette();
+        for screen in [Vec2::new(533.0, 373.0), Vec2::new(800.0, 560.0), Vec2::new(1600.0, 900.0)] {
+            let ctx = egui::Context::default();
+            let found = (0..20).map(|n| {
+                let name = format!("Lantern {n}");
+                let source = [Source::Region, Source::Destination, Source::Recent][n % 3];
+                Candidate::new(source, &name, &name, Target::Region(name.clone()))
+            });
+            place_search::publish(&ctx, Arc::new(Index::new(found.collect(), 1)));
+            let mut quick = QuickPlace::default();
+            quick.open_with("lantern".to_owned());
+            let mut drawn = Rect::NOTHING;
+            for n in 0..5 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+                    time: Some(f64::from(n) * 0.1),
+                    ..Default::default()
+                };
+                crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                    quick.show(ui.ctx(), &p);
+                }));
+                let area = egui::Id::unique("quick_place_search");
+                drawn = ctx.memory(|m| m.area_rect(area)).expect("the window");
+            }
+            assert!(
+                Rect::from_min_size(Pos2::ZERO, screen).contains_rect(drawn),
+                "{drawn:?} on {screen:?}"
+            );
+            assert!(drawn.height() > 220.0, "with its list: {drawn:?} on {screen:?}");
+        }
     }
 
     #[test]

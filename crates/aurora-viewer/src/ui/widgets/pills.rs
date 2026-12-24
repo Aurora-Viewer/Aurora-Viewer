@@ -151,8 +151,7 @@ pub fn rating_toggle(ui: &mut egui::Ui, p: &Palette, on: &mut bool, name: &str, 
     let lit = *on && allowed;
     let ink = if lit { p.ink } else { p.muted_dim };
     let galley = label.then(|| ui.painter().layout_no_wrap(name.to_owned(), font, ink));
-    let text_w = galley.as_ref().map_or(0.0, |g| 6.0 + g.size().x + 3.0);
-    let size = Vec2::new(6.0 + 16.0 + 6.0 + text_w, 26.0);
+    let size = Vec2::new(rating_toggle_width(ui, name, label), 26.0);
     let (rect, resp) = ui.allocate_exact_size(size, if allowed { Sense::click() } else { Sense::hover() });
     let radius = ui.visuals().widgets.inactive.corner_radius;
     let fill = if lit {
@@ -187,6 +186,17 @@ pub fn rating_toggle(ui: &mut egui::Ui, p: &Palette, on: &mut bool, name: &str, 
     false
 }
 
+/// The width `rating_toggle` takes, with its name when `label`.
+pub fn rating_toggle_width(ui: &egui::Ui, name: &str, label: bool) -> f32 {
+    let badge = 6.0 + 16.0 + 6.0;
+    if !label {
+        return badge;
+    }
+    let font = FontId::proportional(12.0);
+    let text = ui.painter().layout_no_wrap(name.to_owned(), font, egui::Color32::PLACEHOLDER);
+    badge + 6.0 + text.size().x + 3.0
+}
+
 /// `filter_pill` at a place of its own (a row's right end laid out apart).
 pub fn filter_pill_at(ui: &mut egui::Ui, p: &Palette, rect: Rect, id: egui::Id, icon: &str, label: &str, on: bool) -> egui::Response {
     let resp = ui.interact(rect, id, Sense::click());
@@ -198,7 +208,7 @@ fn paint_filter_pill(ui: &egui::Ui, p: &Palette, rect: Rect, resp: &egui::Respon
     let font = FontId::new(12.0, crate::ui::fonts::semibold(ui.ctx()));
     let ink = if on { p.ink } else { p.muted };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
-    let icon_w = if icon.is_empty() { 0.0 } else { 13.0 + 5.0 };
+    let icon_w = filter_pill_lead(icon, label);
     let radius = ui.visuals().window_corner_radius;
     let fill = if on {
         p.violet.gamma_multiply(0.28)
@@ -340,6 +350,16 @@ pub fn chip_row(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui) -
     }
 }
 
+/// What the icon of `filter_pill` takes before its label: the icon alone
+/// when there is none.
+fn filter_pill_lead(icon: &str, label: &str) -> f32 {
+    match (icon.is_empty(), label.is_empty()) {
+        (true, _) => 0.0,
+        (false, true) => 13.0,
+        (false, false) => 13.0 + 5.0,
+    }
+}
+
 /// The width `filter_pill` takes.
 pub fn filter_pill_width(ui: &egui::Ui, icon: &str, label: &str) -> f32 {
     let font = FontId::new(12.0, crate::ui::fonts::semibold(ui.ctx()));
@@ -348,7 +368,7 @@ pub fn filter_pill_width(ui: &egui::Ui, icon: &str, label: &str) -> f32 {
         .layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER)
         .size()
         .x;
-    (if icon.is_empty() { 0.0 } else { 13.0 + 5.0 }) + w + 18.0
+    filter_pill_lead(icon, label) + w + 18.0
 }
 
 /// The search field of a list: a magnifier then the text, on the field's face.

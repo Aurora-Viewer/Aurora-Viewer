@@ -1453,6 +1453,12 @@ impl<'a> Floater<'a> {
         self.min_size = self.min_size.min(work.size());
         self.default_size = self.default_size.min(work.size());
         self.default_pos = fit_in(work, self.default_pos, self.default_size);
+        if ctx.data_mut(|d| d.remove_temp::<bool>(window_id.with(GROWN))).unwrap_or(false) {
+            let size = expanded.min(work.size());
+            let last = egui::AreaState::load(ctx, window_id).and_then(|s| Some(egui::Rect::from_min_size(s.left_top_pos(), s.size?)));
+            let middle = last.map_or(work.center(), |rect| rect.center());
+            move_floater(ctx, self.id, fit_in(work, (middle - size * 0.5).round(), size));
+        }
         if reset && self.cascade.is_none() {
             super::layout::reanchor(ctx, window_id);
             ctx.data_mut(|d| d.insert_temp(window_id.with(PLACE_POS), self.default_pos));
@@ -3037,6 +3043,8 @@ fn on_pixels(ctx: &egui::Context, rect: egui::Rect) -> egui::Rect {
 }
 
 const PLACE_POS: &str = "place_pos";
+/// Asked by `grow_floater`: the window placed around its middle as it shows.
+const GROWN: &str = "grown";
 
 /// The windows the hidden interface keeps out of sight (Alt+Shift+U,
 /// Which windows stay shown when [`hide_windows`] hides the interface:
@@ -3326,6 +3334,19 @@ pub fn size_floater(ctx: &egui::Context, id: &str, size: Vec2) {
         d.insert_persisted(window_id.with("expanded_size"), size);
         d.insert_temp(window_id.with("restore_size"), true);
     });
+}
+
+/// [`size_floater`] around the window's middle, kept inside the windows' work
+/// area (in the middle of it before its first opening): its top left corner
+/// left where it was, a window made larger stands past the right edge of a
+/// small screen, its close button with it. Placed when it next shows: the
+/// work area is not known before the first frame.
+pub fn grow_floater(ctx: &egui::Context, id: &str, size: Vec2) {
+    size_floater(ctx, id, size);
+    let window_id = egui::Id::unique(id);
+    if !floater_outside(ctx, window_id) {
+        ctx.data_mut(|d| d.insert_temp(window_id.with(GROWN), true));
+    }
 }
 
 /// Consume the actual size after a manual edge/corner resize is released.

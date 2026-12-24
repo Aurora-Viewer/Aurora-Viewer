@@ -567,6 +567,80 @@ fn small_label(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
     ui.label(RichText::new(text).size(size).color(color));
 }
 
+/// The ratings the account may enter, by index: the others are not offered
+/// at all.
+fn ratings_offered(access: AgentAccess) -> impl DoubleEndedIterator<Item = (usize, &'static str)> {
+    let allowed = [true, access.can_access_mature(), access.can_access_adult()];
+    let names = [
+        aurora_i18n::tr!("common-general"),
+        aurora_i18n::tr!("common-moderate"),
+        aurora_i18n::tr!("common-adult"),
+    ];
+    names.into_iter().enumerate().filter(move |(i, _)| allowed[*i])
+}
+
+/// Which filters show their names: without its own a rating keeps its
+/// letter and a button its icon, and their tooltips say it.
+#[derive(Clone, Copy, Default)]
+struct FilterNames {
+    /// "Maturity", before the ratings.
+    title: bool,
+    ratings: bool,
+    people: bool,
+    sort: bool,
+}
+
+impl FilterNames {
+    /// All of them, then fewer and fewer: what a narrow window or a larger
+    /// text leaves room for. The narrow window's ratings have none.
+    const FEWER: [FilterNames; 5] = {
+        let all = FilterNames {
+            title: true,
+            ratings: true,
+            people: true,
+            sort: true,
+        };
+        let letters = FilterNames { ratings: false, ..all };
+        let sorted = FilterNames { people: false, ..letters };
+        let title = FilterNames { sort: false, ..sorted };
+        [all, letters, sorted, title, FilterNames { title: false, ..title }]
+    };
+}
+
+/// Two flat buttons beside each other, sharing `width`, or one under the
+/// other where their names have no room there (a larger text, a language
+/// with longer ones): which was clicked. `refused`: greyed, and why.
+fn button_pair(ui: &mut egui::Ui, p: &Palette, width: f32, faces: [(&str, &str); 2], refused: Option<&str>) -> [bool; 2] {
+    const GAP: f32 = 6.0;
+    // a name may come nearer to the edges than `action_button_fit` has it
+    const NEARER: f32 = 12.0;
+    let half = ((width - GAP) / 2.0).floor();
+    let beside = faces
+        .iter()
+        .all(|(icon, name)| widgets::action_button_fit(ui, icon, name) - NEARER <= half);
+    let (direction, width) = if beside {
+        (egui::Direction::LeftToRight, half)
+    } else {
+        (egui::Direction::TopDown, width)
+    };
+    let size = Vec2::new(width, 30.0);
+    ui.with_layout(egui::Layout::from_main_dir_and_cross_align(direction, egui::Align::Min), |ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        faces.map(|(icon, name)| {
+            widgets::action_button_if(ui, p, icon, name, ActionKind::Flat, size, refused.is_none())
+                .on_disabled_hover_text(refused.unwrap_or_default())
+                .clicked()
+        })
+    })
+    .inner
+}
+
+/// A filter's button that opens a menu, with its name or its icon alone.
+fn filter_button(ui: &mut egui::Ui, p: &Palette, icon: &str, name: &str, named: bool) -> egui::Response {
+    let button = widgets::action_menu_button(ui, p, icon, if named { name } else { "" }, false, 28.0);
+    if named { button } else { button.on_hover_text(name) }
+}
+
 impl AuroraState {
     /// Discover on a search (the location field's or Ctrl+J's "Search
     /// everything"): the guide's places for it, the best match and the
@@ -605,14 +679,17 @@ impl AuroraState {
         {
             const GAP: f32 = 6.0;
             const HEIGHT: f32 = 32.0;
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 64.0), Sense::hover());
+            let name_font = FontId::new(16.0, crate::ui::fonts::semibold(ui.ctx()));
+            let small_font = FontId::proportional(11.0);
+            // its three lines, taller once the text is larger
+            let lines = ui.fonts_mut(|f| f.row_height(&name_font) + 2.0 * f.row_height(&small_font));
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, (lines + 16.0).max(64.0)), Sense::hover());
             ui.painter()
                 .rect_filled(rect, ui.visuals().window_corner_radius, p.raised.gamma_multiply(0.6));
             let row = rect.shrink2(Vec2::new(12.0, 8.0));
-            let name_font = FontId::new(16.0, crate::ui::fonts::semibold(ui.ctx()));
             let detail = crate::ui::place_search::detail(top);
             let text_width = |text: &str, font: FontId| ui.painter().layout_no_wrap(text.to_owned(), font, p.ink).size().x;
-            let text = text_width(&top.name, name_font.clone()).max(text_width(&detail, FontId::proportional(11.0)));
+            let text = text_width(&top.name, name_font.clone()).max(text_width(&detail, small_font));
             // the buttons with the names that leave the place's own in full,
             // else with their icons alone
             let map = aurora_i18n::tr!("common-show-on-map");
@@ -677,27 +754,30 @@ impl AuroraState {
             ui.add_space(6.0);
         }
         let mut picked = None;
-        for source in [Source::Recent, Source::Saved, Source::Region] {
-            let mut first = true;
-            for (_, hit) in results.of(source, &index.candidates) {
-                let Some(c) = index.candidates.get(hit.index) else { continue };
-                if results.top.and_then(|i| results.hits.get(i)) == Some(hit) {
-                    continue;
-                }
-                if first {
-                    first = false;
-                    crate::ui::menu::heading(ui, p, crate::ui::place_search::section_title(source));
-                }
-                let detail = crate::ui::place_search::detail(c);
-                let allowed = crate::ui::place_search::gate(&ctx).allows(&c.target);
-                let row = ui.add_enabled_ui(allowed, |ui| {
-                    crate::ui::menu::suggestion_row(ui, p, crate::ui::place_search::source_icon(source), &c.name, &detail, false)
-                });
-                if row.inner.clicked() {
-                    picked = Some(c.target.clone());
+        // (a long name is cut in its row, which would run over the preview)
+        crate::ui::menu::fixed_width(ui, width, |ui| {
+            for source in [Source::Recent, Source::Saved, Source::Region] {
+                let mut first = true;
+                for (_, hit) in results.of(source, &index.candidates) {
+                    let Some(c) = index.candidates.get(hit.index) else { continue };
+                    if results.top.and_then(|i| results.hits.get(i)) == Some(hit) {
+                        continue;
+                    }
+                    if first {
+                        first = false;
+                        crate::ui::menu::heading(ui, p, crate::ui::place_search::section_title(source));
+                    }
+                    let detail = crate::ui::place_search::detail(c);
+                    let allowed = crate::ui::place_search::gate(&ctx).allows(&c.target);
+                    let row = ui.add_enabled_ui(allowed, |ui| {
+                        crate::ui::menu::suggestion_row(ui, p, crate::ui::place_search::source_icon(source), &c.name, &detail, false)
+                    });
+                    if row.inner.clicked() {
+                        picked = Some(c.target.clone());
+                    }
                 }
             }
-        }
+        });
         if let Some(target) = picked {
             if let Target::Guide { slug, .. } = &target {
                 self.selected = Some(slug.clone());
@@ -1114,15 +1194,21 @@ impl AuroraState {
             chosen
         });
         ui.add_space(6.0);
-        // maturity and order
+        // maturity, crowd and order
+        const GAP: f32 = 4.0;
+        let names = self.names_for(ui, env.access, w - 2.0 - 5.0 * GAP, &FilterNames::FEWER[1..]);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            small_label(ui, aurora_i18n::tr!("destinations-maturity"), 12.0, p.muted);
-            ui.add_space(2.0);
-            self.rating_toggles(ui, p, env.access, false);
+            ui.spacing_mut().item_spacing.x = GAP;
+            if names.title {
+                small_label(ui, aurora_i18n::tr!("destinations-maturity"), 12.0, p.muted);
+                ui.add_space(2.0);
+            }
+            for (i, name) in ratings_offered(env.access) {
+                widgets::pills::rating_toggle(ui, p, &mut self.ratings[i], name, true, names.ratings);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.sort_button(ui, p);
-                self.people_button(ui, p);
+                self.sort_button(ui, p, names.sort);
+                self.people_button(ui, p, names.people);
             });
         });
         ui.add_space(4.0);
@@ -1183,25 +1269,30 @@ impl AuroraState {
         self.cache = Some(cache);
     }
 
-    fn rating_toggles(&mut self, ui: &mut egui::Ui, p: &Palette, access: AgentAccess, label: bool) {
-        // a rating the account may not enter is not offered at all
-        let allowed = [true, access.can_access_mature(), access.can_access_adult()];
-        let names = [
-            aurora_i18n::tr!("common-general"),
-            aurora_i18n::tr!("common-moderate"),
-            aurora_i18n::tr!("common-adult"),
-        ];
-        for i in 0..3 {
-            if allowed[i] {
-                widgets::pills::rating_toggle(ui, p, &mut self.ratings[i], names[i], true, label);
-            }
-        }
+    /// The first of `choices` that fits in `room`, the filters' own widths
+    /// added up.
+    fn names_for(&self, ui: &egui::Ui, access: AgentAccess, room: f32, choices: &[FilterNames]) -> FilterNames {
+        let button = |label: &str, named: bool| widgets::action_menu_button_width(ui, if named { label } else { "" });
+        let title = aurora_i18n::tr!("destinations-maturity").to_owned();
+        let title = ui
+            .painter()
+            .layout_no_wrap(title, FontId::proportional(12.0), Color32::PLACEHOLDER)
+            .size()
+            .x;
+        let width = |names: &FilterNames| {
+            let ratings = ratings_offered(access).map(|(_, name)| widgets::pills::rating_toggle_width(ui, name, names.ratings));
+            button(self.sort.label(), names.sort)
+                + button(self.people.label(), names.people)
+                + ratings.sum::<f32>()
+                + if names.title { title } else { 0.0 }
+        };
+        choices.iter().find(|names| width(names) <= room).copied().unwrap_or_default()
     }
 
     /// Any place, the busy ones (20 people or more), the quiet ones (5 at
     /// most).
-    fn people_button(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let resp = widgets::action_menu_button(ui, p, "users", self.people.label(), false, 28.0);
+    fn people_button(&mut self, ui: &mut egui::Ui, p: &Palette, named: bool) {
+        let resp = filter_button(ui, p, "users", self.people.label(), named);
         menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             for v in [People::Any, People::Busy, People::Quiet] {
                 if menu::check(ui, p, "users", v.label(), self.people == v, true) {
@@ -1211,8 +1302,8 @@ impl AuroraState {
         });
     }
 
-    fn sort_button(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let resp = widgets::action_menu_button(ui, p, "arrows-sort", self.sort.label(), false, 28.0);
+    fn sort_button(&mut self, ui: &mut egui::Ui, p: &Palette, named: bool) {
+        let resp = filter_button(ui, p, "arrows-sort", self.sort.label(), named);
         menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             for (by, icon) in [
                 (Sort::Relevance, "search-filled"),
@@ -1309,15 +1400,20 @@ impl AuroraState {
         let bar = Rect::from_min_size(full.min, Vec2::new(full.width(), TOOLBAR_H));
         ui.painter().hline(bar.x_range(), bar.bottom(), stroke);
         let inner = bar.shrink2(Vec2::new(14.0, 10.0));
+        let hide = aurora_i18n::tr!("destinations-hide-visited");
+        // the least room for the search, or on the planet for what it shows,
+        // and the gaps
+        const LEFT: f32 = 80.0;
+        let rest = widgets::pills::filter_pill_width(ui, "history", hide) + LEFT + 2.0 * 8.0 + 10.0 + 14.0 + 3.0 * 4.0 + 2.0;
+        let names = self.names_for(ui, env.access, inner.width() - rest, &FilterNames::FEWER);
         let mut right = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(inner)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         right.spacing_mut().item_spacing.x = 8.0;
-        self.sort_button(&mut right, p);
-        self.people_button(&mut right, p);
-        let hide = aurora_i18n::tr!("destinations-hide-visited");
+        self.sort_button(&mut right, p, names.sort);
+        self.people_button(&mut right, p, names.people);
         if widgets::filter_pill(&mut right, p, "history", hide, self.hide_visited).clicked() {
             self.hide_visited = !self.hide_visited;
         }
@@ -1331,20 +1427,14 @@ impl AuroraState {
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         row.spacing_mut().item_spacing.x = 4.0;
-        let allowed = [true, env.access.can_access_mature(), env.access.can_access_adult()];
-        let names = [
-            aurora_i18n::tr!("common-general"),
-            aurora_i18n::tr!("common-moderate"),
-            aurora_i18n::tr!("common-adult"),
-        ];
-        for i in (0..3).rev() {
-            if allowed[i] {
-                widgets::pills::rating_toggle(&mut row, p, &mut self.ratings[i], names[i], true, true);
-            }
+        for (i, name) in ratings_offered(env.access).rev() {
+            widgets::pills::rating_toggle(&mut row, p, &mut self.ratings[i], name, true, names.ratings);
         }
-        row.add_space(2.0);
-        small_label(&mut row, aurora_i18n::tr!("destinations-maturity"), 12.0, p.muted);
-        let search_right = (row.min_rect().left() - 14.0).max(inner.left() + 80.0);
+        if names.title {
+            row.add_space(2.0);
+            small_label(&mut row, aurora_i18n::tr!("destinations-maturity"), 12.0, p.muted);
+        }
+        let search_right = (row.min_rect().left() - 14.0).max(inner.left() + LEFT);
         let mut left = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_max(inner.min, Pos2::new(search_right, inner.bottom())))
@@ -1390,19 +1480,29 @@ impl AuroraState {
         c.set_clip_rect(centre);
         self.list_header(&mut c, p, &guide.categories, &cache, true, action);
         c.add_space(8.0);
-        self.discover_block(
-            &mut c,
-            p,
-            crate::place_search::Limits {
-                recent: 2,
-                saved: 2,
-                region: 3,
-                destination: 0,
-            },
-        );
-        if !self.placeholder(&mut c, p, guide, cache.items.is_empty()) {
-            chosen = cards(&mut c, p, guide, &cache, selected);
-        }
+        // the places found and the guide's cards scroll together, as in the
+        // narrow window: above a list of cards that scrolls alone, they left
+        // it no room in a low window or with a larger text. The cards leave
+        // the scroll bar its strip: the last one of each row ran under it
+        let width = widgets::scrolled_width(&c);
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .id_salt("destinations-cards")
+            .auto_shrink([false, false])
+            .show(&mut c, |ui| {
+                self.discover_block(
+                    ui,
+                    p,
+                    crate::place_search::Limits {
+                        recent: 2,
+                        saved: 2,
+                        region: 3,
+                        destination: 0,
+                    },
+                );
+                if !self.placeholder(ui, p, guide, cache.items.is_empty()) {
+                    chosen = cards(ui, p, guide, &cache, selected, width);
+                }
+            });
 
         // the preview
         let mut v = ui.new_child(egui::UiBuilder::new().max_rect(panel.shrink(14.0)));
@@ -1483,7 +1583,8 @@ impl AuroraState {
         if let Some(mut bar) = bar {
             let all = |count| aurora_i18n::tr!("destinations-count", category = aurora_i18n::tr!("planet-all"), count = count);
             let shown = heading.map_or_else(|| all(list.len() as i64), str::to_owned);
-            small_label(&mut bar, &shown, 12.0, p.muted);
+            // (cut before the filters at its right, once the text is larger)
+            bar.add(egui::Label::new(RichText::new(shown).size(12.0).color(p.muted)).truncate());
         }
         let left = Rect::from_min_size(
             body.min + Vec2::splat(MARGIN),
@@ -1597,51 +1698,28 @@ impl AuroraState {
             teleport(ui.ctx(), place);
         }
         ui.add_space(4.0);
-        let half = Vec2::new(((width - 6.0) / 2.0).floor(), 30.0);
-        let here_ok = here(env, place);
-        let mut earth = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if widgets::action_button(ui, p, "map", aurora_i18n::tr!("common-show-on-map"), ActionKind::Flat, half).clicked() {
-                show_on_map(ui.ctx(), place);
-            }
-            let label = aurora_i18n::tr!("destinations-show-on-earth");
-            earth = widgets::action_button(ui, p, "world-filled", label, ActionKind::Flat, half).clicked();
-        });
+        let faces = [
+            ("map", aurora_i18n::tr!("common-show-on-map")),
+            ("world-filled", aurora_i18n::tr!("destinations-show-on-earth")),
+        ];
+        let [map, earth] = button_pair(ui, p, width, faces, None);
+        if map {
+            show_on_map(ui.ctx(), place);
+        }
         if earth {
             // the planet with the places listed, this one picked
             self.show_on_earth();
             self.planet.pick(place);
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let lm = widgets::action_button_if(
-                ui,
-                p,
-                "bookmark-filled",
-                aurora_i18n::tr!("ui-places-create-landmark"),
-                ActionKind::Flat,
-                half,
-                here_ok,
-            )
-            .on_disabled_hover_text(aurora_i18n::tr!("destinations-here-only"));
-            if lm.clicked() {
-                *action = Some(Action::Landmark { favorite: false });
-            }
-            let fav = widgets::action_button_if(
-                ui,
-                p,
-                "star-filled",
-                aurora_i18n::tr!("common-add-to-favorites"),
-                ActionKind::Flat,
-                half,
-                here_ok,
-            )
-            .on_disabled_hover_text(aurora_i18n::tr!("destinations-here-only"));
-            if fav.clicked() {
-                *action = Some(Action::Landmark { favorite: true });
-            }
-        });
+        let faces = [
+            ("bookmark-filled", aurora_i18n::tr!("ui-places-create-landmark")),
+            ("star-filled", aurora_i18n::tr!("common-add-to-favorites")),
+        ];
+        let elsewhere = (!here(env, place)).then(|| aurora_i18n::tr!("destinations-here-only"));
+        let [landmark, favorite] = button_pair(ui, p, width, faces, elsewhere);
+        if landmark || favorite {
+            *action = Some(Action::Landmark { favorite });
+        }
         let link = aurora_i18n::tr!("common-copy-slurl");
         if widgets::action_button(ui, p, "link-filled", link, ActionKind::Flat, Vec2::new(width, 30.0)).clicked() {
             copy_slurl(ui.ctx(), place);
@@ -1719,52 +1797,68 @@ impl AuroraState {
     }
 }
 
-/// The grid of cards, three a row, only the rows on screen drawn; the
-/// index of a card clicked.
-fn cards(ui: &mut egui::Ui, p: &Palette, guide: &mut DestinationGuide, cache: &Cache, selected: Option<usize>) -> Option<usize> {
-    let width = ui.available_width();
+/// The grid of cards, three a row, `width` wide, in a list that scrolls:
+/// only the rows on screen are drawn. The index of a card clicked.
+fn cards(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    guide: &mut DestinationGuide,
+    cache: &Cache,
+    selected: Option<usize>,
+    width: f32,
+) -> Option<usize> {
+    const ROW_GAP: f32 = 12.0;
     let card_w = ((width - CARD_GAP * (COLUMNS - 1) as f32) / COLUMNS as f32).floor().max(60.0);
     let pic_h = (card_w * 10.0 / 16.0).round();
-    let card_h = pic_h + 44.0;
+    let card_h = pic_h + 44.0 + 2.0 * (card_lines(ui).2 - CARD_LINES);
     let rows = cache.items.len().div_ceil(COLUMNS);
     let categories = &guide.categories;
     let pictures = &mut guide.pictures;
     let mut clicked = None;
-    ui.spacing_mut().item_spacing.y = 12.0;
-    crate::ui::scroll_area::ScrollArea::vertical()
-        .id_salt("destinations-cards")
-        .auto_shrink([false, false])
-        .show_rows(ui, card_h, rows, |ui, range| {
-            for row in range {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = CARD_GAP;
-                    for n in row * COLUMNS..((row + 1) * COLUMNS).min(cache.items.len()) {
-                        let item = &cache.items[n];
-                        let place = &categories[item.cat].places[item.idx];
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-                        let tex = place.card.as_deref().and_then(|u| pictures.texture(u, guide::CARD_SIDE));
-                        card(
-                            ui,
-                            p,
-                            rect,
-                            &resp,
-                            place,
-                            item,
-                            &cache.labels[item.home],
-                            tex.as_ref(),
-                            selected == Some(n),
-                        );
-                        if resp.clicked() {
-                            clicked = Some(n);
-                        }
-                        if resp.double_clicked() {
-                            teleport(ui.ctx(), place);
-                        }
-                    }
-                });
-            }
-        });
+    let step = card_h + ROW_GAP;
+    let height = (rows as f32 * step - ROW_GAP).max(0.0);
+    let (grid, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let seen = ui.clip_rect();
+    let first = ((seen.top() - grid.top()) / step).floor().max(0.0) as usize;
+    let last = ((seen.bottom() - grid.top()) / step).ceil().max(0.0) as usize;
+    for n in first * COLUMNS..(last * COLUMNS).min(cache.items.len()) {
+        let item = &cache.items[n];
+        let place = &categories[item.cat].places[item.idx];
+        let at = Vec2::new((n % COLUMNS) as f32 * (card_w + CARD_GAP), (n / COLUMNS) as f32 * step);
+        let rect = Rect::from_min_size(grid.min + at, Vec2::new(card_w, card_h));
+        let resp = ui.interact(rect, ui.scope_id().with(("card", n)), Sense::click());
+        let tex = place.card.as_deref().and_then(|u| pictures.texture(u, guide::CARD_SIDE));
+        card(
+            ui,
+            p,
+            rect,
+            &resp,
+            place,
+            item,
+            &cache.labels[item.home],
+            tex.as_ref(),
+            selected == Some(n),
+        );
+        if resp.clicked() {
+            clicked = Some(n);
+        }
+        if resp.double_clicked() {
+            teleport(ui.ctx(), place);
+        }
+    }
     clicked
+}
+
+/// Between a card's two lines, at the usual text size.
+const CARD_LINES: f32 = 18.0;
+
+/// The fonts of a card's two lines and what is between them: more once a
+/// large text makes them taller, the card grows with it.
+fn card_lines(ui: &egui::Ui) -> (FontId, FontId, f32) {
+    let name = FontId::new(13.0, crate::ui::fonts::semibold(ui.ctx()));
+    let under = FontId::proportional(11.5);
+    let gap = widgets::two_lines_gap(ui, &name, &under, CARD_LINES);
+    (name, under, gap)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1810,13 +1904,14 @@ fn card(
         let w = place_card::picture_pill_width(ui, "", text, 10.0);
         place_card::picture_pill(ui, p, Pos2::new(pic.right() - 6.0 - w, pic.bottom() - 6.0), "", text, 10.0);
     }
-    let name_y = pic.bottom() + 14.0;
+    let (name, under, gap) = card_lines(ui);
+    let name_y = pic.bottom() + 14.0 + 0.5 * (gap - CARD_LINES);
     let cut = widgets::paint_elided(
         ui,
         &place.name,
         Pos2::new(rect.left() + 1.0, name_y),
         rect.width() - 2.0,
-        FontId::new(13.0, crate::ui::fonts::semibold(ui.ctx())),
+        name,
         p.ink,
     );
     let (sub, color) = match &item.until {
@@ -1826,9 +1921,9 @@ fn card(
     widgets::paint_elided(
         ui,
         sub,
-        Pos2::new(rect.left() + 1.0, name_y + 18.0),
+        Pos2::new(rect.left() + 1.0, name_y + gap),
         rect.width() - 2.0,
-        FontId::proportional(11.5),
+        under,
         color,
     );
     if cut {

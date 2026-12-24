@@ -1107,9 +1107,9 @@ impl WorldMapUi {
         // the names under the pointer, one below the other: seen from afar,
         // several pins share a spot
         if let Some(h) = hover_at {
-            for (i, name) in names.into_iter().take(MARK_NAMES).enumerate() {
-                let at = h + vec2(14.0, 15.0 * i as f32 - 6.0);
-                text_shadow(&painter, at, egui::Align2::LEFT_CENTER, name, 12.5, Color32::WHITE);
+            let mut at = h + vec2(14.0, -13.5);
+            for name in names.into_iter().take(MARK_NAMES) {
+                at.y = text_shadow(&painter, at, egui::Align2::LEFT_TOP, name, 12.5, Color32::WHITE).bottom();
             }
         }
 

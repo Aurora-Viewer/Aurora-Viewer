@@ -9422,7 +9422,7 @@ impl App {
             let size = egui::vec2(1180.0f32.min(work.width() - 40.0), 760.0f32.min(work.height() - 40.0));
             let last = egui::AreaState::load(&self.egui_ctx, egui::Id::unique(ui::search::WINDOW)).and_then(|s| s.size);
             if last.is_none_or(|l| l.x < size.x * 0.9) {
-                ui::widgets::size_floater(&self.egui_ctx, ui::search::WINDOW, size);
+                ui::widgets::grow_floater(&self.egui_ctx, ui::search::WINDOW, size);
             }
         }
         ui::widgets::open_floater(&self.egui_ctx, ui::search::WINDOW, &mut self.panels.search);

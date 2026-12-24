@@ -480,7 +480,8 @@ impl SearchUi {
                 aurora_i18n::tr!("search-aurora-hint")
             };
             // Discover, beside the field: the guide's planet
-            let discover_w = 118.0;
+            let discover_label = aurora_i18n::tr!("planet-discover");
+            let discover_w = widgets::action_button_fit(ui, "planet", discover_label).max(118.0);
             let field = widgets::clearable_search_box(
                 ui,
                 p,
@@ -497,16 +498,9 @@ impl SearchUi {
                     .as_ref()
                     .is_some_and(|d| d.ui.aurora.page == crate::ui::destinations::aurora::Page::Planet);
             let kind = if on { ActionKind::Primary } else { ActionKind::Flat };
-            if widgets::action_button(
-                ui,
-                p,
-                "planet",
-                aurora_i18n::tr!("planet-discover"),
-                kind,
-                Vec2::new(discover_w, 28.0),
-            )
-            .on_hover_text(aurora_i18n::tr!("planet-discover-tip"))
-            .clicked()
+            if widgets::action_button(ui, p, "planet", discover_label, kind, Vec2::new(discover_w, 28.0))
+                .on_hover_text(aurora_i18n::tr!("planet-discover-tip"))
+                .clicked()
             {
                 planet = true;
             }

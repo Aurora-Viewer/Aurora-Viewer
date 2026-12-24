@@ -214,23 +214,30 @@ fn label(painter: &egui::Painter, ctx: &egui::Context, p: &Palette, at: Pos2, na
     painter.galley(Pos2::new(pill.left() + pin + 6.0, pill.top() + 5.0), galley, p.ink);
 }
 
-/// The legend under the planet: the activity scale and the markers' kinds.
-fn legend(painter: &egui::Painter, ctx: &egui::Context, p: &Palette, rect: Rect) {
+/// The legend at the foot of `rect`, under the planet: the activity scale
+/// and the markers' kinds. It keeps to the globe's width: the cards beside
+/// it lie over what is wider.
+fn legend(ui: &egui::Ui, p: &Palette, rect: Rect) {
+    let painter = ui.painter_at(rect);
     let font = FontId::proportional(11.0);
-    let y = rect.bottom() - 16.0;
-    let mut x = rect.left() + 12.0;
-    let title = painter.layout_no_wrap(
-        aurora_i18n::tr!("planet-activity").to_owned(),
-        FontId::new(11.5, crate::ui::fonts::semibold(ctx)),
-        p.ink,
-    );
-    painter.galley(Pos2::new(x, y - 26.0), title, p.ink);
+    let title = RichText::new(aurora_i18n::tr!("planet-activity"))
+        .font(FontId::new(11.5, crate::ui::fonts::semibold(ui.ctx())))
+        .color(p.ink);
+    let title = widgets::elided_galley(ui, title, rect.width() - 24.0);
     let low = painter.layout_no_wrap(aurora_i18n::tr!("planet-lower").to_owned(), font.clone(), p.muted);
+    let high = painter.layout_no_wrap(aurora_i18n::tr!("planet-higher").to_owned(), font.clone(), p.muted);
+    // the line of the scale and its title over it, further apart once the
+    // text is larger
+    let half = (low.size().y * 0.5).max(7.0);
+    let y = rect.bottom() - 9.0 - half;
+    let mut x = rect.left() + 12.0;
+    painter.galley(Pos2::new(x, y - half - 5.0 - title.size().y.max(14.0)), title, p.ink);
     let w_low = low.size().x;
-    painter.galley(Pos2::new(x, y - 7.0), low, p.muted);
+    painter.galley(Pos2::new(x, y - half), low, p.muted);
     x += w_low + 8.0;
-    // the scale, a strip of the gradient
-    let bar = Rect::from_min_size(Pos2::new(x, y - 3.0), Vec2::new(140.0, 6.0));
+    // the scale, a strip of the gradient, shorter once the words are larger
+    let room = rect.right() - x - 8.0 - high.size().x;
+    let bar = Rect::from_min_size(Pos2::new(x, y - 3.0), Vec2::new(room.clamp(40.0, 140.0), 6.0));
     let mut mesh = egui::Mesh::default();
     const STEPS: usize = 24;
     for i in 0..STEPS {
@@ -243,23 +250,23 @@ fn legend(painter: &egui::Painter, ctx: &egui::Context, p: &Palette, rect: Rect)
     }
     painter.add(mesh);
     x = bar.right() + 8.0;
-    let high = painter.layout_no_wrap(aurora_i18n::tr!("planet-higher").to_owned(), font.clone(), p.muted);
     let w_high = high.size().x;
-    painter.galley(Pos2::new(x, y - 7.0), high, p.muted);
+    painter.galley(Pos2::new(x, y - half), high, p.muted);
     x += w_high + 24.0;
     for (color, size, text) in [
         (ORANGE, 5.0, aurora_i18n::tr!("planet-key-popular")),
         (PINK, 4.0, aurora_i18n::tr!("planet-key-active")),
         (VIOLET, 3.0, aurora_i18n::tr!("planet-key-destination")),
     ] {
-        if x > rect.right() - 60.0 {
+        let g = painter.layout_no_wrap(text.to_owned(), font.clone(), p.muted);
+        let w = g.size().x;
+        // only the names there is room for, never one cut in two
+        if x + 14.0 + w > rect.right() {
             break;
         }
         painter.circle_filled(Pos2::new(x + 5.0, y), size * 1.8, alpha(color, 0.25));
         painter.circle_filled(Pos2::new(x + 5.0, y), size, color);
-        let g = painter.layout_no_wrap(text.to_owned(), font.clone(), p.muted);
-        let w = g.size().x;
-        painter.galley(Pos2::new(x + 14.0, y - 7.0), g, p.muted);
+        painter.galley(Pos2::new(x + 14.0, y - half), g, p.muted);
         x += w + 30.0;
     }
 }
@@ -596,35 +603,64 @@ impl PlanetUi {
     pub fn layers(&mut self, ui: &mut egui::Ui, p: &Palette, list: &[&Place]) {
         let before = (self.show_destinations, self.show_events, self.show_crowds);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if widgets::filter_pill(
-                ui,
-                p,
-                "sparkles-filled",
-                aurora_i18n::tr!("planet-destinations"),
-                self.show_destinations,
-            )
-            .clicked()
-            {
-                self.show_destinations = !self.show_destinations;
-            }
-            if widgets::filter_pill(ui, p, "calendar-event-filled", aurora_i18n::tr!("planet-events"), self.show_events).clicked() {
-                self.show_events = !self.show_events;
-            }
-            if widgets::filter_pill(ui, p, "users", aurora_i18n::tr!("planet-crowds"), self.show_crowds)
-                .on_hover_text(aurora_i18n::tr!("planet-crowds-tip"))
-                .clicked()
-            {
-                self.show_crowds = !self.show_crowds;
+            const GAP: f32 = 6.0;
+            ui.spacing_mut().item_spacing.x = GAP;
+            let pills = [
+                (
+                    "sparkles-filled",
+                    aurora_i18n::tr!("planet-destinations"),
+                    None,
+                    &mut self.show_destinations,
+                ),
+                (
+                    "calendar-event-filled",
+                    aurora_i18n::tr!("planet-events"),
+                    None,
+                    &mut self.show_events,
+                ),
+                (
+                    "users",
+                    aurora_i18n::tr!("planet-crowds"),
+                    Some(aurora_i18n::tr!("planet-crowds-tip")),
+                    &mut self.show_crowds,
+                ),
+            ];
+            // their icons alone where their names would run on over the card
+            // beside the globe (a larger text, a narrow window)
+            let width: f32 = pills
+                .iter()
+                .map(|(icon, name, ..)| widgets::pills::filter_pill_width(ui, icon, name) + GAP)
+                .sum();
+            let named = width - GAP <= ui.available_width();
+            for (icon, name, tip, on) in pills {
+                let mut pill = widgets::filter_pill(ui, p, icon, if named { name } else { "" }, *on);
+                if !named {
+                    pill = pill.on_hover_text(name);
+                }
+                if let Some(tip) = tip {
+                    pill = pill.on_hover_text(tip);
+                }
+                if pill.clicked() {
+                    *on = !*on;
+                }
             }
             let known = list.iter().filter(|pl| self.grid_of(pl).is_some()).count();
             ui.add_space(6.0);
-            ui.label(
-                RichText::new(aurora_i18n::tr!("planet-on-map", known = known as i64, total = list.len() as i64))
-                    .size(11.5)
-                    .color(p.muted),
-            )
-            .on_hover_text(aurora_i18n::tr!("planet-lookup-tip"));
+            // the numbers alone where the words would run on over that card
+            let count = aurora_i18n::tr!("planet-on-map", known = known as i64, total = list.len() as i64);
+            let numbers = format!("{known} / {}", list.len());
+            let room = ui.available_width();
+            let fits = |text: &str| {
+                let font = FontId::proportional(11.5);
+                ui.painter().layout_no_wrap(text.to_owned(), font, p.muted).size().x <= room
+            };
+            if let Some(text) = [&count, &numbers].into_iter().find(|text| fits(text)) {
+                let mut label = ui.label(RichText::new(text).size(11.5).color(p.muted));
+                if *text == numbers {
+                    label = label.on_hover_text(&count);
+                }
+                label.on_hover_text(aurora_i18n::tr!("planet-lookup-tip"));
+            }
         });
         if before != (self.show_destinations, self.show_events, self.show_crowds) {
             // the user's click shows at once
@@ -952,8 +988,12 @@ impl PlanetUi {
                 color,
             );
         }
-        // the legend
-        legend(&painter, ui.ctx(), p, globe_area.expand2(Vec2::new(0.0, 44.0)));
+        // the legend, where there is room for it under the globe (not in the
+        // narrow window)
+        let under = globe_area.expand2(Vec2::new(0.0, 44.0));
+        if rect.contains_rect(under) {
+            legend(ui, p, under);
+        }
         // a click (not a drag) on a place picks it
         if resp.clicked()
             && let Some(at) = resp.interact_pointer_pos()
@@ -1028,34 +1068,31 @@ impl PlanetUi {
             );
             ui.label(RichText::new(line).size(11.5).color(p.muted));
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let tp_w = (width - 96.0).max(80.0);
-                // greyed under RLVa @tploc (or seated under @unsit)
-                let allowed = crate::ui::place_search::gate(ui.ctx()).location;
-                let go = ui.add_enabled_ui(allowed, |ui| {
-                    widgets::action_button(
-                        ui,
-                        p,
-                        "location-filled",
-                        aurora_i18n::tr!("common-teleport-3"),
-                        widgets::ActionKind::Primary,
-                        Vec2::new(tp_w, 32.0),
-                    )
-                });
-                if go.inner.clicked() {
+            let (go, details) = (aurora_i18n::tr!("common-teleport-3"), aurora_i18n::tr!("planet-details"));
+            // "Details" as wide as its name and Teleport the rest, or one
+            // under the other where a large text leaves no room for both
+            let details_w = widgets::action_button_fit(ui, "info-circle-filled", details).max(90.0);
+            let beside = widgets::action_button_fit(ui, "location-filled", go) + 6.0 + details_w <= width;
+            let (go_w, details_w) = if beside {
+                (width - 6.0 - details_w, details_w)
+            } else {
+                (width, width)
+            };
+            let direction = if beside {
+                egui::Direction::LeftToRight
+            } else {
+                egui::Direction::TopDown
+            };
+            ui.with_layout(egui::Layout::from_main_dir_and_cross_align(direction, egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+                let (primary, flat) = (widgets::ActionKind::Primary, widgets::ActionKind::Flat);
+                let size = Vec2::new(go_w, 32.0);
+                let allowed = super::may_teleport(ui.ctx());
+                if widgets::action_button_if(ui, p, "location-filled", go, primary, size, allowed).clicked() {
                     teleport(ui.ctx(), place);
                 }
-                if widgets::action_button(
-                    ui,
-                    p,
-                    "info-circle-filled",
-                    aurora_i18n::tr!("planet-details"),
-                    widgets::ActionKind::Flat,
-                    Vec2::new(90.0, 32.0),
-                )
-                .clicked()
-                {
+                let size = Vec2::new(details_w, 32.0);
+                if widgets::action_button(ui, p, "info-circle-filled", details, flat, size).clicked() {
                     action = Some(PlanetAction::Details(place.slug.clone()));
                 }
             });
@@ -1080,10 +1117,11 @@ impl PlanetUi {
             Some(title) => (title, list.len()),
             None => (aurora_i18n::tr!("planet-busiest"), BUSIEST),
         };
-        crate::ui::menu::heading(ui, p, title);
         let mut picked = None;
-        // the names keep to the card: a long one is cut, whole on hover
+        // the title and the names keep to the card: a long one is cut, a name
+        // whole on hover
         crate::ui::menu::fixed_width(ui, width, |ui| {
+            crate::ui::menu::heading(ui, p, title);
             for &place in list.iter().take(rows) {
                 let on_it = self.selected.as_deref() == Some(place.slug.as_str());
                 let count = aurora_i18n::tr!("place-search-people", count = place.population as i64);
