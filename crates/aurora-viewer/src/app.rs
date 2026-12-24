@@ -25550,7 +25550,8 @@ impl ApplicationHandler for App {
                 // the window is still hidden: without this the viewer just
                 // vanished (#894)
                 let words = e.to_string();
-                graphics_start::report(&graphics_start::Failure::of(&e, &words), capture);
+                let cards = graphics_start::unlisted_cards(&e);
+                graphics_start::report(&graphics_start::Failure::of(&e, &words, &cards), capture);
                 event_loop.exit();
                 return;
             }

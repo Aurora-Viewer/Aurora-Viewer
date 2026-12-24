@@ -2862,6 +2862,15 @@ app-graphics-start-failed-advice =
     • restart the PC.
 
     Details: { $e }
+app-graphics-start-unlisted =
+    Windows shows a graphics card ({ $gpu }), but Vulkan, which Aurora Viewer draws with, does not list any. The card's Vulkan driver is probably missing or damaged.
+
+    What to try:
+    • install the newest driver from the card maker's website ({ $site }), with its “clean installation” choice if it has one: the driver from the computer's maker or from Windows Update may come without Vulkan;
+    • restart the PC;
+    • if it still fails, turn off the programs that add a virtual screen or draw over games, then start Aurora Viewer again.
+
+    Details: { $e }
 app-graphics-start-log = The log of this start: { $log }
 app-graphics-start-log-session = Aurora Viewer could not write its log. This start's lines are in a copy that may be deleted once this message is closed: { $log }
 app-graphics-start-no-log = Aurora Viewer could not write a log of this start: its logs folder may be read-only, or the disk full.
