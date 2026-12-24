@@ -260,7 +260,9 @@ struct Opened {
     fallback: bool,
     /// Set by the device's callbacks when it is lost.
     failed: Arc<AtomicBool>,
-    watch: Option<devices::DefaultWatch>,
+    /// Asks the audio system whether the default device is another one by
+    /// now, where it does not say so by itself.
+    watch: Option<Box<dyn Fn() -> bool>>,
 }
 
 /// Opens the device of that name (`None` = system default) into a ring, on
@@ -747,7 +749,7 @@ fn capture_main(source: &Source, shared: &Arc<MicShared>, device: Option<&str>, 
                         && last_watch.elapsed() >= devices::DefaultWatch::EVERY
                     {
                         last_watch = Instant::now();
-                        if watch.changed() {
+                        if watch() {
                             log::info!("audio input: the default device changed; reopening");
                             reopen_now = true;
                             break;
@@ -755,6 +757,10 @@ fn capture_main(source: &Source, shared: &Arc<MicShared>, device: Option<&str>, 
                     }
                     match woken.recv_timeout(Duration::from_millis(5)) {
                         Ok(()) => {
+                            // sent before the end, which it would hide for a turn
+                            if is_closed(woken) {
+                                break;
+                            }
                             if paused() {
                                 log::info!("audio input: paused");
                                 reopen_now = true;
@@ -840,7 +846,7 @@ fn open_input(
         Err(e) => return Err(e),
     };
     let watch = if name.is_none() {
-        devices::DefaultWatch::new(Direction::Input, &device)
+        devices::DefaultWatch::new(Direction::Input, &device).map(|watch| Box::new(move || watch.changed()) as _)
     } else {
         None
     };
@@ -1293,6 +1299,44 @@ mod tests {
         thread.join().unwrap();
         assert_eq!(mic.device_name().as_deref(), Some("second"));
         assert_eq!(system.events(), ["open first", "open second", "close first"]);
+    }
+
+    /// The audio system can hold the thread on its question about the default
+    /// device too. One that was given another device meanwhile writes nothing
+    /// more, though the microphone was muted and unmuted before that.
+    #[test]
+    fn a_late_answer_is_not_followed_by_sound() {
+        let system = System::default();
+        let (opened, rings) = unbounded();
+        let (question, questions) = unbounded();
+        let (answer, held) = unbounded::<()>();
+        let mic = mic_on(
+            move |ring, _, _, _| {
+                opened.send(ring.clone()).unwrap();
+                let (question, held) = (question.clone(), held.clone());
+                let device = system.open("default", &Arc::default())?;
+                Ok(device.map(|device| Opened {
+                    watch: Some(Box::new(move || {
+                        let _ = question.send(());
+                        let _ = held.recv();
+                        false
+                    })),
+                    ..device
+                }))
+            },
+            NEVER,
+            None,
+            false,
+        );
+        questions.recv_timeout(Duration::from_secs(20)).expect("a question");
+        mic.set_paused(true);
+        mic.set_paused(false);
+        let Worker { wake, thread } = mic.inner.worker.lock().take().unwrap();
+        drop(wake);
+        let _ = rings.recv().unwrap().lock().push_partial_slice(&[0.5; BLOCK]);
+        answer.send(()).unwrap();
+        thread.join().unwrap();
+        assert_eq!(mic.samples_captured(), 0);
     }
 
     #[test]
