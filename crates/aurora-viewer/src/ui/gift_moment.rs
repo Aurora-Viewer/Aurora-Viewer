@@ -500,7 +500,7 @@ impl GiftMomentUi {
         let now = ctx.input(|i| i.time);
         let dt = (now - self.last).clamp(0.0, 0.1) as f32;
         (self.last, self.now) = (now, now);
-        self.pulses.retain(|(at, _)| now < at + f64::from(aurora_render::ui_pulse::LASTS));
+        self.pulses.retain(|(at, _)| now < at + f64::from(aurora_render::gift_light::LASTS));
         // a gift starts once its giver was looked for (`see`, a frame later):
         // the spark leaves them, not the edge of the screen
         let looked = std::mem::replace(&mut self.sought, gifts.iter().filter(|g| g.named).map(|g| g.from).collect());

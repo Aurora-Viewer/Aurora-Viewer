@@ -10,8 +10,9 @@
 //! into a callback of egui-wgpu ([`UiPulse::resolve`]). Those of one
 //! resident are drawn at a time.
 //!
-//! It also draws the light a gift of ours lays on who receives it and on the
-//! ground around them ([`Pulse::wrap`], `gift_light`).
+//! A gift's wave goes with the light that winds around who receives it, and
+//! draws what that lays on them and on the ground ([`Pulse::wrap`],
+//! `gift_light`).
 
 use crate::gpu_alloc::try_buffer;
 use crate::pipeline_cache::CachedPipelines;
@@ -54,9 +55,8 @@ pub struct Pulse {
     pub strength: f32,
     /// The latest first.
     pub waves: Vec<Wave>,
-    /// The side a gift's light came from (`GiftLight::side`): it is that
-    /// light, winding around them, since the first wave's time and in its
-    /// colours, and no wave.
+    /// The side the light of gifts came from (`GiftLight::side`): each wave
+    /// is one's, with the light that winds around the resident on its way.
     pub wrap: Option<f32>,
 }
 
@@ -104,7 +104,7 @@ struct Locals {
     /// Two for each wave: its first colour and its time (negative: none),
     /// its second colour.
     waves: [[f32; 4]; 2 * WAVES],
-    /// The time and the side of a gift's light (negative: none).
+    /// Whether they are gifts' light (1), and the side it came from.
     wrap: [f32; 4],
 }
 
@@ -250,13 +250,10 @@ impl UiPulse {
             let mut waves = [[-1.0; 4]; 2 * WAVES];
             for (slot, wave) in waves.as_chunks_mut::<2>().0.iter_mut().zip(&pulse.waves) {
                 let [[r, g, b], [r2, g2, b2]] = wave.colours;
-                slot[0] = [r, g, b, if pulse.wrap.is_some() { -1.0 } else { wave.time }];
+                slot[0] = [r, g, b, wave.time];
                 slot[1] = [r2, g2, b2, 0.0];
             }
-            let wrap = match (pulse.wrap, pulse.waves.first()) {
-                (Some(side), Some(wave)) => [wave.time, side, 0.0, 0.0],
-                _ => [-1.0; 4],
-            };
+            let wrap = pulse.wrap.map_or([0.0; 4], |side| [1.0, side, 0.0, 0.0]);
             let locals = Locals {
                 to_world: view_proj.inverse().to_cols_array_2d(),
                 feet: pulse.feet.extend(pulse.height).to_array(),

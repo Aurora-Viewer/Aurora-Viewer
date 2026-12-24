@@ -18,9 +18,8 @@ struct Locals {
     // the surface's size, the strength, how far a pulse goes
     screen: vec4<f32>,
     waves: array<Wave, 4>,
-    // instead of them, the light of a gift around who receives it: the seconds
-    // since (none: < 0), the side it came from; its colours are the first
-    // wave's
+    // x: they are the light of gifts, which winds around the resident on its
+    // way (1; 0: waves alone), y the side it came from
     wrap: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> l: Locals;
@@ -119,13 +118,12 @@ fn mist(p: vec3<f32>, time: f32) -> Mist {
 // object.wgsl) on the darkened surface. Its way is one line, down the body
 // and out from the feet, and it only ever slows down along it: it never
 // stops at the feet. Alpha: how much of the surface is covered.
-fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
-    let t = time / SWEEP;
+// `t`: how much of its time is over (0 to 1); `gone`: how far it is on its way.
+fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32, t: f32, gone: f32) -> vec4<f32> {
     if t >= 1.0 {
         return vec4<f32>(0.0);
     }
     let top = l.feet.w + 0.25;
-    let gone = (top + l.screen.w) * (1.0 - pow(1.0 - t, 2.2));
     // how much of this is the body it goes down, and where on its way it is
     let body = (1.0 - smoothstep(0.7, 1.1, length(s.apart.xy))) * smoothstep(0.0, 0.25, s.apart.z);
     let ground = 1.0 - body;
@@ -156,9 +154,17 @@ fn wave(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
     return light;
 }
 
+// A wave alone: down the body and out, slower and slower.
+fn sweep(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
+    let t = time / SWEEP;
+    let way = l.feet.w + 0.25 + l.screen.w;
+    return wave(s, first, second, time, t, way * (1.0 - pow(max(1.0 - t, 0.0), 2.2)));
+}
+
 // The light a gift winds around who receives it (gift_wrap.wgsl), where it
 // falls: on them under each band, then over the ground, which it reaches as
-// the bands do and where it whirls out in a mist, thinner and thinner.
+// the bands do and where it whirls out in a mist, thinner and thinner. The
+// wave goes with them, its edge at the head of the first.
 fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
     let tall = l.feet.w;
     let from_axis = length(s.apart.xy);
@@ -185,6 +191,9 @@ fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32>
     }
     let ground = (1.0 - body) * (1.0 - smoothstep(0.35, 0.9, abs(up)));
     let head = wrap_head(time, 0.0);
+    let gone = 0.25 + tall * (1.0 - wrap_start(0.0) * wrap_height(head))
+        + wrap_round(0.0) * tall * smoothstep(0.6, 1.1, head) + wrap_beyond(head);
+    light += wave(s, first, second, time, time / WRAP_LASTS, gone) * mix(0.9, 0.55, body);
     if ground > 0.0 && head > 0.6 {
         let far = wrap_round(0.0) * tall + 0.15 + wrap_beyond(head);
         // the whirl of the bands goes on in it
@@ -196,7 +205,7 @@ fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32>
         let behind = far - from_axis + m.wide * 1.3 + m.fine * 0.35;
         let here = smoothstep(-0.25, 0.55, behind) * exp(-max(behind - 0.5, 0.0) / 0.95);
         let left = smoothstep(0.6, 0.95, head) * (1.0 - smoothstep(0.5, 0.98, time / WRAP_LASTS + m.wide * 0.25));
-        let amount = here * left * ground * (0.12 + 0.42 * m.bare + 0.3 * m.wisps);
+        let amount = 0.7 * here * left * ground * (0.12 + 0.42 * m.bare + 0.3 * m.wisps);
         let tone = mix(first, second, clamp(from_axis / 1.9 + m.wide * 0.9, 0.0, 1.0));
         light += vec4<f32>(tone * amount, amount * 0.45);
     }
@@ -250,13 +259,16 @@ fn shown(at: vec2<f32>) -> vec4<f32> {
     let near = place(vec2<f32>(texel) + 0.5, 1.0, size) - s.p;
     s.n *= select(-1.0, 1.0, dot(s.n, near) >= 0.0);
     var light = vec4<f32>(0.0);
-    if l.wrap.x >= 0.0 {
-        light = embrace(s, l.waves[0].first.rgb, l.waves[0].second.rgb, l.wrap.x);
-    }
     for (var k = 0; k < 4; k++) {
         let time = l.waves[k].first.w;
         if time >= 0.0 {
-            light += wave(s, l.waves[k].first.rgb, l.waves[k].second.rgb, time);
+            let first = l.waves[k].first.rgb;
+            let second = l.waves[k].second.rgb;
+            if l.wrap.x > 0.0 {
+                light += embrace(s, first, second, time);
+            } else {
+                light += sweep(s, first, second, time);
+            }
         }
     }
     return clamp(light * vec4<f32>(vec3<f32>(l.screen.z), 1.0), vec4<f32>(0.0), vec4<f32>(1.0));

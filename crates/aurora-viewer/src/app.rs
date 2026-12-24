@@ -15412,7 +15412,7 @@ impl App {
             far_terrain,
             look: None,
             look_thumbs: None,
-            gift_light: self.gift_light(),
+            gift_lights: self.gift_lights(),
             debris: {
                 // the exclusion list (a newly listed texture loses its mark)
                 self.scene.textures.set_foliage_excluded(&self.weather_now.debris_not_foliage);

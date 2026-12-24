@@ -8,7 +8,9 @@ use crate::theme::Palette;
 use crate::ui::gift_moment::{Action, Env, Press, gifts};
 use crate::ui::moment::Turn;
 use crate::world::notifications::{Data, Response};
+use aurora_render::gift_light::GiftLight;
 use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
+use aurora_render::ui_pulse::Wave;
 use aurora_render::{PointLight, SpotShadow};
 use glam::Vec3;
 use std::collections::HashSet;
@@ -51,13 +53,13 @@ impl App {
             images: &self.ui_images,
             motion: !self.settings.reduce_motion,
             me: self.world.agent_id,
-            colours: self.settings.gift_moment_colours && demo.as_deref() != Some("plain-light"),
+            colours: self.gift_colours(),
             bell: self.notif_ui.bell,
         };
         let actions = self.gift_moment.show(ctx, p, &self.skin.icons, &shown, allowed, &env);
         if self.settings.moment_light {
             let waves = self.gift_moment.waves(env.colours);
-            self.paint_pulse(ctx, waves);
+            self.paint_pulse_on(ctx, self.world.agent_id, waves, true);
             self.paint_gift_light(ctx);
         }
         let mut answers = Vec::new();
@@ -107,21 +109,22 @@ impl App {
 
     /// The pulses of a moment: each goes down our body, then over the world;
     /// under every window.
-    pub(super) fn paint_pulse(&self, ctx: &egui::Context, waves: Vec<aurora_render::ui_pulse::Wave>) {
-        let me = self.world.agent_id;
-        if waves.is_empty() {
-            return;
-        }
-        let Some(at) = crate::ui::context::avatar_position(&self.world, &me) else {
+    pub(super) fn paint_pulse(&self, ctx: &egui::Context, waves: Vec<Wave>) {
+        self.paint_pulse_on(ctx, self.world.agent_id, waves, false);
+    }
+
+    /// The same around `who`; `gifts`: with the light that winds around them.
+    fn paint_pulse_on(&self, ctx: &egui::Context, who: uuid::Uuid, waves: Vec<Wave>, gifts: bool) {
+        let Some(wave) = waves.first().copied() else { return };
+        let Some(light) = self.gift_light_on(who, wave.time, wave.colours) else {
             return;
         };
-        let (feet, height) = self.stands(&me, at);
         let pulse = aurora_render::ui_pulse::Pulse {
-            feet,
-            height,
+            feet: light.feet,
+            height: light.height,
             strength: 0.62,
             waves,
-            wrap: None,
+            wrap: gifts.then(|| light.side()),
         };
         let painter = ctx.layer_painter(egui::LayerId::background());
         aurora_render::ui_pulse::paint(&painter, ctx.content_rect(), pulse);
@@ -179,38 +182,57 @@ impl App {
         (lights, shadows)
     }
 
-    /// The light of a gift of ours, around who it reaches.
-    pub(super) fn gift_light(&self) -> Option<aurora_render::gift_light::GiftLight> {
-        let (who, time) = self.gift_moment.reached().filter(|_| !self.settings.reduce_motion)?;
+    /// The light of the gifts, around us and around who ours reaches, the
+    /// latest first.
+    pub(super) fn gift_lights(&self) -> Vec<GiftLight> {
+        if self.settings.reduce_motion {
+            return Vec::new();
+        }
+        let mut lights = Vec::new();
+        if self.settings.moment_light {
+            for wave in self.gift_moment.waves(self.gift_colours()) {
+                let colours = wave.colours.map(crate::ui::moment::linear);
+                lights.extend(self.gift_light_on(self.world.agent_id, wave.time, colours));
+            }
+        }
+        if let Some((who, time)) = self.gift_moment.reached().filter(|(_, time)| *time >= 0.0) {
+            // Aurora's teal and violet (linear)
+            lights.extend(self.gift_light_on(who, time, [[0.09, 0.78, 0.72], [0.42, 0.22, 1.0]]));
+        }
+        lights.sort_by(|a, b| a.time.total_cmp(&b.time));
+        lights
+    }
+
+    fn gift_light_on(&self, who: uuid::Uuid, time: f32, colours: [[f32; 3]; 2]) -> Option<GiftLight> {
         let at = crate::ui::context::avatar_position(&self.world, &who)?;
         let (feet, height) = self.stands(&who, at);
         let toward = (self.camera.position - at).with_z(0.0).normalize_or(Vec3::X);
-        (time >= 0.0).then(|| aurora_render::gift_light::GiftLight {
+        Some(GiftLight {
             feet,
             height,
             // (the spark lands on their chest, on our side of them)
             from: at + toward * 0.15 + Vec3::Z * 0.35,
             time,
-            // Aurora's teal and violet (linear)
-            colours: [[0.09, 0.78, 0.72], [0.42, 0.22, 1.0]],
+            colours,
         })
     }
 
-    /// What that light lays on them and on the ground around them.
+    /// Whether the light of a gift takes its picture's colours.
+    fn gift_colours(&self) -> bool {
+        self.settings.gift_moment_colours && !(self.demo && crate::demo::gift::mode().as_deref() == Some("plain-light"))
+    }
+
+    /// What the light of a gift of ours lays on who it reaches, and on the
+    /// ground around them.
     fn paint_gift_light(&self, ctx: &egui::Context) {
-        let Some(light) = self.gift_light() else { return };
-        let pulse = aurora_render::ui_pulse::Pulse {
-            feet: light.feet,
-            height: light.height,
-            strength: 0.8,
-            waves: vec![aurora_render::ui_pulse::Wave {
-                time: light.time,
-                colours: light.colours.map(|c| c.map(|v| v.powf(1.0 / 2.2))),
-            }],
-            wrap: Some(light.side()),
+        let Some((who, time)) = self.gift_moment.reached().filter(|_| !self.settings.reduce_motion) else {
+            return;
         };
-        let painter = ctx.layer_painter(egui::LayerId::background());
-        aurora_render::ui_pulse::paint(&painter, ctx.content_rect(), pulse);
+        let wave = Wave {
+            time,
+            colours: [[0.37, 0.92, 0.83], [0.58, 0.36, 0.98]],
+        };
+        self.paint_pulse_on(ctx, who, vec![wave], true);
     }
 
     /// The feet of an avatar whose middle is `at`, and how tall it is.

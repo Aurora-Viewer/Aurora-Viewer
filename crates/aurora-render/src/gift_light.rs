@@ -1,4 +1,4 @@
-//! What a gift does as it reaches a resident: its light opens where it
+//! What a gift does as it reaches a resident, us or who we give to: its light opens where it
 //! touched them, winds around them in a few bands as thin as silk, then
 //! loosens at their feet and disperses over the ground, while a soft wave in
 //! the air bends the view around them. An Aurora addition, drawn on this
@@ -6,8 +6,8 @@
 //!
 //! Three passes draw that one light, on one way (shaders/gift_wrap.wgsl):
 //! the bands in the scene (shaders/gift_light.wgsl), before and behind the
-//! resident; the light they lay on the resident and the ground, from the
-//! scene's depth (`ui_pulse`, [`crate::ui_pulse::Pulse::wrap`]); and the wave
+//! resident; the light they lay on the resident and the ground, with the
+//! gift's pulse, from the scene's depth (`ui_pulse`, [`crate::ui_pulse::Pulse::wrap`]); and the wave
 //! in the final picture ([`GiftLight::ripple`]), under the interface.
 
 use bytemuck::{Pod, Zeroable};
@@ -33,6 +33,17 @@ pub struct GiftLight {
     /// The light's two colours (linear).
     pub colours: [[f32; 3]; 2],
 }
+
+/// The gifts whose bands are drawn at once: the oldest go first.
+const MOST: usize = 4;
+
+/// The bands of `lights`, the latest first.
+pub(crate) fn bands(lights: &[GiftLight]) -> Vec<Band> {
+    lights.iter().filter_map(GiftLight::bands).take(MOST).flatten().collect()
+}
+
+/// The bytes of the most there can be.
+pub(crate) const BYTES: u64 = (MOST * BANDS as usize * std::mem::size_of::<Band>()) as u64;
 
 /// A band as `vs_wrap` takes it: the debris' instances, four vec4.
 #[repr(C)]
@@ -61,7 +72,7 @@ impl GiftLight {
         way.y.atan2(way.x)
     }
 
-    pub(crate) fn bands(&self) -> Option<[Band; BANDS as usize]> {
+    fn bands(&self) -> Option<[Band; BANDS as usize]> {
         let [first, second] = self.colours;
         let drawn = (0.0..LASTS).contains(&self.time) && self.feet.is_finite() && self.from.is_finite() && self.height > 0.0;
         drawn.then(|| {
@@ -123,6 +134,8 @@ mod tests {
     fn the_bands_are_there_while_it_lasts_and_agree_with_the_shaders() {
         assert!(light(-0.1).bands().is_none() && light(LASTS).bands().is_none());
         assert!(light(1.0).bands().is_some_and(|b| b[2].first[3] == 2.0));
+        assert_eq!(bands(&[light(0.5), light(-0.1), light(1.0)]).len(), 6);
+        assert_eq!(std::mem::size_of_val(&bands(&[light(1.0); 9])[..]) as u64, BYTES);
         let wrap = include_str!("shaders/gift_wrap.wgsl");
         assert!(wrap.contains(&format!("const WRAP_LASTS: f32 = {LASTS:?};")));
         assert!(wrap.contains(&format!("const WRAP_BANDS: u32 = {BANDS}u;")));

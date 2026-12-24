@@ -4272,11 +4272,11 @@ slots, passed in the frame's `debris_pictures`).
 Blowing sand (`WeatherSettings::sand_blowing`, `RainLook::sand`) feeds the
 snow's memory, its lying snow drawn in the sand's colour (the drifts), and
 `sand_snakes` in `shaders/env.wgsl` draws wisps racing along the open ground.
-The light a gift winds around who receives it is `aurora-render`'s
-`gift_light.rs`, asked for by `App::gift_light` (`app/gift_moment.rs`): one way
+The light a gift winds around who receives it, us or who we give to, is
+`aurora-render`'s `gift_light.rs`, asked for by `App::gift_lights` (`app/gift_moment.rs`): one way
 down the body and over the ground (`shaders/gift_wrap.wgsl`), drawn as bands in
 the scene after the rain (`vs_wrap` / `fs_wrap`, `shaders/gift_light.wgsl`), as
-the light they lay on the body and the ground (`embrace` in
+the gift's pulse and the light they lay on the body and the ground (`embrace` in
 `shaders/ui_pulse.wgsl`, from the depth), and as a wave that bends the finished
 view (`rippled` in `shaders/post.wgsl`); none of it runs without a gift.
 

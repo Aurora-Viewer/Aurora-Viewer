@@ -17278,7 +17278,8 @@ impl Backend {
             cutout_key: f.cutout_key.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
             // (not on a photo drawn in parts, whose edges it would bend apart)
             ripple: f
-                .gift_light
+                .gift_lights
+                .first()
                 .filter(|_| !f.cutout && f.photo_tile == Mat4::IDENTITY)
                 .map_or([[0.0; 4]; 2], |light| {
                     light.ripple(unjittered_vp, self.config.width as f32 / self.config.height.max(1) as f32)
@@ -19979,13 +19980,18 @@ impl Backend {
         }
         // ---- the bands of a gift's light (gift_light.rs)
         let mut gift_bands = None;
-        if let Some(bands) = f.gift_light.filter(|_| !f.cutout).and_then(|light| light.bands()) {
+        let bands = if f.cutout {
+            Vec::new()
+        } else {
+            crate::gift_light::bands(&f.gift_lights)
+        };
+        if !bands.is_empty() {
             if self.gift_bands.is_none() {
                 self.gift_bands = crate::gpu_alloc::try_buffer(
                     &self.device,
                     &wgpu::BufferDescriptor {
                         label: Some("gift light"),
-                        size: std::mem::size_of_val(&bands) as u64,
+                        size: crate::gift_light::BYTES,
                         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     },
@@ -19994,7 +20000,7 @@ impl Backend {
             }
             if let Some(buffer) = &self.gift_bands {
                 self.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&bands));
-                gift_bands = Some(buffer.clone());
+                gift_bands = Some((buffer.clone(), bands.len() as u32));
             }
         }
         // ---- Aurora Weather's debris (debris.rs): after the shadows (the
@@ -20879,10 +20885,10 @@ impl Backend {
                 pass.draw(0..crate::debris::VERTICES, 0..debris.pool());
             }
             pass_mark(pass, MARK_RAIN_END);
-            if let Some(bands) = &gift_bands {
+            if let Some((bands, count)) = &gift_bands {
                 pass.set_pipeline(&self.pipelines.gift_light);
                 pass.set_vertex_buffer(0, bands.slice(..));
-                pass.draw(0..crate::gift_light::VERTICES, 0..crate::gift_light::BANDS);
+                pass.draw(0..crate::gift_light::VERTICES, 0..*count);
             }
             // particles last: they rebind vertex buffer 0
             if n_particles > 0 {

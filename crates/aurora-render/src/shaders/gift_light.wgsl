@@ -78,7 +78,17 @@ fn fs_wrap(in: WrapOut) -> @location(0) vec4<f32> {
     // thinner and thinner over the ground, gone before it stops
     let left = wrap_shown(s) * (1.0 - smoothstep(0.95, 1.9, u)) * (1.0 - smoothstep(0.62, 0.95, time / WRAP_LASTS));
     let near = smoothstep(0.25, 0.9, distance(frame.camera_pos.xyz, in.world));
+    // (faded where it meets what is solid, over a few centimetres: a wall
+    // beside them does not cut it)
+    let screen = screen_uv(in.clip.xy);
+    let depth = scene_depth_at(screen);
+    var clear = 1.0;
+    if (depth > 0.0) {
+        let solid = distance(world_from_depth(screen, depth), frame.camera_pos.xyz);
+        clear = clamp((solid - distance(in.world, frame.camera_pos.xyz)) / 0.09, 0.0, 1.0);
+    }
     let sheet = soft * (0.3 + 0.45 * broad + 0.25 * fine * broad);
     let glow = tone * (sheet * 1.15) + mix(tone, vec3<f32>(1.0), 0.25) * heart * 0.55;
-    return vec4<f32>(glow * left * near, sheet * 0.3 * left * near);
+    let there = left * near * clear;
+    return vec4<f32>(glow * there, sheet * 0.3 * there);
 }
