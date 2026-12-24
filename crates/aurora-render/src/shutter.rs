@@ -14,6 +14,35 @@
 use crate::film_readback::Shutter;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
+use std::collections::VecDeque;
+
+/// Sub-frames sent and not finished by the GPU when another is drawn: two
+/// keep it busy.
+const AHEAD: usize = 2;
+
+/// The submissions of the last sub-frames, oldest first. Each keeps the
+/// memory of its frame until the GPU is through it, and nothing else holds
+/// the sub-frames back: only the last of a film frame is waited for.
+pub(crate) struct Ahead<T>(VecDeque<T>);
+
+impl<T> Default for Ahead<T> {
+    fn default() -> Ahead<T> {
+        Ahead(VecDeque::new())
+    }
+}
+
+impl<T> Ahead<T> {
+    pub(crate) fn submitted(&mut self, submission: T) {
+        self.0.push_back(submission);
+    }
+
+    /// The submission to wait for before another sub-frame is drawn, so
+    /// that [`AHEAD`] at most are not finished.
+    pub(crate) fn wait_for(&mut self) -> Option<T> {
+        let extra = self.0.len().saturating_sub(AHEAD);
+        self.0.drain(..extra).next_back()
+    }
+}
 
 /// The sum of the sub-frames, in linear light.
 const SUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -252,6 +281,25 @@ fn pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sub_frame_waits_for_the_one_sent_three_before_it() {
+        let mut ahead = Ahead::default();
+        assert_eq!(ahead.wait_for(), None);
+        ahead.submitted(1);
+        ahead.submitted(2);
+        assert_eq!(ahead.wait_for(), None, "two keep the GPU busy");
+        ahead.submitted(3);
+        assert_eq!(ahead.wait_for(), Some(1));
+        assert_eq!(ahead.wait_for(), None, "waited for once");
+        ahead.submitted(4);
+        ahead.submitted(5);
+        assert_eq!(
+            ahead.wait_for(),
+            Some(3),
+            "the newest of those too many: the older ones are done with it"
+        );
+    }
 
     #[test]
     fn the_shader_is_valid_for_vulkan_and_metal_and_reads_the_uniforms_as_written() {
