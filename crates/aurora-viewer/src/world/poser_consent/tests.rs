@@ -79,12 +79,14 @@ fn queries(state: &mut State, world: &World, endpoint: Endpoint, now: Instant) -
         })
         .collect()
 }
-/// The bridge queries sent: (request, resident, what).
+/// The bridge queries sent, which the bridge takes: (request, resident, what).
 fn sent(state: &mut State, world: &World) -> Vec<(Uuid, Uuid, &'static str)> {
-    queries(state, world, endpoint(), Instant::now())
-        .into_iter()
-        .map(|s| (s.request, s.peer, s.what))
-        .collect()
+    let now = Instant::now();
+    let sent = queries(state, world, endpoint(), now);
+    for s in &sent {
+        state.reply(s.query, true, now);
+    }
+    sent.into_iter().map(|s| (s.request, s.peer, s.what)).collect()
 }
 /// The notice sent with the only query to the bridge.
 fn notice(state: &mut State, world: &World, now: Instant) -> (Uuid, Uuid, String) {
@@ -126,6 +128,7 @@ fn outgoing_consent_requires_matching_nonce_and_expires_on_withdraw_departure_or
     let (mut world, peer, mut state) = fixture();
     let now = Instant::now();
     assert!(state.request(&world, peer, now));
+    sent(&mut state, &world);
     let id = state.outgoing[&peer].id;
     state.receive(&world, &wire(Uuid::new_v4(), PoseKind::Accept, peer), now);
     assert!(!state.can_pose(&world, peer));
@@ -205,13 +208,15 @@ fn the_bridge_shows_the_dialog_in_our_language_and_is_told_to_forget() {
     assert_ne!(POSE_STOP_CHANNEL, 99, "99 is taken by many HUDs");
     // a cancel once the ask went out has the bridge forget it; before, it
     // sends nothing
-    let id = match &commands[0] {
+    let (query, id) = match &commands[0] {
         NetCommand::BridgeQuery {
+            request: query,
             query: Query::Pose { request, .. },
             ..
-        } => *request,
+        } => (*query, *request),
         _ => unreachable!(),
     };
+    state.reply(query, true, now);
     state.cancel(peer);
     assert_eq!(sent(&mut state, &world), [(id, peer, "forget")]);
     state.sync(&world, now + COOLDOWN);
@@ -233,6 +238,7 @@ fn the_dialog_texts_fit_the_script_dialog_in_every_language() {
     let mut args = aurora_i18n::Args::new();
     args.set("channel", POSE_STOP_CHANNEL.to_string());
     args.set("name", "あ".repeat(NAME_BYTES / 3 + 1));
+    args.set("meters", CHAT_RANGE as i32);
     // the community languages too, which show English until they catch up: a
     // text cut to the dialog's size would lose how to stop
     for (language, _) in aurora_i18n::available_languages() {
@@ -470,6 +476,116 @@ fn a_restarted_bridge_is_handed_every_consent_in_force() {
     assert!(!state.can_pose(&world, peer));
 }
 #[test]
+fn a_saved_permission_waits_and_then_ends_while_the_bridge_does_not_hold_it() {
+    let (world, peer, mut state) = fixture();
+    let start = Instant::now();
+    always(&mut state, &world, peer, start);
+    state.in_use([peer], start);
+    // the script restarted: nothing new with it, what is posed goes on
+    let handed = queries(&mut state, &world, session(10), start).remove(0);
+    assert!(state.status(peer) == Status::AlwaysWaiting && state.can_pose(&world, peer));
+    state.reply(handed.query, true, start);
+    assert!(queries(&mut state, &world, session(10), start).is_empty());
+    assert!(state.status(peer) == Status::Always);
+    // the bridge taken off: the pose ends once their Stop was unheard for long
+    let half = start + Duration::from_secs(15);
+    assert!(state.commands(&world, None, start).is_empty() && state.commands(&world, None, half).is_empty());
+    assert!(state.status(peer) == Status::AlwaysWaiting && state.can_pose(&world, peer) && state.notice.is_none());
+    let late = start + Duration::from_secs(30);
+    assert!(state.commands(&world, None, late).is_empty());
+    assert!(!state.can_pose(&world, peer) && state.notice == Some("poser-consent-ended"));
+    // still saved: it serves again once a bridge holds it
+    assert!(state.status(peer) == Status::AlwaysWaiting);
+    let mut now = late;
+    for _ in 0..3 {
+        now += Duration::from_millis(100);
+        for query in queries(&mut state, &world, session(11), now) {
+            state.reply(query.query, true, now);
+        }
+    }
+    assert!(state.status(peer) == Status::Always && state.can_pose(&world, peer));
+}
+#[test]
+fn a_plain_yes_outlives_a_bridge_taken_off() {
+    let (world, peer, mut state) = fixture();
+    let now = Instant::now();
+    assert!(state.request(&world, peer, now));
+    let id = state.outgoing[&peer].id;
+    sent(&mut state, &world);
+    state.receive(&world, &wire(id, PoseKind::Accept, peer), now);
+    state.commands(&world, None, now);
+    state.commands(&world, None, now + Duration::from_secs(300));
+    assert!(state.status(peer) == Status::Accepted && state.can_pose(&world, peer));
+}
+#[test]
+fn the_bridge_is_asked_one_thing_at_a_time_about_a_resident() {
+    // its queries are separate HTTP requests, which may arrive in another order
+    let (world, peer, mut state) = fixture();
+    let now = Instant::now();
+    assert!(state.request(&world, peer, now));
+    let first = state.outgoing[&peer].id;
+    let ask = queries(&mut state, &world, endpoint(), now).remove(0);
+    state.cancel(peer);
+    assert!(state.request(&world, peer, now));
+    let second = state.outgoing[&peer].id;
+    assert!(
+        queries(&mut state, &world, endpoint(), now).is_empty(),
+        "the first ask is on its way"
+    );
+    state.reply(ask.query, true, now);
+    let forget = queries(&mut state, &world, endpoint(), now);
+    assert!(
+        matches!(forget.as_slice(), [s] if s.request == first && s.what == "forget"),
+        "{forget:?}"
+    );
+    state.reply(forget[0].query, false, now);
+    let again = queries(&mut state, &world, endpoint(), now);
+    assert!(
+        matches!(again.as_slice(), [s] if s.request == second && s.what == "ask"),
+        "{again:?}"
+    );
+}
+#[test]
+fn the_bridge_is_never_handed_more_residents_than_it_keeps() {
+    // a full script drops its oldest consent for one more: that resident's
+    // Stop would not be heard
+    let (world, peer, mut state) = fixture();
+    let now = Instant::now();
+    let full = |state: &mut State, count: u128| {
+        state.accepted = (0..count)
+            .map(|n| {
+                let grant = Grant {
+                    id: Uuid::from_u128(1000 + n),
+                    always: false,
+                    used: false,
+                    unheard: None,
+                };
+                (Uuid::from_u128(5000 + n), grant)
+            })
+            .collect();
+        state.held = state.accepted.keys().copied().collect();
+    };
+    state.saved.add(saved::Person {
+        id: peer,
+        name: String::new(),
+        since: 1,
+    });
+    assert!(queries(&mut state, &world, session(10), now).len() == 1, "room for her");
+    state.holding.clear();
+    let mut state = State {
+        saved: std::mem::take(&mut state.saved),
+        ..State::default()
+    };
+    state.sync(&world, now);
+    state.commands(&world, Some(session(10)), now);
+    state.holding.clear();
+    full(&mut state, LIMIT as u128);
+    assert!(queries(&mut state, &world, session(10), now).is_empty());
+    assert!(state.status(peer) == Status::AlwaysWaiting);
+    state.saved.remove(peer);
+    assert!(!state.request(&world, peer, now), "nor asked");
+}
+#[test]
 fn the_first_use_of_a_meeting_is_told_and_the_next_ones_are_not() {
     let (mut world, peer, mut state) = fixture();
     let start = Instant::now();
@@ -588,13 +704,28 @@ fn a_stop_right_after_who_leaves_nothing_held() {
     state.receive(&world, &wire(id, PoseKind::Who, peer), now);
     let (query, ..) = notice(&mut state, &world, now);
     state.receive(&world, &wire(id, PoseKind::Withdraw, peer), now);
-    assert_eq!(sent(&mut state, &world), [(id, peer, "forget")]);
+    assert!(sent(&mut state, &world).is_empty(), "a forget could overtake the answer on its way");
     assert!(!state.reply(query, true, now) && !state.can_pose(&world, peer));
+    assert_eq!(sent(&mut state, &world), [(id, peer, "forget")]);
     // both heard before the answer left: there is no answer
     state.sync(&world, now + WHO_PAUSE);
     let id = always(&mut state, &world, peer, now + WHO_PAUSE);
     state.receive(&world, &wire(id, PoseKind::Who, peer), now + WHO_PAUSE);
     state.receive(&world, &wire(id, PoseKind::Withdraw, peer), now + WHO_PAUSE);
+    assert!(sent(&mut state, &world).is_empty());
+    // the notice of a use, waiting behind the answer to `who`, goes too: it
+    // would hand the consent back after their Stop
+    let later = now + WHO_PAUSE * 2;
+    state.sync(&world, later);
+    let id = always(&mut state, &world, peer, later);
+    state.told.clear();
+    state.receive(&world, &wire(id, PoseKind::Who, peer), later);
+    let (query, ..) = notice(&mut state, &world, later);
+    state.in_use([peer], later);
+    assert!(sent(&mut state, &world).is_empty(), "one thing at a time");
+    state.receive(&world, &wire(id, PoseKind::Withdraw, peer), later);
+    state.reply(query, true, later);
+    assert_eq!(sent(&mut state, &world), [(id, peer, "forget")]);
     assert!(sent(&mut state, &world).is_empty());
 }
 #[test]
@@ -658,7 +789,7 @@ mod given {
     fn fixture() -> (World, Uuid, Given) {
         let (world, peer, _) = super::fixture();
         let mut given = Given::default();
-        given.sync(&world);
+        given.sync(&world, Instant::now());
         (world, peer, given)
     }
     /// `peer` asks, we press `label`, and their bridge tells us how to stop.
@@ -696,18 +827,18 @@ mod given {
         let now = Instant::now();
         accept(&mut given, &world, peer, "Oui", now);
         assert!(only(&given, &world, now).since.is_none() && given.saved.people().is_empty());
-        given.sync(&world);
+        given.sync(&world, Instant::now());
         assert!(!given.is_empty());
         world.teleporting = true;
-        given.sync(&world);
+        given.sync(&world, Instant::now());
         assert!(given.is_empty());
         // they leave
         world.teleporting = false;
-        given.sync(&world);
+        given.sync(&world, Instant::now());
         accept(&mut given, &world, peer, "Oui", now);
         let index = world.objects.index_of_uuid(&peer).unwrap();
         world.objects.remove_idx(index);
-        given.sync(&world);
+        given.sync(&world, Instant::now());
         assert!(given.is_empty());
         // No: whatever comes next is not the reply to a Yes
         let (world, peer, mut given) = fixture();
@@ -764,9 +895,9 @@ mod given {
         accept(&mut given, &world, peer, "Oui, toujours", now);
         // another region: the button of before is dropped, nearby chat is left
         world.teleporting = true;
-        given.sync(&world);
+        given.sync(&world, Instant::now());
         world.teleporting = false;
-        given.sync(&world);
+        given.sync(&world, Instant::now());
         assert_eq!(only(&given, &world, now).standing, Standing::Near);
         let index = world.objects.index_of_uuid(&peer).unwrap();
         world.objects.get_mut(index).unwrap().position += glam::Vec3::splat(30.0);
@@ -774,7 +905,7 @@ mod given {
         assert!(given.stop(&world, peer, now).is_none(), "they would not hear it");
         assert_eq!(only(&given, &world, now).standing, Standing::Far, "nothing is waited for");
         world.objects.remove_idx(index);
-        given.sync(&world);
+        given.sync(&world, Instant::now());
         assert_eq!(only(&given, &world, now).standing, Standing::Away);
         assert!(given.stop(&world, peer, now).is_none());
         // on the map only: still in the region
@@ -845,6 +976,20 @@ mod given {
         world.apply(NetEvent::Chat(line(peer, ChatType::Other(9))));
         assert!(world.poser_given.is_empty());
     }
+    #[test]
+    fn a_request_that_comes_with_our_arrival_is_answered_for_this_region_only() {
+        let (mut world, peer, mut given) = fixture();
+        let now = Instant::now();
+        given.sync(&world, Instant::now());
+        // the arrival and the request in the same batch of events: no frame
+        // between them
+        world.main_region = Some(2);
+        given.heard(&world, &dialog(peer, &["Yes", "Yes, always", "No"]), now);
+        given.sync(&world, Instant::now());
+        given.sent(&press("Yes"), now);
+        given.heard(&world, &dialog(peer, &["Stop"]), now);
+        assert!(given.saved.people().is_empty() && !given.is_empty());
+    }
 }
 #[test]
 fn a_removed_permission_ends_the_pose_and_the_bridge_forgets_it() {
@@ -860,9 +1005,9 @@ fn a_removed_permission_ends_the_pose_and_the_bridge_forgets_it() {
     region(&mut world, &mut state, now);
     let handed = queries(&mut state, &world, session(10), now).remove(0);
     state.forget_always(peer);
+    assert!(!state.reply(handed.query, true, now));
     let forgotten = queries(&mut state, &world, session(10), now).remove(0);
     assert_eq!((forgotten.request, forgotten.what), (handed.request, "forget"));
-    assert!(!state.reply(handed.query, true, now));
     assert!(!state.can_pose(&world, peer) && state.status(peer) == Status::Ask);
 }
 #[test]
@@ -912,6 +1057,17 @@ fn saved_permissions_survive_the_file_and_a_removal_is_written() {
     assert_eq!(list.people(), [person(2), person(1)]);
     assert!(list.remove(person(2).id) && !list.remove(person(2).id));
     assert_eq!(saved::Permissions::load(path.clone()).people(), [person(1)]);
+    // a removal still not written: the file would give them back
+    let mut list = saved::Permissions::load(path.clone());
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    crate::saves::in_turn(path.clone(), move || {
+        let _ = held.recv();
+    });
+    list.remove(person(1).id);
+    let early = saved::Permissions::load_within(path.clone(), Duration::from_millis(20));
+    assert!(early.people().is_empty());
+    drop(go);
+    assert!(saved::Permissions::load(path.clone()).people().is_empty(), "written since");
     // a damaged file asks everyone again rather than failing
     std::fs::write(&path, b"{").unwrap();
     assert!(saved::Permissions::load(path).people().is_empty());

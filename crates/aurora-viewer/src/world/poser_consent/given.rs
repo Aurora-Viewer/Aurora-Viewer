@@ -17,7 +17,7 @@
 //! What it cannot know: a poser who removes us from their own list tells
 //! nobody. Our Stop then stays without an answer, and the row says so.
 use super::{
-    World, distance, present,
+    CHAT_RANGE, World, distance, present,
     saved::{Permissions, Person},
 };
 use crate::world::{bridge, names::NameOptions};
@@ -33,8 +33,6 @@ use uuid::Uuid;
 const REPLY: Duration = Duration::from_secs(30);
 /// Our Stop is not heard past this: their bridge says it at once.
 const STOP_WAIT: Duration = Duration::from_secs(8);
-/// How far nearby chat carries.
-pub const CHAT_RANGE: f32 = 20.0;
 
 /// The account's file on one grid (`grid` from `chat_log::grid_name`).
 pub fn file_name(grid: &str) -> String {
@@ -50,6 +48,7 @@ pub fn dialog_channel(bridge: Uuid) -> i32 {
 /// A posing request on our screen.
 struct Asked {
     object: Uuid,
+    at: Instant,
     /// The label of "Yes, always", which bridges before 1.46 do not offer.
     always: Option<String>,
     no: String,
@@ -131,6 +130,10 @@ impl Given {
     /// What the grid sends us, before anything hides it: only what another
     /// resident's bridge says is read.
     pub fn heard(&mut self, world: &World, event: &NetEvent, now: Instant) {
+        // our arrival may be in the same batch, with no frame since
+        if self.region != world.main_region {
+            self.enter(world);
+        }
         match event {
             NetEvent::ScriptDialog {
                 object_id,
@@ -149,6 +152,7 @@ impl Given {
                     [_, middle @ .., no] if middle.len() < 2 => {
                         let asked = Asked {
                             object: *object_id,
+                            at: now,
                             always: middle.first().cloned(),
                             no: no.clone(),
                             answered: None,
@@ -215,7 +219,8 @@ impl Given {
         self.stopping.remove(&owner);
     }
 
-    /// What we send: our answer to a posing request, and our `who`.
+    /// What leaves for the grid: our answer to a posing request, and our
+    /// `who`.
     pub fn sent(&mut self, command: &NetCommand, now: Instant) {
         match command {
             NetCommand::ScriptDialogReply {
@@ -233,19 +238,26 @@ impl Given {
         }
     }
 
+    /// We are in another region, or on our way: nothing of the last one holds.
+    fn enter(&mut self, world: &World) {
+        self.region = world.main_region;
+        self.here.clear();
+        self.asked.clear();
+        self.buttons.clear();
+        self.stopping.clear();
+    }
+
     /// Each frame: what holds in one region ends with it, ours or theirs.
-    pub fn sync(&mut self, world: &World) {
+    pub fn sync(&mut self, world: &World, now: Instant) {
         if self.region != world.main_region || world.teleporting {
-            self.region = world.main_region;
-            self.here.clear();
-            self.asked.clear();
-            self.buttons.clear();
-            self.stopping.clear();
+            self.enter(world);
         }
         // a bridge worn again has another key: its old Stop button is no use
         // once they left, even if they come back
         self.here.retain(|id, _| in_region(world, *id));
-        self.asked.retain(|id, _| in_region(world, *id));
+        // (on our arrival their dialog can come before we see them)
+        self.asked
+            .retain(|id, asked| in_region(world, *id) || now.duration_since(asked.at) < REPLY);
         self.buttons.retain(|id, _| in_region(world, *id));
         self.stopping.retain(|id, _| in_region(world, *id));
     }

@@ -25,8 +25,8 @@ use crate::{
     world::{
         bridge::QueryState,
         poser_consent::{
-            self,
-            given::{CHAT_RANGE, Entry, Standing},
+            self, CHAT_RANGE,
+            given::{Entry, Standing},
         },
     },
 };

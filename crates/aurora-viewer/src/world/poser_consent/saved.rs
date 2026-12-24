@@ -5,7 +5,7 @@
 //! them out of the file for good. Those we answered so ourselves have a list
 //! of the same kind (`super::given`).
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 use uuid::Uuid;
 
 /// The account's file on one grid (`grid` from `chat_log::grid_name`).
@@ -33,7 +33,20 @@ pub struct Permissions {
 impl Permissions {
     /// A file that cannot be read starts empty: those people are asked again.
     pub fn load(path: PathBuf) -> Self {
-        crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
+        Self::load_within(path, crate::saves::BEFORE_READ)
+    }
+
+    /// `load`, its save under way waited for `wait` at most. One still not
+    /// written then may be a removal: the file would give back a permission
+    /// its owner took away, so it is not read.
+    pub(super) fn load_within(path: PathBuf, wait: Duration) -> Self {
+        if !crate::saves::wait_for(&path, wait) {
+            log::warn!("posing permissions not read, their last save is not written: {}", path.display());
+            return Self {
+                people: Vec::new(),
+                path: Some(path),
+            };
+        }
         let mut people = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice::<Vec<Person>>(&bytes).unwrap_or_else(|e| {
                 log::warn!("posing permissions unreadable ({e}): {}", path.display());
