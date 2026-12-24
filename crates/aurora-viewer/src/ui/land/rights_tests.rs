@@ -302,7 +302,8 @@ fn a_resident_is_not_chosen_for_another_parcel() {
             h.land.picker.open("land_avatar_picker", pick == PickFor::Ban);
             h.frame(vec![]);
             assert!(h.land.picker.open);
-            h.parcel().local_id += 1;
+            // another one selected, its properties still on their way
+            h.world.land.sel.as_mut().unwrap().parcel = None;
             h.frame(vec![]);
             assert!(!h.land.picker.open && h.land.pick_for.is_none(), "classic {classic}");
         }

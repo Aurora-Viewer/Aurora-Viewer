@@ -249,7 +249,10 @@ impl LandTool {
         };
         if s.land_action > land_action::REVERT {
             // select land
+            // the last selection's parcel goes with it: left there, a drag
+            // cancelled would leave a parcel no selection shows
             self.selection = None;
+            self.parcel = None;
             self.dragging = Some((p.truncate(), p.truncate()));
             return true;
         }

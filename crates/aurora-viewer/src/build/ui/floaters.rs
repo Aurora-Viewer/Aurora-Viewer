@@ -934,6 +934,7 @@ fn confirm(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut W
             // (still the parcel shown, and still theirs to abandon: above)
             tool.send(BuildCmd::ParcelRelease { handle, local_id });
             tool.land.selection = None;
+            tool.land.parcel = None;
         }
         Confirm::DeleteMedia => tool.apply_media(world, env, None),
         Confirm::HideWater => {

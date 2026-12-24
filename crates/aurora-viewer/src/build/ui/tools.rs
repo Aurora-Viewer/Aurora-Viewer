@@ -556,9 +556,10 @@ fn whole_parcel(tool: &BuildTool, parcel: &aurora_net::ParcelInfo) -> bool {
 
 fn parcel_shown<'a>(tool: &'a BuildTool, world: &'a World) -> Option<(u64, &'a std::sync::Arc<aurora_net::ParcelInfo>)> {
     match (&tool.land.parcel, tool.land.selection) {
-        (Some((handle, parcel)), _) => Some((*handle, parcel)),
+        (Some((handle, parcel)), Some(_)) => Some((*handle, parcel)),
         (None, Some(_)) => None,
-        (None, None) => world.main_region.zip(world.parcel.as_ref()),
+        // (a parcel left from an earlier selection is not taken for one)
+        (_, None) => world.main_region.zip(world.parcel.as_ref()),
     }
 }
 
@@ -909,6 +910,11 @@ mod tests {
         assert_eq!(release_target(&tool, &world), None);
         let mine = tool.land.parcel.as_ref().unwrap().1.clone();
         world.parcel = Some(mine);
+        // the part of a parcel no longer selected is not its whole
+        let kept = tool.land.selection.take();
+        Arc::make_mut(world.parcel.as_mut().unwrap()).local_id = 77;
+        assert_eq!(release_target(&tool, &world).map(|t| t.1), Some(77), "the avatar's parcel");
+        tool.land.selection = kept;
         tool.land.parcel = None;
         assert_eq!(parcel_rights(&tool, &world), (false, false), "the reply is on its way");
         tool.land.selection = None;

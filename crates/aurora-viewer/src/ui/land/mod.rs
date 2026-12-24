@@ -1063,12 +1063,13 @@ impl LandUi {
         dialogs::show(ctx, p, self, &view, world);
         scripts::show(ctx, p, &mut self.scripts, &view, world);
         // residents are chosen for the parcel the picker was opened on: it
-        // closes when another one comes in, as the dialogs do
+        // closes when another one is selected, before its properties come
+        let here = people::parcel_here(world);
         if !self.picker.open {
             self.picker_parcel = None;
-        } else if let Some(now) = people::parcel_here(world)
-            && *self.picker_parcel.get_or_insert(now) != now
-        {
+        } else if self.picker_parcel.is_none() {
+            self.picker_parcel = here;
+        } else if self.picker_parcel != here {
             self.picker.open = false;
             self.pick_for = None;
             self.picker_parcel = None;
@@ -1077,7 +1078,8 @@ impl LandUi {
             match self.pick_for.take() {
                 Some(PickFor::Access) => access::add_allowed(world, &ids),
                 Some(PickFor::Ban) => {
-                    // LLFloaterBanDuration comes next
+                    // LLFloaterBanDuration comes next, for this parcel
+                    self.dialog_for = view.asked();
                     self.dialog = Some(Dialog::BanDuration {
                         ids,
                         temporary: false,
