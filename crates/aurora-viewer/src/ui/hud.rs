@@ -273,7 +273,7 @@ pub fn draw_attachments(ctx: &egui::Context, world: &World, scene: &Scene) {
         if !world.rlva.hover_visible(o.full_id, true) {
             continue;
         }
-        if o.text_color[3] == 0 || !scene.gpu.get(idx).is_some_and(|g| g.hud && g.owner_avatar == own) {
+        if o.text_color[3] == 0 || !scene.gpu.get(idx).is_some_and(|g| g.hud && g.owner_avatar == own) || world.hud_put_away(idx) {
             continue;
         }
         let Some((pos, _, _)) = Scene::object_transform(world, idx, now, 0) else {
