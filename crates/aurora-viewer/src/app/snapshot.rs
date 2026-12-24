@@ -2569,10 +2569,17 @@ impl App {
                 std::thread::spawn(move || {
                     let dialog = rfd::FileDialog::new().set_directory(&folder);
                     let path = if save_as {
+                        // (the one format of a cut-out photo by its name: "Images"
+                        // would hide that the others are not offered)
+                        let kind = if cutout {
+                            snapshot::FileFormat::Png.label()
+                        } else {
+                            aurora_i18n::tr!("photo-images")
+                        };
                         dialog
                             .set_title(aurora_i18n::tr!("photo-save-dialog"))
                             .set_file_name(name)
-                            .add_filter(aurora_i18n::tr!("photo-images"), extensions)
+                            .add_filter(kind, extensions)
                             .save_file()
                     } else {
                         dialog.set_title(aurora_i18n::tr!("photo-folder-dialog")).pick_folder()
