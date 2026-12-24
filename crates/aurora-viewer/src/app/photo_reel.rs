@@ -767,7 +767,7 @@ impl App {
     fn photo_reel_say(&mut self, text: String, error: bool) {
         let now = self.egui_ctx.input(|i| i.time);
         self.snapshots.vf.say(text.clone(), error, now);
-        self.snapshots.reel_message(text, error);
+        self.snapshots.say(text, error);
     }
 
     /// The session is over: the reel empties, its folder goes.

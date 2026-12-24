@@ -3,6 +3,8 @@
 //   newview/llpanellandaudio.cpp, newview/llpanellandaudio.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, FIRE-593, saved stream URLs)
+//     and Testicular Slingshot (FS:Testy, rejected stream URL cleanup)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -197,7 +199,7 @@ mod tests {
 
     #[test]
     fn music_urls_get_a_scheme() {
-        assert_eq!(normalize_url("  flux.exemple.org:8000/ "), "http://flux.exemple.org:8000/");
+        assert_eq!(normalize_url("  radio.demo.invalid:8000/ "), "http://radio.demo.invalid:8000/");
         assert_eq!(normalize_url("https://x.fr/s"), "https://x.fr/s");
         assert_eq!(normalize_url(""), "");
     }

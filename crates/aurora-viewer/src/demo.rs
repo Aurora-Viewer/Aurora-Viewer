@@ -100,6 +100,10 @@ pub mod avatar_align;
 /// region sends them.
 #[path = "demo_avatar_cache.rs"]
 pub mod avatar_cache;
+/// AURORA_DEMO_BLEND_ORDER_SWITCH: the order of transparent surfaces changed
+/// at given frames.
+#[path = "demo_blend_order_switch.rs"]
+pub mod blend_order_switch;
 /// Blended panes standing in the sun, for their shadows
 /// (AURORA_DEMO_BLEND_SHADOWS).
 #[path = "demo_blend_shadows.rs"]
@@ -155,6 +159,9 @@ pub mod coplanar_decal;
 pub mod coplanar_layers;
 #[path = "demo_crowd_skin.rs"]
 pub(crate) mod crowd_skin;
+/// AURORA_DEMO_DECK: a wide pale deck over a white floor.
+#[path = "demo_deck.rs"]
+pub mod deck;
 /// A deformed avatar to reset (AURORA_DEMO_DEFORM).
 #[path = "demo_deform.rs"]
 pub mod deform;
@@ -276,6 +283,9 @@ pub mod market;
 /// A Mask of cutoff 255 over an alpha just under opaque (AURORA_DEMO_MASK_255).
 #[path = "demo_mask_255.rs"]
 pub mod mask_255;
+/// Our avatar wears a rigged mesh body with stockings (AURORA_DEMO_MESH_BODY).
+#[path = "demo_mesh_body.rs"]
+pub mod mesh_body;
 /// The plaza's mirror, and blended faces in front of it
 /// (AURORA_DEMO_MIRROR).
 #[path = "demo_mirror.rs"]
@@ -498,6 +508,9 @@ pub mod veils;
 /// (AURORA_DEMO_VOICE_CONTROLS).
 #[path = "demo_voice_controls.rs"]
 pub mod voice_controls;
+/// Rigged meshes of a folder worn by our avatar (AURORA_DEMO_WEAR).
+#[path = "demo_wear.rs"]
+pub mod wear;
 /// Transparent shells with a shiny blended legacy material, the wet layers
 /// of mesh bodies (AURORA_DEMO_WET_LAYER).
 #[path = "demo_wet_layer.rs"]
@@ -641,7 +654,14 @@ fn sea_island(x: f32, y: f32) -> f32 {
     let r2 = (x - 26.0).powi(2) + (y - 152.0).powi(2);
     // and an inland lake, about 90 m across, in a hollow of the dunes
     let lake2 = (x - 150.0).powi(2) / 1.6 + (y - 80.0).powi(2);
-    7.5 * (-r2 / 220.0).exp() - 14.0 * (-lake2 / 1400.0).exp()
+    // (tall enough to stand well over the waves in their reflection)
+    static TALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let top = if *TALL.get_or_init(|| water::mode().is_some_and(|m| m.contains("sea-mirror"))) {
+        22.0
+    } else {
+        7.5
+    };
+    top * (-r2 / 220.0).exp() - 14.0 * (-lake2 / 1400.0).exp()
 }
 
 /// `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]`: the panes (from
@@ -1407,6 +1427,11 @@ fn demo_raw() -> Llsd {
         && let Llsd::Map(m) = &mut raw
     {
         m.insert("max-agent-groups".to_owned(), Llsd::from(limit));
+    }
+    // service:refine: the slow login's provisional clock reading (#6215)
+    if chatlog::service_refine() {
+        let seconds = crate::ui::bars::clock::now_unix().saturating_sub(8);
+        raw.insert("seconds_since_epoch", seconds.to_string());
     }
     // AURORA_DEMO_GROUP_CREATE: the membership's fee and group limit
     for (key, value) in group::login_benefits().unwrap_or_default() {
@@ -3417,6 +3442,54 @@ pub fn minimap_voice(levels: &mut std::collections::HashMap<Uuid, (f32, bool)>, 
 /// The local ids of `minimap_prim_event`'s objects.
 const MINIMAP_PRIM_IDS: std::ops::Range<u32> = 9800..9840;
 
+/// AURORA_DEMO_MAP=mini,prims,surround: a region surround of old around
+/// `center`, as in #6337: three megaprims of 640 by 340 m, past what a prim
+/// can be built with, overlapping over the estate, flat under the land and
+/// the water (`lowest_ground`). The maps leave them out as scenery: drawn,
+/// their see-through layers covered the whole map in grey.
+pub fn minimap_surround_event(center: Vec3) -> NetEvent {
+    use crate::ui::context::flags::OBJECT_YOU_OWNER;
+    let cube = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
+    let (east_west, north_south) = (Vec3::new(640.0, 340.0, 1.0), Vec3::new(340.0, 640.0, 1.0));
+    // the plaza stands well over the lagoon: under the plaza is not under
+    // the ground
+    let top = lowest_ground() - 3.0;
+    // (east, north) of the centre: each centre within the region
+    let pieces = [((-100.0, 0.0), north_south), ((100.0, 0.0), north_south), ((0.0, 100.0), east_west)];
+    let objects = pieces
+        .into_iter()
+        .zip(MINIMAP_SURROUND_IDS)
+        .map(|((at, size), id)| {
+            let pos = Vec3::new(center.x + at.0, center.y + at.1, top - size.z * 0.5);
+            let mut o = prim(
+                id,
+                pos,
+                Quat::IDENTITY,
+                size,
+                cube,
+                te([0.55, 0.6, 0.5, 1.0], 0, false, 0.0),
+                ExtraParams::default(),
+                "",
+            );
+            o.update_flags &= !OBJECT_YOU_OWNER;
+            o
+        })
+        .collect();
+    NetEvent::ObjectUpdates { handle: HANDLE, objects }
+}
+
+/// The local ids of `minimap_surround_event`'s objects, after those of
+/// `demo_map_meshes`.
+const MINIMAP_SURROUND_IDS: std::ops::Range<u32> = 9860..9863;
+
+/// The lowest ground of the demo region, the lagoon's bottom: the terrain
+/// (`height`) every 4 m, finer than its dunes.
+fn lowest_ground() -> f32 {
+    (0..=64)
+        .flat_map(|i| (0..=64).map(move |j| height(i as f32 * 4.0, j as f32 * 4.0)))
+        .fold(f32::INFINITY, f32::min)
+}
+
 #[cfg(test)]
 mod minimap_prim_tests {
     use super::*;
@@ -3480,6 +3553,28 @@ mod minimap_prim_tests {
         assert_eq!(overhead, 2);
         let roots = || objects.iter().filter(|o| o.parent_id == 0);
         assert!(roots().all(|o| o.position.truncate().distance(center.truncate()) < 45.0));
+    }
+
+    /// The surround is scenery to the maps, over the estate and under its
+    /// land and water, each piece rooted within the region.
+    #[test]
+    fn the_surround_scenario_is_scenery_over_the_estate() {
+        let center = Vec3::new(132.0, 126.0, 22.0);
+        let NetEvent::ObjectUpdates { handle, objects } = minimap_surround_event(center) else {
+            panic!("object updates expected");
+        };
+        assert_eq!(handle, HANDLE);
+        assert_eq!(objects.len(), 3);
+        for o in &objects {
+            assert!(MINIMAP_SURROUND_IDS.contains(&o.local_id) && o.parent_id == 0);
+            assert!(o.scale.max_element() > crate::build::MAX_PRIM_SCALE);
+            let off = (center.truncate() - o.position.truncate()).abs();
+            assert!(off.cmple(o.scale.truncate() * 0.5).all(), "{:?}", o.position);
+            // under the lagoon's bottom and its water (at 20 m)
+            let top = o.position.z + o.scale.z * 0.5;
+            assert!(top < lowest_ground() && top < 20.0, "{top}");
+            assert!((0.0..256.0).contains(&o.position.x) && (0.0..256.0).contains(&o.position.y));
+        }
     }
 }
 
@@ -4022,6 +4117,7 @@ fn demo_folder(f: Uuid, owner: Uuid) -> aurora_net::inventory::FolderContents {
             everyone_mask: 0,
             next_owner_mask: 0,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: 0x7fffffff,
             owner_mask: 0x7fffffff,
             last_owner: uuid::Uuid::nil(),
@@ -7065,6 +7161,7 @@ pub fn events() -> Vec<NetEvent> {
                 || mode == "track"
                 || (mode == "worn" && wind)
                 || mode == "aura"
+                || mode == "crowd"
             {
                 continue;
             }
@@ -7125,9 +7222,10 @@ pub fn events() -> Vec<NetEvent> {
             add(collar);
             id += 1;
         }
-        if mode == "aura" {
+        if mode == "aura" || mode == "crowd" {
             // an aura worn on our avatar's chest, its particles against the
-            // body and the ground (no soft fade, as in the Legacy Viewer)
+            // body and the ground (no soft fade, as in the Legacy Viewer);
+            // `crowd`: amid more fountains than the particle limit allows
             let mut o = prim(
                 id,
                 Vec3::ZERO,
@@ -7189,10 +7287,17 @@ pub fn events() -> Vec<NetEvent> {
         id += 1;
     }
     // AURORA_DEMO_PARTICLES=load: a ring of 32 more fountains around the
-    // plaza, about 4 000 particles alive (the particle steps of the profile)
-    if particles_mode == "load" {
-        for i in 0..32 {
-            let a = i as f32 / 32.0 * std::f32::consts::TAU;
+    // plaza, about 4 000 particles alive (the particle steps of the profile).
+    // `crowd`: 96, about 12 000 wanted, more than any particle limit, with
+    // the aura worn above: a busy club where the limit is shared (#4558)
+    let fountains = match particles_mode.as_str() {
+        "load" => 32,
+        "crowd" => 96,
+        _ => 0,
+    };
+    if fountains > 0 {
+        for i in 0..fountains {
+            let a = i as f32 / fountains as f32 * std::f32::consts::TAU;
             let (x, y) = (cx + 14.0 * a.cos(), cy + 14.0 * a.sin());
             let mut o = prim(
                 id,
@@ -7286,6 +7391,57 @@ pub fn events() -> Vec<NetEvent> {
                     id += 1;
                 }
             }
+        }
+    }
+    // AURORA_DEMO_SELECT_TRACES=1: a deep stack of large torus prims from
+    // the start position (AURORA_DEMO_POS="x,y", else 132,126) toward the
+    // plaza centre, along the start view's ray, fixed ids 98500..
+    // (clear of the OIT column's 98100.. range): a
+    // press/search ray down the stack meets the near tori's boxes (the
+    // driver aims at a point on the front torus's tube, so the ray
+    // drifts off the stack axis and the trailing tori fall outside it;
+    // the counters show ~38 faces at the default start), so each trace
+    // tests those tori's triangles — or, through their
+    // hierarchies, walks them. Each torus carries a slightly
+    // different profile hollow, so no two share a geometry key or a
+    // hierarchy: like a many-object mesh build, every
+    // object must be traced (and ask for its own hierarchy) on its own.
+    // The build demo's `select-traces` spec presses and drags over the
+    // front torus (98500) in saturated, cold and warm rounds, each
+    // logged with its elapsed time and triangle/hierarchy counters.
+    if std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some() {
+        let (sx, sy) = foot_traces_start();
+        // (along the fixed start view, like the other start-view fixtures:
+        // towards the plaza centre only coincides with it at the default
+        // start, and elsewhere the stack would lie behind the view)
+        let dir = glam::Vec2::new(0.8, 0.4).normalize();
+        let z = base_floor(sx, sy) + 3.0;
+        for layer in 0..160u32 {
+            let color = if layer % 2 == 0 {
+                [0.25, 0.55, 1.0, 1.0]
+            } else {
+                [1.0, 0.6, 0.2, 1.0]
+            };
+            let d = 7.0 + layer as f32 * 1.2;
+            // (a distinct geometry per torus: the hollow is part of the
+            // prim's cache key, aurora_prim::VolumeParams::cache_key)
+            let torus = shape(
+                LL_PCODE_PATH_CIRCLE,
+                LL_PCODE_PROFILE_CIRCLE,
+                175,
+                (layer as u16).wrapping_mul(37) % 50000,
+                0,
+            );
+            add(prim(
+                98500 + layer,
+                Vec3::new(sx + dir.x * d, sy + dir.y * d, z),
+                Quat::IDENTITY,
+                Vec3::splat(6.0),
+                torus,
+                te(color, 0, false, 0.0),
+                ExtraParams::default(),
+                "",
+            ));
         }
     }
     // AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]: a closed room
@@ -7426,7 +7582,7 @@ pub fn events() -> Vec<NetEvent> {
         for o in neon_room::objects(id) {
             add(o);
         }
-        id += neon_room::COUNT;
+        id += neon_room::count();
     }
     if lod_fade::enabled() {
         for o in lod_fade::objects(id) {
@@ -7877,12 +8033,14 @@ pub fn events() -> Vec<NetEvent> {
         let haze = fields.next().and_then(|s| s.parse::<f64>().ok());
         let ambient = fields.next().and_then(demo_ambient);
         let probe_ambiance = fields.next().and_then(|s| s.parse::<f64>().ok());
+        let sunlight = fields.next().and_then(demo_ambient);
         Some(demo_sky(
             Vec3::new(0.55, 0.35, 0.6).normalize(),
             gamma,
             haze,
             ambient,
             probe_ambiance,
+            sunlight,
         ))
     });
     if let Some(environment) = sky {
@@ -8133,6 +8291,40 @@ fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option
             ),
             channel: -4242,
             buttons: labels.to_vec(),
+        });
+        return ev;
+    }
+    // `symbols` (#6686): a script's triangles, text as in Firestorm's
+    // dialogs, with each variation selector (which change nothing there); the
+    // message: symbols the text fonts have, the same with U+FE0F (still
+    // text), then emoji the text fonts have (text), those they lack (⭐ ⏱ ✅
+    // in Firestorm's list, ❣ in no text face of Aurora) and those from
+    // U+1F000 (pictures).
+    if menu == "symbols" {
+        let labels = [
+            "▶ 25B6",
+            "▶\u{FE0E} +FE0E",
+            "▶\u{FE0F} +FE0F",
+            "► 25BA",
+            "⏵ 23F5",
+            "▸ 25B8",
+            "◀ 25C0",
+            "◄ 25C4",
+            "⏴ 23F4",
+            "▷ 25B7",
+            "▲ 25B2",
+            "▼ 25BC",
+        ];
+        ev.push(NetEvent::ScriptDialog {
+            sender: ([127, 0, 0, 1], 13000).into(),
+            object_id: Uuid::from_u128(0xF0),
+            object_name: aurora_i18n::tr!("demo-fountain").into(),
+            owner_name: aurora_i18n::tr!("demo-violet-wolf").into(),
+            owner_id: Uuid::nil(),
+            message: "▶ ◀ ✔ ♥ ☺ ↔\n▶\u{FE0F} ◀\u{FE0F} ✔\u{FE0F} ♥\u{FE0F} ☺\u{FE0F} ↔\u{FE0F}\n⌚ ☕ ⚡ ⬜\n⭐ ⏱ ⏩ ❓ ❗ ⚽ ⛔ ⬛\n✅ ✨ ❌ ⏯ ❣ 🔥 🌡"
+                .into(),
+            channel: -4243,
+            buttons: labels.iter().map(|l| (*l).to_owned()).collect(),
         });
         return ev;
     }
@@ -10470,6 +10662,7 @@ pub fn local_texture_mips(id: &Uuid) -> bool {
         || *id == TEX_FOLIAGE
         || *id == hud::TEX_MASK_PANEL
         || plants::is_texture(id)
+        || neon_room::is_normal_map(id)
 }
 
 #[cfg(test)]
@@ -11175,6 +11368,9 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
     if let Some(glass) = soft_blend::texture(id) {
         return Some(glass);
     }
+    if let Some(grain) = neon_room::texture(id) {
+        return Some(grain);
+    }
     if let Some(lace) = veils::texture(id) {
         return Some(lace);
     }
@@ -11274,6 +11470,8 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
             } else if *id == TEX_ORM_DISC {
                 let (dx, dy) = (fx - 31.5, fy - 31.5);
                 [if dx * dx + dy * dy < 256.0 { 255 } else { 0 }, 26, 255, 255]
+            } else if *id == deck::TEX_NO_GLOW {
+                [0, 0, 0, 255]
             } else if *id == TEX_PROJECTED {
                 let (dx, dy) = (fx - 31.5, fy - 31.5);
                 if dx * dx + dy * dy < 100.0 {
@@ -11416,6 +11614,9 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
         list.push((legacy_bump::PBR_MATERIAL, legacy_bump::pbr_material()));
     }
     list.extend(neon_room::materials());
+    list.extend(neon_room::glitter_materials());
+    list.extend(deck::materials());
+    list.extend(dome::materials());
     list.extend(water::materials());
     list.extend(parked::materials());
     for (mat, double_sided) in MAT_PBR_SIDED.into_iter().zip([false, true]) {
@@ -11702,14 +11903,21 @@ fn demo_ambient(s: &str) -> Option<[f64; 3]> {
     }
 }
 
-fn demo_sky(sun: Vec3, gamma: f64, haze_distance: Option<f64>, ambient: Option<[f64; 3]>, probe_ambiance: Option<f64>) -> Llsd {
+fn demo_sky(
+    sun: Vec3,
+    gamma: f64,
+    haze_distance: Option<f64>,
+    ambient: Option<[f64; 3]>,
+    probe_ambiance: Option<f64>,
+    sunlight: Option<[f64; 3]>,
+) -> Llsd {
     use aurora_llsd::llsd_map;
     let q = Quat::from_rotation_arc(Vec3::X, sun);
     let arr = |v: &[f64]| Llsd::Array(v.iter().map(|x| Llsd::Real(*x)).collect());
     let mut sky = llsd_map! {
         "type" => "sky",
         "sun_rotation" => arr(&[q.x as f64, q.y as f64, q.z as f64, q.w as f64]),
-        "sunlight_color" => arr(&[2.2, 2.34, 2.7]),
+        "sunlight_color" => arr(&sunlight.unwrap_or([2.2, 2.34, 2.7])),
         "gamma" => gamma,
     };
     let mut haze = aurora_llsd::Map::new();

@@ -3,6 +3,8 @@
 //   newview/alfloaterregiontracker.cpp
 //     Copyright (C) 2014, Alchemy Viewer Project
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley and Drake Arconis (Alchemy viewer, region
+//     tracker)
 //   newview/animationexplorer.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2013, Zi Ree @ Second Life
@@ -71,6 +73,15 @@
 //   newview/llworld.h, newview/llworldmap.cpp
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, joined group
+//     invitations), Cinder Roxley (FS:CR, offline IM conversations, script
+//     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
+//     online and chat sounds, experience notice sound), Kadah Coba (FS:KC,
+//     static eyes, object IM flash), Tonya Souther (FS:TS, online notices in
+//     chat) after a patch by Peyton Menges, Kitty Barnett (SL:KB, Refresh
+//     Attachments), Arrehn Oberlander (FS:AO, always fly), Selo Jacobus
+//     (FIRE-2434, unnamed objects marked), Oren Hurvitz (FS:Oren, var
+//     region SLURLs) and Armin Weatherwax (AW, OpenSim limits)
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
@@ -80,6 +91,7 @@
 //   newview/fslslbridge.h
 //     Copyright (C) 2011-2026, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, keyword alerts)
 //   newview/fsslurl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
@@ -110,6 +122,11 @@
 //   [Second Life viewer] newview/llvoavatarself.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llviewerdisplayname.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FIRE-3605, display name notices
+//     optional)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -231,6 +248,7 @@ pub mod rlva_selftest;
 pub mod script_debug;
 pub mod script_dialog_limit;
 pub mod search;
+pub mod session_echo;
 pub mod sim_console;
 pub mod social;
 pub mod social_history;
@@ -264,6 +282,8 @@ mod fee_permission_tests;
 mod flash_tests;
 #[cfg(test)]
 mod god_mode_tests;
+#[cfg(test)]
+mod group_echo_tests;
 #[cfg(test)]
 mod group_notice_tests;
 #[cfg(test)]
@@ -913,6 +933,9 @@ pub struct World {
     mirror: Option<mirror::Mirror>,
     /// The AO window's preview copy of our avatar (ao_preview.rs).
     ao_preview: Option<ao_preview::AoPreview>,
+    /// The import window's animation preview copy of our avatar
+    /// (ao_preview.rs, `CopySlot::Import`).
+    import_preview: Option<ao_preview::AoPreview>,
     /// LiveMesh's Fit lab: mannequins dressed as our avatar (mannequins.rs).
     fit_lab: mannequins::FitLab,
     /// Interface sounds to play (drained by the app).
@@ -1032,6 +1055,10 @@ pub struct World {
     /// Library container until the simulator applies its new look, and the
     /// HUD pass leaves it out (`concealed`, `Scene::build_huds`).
     pub concealed_attachment: Uuid,
+    /// The HUDs that stay on screen, by the id of their root, while the
+    /// others are hidden (Show HUDs off: the ones RLVa locks); None while
+    /// every HUD shows. Set at each frame, read through `hud_put_away`.
+    pub kept_huds: Option<Vec<Uuid>>,
     /// Local dressing-room visibility; independent of photo choices.
     pub avatar_studio: bool,
     /// Avatar Studio's display-only hover height (metres) that our avatar's
@@ -1434,6 +1461,7 @@ impl World {
             held_partner: Vec::new(),
             mirror: None,
             ao_preview: None,
+            import_preview: None,
             fit_lab: Default::default(),
             social: social::Social::default(),
             contact_sets: Default::default(),
@@ -1484,6 +1512,7 @@ impl World {
             parcel_env: Default::default(),
             photo_isolation: Default::default(),
             concealed_attachment: Uuid::nil(),
+            kept_huds: None,
             avatar_studio: false,
             avatar_studio_lift: 0.0,
             couple_hover: 0.0,
@@ -2176,11 +2205,7 @@ impl World {
     /// stand for the main region's for a while after a crossing (#750), and
     /// a partial one must never make a region that bakes get our own bakes.
     pub fn bakes_locally(&self) -> bool {
-        self.main().is_some_and(|region| {
-            region.caps.contains_key("UploadBakedTexture")
-                && region.caps.contains_key("FetchInventoryDescendents2")
-                && !region.caps.contains_key("UpdateAvatarAppearance")
-        })
+        self.main().is_some_and(|region| aurora_net::local_bakes::supported(&region.caps))
     }
 
     /// `inventory_writable` on a grid with AIS, for what must stay away from
@@ -2317,6 +2342,17 @@ impl World {
             }
         }
         None
+    }
+
+    /// The water height of the loaded region under a render-space position
+    /// (its own, as scene/water.rs draws it), None outside them.
+    pub fn water_height_at(&self, p: Vec3) -> Option<f32> {
+        self.regions.values().find_map(|r| {
+            let off = self.region_offset(r.handle)?;
+            let (lx, ly) = (p.x - off.x, p.y - off.y);
+            let inside = lx >= 0.0 && ly >= 0.0 && lx < r.heightmap.size_x as f32 && ly < r.heightmap.size_y as f32;
+            inside.then(|| r.info.as_ref().map(|i| i.water_height)).flatten()
+        })
     }
 
     /// Lowest height the centre of an avatar can be drawn at, `local` being
@@ -2847,7 +2883,7 @@ impl World {
         let mut clipped = local - delta * factor;
         clipped.x = clipped.x.clamp(0.0, size.x - 1e-5);
         clipped.y = clipped.y.clamp(0.0, size.y - 1e-5);
-        clipped.z = clipped.z.clamp(0.0, 4096.0 - 1e-5);
+        clipped.z = clipped.z.clamp(0.0, self.max_object_height() - 1e-5);
         origin + clipped
     }
 
@@ -2955,6 +2991,7 @@ impl World {
         self.aliases_synced = self.contact_sets.generation;
         let aliases = self.contact_sets.pseudonyms().iter().map(|(id, a)| (*id, a.clone())).collect();
         self.social.avatar_names.set_aliases(aliases);
+        self.refresh_all_inventory_offer_names();
     }
 
     /// Save profile fields (the profile window): shown at once, sent with
@@ -3739,6 +3776,7 @@ impl World {
                         first: l.first_name.clone(),
                         last: l.last_name.clone(),
                         grid,
+                        labels: self.chat_log.grid_labels().to_vec(),
                     });
                 }
                 // LLVOAvatar::getFullname, sent when an offline friendship
@@ -3832,6 +3870,15 @@ impl World {
                 r.info = Some(info);
                 None
             }
+            NetEvent::BakeDestination { destination, ref caps } => {
+                // A replacement seed starts with an empty map. A retained
+                // circuit may already have its own capabilities. Install
+                // that snapshot before the new round can query the cache.
+                if !caps.is_empty() || self.regions.contains_key(&destination.handle) {
+                    self.ensure_region(destination.handle, (256, 256)).caps = caps.clone();
+                }
+                Some(ev)
+            }
             NetEvent::Capabilities { handle, caps } => {
                 self.ensure_region(handle, (256, 256)).caps = caps;
                 // the folders that failed without them (a crossing, a
@@ -3893,6 +3940,27 @@ impl World {
                         self.tp_storage
                             .set_slurl(global, crate::slurl::make_on(Some(&grid), &region, local));
                     }
+                }
+                None
+            }
+            NetEvent::SimulatorFeaturesUnknown { handle } => {
+                // what a region has before its first SimulatorFeatures
+                // answer (ensure_region)
+                if let Some(r) = self.regions.get_mut(&handle) {
+                    r.features_known = false;
+                    r.animated_object_max_tris = 0;
+                    r.lsl_syntax_id = None;
+                    r.lua_scripts = false;
+                    r.grid_status = Default::default();
+                    r.currency_base_uri = String::new();
+                    r.opensim = Default::default();
+                    r.currency_symbol = String::new();
+                    r.export_supported = false;
+                    r.group_chat_post_links = false;
+                    r.game_control = false;
+                    r.voice_server = String::new();
+                    r.avatar_hover_height = false;
+                    r.materials_limits = Default::default();
                 }
                 None
             }
@@ -4839,16 +4907,18 @@ impl World {
                 None
             }
             NetEvent::Names(list) => {
+                let who: Vec<Uuid> = list.iter().map(|(id, _, _)| *id).collect();
                 for (id, first, last) in list {
                     self.social.avatar_names.on_legacy(id, &first, &last);
                     self.social.names.insert(id, social::format_name(&first, &last));
                 }
-                self.refresh_task_inventory_offers();
+                self.refresh_inventory_offer_names(&who);
                 None
             }
             NetEvent::DisplayNames { names, bad_ids, max_age } => {
                 self.social.avatar_names.on_display_names(&names, &bad_ids, max_age);
-                self.refresh_task_inventory_offers();
+                let who: Vec<Uuid> = names.iter().map(|n| n.id).chain(bad_ids.iter().copied()).collect();
+                self.refresh_inventory_offer_names(&who);
                 None
             }
             NetEvent::DisplayNamesFailed(ids) => {
@@ -4857,7 +4927,7 @@ impl World {
             }
             NetEvent::DisplayNameUpdate { name, old_display_name } => {
                 let notice = self.social.avatar_names.on_update(&name, &old_display_name);
-                self.refresh_task_inventory_offers();
+                self.refresh_inventory_offer_names(&[name.id]);
                 log::info!("display name update: {notice}");
                 if self.social.avatar_names.notify_changes {
                     self.system_message(notice);
@@ -5381,9 +5451,10 @@ impl World {
             }
             NetEvent::GroupProfile(g) => {
                 self.follow_group_insignia(g.id, g.insignia);
+                let group = g.id;
                 self.search.groups.insert(g.id, *g);
                 self.search.refresh_group_counts(&self.group_data);
-                self.refresh_task_inventory_offers();
+                self.refresh_inventory_offer_names(&[group]);
                 None
             }
             NetEvent::ProductInfo(types) => {
@@ -6011,13 +6082,15 @@ impl World {
         if self.anti_spam_im(&im) {
             return;
         }
-        // processNewMessage: every dialog, before it is handled
-        let unfiltered = self.omnifilter.enabled.then(|| im.message.clone());
+        // processNewMessage: every dialog, before it is handled. The body as
+        // received matches a session message with its other copy (#6319):
+        // a rule may give two different messages the same replacement.
+        let received = im.message.clone();
         if !self.omnifilter_im(&mut im) {
             return;
         }
         // an offer's service copy keeps the body a rule replaced (#4891)
-        self.chat_service.unfiltered_body = unfiltered.filter(|body| *body != im.message);
+        self.chat_service.unfiltered_body = (received != im.message).then(|| received.clone());
         // IM queries obey the same friends-only policy, before recvim.
         if im.dialog == 0 && self.friends_only_drops(&im.from_agent_id, &im.from_name) {
             log::info!("message from a non-friend dropped (friends only)");
@@ -6038,7 +6111,7 @@ impl World {
             }
             return;
         }
-        if self.on_session_im(&im) || self.on_status_im(&im) || self.on_im_offer(&im) {
+        if self.on_session_im(&im, &received) || self.on_status_im(&im) || self.on_im_offer(&im) {
             return;
         }
         // decided before the message opens its conversation
@@ -6285,15 +6358,22 @@ impl World {
                 // of UserGiveItem. Nothing else of its text is rewritten:
                 // the item keeps the name it was given with.
                 let named = self.rlva_names_giver(im.from_agent_id, false);
+                // The name as the name settings show it, not the legacy name
+                // the message carries: Firestorm's and Alchemy's link label
+                // (`…/completename`, NAME_LABEL) and the Second Life viewer's
+                // (`…/about`, NAME_SLURL) both come from the name cache, and
+                // the entry follows it once the name arrives
+                // (`refresh_inventory_offer_names`).
                 let giver = if named {
-                    from.to_string()
+                    self.social.want_name(im.from_agent_id);
+                    self.resident_giver_name(im.from_agent_id, &from)
                 } else {
                     self.rlva_anonymous(im.from_agent_id).display_name.clone()
                 };
                 let n = &mut self.notifications;
                 let entry = n.push(
                     Kind::Inventory,
-                    aurora_i18n::tr!("world-mod-gives-you", from = giver, what = what.to_string()),
+                    aurora_i18n::tr!("world-mod-gives-you", from = giver.clone(), what = what.to_string()),
                     String::new(),
                     Data::Inventory {
                         from: im.from_agent_id,
@@ -6305,7 +6385,7 @@ impl World {
                     },
                 );
                 if named {
-                    n.link_name(entry, from.clone(), notifications::NameTarget::Avatar(im.from_agent_id));
+                    n.link_name(entry, giver, notifications::NameTarget::Avatar(im.from_agent_id));
                 }
                 if self.receive_inventory_offer(im, entry) {
                     return true;
@@ -6436,7 +6516,17 @@ impl World {
             } else {
                 notifications::NameTarget::Avatar(im.from_agent_id)
             };
-            self.notifications.link_name(last, im.from_name.clone(), target);
+            // (a notice that already links its sender keeps that name: a
+            // resident's offer names them as the name settings do, not by
+            // the legacy name the message carries)
+            let linked = self
+                .notifications
+                .list
+                .iter()
+                .any(|n| n.id == last && n.name_links.iter().any(|l| l.target == target));
+            if !linked {
+                self.notifications.link_name(last, im.from_name.clone(), target);
+            }
         }
         let notice = if told && last != before {
             self.notice_of(last, attention::Open::Notifications)
@@ -7274,6 +7364,16 @@ impl World {
     pub fn link_limit(&self) -> usize {
         let default = if self.home_grid.is_some() { 10000 } else { 255 };
         self.main().and_then(|r| r.max_link_children).unwrap_or(default) as usize + 1
+    }
+
+    /// LLWorld::getRegionMaxHeight: how high an object may go, by the grid
+    /// logged in to (refreshLimits, isInOpenSim).
+    pub fn max_object_height(&self) -> f32 {
+        if self.home_grid.is_some() {
+            crate::build::OPENSIM_MAX_OBJECT_Z
+        } else {
+            crate::build::MAX_OBJECT_Z
+        }
     }
 
     pub fn prim_limits(&self) -> crate::build::PrimLimits {
@@ -9622,6 +9722,19 @@ mod motion_tests {
         assert_eq!(world.clip_to_visible_regions(start, end), end);
     }
 
+    /// Past the last region, the height stops at the grid's own limit.
+    #[test]
+    fn the_clip_at_the_last_region_keeps_the_height_the_grid_allows() {
+        let (mut world, _, _) = fixture();
+        let start = Vec3::new(255.0, 100.0, 6000.0);
+        let end = Vec3::new(258.0, 100.0, 6000.0);
+        assert!((world.clip_to_visible_regions(start, end).z - 4096.0).abs() < 0.01);
+        world.home_grid = Some("example.invalid:8002".into());
+        assert_eq!(world.clip_to_visible_regions(start, end).z, 6000.0);
+        let (from, above) = (Vec3::new(255.0, 100.0, 12_000.0), Vec3::new(258.0, 100.0, 12_000.0));
+        assert!((world.clip_to_visible_regions(from, above).z - 10_000.0).abs() < 0.01);
+    }
+
     /// LLHUDEffectResetSkeleton::update: only an avatar resetting itself.
     #[test]
     fn a_skeleton_reset_is_followed_only_for_an_avatar_resetting_itself() {
@@ -11444,6 +11557,42 @@ mod motion_tests {
         assert_eq!(world.agent.velocity, Vec3::new(-15.0, 0.0, 0.0));
         assert_eq!(world.agent.yaw, yaw);
         assert_eq!(world.take_origin_shift(), Vec3::ZERO);
+    }
+
+    /// The features of a circuit that is gone go back to a region's before
+    /// any answer, so its Lua or hover flags are not lent to the circuit
+    /// still holding the handle.
+    #[test]
+    fn unknown_simulator_features_reset_the_region() {
+        let (mut world, here) = teleport_fixture();
+        world.apply(NetEvent::SimulatorFeatures {
+            handle: here,
+            animated_object_max_tris: 100_000,
+            voice_server_type: "webrtc".into(),
+            avatar_hover_height: true,
+            materials_rate: Some(1.0),
+            materials_max: Some(50),
+            lsl_syntax_id: Uuid::from_u128(5),
+            lua_scripts: true,
+            grid_status_feed: String::new(),
+            grid_status_page: String::new(),
+            currency_base_uri: String::new(),
+            opensim: Default::default(),
+            currency_symbol: String::new(),
+            export_supported: true,
+            group_chat_post_links: true,
+            game_control: true,
+        });
+        assert!(world.regions[&here].lua_scripts && world.regions[&here].features_known);
+
+        world.apply(NetEvent::SimulatorFeaturesUnknown { handle: here });
+
+        let r = &world.regions[&here];
+        assert!(!r.features_known && !r.lua_scripts && !r.avatar_hover_height);
+        assert!(!r.export_supported && !r.group_chat_post_links && !r.game_control);
+        assert_eq!(r.lsl_syntax_id, None);
+        assert_eq!(r.animated_object_max_tris, 0);
+        assert!(r.voice_server.is_empty());
     }
 
     #[test]

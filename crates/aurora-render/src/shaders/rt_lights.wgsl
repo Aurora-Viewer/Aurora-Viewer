@@ -403,7 +403,7 @@ fn light_target(i: u32, world: vec3<f32>, n: vec3<f32>) -> f32 {
         l = normalize(lt.apex.xyz - world);
     }
     // A light behind the surface still counts, by `BEHIND`: the rays' normal
-    // is the mesh's, or the depth's on an edge (rt_history.wgsl
+    // is the mesh's, or the depth's where the prepass drew none (rt_history.wgsl
     // `smooth_normal`), and the shading's own normal map or an edge's real
     // normal may still face a light it turns from. A pixel no light reached
     // was not shadowed at all (`cs_lights_reuse`: nothing to shadow), so a

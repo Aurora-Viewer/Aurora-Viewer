@@ -11,6 +11,7 @@
 //   [Firestorm] newview/skins/default/xui/en/menu_hide_navbar.xml
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Ansariel Hiller (L$ balance hiding)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -634,7 +635,10 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
     if let Some(status) = &status {
         menu::context_menu_of_button(status, p, |ui| {
             if part == AccountPart::Status {
-                super::status_menu(ui, p, st.status, action);
+                // the left click's menu: one piece of code, so the two never
+                // drift apart (#5431); Communicate › Online status keeps
+                // Firestorm's own `status_menu`
+                status_menu_body(ui, p, st.status, action);
                 // the balance block beside it is not drawn while the balance
                 // is hidden: its switch stays reachable here, not only in
                 // Preferences
@@ -1462,6 +1466,7 @@ pub(crate) mod tests {
             location_hidden: false,
             show_bug_report: bug,
             show_huds: true,
+            hud_keys: String::new(),
             hud_zoom: 1.0,
             region: "Aurora Demo",
             parcel: "Aurora Plaza",
@@ -2311,6 +2316,8 @@ pub(crate) mod tests {
             dlss: Default::default(),
             dlss_folder: None,
             metalfx: Default::default(),
+            metalfx_fg: Default::default(),
+            direct_present: false,
         };
         let input = egui::RawInput {
             screen_rect: Some(screen),

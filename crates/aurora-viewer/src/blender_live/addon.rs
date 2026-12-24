@@ -43,6 +43,8 @@ fn files() -> &'static [(&'static str, &'static [u8])] {
                 include_bytes!("../../../../blender/aurora_live/blender_manifest.toml"),
             ),
             ("LICENSE", include_bytes!("../../../../LICENSE")),
+            // The ported files' copyright blocks end with "See NOTICE.md" (#5838).
+            ("NOTICE.md", include_bytes!("../../../../NOTICE.md")),
         ]
     });
     &FILES
@@ -144,6 +146,9 @@ fn maya_files() -> &'static [(&'static str, &'static [u8])] {
                 "aurora_live_maya/client.py",
                 include_bytes!("../../../../blender/aurora_live/client.py"),
             ),
+            // Next to the ported files whose copyright blocks end with "See NOTICE.md"
+            // (#5838): the installer copies only `aurora_live_maya/`.
+            ("aurora_live_maya/NOTICE.md", include_bytes!("../../../../NOTICE.md")),
             ("LICENSE", include_bytes!("../../../../LICENSE")),
         ]
     });
@@ -312,6 +317,28 @@ mod tests {
             .expect("client");
         assert_eq!(client.1, include_bytes!("../../../../blender/aurora_live/client.py"));
         assert!(maya_version().split('.').count() == 3, "{}", maya_version());
+    }
+
+    #[test]
+    fn blender_live_packages_ship_the_notice_their_ported_files_point_to() {
+        // The ported Python files end their copyright block with "See
+        // NOTICE.md": both ZIPs of the viewer and of package.py carry it (#5838).
+        let notice = include_bytes!("../../../../NOTICE.md");
+        for (archive, path) in [
+            (archive(false).expect("archive"), "NOTICE.md"),
+            (archive(true).expect("archive"), "aurora_live/NOTICE.md"),
+            (maya_archive().expect("archive"), "aurora_live_maya/NOTICE.md"),
+        ] {
+            let mut zip = zip::ZipArchive::new(Cursor::new(archive)).expect("valid ZIP");
+            let mut contents = Vec::new();
+            zip.by_name(path).expect(path).read_to_end(&mut contents).expect("notice");
+            assert_eq!(contents.as_slice(), notice.as_slice(), "{path}");
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for script in ["blender/package.py", "maya/package.py"] {
+            let source = std::fs::read_to_string(root.join(script)).expect("package.py");
+            assert!(source.contains("\"NOTICE.md\""), "NOTICE.md missing from {script}");
+        }
     }
 
     #[test]

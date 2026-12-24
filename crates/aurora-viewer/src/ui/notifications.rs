@@ -10,6 +10,8 @@
 //   newview/llagent.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (FS:LO, script dialogs in mouselook) and
+//     Ansariel Hiller (FS:Ansariel, no Block for own objects)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -491,6 +493,15 @@ pub(super) fn card(
     };
     // the text and the answers line up after the kind's icon
     let indent = if aurora { 0.0 } else { 22.0 };
+    // A title with no body under it is the whole message (a resident's
+    // inventory offer: "X gives you «item»"): it wraps instead of cutting the
+    // item off, like the toast of the Second Life viewer, Firestorm and
+    // Alchemy, which shows the whole text (LLToastNotifyPanel,
+    // lltoastnotifypanel.cpp, unchanged by the two). Every notice without a
+    // body wraps the same way (an accepted friendship, an inventory accepted
+    // or declined, a URL notice), its time and close button on the first
+    // line. A long title over a body keeps one line.
+    let wrap_title = world.notification_body(n).is_empty();
     let mut content = |ui: &mut egui::Ui| {
         {
             if script {
@@ -529,13 +540,15 @@ pub(super) fn card(
                             &n.name_links,
                             12.5,
                             p.ink,
-                            true,
+                            !wrap_title,
                             true,
                             world.notifications.names_of(n),
                         );
                     }
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // beside a wrapped title, the time and the close button stay on its first line
+                let align = if wrap_title { egui::Align::Min } else { egui::Align::Center };
+                ui.with_layout(egui::Layout::right_to_left(align), |ui| {
                     let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
                     if resp.hovered() {
                         ui.painter().rect_filled(r, ui.visuals().window_corner_radius, p.raised);
@@ -575,36 +588,40 @@ pub(super) fn card(
                     // between two layouts frame after frame (#5768, as
                     // the preview in #4633).
                     let text_w = super::widgets::scrolled_width(ui).max(1.0);
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                        ui.set_width(text_w);
-                        let scope = world.notifications.text_of(n);
-                        if shown.chars().any(|c| emoji.has(c)) {
-                            // Preserve the script's hard line breaks, including empty lines,
-                            // while the inline emoji and links wrap within each paragraph.
-                            ui.scope(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
-                                for line in shown.split('\n') {
-                                    if line.is_empty() {
-                                        ui.add_space(row);
-                                    } else {
-                                        super::chat::text_with_links_emoji(
-                                            ui,
-                                            p,
-                                            world,
-                                            scope,
-                                            line,
-                                            &n.name_links,
-                                            12.0,
-                                            p.ink,
-                                            Some(&mut *emoji),
-                                        );
+                    // Firestorm's rule for a script's dialog: the symbols
+                    // its text fonts have stay text (#6686, `Emoji::has`)
+                    emoji.script_dialog(|emoji| {
+                        crate::ui::scroll_area::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                            ui.set_width(text_w);
+                            let scope = world.notifications.text_of(n);
+                            if shown.chars().any(|c| emoji.has(c)) {
+                                // Preserve the script's hard line breaks, including empty lines,
+                                // while the inline emoji and links wrap within each paragraph.
+                                ui.scope(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
+                                    for line in shown.split('\n') {
+                                        if line.is_empty() {
+                                            ui.add_space(row);
+                                        } else {
+                                            super::chat::text_with_links_emoji(
+                                                ui,
+                                                p,
+                                                world,
+                                                scope,
+                                                line,
+                                                &n.name_links,
+                                                12.0,
+                                                p.ink,
+                                                Some(&mut *emoji),
+                                            );
+                                        }
                                     }
-                                }
-                            });
-                        } else {
-                            super::chat::text_with_links(ui, p, world, scope, &shown, &n.name_links, 12.0, p.ink);
-                        }
+                                });
+                            } else {
+                                super::chat::text_with_links(ui, p, world, scope, &shown, &n.name_links, 12.0, p.ink);
+                            }
+                        });
                     });
                 } else {
                     ui.horizontal(|ui| {
@@ -979,6 +996,20 @@ pub(super) fn close_script_prompt(ctx: &egui::Context, n: &Notification, window:
     false
 }
 
+/// The card of `n` drawn at `rect`: a click in a script prompt's own card
+/// makes it the one Close Window takes (#6032), not the others beside it.
+/// Only its visible part counts: while the notification center unrolls,
+/// the cards are laid out whole but clipped, and egui finds the layer under
+/// the pointer by its whole area, not its clip.
+pub(super) fn script_prompt_drawn(ui: &egui::Ui, n: &Notification, rect: egui::Rect) {
+    if n.stays_until_answered() {
+        let id = egui::Id::NULL.with(("script_prompt", n.id));
+        let visible = rect.intersect(ui.clip_rect());
+        let visible = if visible.is_positive() { visible } else { egui::Rect::NOTHING };
+        super::close_key::prompt_rect(ui.ctx(), id, ui.layer_id(), visible);
+    }
+}
+
 /// Lines of an llTextBox reply shown before it scrolls: the 50 pixels of the
 /// "message" editor of panel_notify_textbox.xml.
 const TEXT_BOX_ROWS: usize = 3;
@@ -1025,7 +1056,7 @@ fn text_box_field(ui: &mut egui::Ui, id: u64, text: &mut String) -> (egui::Rect,
     );
     let shown = frame.show(&mut child, |ui| {
         ui.set_width(ui.available_width());
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(edit_id)
             .min_scrolled_height(rows)
             .max_height(rows)
@@ -1072,8 +1103,13 @@ fn button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool, size
 }
 
 /// Keep the real button's input, label and tooltip, and paint its laid-out
-/// text with the same color emoji renderer as the nearby-chat lines.
+/// text with the same color emoji renderer as the nearby-chat lines, by
+/// Firestorm's rule for a script's dialog: ▶ and ◀ stay triangles (#6686).
 fn script_button(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Emoji, label: &str, size: Vec2) -> egui::Response {
+    emoji.script_dialog(|emoji| script_button_in(ui, p, emoji, label, size))
+}
+
+fn script_button_in(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Emoji, label: &str, size: Vec2) -> egui::Response {
     let color_emoji = label.chars().any(|c| emoji.has(c));
     let response = button_sized(ui, p, label, false, Some(size), !color_emoji);
     let inner = response.rect.shrink2(ui.spacing().button_padding);
@@ -1266,7 +1302,7 @@ pub fn show(
                             ui.add_space(14.0);
                             return;
                         }
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .max_height(ctx.content_rect().height() * 0.7)
                             .min_scrolled_height(ctx.content_rect().height() * 0.5)
                             .show(ui, |ui| {
@@ -1321,15 +1357,16 @@ pub fn show(
                         } else {
                             // the card keeps its own row spacing; the stack's
                             // spacing stands only between the cards
-                            ui.scope(|ui| {
+                            let drawn = ui.scope(|ui| {
                                 ui.spacing_mut().item_spacing.y = CARD_ROW_SPACING;
                                 if matches!(n.data, Data::Presence { .. } | Data::Message { .. }) {
                                     person_card(ui, p, icons, world, env, &mut nui.wanted_pics, n, true)
                                 } else {
                                     card(ui, p, icons, world, env.images, env.emoji, &mut nui.wanted_images, n, true, false)
                                 }
-                            })
-                            .inner
+                            });
+                            script_prompt_drawn(ui, n, drawn.response.rect);
+                            drawn.inner
                         };
                         match r {
                             // closing a toast only hides it: the offer waits in
@@ -1880,15 +1917,18 @@ mod tests {
             let labels: Vec<_> = (0..12)
                 .map(|i| match i {
                     0 => "🌸 Flower".to_owned(),
-                    1 => "❤️ Heart".to_owned(),
+                    1 => "✨ Sparkles".to_owned(),
                     2 => "🎵 Music".to_owned(),
+                    // text in a script's dialog, as in Firestorm's (#6686)
+                    3 => "▶\u{FE0F} Next".to_owned(),
                     _ => format!("Choice {i:02}"),
                 })
                 .collect();
-            let pictures: Vec<_> = ['🔥', '🦋', '🌸', '❤', '🎵']
+            let pictures: Vec<_> = ['🔥', '🦋', '🌸', '✨', '🎵']
                 .into_iter()
                 .map(|c| emoji.texture(&ctx, c).expect("dialog emoji").id())
                 .collect();
+            let triangle = emoji.texture(&ctx, '▶').expect("the font's triangle").id();
             let mut list = Notifications::default();
             list.push(
                 Kind::Script,
@@ -1947,6 +1987,14 @@ mod tests {
                     "aurora={aurora}, scale={scale}: emoji picture missing"
                 );
             }
+            assert!(
+                !output.shapes.iter().any(|s| match &s.shape {
+                    egui::Shape::Mesh(m) => m.texture_id == triangle,
+                    egui::Shape::Rect(r) => r.brush.as_ref().is_some_and(|b| b.fill_texture_id == triangle),
+                    _ => false,
+                }),
+                "aurora={aurora}, scale={scale}: the button's ▶ is text"
+            );
             let link = "https://x.invalid";
             let pos = output
                 .shapes
@@ -2779,5 +2827,91 @@ mod tests {
         let cut = message_excerpt(&world, &long);
         assert_eq!(cut.chars().count(), MESSAGE_CHARS + 1, "{cut}");
         assert!(cut.ends_with(" Lune…") && !cut.contains("secondlife:"), "{cut}");
+    }
+
+    /// #4752: a resident's inventory offer has no body, its title is the
+    /// whole message: the toast wraps it and shows the item's name to its
+    /// end, in both styles, where a single line cut it after "gives you".
+    #[test]
+    fn an_offer_title_with_no_body_wraps_to_the_item_name() {
+        let title = "Jane Doe gives you «Spring outfit with every colour of the shop»";
+        for aurora in [false, true] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let icons = Icons::default();
+            let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            let mut list = Notifications::default();
+            list.push(
+                Kind::Inventory,
+                title,
+                "",
+                Data::Inventory {
+                    from: JANE,
+                    tx: Uuid::from_u128(3),
+                    asset_type: 7,
+                    object: Uuid::nil(),
+                    task: false,
+                    task_offer: None,
+                },
+            );
+            let notification = list.last_id();
+            list.link_name(notification, "Jane Doe", crate::world::notifications::NameTarget::Avatar(JANE));
+            let time = super::super::chat::hhmm(list.list[0].time);
+            let mut emoji = crate::ui::emoji::Emoji::load();
+            let mut shown = None;
+            let mut time_y = None;
+            for frame in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
+                        time: Some(frame as f64 * 0.016),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(320.0);
+                        card(
+                            ui,
+                            &p,
+                            &icons,
+                            &world,
+                            &HashMap::new(),
+                            &mut emoji,
+                            &mut HashSet::new(),
+                            &mut list.list[0],
+                            true,
+                            aurora,
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                shown = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Jane Doe") => Some((
+                        t.galley.text().to_owned(),
+                        t.galley.rows.len(),
+                        t.galley.elided,
+                        // the first row's span on the screen
+                        t.pos.y + t.galley.rows[0].min_y(),
+                        t.pos.y + t.galley.rows[0].max_y(),
+                    )),
+                    _ => None,
+                });
+                time_y = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == time => Some(t.pos.y + t.galley.rect.center().y),
+                    _ => None,
+                });
+            }
+            let (text, rows, elided, first_top, first_bottom) = shown.expect("title drawn");
+            assert_eq!(text, title, "the whole title, aurora={aurora}");
+            assert!(!elided, "nothing cut off, aurora={aurora}");
+            assert!(rows > 1, "wrapped over {rows} rows, aurora={aurora}");
+            // the time (and the close button beside it) on the title's first line
+            let time_y = time_y.expect("time drawn");
+            assert!(
+                (first_top..=first_bottom).contains(&time_y),
+                "time at {time_y}, first row {first_top}..{first_bottom}, aurora={aurora}"
+            );
+        }
     }
 }
