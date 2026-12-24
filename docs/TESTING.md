@@ -753,12 +753,21 @@ log then says `demo sky view: the camera was moved before the capture; put
 back`. Without `AURORA_CAPTURE`, or once the last frame is captured, the
 camera is free.
 
-For #6239 and #6185, open the viewfinder with Keep the framing enabled,
+For #6239, #6185 and #7051, open the viewfinder with Keep the framing enabled,
 compose a shot, close the window, move the ordinary camera without moving
 the avatar, and reopen the viewfinder. The saved composition must return.
 Repeat with Keep the framing disabled: the current camera must remain.
 Check that a vehicle or scripted camera is not overridden, and that
 walking more than four meters still discards the old framing (#4604).
+With Keep the framing enabled, repeat using a tilted shot with a changed
+lens and, separately, a free-camera shot. Close the viewfinder and open
+Appearance › an outfit › Photo mode. The square viewfinder must frame the
+outfit from the front, rather than restoring the previous lens, tilt or free
+camera. Change the square viewfinder's framing and tilt, then close it
+without saving a photo. Open the ordinary viewfinder again: the original
+shot, its lens, free-camera choice and tilt must return, not the outfit's
+framing. Also open and close an outfit's square viewfinder before composing
+any ordinary shot; it must not create a kept ordinary framing.
 
 `AURORA_DEMO_SNAPSHOT`: `viewfinder` opens the photo mode in its
 viewfinder at frame 600 (whatever Preferences › Aurora › Photo window

@@ -28,6 +28,38 @@ use egui::{Pos2, Rect, Vec2};
 use std::time::Instant;
 use winit::keyboard::KeyCode;
 
+impl super::snapshot::Snapshots {
+    /// Only the ordinary viewfinder owns the saved composition. The outfit
+    /// portrait session frames and restores its own camera independently.
+    fn vf_remember_framing(&mut self, outfit: bool, origin: Option<(u32, u32)>, camera: &crate::camera::Camera, avatar: glam::Vec3) {
+        if outfit {
+            return;
+        }
+        let Some(origin) = origin else {
+            return;
+        };
+        self.view_kept = (!camera.mouselook()).then(|| vf::KeptView {
+            eye: crate::camera::presets::to_global(origin, camera.position),
+            at: crate::camera::presets::to_global(origin, camera.target),
+            avatar: crate::camera::presets::to_global(origin, avatar),
+            fov: camera.fov_y,
+            free: camera.free().is_some(),
+        });
+        self.roll_kept = camera.roll;
+    }
+
+    /// Opening an outfit's square viewfinder must not restore an ordinary shot.
+    fn vf_saved_framing(&self, outfit: bool) -> Option<vf::KeptView> {
+        if outfit { None } else { self.view_kept }
+    }
+
+    /// Closing levels either viewfinder without changing the saved composition.
+    fn vf_close_framing(&mut self, camera: &mut crate::camera::Camera) {
+        camera.roll = 0.0;
+        self.fov_before = None;
+    }
+}
+
 impl App {
     /// The photo mode shows the viewfinder (Preferences › Aurora › Photo
     /// mode › Viewfinder).
@@ -66,16 +98,9 @@ impl App {
     /// closes. None in mouselook: the view is the avatar's aim, which a
     /// later opening outside mouselook could not take.
     fn vf_keep_view(&mut self) {
-        let Some(origin) = self.world.main_origin() else {
-            return;
-        };
-        self.snapshots.view_kept = (!self.camera.mouselook()).then(|| vf::KeptView {
-            eye: crate::camera::presets::to_global(origin, self.camera.position),
-            at: crate::camera::presets::to_global(origin, self.camera.target),
-            avatar: crate::camera::presets::to_global(origin, self.world.agent.position),
-            fov: self.camera.fov_y,
-            free: self.camera.free().is_some(),
-        });
+        let outfit = self.outfit_photo_mode();
+        self.snapshots
+            .vf_remember_framing(outfit, self.world.main_origin(), &self.camera, self.world.agent.position);
     }
 
     /// The viewfinder opens: the camera goes back to the view it had when
@@ -85,11 +110,12 @@ impl App {
     /// for a place preset), nor once the avatar has moved away from where
     /// it stood (#4604, `vf::KEPT_VIEW_MOVE_MAX`), nor when a vehicle or
     /// script locks the camera (#5098), or while Director owns the view.
-    /// Ordinary camera movement does not
-    /// discard kept framing (#6239, #6185). Returns whether the
-    /// view was restored (its tilt follows it: `vf::tilt_back`).
+    /// Ordinary camera movement does not discard kept framing (#6239,
+    /// #6185, #7051). The outfit's square viewfinder frames its own camera.
+    /// Returns whether the view was restored (its tilt follows it:
+    /// `vf::tilt_back`).
     fn vf_view_back(&mut self) -> bool {
-        let Some(kept) = self.snapshots.view_kept else {
+        let Some(kept) = self.snapshots.vf_saved_framing(self.outfit_photo_mode()) else {
             return false;
         };
         if !self.in_world() || self.camera.mouselook() || self.world.rlva.camera_preset_locked(uuid::Uuid::nil()) {
@@ -172,10 +198,8 @@ impl App {
                 // Closing the viewfinder levels the view (so does a
                 // teleport's arrival, Camera::on_teleport_arrival); ordinary
                 // camera controls also own roll while the viewfinder is
-                // closed. Its tilt is kept for the next opening.
-                self.snapshots.roll_kept = self.camera.roll;
-                self.camera.roll = 0.0;
-                self.snapshots.fov_before = None;
+                // closed. Only vf_keep_view records the ordinary photo's tilt.
+                self.snapshots.vf_close_framing(&mut self.camera);
                 if (self.settings.camera.fov - fov).abs() > 1e-6 {
                     self.settings.camera.fov = fov;
                     self.settings.save();
@@ -1375,5 +1399,84 @@ mod behind_dialog_tests {
         // usual handling, only the viewfinder's own actions skipped
         assert_eq!(behind_dialog(true, true, false, true), Some(BehindDialog::Usual));
         assert_eq!(behind_dialog(true, true, false, false), Some(BehindDialog::Usual));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::Camera;
+    use glam::Vec3;
+
+    #[test]
+    fn outfit_square_viewfinder_preserves_the_ordinary_shot_and_tilt() {
+        let origin = (256_000, 512_000);
+        let mut agent = crate::agent::AgentState::default();
+        let settings = crate::camera::CameraSettings::default();
+        for free in [false, true] {
+            let mut snapshots = super::super::snapshot::Snapshots::default();
+            let mut camera = Camera::default();
+            camera.roll = 20.0_f32.to_radians();
+            camera.fov_y = 0.6;
+            if free {
+                camera.start_free(&mut agent, &settings);
+            }
+            snapshots.vf_remember_framing(false, Some(origin), &camera, agent.position);
+            let saved = snapshots.vf_saved_framing(false).expect("ordinary shot");
+            let (eye, at, roll) = (camera.position, camera.target, camera.roll);
+            assert_eq!(saved.free, free);
+            assert_eq!(saved.fov, 0.6);
+            assert_eq!(snapshots.roll_kept, roll);
+
+            // Close the ordinary shot, then frame an outfit with a different
+            // eye, target and lens, as the outfit portrait session does.
+            snapshots.fov_before = Some(settings.fov);
+            snapshots.vf_close_framing(&mut camera);
+            assert_eq!(camera.roll, 0.0);
+            assert!(snapshots.fov_before.is_none());
+            camera.end_free(&settings);
+            camera.position = Vec3::new(131.0, 128.0, 26.0);
+            camera.target = Vec3::new(128.0, 128.0, 26.0);
+            camera.fov_y = 0.9;
+            assert!(snapshots.vf_saved_framing(true).is_none(), "the square keeps its own framing");
+            assert_eq!(vf::tilt_back(false, camera.roll, snapshots.roll_kept), None);
+            camera.roll = -0.25;
+            snapshots.vf_remember_framing(true, Some(origin), &camera, agent.position);
+            snapshots.fov_before = Some(settings.fov);
+            snapshots.vf_close_framing(&mut camera);
+            assert_eq!(camera.roll, 0.0);
+            assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
+            assert_eq!(snapshots.roll_kept, roll);
+
+            // The ordinary shot is still available with its original lens,
+            // free-camera choice and orientation, even after moving the view.
+            let restored = snapshots.vf_saved_framing(false).expect("saved framing");
+            let open = vf::OpenView {
+                locked: false,
+                flycam: false,
+            };
+            assert_eq!(restored.restore(origin, agent.position, 64.0, open), Some((eye, at)));
+            assert_eq!(vf::tilt_back(true, camera.roll, snapshots.roll_kept), Some(roll));
+
+            // A new ordinary shot can replace it, including a level tilt.
+            snapshots.vf_remember_framing(false, Some(origin), &camera, agent.position);
+            let next = snapshots.vf_saved_framing(false).expect("new ordinary shot");
+            assert_ne!(next, saved);
+            assert!(!next.free);
+            assert_eq!(next.fov, 0.9);
+            assert_eq!(snapshots.roll_kept, 0.0);
+        }
+    }
+
+    #[test]
+    fn outfit_square_viewfinder_does_not_create_an_ordinary_shot() {
+        let mut snapshots = super::super::snapshot::Snapshots::default();
+        let mut camera = Camera::default();
+        camera.roll = 0.25;
+        snapshots.vf_remember_framing(true, Some((256_000, 512_000)), &camera, Vec3::new(128.0, 128.0, 25.0));
+        snapshots.vf_close_framing(&mut camera);
+        assert!(snapshots.vf_saved_framing(false).is_none());
+        assert_eq!(snapshots.roll_kept, 0.0);
+        assert_eq!(camera.roll, 0.0);
     }
 }
