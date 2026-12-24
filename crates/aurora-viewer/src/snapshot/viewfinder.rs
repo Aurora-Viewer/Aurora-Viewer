@@ -242,7 +242,7 @@ impl KeptView {
     /// `set_view` would unlock it (#5098). An active joystick flycam
     /// retains ownership of its view and lens, even on the saved shot.
     pub fn restore(&self, origin: (u32, u32), avatar: glam::Vec3, reach: f32, open: OpenView) -> Option<(glam::Vec3, glam::Vec3)> {
-        if open.locked || open.flycam {
+        if open.held() {
             return None;
         }
         self.back(origin, avatar, reach)
@@ -252,10 +252,23 @@ impl KeptView {
 /// Where the camera is as the photo mode opens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OpenView {
-    /// A vehicle's sit camera or a scripted follow camera holds the view.
+    /// A vehicle, scripted camera, Director or fixed capture holds the view.
     pub locked: bool,
     /// A joystick flycam currently owns the view.
     pub flycam: bool,
+}
+
+impl OpenView {
+    pub(crate) fn current(camera: &crate::camera::Camera, scripted: bool, director: bool) -> Self {
+        Self {
+            locked: camera.photo_camera_locked(scripted) || camera.photo_framing_external_view() || director,
+            flycam: camera.photo_camera_flycam(),
+        }
+    }
+
+    pub(crate) fn held(self) -> bool {
+        self.locked || self.flycam
+    }
 }
 
 /// Escape with the photo window closed, and the Director not flying, is the

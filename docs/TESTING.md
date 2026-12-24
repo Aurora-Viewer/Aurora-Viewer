@@ -768,6 +768,19 @@ without saving a photo. Open the ordinary viewfinder again: the original
 shot, its lens, free-camera choice and tilt must return, not the outfit's
 framing. Also open and close an outfit's square viewfinder before composing
 any ordinary shot; it must not create a kept ordinary framing.
+Change the ordinary viewfinder's tilt with Ctrl + Shift + wheel or the
+tilt pad and immediately close it. Reopen it with Keep the framing on:
+the last tilt must return, including a change to zero. Repeat a tilt
+change and immediate close in the outfit's square viewfinder; the
+ordinary shot must still have its own tilt. With a saved ordinary shot,
+repeat while Director owns a sampled scrub or playback, and while the
+joystick flycam is active. Neither opening nor closing Photo Mode may
+replace the owner's view or save that temporary pose as the ordinary shot.
+After handback, the ordinary shot must still be available. Stop a joystick
+flycam with a lens different from the camera preference, reopen Photo Mode
+on a different saved shot and close it: the handed-back lens must return.
+Repeat with a camera reset or a new flycam flight during Photo Mode: the old
+handed-back lens must not be revived.
 
 `AURORA_DEMO_SNAPSHOT`: `viewfinder` opens the photo mode in its
 viewfinder at frame 600 (whatever Preferences › Aurora › Photo window
