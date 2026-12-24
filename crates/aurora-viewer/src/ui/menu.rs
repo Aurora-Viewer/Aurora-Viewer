@@ -278,15 +278,16 @@ fn fitted<R>(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui) -> R) -> R {
         let info = egui::UiStackInfo::default().with_tag(SCROLLS_TAG);
         ui.scope_builder(egui::UiBuilder::new().ui_stack_info(info), body).inner
     });
-    if arrows {
-        ui.add_space(ARROW_H);
-    }
     if out.content_size.y <= room + 0.5 {
+        // (before the lower arrow's row: a menu that fits again has none)
         ctx.data_mut(|d| d.remove::<Overflow>(key));
         if arrows {
             ctx.request_repaint();
         }
         return out.inner;
+    }
+    if arrows {
+        ui.add_space(ARROW_H);
     }
     let mut next = Overflow::default();
     if arrows {
@@ -295,10 +296,13 @@ fn fitted<R>(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui) -> R) -> R {
         let x = ui.min_rect().x_range();
         let up = egui::Rect::from_x_y_ranges(x, out.inner_rect.top() - ARROW_H..=out.inner_rect.top());
         let down = egui::Rect::from_x_y_ranges(x, out.inner_rect.bottom()..=out.inner_rect.bottom() + ARROW_H);
+        // the scroll bar beside the entries, its buttons included
+        let bar = egui::Rect::from_x_y_ranges(out.inner_rect.right()..=x.max, out.inner_rect.y_range());
         let dt = ctx.input(|i| i.stable_dt);
         // (a click on an arrow does nothing: it reaches no entry under it,
-        // and a menu that closes on any click stays open for it)
-        note_arrows(ui, [up, down]);
+        // and a menu that closes on any click stays open for it, as for one
+        // on the scroll bar)
+        note_scroll_parts(ui, [up, down, bar]);
         for (rect, dir, icon) in [(up, -1.0, "chevron-up"), (down, 1.0, "chevron-down")] {
             let can = if dir < 0.0 { offset > 0.5 } else { offset < max - 0.5 };
             let resp = ui.interact(rect, key.with(icon), Sense::click());
@@ -1598,15 +1602,24 @@ fn command_submenu_dyn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enable
 /// screen, with the rects of the row, of its menu and of the sub-menu in
 /// their layers' own points: a scaled menu opened the sub-menu of another
 /// row than the one under the pointer (#6015).
+/// egui also reads the hover from the whole row, the part cut by the menu's
+/// scroll area included ([`fitted`]): the pointer resting on an arrow opened
+/// the sub-menu of the heading scrolled under it. Only what shows counts.
 /// The body is noted as a menu's here (`noted`), and comes as `dyn`: one
 /// copy of the sub-menu for all of them (`widgets::dyn_body`).
 fn show_submenu(ui: &Ui, p: &Palette, row: &egui::Response, submenu: egui::containers::menu::SubMenu, body: &mut dyn FnMut(&mut Ui)) {
     use egui::containers::menu::{MenuState, SubMenu};
     let ctx = ui.ctx();
+    // egui reads the hover from `rect`, and places the sub-menu from
+    // `interact_rect` (the row inside its clip), which it maps to the
+    // screen itself
+    let mut on_screen = row.clone();
+    on_screen.rect = row.interact_rect;
     let Some(to_screen) = ctx.layer_transform_to_global(row.layer_id) else {
-        submenu.show(ui, row, noted(p, &mut *body));
+        submenu.show(ui, &on_screen, noted(p, &mut *body));
         return;
     };
+    on_screen.rect = to_screen.mul_rect(on_screen.rect);
     let id = SubMenu::id_from_widget_id(row.id);
     let is_open = || MenuState::from_ui(ui, |state, _| state.open_item == Some(id));
     let was_open = is_open();
@@ -1617,10 +1630,6 @@ fn show_submenu(ui: &Ui, p: &Palette, row: &egui::Response, submenu: egui::conta
     let by_keyboard = row.gained_focus()
         || (row.has_focus()
             && ((row.clicked() && !row.clicked_by(egui::PointerButton::Primary)) || ctx.input(|i| i.key_pressed(egui::Key::ArrowRight))));
-    // egui reads the hover from `rect`, and places the sub-menu from
-    // `interact_rect`, which it maps to the screen itself
-    let mut on_screen = row.clone();
-    on_screen.rect = to_screen.mul_rect(row.rect);
     let shown = submenu.show(ui, &on_screen, noted(p, &mut *body));
 
     // An open sub-menu closes as the pointer comes to another row of its
@@ -1818,41 +1827,50 @@ fn keep_open_id(layer: LayerId) -> Id {
     Id::unique("aurora_menu_keep_open").with(layer.id)
 }
 
-/// egui temp data: the arrow rows of the menus taller than their window
-/// ([`fitted`]), on the screen, and the frame they were drawn in.
-fn arrows_id() -> Id {
-    Id::unique("aurora_menu_arrows")
+/// What a menu taller than its window scrolls with ([`fitted`]): its arrow
+/// rows and its scroll bar, in the points of the layer they are drawn in.
+type ScrollParts = Vec<(LayerId, egui::Rect)>;
+
+/// egui temp data: the [`ScrollParts`] of the menus on the screen, and the
+/// frame they were drawn in.
+fn scroll_parts_id() -> Id {
+    Id::unique("aurora_menu_scroll_parts")
 }
 
-/// Notes where the arrow rows of the menu in `ui` are on the screen, for
-/// [`clicks_kept_row`]: one list for every menu, sub-menus included, whose
-/// clicks a menu that closes on any click would otherwise take.
-fn note_arrows(ui: &Ui, rects: [egui::Rect; 2]) {
+/// Notes where the arrow rows and the scroll bar of the menu in `ui` are,
+/// for [`clicks_kept_row`]: one list for every menu, sub-menus included,
+/// whose clicks a menu that closes on any click would otherwise take. In the
+/// layer's own points: a menu of the bars gets its place on the screen once
+/// it is drawn (`bar_scale::finish`), after this.
+fn note_scroll_parts(ui: &Ui, rects: [egui::Rect; 3]) {
     let ctx = ui.ctx();
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    // (a menu of the bars is scaled on the screen: `bar_scale::finish`)
-    let to_screen = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
     ctx.data_mut(|d| {
-        let noted = d.get_temp_mut_or_default::<(u64, Vec<egui::Rect>)>(arrows_id());
+        let noted = d.get_temp_mut_or_default::<(u64, ScrollParts)>(scroll_parts_id());
         if noted.0 != frame {
             *noted = (frame, Vec::new());
         }
-        noted.1.extend(rects.map(|rect| to_screen.mul_rect(rect)));
+        noted.1.extend(rects.map(|rect| (ui.layer_id(), rect)));
     });
 }
 
 /// A click this frame lands on the voice row the menu `popup` drew last
-/// frame, or on an arrow row of a menu taller than its window: a menu that
-/// closes on any click stays open for it.
+/// frame, or on an arrow row or the scroll bar of a menu taller than its
+/// window: a menu that closes on any click stays open for it.
 pub(crate) fn clicks_kept_row(ctx: &egui::Context, popup: Id) -> bool {
     let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     let Some(pos) = ctx.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_click())) else {
         return false;
     };
-    let on_arrow = ctx
-        .data(|d| d.get_temp::<(u64, Vec<egui::Rect>)>(arrows_id()))
-        .is_some_and(|(frame, rects)| frame + 1 >= now && rects.iter().any(|rect| rect.contains(pos)));
-    on_arrow || clicks_voice_row(ctx, popup)
+    let scrolls = ctx
+        .data(|d| d.get_temp::<(u64, ScrollParts)>(scroll_parts_id()))
+        .filter(|(frame, _)| frame + 1 >= now)
+        .is_some_and(|(_, parts)| {
+            parts
+                .iter()
+                .any(|(layer, rect)| crate::ui::bar_scale::layer_rect_on_screen(ctx, *layer, *rect).contains(pos))
+        });
+    scrolls || clicks_voice_row(ctx, popup)
 }
 
 /// A click this frame lands on the voice row the menu `popup` drew last
@@ -2957,64 +2975,248 @@ mod tests {
         assert!((rooms.0 - rooms.1 - strip).abs() < 0.5, "a menu that scrolls: {}", rooms.1);
     }
 
-    /// A click on an arrow of a menu taller than its window leaves open a
-    /// dropdown that closes on any click; a click outside it still closes it.
-    #[test]
-    fn a_click_on_a_menu_arrow_keeps_a_dropdown_open() {
-        let ctx = egui::Context::default();
-        crate::theme::Theme::default().apply(&ctx, 1.0);
-        let p = crate::theme::Theme::default().palette();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
-        let mut seen: Option<(egui::Rect, Id)> = None;
-        let mut run = |events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(screen),
-                events,
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| {
-                let resp = ui.button("Open");
-                seen = Some((resp.rect, Popup::default_response_id(&resp)));
-                dropdown(&resp, &p, PopupCloseBehavior::CloseOnClick, |ui| {
-                    for k in 0..30 {
-                        item(ui, &p, "copy", &format!("Entry {k}"));
-                    }
-                });
-            });
-            out.textures_delta.clear();
-            seen.expect("the button was drawn")
-        };
-        let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+    /// The arrow rows and the scroll bar of the last menu drawn taller than
+    /// its window, on the screen: up, down, bar.
+    fn scroll_parts(ctx: &egui::Context) -> Vec<egui::Rect> {
+        ctx.data(|d| d.get_temp::<(u64, ScrollParts)>(scroll_parts_id()))
+            .map(|(_, parts)| parts)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(layer, rect)| crate::ui::bar_scale::layer_rect_on_screen(ctx, layer, rect))
+            .collect()
+    }
+
+    fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: Default::default(),
-        };
-        let click = |run: &mut dyn FnMut(Vec<egui::Event>) -> (egui::Rect, Id), pos: egui::Pos2| {
-            run(vec![egui::Event::PointerMoved(pos), button(pos, true)]);
-            run(vec![button(pos, false)]);
-            // (away from the arrows, which scroll while the pointer rests on them)
-            run(vec![egui::Event::PointerGone])
-        };
-        let (open_at, popup) = run(Vec::new());
-        click(&mut run, open_at.center());
-        for _ in 0..3 {
-            run(Vec::new());
         }
-        assert!(Popup::is_id_open(&ctx, popup), "the dropdown opened");
-        let arrows = ctx
-            .data(|d| d.get_temp::<(u64, Vec<egui::Rect>)>(arrows_id()))
-            .map(|(_, rects)| rects)
-            .unwrap_or_default();
-        assert_eq!(arrows.len(), 2, "a menu taller than the window has its arrows: {arrows:?}");
-        for arrow in arrows {
-            click(&mut run, arrow.center());
-            assert!(
-                Popup::is_id_open(&ctx, popup),
-                "a click on the arrow at {arrow:?} closed the dropdown"
+    }
+
+    /// A click on an arrow or on the scroll bar of a menu taller than its
+    /// window leaves open a dropdown that closes on any click, in the
+    /// dropdown and in a sub-menu of it; a click outside still closes it.
+    #[test]
+    fn a_click_on_what_scrolls_a_menu_keeps_a_dropdown_open() {
+        for nested in [false, true] {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let p = crate::theme::Theme::default().palette();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 200.0));
+            let mut seen: Option<(egui::Rect, Id)> = None;
+            let mut heading = egui::Rect::NOTHING;
+            let mut run = |events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let resp = ui.button("Open");
+                    seen = Some((resp.rect, Popup::default_response_id(&resp)));
+                    let entries = |ui: &mut Ui| {
+                        for k in 0..30 {
+                            item(ui, &p, "copy", &format!("Entry {k}"));
+                        }
+                    };
+                    dropdown(&resp, &p, PopupCloseBehavior::CloseOnClick, |ui| {
+                        if nested {
+                            heading = submenu_heading(ui, &p, "copy", "More", true, entries).rect;
+                        } else {
+                            entries(ui);
+                        }
+                    });
+                });
+                out.textures_delta.clear();
+                let (button, popup) = seen.expect("the button was drawn");
+                (button, popup, heading)
+            };
+            let click = |run: &mut dyn FnMut(Vec<egui::Event>) -> (egui::Rect, Id, egui::Rect), pos: egui::Pos2| {
+                run(vec![egui::Event::PointerMoved(pos), primary(pos, true)]);
+                run(vec![primary(pos, false)]);
+                // (away from the arrows, which scroll while the pointer rests on them)
+                run(vec![egui::Event::PointerGone])
+            };
+            let (open_at, popup, _) = run(Vec::new());
+            click(&mut run, open_at.center());
+            let (.., heading) = run(Vec::new());
+            if nested {
+                run(vec![egui::Event::PointerMoved(heading.center())]);
+            }
+            // (the scroll bar's strip slides in over a few frames)
+            for _ in 0..30 {
+                run(Vec::new());
+            }
+            assert!(Popup::is_id_open(&ctx, popup), "nested={nested}: the dropdown opened");
+            let parts = scroll_parts(&ctx);
+            assert_eq!(
+                parts.len(),
+                3,
+                "nested={nested}: one menu scrolls, with its arrows and its bar: {parts:?}"
             );
+            let bar = parts[2];
+            assert!(bar.width() > 1.0, "nested={nested}: the scroll bar shows: {bar:?}");
+            let at = [
+                ("up arrow", parts[0].center()),
+                ("down arrow", parts[1].center()),
+                ("bar's track", bar.center()),
+                ("bar's top", bar.center_top() + egui::vec2(0.0, 3.0)),
+                ("bar's bottom", bar.center_bottom() - egui::vec2(0.0, 3.0)),
+            ];
+            for (what, pos) in at {
+                click(&mut run, pos);
+                run(Vec::new());
+                assert!(
+                    Popup::is_id_open(&ctx, popup),
+                    "nested={nested}: a click on the {what} closed the dropdown"
+                );
+                assert_eq!(
+                    scroll_parts(&ctx).len(),
+                    3,
+                    "nested={nested}: the {what} left the menu that scrolls open"
+                );
+            }
+            click(&mut run, egui::pos2(690.0, 190.0));
+            assert!(!Popup::is_id_open(&ctx, popup), "nested={nested}: a click outside still closes it");
         }
-        click(&mut run, egui::pos2(390.0, 190.0));
-        assert!(!Popup::is_id_open(&ctx, popup), "a click outside still closes it");
+    }
+
+    /// The pointer resting on an arrow scrolls the menu without opening the
+    /// sub-menus of the headings that go by under it; a heading that shows
+    /// still opens its own. Also in a layer that is scaled (the bars').
+    #[test]
+    fn a_heading_scrolled_under_an_arrow_keeps_its_sub_menu_closed() {
+        for scale in [1.0, 1.25] {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let p = crate::theme::Theme::default().palette();
+            let id = Id::unique("headings_under_an_arrow");
+            let opened = std::cell::RefCell::new(Vec::new());
+            let first = std::cell::Cell::new(egui::Rect::NOTHING);
+            let run = |events: Vec<egui::Event>| {
+                opened.borrow_mut().clear();
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 200.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let mut open = true;
+                    popup_at(ui.ctx(), id, egui::pos2(10.0, 0.0), &mut open, &p, |ui| {
+                        for k in 0..30 {
+                            let row = submenu_heading(ui, &p, "copy", &format!("Heading {k}"), true, |ui| {
+                                opened.borrow_mut().push(k);
+                                item(ui, &p, "copy", "Entry");
+                            });
+                            if k == 0 {
+                                first.set(row.rect);
+                            }
+                        }
+                    });
+                    if scale != 1.0 {
+                        // (as `bar_scale::finish`, once the menu is drawn)
+                        let layer = LayerId::new(egui::Order::Foreground, id);
+                        ui.ctx().set_transform_layer(layer, egui::emath::TSTransform::from_scaling(scale));
+                    }
+                });
+                out.textures_delta.clear();
+            };
+            for _ in 0..30 {
+                run(Vec::new());
+            }
+            let parts = scroll_parts(&ctx);
+            assert_eq!(parts.len(), 3, "scale={scale}: the menu scrolls: {parts:?}");
+            let before = first.get().top();
+            run(vec![egui::Event::PointerMoved(parts[1].center())]);
+            for frame in 0..30 {
+                run(Vec::new());
+                assert!(
+                    opened.borrow().is_empty(),
+                    "scale={scale}, frame {frame}: the arrow opened the sub-menus of {:?}",
+                    opened.borrow()
+                );
+            }
+            assert!(
+                first.get().top() < before - 2.0 * ROW_H,
+                "scale={scale}: headings went by under the arrow"
+            );
+            // (just above the arrow: a heading that shows)
+            run(vec![egui::Event::PointerMoved(parts[1].center_top() - egui::vec2(0.0, 30.0))]);
+            for _ in 0..3 {
+                run(Vec::new());
+            }
+            assert_eq!(opened.borrow().len(), 1, "scale={scale}: a heading that shows opens its sub-menu");
+        }
+    }
+
+    /// A menu that fits its window again has no empty row where its lower
+    /// arrow was, already in the frame that finds out.
+    #[test]
+    fn a_menu_that_fits_again_leaves_no_row_for_its_lower_arrow() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let height = |rows: usize| {
+            let mut height = 0.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let body = |ui: &mut Ui| {
+                    for _ in 0..rows {
+                        ui.allocate_space(Vec2::new(100.0, ROW_H));
+                    }
+                };
+                height = ui.scope(|ui| fitted(ui, &p, body)).response.rect.height();
+            });
+            out.textures_delta.clear();
+            height
+        };
+        for _ in 0..3 {
+            height(30);
+        }
+        assert!((height(30) - (200.0 - FRAME_ROOM)).abs() < 0.5, "it scrolls: {}", height(30));
+        // (the upper arrow's row is laid out before the menu is measured)
+        let again = height(3);
+        assert!((again - (3.0 * ROW_H + ARROW_H)).abs() < 0.5, "the frame that finds out: {again}");
+        let after = height(3);
+        assert!((after - 3.0 * ROW_H).abs() < 0.5, "the next one: {after}");
+    }
+
+    /// What scrolls a menu is found where the menu is on the screen: a menu
+    /// of the bars gets its scale after it is drawn (`bar_scale::finish`),
+    /// and a click comes a frame later.
+    #[test]
+    fn a_click_finds_what_scrolls_a_menu_scaled_after_it_was_drawn() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 100.0), egui::vec2(80.0, ARROW_H));
+        for (pos, kept) in [(rect.center(), false), (egui::pos2(100.0, 216.0), true)] {
+            let ctx = egui::Context::default();
+            let popup = Id::unique("scaled_after_it_was_drawn");
+            let mut found = None;
+            for events in [
+                Vec::new(),
+                vec![egui::Event::PointerMoved(pos), primary(pos, true), primary(pos, false)],
+            ] {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let ctx = ui.ctx().clone();
+                    found = Some(clicks_kept_row(&ctx, popup));
+                    let area = egui::Area::new(popup).order(egui::Order::Foreground).show(&ctx, |ui| {
+                        note_scroll_parts(ui, [rect, egui::Rect::NOTHING, egui::Rect::NOTHING]);
+                    });
+                    ctx.set_transform_layer(area.response.layer_id, egui::emath::TSTransform::from_scaling(2.0));
+                });
+                out.textures_delta.clear();
+            }
+            assert_eq!(found, Some(kept), "a click at {pos:?}");
+        }
     }
 }
