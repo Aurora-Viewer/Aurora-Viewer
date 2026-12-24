@@ -386,7 +386,7 @@ pub fn bottom(
             let claimed: std::collections::HashSet<&str> = crate::ui::toolbar::Bar::ALL
                 .iter()
                 .flat_map(|bar| toolbar_settings.bar(*bar, layout))
-                .map(|button| button.command.as_str())
+                .map(|button| crate::ui::widgets::tray::bar_command(&button.command))
                 .collect();
             crate::ui::widgets::tray::orphans(snapshot, &claimed)
         }

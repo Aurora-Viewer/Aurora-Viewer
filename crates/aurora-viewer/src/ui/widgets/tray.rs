@@ -550,8 +550,14 @@ pub fn commands_for(id: &str) -> Vec<&'static str> {
     out
 }
 
+/// The command as the bars' catalogue knows it: a menu row's alias maps to
+/// the toolbar command it stands for (`catalogue_view::alias`).
+pub fn bar_command(command: &str) -> &str {
+    crate::ui::toolbar::catalogue_view::alias(command).unwrap_or(command)
+}
+
 /// Does any bar's button toggle floater `id`? `claimed` holds the commands
-/// configured in the bars.
+/// configured in the bars, through `bar_command`.
 pub fn claimed(id: &str, claimed: &HashSet<&str>) -> bool {
     commands_for(id).iter().any(|command| claimed.contains(command))
 }
@@ -698,6 +704,13 @@ mod tests {
             assert!(claimed(id, &named), "{id} claimed with {command} configured");
             assert!(orphans(&[entry(id)], &named).is_empty(), "{id} stays out of the tray");
         }
+    }
+
+    #[test]
+    fn a_menu_row_alias_claims_the_window_its_command_toggles() {
+        let commands: HashSet<&str> = [bar_command("menu:common-contents/common-inventory")].into_iter().collect();
+        assert!(claimed("inventory", &commands));
+        assert!(orphans(&[entry("inventory")], &commands).is_empty());
     }
 
     #[test]

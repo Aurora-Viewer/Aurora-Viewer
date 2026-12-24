@@ -4913,14 +4913,14 @@ pub fn bottom_bar(
             let claimed: std::collections::HashSet<&str> = crate::ui::toolbar::Bar::ALL
                 .iter()
                 .flat_map(|bar| toolbar_settings.bar(*bar, layout))
-                .map(|button| button.command.as_str())
+                .map(|button| crate::ui::widgets::tray::bar_command(&button.command))
                 .collect();
             crate::ui::widgets::tray::orphans(snapshot, &claimed)
         }
         None => Vec::new(),
     };
     let button = 32.0;
-    let screen = ui.ctx().content_rect();
+    let screen = crate::ui::bar_scale::screen(ui.ctx());
     let width = dock::tray_width(entries.len(), button, screen.width());
     // suppression publishes only once the island confirms it painted, as
     // the dock does: a tray painting nothing leaves the title bars standing

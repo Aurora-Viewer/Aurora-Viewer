@@ -173,7 +173,7 @@ pub(super) fn category(command: &str) -> Category {
 
 /// These pairs are the same feature in `main_menus` and `run_command`.
 /// Their original IDs, handlers and settings remain intact outside the editor.
-pub(super) fn alias(command: &str) -> Option<&'static str> {
+pub(crate) fn alias(command: &str) -> Option<&'static str> {
     Some(match command {
         "menu:common-world/common-about-land" => "aboutland",
         "menu:common-world/region-title" => "regioninfo",

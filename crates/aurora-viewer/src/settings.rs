@@ -2614,7 +2614,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 58;
+const SETTINGS_VERSION: u32 = 59;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -7376,7 +7376,12 @@ mod tests {
         let default = Settings::default();
         let keys = default.keybinds.get(ShowHuds);
         assert!(keys.iter().all(Option::is_some));
-        for (version, expected) in [(56, keys.clone()), (57, keys.clone()), (SETTINGS_VERSION, [keys[0].clone(), None])] {
+        for (version, expected) in [
+            (56, keys.clone()),
+            (57, keys.clone()),
+            (58, [keys[0].clone(), None]),
+            (SETTINGS_VERSION, [keys[0].clone(), None]),
+        ] {
             let mut file = Settings {
                 settings_version: version,
                 ..Settings::default()
