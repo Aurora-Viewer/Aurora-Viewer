@@ -29,7 +29,7 @@ pub const LASTS: f32 = 3.2;
 const REACH: f32 = 2.6;
 
 /// The shader, with the way a gift's light goes.
-const SOURCE: &str = concat!(include_str!("shaders/gift_wrap.wgsl"), "\n", include_str!("shaders/ui_pulse.wgsl"));
+pub(crate) const SOURCE: &str = concat!(include_str!("shaders/gift_wrap.wgsl"), "\n", include_str!("shaders/ui_pulse.wgsl"));
 
 /// The most drawn at once: the oldest ones, faint by then, go first.
 const WAVES: usize = 4;

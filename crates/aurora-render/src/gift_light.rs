@@ -144,6 +144,39 @@ mod tests {
         assert!(include_str!("shaders/gift_light.wgsl").contains(&format!("const WRAP_STEPS: f32 = {}.0;", VERTICES / 6)));
     }
 
+    /// The Macs draw them too: every shader of the light goes to Metal's
+    /// language, with what each graphics card has.
+    #[test]
+    fn its_shaders_are_valid_for_vulkan_and_metal() {
+        let scene = [
+            crate::common_shader().to_string(),
+            crate::object_wgsl().to_string(),
+            crate::env_wgsl().to_string(),
+            include_str!("shaders/gift_wrap.wgsl").into(),
+            include_str!("shaders/gift_light.wgsl").into(),
+        ]
+        .join("\n");
+        let entries: [(&str, &[&str]); 2] = [
+            (&scene, &["vs_wrap", "fs_wrap"]),
+            (crate::ui_pulse::SOURCE, &["vs", "fs_gamma", "fs_linear"]),
+        ];
+        for (source, names) in entries {
+            let mut module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            module.entry_points.retain(|ep| names.contains(&ep.name.as_str()));
+            assert_eq!(module.entry_points.len(), names.len());
+            naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            let options = naga::back::msl::Options {
+                lang_version: (2, 4),
+                ..Default::default()
+            };
+            naga::back::msl::write_string(&module, &info, &options, &Default::default()).unwrap_or_else(|e| panic!("{names:?}: {e:?}"));
+            naga::back::spv::write_vec(&module, &info, &Default::default(), None).unwrap_or_else(|e| panic!("{names:?}: {e:?}"));
+        }
+    }
+
     #[test]
     fn the_wave_leaves_where_the_light_touched_and_dies_out() {
         use glam::camera::rh::{proj::directx::perspective_infinite_reverse, view::look_to_mat4};
