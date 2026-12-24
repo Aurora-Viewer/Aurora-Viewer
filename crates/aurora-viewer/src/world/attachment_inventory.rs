@@ -106,8 +106,8 @@ impl World {
     /// LLAgentWearables::userRemoveMultipleAttachments (llagentwearables.cpp)
     /// takes all the objects off with one ObjectDetach, by their local ids in
     /// the agent's region. Every object worn from an item comes off
-    /// (LLAgentWearables::findAttachmentsAddRemoveInfo), a second copy the
-    /// simulator put on included.
+    /// (LLAgentWearables::findAttachmentsAddRemoveInfo), a second copy on
+    /// another point included.
     ///
     /// DetachAttachmentIntoInv, by the item, is left for:
     /// - a viewer's bridge, as FSLSLBridge sends it (fslslbridge.cpp);
@@ -1363,6 +1363,30 @@ mod tests {
         assert!(world.detach_commands(&[]).is_empty());
     }
 
+    /// All the copies of an item come off together, so a lock on the point of
+    /// any of them holds the item.
+    #[test]
+    fn a_second_copy_on_a_locked_point_keeps_the_item_on() {
+        for locked in ["left hand", "right hand"] {
+            let (mut world, object, item) = fixture();
+            world.inventory.add_items(vec![item.clone()]);
+            let mut first = object.clone();
+            first.state = 5u8.rotate_left(4);
+            world.apply(NetEvent::ObjectUpdates {
+                handle: 1,
+                objects: vec![first],
+            });
+            wear(&mut world, &object, 1, item.id, 6);
+            let mut points: Vec<_> = world.attachment_points_of(item.id).collect();
+            points.sort_unstable();
+            assert_eq!(points, [5, 6]);
+            world.rlva_configure(true);
+            assert!(world.rlva_can_remove(item.id, Uuid::nil()));
+            restriction(&mut world, Uuid::from_u128(90_300), &format!("@remattach:{locked}=n"));
+            assert!(!world.rlva_can_remove(item.id, Uuid::nil()), "{locked}");
+        }
+    }
+
     /// FSLSLBridge detaches by the item, whichever viewer's bridge it is.
     #[test]
     fn a_bridge_comes_off_by_its_item_beside_the_others() {
@@ -1423,11 +1447,28 @@ mod tests {
     #[test]
     fn an_outfit_edit_leaves_an_object_that_waits_for_its_link() {
         let (mut world, object, item) = fixture();
-        let unlinked = Uuid::from_u128(717);
+        let unlinked = Uuid::from_u128(90_200);
         wear(&mut world, &object, 1, unlinked, 6);
-        world.inventory.add_items(vec![item.clone()]);
+        let mut other = item.clone();
+        other.id = unlinked;
+        world.inventory.add_items(vec![item.clone(), other]);
         let before = HashSet::from([unlinked]);
-        assert_eq!(world.attachments_to_link(&before), HashSet::from([item.id]));
+        let to_link = world.attachments_to_link(&before);
+        assert_eq!(to_link, HashSet::from([item.id]));
+        // as App does after the edit: neither has a link now
+        let worn = world.outfit_attachment_items();
+        let worn_before = worn.difference(&to_link).copied().collect();
+        let sync = appearance::sync_with_attachments(&world.inventory, world.agent_id, &worn, &worn_before, Uuid::nil(), Vec::new());
+        let off: Vec<_> = sync
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                NetCommand::DetachAttachments(items) => Some(items.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(off, [unlinked]);
         // its link was seen before, and is gone now: it is not waiting
         world.attachment_inventory.registered.insert(item.id);
         assert!(world.attachments_to_link(&before).is_empty());

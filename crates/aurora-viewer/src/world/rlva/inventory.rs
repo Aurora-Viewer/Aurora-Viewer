@@ -1255,13 +1255,18 @@ impl World {
             return false;
         }
         if it.asset_type == 6 {
-            let p = self
-                .worn_attachment_points()
-                .get(&item)
-                .copied()
-                .or_else(|| r.watchdog.point(item))
-                .unwrap_or((it.flags & 0xff) as u8);
-            if !self.rlva_attachment_remove_at(item, p, actor) {
+            // Every copy comes off with the item (`World::detach_commands`).
+            // Firestorm asks for each object
+            // (RlvAttachmentLocks::isLockedAttachment, rlvlocks.h) and
+            // takes the free copy off; here a locked copy keeps both on.
+            let mut worn = self.attachment_points_of(item).peekable();
+            let removable = if worn.peek().is_some() {
+                worn.all(|p| self.rlva_attachment_remove_at(item, p, actor))
+            } else {
+                let p = r.watchdog.point(item).unwrap_or((it.flags & 0xff) as u8);
+                self.rlva_attachment_remove_at(item, p, actor)
+            };
+            if !removable {
                 return false;
             }
         } else if matches!(it.asset_type, 5 | 13) && self.rlva_layer_locked("remoutfit", (it.flags & 0xff) as u8, actor) {

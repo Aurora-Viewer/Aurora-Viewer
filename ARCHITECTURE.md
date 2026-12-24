@@ -1078,7 +1078,8 @@ mutations retain their existing path. Recovery preserves RLVa point/source locks
 and refuses unknown folder or scripted nostrip decisions until metadata arrives.
 Outfit changes ask for removals by item (`DetachAttachments`), which the RLVa
 locks, the watchdog and the bridge read. The end of the app's send turns what is
-left into one `ObjectDetach` with every local id (`World::detach_commands`,
+left into one request with every local id (`World::detach_commands`), sent as one
+`ObjectDetach`, or more past 254 objects (`attachment_detach.rs`,
 following `userRemoveMultipleAttachments`); only a viewer's bridge, `@detachme`
 and an item with no object in our region go by item (`DetachAttachmentIntoInv`).
 An edit of the Current Outfit folder in the Inventory window leaves on an object

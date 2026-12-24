@@ -5162,6 +5162,7 @@ impl Session<'_> {
     /// simulator that gave their local ids.
     fn send_object_detach(&mut self, handle: RegionHandle, local_ids: &[u32]) {
         let Some(addr) = self.sim_for_handle(handle) else {
+            log::warn!("attachments: {} object(s) not taken off, their region is gone", local_ids.len());
             return;
         };
         for packet in crate::attachment_detach::packets(self.agent_id(), self.session_id(), local_ids) {

@@ -3558,6 +3558,19 @@ impl World {
             .collect()
     }
 
+    /// Every point an item is worn on: two when the simulator put a second
+    /// copy on, where `worn_attachment_points` keeps one of them.
+    pub fn attachment_points_of(&self, item: Uuid) -> impl Iterator<Item = u8> + '_ {
+        self.objects
+            .index_of_uuid(&self.agent_id)
+            .and_then(|idx| self.objects.get(idx))
+            .into_iter()
+            .flat_map(|me| self.objects.children_of(&me.key).iter())
+            .filter_map(|idx| self.objects.get(*idx))
+            .filter(move |o| !item.is_nil() && o.attachment_item_id() == Some(item))
+            .map(|o| o.attachment_point())
+    }
+
     pub fn worn_attachment_points(&self) -> HashMap<Uuid, u8> {
         self.objects
             .index_of_uuid(&self.agent_id)
