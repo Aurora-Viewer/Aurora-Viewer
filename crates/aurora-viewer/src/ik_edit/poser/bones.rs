@@ -227,8 +227,8 @@ pub(super) fn caption(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.label(egui::RichText::new(text.ui_upper()).size(10.5).color(p.muted));
 }
 
-/// The checkbox (a list of flags, docs/BRANDING.md) has its own hit target, as
-/// tall as its row: toggling does not select another joint.
+/// The checkbox (a list of flags, docs/BRANDING.md) has its own hit target,
+/// `check_rect`: toggling does not select another joint.
 fn joint_check(ui: &mut egui::Ui, p: &Palette, id: egui::Id, rect: egui::Rect, enabled: bool, name: &str) -> bool {
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -247,13 +247,13 @@ fn joint_check(ui: &mut egui::Ui, p: &Palette, id: egui::Id, rect: egui::Rect, e
     }
     response.on_hover_text(tip).changed()
 }
-/// Where a row or a cell has its checkbox: its right end, over its height.
+/// The room between a checkbox and the end of its row or cell.
+const CHECK_MARGIN: f32 = 6.0;
+/// Where a row or a cell has its checkbox: its right end, margin included, a
+/// square since the shared checkbox takes one (its mark at the left).
 fn check_rect(ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
-    let right = rect.right() - 6.0;
-    egui::Rect::from_min_max(
-        egui::pos2(right - ui.spacing().icon_width, rect.top()),
-        egui::pos2(right, rect.bottom()),
-    )
+    let side = ui.spacing().icon_width + CHECK_MARGIN;
+    egui::Rect::from_center_size(egui::pos2(rect.right() - side / 2.0, rect.center().y), egui::Vec2::splat(side))
 }
 
 impl Editor {

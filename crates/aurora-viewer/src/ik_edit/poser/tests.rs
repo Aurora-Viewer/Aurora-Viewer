@@ -599,6 +599,9 @@ fn poser_joint_rework_row_and_finger_checkboxes_toggle_without_selecting_and_mir
                 checks.iter().all(|r| r.right() <= right_edge.get() + 0.01),
                 "finger checkboxes fit the narrow joint column"
             );
+            // just past the end of its row, nothing is clicked
+            let past = egui::pos2(checks[0].right() + 7.0, checks[0].center().y);
+            frames.run(click(past), &mut draw);
             frames.run(click(checks[0].center()), &mut draw);
             assert_eq!(editor.selected, selected, "the checkbox must not select its row");
             let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
