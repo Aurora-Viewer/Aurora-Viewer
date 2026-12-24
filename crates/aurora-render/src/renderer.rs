@@ -3637,6 +3637,10 @@ pub(crate) struct Backend {
     rain_wet: RainWet,
     snow_trail: SnowTrail,
     vsync: bool,
+    /// The window presents directly (`present::direct`), and whether its
+    /// card is offered it (`present::direct_offered`).
+    direct: bool,
+    direct_offered: bool,
     /// The surface presents under Fifo for DLSS frame generation, whatever
     /// the vsync (`set_presentation`).
     fg_paced: bool,
@@ -3693,6 +3697,9 @@ pub(crate) struct Backend {
     /// Whether the window's surface took its first configuration since it
     /// was last made: no image is asked of it before (`configure_first`)
     first_configuration: crate::present::FirstConfiguration,
+    /// The window's frames still to be shown with vsync before direct
+    /// presentation's mode; None once they were (`end_vsync_first`)
+    vsync_first: Option<crate::present::VsyncFirst>,
     /// Linux: sl-ngx's presenter on the window's surface while frame
     /// generation runs (dlss.rs `Presenter`), and why it last could not
     /// run or stopped: frame generation then presents the prototype's way
@@ -3931,7 +3938,7 @@ pub(crate) struct BackendInit {
     pub adapter: wgpu::Adapter,
     pub width: u32,
     pub height: u32,
-    pub vsync: bool,
+    pub presentation: crate::present::Presentation,
     /// The device has TIMESTAMP_QUERY (GPU timers).
     pub timestamps: bool,
     /// MSAA sample counts other than 4 can be used
@@ -6995,7 +7002,7 @@ impl Backend {
             adapter,
             width,
             height,
-            vsync,
+            presentation,
             timestamps,
             adapter_specific,
             gpu_cull,
@@ -7023,13 +7030,20 @@ impl Backend {
         let surface_srgb = format.is_srgb();
         // one rule for the creation and for later vsync switches (present.rs)
         let present_modes = caps.present_modes.clone();
-        let present_mode = crate::present::choose(&present_modes, vsync, crate::present::forced());
+        let vsync = presentation.vsync;
+        // (the window's own surface alone presents directly)
+        let direct_offered = !external && crate::present::direct_offered(adapter.get_info().vendor);
+        let direct = !external && crate::present::direct(presentation, direct_offered);
+        let chosen_mode = crate::present::choose_for(&present_modes, vsync, direct, crate::present::forced());
         log::info!(
-            "presentation: {} (vsync {}, surface supports {:?})",
-            crate::present::name(present_mode),
+            "presentation: {} (vsync {}{}, surface supports {:?})",
+            crate::present::name(chosen_mode),
             if vsync { "on" } else { "off" },
+            if direct { ", direct" } else { "" },
             present_modes
         );
+        let vsync_first = crate::present::VsyncFirst::before(&present_modes, None, chosen_mode, direct);
+        let present_mode = vsync_first.as_ref().map_or(chosen_mode, |first| first.mode());
         let mut surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
             surface_usage |= wgpu::TextureUsages::COPY_SRC;
@@ -8191,6 +8205,8 @@ impl Backend {
             rain_wet: RainWet::default(),
             snow_trail: SnowTrail::default(),
             vsync,
+            direct,
+            direct_offered,
             fg_paced: false,
             fg_allowed: true,
             present_modes,
@@ -8221,6 +8237,7 @@ impl Backend {
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             fg_stalls: (0, None),
             first_configuration,
+            vsync_first,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             reflex_alone_failed: false,
             reflex_alone_shown: None,
@@ -12041,16 +12058,17 @@ impl Backend {
         // vsync with it on Direct3D 12 only (DLSS-G guide §22.5, "Vulkan:
         // VSync with Frame Generation is only supported on D3D12")
         #[cfg(windows)]
-        let vsync = s.vsync && !self.fg_on();
+        let vsync = s.presentation.vsync && !self.fg_on();
         #[cfg(not(windows))]
-        let vsync = s.vsync;
+        let vsync = s.presentation.vsync;
+        let direct = !self.external && crate::present::direct(s.presentation, self.direct_offered);
         // Windows' frame generation, on at the last present: off for this
         // frame's, and the swapchain made again once a present asked it off
         // (`fg_hold`). Three frames at most: one whose present never comes
         // (no image from the window, a failure) asks it off itself
         #[cfg(windows)]
         {
-            let change = resize || vsync != self.vsync;
+            let change = resize || (vsync, direct) != (self.vsync, self.direct);
             let dlss = self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d);
             if change && dlss.as_ref().is_some_and(|d| d.fg_asked()) {
                 if self.fg_hold < 3 {
@@ -12063,11 +12081,11 @@ impl Backend {
                 }
             }
             self.fg_hold = 0;
-            if s.vsync && !vsync && self.vsync {
+            if s.presentation.vsync && !vsync && self.vsync {
                 log::info!("DLSS frame generation: the window presents without vsync while it is on (Direct3D 12 only)");
             }
         }
-        self.set_vsync(vsync);
+        self.set_presentation(vsync, direct, self.fg_paced);
         if resize {
             self.resize(s.width, s.height);
         }
@@ -13250,10 +13268,6 @@ impl Backend {
         (taa, kept, set_aside)
     }
 
-    fn set_vsync(&mut self, vsync: bool) {
-        self.set_presentation(vsync, self.fg_paced);
-    }
-
     /// DLSS frame generation is wanted (`RenderSettings::frame_generation`)
     /// and was not turned off after failures in a row (`dlss_fg::GaveUp`).
     fn fg_wanted(&self) -> bool {
@@ -13285,27 +13299,32 @@ impl Backend {
             && crate::dlss::reflex_ready()
     }
 
-    /// The presentation mode for the vsync setting, or Fifo while Linux's
+    /// The presentation mode for the vsync setting and direct presentation
+    /// (`direct`, whose first frames are shown with vsync:
+    /// `present::VsyncFirst`), or Fifo while Linux's
     /// frame generation runs (`fg`): its two presents a frame are paced by
     /// the screen, the drawn frames at half its rate (dlss_fg.rs).
     /// `AURORA_PRESENT_MODE` wins over both (and keeps sl-ngx's presenter,
     /// Fifo only, from starting: `sync_fg_presenter`).
-    fn set_presentation(&mut self, vsync: bool, fg: bool) {
-        if (vsync, fg) == (self.vsync, self.fg_paced) {
+    fn set_presentation(&mut self, vsync: bool, direct: bool, fg: bool) {
+        if (vsync, direct, fg) == (self.vsync, self.direct, self.fg_paced) {
             return;
         }
         self.vsync = vsync;
+        self.direct = direct;
         self.fg_paced = fg;
         // The rule of the creation (present.rs): switching the setting in a
         // session ends on the mode a launch with that setting presents with.
-        let forced = crate::present::forced().or(fg.then_some(wgpu::PresentMode::Fifo));
-        let mode = crate::present::choose(&self.present_modes, vsync, forced);
+        let chosen = self.wanted_present_mode();
         log::info!(
-            "presentation: {} (vsync {}{})",
-            crate::present::name(mode),
+            "presentation: {} (vsync {}{}{})",
+            crate::present::name(chosen),
             if vsync { "on" } else { "off" },
+            if direct { ", direct" } else { "" },
             if fg { ", DLSS frame generation" } else { "" }
         );
+        self.vsync_first = crate::present::VsyncFirst::before(&self.present_modes, Some(self.config.present_mode), chosen, direct);
+        let mode = self.vsync_first.as_ref().map_or(chosen, |first| first.mode());
         if mode == self.config.present_mode {
             return;
         }
@@ -13323,6 +13342,39 @@ impl Backend {
         if renew && self.renew_surface() {
             return;
         }
+        self.quiet_fsr_fg();
+        self.configure_window();
+    }
+
+    /// The mode of `set_presentation`'s settings as they are now.
+    fn wanted_present_mode(&self) -> wgpu::PresentMode {
+        let forced = crate::present::forced().or(self.fg_paced.then_some(wgpu::PresentMode::Fifo));
+        crate::present::choose_for(&self.present_modes, self.vsync, self.direct, forced)
+    }
+
+    /// The window showed one more frame, the interface alone included:
+    /// counted while direct presentation's first frames are shown with vsync.
+    fn vsync_first_shown(&mut self) {
+        if let Some(first) = &mut self.vsync_first {
+            first.presented();
+        }
+    }
+
+    /// Direct presentation: the window's swapchain made again in its mode,
+    /// once the frames before it were shown with vsync
+    /// (`present::VsyncFirst`); not while minimised, where the window has no
+    /// size to give a swapchain.
+    fn end_vsync_first(&mut self, minimised: bool) {
+        if minimised || self.vsync_first.as_ref().is_none_or(|first| !first.done()) {
+            return;
+        }
+        self.vsync_first = None;
+        let mode = self.wanted_present_mode();
+        if mode == self.config.present_mode {
+            return;
+        }
+        log::info!("presentation: {} after the first frames with vsync", crate::present::name(mode));
+        self.config.present_mode = mode;
         self.quiet_fsr_fg();
         self.configure_window();
     }
@@ -15073,7 +15125,10 @@ impl Backend {
         init.width = self.config.width;
         init.height = self.config.height;
         init.output_format = Some(self.config.format);
-        init.vsync = self.vsync;
+        init.presentation = crate::present::Presentation {
+            vsync: self.vsync,
+            direct: self.direct,
+        };
         init.start = settings;
         init.scene = scene.clone();
         // (the new one configures the window: sl-ngx's presenter, which
@@ -15492,6 +15547,7 @@ impl Backend {
             // camera's or an outside frame's renderer)
             if !self.external {
                 self.retry_window(surface.minimised);
+                self.end_vsync_first(surface.minimised);
                 // (before it: failures in a row forgotten, or its one try
                 // again, so that the presenter and Reflex follow; that try
                 // waits for a frame that can run it)
@@ -15526,7 +15582,10 @@ impl Backend {
                     dlss.set_frame_token(token);
                 }
             }
-            self.set_presentation(self.vsync, cfg!(target_os = "linux") && self.fg_on());
+            self.set_presentation(self.vsync, self.direct, cfg!(target_os = "linux") && self.fg_on());
+            // (again: `end_vsync_first` and the line above may have changed
+            // it since, and the frame limiter follows it)
+            stats.present_mode = Some(self.config.present_mode);
             // Windows' frame generation, or Reflex alone: the frame's token
             // and its first markers, before the acquire (Reflex's sleep is
             // the main thread's, before it reads the next frame's input:
@@ -15843,6 +15902,9 @@ impl Backend {
                 fg.present(&self.device, &self.queue, index, None);
                 stats.presented = true;
                 self.present_gate.untracked();
+            }
+            if window_frame && stats.presented {
+                self.vsync_first_shown();
             }
             let captured = capture.and_then(|capture| self.read_capture(capture, false));
             let spent = Spent { writes, lists: draw_lists };
@@ -23428,6 +23490,9 @@ impl Backend {
         if window_frame {
             self.publish_fg_status(if cfg!(windows) { fg_on } else { fg_linux });
             self.publish_reflex_alone();
+            if stats.presented {
+                self.vsync_first_shown();
+            }
         }
         prof.mark("present");
         self.lost.poll(&self.device);
