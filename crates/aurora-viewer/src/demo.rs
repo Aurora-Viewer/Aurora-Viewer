@@ -91,6 +91,10 @@ pub mod asset_server;
 /// (AURORA_DEMO_ATTENTION).
 #[path = "demo_attention.rs"]
 pub mod attention;
+/// The PC's audio system not answering, or without a microphone or an output
+/// (AURORA_DEMO_AUDIO_SYSTEM).
+#[path = "demo_audio_system.rs"]
+pub mod audio_system;
 #[path = "demo_auto_hover.rs"]
 pub mod auto_hover;
 /// Face nearest avatar and the Compass (AURORA_DEMO_AVATAR_ALIGN).
@@ -5648,6 +5652,13 @@ pub fn tp_no_arrival() -> bool {
     std::env::var_os("AURORA_DEMO_TP_NO_ARRIVAL").is_some()
 }
 
+/// AURORA_DEMO_NO_DIRECT_TELEPORT=1: the demo region forbids direct teleports
+/// (the follow window's "Teleport if stuck" is then held unless the avatar
+/// can manage the estate, AURORA_DEMO_REGION=manage:…).
+pub fn no_direct_teleport() -> bool {
+    std::env::var_os("AURORA_DEMO_NO_DIRECT_TELEPORT").is_some()
+}
+
 /// AURORA_DEMO_TP_CANCEL=locked: the demo teleport's TeleportStart carries
 /// TELEPORT_FLAGS_DISABLE_CANCEL (no Cancel on the teleport screen).
 pub fn tp_cancel_flags() -> u32 {
@@ -5808,7 +5819,13 @@ pub fn events() -> Vec<NetEvent> {
             },
             water_height: 20.0,
             sim_access: 13,
-            region_flags: aurora_net::region_flags::ALLOW_VOICE | home::region_flag(),
+            region_flags: aurora_net::region_flags::ALLOW_VOICE
+                | home::region_flag()
+                | if no_direct_teleport() {
+                    0
+                } else {
+                    aurora_net::region_flags::ALLOW_DIRECT_TELEPORT
+                },
             terrain_base: [Uuid::nil(); 4],
             terrain_detail: region::terrain_ids().unwrap_or([Uuid::nil(); 4]),
             terrain_start_height: region::terrain_start_height(),
