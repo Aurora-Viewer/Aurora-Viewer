@@ -10080,6 +10080,15 @@ Viewer's upload window.
   whose gift the demo then adds to Objects. Inventory opens on the kept
   item, selected, its folder expanded and the filters cleared. Capture at
   frame 900.
+- **`AURORA_DEMO_INVENTORY=aurora-received-folder|aurora-received-folder-compact|aurora-received-folder-narrowed`**:
+  an object's kept offer whose folder arrives before its items, among 300
+  empty folders, "Show accepted items in the inventory" on. At frame 700 the
+  empty "Gift from a scripted object" is selected near the end of the list
+  (it has no date yet); at frame 800 its ten items land and move it up among
+  the dated folders: it stays selected and in sight. The first mode shows
+  Aurora's explorer, `-compact` the narrow window's tree, `-narrowed` the
+  explorer made narrow at frame 900: the tree then shows the same folder
+  selected. Capture at frames `780,880,980`.
 - **`AURORA_DEMO_INVENTORY=offer-auto|offer-object-auto|offer-auto-show|offer-object-auto-show`**:
   turn on automatic acceptance for this run. The resident's lantern or the
   scripted dispenser's object is accepted on arrival, with no pending card,

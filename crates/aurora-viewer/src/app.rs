@@ -353,6 +353,7 @@ mod plate_click;
 mod pointing;
 mod pose_stand;
 mod quick_prefs;
+mod received_folder_demo;
 mod region_restart;
 mod region_window;
 mod release_keys;
@@ -13147,7 +13148,7 @@ impl App {
             if let Some(id) = self.world.take_inventory_reveal(Instant::now())
                 && !self.world.rlva.has("showinv")
             {
-                self.inventory_ui.show_original(&self.world.inventory, id);
+                self.inventory_ui.show_received(&self.world.inventory, &self.settings.inventory, id);
                 ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
             }
             self.contents_copy_tick(Instant::now());
@@ -17501,6 +17502,7 @@ impl App {
             }
         }
         self.demo_worn_steps();
+        self.demo_received_folder_steps();
         self.demo_derender_steps();
         self.demo_reload_avatar_steps();
         self.demo_friends_only_steps();
@@ -27831,6 +27833,9 @@ impl ApplicationHandler for App {
                         | "aurora-received-filing"
                         | "aurora-received-unread"
                         | "aurora-received-unread-compact"
+                        | "aurora-received-folder"
+                        | "aurora-received-folder-compact"
+                        | "aurora-received-folder-narrowed"
                         | "aurora"
                         | "aurora-medium"
                         | "aurora-landmark"
@@ -28229,7 +28234,7 @@ impl ApplicationHandler for App {
                     if view == "large" {
                         self.inventory_ui.search = aurora_i18n::tr!("app-item").into();
                     }
-                    if matches!(view.as_str(), "many-folders" | "aurora-many-folders") {
+                    if matches!(view.as_str(), "many-folders" | "aurora-many-folders") || view.starts_with("aurora-received-folder") {
                         crate::world::inventory::demo::seed_many_folders(&mut self.world.inventory, 300);
                     }
                     if matches!(view.as_str(), "smart" | "aurora-smart" | "aurora-smart-wide") {

@@ -151,7 +151,9 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-gallery-medium"
             | "aurora-explorer-medium"
             | "aurora-explorer-enter"
-            | "aurora-explorer-enter-ctrl-a" => egui::vec2(800.0, 640.0),
+            | "aurora-explorer-enter-ctrl-a"
+            | "aurora-received-folder"
+            | "aurora-received-folder-narrowed" => egui::vec2(800.0, 640.0),
             "aurora-wide"
             | "aurora-gallery"
             | "aurora-system-folders"
@@ -408,6 +410,8 @@ pub(super) fn contents(
     let width = Layout::for_width(ui.available_width());
     let narrow = st.other_pane.is_some() && width == Layout::Compact;
     let layout = if narrow { Layout::Medium } else { width };
+    let compact_now = layout == Layout::Compact;
+    let switched = st.aurora.is_some_and(|last| (last.layout == Layout::Compact) != compact_now);
     st.aurora = Some(Frame {
         layout,
         rights: prefs.rights,
@@ -425,6 +429,9 @@ pub(super) fn contents(
     if st.browse.is_nil() || !inv.folders.contains_key(&st.browse) || (base != inv.root && !rules::under(inv, st.browse, base)) {
         st.browse = base;
         st.browse_moved_itself();
+    }
+    if switched {
+        st.reveal_in_new_layout(inv, compact_now);
     }
     if layout != Layout::Compact {
         st.demo_explorer_now(inv);
@@ -756,8 +763,9 @@ fn explorer_list(
             if let Some(folder) = if into { Some(id) } else { rules::parent(inv, id) } {
                 revealed = st.browse != folder;
                 st.browse = folder;
-                // the waiting copied folder's own reveal: not the user's move
-                if st.pending_select.as_ref().is_some_and(|pending| pending.id == id) {
+                // the copied or received folder's own reveal: not the
+                // user's move
+                if st.follows(id) {
                     st.browse_moved_itself();
                 }
             }
@@ -2757,6 +2765,103 @@ mod tests {
         }
     }
 
+    /// A kept offer's folder shown on its arrival (Show accepted items in the
+    /// inventory) is empty, so undated and last by date: its items, landing
+    /// later, move it to the top, and the list follows it in the tree, in
+    /// the explorer and in an explorer that was in another folder. The wheel
+    /// meanwhile leaves the list where the user put it.
+    #[test]
+    fn a_received_folder_stays_in_sight_while_its_items_move_it() {
+        for (width, elsewhere, wheel) in [
+            (DEFAULT_SIZE.x, false, false),
+            (800.0, false, false),
+            (800.0, true, false),
+            (DEFAULT_SIZE.x, false, true),
+        ] {
+            let case = format!("{width} px, elsewhere {elsewhere}, wheel {wheel}");
+            let mut h = dated_folders_harness(width, 0, false);
+            if elsewhere {
+                h.st.browse = Uuid::from_u128(20_000_000);
+                h.frames(2);
+            }
+            let row = |h: &Harness| {
+                let list = if width < 700.0 { &h.st.plain } else { &h.st.flat };
+                list.position(COPIED).expect("the folder is listed")
+            };
+            h.st.show_received(&h.inv, &h.prefs, COPIED);
+            h.frames(20);
+            assert_eq!(h.st.browse, h.inv.root, "{case}: its parent is shown");
+            assert!(h.st.visible.contains(&COPIED), "{case}: in sight, still empty");
+            let last = row(&h);
+            if wheel {
+                let over = h.st.list_shown.expect("the list").rect.center();
+                h.run(vec![
+                    egui::Event::PointerMoved(over),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, 30.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Default::default(),
+                    },
+                ]);
+                h.frames(20);
+            }
+            copied_batch(&mut h, 1, view::now());
+            h.frames(20);
+            let now = row(&h);
+            assert!(last >= now + 100, "{case}: moved up {last} -> {now}");
+            assert_eq!(h.st.selected, Some(COPIED), "{case}: still selected");
+            assert_eq!(h.st.visible.contains(&COPIED), !wheel, "{case}: at row {now}");
+        }
+    }
+
+    /// The tree of the narrow window and the explorer of the wider ones each
+    /// have their own list: the selection shown in one is revealed in the
+    /// other when the window's width changes the layout, its folders open in
+    /// the tree and its folder gone into by the explorer.
+    #[test]
+    fn the_selection_stays_in_sight_when_the_width_changes_the_layout() {
+        const DEEP: Uuid = Uuid::from_u128(30_000_100);
+        let resize = |h: &mut Harness, width: f32| {
+            widgets::size_floater(&h.ctx, "aurora_inventory_test", egui::vec2(width, 720.0));
+            h.frames(20);
+        };
+        for id in [COPIED, DEEP] {
+            let mut h = dated_folders_harness(800.0, 0, false);
+            h.st.show_original(&h.inv, id);
+            h.frames(20);
+            assert!(h.st.visible.contains(&id), "{id}: in the explorer");
+            let folder = h.st.browse;
+            resize(&mut h, DEFAULT_SIZE.x);
+            assert_eq!(h.st.aurora.map(|frame| frame.layout), Some(Layout::Compact));
+            assert_eq!(h.st.selected, Some(id));
+            assert!(h.st.visible.contains(&id), "{id}: in the tree");
+            assert_eq!(h.st.reveal, None, "{id}: once");
+            // the other way, from another entry chosen in the tree
+            let other = Uuid::from_u128(30_000_050);
+            h.st.show_original(&h.inv, other);
+            h.frames(20);
+            resize(&mut h, 800.0);
+            assert_eq!(h.st.selected, Some(other));
+            assert_ne!(h.st.browse, folder, "{id}: the explorer goes to the entry's folder");
+            assert!(h.st.visible.contains(&other), "{id}: back in the explorer");
+        }
+        // an explorer inside the selected folder stays inside it
+        let mut h = dated_folders_harness(DEFAULT_SIZE.x, 0, false);
+        let inside = Uuid::from_u128(20_000_050);
+        h.st.browse = inside;
+        h.st.select_here(&h.inv, inside);
+        h.frames(20);
+        resize(&mut h, 800.0);
+        assert_eq!(h.st.browse, inside);
+        // nothing selected: the tree stays where it was
+        let mut h = dated_folders_harness(800.0, 0, false);
+        resize(&mut h, DEFAULT_SIZE.x);
+        assert_eq!(h.st.reveal, None);
+        assert_eq!(h.st.list_shown.map(|shown| shown.offset), Some(0.0));
+    }
+
     /// The same with the batches landing on consecutive frames, the first of
     /// them in the very frame the waiting selection is made (the frame after
     /// the folder's row is first drawn): the row it had on screen is known
@@ -2854,8 +2959,15 @@ mod tests {
     /// hours old: all recent), then "Copy to inventory"'s empty folder,
     /// waiting to be selected.
     fn copied_folder_harness(tab: usize, folders_by_name: bool) -> Harness {
+        let mut h = dated_folders_harness(950.0, tab, folders_by_name);
+        h.st.show_copied_folder(&h.inv, &h.prefs, COPIED);
+        h
+    }
+
+    /// `copied_folder_harness` at `width`, before the folder is shown.
+    fn dated_folders_harness(width: f32, tab: usize, folders_by_name: bool) -> Harness {
         use aurora_net::inventory::{InvFolder, InvItem};
-        let mut h = Harness::new(950.0);
+        let mut h = Harness::new(width);
         let root = h.inv.root;
         let now = view::now();
         h.prefs.sort.folders_by_name = folders_by_name;
@@ -2895,7 +3007,6 @@ mod tests {
             type_default: -1,
             ..Default::default()
         }]);
-        h.st.show_copied_folder(&h.inv, &h.prefs, COPIED);
         h
     }
 

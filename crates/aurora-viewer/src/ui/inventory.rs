@@ -129,7 +129,7 @@ pub(crate) mod task_selection;
 pub mod thumbnail;
 pub(crate) mod tree;
 pub(crate) mod view;
-pub use aurora::{DEMO_FOLDER_WINDOW as AURORA_DEMO_FOLDER_WINDOW, demo_place as aurora_demo};
+pub use aurora::{DEMO_FOLDER_WINDOW as AURORA_DEMO_FOLDER_WINDOW, demo_place as aurora_demo, narrow as aurora_demo_narrow};
 
 /// A demo scenario written for the Legacy Viewer's window (its tabs, its
 /// footer): every `AURORA_DEMO_INVENTORY` mode but Aurora's own.
@@ -1622,6 +1622,47 @@ impl InventoryUi {
         self.show_original_in(inv, id, 0);
     }
 
+    /// A kept offer's item or folder shown on its arrival (ShowInInventory),
+    /// as `show_original`. A folder a script gives is listed before its
+    /// items, still undated: last by date, then it moves up as they land.
+    /// The list follows it (`CopiedPin`), as LLFolderView::update (Firestorm,
+    /// indra/llui/llfolderview.cpp) pins the selected item's place "when new
+    /// items arrive".
+    pub fn show_received(&mut self, inv: &Inventory, prefs: &InventoryPreferences, id: Uuid) {
+        self.show_original(inv, id);
+        self.sees_shared_view(prefs);
+        self.copied_pin = Some(CopiedPin {
+            since: PendingSelect::of(self, id),
+            before: None,
+        });
+        self.copied_row = None;
+        self.copied_free = false;
+    }
+
+    /// The window just went from the explorer to the tree (`compact`) or
+    /// back: each has its own list, and only the one drawn had shown the
+    /// selection. The other one reveals it now. A search or a filter lists
+    /// its results in both, and an explorer already inside the selected
+    /// folder stays there.
+    fn reveal_in_new_layout(&mut self, inv: &Inventory, compact: bool) {
+        if self.result_view() {
+            return;
+        }
+        let id = match self.reveal {
+            // still to come, its path not opened yet
+            Some(_) if !self.reveal_path.is_empty() => return,
+            Some(id) => id,
+            None => match self.selected.filter(|id| self.selection.contains(id)) {
+                Some(id) => id,
+                None => return,
+            },
+        };
+        let known = inv.items.contains_key(&id) || inv.folders.contains_key(&id);
+        if known && (compact || !rules::under(inv, self.browse, id)) {
+            self.reveal_item(inv, id);
+        }
+    }
+
     /// A file just uploaded, selected where the upload callback of
     /// LLViewerAssetUpload (indra/newview/llviewerassetupload.cpp) selects
     /// it through openInventoryPanelAndSetSelection: on Recent Items, with
@@ -1800,11 +1841,7 @@ impl InventoryUi {
         // a command under way when the folder started waiting has ended:
         // the next one started is the user's choice again
         let editing = Editing::of(self);
-        for since in self
-            .pending_select
-            .iter_mut()
-            .chain(self.copied_pin.iter_mut().map(|pin| &mut pin.since))
-        {
+        for since in self.followed() {
             since.editing.keep_under_way(&editing);
         }
         if let Some(pin) = self.copied_pin.take() {
@@ -1930,8 +1967,8 @@ impl InventoryUi {
     /// Not the user's change of the view: the folder keeps waiting.
     fn browse_moved_itself(&mut self) {
         let browse = self.browse;
-        if let Some(pending) = &mut self.pending_select {
-            pending.browse = browse;
+        for since in self.followed() {
+            since.browse = browse;
         }
     }
 
@@ -1939,9 +1976,23 @@ impl InventoryUi {
     /// copied folder's parent for its reveal: not the user's change of the
     /// view, the folder keeps waiting.
     fn folder_filter_emptied(&mut self) {
-        if let Some(pending) = &mut self.pending_select {
-            pending.folder_filter.clear();
+        for since in self.followed() {
+            since.folder_filter.clear();
         }
+    }
+
+    /// The snapshots of the view the waiting folder and the pinned one hold.
+    fn followed(&mut self) -> impl Iterator<Item = &mut PendingSelect> {
+        self.pending_select
+            .iter_mut()
+            .chain(self.copied_pin.iter_mut().map(|pin| &mut pin.since))
+    }
+
+    /// `id` is the folder whose place the list keeps while its items land
+    /// (`pin_copied_folder`), waiting to be selected or pinned.
+    fn follows(&self, id: Uuid) -> bool {
+        self.pending_select.as_ref().is_some_and(|pending| pending.id == id)
+            || self.copied_pin.as_ref().is_some_and(|pin| pin.since.id == id)
     }
 
     /// `id` selected and revealed on the tab and filters in use, where
@@ -3066,7 +3117,7 @@ fn revealed_row(ui: &egui::Ui, row: &egui::Response, st: &mut InventoryUi, id: U
     if st.reveal != Some(id) {
         return;
     }
-    if !st.pending_select.as_ref().is_some_and(|pending| pending.id == id) {
+    if !st.follows(id) {
         scroll_to_row(ui, row, egui::Align::Center);
     }
     st.reveal = None;
