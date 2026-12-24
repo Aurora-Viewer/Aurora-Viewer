@@ -14688,6 +14688,9 @@ impl Backend {
             p.params.photo_context = crate::types::PhotoContext::None;
             p.params.photo_job = None;
             p.params.film_job = None;
+            // the headset shows no prompt, and a view that bends is
+            // unpleasant in it: no light of a gift there
+            p.params.gift_lights.clear();
             p.surface.width = world.session.width;
             p.surface.height = world.session.height;
             if let Some(gpu) = &mut p.lists.gpu {
@@ -19979,8 +19982,9 @@ impl Backend {
             }
         }
         // ---- the bands of a gift's light (gift_light.rs)
+        // (not on a photo drawn in parts: they would move across its seams)
         let mut gift_bands = None;
-        let bands = if f.cutout {
+        let bands = if f.cutout || f.photo_tile != Mat4::IDENTITY {
             Vec::new()
         } else {
             crate::gift_light::bands(&f.gift_lights)

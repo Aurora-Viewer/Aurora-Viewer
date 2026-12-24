@@ -56,7 +56,8 @@ pub struct Pulse {
     /// The latest first.
     pub waves: Vec<Wave>,
     /// Where the light of gifts came from, its side (`GiftLight::side`) and
-    /// its height above the feet (m): each wave is one's, with the light that winds around the resident on its way.
+    /// its height above the feet (m): each wave is one's, with the light that
+    /// winds around the resident on its way.
     pub wrap: Option<[f32; 2]>,
     /// Seconds, for the mist they all share.
     pub clock: f32,

@@ -10130,12 +10130,13 @@ Viewer's upload window.
   `sent`: we give to that resident at 700 (a spark goes to them), who
   accepts at 900 (it comes back to us): capture at `715,745,770,790,925,960`.
   As it lands (about 780) a small flash goes with the wave below, its light
-  grows out of it and winds down around them in three bands,
-  lighting what they wear, then disperses over the ground in a mist, and a
-  soft wave in the air bends the view around them. `sent-again` gives every 330 frames instead, to
-  watch it: from near with `AURORA_DEMO_CAMERA=zoom-resident`, capture at
-  `790,805,825,850,880,910,940,985`. The names, the texts and the windows do not
-  bend, and Reduce animations shows neither.
+  grows out of it and winds down around them in three bands, lighting what
+  they wear, then disperses over the ground in a mist, and a soft wave in the
+  air bends the view around them. `sent-again` gives every 330 frames instead,
+  to watch it: from near with `AURORA_DEMO_CAMERA=zoom-resident`, capture at
+  `790,805,825,850,880,910,940,985`. The names, the texts and the windows do
+  not bend. Reduce animations, "Light nearby objects" off, a photo drawn in
+  parts and the VR headset show none of it.
   Capture with `AURORA_FPS_LIMIT=60` at
   `715,745,790,860,1000,1290,1320,1420`. Check that a hidden giver
   (RLVa) and Reduce animations show no spark from an avatar.

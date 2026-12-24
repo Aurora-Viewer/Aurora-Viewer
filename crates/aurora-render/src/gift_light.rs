@@ -1,14 +1,15 @@
-//! What a gift does as it reaches a resident, us or who we give to: its light opens where it
-//! touched them, winds around them in a few bands as thin as silk, then
-//! loosens at their feet and disperses over the ground, while a soft wave in
-//! the air bends the view around them. An Aurora addition, drawn on this
+//! What a gift does as it reaches a resident, us or who we give to: its light
+//! opens where it touched them, winds around them in a few bands as thin as
+//! silk, then loosens at their feet and disperses over the ground, while a
+//! soft wave in the air bends the view around them. An Aurora addition, drawn on this
 //! viewer only; nothing of it is sent.
 //!
 //! Three passes draw that one light, on one way (shaders/gift_wrap.wgsl):
 //! the bands in the scene (shaders/gift_light.wgsl), before and behind the
 //! resident; the light they lay on the resident and the ground, with the
-//! gift's pulse, from the scene's depth (`ui_pulse`, [`crate::ui_pulse::Pulse::wrap`]); and the wave
-//! in the final picture ([`GiftLight::ripple`]), under the interface.
+//! gift's pulse, from the scene's depth ([`crate::ui_pulse::Pulse::wrap`]);
+//! and the wave in the final picture ([`GiftLight::ripple`]), under the
+//! interface. The VR headset shows none of it.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};

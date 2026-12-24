@@ -218,15 +218,14 @@ impl App {
     /// The light of the gifts, around us and around who ours reaches, the
     /// latest first.
     pub(super) fn gift_lights(&self) -> Vec<GiftLight> {
-        if self.settings.reduce_motion {
+        // ("Light nearby objects" is all of it, whoever gives)
+        if self.settings.reduce_motion || !self.settings.moment_light {
             return Vec::new();
         }
         let mut lights = Vec::new();
-        if self.settings.moment_light {
-            for wave in self.gift_moment.waves(self.gift_colours()) {
-                let colours = wave.colours.map(crate::ui::moment::linear);
-                lights.extend(self.gift_light_on(self.world.agent_id, wave.time, colours));
-            }
+        for wave in self.gift_moment.waves(self.gift_colours()) {
+            let colours = wave.colours.map(crate::ui::moment::linear);
+            lights.extend(self.gift_light_on(self.world.agent_id, wave.time, colours));
         }
         if let Some((who, time)) = self.gift_moment.reached().filter(|(_, time)| *time >= 0.0) {
             // Aurora's teal and violet (linear)

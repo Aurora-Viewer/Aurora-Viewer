@@ -360,6 +360,7 @@ impl GiftMomentUi {
         self.gone = None;
         self.flight = None;
         self.glow = None;
+        self.reach = None;
     }
 
     /// Follow what waits: open the line for a first gift, bring the others
@@ -1237,6 +1238,21 @@ mod tests {
             assert!(lit && !ui.active());
             assert!(ui.world_lights().is_empty());
         }
+    }
+
+    /// Mouselook, photo mode, do not disturb: nothing of it stays around who
+    /// our gift reaches either.
+    #[test]
+    fn the_light_around_who_our_gift_reaches_leaves_with_the_rest() {
+        let me = Uuid::from_u128(1);
+        let mut ui = GiftMomentUi::default();
+        ui.givers.extend([(me, pos2(800.0, 700.0)), (NOVA, pos2(300.0, 500.0))]);
+        ui.given(NOVA, false);
+        ui.give(me, 1.0, screen(), &HashSet::from([me, NOVA]));
+        ui.now = ui.flight.unwrap().end() + 1.0;
+        assert!(ui.reached().is_some_and(|(who, time)| who == NOVA && time > 0.9));
+        ui.clear();
+        assert!(ui.reached().is_none() && !ui.active());
     }
 
     #[test]
