@@ -1,15 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer, Firestorm and Alchemy sources (indra/):
-//   llmath/llbbox.cpp
+//   [Firestorm] llmath/llbbox.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaterimport.cpp
+//   [Firestorm] newview/fsfloaterimport.cpp
 //     Copyright (c) 2013 Techwolf Lupindo
 //     originally LGPL 2.1 only
-//   newview/fsfloaterimport.h
+//   [Firestorm] newview/fsfloaterimport.h
 //     Copyright (c) 2012 Techwolf Lupindo
 //     originally LGPL 2.1 only
-//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   [Firestorm] newview/llagentcamera.cpp, newview/llagentcamera.h,
 //   newview/llfloatertools.cpp, newview/llfloatertools.h,
 //   newview/llglsandbox.cpp, newview/llmanip.cpp, newview/llmanip.h,
 //   newview/llmanipscale.cpp, newview/llmanipscale.h,
@@ -48,15 +48,15 @@
 //     shape in edit), Alexie Birman (patch, rez under land group), Armin
 //     Weatherwax (AW, OpenSim limits) and Kitty Barnett (RLVa:KB, what RLVa
 //     keeps from Delete)
-//   newview/qtoolalign.cpp, newview/qtoolalign.h
+//   [Firestorm] newview/qtoolalign.cpp, newview/qtoolalign.h
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Qarl Fizz (Qarl's align tool) and Liny Odell (FS:LO,
 //     Firestorm port)
-//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/app_settings/settings.xml,
+//   [Firestorm] newview/app_settings/settings.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -69,7 +69,8 @@
 //   newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Kadah Coba (Alchemy commit, worn child spinners)
+//     with changes by Kadah Coba (Alchemy commit, worn child spinners) and
+//     Kitty Barnett (RLVa:KB, what RLVa keeps from Delete)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
