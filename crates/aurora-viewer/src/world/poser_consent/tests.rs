@@ -2,7 +2,9 @@ use super::*;
 use crate::{demo, scene::avatar::AvatarLibrary};
 use aurora_net::{
     NetEvent,
-    bridge::query::{POSE_LABEL_BYTES, POSE_MESSAGE_BYTES, POSE_NOTICE_BYTES, POSE_QUESTION_BYTES, Reply},
+    bridge::query::{
+        POSE_ALWAYS_BYTES, POSE_LABEL_BYTES, POSE_MESSAGE_BYTES, POSE_NOTICE_BYTES, POSE_QUESTION_BYTES, POSE_TELL_BYTES, Reply,
+    },
 };
 use std::sync::Arc;
 
@@ -83,6 +85,25 @@ fn sent(state: &mut State, world: &World) -> Vec<(Uuid, Uuid, &'static str)> {
         .into_iter()
         .map(|s| (s.request, s.peer, s.what))
         .collect()
+}
+/// The notice sent with the only query to the bridge.
+fn notice(state: &mut State, world: &World, now: Instant) -> (Uuid, Uuid, String) {
+    let commands = state.commands(world, Some(endpoint()), now);
+    let [
+        NetCommand::BridgeQuery {
+            request: query,
+            query: Query::Pose {
+                request,
+                action: PoseAction::Hold(hold),
+                ..
+            },
+            ..
+        },
+    ] = commands.as_slice()
+    else {
+        panic!("one notice: {commands:?}")
+    };
+    (*query, *request, hold.notice.clone())
 }
 /// `peer` answers "Yes, always" to a request of ours.
 fn always(state: &mut State, world: &World, peer: Uuid, now: Instant) -> Uuid {
@@ -211,6 +232,7 @@ fn the_bridge_shows_the_dialog_in_our_language_and_is_told_to_forget() {
 fn the_dialog_texts_fit_the_script_dialog_in_every_language() {
     let mut args = aurora_i18n::Args::new();
     args.set("channel", POSE_STOP_CHANNEL.to_string());
+    args.set("name", "あ".repeat(NAME_BYTES / 3 + 1));
     // the community languages too, which show English until they catch up: a
     // text cut to the dialog's size would lose how to stop
     for (language, _) in aurora_i18n::available_languages() {
@@ -222,13 +244,19 @@ fn the_dialog_texts_fit_the_script_dialog_in_every_language() {
         for (key, limit) in [
             ("poser-consent-dialog-ask", POSE_QUESTION_BYTES),
             ("poser-consent-dialog-granted", POSE_MESSAGE_BYTES),
-            ("poser-consent-dialog-always-granted", POSE_MESSAGE_BYTES),
-            ("poser-consent-dialog-again", POSE_MESSAGE_BYTES),
+            ("poser-consent-dialog-always-granted", POSE_ALWAYS_BYTES),
+            ("poser-consent-dialog-again", POSE_TELL_BYTES),
+            ("poser-consent-dialog-who", POSE_TELL_BYTES),
+            ("poser-consent-dialog-who-always", POSE_TELL_BYTES),
         ] {
             let t = text(key);
             assert!(t.len() <= limit, "{language} {key}: {} bytes", t.len());
             assert!(t.contains(&format!("/{POSE_STOP_CHANNEL} stop")), "{language} {key}");
         }
+        assert!(
+            text("poser-consent-dialog-always-granted").contains(&format!("/{POSE_STOP_CHANNEL} who")),
+            "{language}: they are told how to see who may pose them"
+        );
         assert!(text("poser-consent-dialog-stopped").len() <= POSE_NOTICE_BYTES, "{language}");
         let labels = [
             "poser-consent-dialog-yes",
@@ -291,7 +319,10 @@ fn malformed_or_untrusted_messages_never_grant_consent_and_no_viewer_is_spoken_t
         &format!("integer STOP_CHANNEL = {POSE_STOP_CHANNEL};"),
         "llListFindList(gAsked, [sender])",
         "llListFindList(gGranted, [sender])",
-        "llInstantMessage(sender, how)",
+        // the IM names the poser: its history shows who they said yes to
+        "llInstantMessage(sender, llKey2Name(gOwner) + \"\\n\" + how)",
+        "if (channel == STOP_CHANNEL && word == \"who\")",
+        "|who|\" + (string)sender",
         "<auroraPose>",
     ] {
         assert!(lsl.contains(guard), "{guard}");
@@ -498,6 +529,87 @@ fn their_stop_deletes_the_saved_permission_wherever_they_stand() {
     assert!(state.saved.contains(peer), "leaving is not stopping");
     state.receive(&world, &wire(Uuid::new_v4(), PoseKind::Withdraw, peer), now);
     assert!(state.saved.people().is_empty());
+}
+#[test]
+fn who_is_answered_with_our_name_and_how_long_the_consent_lasts() {
+    let (mut world, peer, mut state) = fixture();
+    let now = Instant::now();
+    let own = aurora_net::AvatarNameData {
+        id: world.agent_id,
+        username: "jane.doe".into(),
+        display_name: "Janey".into(),
+        legacy_first: "Jane".into(),
+        legacy_last: "Doe".into(),
+        ..Default::default()
+    };
+    world.social.avatar_names.on_display_names(&[own], &[], None);
+    // nothing accepted yet: nothing to answer
+    assert!(state.request(&world, peer, now));
+    let id = state.outgoing[&peer].id;
+    sent(&mut state, &world);
+    state.receive(&world, &wire(id, PoseKind::Who, peer), now);
+    assert!(sent(&mut state, &world).is_empty());
+    state.receive(&world, &wire(id, PoseKind::Accept, peer), now);
+    // another consent's id is not theirs
+    state.receive(&world, &wire(Uuid::new_v4(), PoseKind::Who, peer), now);
+    assert!(sent(&mut state, &world).is_empty());
+    state.receive(&world, &wire(id, PoseKind::Who, peer), now);
+    let (query, request, plain) = notice(&mut state, &world, now);
+    assert_eq!((request, plain.as_str()), (id, who("Janey (jane.doe)".into(), false).as_str()));
+    assert!(plain.contains("Janey (jane.doe)"));
+    assert!(state.reply(query, true, now) && state.can_pose(&world, peer));
+    // typed again at once, it is answered once
+    state.receive(&world, &wire(id, PoseKind::Who, peer), now);
+    assert!(sent(&mut state, &world).is_empty());
+    let later = now + WHO_PAUSE;
+    state.receive(&world, &wire(id, PoseKind::Who, peer), later);
+    assert_eq!(notice(&mut state, &world, later).2, plain);
+
+    // "Yes, always" says so, and the first pose of a meeting is still told
+    let (mut world, peer, mut state) = fixture();
+    always(&mut state, &world, peer, now);
+    region(&mut world, &mut state, now);
+    let hold = queries(&mut state, &world, endpoint(), now).remove(0);
+    state.reply(hold.query, true, now);
+    state.told.clear();
+    state.receive(&world, &wire(hold.request, PoseKind::Who, peer), now);
+    let (query, _, kept) = notice(&mut state, &world, now);
+    assert_eq!(kept, who(own_name(&world), true));
+    assert_ne!(kept, who(own_name(&world), false));
+    state.reply(query, true, now);
+    state.in_use([peer], now);
+    assert_eq!(notice(&mut state, &world, now).2, again());
+}
+#[test]
+fn a_stop_right_after_who_leaves_nothing_held() {
+    let (world, peer, mut state) = fixture();
+    let now = Instant::now();
+    let id = always(&mut state, &world, peer, now);
+    state.receive(&world, &wire(id, PoseKind::Who, peer), now);
+    let (query, ..) = notice(&mut state, &world, now);
+    state.receive(&world, &wire(id, PoseKind::Withdraw, peer), now);
+    assert_eq!(sent(&mut state, &world), [(id, peer, "forget")]);
+    assert!(!state.reply(query, true, now) && !state.can_pose(&world, peer));
+    // both heard before the answer left: there is no answer
+    state.sync(&world, now + WHO_PAUSE);
+    let id = always(&mut state, &world, peer, now + WHO_PAUSE);
+    state.receive(&world, &wire(id, PoseKind::Who, peer), now + WHO_PAUSE);
+    state.receive(&world, &wire(id, PoseKind::Withdraw, peer), now + WHO_PAUSE);
+    assert!(sent(&mut state, &world).is_empty());
+}
+#[test]
+fn a_very_long_name_is_given_as_the_user_name() {
+    let (mut world, ..) = fixture();
+    let own = aurora_net::AvatarNameData {
+        id: world.agent_id,
+        username: "jane.doe".into(),
+        display_name: "あ".repeat(NAME_BYTES / 3),
+        legacy_first: "Jane".into(),
+        legacy_last: "Doe".into(),
+        ..Default::default()
+    };
+    world.social.avatar_names.on_display_names(&[own], &[], None);
+    assert_eq!(own_name(&world), "Jane Doe");
 }
 #[test]
 fn a_removed_permission_ends_the_pose_and_the_bridge_forgets_it() {

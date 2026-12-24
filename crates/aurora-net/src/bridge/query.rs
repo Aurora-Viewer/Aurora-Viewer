@@ -54,13 +54,19 @@ pub enum Query {
 }
 
 /// The local chat channel on which a posed resident types `stop` to end
-/// their consent (`query.lsl`'s STOP_CHANNEL; the dialog names it). Not 99,
-/// which many HUDs listen to.
+/// their consent, or `who` to be told who near them may pose them
+/// (`query.lsl`'s STOP_CHANNEL; the dialogs name it). Not 99, which many
+/// HUDs listen to.
 pub const POSE_STOP_CHANNEL: i32 = 2525;
 /// llDialog takes a message under 512 bytes and buttons of 24 bytes; the
 /// whole query also fits `query.lsl`'s body limit (`MAX_BODY`).
 pub const POSE_QUESTION_BYTES: usize = 440;
 pub const POSE_MESSAGE_BYTES: usize = 320;
+/// What follows "Yes, always", which also says how to see who may pose them.
+pub const POSE_ALWAYS_BYTES: usize = 360;
+/// The notice of a consent held again: it may carry a resident's name, and
+/// is alone in its query.
+pub const POSE_TELL_BYTES: usize = 500;
 pub const POSE_NOTICE_BYTES: usize = 160;
 pub const POSE_LABEL_BYTES: usize = 24;
 /// `query.lsl`'s limit on a query body, itself under the 2048 bytes an
@@ -74,8 +80,8 @@ pub enum PoseAction {
     /// (boxed: its eight texts would make every network command larger)
     Ask(Box<PoseDialog>),
     /// Hold a consent they gave already, so that their Stop is heard: a
-    /// saved "Yes, always" at a new meeting, or a consent the bridge forgot
-    /// (it was reset or worn again).
+    /// saved "Yes, always" at a new meeting, a consent the bridge forgot (it
+    /// was reset or worn again), or the answer to their `who`.
     Hold(PoseHold),
     /// Forget the request or the consent (cancelled, timed out, the
     /// resident left).
@@ -91,6 +97,8 @@ pub enum PoseKind {
     Refuse,
     /// The resident pressed Stop or typed `stop` on [`POSE_STOP_CHANNEL`].
     Withdraw,
+    /// The resident typed `who` there: who may pose them?
+    Who,
 }
 impl PoseKind {
     pub fn wire(self) -> &'static str {
@@ -99,6 +107,7 @@ impl PoseKind {
             Self::Always => "always",
             Self::Refuse => "refuse",
             Self::Withdraw => "withdraw",
+            Self::Who => "who",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -107,6 +116,7 @@ impl PoseKind {
             "always" => Self::Always,
             "refuse" => Self::Refuse,
             "withdraw" => Self::Withdraw,
+            "who" => Self::Who,
             _ => return None,
         })
     }
@@ -136,7 +146,7 @@ impl PoseDialog {
             always: clip(&self.always, POSE_LABEL_BYTES),
             no: clip(&self.no, POSE_LABEL_BYTES),
             granted: clip(&self.granted, POSE_MESSAGE_BYTES),
-            always_granted: clip(&self.always_granted, POSE_MESSAGE_BYTES),
+            always_granted: clip(&self.always_granted, POSE_ALWAYS_BYTES),
             stop: clip(&self.stop, POSE_LABEL_BYTES),
             stopped: clip(&self.stopped, POSE_NOTICE_BYTES),
         }
@@ -148,9 +158,8 @@ impl PoseDialog {
             && self.always != self.yes
             && self.always != self.no
             && message(&self.question, POSE_QUESTION_BYTES)
-            && [&self.granted, &self.always_granted]
-                .into_iter()
-                .all(|t| message(t, POSE_MESSAGE_BYTES))
+            && message(&self.granted, POSE_MESSAGE_BYTES)
+            && message(&self.always_granted, POSE_ALWAYS_BYTES)
             && self.stopped.len() <= POSE_NOTICE_BYTES
     }
     fn encode(&self) -> String {
@@ -168,8 +177,9 @@ impl PoseDialog {
 }
 
 /// The texts of a consent held again: `notice` tells the resident that the
-/// permission they gave is in use, with a Stop button (empty: nothing is
-/// shown), and the line said to them when they stop.
+/// permission they gave is in use, or that they gave it when they ask, with a
+/// Stop button (empty: nothing is shown), and the line said to them when they
+/// stop.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PoseHold {
     pub notice: String,
@@ -179,13 +189,13 @@ pub struct PoseHold {
 impl PoseHold {
     pub fn clipped(self) -> Self {
         Self {
-            notice: clip(&self.notice, POSE_MESSAGE_BYTES),
+            notice: clip(&self.notice, POSE_TELL_BYTES),
             stop: clip(&self.stop, POSE_LABEL_BYTES),
             stopped: clip(&self.stopped, POSE_NOTICE_BYTES),
         }
     }
     fn valid(&self) -> bool {
-        label(&self.stop) && self.notice.len() <= POSE_MESSAGE_BYTES && self.stopped.len() <= POSE_NOTICE_BYTES
+        label(&self.stop) && self.notice.len() <= POSE_TELL_BYTES && self.stopped.len() <= POSE_NOTICE_BYTES
     }
     fn encode(&self) -> String {
         encode([&self.notice, &self.stop, &self.stopped])
@@ -506,7 +516,7 @@ mod tests {
                 .iter()
                 .all(|l| l.len() == POSE_LABEL_BYTES)
         );
-        assert!(ask.granted.len() <= POSE_MESSAGE_BYTES && ask.always_granted.len() <= POSE_MESSAGE_BYTES);
+        assert!(ask.granted.len() <= POSE_MESSAGE_BYTES && ask.always_granted.len() <= POSE_ALWAYS_BYTES);
         assert!(ask.stopped.len() <= POSE_NOTICE_BYTES);
         let query = pose(id(1), id(2), PoseAction::Ask(Box::new(ask.clone())));
         assert!(query.valid());
@@ -553,6 +563,8 @@ mod tests {
         }
         assert!(!pose(id(1), id(2), PoseAction::Hold(hold("Notice", " "))).valid());
         let long = hold(&"あ".repeat(400), &"う".repeat(20)).clipped();
+        // llDialog takes a message under 512 bytes
+        assert!(long.notice.len() <= POSE_TELL_BYTES && POSE_TELL_BYTES < 512);
         assert!(pose(id(1), id(2), PoseAction::Hold(long)).valid());
     }
     #[test]
@@ -574,7 +586,13 @@ mod tests {
         assert!(!pose(Uuid::nil(), id(2), PoseAction::Forget).valid());
         assert!(!pose(id(1), Uuid::nil(), PoseAction::Forget).valid());
         assert_eq!(PoseKind::parse("request"), None, "the bridge never relays another viewer's request");
-        for kind in [PoseKind::Accept, PoseKind::Always, PoseKind::Refuse, PoseKind::Withdraw] {
+        for kind in [
+            PoseKind::Accept,
+            PoseKind::Always,
+            PoseKind::Refuse,
+            PoseKind::Withdraw,
+            PoseKind::Who,
+        ] {
             assert_eq!(PoseKind::parse(kind.wire()), Some(kind));
         }
     }
