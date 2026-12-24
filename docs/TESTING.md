@@ -6077,7 +6077,7 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_RT_SETTLE=0`, 3 and 196 MB without, and up to 160 MB of build
   scratch a frame either way (wgpu allocates it at each build), before the
   levels were updated in place (`AURORA_RT_POSED_UPDATE`); an update counts
-  its own, smaller scratch. The log
+  the scratch of a full build too, as wgpu allocates it. The log
   line `demo rt dress: the first piece is put on` marks the start.
   - Near the memory budget (`AURORA_VRAM_FILL_MB=8000` on a 16 GB card,
     below), `AURORA_RT_SETTLE=0` stalled like the grid in one run of five
