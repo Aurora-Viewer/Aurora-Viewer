@@ -6191,19 +6191,14 @@ fn rain_veil(scene: f32, seen: f32) -> f32 {
 }
 
 // The distant rain's own colour: what is behind it lightened toward the sky,
-// through the fog of where it is (`fog_at`). Water fog is asked at camera
-// height so a point about 80 m out over water does not land on the water
-// surface (where rounding flips between water fog and air fog) and draw a
-// sharp arc. Air and weather fog keep the original sample, so looking down
-// does not flatten volumetric fog to camera height.
+// through the air and weather fog of where it is (`fog_at`). Both callers
+// return early when the camera is under water, so this haze is always seen
+// through air and never takes water fog.
 fn rain_far_colour(behind: vec3<f32>, fog_at: vec3<f32>) -> vec3<f32> {
     let snow = snowing();
     let toward = select(0.25, 0.7, snow);
     let light = select(1.12, 1.25, snow);
-    // Water fog is decided at camera height so a far point over water does
-    // not land on the surface; air and weather fog keep the original sample.
-    let water_at = vec3<f32>(fog_at.xy, frame.camera_pos.z);
-    return apply_fog_known(mix(behind, frame.sky_horizon.rgb, toward) * light, fog_at, water_fogs_source(water_at));
+    return apply_air_fog(mix(behind, frame.sky_horizon.rgb, toward) * light, fog_at);
 }
 
 // The distant rain's veil over a blended face's colour `col` at `world`
