@@ -364,7 +364,7 @@ pub struct Faces {
     /// The index ranges given to meshes since the last frame (sorted,
     /// merged), or all of them, more than were kept
     /// (`GeometryArena::take_refilled`): the placed faces' levels built
-    /// from what they held before are let go of.
+    /// from what they held before are let go of ([`refill`]).
     pub refilled: Vec<std::ops::Range<u32>>,
     pub refilled_all: bool,
     /// The frames the one of them that waited longest has waited.
@@ -2586,29 +2586,31 @@ fn in_refilled(refilled: &[std::ops::Range<u32>], range: std::ops::Range<u32>) -
     refilled.get(i).is_some_and(|r| r.start < range.end)
 }
 
-/// Takes out of `levels` those whose place in the arena was given to
-/// another mesh (`refilled`), or `all` of them: it may have the same counts
-/// (their key) and other triangles.
-fn loosened<T>(levels: &mut HashMap<Key, T>, refilled: &[std::ops::Range<u32>], all: bool) -> Vec<(Key, T)> {
+/// Another mesh was given the places `refilled` in the arena (or `all` of
+/// them): the levels made of what they held are other meshes' now, even with
+/// the same counts (their key). Those the still set holds stand as they are
+/// until its next set ([`outdated`]), which a face's change of mesh brings
+/// ([`Track::stale`]): the set names the mesh that was there, and made again
+/// now they would show the other one's shape, or nothing. The others are
+/// taken out.
+fn refill<T>(levels: &mut HashMap<Key, Bottom<T>>, refilled: &[std::ops::Range<u32>], all: bool) -> Vec<T> {
     if !all && refilled.is_empty() {
         return Vec::new();
     }
+    let met = |key: &Key| all || in_refilled(refilled, key.first_index..key.first_index + key.index_count);
     levels
-        .extract_if(|key, _| all || in_refilled(refilled, key.first_index..key.first_index + key.index_count))
+        .extract_if(|key, level| {
+            let met = met(key);
+            level.outdated |= met && level.held;
+            met && !level.held
+        })
+        .map(|(_, level)| level.blas)
         .collect()
 }
 
-/// The levels a still set's faces `keys` wait for, the first one last, each
-/// once: those that have none (`has_level`), without those whose place was
-/// given to another mesh since the set came (`outdated`), which would be
-/// built of that mesh's triangles.
-fn wanted(keys: impl Iterator<Item = Key>, outdated: &std::collections::HashSet<Key>, mut has_level: impl FnMut(&Key) -> bool) -> Vec<Key> {
-    let mut queued = std::collections::HashSet::new();
-    let mut wanted: Vec<Key> = keys
-        .filter(|key| !has_level(key) && !outdated.contains(key) && queued.insert(*key))
-        .collect();
-    wanted.reverse();
-    wanted
+/// Takes out the levels [`refill`] left to the still set before the new one.
+fn outdated<T>(levels: &mut HashMap<Key, Bottom<T>>) -> Vec<T> {
+    levels.extract_if(|_, level| level.outdated).map(|(_, level)| level.blas).collect()
 }
 
 /// Whether every face of a level built for `built` stands among `now`
@@ -3147,12 +3149,14 @@ impl Key {
     }
 }
 
-struct Bottom {
-    blas: wgpu::Blas,
+struct Bottom<T = wgpu::Blas> {
+    blas: T,
     /// The last frame a moving face used it.
     used: u64,
     /// A face of the still set uses it.
     held: bool,
+    /// Its place in the arena is another mesh's now ([`refill`]).
+    outdated: bool,
 }
 
 /// The render thread's time in [`RtShadows::encode`] since the last log.
@@ -4707,15 +4711,6 @@ pub(crate) struct RtShadows {
     /// build took long ([`Built`]), and when that log last came.
     built_log: VecDeque<(u64, Built)>,
     slow_logged: Option<std::time::Instant>,
-    /// A level of the still set was let go of ([`RtShadows::let_go`]): the
-    /// next frame traced looks the set's levels up again.
-    loosened: bool,
-    /// The still set's faces whose place another mesh was given since that
-    /// set came: left out until the next set, which names what stands there
-    /// now, or until the frame `outdated_until` ([`LATER`]), for a mesh put
-    /// back as it was, which changes no set.
-    outdated: std::collections::HashSet<Key>,
-    outdated_until: u64,
     poser: Poser,
     reflect: Option<Reflect>,
     gi: Option<Gi>,
@@ -5266,9 +5261,6 @@ impl RtShadows {
             }),
             built_log: VecDeque::new(),
             slow_logged: None,
-            loosened: false,
-            outdated: std::collections::HashSet::new(),
-            outdated_until: 0,
             paced: Paced::new(std::time::Instant::now()),
             poser: Poser::new(device, &scene_layout),
             reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
@@ -6454,7 +6446,6 @@ impl RtShadows {
             self.still = faces.still.clone();
             self.cells = faces.cells.clone();
             self.set = Some(faces.set);
-            self.outdated.clear();
             // the merged cells: the levels the set holds, and the cells
             // that have none, or one made for other faces (which stands
             // until theirs is made)
@@ -6554,28 +6545,28 @@ impl RtShadows {
             index_count: Some(key.index_count),
             flags: geometry_flags(key.opaque),
         };
-        // a new still set (or a new arena, or levels of it let go of): the
-        // bottom levels it holds, and the geometries it has none for yet
-        let loosened = std::mem::take(&mut self.loosened);
-        let waited = !self.outdated.is_empty() && frame >= self.outdated_until;
-        if waited {
-            self.outdated.clear();
+        // a new still set (or a new arena): the bottom levels it holds, and
+        // the geometries it has none for yet
+        if new_set {
+            let old = outdated(&mut self.bottoms);
+            self.retired.extend(old.into_iter().map(|blas| (frame, blas)));
         }
-        let fresh = new_set || !same_arena || self.tlas.is_none() || loosened || waited;
+        let fresh = new_set || !same_arena || self.tlas.is_none();
         if fresh {
             for b in self.bottoms.values_mut() {
                 b.held = false;
             }
-            self.queue = wanted(self.still.iter().map(Key::of), &self.outdated, |key| {
-                match self.bottoms.get_mut(key) {
-                    Some(b) => {
-                        b.held = true;
-                        true
-                    }
-                    // (nor can one past the arena's end be made)
-                    None => !in_arena(key),
+            self.queue.clear();
+            let mut queued = std::collections::HashSet::new();
+            for i in self.still.iter() {
+                let key = Key::of(i);
+                match self.bottoms.get_mut(&key) {
+                    Some(b) => b.held = true,
+                    None if in_arena(&key) && queued.insert(key) => self.queue.push(key),
+                    None => {}
                 }
-            });
+            }
+            self.queue.reverse();
             self.stale = true;
         }
         // the bottom levels to build, until the frame's budget: the moving
@@ -6587,7 +6578,9 @@ impl RtShadows {
         let mut waiting = 0usize;
         for i in &faces.moving {
             let key = Key::of(i);
-            if let Some(b) = self.bottoms.get_mut(&key) {
+            // (an outdated one is the still set's alone: this frame's faces
+            // name what stands there now)
+            if let Some(b) = self.bottoms.get_mut(&key).filter(|b| !b.outdated) {
                 b.used = frame;
                 continue;
             }
@@ -6706,10 +6699,6 @@ impl RtShadows {
             let slots = tlas.get_mut_slice(0..slots).expect("the top level's own slots");
             for i in self.still.iter() {
                 let key = Key::of(i);
-                // (a moving face there may have made that key's level)
-                if self.outdated.contains(&key) {
-                    continue;
-                }
                 let blas = match self.bottoms.get(&key) {
                     Some(b) => &b.blas,
                     None => match index.get(&key) {
@@ -6826,7 +6815,14 @@ impl RtShadows {
         }
         let built = created.len();
         for ((key, _, held), blas) in new.into_iter().zip(created) {
-            self.bottoms.insert(key, Bottom { blas, used: frame, held });
+            let made = Bottom {
+                blas,
+                used: frame,
+                held,
+                outdated: false,
+            };
+            let before = self.bottoms.insert(key, made);
+            self.retired.extend(before.map(|b| (frame, b.blas)));
         }
         // the levels no face used for a while are retired, and those
         // retired a while ago released, within the frame's time for it
@@ -6925,33 +6921,19 @@ impl RtShadows {
     }
 
     /// Lets go of the placed faces' levels whose place in the arena another
-    /// mesh was given since the last frame ([`Faces::refilled`]). For every
-    /// frame handed over, also one that is skipped or not traced (a window
-    /// without an image, pipelines that compile): the main thread names
-    /// each range once.
+    /// mesh was given since the last frame ([`Faces::refilled`]), those of
+    /// the still set at its next set ([`refill`]). For every frame handed
+    /// over, also one that is skipped or not traced (a window without an
+    /// image, pipelines that compile): the main thread names each range once.
     pub(crate) fn let_go(&mut self, faces: &Faces) {
         // (retired on the frame to come: the last one traced may use them)
         let frame = self.frame + 1;
-        let mut outdated = Vec::new();
-        for (key, b) in loosened(&mut self.bottoms, &faces.refilled, faces.refilled_all) {
-            if b.held {
-                self.loosened = true;
-                outdated.push(key);
-            }
-            self.retired.push_back((frame, b.blas));
-        }
-        // (more ranges than were kept: which faces are outdated is not
-        // known, and the whole set would go missing)
-        if faces.refilled_all || faces.refilled.is_empty() {
-            return;
-        }
-        outdated.extend(self.queue.extract_if(.., |key| {
-            in_refilled(&faces.refilled, key.first_index..key.first_index + key.index_count)
-        }));
-        if self.outdated.is_empty() {
-            self.outdated_until = frame + LATER;
-        }
-        self.outdated.extend(outdated);
+        let old = refill(&mut self.bottoms, &faces.refilled, faces.refilled_all);
+        self.retired.extend(old.into_iter().map(|blas| (frame, blas)));
+        // (a face of the set that has no level yet waits for the next set
+        // too: its mesh is gone)
+        self.queue
+            .retain(|key| !in_refilled(&faces.refilled, key.first_index..key.first_index + key.index_count));
     }
 
     /// The bottom levels retired a while ago ([`RETIRE_FRAMES`]), the
@@ -11818,8 +11800,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(!in_refilled(&[], 0..3));
     }
 
-    /// The levels whose place another mesh was given go, those beside them
-    /// stay: a mesh of the same counts has a level of its own.
+    /// The levels whose place another mesh was given go, those of the still
+    /// set with its next set; those beside them stay.
     #[test]
     fn rt_shadows_the_levels_of_refilled_places_are_let_go() {
         let key = |first_index: u32| Key {
@@ -11828,38 +11810,36 @@ fn rule(v: vec4<f32>) -> f32 {{
             index_count: 6,
             opaque: true,
         };
-        let refilled = [6..12, 40..46];
-        let all = || HashMap::from([(key(0), 'a'), (key(6), 'b'), (key(12), 'c')]);
-        let mut levels = all();
-        assert_eq!(loosened(&mut levels, &[], false), vec![]);
-        assert_eq!(levels.len(), 3);
-        assert_eq!(loosened(&mut levels, &refilled, false), vec![(key(6), 'b')]);
-        assert!(levels.contains_key(&key(0)) && levels.contains_key(&key(12)));
-        // more ranges than were kept: all of them
-        assert_eq!(loosened(&mut all(), &refilled, true).len(), 3);
-    }
-
-    /// A face whose place was given to another mesh waits for the next still
-    /// set: the old set's key would be built of the new mesh's triangles.
-    #[test]
-    fn rt_shadows_a_refilled_place_is_not_built_for_the_old_still_set() {
-        let key = |first_index: u32, index_count: u32| Key {
-            base_vertex: 0,
-            first_index,
-            index_count,
-            opaque: true,
+        let level = |blas: char, held: bool| Bottom {
+            blas,
+            used: 0,
+            held,
+            outdated: false,
         };
-        let (old, beside, made) = (key(0, 6144), key(6144, 30), key(6174, 30));
-        let set = [old, beside, made, beside];
-        let mut levels = HashMap::from([(old, ()), (made, ())]);
-        let outdated = loosened(&mut levels, std::slice::from_ref(&(0..36)), false)
-            .into_iter()
-            .map(|(key, _)| key)
-            .collect();
-        assert_eq!(wanted(set.into_iter(), &outdated, |key| levels.contains_key(key)), [beside]);
-        // a new set that names it: built, the set's first face last
-        let none = Default::default();
-        assert_eq!(wanted(set.into_iter(), &none, |key| levels.contains_key(key)), [beside, old]);
+        let all = || {
+            HashMap::from([
+                (key(0), level('a', true)),
+                (key(6), level('b', false)),
+                (key(12), level('c', false)),
+                (key(40), level('d', true)),
+            ])
+        };
+        let refilled = [6..12, 40..46];
+        let mut levels = all();
+        assert_eq!(refill(&mut levels, &[], false), vec![]);
+        assert_eq!(outdated(&mut levels), vec![]);
+        assert_eq!(levels.len(), 4);
+        // the still set's stands meanwhile, on any number of frames
+        assert_eq!(refill(&mut levels, &refilled, false), vec!['b']);
+        assert_eq!(refill(&mut levels, &refilled, false), vec![]);
+        assert!(levels[&key(40)].outdated && !levels[&key(0)].outdated && !levels[&key(12)].outdated);
+        // the next set
+        assert_eq!(outdated(&mut levels), vec!['d']);
+        assert!(levels.len() == 2 && levels.contains_key(&key(0)) && levels.contains_key(&key(12)));
+        // more ranges than were kept: all of them
+        let mut levels = all();
+        assert_eq!(refill(&mut levels, &refilled, true).len(), 2);
+        assert_eq!(outdated(&mut levels).len(), 2);
     }
 
     /// An avatar that moves while its new faces settle is traced in the
@@ -12991,6 +12971,11 @@ fn rule(v: vec4<f32>) -> f32 {{
         // it never left: it need not rest again
         assert!(t.in_still(1));
         assert_eq!(t.tracks[1].relapses, 0);
+        // another one, then the counts and the place of the one before: a
+        // set comes all the same, the level of that place is outdated
+        // (`refill`)
+        assert_eq!(frame(&mut t, &mut n, &[near(0, 1), F(1, 2, 8, true, true)]), (false, vec![]));
+        assert_eq!(until_set(&mut t, &mut n, &[near(0, 1), F(1, 2, 7, true, true)], &[]), SOON);
     }
 
     #[test]
