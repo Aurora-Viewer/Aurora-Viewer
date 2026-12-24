@@ -323,21 +323,29 @@ impl SubjectPose {
     /// above it. A `foreign` joint's place came with the bone lengths of the
     /// body the file was made on: switched off, it takes this body's.
     pub(super) fn retarget(&mut self, rig: &Rig, reference: &Self, foreign: &[usize]) {
-        let kept: Vec<_> = (0..rig.len())
-            .filter(|&b| !self.enabled[b] && !foreign.contains(&b))
-            .map(|b| (b, self.rotations[b], self.positions[b]))
+        self.off_joints_at(reference, foreign, |pose| pose.keep_offsets(rig, reference));
+        for (unfitted, on) in self.unfitted.iter_mut().zip(&self.enabled) {
+            *unfitted &= !on;
+        }
+    }
+    /// Fit with the joints switched off at this body's places, as they show,
+    /// so that the places of the joints below are read there. Each then has
+    /// its own pose back, but the place of the `foreign` ones.
+    fn off_joints_at(&mut self, reference: &Self, foreign: &[usize], fit: impl FnOnce(&mut Self)) {
+        let off: Vec<_> = (0..self.enabled.len()).filter(|&b| !self.enabled[b]).collect();
+        let kept: Vec<_> = off
+            .iter()
+            .filter(|b| !foreign.contains(b))
+            .map(|&b| (b, self.rotations[b], self.positions[b]))
             .collect();
-        // (all of them, before the places of the joints below are read)
-        for bone in (0..rig.len()).filter(|b| !self.enabled[*b]) {
+        // (all of them, before any place below is read)
+        for bone in off {
             self.positions[bone] = reference.positions[bone];
         }
-        self.keep_offsets(rig, reference);
+        fit(self);
         for (bone, rotation, position) in kept {
             self.rotations[bone] = rotation;
             self.positions[bone] = position;
-        }
-        for (unfitted, on) in self.unfitted.iter_mut().zip(&self.enabled) {
-            *unfitted &= !on;
         }
     }
     /// The retargeting of the joints a file loaded switched off, once they
@@ -346,7 +354,7 @@ impl SubjectPose {
     /// the user gave a joint is not a file's and comes back as it was.
     pub(super) fn fit_loaded(&mut self, rig: &Rig, reference: &Self) {
         let fitted: Vec<_> = rig.order.iter().copied().filter(|&b| self.unfitted[b] && self.enabled[b]).collect();
-        self.reach_with_offsets(rig, reference, fitted.clone());
+        self.off_joints_at(reference, &[], |pose| pose.reach_with_offsets(rig, reference, fitted.clone()));
         for bone in fitted {
             self.unfitted[bone] = false;
         }

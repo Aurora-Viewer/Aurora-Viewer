@@ -819,6 +819,57 @@ fn a_joint_loaded_off_is_fitted_to_the_body_when_switched_on() {
     assert_eq!(session.pose.positions[wrist], place);
 }
 
+/// The same with a joint still switched off above the one fitted: the place it
+/// keeps from the file, which does not show, does not change what the others
+/// reach for. With the elbow fitted at the same time, the arm bends above it.
+#[test]
+fn joints_are_fitted_past_one_still_off_as_a_load_does() {
+    let (world, _) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let base = SubjectPose::capture(rig, &frame).unwrap();
+    for (names, still_off) in [
+        (&["mWristRight"][..], "mShoulderRight"),
+        (&["mElbowRight", "mHandIndex3Right"][..], "mWristRight"),
+    ] {
+        let joints: Vec<usize> = names.iter().map(|n| rig.names[*n]).collect();
+        let off = rig.names[still_off];
+        let kept = base.positions[off] + Vec3::new(-0.04, 0.06, 0.05);
+        let loaded = |on: bool| {
+            let mut source = data::Session::new(base.clone());
+            let pose = Arc::make_mut(&mut source.pose);
+            for &bone in &joints {
+                pose.positions[bone] += Vec3::new(0.01, 0.03, -0.02);
+                pose.enabled[bone] = on;
+            }
+            pose.positions[off] = kept;
+            pose.enabled[off] = false;
+            let document = document::Document::capture(rig, &source, "Arm".into(), 4);
+            let mut session = data::Session::new(base.clone());
+            assert!(document.apply(rig, &mut session, document::LoadMode::All, frame.model));
+            session
+        };
+        let mut session = loaded(false);
+        session.set_joints_enabled(rig, joints.iter().copied(), true);
+        let posed = loaded(true);
+        for bone in 0..rig.len() {
+            let (late, at_once) = (session.pose.rotations[bone], posed.pose.rotations[bone]);
+            assert!(
+                late.abs_diff_eq(at_once, 1e-4),
+                "{names:?}, {}: {late:?} {at_once:?}",
+                rig.canonical_names[bone]
+            );
+        }
+        for &bone in &joints {
+            let above = rig.parent[bone].unwrap();
+            let bent = session.pose.rotations[above].angle_between(base.rotations[above]);
+            assert!(bent > 1e-3, "{names:?}: the joint above bends");
+        }
+        // the joint still off keeps its own place for when it is switched on
+        assert!(session.pose.unfitted[off] && session.pose.positions[off].abs_diff_eq(kept, 1e-5));
+    }
+}
+
 /// While the pose shows what an export writes, a pin whose solve bends a
 /// joint switched off goes: the export would leave that share out.
 #[test]
