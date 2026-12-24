@@ -608,7 +608,7 @@ fn members_are_filtered_and_sorted_online_first() {
     let world = world(true, MEMBER);
     let v = view::View::of(&world, DEMO_GROUP1);
     let names = |id: &Uuid| world.social.display_name_of(id);
-    let search = |id: &Uuid| members::resident_search_text(&world, id);
+    let search = |id: &Uuid, filter: &members::NameFilter| members::finds_resident(&world, id, filter);
     let all = members::rows(&v, &names, &search, "", members::Show::All, members::Sort::Status, false);
     assert_eq!(all.len(), 1248);
     let online = members::rows(&v, &names, &search, "", members::Show::Online, members::Sort::Status, false);
@@ -669,7 +669,7 @@ fn a_member_is_found_by_any_of_their_names() {
         members::rows(
             &v,
             &|id| world.social.display_name_in(NameScope::Roster, id),
-            &|id| members::resident_search_text(world, id),
+            &|id, filter| members::finds_resident(world, id, filter),
             filter,
             members::Show::All,
             members::Sort::Name,
@@ -1065,12 +1065,13 @@ fn the_ban_list_sorts_by_name_or_date_and_filters_on_the_name() {
         .to_owned()
     };
     // the names the filter reads, as the name cache gives them
-    let complete = |i: &Uuid| {
-        members::name_search_text(&crate::world::names::AvatarName {
+    let complete = |i: &Uuid, filter: &members::NameFilter| {
+        let name = crate::world::names::AvatarName {
             username: if i.as_u128() == 1 { "wren.vale".into() } else { "x".into() },
             display_name: names(i),
             ..Default::default()
-        })
+        };
+        filter.finds_name(&name, &Default::default())
     };
     let order = |filter: &str, sort, reversed| -> Vec<u128> {
         ban_rows(&list, &names, &complete, filter, sort, reversed)
@@ -1103,7 +1104,6 @@ fn the_ban_filter_reads_the_names_whatever_the_name_options() {
         legacy_last: "Account".into(),
         ..Default::default()
     };
-    let text = members::name_search_text(&name).to_lowercase();
     // the default options write the account as its legacy name in the
     // complete name, and no display name at all once display names are off
     let legacy = NameOptions::default();
@@ -1113,12 +1113,36 @@ fn the_ban_filter_reads_the_names_whatever_the_name_options() {
         ..legacy
     };
     assert!(!name.complete(&no_display).contains("Wren"));
-    // the filter finds all three
-    for want in ["different.account", "wren", "different account"] {
-        assert!(text.contains(want), "{want} in {text:?}");
+    let finds = |name: &AvatarName, typed: &str, o: &NameOptions| members::NameFilter::new(typed).finds_name(name, o);
+    for options in [&legacy, &no_display] {
+        // the filter finds all three
+        for want in ["different.account", "wren", "different account", "account"] {
+            assert!(finds(&name, want, options), "{want}");
+        }
+        // never across two names
+        assert!(!finds(&name, "wren different", options));
     }
-    // never across two names
-    assert!(!text.contains("wren different"));
+}
+
+#[test]
+fn a_filter_reads_the_resident_last_name_only_after_the_first() {
+    use crate::world::names::{AvatarName, NameOptions};
+    let name = AvatarName {
+        username: "tesstouch".into(),
+        display_name: "Tess ✨".into(),
+        legacy_first: "Tesstouch".into(),
+        legacy_last: "Resident".into(),
+        ..Default::default()
+    };
+    let options = NameOptions::default();
+    let finds = |typed: &str| members::NameFilter::new(typed).finds_name(&name, &options);
+    for typed in ["tesstouch", "Tesstouch Resident", "touch res", "tess ✨", "Tess ✨ (tesstouch)"] {
+        assert!(finds(typed), "{typed}");
+    }
+    // the last name of nearly every account
+    for typed in ["resident", "res", "sid", "dent"] {
+        assert!(!finds(typed), "{typed}");
+    }
 }
 
 #[test]

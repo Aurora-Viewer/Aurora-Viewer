@@ -31,7 +31,8 @@ use crate::ui::context::{self, CtxAction};
 use crate::ui::place_details::Ctx;
 use crate::ui::widgets::{self, ActionKind};
 use crate::world::World;
-use crate::world::names::{AvatarName, NameScope};
+use crate::world::chat_log::transcript::contains_ci;
+use crate::world::names::{AvatarName, NameOptions, NameScope};
 use aurora_i18n::UiUpper;
 use aurora_net::groups::{BuiltinRole, GroupMember, LastSeen, RoleChange, powers};
 use egui::{FontId, Pos2, Rect, Sense, Vec2};
@@ -183,38 +184,77 @@ fn today() -> (i64, u32, u32) {
     (y, m, d)
 }
 
-/// The names a filter finds a resident by, in the member list and the ban
-/// list: the display name, the account name ("jane.doe") and the legacy name
-/// ("Jane Doe"), as the server gave them, whatever the name options show
-/// (the complete name drops the account name, or writes it as the legacy
-/// name, under some of them). One per line, so that a filter never matches
-/// across two.
-pub(super) fn name_search_text(name: &AvatarName) -> String {
-    format!("{}\n{}\n{}", name.display_name, name.username, name.legacy_name())
+/// What is typed in the filter of the member list or of the ban list,
+/// trimmed, in lowercase.
+pub(super) struct NameFilter(String);
+
+impl NameFilter {
+    pub(super) fn new(typed: &str) -> Self {
+        Self(typed.trim().to_lowercase())
+    }
+
+    /// Nothing typed: everyone is listed.
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// A text shown contains it, whatever the case.
+    pub(super) fn finds(&self, shown: &str) -> bool {
+        contains_ci(shown, &self.0)
+    }
+
+    /// It finds a resident by the display name, the account name
+    /// ("jane.doe"), the legacy name ("Jane Doe") or the complete name
+    /// ("Jane Doe (jane.doe)", as copied from a profile), as the server gave
+    /// them, whatever the name options show (the complete name drops the
+    /// account name, or writes it as the legacy name, under some of them).
+    /// The last name "Resident" of the accounts without one is read only
+    /// after the end of the first name ("jane res"): alone, "res" or "sid"
+    /// would find nearly everyone. Each name is read apart and in place: a
+    /// large group has tens of thousands of them.
+    pub(super) fn finds_name(&self, name: &AvatarName, options: &NameOptions) -> bool {
+        let (first, last) = (name.legacy_first.as_str(), name.legacy_last.as_str());
+        if [name.display_name.as_str(), name.username.as_str(), first]
+            .into_iter()
+            .any(|n| self.finds(n))
+        {
+            return true;
+        }
+        if last != "Resident" && self.finds(last) {
+            return true;
+        }
+        // across the two parts of the legacy name
+        let across = self.0.split_once(' ').is_some_and(|(end, start)| {
+            let cut = first.len().checked_sub(end.len());
+            cut.and_then(|cut| first.get(cut..)).is_some_and(|f| f.eq_ignore_ascii_case(end))
+                && last.get(..start.len()).is_some_and(|l| l.eq_ignore_ascii_case(start))
+        });
+        // only the complete name has parentheses of its own
+        across || (self.0.contains(['(', ')']) && self.finds(&name.complete(options)))
+    }
 }
 
-/// `name_search_text` of a resident of a roster with their complete name
-/// ("Jane Doe (jane.doe)", as copied from a profile or a chat line), or the
-/// name known without the name cache.
-pub(super) fn resident_search_text(world: &World, id: &Uuid) -> String {
+/// The filter finds a resident of a roster by one of the names the cache
+/// has (`NameFilter::finds_name`).
+pub(super) fn finds_resident(world: &World, id: &Uuid, filter: &NameFilter) -> bool {
     let names = &world.social.avatar_names;
-    match names.get_in(NameScope::Roster, id) {
-        Some(n) => format!("{}\n{}", name_search_text(n), n.complete(&names.options)),
-        None => world.social.name_in(NameScope::Roster, id),
-    }
+    names
+        .get_in(NameScope::Roster, id)
+        .is_some_and(|n| filter.finds_name(n, &names.options))
 }
 
 /// The rows of the list: filtered on the name or the title, on the online
 /// members or a role, sorted on a column (then by name). `names` gives the
-/// name shown, `search` the names the filter also reads
-/// (`resident_search_text`): Firestorm's filter matches the complete name
-/// (`getCompleteName` in LLPanelGroupMembersSubTab::updateMembers,
-/// FIRE-11350), the Second Life viewer's and Alchemy's the account name, so
-/// a member is found by either, whatever the list shows.
+/// name shown, `search` whether the filter finds one of the resident's other
+/// names (`finds_resident`): Firestorm's filter matches the complete name
+/// (`getCompleteName` in LLPanelGroupMembersSubTab::updateMembers and
+/// onNameCache, FIRE-11350, indra/newview/llpanelgrouproles.cpp), the Second
+/// Life viewer's and Alchemy's the account name, so a member is found by
+/// either, whatever the list shows.
 pub fn rows(
     v: &View,
     names: &dyn Fn(&Uuid) -> String,
-    search: &dyn Fn(&Uuid) -> String,
+    search: &dyn Fn(&Uuid, &NameFilter) -> bool,
     filter: &str,
     show: Show,
     sort: Sort,
@@ -223,7 +263,7 @@ pub fn rows(
     let Some(d) = v.data else {
         return Vec::new();
     };
-    let filter = filter.trim().to_lowercase();
+    let filter = NameFilter::new(filter);
     let mut rows: Vec<(&GroupMember, String)> = d
         .members
         .values()
@@ -233,12 +273,7 @@ pub fn rows(
             Show::Role(r) => d.member_roles.get(&m.id).is_some_and(|roles| roles.contains(&r)),
         })
         .map(|m| (m, names(&m.id)))
-        .filter(|(m, name)| {
-            filter.is_empty()
-                || name.to_lowercase().contains(&filter)
-                || m.title.to_lowercase().contains(&filter)
-                || search(&m.id).to_lowercase().contains(&filter)
-        })
+        .filter(|(m, name)| filter.is_empty() || filter.finds(name) || filter.finds(&m.title) || search(&m.id, &filter))
         .collect();
     rows.sort_by(|(a, an), (b, bn)| {
         let by_name = crate::natural_order::cmp(an, bn);
@@ -273,7 +308,7 @@ fn refresh_rows(st: &mut MembersState, c: &mut Ctx, v: &View, now: f64, show: Sh
     st.rows = rows(
         v,
         &|id| world.social.display_name_in(NameScope::Roster, id),
-        &|id| resident_search_text(world, id),
+        &|id, filter| finds_resident(world, id, filter),
         &st.filter,
         show,
         sort,

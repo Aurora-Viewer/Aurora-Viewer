@@ -139,21 +139,22 @@ pub enum BanSort {
 /// llpanelgrouproles.cpp), sorted by name, or by the date banned with the
 /// latest first; `reversed` turns the order round, as a second click on a
 /// heading does in both viewers. `names` gives the name shown, `search`
-/// the names the filter also reads (`members::resident_search_text`): the
-/// column of both viewers shows the complete name (`short_names` false on
-/// `ban_list`), so an account name is found there.
+/// whether the filter finds one of the resident's other names
+/// (`members::finds_resident`): the column of both viewers shows the
+/// complete name (`short_names` false on `ban_list`), so an account name is
+/// found there.
 pub(super) fn ban_rows(
     list: &[(Uuid, f64)],
     names: &dyn Fn(&Uuid) -> String,
-    search: &dyn Fn(&Uuid) -> String,
+    search: &dyn Fn(&Uuid, &members::NameFilter) -> bool,
     filter: &str,
     sort: BanSort,
     reversed: bool,
 ) -> Vec<(Uuid, f64, String)> {
-    let filter = filter.trim().to_lowercase();
+    let filter = members::NameFilter::new(filter);
     let mut rows: Vec<(Uuid, f64, String)> = list
         .iter()
-        .filter(|(id, _)| filter.is_empty() || names(id).to_lowercase().contains(&filter) || search(id).to_lowercase().contains(&filter))
+        .filter(|(id, _)| filter.is_empty() || filter.finds(&names(id)) || search(id, &filter))
         .map(|(id, date)| (*id, *date, names(id)))
         .collect();
     rows.sort_by(|(a, ad, an), (b, bd, bn)| {
@@ -1346,7 +1347,7 @@ fn bans(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, d: &Grou
         st.admin.bans_rows = ban_rows(
             list,
             &|id| world.social.display_name_in(NameScope::Roster, id),
-            &|id| members::resident_search_text(world, id),
+            &|id, filter| members::finds_resident(world, id, filter),
             &st.admin.bans_filter,
             st.admin.bans_sort,
             st.admin.bans_reversed,
