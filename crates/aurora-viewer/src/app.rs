@@ -2275,7 +2275,7 @@ fn restore_suppressed_sounds(
         }
         suppressed.remove(&id);
         // Restore the radius even when the sound manager rejects a stale one-shot.
-        sounds.apply_object_sound_at(engine, id, o.sound, o.sound_asked.unwrap_or(now));
+        sounds.apply_restored_sound_at(engine, id, o.sound, o.sound_asked.unwrap_or(now), o.sound_asked_by_packet);
     }
 }
 
@@ -5769,6 +5769,7 @@ impl App {
                     && let Some(o) = self.world.objects.get_mut_untracked(idx)
                 {
                     o.sound_asked = Some(packet_asked);
+                    o.sound_asked_by_packet = true;
                     o.sound.id = sound;
                     o.sound.gain = gain;
                     o.sound.flags = flags;
@@ -7559,9 +7560,13 @@ impl App {
                         );
                     }
                 } else if self.sound_blocks.1.remove(&o.full_id) {
-                    self.scene
-                        .sounds
-                        .apply_object_sound_at(engine, o.full_id, o.sound, o.sound_asked.unwrap_or(now));
+                    self.scene.sounds.apply_restored_sound_at(
+                        engine,
+                        o.full_id,
+                        o.sound,
+                        o.sound_asked.unwrap_or(now),
+                        o.sound_asked_by_packet,
+                    );
                 }
             }
         }

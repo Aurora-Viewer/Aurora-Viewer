@@ -197,6 +197,15 @@ struct Source {
     asked_by_packet: bool,
     /// Whether the queued successor's `queued_since` came from a packet.
     queued_by_packet: bool,
+    /// A nil arrived while a successor was queued: its next snapshot is
+    /// a fresh ask (updates `queued_since`), unlike the predecessor's
+    /// own `invalidated`, which describes the current request only.
+    queued_invalidated: bool,
+    /// The current logical request has actually played (across a
+    /// suspension and a rejected restart): its queued successor waits
+    /// behind a played predecessor, so it keeps a fresh patience when
+    /// the predecessor's restart expires.
+    played: bool,
     /// A nil snapshot ended this request's identity while its playback
     /// continues: the next non-nil snapshot is a fresh request (its own
     /// ask, reached through the replacement path), not a gain-only
@@ -312,6 +321,8 @@ fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant, carry_
             s.asked = since;
             s.asked_by_packet = carry_ask && queued_by_packet;
             s.request_asked = queued_since.unwrap_or(since);
+            s.queued_invalidated = false;
+            s.played = false;
             // `invalidated` survives promotion (a nil during the
             // predecessor): the successor's own snapshot identity is
             // its queueing ask, compared at the playing match
@@ -645,7 +656,7 @@ impl SoundManager {
         asked: Instant,
         new_request: bool,
     ) {
-        self.attach_at(engine, object, sound, gain, flags, asked, new_request, Instant::now());
+        self.attach_at_replay(engine, object, sound, gain, flags, asked, new_request, false, Instant::now());
     }
 
     fn attach_at(
@@ -657,6 +668,26 @@ impl SoundManager {
         flags: u8,
         asked: Instant,
         new_request: bool,
+        now: Instant,
+    ) {
+        self.attach_at_replay(engine, object, sound, gain, flags, asked, new_request, false, now);
+    }
+
+    /// `replayed_packet`: a deferred restore replays a suppressed
+    /// packet's own recorded ask, so a pending packet-created source
+    /// refreshes to it (a newer packet asked while blocked) instead of
+    /// expiring on the first packet's deadline. Ordinary snapshots
+    /// (arrival stamps) never refresh a packet deadline.
+    fn attach_at_replay(
+        &mut self,
+        engine: Option<&AudioEngine>,
+        object: Uuid,
+        sound: Uuid,
+        gain: f32,
+        flags: u8,
+        asked: Instant,
+        new_request: bool,
+        replayed_packet: bool,
         now: Instant,
     ) {
         let gain = if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 0.0 };
@@ -683,6 +714,9 @@ impl SoundManager {
                 // gain-only re-apply of the still-playing sound either
                 s.asked_by_packet = false;
                 s.invalidated = true;
+                if s.queued.is_some() {
+                    s.queued_invalidated = true;
+                }
             }
             return;
         }
@@ -722,7 +756,7 @@ impl SoundManager {
             // after its packet, and must not extend it. A snapshot-stamped
             // ask may still refresh to a later stored ask (a blocked
             // packet's restore replays its recorded ask).
-            if asked > s.asked && !s.asked_by_packet && !(s.queued == Some(sound) && s.queued_since == Some(asked)) {
+            if asked > s.asked && (!s.asked_by_packet || replayed_packet) && !(s.queued == Some(sound) && s.queued_since == Some(asked)) {
                 s.asked = asked;
                 s.pending = Some(asked);
             }
@@ -786,6 +820,8 @@ impl SoundManager {
             asked_by_packet: new_request,
             invalidated: false,
             request_asked: asked,
+            queued_invalidated: false,
+            played: false,
             queued: None,
             queued_since: None,
             queued_by_packet: false,
@@ -813,13 +849,17 @@ impl SoundManager {
         if queue && (s.playing.is_some_and(|p| p.length.is_some()) || (s.pending.is_some() && s.flags & FLAG_LOOP == 0)) {
             // an unchanged snapshot repeating an already-queued packet
             // successor keeps the packet ask (the arrival snapshot is
-            // stamped when the object arrives, possibly long after):
-            // after a nil, a fresh ask still updates it
-            let queued_repeat = !new_request && !s.invalidated && s.queued == Some(sound) && s.queued_by_packet;
+            // stamped when the object arrives, possibly long after),
+            // but only while its flags are the queued ones: a flags
+            // change is a fresh ask the store stamped at the change.
+            // A nil that arrived while this successor was queued also
+            // makes the next snapshot fresh (`queued_invalidated`).
+            let queued_repeat = !new_request && !s.queued_invalidated && s.queued == Some(sound) && s.queued_by_packet && s.flags == flags;
             s.queued = Some(sound);
             if !queued_repeat {
                 s.queued_since = Some(asked);
                 s.queued_by_packet = new_request;
+                s.queued_invalidated = false;
             }
             // queueing the current sound again spends its invalidation
             // (the fresh request is the queued successor); queueing a
@@ -843,11 +883,13 @@ impl SoundManager {
         s.queued = None;
         s.queued_since = None;
         s.queued_by_packet = false;
+        s.queued_invalidated = false;
         s.pending = Some(asked);
         s.asked = asked;
         s.asked_by_packet = new_request;
         s.invalidated = false;
         s.request_asked = asked;
+        s.played = false;
         // a new request replaces any suspended playback's identity and
         // gets its own missing-object patience; a stop of the previous
         // playback that the queue dropped still gates this source's
@@ -1340,6 +1382,7 @@ impl SoundManager {
                             s.queued = None;
                             s.queued_since = None;
                             s.queued_by_packet = false;
+                            s.queued_invalidated = false;
                         }
                         continue;
                     }
@@ -1388,7 +1431,7 @@ impl SoundManager {
                 // missing object) gives its successor a fresh patience,
                 // as a queued sound waits for its turn; one that never
                 // played keeps the successor on its own ask
-                let predecessor_played = s.suspended_voice.is_some();
+                let predecessor_played = s.played;
                 s.suspended_voice = None;
                 s.retired_voices.clear();
                 promote_queued(world, id, s, now, !predecessor_played);
@@ -1416,6 +1459,7 @@ impl SoundManager {
                     s.queued = None;
                     s.queued_since = None;
                     s.queued_by_packet = false;
+                    s.queued_invalidated = false;
                 }
                 continue;
             }
@@ -1645,7 +1689,7 @@ impl SoundManager {
                             && let Some(s) = self.sources.get_mut(&key)
                         {
                             s.pending = None;
-                            let predecessor_played = s.suspended_voice.is_some();
+                            let predecessor_played = s.played;
                             s.suspended_voice = None;
                             s.retired_voices.clear();
                             promote_queued(world, &key, s, now, !predecessor_played);
@@ -1803,12 +1847,14 @@ impl SoundManager {
                 s.queued = None;
                 s.queued_since = None;
                 s.queued_by_packet = false;
+                s.queued_invalidated = false;
                 s.suspended_voice = None;
                 s.retired_voices.clear();
                 // the stopped playback ends the identity the flags describe
                 s.invalidated = false;
                 s.asked_by_packet = false;
                 s.request_asked = s.asked;
+                s.played = false;
             } else if s.playing.is_none()
                 && (s.suspended_voice.is_some_and(|v| ids.contains(&v)) || s.retired_voices.iter().any(|r| ids.contains(r)))
             {
@@ -1819,11 +1865,13 @@ impl SoundManager {
                 s.queued = None;
                 s.queued_since = None;
                 s.queued_by_packet = false;
+                s.queued_invalidated = false;
                 s.suspended_voice = None;
                 s.retired_voices.clear();
                 s.invalidated = false;
                 s.asked_by_packet = false;
                 s.request_asked = s.asked;
+                s.played = false;
             }
         }
         self.triggered.retain(|t| {
@@ -1911,6 +1959,7 @@ impl SoundManager {
                 if started {
                     s.pending = None;
                     s.stopped_voice = None;
+                    s.played = true;
                     // the resumed rendition retires the suspended voice
                     // ID: its older explorer rows still stop this playback
                     if let Some(old) = s.suspended_voice.take() {
@@ -1948,6 +1997,32 @@ impl SoundManager {
     pub fn apply_object_sound_at(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: AttachedSound, asked: Instant) {
         self.set_radius(object, sound.radius);
         self.attach_at(engine, object, sound.id, sound.gain, sound.flags, asked, false, Instant::now());
+    }
+
+    /// A deferred restore replaying a suppressed sound whose stored
+    /// ask came from a packet (`replayed_packet`): the pending source
+    /// refreshes its deadline to that ask, as a newer packet asked
+    /// while blocked is a newer request.
+    pub fn apply_restored_sound_at(
+        &mut self,
+        engine: Option<&AudioEngine>,
+        object: Uuid,
+        sound: AttachedSound,
+        asked: Instant,
+        replayed_packet: bool,
+    ) {
+        self.set_radius(object, sound.radius);
+        self.attach_at_replay(
+            engine,
+            object,
+            sound.id,
+            sound.gain,
+            sound.flags,
+            asked,
+            false,
+            replayed_packet,
+            Instant::now(),
+        );
     }
 
     /// The world sounds playing at a place, nearest first, as the last
@@ -2808,6 +2883,183 @@ mod tests {
         world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
         sounds.update(None, &world, &listener, t0 + Duration::from_secs(16));
         assert_eq!(sounds.voices(), 0, "the successor is refused past its packet deadline");
+    }
+
+    /// The queued packet ask is preserved only under the flags it was
+    /// queued with: a flags-only snapshot change is a fresh ask, so
+    /// the successor runs on the later stamp, not the packet's.
+    #[test]
+    fn a_queued_packet_keeps_its_ask_only_under_its_own_flags() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        let first = Uuid::from_u128(61);
+        let second = Uuid::from_u128(62);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(first, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.insert(second, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let t0 = Instant::now();
+        sounds.attach_at(None, child, first, 0.6, 0, t0, true, t0);
+        sounds.attach_at(None, child, second, 0.6, FLAG_QUEUE, t0, true, t0);
+        assert_eq!(sounds.sources[&child].queued_since, Some(t0));
+        // same sound, flags changed (QUEUE | SYNC_MASTER): a fresh ask
+        sounds.attach_at(None, child, second, 0.6, FLAG_QUEUE | 2, t0 + Duration::from_secs(10), false, t0);
+        assert_eq!(
+            sounds.sources[&child].queued_since,
+            Some(t0 + Duration::from_secs(10)),
+            "changed flags use the fresh ask"
+        );
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, t0 + Duration::from_secs(17));
+        assert!(
+            sounds.sources[&child].playing.is_some() && sounds.sources[&child].sound == second,
+            "placed inside the fresh ask's patience, the successor plays"
+        );
+    }
+
+    /// A nil that invalidated the predecessor does not poison the
+    /// queued successor queued after it: its arrival snapshot still
+    /// preserves its packet ask, so promotion after the unplayed
+    /// predecessor carries the packet deadline and refuses it late.
+    #[test]
+    fn a_queued_packet_keeps_its_ask_after_a_predecessor_nil() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        let first = Uuid::from_u128(63);
+        let second = Uuid::from_u128(64);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(first, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.insert(second, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let t0 = Instant::now();
+        sounds.attach_at(None, child, first, 0.6, 0, t0, true, t0);
+        sounds.attach_at(None, child, Uuid::nil(), 0.0, 0, t0, false, t0);
+        sounds.attach_at(None, child, second, 0.6, FLAG_QUEUE, t0, true, t0);
+        sounds.attach_at(None, child, second, 0.6, FLAG_QUEUE, t0 + Duration::from_secs(10), false, t0);
+        assert_eq!(
+            sounds.sources[&child].queued_since,
+            Some(t0),
+            "the successor's packet ask survives its arrival snapshot"
+        );
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, t0 + Duration::from_secs(16));
+        assert_eq!(sounds.voices(), 0, "refused past its own packet deadline");
+    }
+
+    /// A deferred restore replaying a suppressed packet's ask refreshes
+    /// a pending packet-created source to that newer packet's deadline
+    /// (the packet asked while blocked is a newer request).
+    #[test]
+    fn a_restored_suppressed_packet_refreshes_its_deadline() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        let asset = Uuid::from_u128(65);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let t0 = Instant::now();
+        sounds.attach_at(None, child, asset, 0.6, 0, t0, true, t0);
+        sounds.update(None, &world, &listener, t0);
+        assert!(sounds.sources[&child].pending.is_some(), "pending from the first packet");
+        // a second packet was suppressed at t0+10; its restore replays it
+        sounds.apply_restored_sound_at(
+            None,
+            child,
+            AttachedSound {
+                id: asset,
+                gain: 0.6,
+                flags: 0,
+                radius: 0.0,
+            },
+            t0 + Duration::from_secs(10),
+            true,
+        );
+        assert_eq!(
+            sounds.sources[&child].asked,
+            t0 + Duration::from_secs(10),
+            "the deadline refreshes to the suppressed packet's ask"
+        );
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, t0 + Duration::from_secs(16));
+        assert!(
+            sounds.sources[&child].playing.is_some(),
+            "placed inside the second packet's patience"
+        );
+    }
+
+    /// A predecessor that played, resumed, and had its resumed voice
+    /// rejected by the mixer still counts as played at expiry: its
+    /// queued successor gets fresh patience instead of carrying its
+    /// import ask into refusal.
+    #[test]
+    fn a_successor_keeps_fresh_patience_after_a_rejected_resume() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let first = Uuid::from_u128(66);
+        let second = Uuid::from_u128(67);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(first, SoundClip::from_pcm(&[0.0; 48000], 1, 48_000));
+        sounds.insert(second, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let t0 = Instant::now();
+        sounds.attach_at(None, child, first, 0.6, 0, t0, true, t0);
+        sounds.update(None, &world, &listener, t0);
+        assert!(sounds.sources[&child].playing.is_some(), "the predecessor plays");
+        sounds.attach_at(None, child, second, 0.6, FLAG_QUEUE, t0, true, t0);
+        let (handle, update) = kill(&mut world, crate::demo::hud::CHILD);
+        sounds.update(None, &world, &listener, t0 + Duration::from_millis(10));
+        assert!(sounds.sources[&child].pending.is_some(), "suspended by the missing object");
+        world.objects.upsert(handle, update);
+        sounds.update(None, &world, &listener, t0 + Duration::from_millis(20));
+        let resumed = sounds.sources[&child].playing.expect("resumed").voice;
+        // the mixer rejects the resumed voice: pending again, same ask
+        sounds.reconcile_dropped(&[resumed], t0 + Duration::from_millis(20));
+        assert!(sounds.sources[&child].playing.is_none() && sounds.sources[&child].pending.is_some());
+        // placed again past the predecessor's deadline: its successor
+        // gets fresh patience (the predecessor did play)
+        sounds.update(None, &world, &listener, t0 + Duration::from_secs(16));
+        let s = &sounds.sources[&child];
+        assert!(
+            s.playing.is_some() && s.sound == second,
+            "the successor starts fresh after a played predecessor"
+        );
     }
 
     /// Queueing a different sound behind a nil-invalidated playback
