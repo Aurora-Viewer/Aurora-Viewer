@@ -839,7 +839,8 @@ fn popup_at_dyn(
         .open_bool(open)
         .show(noted(&mut *body));
     // egui lists a popup open by a flag of its own nowhere (`Popup::is_any_open`)
-    if *open && id != super::command_search::popup_id() {
+    // in the viewer's own window only: a window outside has no palette
+    if *open && id != super::command_search::popup_id() && ctx.viewport_id() == egui::ViewportId::ROOT {
         let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
         ctx.data_mut(|d| d.insert_temp(menu_open_id(), now));
     }
@@ -2592,8 +2593,8 @@ mod tests {
         assert!(!menu_open_recently(&ctx));
         frame(true);
         assert!(menu_open_recently(&ctx));
-        frame(false);
-        assert!(menu_open_recently(&ctx), "keys come before the frame that draws it closed");
+        assert!(menu_open_recently(&ctx), "until the next frame is drawn");
+        // closed by a click in that frame: shut for the next key
         frame(false);
         assert!(!menu_open_recently(&ctx));
     }

@@ -48,17 +48,18 @@ pub(crate) struct CommandSearch {
     closed_frame: Option<u64>,
 }
 
-/// Whether a choice that closed the palette gives the keyboard back to
-/// where it was opened from, as Escape does (`dismiss`): a command or a
-/// preset that acts in place does; Preferences, Teleport and Show on Map
+/// Whether the palette, closed in this frame, gives the keyboard back to
+/// where it was opened from, as Escape does (`dismiss`): a row chosen with
+/// the pointer or Enter does, whatever it ran (a menu command, a window's
+/// or a status's check, a preset); Preferences, Teleport and Show on Map
 /// open their own window or question, which keeps it; a click outside
-/// (no choice) leaves the focus where it clicked.
-fn restores_focus(bar: &BarAction, action: Option<&Action>) -> bool {
-    match action {
-        Some(Action::Preferences(..) | Action::Teleport { .. } | Action::ShowOnMap(_)) => false,
-        Some(Action::Environment(_)) => true,
-        None => !matches!(bar, BarAction::None),
-    }
+/// leaves the focus where it clicked.
+fn restores_focus(clicked_outside: bool, action: Option<&Action>) -> bool {
+    !clicked_outside
+        && !matches!(
+            action,
+            Some(Action::Preferences(..) | Action::Teleport { .. } | Action::ShowOnMap(_))
+        )
 }
 
 impl CommandSearch {
@@ -73,6 +74,8 @@ impl CommandSearch {
         } else {
             self.previous_focus = ctx.memory(|m| m.focused());
             self.chat_bar = chat_bar;
+            // a dismissal not drawn yet does not take the keyboard from it
+            self.refocus_chat = false;
             self.open = true;
         }
     }
@@ -101,6 +104,9 @@ impl CommandSearch {
     /// Closes it and gives the keyboard back to where it was opened from:
     /// Escape, its key again, or the viewer's window losing the focus.
     pub(crate) fn dismiss(&mut self, ctx: &egui::Context) {
+        if !self.open {
+            return;
+        }
         let chat_bar = self.chat_bar;
         if let Some(id) = self.previous_focus.take() {
             ctx.memory_mut(|m| m.request_focus(id));
@@ -122,6 +128,11 @@ impl CommandSearch {
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width());
         let pos = egui::pos2(screen.center().x - width / 2.0, screen.top() + 72.0);
+        // the click that closes it from outside (`PopupCloseBehavior::
+        // CloseOnClickOutside`), told from a row's, by last frame's place
+        let rect = ctx.read_response(popup_id()).map(|r| r.rect);
+        let click = ctx.input(|i| if i.pointer.any_click() { i.pointer.interact_pos() } else { None });
+        let clicked_outside = click.is_some_and(|pos| rect.is_none_or(|rect| !rect.contains(pos)));
         menu::popup_at(ctx, popup_id(), pos, &mut self.open, p, |ui| {
             ui.set_min_width(width);
             menu::searchable_with_prompt(ui, p, tr!("command-search-title"), true, |ui| {
@@ -137,7 +148,7 @@ impl CommandSearch {
         });
         if !self.open {
             let previous = self.previous_focus.take();
-            if restores_focus(&bar, action.as_ref()) {
+            if restores_focus(clicked_outside, action.as_ref()) {
                 if let Some(id) = previous {
                     ctx.memory_mut(|m| m.request_focus(id));
                 }
@@ -261,24 +272,25 @@ fn saved_places(ui: &mut egui::Ui, p: &Palette, sources: &Sources<'_>, action: &
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, BarAction, restores_focus};
+    use super::{Action, restores_focus};
     use crate::ui::options::Page;
 
     #[test]
     fn a_choice_that_acts_in_place_gives_the_keyboard_back() {
         let preset = Action::Environment(crate::ui::environment::EnvAction::Shared);
-        assert!(restores_focus(&BarAction::None, Some(&preset)));
-        assert!(restores_focus(&BarAction::ToggleFly, None));
+        assert!(restores_focus(false, Some(&preset)));
+        // a menu command or a window's check row: no action of the palette's
+        assert!(restores_focus(false, None));
         // their own window or question keeps it
-        assert!(!restores_focus(&BarAction::None, Some(&Action::Preferences(Page::Graphics, 0))));
-        assert!(!restores_focus(&BarAction::None, Some(&Action::ShowOnMap(uuid::Uuid::nil()))));
+        assert!(!restores_focus(false, Some(&Action::Preferences(Page::Graphics, 0))));
+        assert!(!restores_focus(false, Some(&Action::ShowOnMap(uuid::Uuid::nil()))));
         let teleport = Action::Teleport {
             asset: uuid::Uuid::nil(),
             name: String::new(),
         };
-        assert!(!restores_focus(&BarAction::None, Some(&teleport)));
+        assert!(!restores_focus(false, Some(&teleport)));
         // a click outside: where it clicked
-        assert!(!restores_focus(&BarAction::None, None));
+        assert!(!restores_focus(true, None));
     }
 
     #[test]
@@ -292,5 +304,14 @@ mod tests {
         search.toggle(&ctx, false);
         search.dismiss(&ctx);
         assert!(!search.take_chat_refocus(), "opened elsewhere");
+        // dismissed, then opened again before a frame is drawn
+        search.toggle(&ctx, true);
+        search.dismiss(&ctx);
+        search.toggle(&ctx, false);
+        assert!(!search.take_chat_refocus(), "the palette open again keeps the keyboard");
+        // the viewer's window losing the focus with nothing open
+        search.dismiss(&ctx);
+        search.dismiss(&ctx);
+        assert!(!search.take_chat_refocus());
     }
 }

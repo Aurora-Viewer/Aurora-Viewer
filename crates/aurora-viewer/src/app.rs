@@ -22353,9 +22353,11 @@ impl App {
                     }
                     a.command_search = action;
                 }
-                // the chat bar it was opened from ("Shown when typing" puts
-                // it away while it has no keyboard) takes the keyboard back
-                if self.command_search.take_chat_refocus() {
+                // the chat bar it was opened from, which "Shown when typing"
+                // puts away while it has no keyboard, takes the keyboard back
+                // itself (a bar always shown has it back by its id, caret
+                // kept: `focus_request` moves it to the end)
+                if self.command_search.take_chat_refocus() && self.chat_ui.bar_mode == crate::settings::ChatBar::WhenTyping {
                     self.chat_ui.focus_request = true;
                 }
                 // AURORA_DEMO_BARS: the mockup's voice (connected; talking
@@ -29576,8 +29578,14 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(false) => {
                 // back where it was opened from, as Escape leaves it: egui
-                // keeps the focus while the window is away
-                self.command_search.dismiss(&self.egui_ctx);
+                // keeps the focus while the window is away; left open with
+                // the interface hidden (`command_search_input`), no focus to
+                // give back until it shows again
+                if self.windows_drawn() {
+                    self.command_search.dismiss(&self.egui_ctx);
+                } else {
+                    self.command_search.close();
+                }
                 if !from_outside {
                     self.own_modifiers = ModifiersState::empty();
                 }
