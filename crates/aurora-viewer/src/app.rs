@@ -21852,6 +21852,23 @@ impl App {
                 // the interface)
                 let tg = crate::frame_profile::step("tags_before", t);
                 let classic_tags = self.classic_name_tags();
+                // AURORA_NAME_TAG_OFFSET / _SIZE: the setting for this run, without saving it
+                self.scene.name_tag_offset = crate::demo::tags::tag_offset().unwrap_or(self.settings.name_tag_offset);
+                self.plates.size = crate::demo::tags::tag_size().unwrap_or(self.settings.name_tag_size) / 100.0;
+                // AURORA_PLATE_STYLE: the plates' look for this run, without saving it
+                self.plates.style = crate::demo::tags::plate_style().unwrap_or(self.settings.plate_style);
+                {
+                    let s = &self.settings;
+                    let plates = &mut self.plates;
+                    plates.style_friends = s.plate_style_friends;
+                    plates.badges = s.plate_badges;
+                    plates.full_distance = s.plate_full_distance;
+                    plates.compact_distance = s.plate_compact_distance;
+                    plates.max_full = s.plate_max_full as usize;
+                    plates.no_picture = !s.plate_picture;
+                    // AURORA_PLATE_OPTIONS: these for this run, without saving them
+                    crate::demo::tags::apply_plate_options(plates);
+                }
                 // AURORA_DEMO_FRIEND_PLATES=1: the setting for this run, without saving it
                 self.plates.friends_only_full =
                     self.settings.plates_friends_only_full || (self.demo && std::env::var_os("AURORA_DEMO_FRIEND_PLATES").is_some());
@@ -25764,7 +25781,7 @@ impl ApplicationHandler for App {
                 if value.split(':').nth(1) == Some("animations-sync") {
                     self.settings.synchronize_animations = true;
                 }
-                if value == "avatars/1:group-titles" {
+                if value == "avatars/0:group-titles" {
                     self.settings.group_titles = crate::world::names::GroupTitles::AllExceptMine;
                 }
                 if value == "inventory:recent-period" {

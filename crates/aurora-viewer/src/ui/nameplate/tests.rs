@@ -1486,3 +1486,294 @@ fn the_distance_follows_the_name_on_every_level_and_colors_it() {
     });
     assert!(!galley_colors(set).contains(&p.success));
 }
+
+#[test]
+fn plate_styles_pick_their_levels() {
+    use crate::settings::PlateStyle;
+    for level in [Level::Full, Level::Compact, Level::Far] {
+        assert_eq!(styled_level(PlateStyle::Plates, level), level);
+    }
+    assert_eq!(styled_level(PlateStyle::Icon, Level::Full), Level::Icon);
+    assert_eq!(styled_level(PlateStyle::Icon, Level::Compact), Level::Icon);
+    // icon only keeps its picture however far; name only ends in the far pill
+    assert_eq!(styled_level(PlateStyle::Icon, Level::Far), Level::Icon);
+    assert_eq!(styled_level(PlateStyle::Name, Level::Full), Level::Name);
+    assert_eq!(styled_level(PlateStyle::Name, Level::Compact), Level::Name);
+    assert_eq!(styled_level(PlateStyle::Name, Level::Far), Level::Far);
+    // hovering shows the complete plate, only with "Expand a plate on hover"
+    assert_eq!(hover_level(Level::Icon, true, true), Level::Full);
+    assert_eq!(hover_level(Level::Name, true, true), Level::Full);
+    assert_eq!(hover_level(Level::Icon, true, false), Level::Icon);
+}
+
+#[test]
+fn a_far_icon_keeps_its_picture_dimmed() {
+    use crate::settings::PlateStyle;
+    let ctx = egui::Context::default();
+    let mut plates = Plates {
+        style: PlateStyle::Icon,
+        ..Plates::default()
+    };
+    let icon = Metrics::of(Level::Icon, SCALE).height;
+    let id = Uuid::from_u128(1);
+    // (two frames: the dimming eases in over `LEVEL_EASE`)
+    let at = |plates: &mut Plates, distance: f32, now: f64| -> (f32, bool, f32) {
+        let tags = [tag(1, distance, content())];
+        frame(&ctx, plates, &tags, now);
+        let (rects, _) = frame(&ctx, plates, &tags, now + 1.0);
+        let e = &plates.entries[&id];
+        (rects[0].1.height(), e.far, e.dim)
+    };
+    // near: the icon, bright
+    assert_eq!(at(&mut plates, 20.0, 1.0), (icon, false, 0.0));
+    // past the compact distance: still the icon, dimmed
+    assert_eq!(at(&mut plates, 60.0, 5.0), (icon, true, 1.0));
+    // coming back, it brightens past the margin only, as the others change level
+    assert_eq!(at(&mut plates, COMPACT_DISTANCE, 9.0), (icon, true, 1.0));
+    assert_eq!(at(&mut plates, COMPACT_DISTANCE - LEVEL_MARGIN - 0.1, 13.0), (icon, false, 0.0));
+    // the pointer on a far icon brings it back to full brightness
+    plates.hovered = Some(id);
+    assert_eq!(at(&mut plates, 60.0, 17.0), (icon, true, 0.0));
+    // name only is still the far pill out there, never dimmed
+    let mut name = Plates {
+        style: PlateStyle::Name,
+        ..Plates::default()
+    };
+    let far = Metrics::of(Level::Far, SCALE).height;
+    assert_eq!(at(&mut name, 60.0, 1.0), (far, false, 0.0));
+}
+
+#[test]
+fn icon_and_name_plates_keep_every_badge() {
+    use crate::world::contact_sets::Appearance;
+    use crate::world::contact_sets::appearance::SetIcon;
+    use crate::world::staff::Mark;
+    let mut c = content();
+    c.in_voice = true;
+    c.typing = true;
+    c.friend = true;
+    c.too_complex = true;
+    c.blocked = true;
+    c.mark = Some(Mark::Aurora);
+    let states = [Badge::Voice, Badge::Typing, Badge::Friend, Badge::TooComplex, Badge::Blocked];
+    // the name only plate carries the team's tag over its edge, as the others
+    assert_eq!(badges(Level::Name, &c).iter().collect::<Vec<_>>(), states);
+    assert_eq!(badges(Level::Compact, &c), badges(Level::Name, &c));
+    // the icon, too small for the tag, shows the mark after the microphone
+    let icon: Vec<_> = badges(Level::Icon, &c).iter().collect();
+    assert_eq!(icon[..2], [Badge::Voice, Badge::Staff(Mark::Aurora)]);
+    assert_eq!(icon[2..], states[1..]);
+    c.mark = Some(Mark::Linden);
+    c.in_voice = false;
+    assert_eq!(badges(Level::Icon, &c).iter().next(), Some(Badge::Staff(Mark::Linden)));
+    // every badge at once fits: the states, the mark, eight sets and "+n"
+    let set = |n: usize| SetIcon {
+        set: format!("Set {n}"),
+        icon: n % 4,
+        color: [1.0, 0.5, 0.0, 1.0],
+    };
+    let everything = Content {
+        appearance: std::sync::Arc::new(Appearance {
+            icons: (0..10).map(set).collect(),
+            ..Appearance::default()
+        }),
+        in_voice: true,
+        ..c.clone()
+    };
+    let b = badges(Level::Icon, &everything);
+    assert_eq!(b.len(), MAX_BADGES);
+    assert_eq!(b.iter().last(), Some(Badge::More(2)));
+    // a contact set's symbol stays where its marker lands
+    let with_set = Content {
+        appearance: std::sync::Arc::new(Appearance {
+            icons: vec![SetIcon {
+                set: "Friends".into(),
+                icon: 2,
+                color: [1.0, 0.5, 0.0, 1.0],
+            }],
+            ..Appearance::default()
+        }),
+        ..content()
+    };
+    for level in [Level::Icon, Level::Name] {
+        assert!(badges(level, &with_set).iter().any(|b| matches!(b, Badge::Contact { icon: 2, .. })));
+    }
+    assert_eq!(sub_lines(Level::Icon, &c), [None, None]);
+    // the name only plate keeps the group title, not the username
+    assert_eq!(sub_lines(Level::Name, &c), [Some(SubLine::Title("Loups du Nord")), None]);
+    c.title = None;
+    assert_eq!(sub_lines(Level::Name, &c), [None, None]);
+    c.blocked = false;
+    assert_eq!(status_dot(Level::Icon, &c), Some(Presence::Online));
+    assert_eq!(status_dot(Level::Name, &c), None);
+}
+
+#[test]
+fn icon_plate_is_a_circle_around_the_picture() {
+    let m = Metrics::of(Level::Icon, SCALE);
+    let l = layout(Level::Icon, &m, &TextSize::default(), 0);
+    assert_eq!(l.size.x, l.size.y);
+    let photo = l.photo.expect("the icon plate has its picture");
+    assert_eq!(photo.center, Pos2::new(l.size.x * 0.5, l.size.x * 0.5));
+    assert!(photo.radius < l.size.x * 0.5, "the border shows around the picture");
+    assert!(l.dot.is_some());
+    // a contact badge floats over the top edge, centered
+    let l = layout(Level::Icon, &m, &TextSize::default(), 1);
+    assert!(l.badges[0].top() < 0.0);
+    assert!((l.badges[0].center().x - l.size.x * 0.5).abs() < 0.01);
+}
+
+#[test]
+fn the_name_tag_size_scales_every_measure_of_a_plate() {
+    for level in [Level::Full, Level::Compact, Level::Far, Level::Icon, Level::Name] {
+        let (one, big) = (Metrics::of(level, SCALE), Metrics::of(level, SCALE * 1.5));
+        assert!((big.name_pt - one.name_pt * 1.5).abs() < 0.01, "{level:?}");
+        assert!((big.height - one.height * 1.5).abs() <= 2.0, "{level:?}: even heights round");
+        assert!((big.photo - one.photo * 1.5).abs() < 0.01, "{level:?}");
+    }
+}
+
+#[test]
+fn name_tag_size_and_height_are_bounded_like_the_legacy_viewer() {
+    use crate::settings::Settings;
+    let s = Settings::default();
+    assert_eq!((s.name_tag_size, s.name_tag_offset), (100.0, 0.0));
+    let s = Settings {
+        name_tag_size: 400.0,
+        name_tag_offset: -3.0,
+        ..Settings::default()
+    }
+    .sanitized();
+    // FSNameTagZOffsetCorrection's -5..5 tenths of a metre
+    assert_eq!((s.name_tag_size, s.name_tag_offset), (150.0, -0.5));
+    // snapped to the Legacy Viewer's tenths
+    let s = Settings {
+        name_tag_offset: 0.23,
+        ..Settings::default()
+    }
+    .sanitized();
+    assert!((s.name_tag_offset - 0.2).abs() < 1e-6);
+    let s = Settings {
+        name_tag_size: f32::NAN,
+        name_tag_offset: f32::INFINITY,
+        ..Settings::default()
+    }
+    .sanitized();
+    assert_eq!((s.name_tag_size, s.name_tag_offset), (100.0, 0.0));
+}
+
+#[test]
+fn the_badge_picker_hides_only_what_it_unticks() {
+    use crate::settings::PlateBadges;
+    use crate::world::contact_sets::Appearance;
+    use crate::world::contact_sets::appearance::SetIcon;
+    let c = Content {
+        in_voice: true,
+        typing: true,
+        friend: true,
+        too_complex: true,
+        blocked: true,
+        appearance: std::sync::Arc::new(Appearance {
+            icons: vec![SetIcon {
+                set: "Friends".into(),
+                icon: 2,
+                color: [1.0, 0.5, 0.0, 1.0],
+            }],
+            ..Appearance::default()
+        }),
+        ..content()
+    };
+    let all = badges_shown(Level::Full, &c, &PlateBadges::default());
+    assert_eq!(all, badges(Level::Full, &c), "every badge by default");
+    assert_eq!(all.len(), 6);
+    let none = PlateBadges {
+        voice: false,
+        friend: false,
+        complexity: false,
+        blocked: false,
+        contact_sets: false,
+        status_dot: false,
+    };
+    // the typing dots follow "Show typing in name tags", not the picker
+    let left = badges_shown(Level::Full, &c, &none);
+    assert_eq!(left.len(), 1);
+    assert!(left.iter().all(|b| b == Badge::Typing));
+    let no_voice = PlateBadges {
+        voice: false,
+        ..PlateBadges::default()
+    };
+    let b = badges_shown(Level::Compact, &c, &no_voice);
+    assert_eq!(b.len(), 5);
+    assert!(!b.iter().any(|b| b == Badge::Voice));
+    // the team's mark is not a choice
+    let staff = Content {
+        mark: Some(crate::world::staff::Mark::Aurora),
+        ..content()
+    };
+    assert!(
+        badges_shown(Level::Icon, &staff, &none)
+            .iter()
+            .any(|b| matches!(b, Badge::Staff(_)))
+    );
+}
+
+#[test]
+fn the_level_distances_and_the_crowd_limit_follow_preferences() {
+    // defaults are the constants
+    for d in [5.0, 15.0, 20.0, 40.0, 60.0] {
+        assert_eq!(level_within(d, None, FULL_DISTANCE, COMPACT_DISTANCE), level_for(d, None));
+    }
+    assert_eq!(level_within(10.0, None, 8.0, 20.0), Level::Compact);
+    assert_eq!(level_within(25.0, None, 8.0, 20.0), Level::Far);
+    assert_eq!(level_within(30.0, None, 30.0, 60.0), Level::Full);
+    // the margin still keeps a plate from flickering at the threshold
+    assert_eq!(level_within(9.0, Some(Level::Full), 8.0, 20.0), Level::Full);
+    assert_eq!(crowd_level_of(Level::Full, 2, false, 3), Level::Full);
+    assert_eq!(crowd_level_of(Level::Full, 3, false, 3), Level::Compact);
+    assert_eq!(
+        crowd_level_of(Level::Full, MAX_FULL, false, MAX_FULL),
+        crowd_level(Level::Full, MAX_FULL, false)
+    );
+}
+
+#[test]
+fn friends_can_have_a_plate_style_of_their_own() {
+    use crate::settings::PlateStyle;
+    let mut plates = Plates {
+        style: PlateStyle::Icon,
+        ..Plates::default()
+    };
+    let friend = Content { friend: true, ..content() };
+    assert_eq!(plates.style_of(&friend), PlateStyle::Icon, "same as the others by default");
+    plates.style_friends = Some(PlateStyle::Plates);
+    assert_eq!(plates.style_of(&friend), PlateStyle::Plates);
+    assert_eq!(plates.style_of(&content()), PlateStyle::Icon);
+}
+
+#[test]
+fn plate_distances_and_crowd_limit_are_bounded() {
+    use crate::settings::Settings;
+    let s = Settings::default();
+    assert_eq!(
+        (s.plate_full_distance, s.plate_compact_distance, s.plate_max_full),
+        (FULL_DISTANCE, COMPACT_DISTANCE, MAX_FULL as u32)
+    );
+    // the compact range never closes: at least the hysteresis on both ends
+    let s = Settings {
+        plate_full_distance: 30.0,
+        plate_compact_distance: 10.0,
+        plate_max_full: 0,
+        ..Settings::default()
+    }
+    .sanitized();
+    assert_eq!(s.plate_compact_distance, 30.0 + crate::settings::PLATE_COMPACT_MIN_SPAN);
+    assert_eq!(s.plate_max_full, 1);
+    let s = Settings {
+        plate_full_distance: f32::NAN,
+        plate_compact_distance: 999.0,
+        ..Settings::default()
+    }
+    .sanitized();
+    assert_eq!((s.plate_full_distance, s.plate_compact_distance), (FULL_DISTANCE, 128.0));
+    const { assert!(crate::settings::PLATE_COMPACT_MIN_SPAN >= 2.0 * LEVEL_MARGIN) };
+}

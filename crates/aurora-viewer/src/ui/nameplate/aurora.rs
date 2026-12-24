@@ -13,6 +13,13 @@ use std::f32::consts::{PI, TAU};
 
 /// Height of the curtains over the plate's height.
 const CURTAIN_HEIGHT: f32 = 1.05;
+/// The narrowest span, in plate heights, the curtains' folds are laid out
+/// over: about a full plate's width. A narrower plate (an icon only circle,
+/// a short name, a small size) shows the middle of that curtain instead of
+/// squeezing all its folds and rays into its width. It keeps the curtains'
+/// whole height: an icon only circle is as high as a full plate, and its
+/// aurora rises as high (the human's request of 2026-11-28).
+const CURTAIN_SPAN: f32 = 3.7;
 /// Share of their light that covers what is behind them; the rest is added
 /// to it (premultiplied with less alpha than color): the curtains glow over
 /// the night and still show over a bright sky.
@@ -67,8 +74,20 @@ pub fn border_color(p: &Palette, s: f32, t: f32) -> Color32 {
 
 /// The curtains behind a plate whose rectangle is `rect`, at `alpha`. Two
 /// layers: a bright green one, folded, with fine rays, and a fainter one
-/// higher up turning violet, slower, like the top of a real aurora.
+/// higher up turning violet, slower, like the top of a real aurora. Their
+/// folds fill `rect`'s width whatever it is: the profile banner and the
+/// click combo counter. A name plate takes `plate_curtains`.
 pub fn curtains(mesh: &mut Mesh, p: &Palette, rect: Rect, ppp: f32, t: f32, alpha: f32) {
+    curtains_over(mesh, p, rect, ppp, t, alpha, false);
+}
+
+/// `curtains` behind a name plate, kept in proportion when the plate is
+/// narrow (`CURTAIN_SPAN`).
+pub fn plate_curtains(mesh: &mut Mesh, p: &Palette, rect: Rect, ppp: f32, t: f32, alpha: f32) {
+    curtains_over(mesh, p, rect, ppp, t, alpha, true);
+}
+
+fn curtains_over(mesh: &mut Mesh, p: &Palette, rect: Rect, ppp: f32, t: f32, alpha: f32, plate: bool) {
     let r = rect.height() * 0.5;
     // the whole width of the plate, the foot following its round ends
     let (left, right) = (rect.left(), rect.right());
@@ -77,6 +96,9 @@ pub fn curtains(mesh: &mut Mesh, p: &Palette, rect: Rect, ppp: f32, t: f32, alph
         let off = (rect.left() + r - x).max(x - (rect.right() - r)).max(0.0);
         rect.center().y - (r * r - off * off).max(0.0).sqrt() + 1.0
     };
+    // where the folds are: along a span of at least `CURTAIN_SPAN` heights,
+    // centered, for a plate (a wide plate's is its own width)
+    let span = if plate { w.max(rect.height() * CURTAIN_SPAN) } else { w };
     let full = rect.height() * CURTAIN_HEIGHT;
     let columns = ((w * ppp / 3.0).ceil() as usize).clamp(8, 180);
     // only the very tips fade out
@@ -89,16 +111,18 @@ pub fn curtains(mesh: &mut Mesh, p: &Palette, rect: Rect, ppp: f32, t: f32, alph
         for i in 0..=columns {
             let u = i as f32 / columns as f32;
             let x = left + u * w;
+            // the edges fade by `u`, the pattern follows `v`
+            let v = 0.5 + (x - rect.center().x) / span;
             let ts = t * speed;
-            let fold = (u * 6.3 + 0.8 * ts + phase + 1.2 * (u * 2.7 - 0.45 * ts).sin()).sin();
+            let fold = (v * 6.3 + 0.8 * ts + phase + 1.2 * (v * 2.7 - 0.45 * ts).sin()).sin();
             // folds that brighten and dim, never quite dark
             let band = 0.3 + 0.7 * (0.5 + 0.5 * fold).powf(1.3);
-            let rays = 0.6 + 0.4 * (u * 38.0 + 1.9 * ts + 2.5 * (u * 11.0 + 0.6 * ts + phase).sin()).sin();
+            let rays = 0.6 + 0.4 * (v * 38.0 + 1.9 * ts + 2.5 * (v * 11.0 + 0.6 * ts + phase).sin()).sin();
             let fade = smooth(u / end) * smooth((1.0 - u) / end);
             let i = (band * rays).powf(0.8) * fade * bright * alpha;
-            let h = full * high * (0.55 + 0.45 * (0.5 + 0.5 * (u * 4.1 - 0.5 * ts + phase).sin())) * (0.7 + 0.3 * band);
+            let h = full * high * (0.55 + 0.45 * (0.5 + 0.5 * (v * 4.1 - 0.5 * ts + phase).sin())) * (0.7 + 0.3 * band);
             // the rays lean a little as the curtain sways
-            let lean = 0.12 * h * (u * 3.0 + 0.3 * ts + phase).sin();
+            let lean = 0.12 * h * (v * 3.0 + 0.3 * ts + phase).sin();
             let base = foot_y(x);
             mesh.colored_vertex(Pos2::new(x, base), light(foot, i, CURTAIN_COVER));
             mesh.colored_vertex(Pos2::new(x + lean * 0.3, base - 0.32 * h), light(middle, i * 0.8, CURTAIN_COVER));
@@ -283,6 +307,41 @@ mod tests {
         assert!(o.points.windows(2).all(|w| w[1].2 > w[0].2));
         // the straight edges are cut too: the colors flow along them
         assert!(o.points.iter().filter(|(pos, ..)| pos.y == 50.0).count() > 20);
+    }
+
+    #[test]
+    fn a_narrow_plate_keeps_the_curtains_height() {
+        let p = crate::theme::Theme::default().palette();
+        let top = |mesh: &Mesh| mesh.vertices.iter().map(|v| v.pos.y).fold(f32::MAX, f32::min);
+        // an icon only circle, 50 points across, and a full plate as high
+        let circle = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::splat(50.0));
+        let wide = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(250.0, 50.0));
+        // over a few moments the circle's curtains rise as high as the
+        // plate's: the same height, only the slice of the folds differs
+        let (mut icon_top, mut wide_top) = (f32::MAX, f32::MAX);
+        for i in 0..40 {
+            let t = i as f32 * 0.37;
+            let (mut a, mut b) = (Mesh::default(), Mesh::default());
+            plate_curtains(&mut a, &p, circle, 1.0, t, 1.0);
+            plate_curtains(&mut b, &p, wide, 1.0, t, 1.0);
+            assert!(a.is_valid());
+            icon_top = icon_top.min(top(&a));
+            wide_top = wide_top.min(top(&b));
+        }
+        let (icon_h, wide_h) = (50.0 - icon_top, 50.0 - wide_top);
+        assert!(icon_h > 0.9 * wide_h, "{icon_h} against {wide_h}");
+        // on a wide plate the plates' curtains are the banner's exactly
+        let mut mesh = Mesh::default();
+        plate_curtains(&mut mesh, &p, wide, 1.0, 3.0, 1.0);
+        let mut banner = Mesh::default();
+        curtains(&mut banner, &p, wide, 1.0, 3.0, 1.0);
+        assert_eq!(mesh.vertices, banner.vertices);
+        // the combo counter's narrow pill keeps its folds across its width
+        let counter = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(40.0, 18.0));
+        let (mut old, mut plate) = (Mesh::default(), Mesh::default());
+        curtains(&mut old, &p, counter, 1.0, 3.0, 1.0);
+        plate_curtains(&mut plate, &p, counter, 1.0, 3.0, 1.0);
+        assert_ne!(old.vertices, plate.vertices, "only plates are kept in proportion");
     }
 
     #[test]

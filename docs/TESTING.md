@@ -1704,7 +1704,7 @@ when unfocused") is ignored during a screenshot.
 
   `auto-ik-budget` exercises the saved control with no benchmark override:
   five at frame 600, zero at 900, twelve at 1100 and five at 1300. Combine
-  with `AURORA_DEMO_OPTIONS=avatars/3:cogs`, `AURORA_DEMO_CROWD=60`,
+  with `AURORA_DEMO_OPTIONS=avatars/2:cogs`, `AURORA_DEMO_CROWD=60`,
   `AURORA_DEMO_FEET=opaque`, `AURORA_PROFILE=1` and capture 700/1000/1200/1400
   in English and French. The control must be integral, enabled with Aurora
   placement, searchable and reset to five with the Avatars page. Calibration
@@ -5081,7 +5081,7 @@ correction-height limit.
 `steps-range-reach-front` uses a 0.9 m upper support: the saved correction
 limit starts at 0.4 m, then changes to 1 m at frame 900. Compare frames 850
 and 950, and inspect the live slider in Preferences › Aurora › Animations
-(`AURORA_DEMO_OPTIONS=avatars/3`). Feet and body must respect the limit;
+(`AURORA_DEMO_OPTIONS=avatars/2`). Feet and body must respect the limit;
 supports beyond it may remain out of reach. Ordinary modes use 0.4 m.
 `steps-rise-front-lift` must retain this height while either foot lifts and
 replants. An intentional crouch (normal downward control) must retain its
@@ -10642,7 +10642,7 @@ Viewer's upload window.
     with no page of their own. "Show again" stays greyed while nothing is
     dismissed; dismiss the driver warning on the login screen or skip an
     update first to see it bring the notice back.
-  - `group-titles` on `avatars/1`: reveals the group-title dropdown with
+  - `group-titles` on `avatars/0`: reveals the group-title dropdown with
     All except mine selected. The separate hide-own-title switch is absent;
     check None / Only mine / All except mine / All and the French labels.
   - `recent` on `inventory`: reveals "Recent tab shows" behind the Recent
@@ -16294,6 +16294,10 @@ What the inventory must show with these scenarios:
 | `AURORA_IMPOSTOR_AB=<seconds>`, `on` or `off` | Diagnosis: the impostors' pictures alternate between keeping the faint texels of blended faces (layered hair) and leaving them out, in one launch |
 | `AURORA_ANCHOR_CENTRES=every` | The centre of every worn object recomputed at every frame, as before |
 | `AURORA_NAME_TAGS=classic`, `plate` or `alt` | Style of the avatar name tags for this launch |
+| `AURORA_PLATE_STYLE=plates` (or `full`), `icon` or `name` | Look of the name plates for this launch: complete, icon only or name only |
+| `AURORA_PLATE_OPTIONS=<key=value,…>` | The plates' other Preferences for this launch: friends' style, badges, distances, crowd limit, picture |
+| `AURORA_NAME_TAG_SIZE=<percent>` | Size of every name tag for this launch (75 to 150) |
+| `AURORA_NAME_TAG_OFFSET=<metres>` | Height of every name tag for this launch (-0.5 to 0.5) |
 | `AURORA_LABEL_OCCLUSION=0` | Name tags and floating texts drawn over the scene, as before, instead of behind what is in front of them |
 | `AURORA_LABEL_STEADY=0` | Under temporal anti-aliasing, the labels' depth test of each frame alone, as before (plates shimmer behind leaves) |
 | `AURORA_MAP_PRIMS=shapes` or `alt` | The objects of the mini-maps handed to the interface as triangles at every frame, as before, instead of kept on the GPU |
@@ -17241,6 +17245,36 @@ What the inventory must show with these scenarios:
   `objects=` of `perf summary`, the `avatar … shown after` lines, and the
   `simulator bandwidth:` lines, which tell what is asked at first and at
   each change (losses, or the viewer falling behind).
+- **`AURORA_PLATE_OPTIONS`**: a comma list, for the whole run, without
+  saving: `friends=plates|icon|name|same` (Preferences › Avatars › "Plate
+  style for friends"), `badges=-voice+dot…` (Preferences › Avatars ›
+  "Badges on plates": each of `voice`, `friend`, `complexity`, `blocked`,
+  `sets`, `dot` hidden with `-` or shown with `+`; the typing dots follow
+  "Show typing in name tags"), `full=<m>` and `compact=<m>` ("Full plates
+  up to", "Compact plates up to"; compact stays at least 3 m beyond full),
+  `max=<n>` ("Most full plates") and `picture=0|1` ("Picture on full
+  plates"). Anything it cannot read is warned about in the log and
+  skipped.
+- **`AURORA_NAME_TAG_SIZE`** and **`AURORA_NAME_TAG_OFFSET`**: Preferences ›
+  Avatars › "Name tag size" and "Name tag height" for the whole run,
+  bounded like the sliders, without saving them. The size scales the
+  plates in every style and the classic tags; the height raises or lowers
+  every tag and the contact markers above it (FSNameTagZOffsetCorrection).
+  Use with `AURORA_DEMO_TAGS=voice`, and `AURORA_NAME_TAGS=classic` for
+  the classic tags.
+- **`AURORA_PLATE_STYLE`**: `icon` draws every name plate as the profile
+  picture in a round plate with its status dot and voice ring, `name` as
+  the display name and group title in the compact pill, without touching
+  Preferences › Avatars › "Plate style".
+  Both keep every badge of the other plates (`icon` shows the Aurora team's or
+  Linden Lab's mark as a badge after the microphone). `icon` keeps its picture at
+  every distance, at half opacity beyond "Compact plates up to" (40 m by
+  default; full again under the pointer); beyond it `name` becomes the
+  far pill. Like `AURORA_NAME_TAGS`, it overrides the setting for the
+  whole run (a change made in Preferences shows only after a launch
+  without it). With "Expand a plate on hover", the hovered plate shows
+  complete. Use with
+  `AURORA_DEMO_TAGS=voice` to see the nine residents in both looks.
 - **`AURORA_NAME_TAGS`**: `classic` or `plate` imposes the style of the
   avatar name tags (classic or name plates) without touching the "Name tag
   style" setting. `alt` alternates within the same session, at each
