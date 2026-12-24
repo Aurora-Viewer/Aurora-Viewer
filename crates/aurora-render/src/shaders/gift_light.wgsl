@@ -62,6 +62,7 @@ fn vs_wrap(
 
 @fragment
 fn fs_wrap(in: WrapOut) -> @location(0) vec4<f32> {
+    let across = cross(dpdx(in.world), dpdy(in.world));
     let s = in.at.x;
     let x = in.at.y;
     let u = in.at.z;
@@ -76,7 +77,7 @@ fn fs_wrap(in: WrapOut) -> @location(0) vec4<f32> {
     let heart = exp(-line * line) * (1.0 - lying);
     let tone = mix(in.first, in.second, smoothstep(0.1, 0.95, u * 0.62 + s * 0.35 + x * 0.12));
     // thinner and thinner over the ground, gone before it stops
-    let left = wrap_shown(s) * (1.0 - smoothstep(0.95, 1.9, u)) * (1.0 - smoothstep(0.62, 0.95, time / WRAP_LASTS));
+    let left = wrap_shown(s) * (1.0 - smoothstep(1.05, 1.95, u)) * (1.0 - smoothstep(0.62, 0.95, time / WRAP_LASTS));
     let near = smoothstep(0.25, 0.9, distance(frame.camera_pos.xyz, in.world));
     // (faded where it meets what is solid, over a few centimetres: a wall
     // beside them does not cut it)
@@ -89,6 +90,10 @@ fn fs_wrap(in: WrapOut) -> @location(0) vec4<f32> {
     }
     let sheet = soft * (0.3 + 0.45 * broad + 0.25 * fine * broad);
     let glow = tone * (sheet * 1.15) + mix(tone, vec3<f32>(1.0), 0.25) * heart * 0.55;
-    let there = left * near * clear;
+    // where it turns to go behind them it is seen edge on: thinner and thinner
+    // there, not cut
+    let facing = abs(dot(across, normalize(frame.camera_pos.xyz - in.world))) / max(length(across), 1e-12);
+    let turned = mix(smoothstep(0.04, 0.5, facing), 1.0, lying);
+    let there = left * near * clear * turned * wrap_gathered(u);
     return vec4<f32>(glow * there, sheet * 0.3 * there);
 }

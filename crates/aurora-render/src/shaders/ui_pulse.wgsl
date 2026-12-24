@@ -184,7 +184,7 @@ fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32>
             let turn = (angle - wrap_angle(u, band, l.wrap.y)) / WRAP_TAU;
             // (across the band, which goes down at a slant)
             let d = (fract(turn + 0.5) - 0.5) * WRAP_TAU * max(from_axis, 0.1) * 0.5 / (0.058 * tall);
-            let glow = wrap_shown(clamp(behind, 0.0, 1.0)) * exp(-d * d) * body;
+            let glow = wrap_shown(clamp(behind, 0.0, 1.0)) * exp(-d * d) * body * wrap_gathered(u);
             let tone = mix(first, second, smoothstep(0.1, 0.95, u * 0.62 + behind * 0.35));
             light += vec4<f32>(tone * glow * 0.4, glow * 0.16);
         }
@@ -193,7 +193,7 @@ fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32>
     let head = wrap_head(time, 0.0);
     let gone = 0.25 + tall * (1.0 - wrap_start(0.0) * wrap_height(head))
         + wrap_round(0.0) * tall * smoothstep(0.6, 1.1, head) + wrap_beyond(head);
-    light += wave(s, first, second, time, time / WRAP_LASTS, gone) * mix(0.9, 0.55, body);
+    light += wave(s, first, second, time, time / WRAP_LASTS, gone) * mix(0.9, 0.7 * wrap_gathered(min(head, 1.0)), body);
     if ground > 0.0 && head > 0.6 {
         let far = wrap_round(0.0) * tall + 0.15 + wrap_beyond(head);
         // the whirl of the bands goes on in it

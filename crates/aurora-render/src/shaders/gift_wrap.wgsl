@@ -53,6 +53,12 @@ fn wrap_beyond(u: f32) -> f32 {
     return WRAP_OUT * pow(max(u - 0.75, 0.0) / (WRAP_END - 0.75), 1.3);
 }
 
+// How strong the light is there: faint where it starts, it gathers on its way
+// down and is whole as it reaches the ground.
+fn wrap_gathered(u: f32) -> f32 {
+    return mix(0.16, 1.0, smoothstep(0.05, 1.0, u));
+}
+
 // How much of a band there is `s` of the way from its head to its tail.
 fn wrap_shown(s: f32) -> f32 {
     return smoothstep(0.0, 0.16, s) * (1.0 - smoothstep(0.35, 1.0, s));
