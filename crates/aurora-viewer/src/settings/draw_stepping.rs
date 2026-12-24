@@ -172,8 +172,6 @@ pub struct Readback {
     /// The arrival came with a frame that told no measure (the GPU still
     /// busy): the next one told is of the place left, and gives `left`.
     adrift: bool,
-    /// The last measure told is the first of a new renderer.
-    restarted: bool,
     /// The last measure of the world's own frames.
     world: (Option<f32>, Option<f32>),
     /// Waiting for the first measure of the place arrived at.
@@ -196,16 +194,16 @@ impl Readback {
         self.left = self.last + READS_IN_FLIGHT;
         self.world = (None, None);
         self.waiting = true;
-        // (told again by the next statistics: a lost card may have been
-        // replaced by one without timers)
-        self.timed = false;
     }
 
-    /// The last [`Readback::load`] was the first of a new renderer (a lost
-    /// card): a heavy run under way was the old one's
-    /// ([`Stepping::renderer_restarted`]).
-    pub fn restarted(&self) -> bool {
-        self.restarted
+    /// A new renderer (after a lost card, or a VR runtime that closed): it
+    /// counts its measures from 1, each of them of this place, and its card
+    /// may have no timers.
+    pub fn renderer_replaced(&mut self) {
+        *self = Readback {
+            waiting: true,
+            ..Readback::default()
+        };
     }
 
     /// The [`Load`] of this frame. Its GPU times are not `fresh` when they
@@ -215,7 +213,6 @@ impl Readback {
     /// a fast one between two measures.
     pub fn load(&mut self, waiting: u32, m: Measure) -> Load {
         self.timed |= m.timed;
-        self.restarted = false;
         if self.adrift && m.read != 0 {
             self.adrift = false;
             self.last = m.read;
@@ -225,12 +222,6 @@ impl Readback {
         // renderer catches up, which say nothing)
         let new = m.read != 0 && m.read != self.last;
         if new {
-            if m.read < self.last {
-                // a new renderer (a lost card) counts from the start
-                self.left = 0;
-                self.world = (None, None);
-                self.restarted = true;
-            }
             self.last = m.read;
         }
         let new = new && m.read > self.left;
@@ -283,10 +274,10 @@ pub struct Stepping {
 }
 
 impl Stepping {
-    /// A new renderer after a lost card: the frames it draws make a heavy
-    /// run of their own, or none. The distances found too heavy stay: the
-    /// place is the same.
-    pub fn renderer_restarted(&mut self) {
+    /// A new renderer (`Readback::renderer_replaced`): the frames it draws
+    /// make a heavy run of their own, or none. The distances found too heavy
+    /// stay: the place is the same.
+    pub fn renderer_replaced(&mut self) {
         self.heavy_since = None;
     }
 
@@ -912,8 +903,11 @@ mod tests {
         r.arrived(0);
         r.load(0, none);
         assert_eq!(r.load(0, world(first + 1, 120.0, 60.0)), quiet());
-        // a renderer started again after a lost card counts from 1
+        // a renderer made again after a lost card counts from 1, and draws
+        // the place the avatar is at
         r.arrived(first + 1);
+        r.renderer_replaced();
+        assert!(!r.load(0, none).unknown, "its timers are not known yet");
         assert_eq!(r.load(0, world(1, 50.0, 4.0)), load(0, 50.0, 4.0));
         assert_eq!(r.load(0, world(2, 51.0, 4.0)), load(0, 51.0, 4.0));
     }
@@ -922,33 +916,42 @@ mod tests {
     fn a_heavy_run_does_not_outlive_its_renderer() {
         let t0 = Instant::now();
         let (s, _) = start(None, 256.0, t0);
-        let mut r = Readback::default();
-        r.load(0, world(40, 120.0, 60.0));
-        assert!(!r.restarted());
+        let hold = Ceiling {
+            level: 128.0,
+            until: t0 + CEILING_HOLD * 4,
+            hold: CEILING_HOLD,
+        };
         let mut s = Stepping {
             step: 64.0,
             heavy_since: Some(t0),
+            ceilings: [Some(hold), None, None],
             ..s
         };
+        let mut r = Readback::default();
+        r.load(0, world(40, 120.0, 60.0));
+        r.renderer_replaced();
+        s.renderer_replaced();
         // the new renderer's first frame, heavy too, long after the old run
         // began
         let now = t0 + Duration::from_secs(30);
-        let first = r.load(0, world(1, 120.0, 60.0));
-        assert!(r.restarted() && first.fresh);
-        s.renderer_restarted();
+        let mut timed = r;
+        let first = timed.load(0, world(1, 120.0, 60.0));
+        assert_eq!(first, load(0, 120.0, 60.0));
         let Tick::Hold(next) = at(s, 64.0, true, false, first, now) else {
             panic!("a run of its own starts");
         };
         assert_eq!((next.step, next.heavy_since), (64.0, Some(now)));
-        r.load(0, world(2, 120.0, 60.0));
-        assert!(!r.restarted(), "told once");
-        // a photo first: the old renderer's times are gone all the same
-        let photo = Measure {
-            photo: true,
-            ..world(1, 300.0, 90.0)
+        assert_eq!(next.ceilings, s.ceilings, "the place is as heavy as before");
+        // a card without timers: none of the old one's times, nothing to
+        // wait for
+        let none = Measure {
+            read: 0,
+            timed: false,
+            gpu_ms: None,
+            shadow_ms: None,
+            photo: false,
         };
-        assert_eq!(r.load(0, photo), quiet());
-        assert!(r.restarted());
+        assert_eq!(r.load(0, none), quiet());
     }
 
     #[test]
@@ -972,10 +975,6 @@ mod tests {
         assert!(r.load(0, none(false)).unknown);
         assert!(r.load(0, world(1, 2.0, 0.5)).unknown, "maybe still the place left");
         assert_eq!(r.load(0, world(2 + READS_IN_FLIGHT, 90.0, 4.0)), load(0, 90.0, 4.0));
-        // a lost card replaced by one without timers: from the next arrival
-        // on there is nothing to wait for
-        r.arrived(0);
-        assert_eq!(r.load(0, none(false)), quiet());
         // the login screen's frames, measured before any step, are not the
         // place's
         let mut r = Readback::default();

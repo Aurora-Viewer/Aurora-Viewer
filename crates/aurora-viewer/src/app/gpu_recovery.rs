@@ -605,6 +605,7 @@ impl App {
             layout_watch,
         });
         self.gpu_stall = Default::default();
+        self.draw_stepping_renderer_replaced();
         // the crash report's state froze at the loss; it follows the session
         // again, and a report that comes later counts this recovery
         self.crash_kept = Default::default();

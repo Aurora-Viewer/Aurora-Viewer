@@ -43,16 +43,23 @@ impl App {
         }
     }
 
+    /// A new window and renderer (gpu_recovery.rs `replace_renderer`). The
+    /// steps read the last frame's statistics before the new renderer draws
+    /// its first: they were the old one's.
+    pub(super) fn draw_stepping_renderer_replaced(&mut self) {
+        self.last_render.gpu_read = 0;
+        self.last_render.gpu_timed = false;
+        self.draw_stepping_readback.renderer_replaced();
+        if let Some(steps) = &mut self.settings.draw_stepping {
+            steps.renderer_replaced();
+        }
+    }
+
     /// Each frame, before the draw distance is read.
     pub(super) fn step_draw_distance(&mut self) {
         // (the readback is followed even without steps: the first frame of
         // the steps must not take the last measure from before for a new one)
         let load = self.draw_load();
-        if self.draw_stepping_readback.restarted()
-            && let Some(steps) = &mut self.settings.draw_stepping
-        {
-            steps.renderer_restarted();
-        }
         let Some(steps) = self.settings.draw_stepping else {
             return;
         };
