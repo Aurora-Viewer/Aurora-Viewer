@@ -1895,6 +1895,10 @@ pub struct Settings {
     /// written in their place.
     #[serde(skip)]
     pub photo_held: Option<crate::snapshot::quality::Held>,
+    /// The ordinary camera preference while the viewfinder uses a temporary
+    /// lens. All settings saves must write this preference, not the photo lens.
+    #[serde(skip)]
+    pub photo_fov_before: Option<f32>,
     /// About Land as Firestorm's nine tabs (`ui/land`) instead of the
     /// overview and the settings grouped by intent (`ui/land/aurora`).
     pub classic_about_land: bool,
@@ -3355,6 +3359,7 @@ impl Default for Settings {
             world_map_style: WorldMapStyle::Aurora,
             photo_window: PhotoWindowStyle::Aurora,
             photo_held: None,
+            photo_fov_before: None,
             classic_about_land: false,
             classic_search: false,
             classic_region_estate: false,
@@ -4804,21 +4809,6 @@ impl Settings {
         });
     }
 
-    /// `save`, with the view angle `fov` (radians) written as the user's
-    /// own: the viewfinder puts its focal length in `camera.fov` while it
-    /// is on and gives the user's back when it closes, so a save made in
-    /// the meantime must not keep the focal length.
-    pub fn save_with_fov(&self, fov: Option<f32>) {
-        match fov {
-            Some(fov) if (fov - self.camera.fov).abs() > 1e-6 => {
-                let mut copy = self.clone();
-                copy.camera.fov = fov;
-                copy.save();
-            }
-            _ => self.save(),
-        }
-    }
-
     /// What is written to the file: the user's own graphics values while
     /// the photo quality raises them, no user name unless remembered.
     pub(crate) fn to_saved(&self) -> Settings {
@@ -4835,6 +4825,9 @@ impl Settings {
             // a setting changed since the last frame is the user's too
             held.sync(&copy);
             held.restore(&mut copy);
+        }
+        if let Some(fov) = copy.photo_fov_before.take() {
+            copy.camera.fov = fov;
         }
         // the draw distance being stepped: the user's
         if let Some(steps) = copy.draw_stepping.take() {

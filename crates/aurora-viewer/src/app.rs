@@ -4307,6 +4307,7 @@ impl App {
     }
 
     fn back_to_login(&mut self, error: Option<String>) {
+        self.vf_end_session();
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
@@ -13097,7 +13098,7 @@ impl App {
         self.studio_photo_frame(&mut gfx.renderer);
         // Keep an already-open viewfinder's rendered framing after the
         // final camera update. Skip the opening frame as before.
-        let keep_photo_view = self.viewfinder_on() && self.snapshots.fov_before.is_some();
+        let keep_photo_view = self.viewfinder_on() && self.settings.photo_fov_before.is_some();
         self.viewfinder_frame(&mut gfx.renderer);
         self.director_frame(dt);
         self.director_pointer(&gfx.window);

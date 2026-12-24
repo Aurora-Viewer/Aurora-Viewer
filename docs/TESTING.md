@@ -780,15 +780,22 @@ After handback, the ordinary shot must still be available. Stop a joystick
 flycam with a lens different from the camera preference, reopen Photo Mode
 on a different saved shot and close it: the handed-back lens must return.
 Repeat with the Controls window's rear-view reset button during Photo Mode:
-the old handed-back lens must not be revived. Escape closes the Aurora
-viewfinder instead of resetting the camera. Repeat with a new joystick
-flycam flight during the restored photo, choose a different lens, and
-close Photo Mode both while flying and after handing back the new view.
-The new lens must survive the next camera update; a subsequent deliberate
-lens edit must take effect normally. In ordinary Photo Mode, change the
-lens, let the new angle appear on screen, and immediately close the
-viewfinder. Reopening with Keep the framing on must restore the last
-displayed lens, not the preceding frame's lens.
+the old handed-back lens must not be revived. Escape does not reset the
+camera inside the Aurora viewfinder: it first dismisses an open menu,
+ends the free camera or exits mouselook as applicable, then closes the
+viewfinder. Repeat with a new joystick flycam flight during the restored
+photo, choose a different lens, and close Photo Mode both while flying and
+after handing back the new view. The new lens must survive the next camera
+update; a subsequent deliberate lens edit must take effect normally.
+Repeat handback under RLVa FOV limits that bound the temporary photo
+preference: an allowed flycam lens must survive handback and closure, and
+an out-of-range lens must be bounded by the active limits. In ordinary
+Photo Mode, change the lens, let the new angle appear on screen, and
+immediately close the viewfinder. Reopening with Keep the framing on must
+restore the last displayed lens, not the preceding frame's lens. Finally,
+with a photo lens different from the ordinary preference, quit the viewer
+normally without closing Photo Mode first and restart it. The ordinary
+camera preference must be unchanged.
 
 `AURORA_DEMO_SNAPSHOT`: `viewfinder` opens the photo mode in its
 viewfinder at frame 600 (whatever Preferences › Aurora › Photo window
