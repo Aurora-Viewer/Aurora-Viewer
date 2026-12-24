@@ -39,6 +39,7 @@ use super::App;
 use super::snapshot::PhotoFrame;
 use crate::camera::FixedView;
 use crate::crash::photo as crash_photo;
+use crate::snapshot::FileFormat;
 use crate::snapshot::capture_360::{self as rules, Meta, Quality};
 use aurora_render::preview::Image;
 use aurora_render::{CAPTURE_CAMERAS, EquirectJob, Renderer, SnapshotSpec};
@@ -745,11 +746,7 @@ impl App {
                 }
                 // (the file is a JPEG whatever was typed: `pano.png` would
                 // be a JPEG under another name)
-                let jpeg = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
-                let path = if jpeg { path } else { path.with_extension("jpg") };
+                let (_, path) = crate::snapshot::chosen_path(path, FileFormat::Jpeg, true);
                 self.capture_360_shutter(Shutter::Disk(Some(path)));
             }
         }

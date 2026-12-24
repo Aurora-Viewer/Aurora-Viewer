@@ -2554,9 +2554,13 @@ impl App {
                 let folder = s.folder();
                 let _ = std::fs::create_dir_all(&folder);
                 let stamp = s.timestamp_names.then(snapshot::local_stamp);
-                // (the photo held, or the one the isolation will make: a
-                // change behind the dialog is `chosen_path`'s to settle)
-                let isolation = &self.world.photo_isolation;
+                // (the photo held, or the one the isolation will make, the
+                // choosing in the scene stopped as `photo_job` does: a change
+                // behind the dialog is `chosen_path`'s to settle)
+                let isolation = &mut self.world.photo_isolation;
+                if save_as {
+                    isolation.set_picking(false);
+                }
                 let cutout = self.snapshots.held.as_ref().map_or(isolation.empty_background(), |h| h.cutout);
                 let extensions = snapshot::FileFormat::save_as_extensions(cutout);
                 let name = snapshot::free_path(&folder, &s.base_name, stamp.as_deref(), s.format_for(cutout));

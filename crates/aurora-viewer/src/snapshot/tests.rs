@@ -485,8 +485,8 @@ fn save_as_never_replaces_a_file_the_system_did_not_ask_about() {
     let dir = std::env::temp_dir().join(format!("aurora-photo-save-as-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let chosen = |name: &str, format, cutout| {
-        let (format, path) = chosen_path(dir.join(name), format, cutout);
+    let chosen = |name: &str, format, only| {
+        let (format, path) = chosen_path(dir.join(name), format, only);
         assert_eq!(path.parent(), Some(dir.as_path()));
         (format, path.file_name().unwrap().to_str().unwrap().to_owned())
     };
@@ -506,6 +506,9 @@ fn save_as_never_replaces_a_file_the_system_did_not_ask_about() {
     }
     std::fs::write(dir.join("picture_001.png"), b"x").unwrap();
     assert_eq!(chosen("picture.bmp", Png, true), is(Png, "picture_002.png"));
+    // a 360° capture is a JPEG alone: the same rule
+    assert_eq!(chosen("picture.jpeg", Jpeg, true), is(Jpeg, "picture.jpeg"));
+    assert_eq!(chosen("picture.png", Jpeg, true), is(Jpeg, "picture_001.jpg"));
     // a photo with its background keeps the format typed, and takes the
     // settings' when the name says none
     assert_eq!(chosen("picture.bmp", Jpeg, false), is(Bmp, "picture.bmp"));

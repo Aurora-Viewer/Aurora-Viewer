@@ -1031,14 +1031,14 @@ pub fn free_path(folder: &Path, base: &str, stamp: Option<&str>, format: FileFor
 }
 
 /// The format and the file of a photo saved under the name `chosen` in "Save
-/// as". The name is kept when its extension suits the photo; otherwise it
-/// takes the one of `format`. The system's overwrite question was then about
+/// as". The name is kept when its extension suits the photo (`only`: it can be
+/// `format` alone); otherwise it takes the one of `format`. The system's overwrite question was then about
 /// another file: a photo already there is never replaced, the new one takes
 /// the next free number, as LLViewerWindow::saveImageLocal gives every photo
 /// (indra/newview/llviewerwindow.cpp).
-pub fn chosen_path(chosen: PathBuf, format: FileFormat, cutout: bool) -> (FileFormat, PathBuf) {
+pub fn chosen_path(chosen: PathBuf, format: FileFormat, only: bool) -> (FileFormat, PathBuf) {
     if let Some(typed) = FileFormat::of_path(&chosen)
-        && (typed == format || !cutout)
+        && (typed == format || !only)
     {
         return (typed, chosen);
     }
