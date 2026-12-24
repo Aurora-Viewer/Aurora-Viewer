@@ -6601,6 +6601,8 @@ impl RtShadows {
             self.still = faces.still.clone();
             self.cells = faces.cells.clone();
             self.set = Some(faces.set);
+            // (here, not where the set is looked up: the frame may end before)
+            self.levels.new_set(frame);
             // the merged cells: the levels the set holds, and the cells
             // that have none, or one made for other faces (which stands
             // until theirs is made)
@@ -6702,9 +6704,6 @@ impl RtShadows {
         };
         // a new still set (or a new arena): the bottom levels it holds, and
         // the geometries it has none for yet
-        if new_set {
-            self.levels.new_set(frame);
-        }
         let fresh = new_set || !same_arena || self.tlas.is_none();
         if fresh {
             self.levels.look_up(self.still.iter().map(Key::of), in_arena);
@@ -11942,8 +11941,9 @@ fn rule(v: vec4<f32>) -> f32 {{
     /// The order of everything that touches the placed faces' levels: a place
     /// refilled, a new still set, an arena that grows, a moving face in that
     /// place, a frame with no time to make a level, a top level refused, a
-    /// frame skipped. Each frame of three takes every mix of them, next to each other or nine
-    /// frames apart, then quiet ones follow. The levels are numbers and the
+    /// frame skipped, from a scene that has a top level and from one whose
+    /// first was refused. Each frame of three takes every mix of them, next
+    /// to each other or nine frames apart, then quiet ones follow. The levels are numbers and the
     /// calls those of [`RtShadows::encode`], in its order.
     #[test]
     fn rt_shadows_no_order_of_events_releases_a_level_still_traced() {
@@ -11972,6 +11972,14 @@ fn rule(v: vec4<f32>) -> f32 {{
             /// frame it was built without it.
             names: Vec<usize>,
             named: Vec<(usize, u64)>,
+            /// There is a top level.
+            top: bool,
+            /// The set's mesh in the refilled place is still the one there.
+            current: bool,
+            /// It went while there was no top level, whose set's faces are
+            /// looked up later: they take the mesh there then, until the
+            /// next set (the one case where they do).
+            lost: bool,
         }
 
         impl Scene {
@@ -11982,7 +11990,12 @@ fn rule(v: vec4<f32>) -> f32 {{
                 // the main thread: the mesh that goes had its face change
                 if refill {
                     self.mesh += 1;
+                    self.current = false;
+                    self.lost |= !self.top;
                     levels.refill(std::slice::from_ref(&(0..6)), false, self.frame + 1);
+                }
+                if set == 1 || set == 2 {
+                    (self.current, self.lost) = (true, false);
                 }
                 match set {
                     1 => self.set = (self.set.0 + 1, Some(self.mesh)),
@@ -12001,8 +12014,14 @@ fn rule(v: vec4<f32>) -> f32 {{
                     levels.new_set(frame);
                     assert!(levels.outgoing.is_empty());
                 }
+                // no top level, its refusal being waited out: the frame ends
+                // (told from one refused on this frame by the moving face,
+                // which does nothing here)
+                if !self.top && refused && no_time && moving {
+                    return;
+                }
                 // (the arena grew: looked up again with no new set)
-                let fresh = new_set || set == 3;
+                let fresh = new_set || set == 3 || !self.top;
                 let still: &[Key] = if self.set.1.is_some() { &PLACES } else { &PLACES[1..] };
                 if fresh {
                     levels.look_up(still.iter().copied(), |_| true);
@@ -12033,7 +12052,13 @@ fn rule(v: vec4<f32>) -> f32 {{
                 if fresh || levels.build_due(frame) {
                     if refused {
                         levels.stale = true;
+                        if !self.top {
+                            // the levels made go unbuilt, the frame ends
+                            self.built_of.truncate(first);
+                            return;
+                        }
                     } else {
+                        self.top = true;
                         levels.build(frame);
                         let before = std::mem::take(&mut self.names);
                         for key in still {
@@ -12045,7 +12070,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                             if let Some(&blas) = blas {
                                 // the set's own mesh, never another one
                                 let mesh = if *key == PLACES[0] { self.set.1.unwrap() } else { 0 };
-                                assert_eq!(self.built_of[blas], (*key, mesh));
+                                assert!(self.lost || self.built_of[blas] == (*key, mesh), "another mesh's level");
                                 self.names.push(blas);
                             }
                         }
@@ -12093,10 +12118,13 @@ fn rule(v: vec4<f32>) -> f32 {{
         for &a in &events {
             for &b in &events {
                 for &c in &events {
-                    for gaps in 0..4 {
+                    for start in 0..8 {
+                        let (gaps, refused) = (start & 3, u32::from(start > 3));
                         let (mut scene, mut levels) = (Scene::default(), StillLevels::new());
-                        scene.step(&mut levels, 1 << 4);
-                        scene.step(&mut levels, 0);
+                        scene.step(&mut levels, 1 << 4 | refused << 3 | refused << 2);
+                        if refused == 0 {
+                            scene.step(&mut levels, 0);
+                        }
                         scene.step(&mut levels, a);
                         for (gap, event) in [(gaps & 1, b), (gaps >> 1, c)] {
                             for _ in 0..gap * (RETIRE_FRAMES + 1) {
@@ -12106,6 +12134,10 @@ fn rule(v: vec4<f32>) -> f32 {{
                         }
                         for _ in 0..2 * RETIRE_FRAMES {
                             scene.step(&mut levels, 0);
+                        }
+                        // no face lacks its level, unless its mesh went since
+                        if scene.current {
+                            assert_eq!(scene.names.len(), 1 + scene.set.1.is_some() as usize);
                         }
                         // a last set: all that was let go of ends
                         scene.step(&mut levels, 1 << 4);
@@ -12119,7 +12151,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 }
             }
         }
-        assert_eq!(orders, 66 * 66 * 66 * 4);
+        assert_eq!(orders, 66 * 66 * 66 * 8);
     }
 
     /// The levels whose place another mesh was given go, those of the still
