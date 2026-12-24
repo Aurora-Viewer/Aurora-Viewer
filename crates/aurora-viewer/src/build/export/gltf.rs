@@ -187,12 +187,12 @@ struct Joints {
 /// millimetre, and a turn or a scale that moves a point as little at a metre.
 const SAME_BIND: f32 = 1e-3;
 
-/// Whether two binds of a joint are the same. The turn and the scale are
-/// compared one relative to the other: a joint bound very small would pass
-/// for one half its size otherwise.
+/// Whether a mesh bound to a joint at `b` may use the joint placed at `a`:
+/// whether it keeps its shape at rest, where the file moves its points by
+/// the joint, then by the inverse of their own bind. (Compared as they are,
+/// a joint bound very small would pass for one half its size.)
 fn same_bind(a: glam::Mat4, b: glam::Mat4) -> bool {
-    let relative = glam::Mat3::from_mat4(a).inverse() * glam::Mat3::from_mat4(b);
-    a.w_axis.abs_diff_eq(b.w_axis, SAME_BIND) && relative.abs_diff_eq(glam::Mat3::IDENTITY, SAME_BIND)
+    (a * b.inverse()).abs_diff_eq(glam::Mat4::IDENTITY, SAME_BIND)
 }
 
 /// The skins (their places in `skins`) that share a skeleton: those that bind
@@ -1099,14 +1099,19 @@ mod tests {
 
     #[test]
     fn meshes_bound_in_other_poses_do_not_share_a_skeleton() {
-        let glb_of = |change: &dyn Fn(&mut SkinInfo)| {
-            let (mut model, skin) = rigged_model();
-            let mut other = (*skin).clone();
-            change(&mut other);
-            let mut second = model.prims[0].clone();
-            second.skin = Some(std::sync::Arc::new(other));
-            model.prims.push(second);
+        let glb_with = |first: SkinInfo, second: SkinInfo| {
+            let (mut model, _) = rigged_model();
+            let mut prim = model.prims[0].clone();
+            model.prims[0].skin = Some(std::sync::Arc::new(first));
+            prim.skin = Some(std::sync::Arc::new(second));
+            model.prims.push(prim);
             read(&write_glb(&model, &TextureFiles::default(), &HashMap::new(), &Settings::default(), "Aurora").expect("glb"))
+        };
+        let glb_of = |change: &dyn Fn(&mut SkinInfo)| {
+            let skin = (*rigged_model().1).clone();
+            let mut other = skin.clone();
+            change(&mut other);
+            glb_with(skin, other)
         };
         let pelvises = |doc: &Value| {
             let nodes = doc["nodes"].as_array().expect("nodes");
@@ -1121,19 +1126,35 @@ mod tests {
         let (doc, bin) = glb_of(&|skin| skin.inverse_bind[0].w_axis.x += 1e-4);
         assert_eq!(pelvises(&doc), 1);
         assert_bind_pose(&doc, &bin);
-        // mChest bound very small, then half as small: not the same either
-        let small = |scale: f32| {
-            let bind = glam::Mat4::from_scale_rotation_translation(Vec3::splat(scale), glam::Quat::IDENTITY, Vec3::Z);
-            bind.inverse()
-        };
+        // mChest bound very small, then half as small: not the same either,
+        // and one as good as the same shares it, its place included
         let skeleton = skeleton().expect("skeleton");
-        let skin = |scale| {
+        let skin = |bind: glam::Mat4| {
             let mut skin = (*rigged_model().1).clone();
-            skin.inverse_bind[0] = small(scale);
+            skin.inverse_bind[0] = bind.inverse();
             skin
         };
-        let (a, b, c) = (skin(1.0 / 512.0), skin(1.0 / 1024.0), skin(1.0 / 512.1));
-        assert_eq!(rigs(skeleton, &[&a, &b, &c]), [vec![0, 2], vec![1]]);
+        let small = |scale: f32, x: f32| {
+            skin(glam::Mat4::from_scale_rotation_translation(
+                Vec3::splat(scale),
+                glam::Quat::IDENTITY,
+                Vec3::new(x, 0.0, 1.0),
+            ))
+        };
+        let (a, b) = (small(1.0 / 512.0, 0.0), small(1.0 / 1024.0, 0.0));
+        let (near, far) = (small(1.0 / 512.1, 5e-4), small(1.0 / 512.0, 5e-3));
+        assert_eq!(rigs(skeleton, &[&a, &b, &near, &far]), [vec![0, 2], vec![1], vec![3]]);
+        for (other, skeletons) in [(b, 2), (near, 1), (far, 2)] {
+            let (doc, bin) = glb_with(a.clone(), other);
+            assert_eq!(pelvises(&doc), skeletons);
+            assert_bind_pose(&doc, &bin);
+        }
+        // a joint long in x: what leans the other bind by 5 cm at a metre is
+        // small beside that length, and still not the same
+        let long = glam::Mat4::from_scale(Vec3::new(100.0, 1.0, 1.0));
+        let mut leaning = long;
+        leaning.y_axis.x = 0.05;
+        assert_eq!(rigs(skeleton, &[&skin(long), &skin(leaning)]), [vec![0], vec![1]]);
         // mChest bound turned: a skeleton of its own, both in their bind pose
         let (doc, bin) = glb_of(&|skin| skin.inverse_bind[0] = glam::Mat4::from_rotation_x(0.8) * skin.inverse_bind[0]);
         assert_eq!((pelvises(&doc), doc["skins"].as_array().expect("skins").len()), (2, 2));
