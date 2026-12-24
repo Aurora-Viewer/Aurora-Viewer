@@ -16951,6 +16951,8 @@ impl Backend {
             // plane the place is the mirror's own panel)
             if traced_sky {
                 u.light_sets.mode[3] |= 0x100;
+                // (the mirror shows the room's ambient as the view has it)
+                u.sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky);
                 let side = if n.dot(f.camera_pos - m.point) < 0.0 { -n } else { n };
                 gi_points[1] = Some(m.point + side * 0.5);
             }
@@ -17011,6 +17013,8 @@ impl Backend {
             u.light_sets.mode[2] |= radiance_bits | crate::probes::capture_lighting::DOME;
             if traced_sky {
                 u.light_sets.mode[3] |= 0x100;
+                // (a capture takes the place's ambient as the view has it)
+                u.sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky);
                 gi_points[0] = Some(c.origin);
             }
             // the sun stops at the roofs (display_cube_face, generateSunShadow)

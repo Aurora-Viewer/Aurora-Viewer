@@ -10865,6 +10865,16 @@ fn rule(v: vec4<f32>) -> f32 {{
             "the gate comes first"
         );
         assert_eq!(gi.matches("seen_before(hit, dir)").count(), 1);
+        // the passes that draw a reflection (the mirror, a probe's capture)
+        // take the share the main view has, or a mirror in a closed room
+        // showed it dark under a sky that leaves it its ambient
+        let renderer = include_str!("renderer.rs");
+        assert_eq!(
+            renderer
+                .matches("sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky);")
+                .count(),
+            3
+        );
         // a reflection's hit: as the view shows the face
         let reflect = norm(include_str!("shaders/rt_reflect.wgsl"));
         assert!(reflect.contains("let open = sky_reach(params.lit, gi_sky_share(r)) * occlusion;"));
