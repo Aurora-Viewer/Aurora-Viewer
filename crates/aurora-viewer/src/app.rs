@@ -273,6 +273,7 @@ mod dev_toolbox;
 mod folders;
 mod hover_pick;
 mod legacy_lists;
+mod owner_derender;
 mod texture_picker;
 mod typing_pointer;
 mod window_drag_cursor;
@@ -1233,6 +1234,8 @@ pub struct App {
     animation_explorer: animation_explorer::ExplorerState,
     avatar_render_settings_ui: ui::avatar_render_settings::AvatarRenderSettings,
     area_search_feed: area_search::Feed,
+    /// Owners of objects read for "Derender everything they own".
+    owner_reads: owner_derender::Reads,
     /// What the regions send (app/interest_list.rs).
     interest_list: interest_list::InterestList,
     /// AURORA_WORN_TRACE (app/worn_trace.rs).
@@ -2804,6 +2807,7 @@ impl App {
             animation_explorer: Default::default(),
             avatar_render_settings_ui: Default::default(),
             area_search_feed: Default::default(),
+            owner_reads: Default::default(),
             interest_list: Default::default(),
             worn_trace: Default::default(),
             worn_complete: Default::default(),
@@ -5142,9 +5146,10 @@ impl App {
             NetEvent::ObjectProperties(props) => {
                 let area_reads: HashSet<_> = props
                     .iter()
-                    .filter(|p| p.full && self.area_search_feed.expects(&p.object_id))
+                    .filter(|p| p.full && (self.area_search_feed.expects(&p.object_id) || self.owner_reads.expects(&p.object_id)))
                     .map(|p| p.object_id)
                     .collect();
+                self.owner_derender_properties(&props);
                 if self.panels.area_search {
                     self.area_search_feed.on_properties(&props);
                 } else {
@@ -8759,6 +8764,8 @@ impl App {
         self.world.flush_social_history();
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
+        // the owners read for "Derender everything they own" (a cache)
+        self.world.derender.owners.save_memory();
         // and the files handed to the save threads theirs (the settings, the
         // layout, the inventory cache…), before a restarted viewer reads
         // them; a disk that does not answer keeps the viewer 5 s at most
@@ -12985,6 +12992,7 @@ impl App {
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
+            self.send_owner_lookups(Instant::now());
         }
         if self.in_world() && self.last_social_poll.elapsed() > Duration::from_millis(500) {
             self.last_social_poll = Instant::now();
@@ -12993,6 +13001,7 @@ impl App {
                 self.send(NetCommand::RequestProfile(id));
             }
             self.send_derender_requests();
+            self.name_owner_rules();
             // Parentless server records are filed before their COF links:
             // reliable MoveInventoryItem, matching AISUpdate::doUpdate.
             if let Some(change) = self.world.inventory.take_parent_repairs() {

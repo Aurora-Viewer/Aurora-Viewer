@@ -123,6 +123,10 @@ fn demo_contents_many(object: Uuid, n: usize) -> Vec<TaskItem> {
 /// update names one, else an attachment's wearer (a linked prim of it hangs
 /// from its root, which hangs from the avatar), else us.
 fn owner_of(world: &World, id: Uuid) -> Uuid {
+    // AURORA_DEMO_DERENDER=owner: the spam cubes are Nova's
+    if let Some(owner) = crate::demo::owner_spam_owner(&id) {
+        return owner;
+    }
     world
         .objects
         .index_of_uuid(&id)

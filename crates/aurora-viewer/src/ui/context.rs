@@ -204,6 +204,10 @@ pub struct ObjectFacts {
     /// The agent owns the rezzed linkset itself (`owns_rezzed`): "Show in
     /// inventory" is on its menu.
     pub owned: bool,
+    /// OBJECT_YOU_OWNER on the root, or no owner at all to name (OBJECT_ANY_OWNER
+    /// unset), or deeded to a group (OBJECT_GROUP_OWNED): "Everything from this
+    /// owner" has no resident to act on (world/owner_derender.rs).
+    pub no_owner_rule: bool,
     /// RLVa `@showinv`: "Show in inventory" is greyed out
     /// (enable_object_show_original, llviewermenu.cpp).
     pub inventory_hidden: bool,
@@ -290,6 +294,7 @@ impl ObjectFacts {
                 .iter()
                 .any(|&f| has(f, flags::OBJECT_MODIFY) || has(f, flags::OBJECT_YOU_OWNER) || !has(f, flags::OBJECT_ANY_OWNER)),
             unlink: family.len() > 1 && has(root, flags::OBJECT_MODIFY),
+            no_owner_rule: you_own || !has(root, flags::OBJECT_ANY_OWNER) || has(root, flags::OBJECT_GROUP_OWNED),
             ..ObjectFacts::default()
         }
     }
@@ -621,6 +626,14 @@ pub enum CtxAction {
     Derender {
         id: Uuid,
         permanent: bool,
+    },
+    /// "Derender everything they own" (world/owner_derender.rs): `id` is the
+    /// owner (an avatar's menu), or with `object` an object whose owner it
+    /// means.
+    DerenderOwner {
+        id: Uuid,
+        permanent: bool,
+        object: bool,
     },
 
     /// Firestorm Tools.ScriptInfo: read simulator script statistics via the bridge.
@@ -1470,6 +1483,28 @@ fn avatar_menu_reporting(
                     act(CtxAction::Derender { id, permanent });
                 }
             }
+            // Aurora's owner rule: what they own, rezzed later included
+            menu::submenu(
+                ui,
+                p,
+                "eye-closed",
+                aurora_i18n::tr!("ui-context-derender-their-objects"),
+                true,
+                |ui| {
+                    for (icon, label, permanent) in [
+                        ("eye-off", aurora_i18n::tr!("ui-context-derender-temporarily"), false),
+                        ("eye-closed", aurora_i18n::tr!("ui-context-derender-blacklist"), true),
+                    ] {
+                        if menu::item(ui, p, icon, label) {
+                            act(CtxAction::DerenderOwner {
+                                id,
+                                permanent,
+                                object: false,
+                            });
+                        }
+                    }
+                },
+            );
             // menu_fs_radar.xml's "Render Settings" (Nearby.People.SetRenderMode,
             // CheckRenderMode): the in-world menu's display choices
             let render = world.render_exceptions.get(&id).copied().unwrap_or(0);
