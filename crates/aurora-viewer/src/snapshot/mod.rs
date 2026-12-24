@@ -189,6 +189,14 @@ impl FileFormat {
             _ => None,
         }
     }
+
+    /// The extensions "Save as" offers. A cut-out photo: PNG alone, the only
+    /// format with an alpha, so that the system asks about the file really
+    /// written (the reference viewers' picker takes the photo's own format
+    /// alone too, LLViewerWindow::saveImageNumbered).
+    pub fn save_as_extensions(cutout: bool) -> &'static [&'static str] {
+        if cutout { &["png"] } else { &["png", "jpg", "jpeg", "bmp"] }
+    }
 }
 
 /// Composition guides over the preview and the full-frame view.
@@ -416,6 +424,12 @@ impl Settings {
     /// The folder photos go to.
     pub fn folder(&self) -> PathBuf {
         self.folder.clone().unwrap_or_else(default_folder)
+    }
+
+    /// The format of a photo on disk: a cut-out one is a PNG whatever the
+    /// format chosen, the only one of them with an alpha.
+    pub fn format_for(&self, cutout: bool) -> FileFormat {
+        if cutout { FileFormat::Png } else { self.format }
     }
 }
 
@@ -1013,6 +1027,26 @@ pub fn free_path(folder: &Path, base: &str, stamp: Option<&str>, format: FileFor
         }
         n += 1;
     }
+}
+
+/// The format and the file of a photo saved under the name `chosen` in "Save
+/// as". The name is kept when its extension suits the photo; otherwise it
+/// takes the one of `format`. The system's overwrite question was then about
+/// another file: a photo already there is never replaced, the new one takes
+/// the next free number (saveImageLocal numbers every photo so).
+pub fn chosen_path(chosen: PathBuf, format: FileFormat, cutout: bool) -> (FileFormat, PathBuf) {
+    if let Some(typed) = FileFormat::of_path(&chosen)
+        && (typed == format || !cutout)
+    {
+        return (typed, chosen);
+    }
+    let path = chosen.with_extension(format.extension());
+    if !path.exists() {
+        return (format, path);
+    }
+    let base = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = path.parent().unwrap_or(Path::new(""));
+    (format, free_path(folder, &base, None, format))
 }
 
 /// Local date and time for file names, `YYYY-MM-DD_HHMMSS`

@@ -480,6 +480,57 @@ fn free_names_skip_the_taken_ones() {
 }
 
 #[test]
+fn save_as_never_replaces_a_file_the_system_did_not_ask_about() {
+    use FileFormat::{Bmp, Jpeg, Png};
+    let dir = std::env::temp_dir().join(format!("aurora-photo-save-as-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let chosen = |name: &str, format, cutout| {
+        let (format, path) = chosen_path(dir.join(name), format, cutout);
+        assert_eq!(path.parent(), Some(dir.as_path()));
+        (format, path.file_name().unwrap().to_str().unwrap().to_owned())
+    };
+    let is = |format, name: &str| (format, name.to_owned());
+    // nothing there yet: a cut-out photo is a PNG whatever was typed
+    for typed in ["picture.bmp", "picture.jpeg", "picture.tga", "picture"] {
+        assert_eq!(chosen(typed, Png, true), is(Png, "picture.png"), "{typed}");
+    }
+    std::fs::write(dir.join("picture.png"), b"x").unwrap();
+    std::fs::write(dir.join("picture.jpg"), b"x").unwrap();
+    // the file asked about: the user's yes replaces it
+    assert_eq!(chosen("picture.png", Png, true), is(Png, "picture.png"));
+    assert_eq!(chosen("picture.PNG", Png, true), is(Png, "picture.PNG"));
+    // another name was asked about: the photo there stays
+    for typed in ["picture.bmp", "picture.jpg", "picture.tga", "picture"] {
+        assert_eq!(chosen(typed, Png, true), is(Png, "picture_001.png"), "{typed}");
+    }
+    std::fs::write(dir.join("picture_001.png"), b"x").unwrap();
+    assert_eq!(chosen("picture.bmp", Png, true), is(Png, "picture_002.png"));
+    // a photo with its background keeps the format typed, and takes the
+    // settings' when the name says none
+    assert_eq!(chosen("picture.bmp", Jpeg, false), is(Bmp, "picture.bmp"));
+    assert_eq!(chosen("picture.jpg", Png, false), is(Jpeg, "picture.jpg"));
+    assert_eq!(chosen("picture", Bmp, false), is(Bmp, "picture.bmp"));
+    assert_eq!(chosen("picture", Jpeg, false), is(Jpeg, "picture_001.jpg"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_as_offers_what_the_photo_can_be() {
+    for format in FileFormat::ALL {
+        let s = Settings {
+            format,
+            ..Settings::default()
+        };
+        // a cut-out photo: the name proposed and the filter are PNG alone
+        assert_eq!(s.format_for(true), FileFormat::Png);
+        assert_eq!(s.format_for(false), format);
+        assert!(FileFormat::save_as_extensions(false).contains(&format.extension()));
+    }
+    assert_eq!(FileFormat::save_as_extensions(true), ["png"]);
+}
+
+#[test]
 fn saved_photos_read_back_in_every_format() {
     let dir = std::env::temp_dir().join(format!("aurora-photo-save-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
