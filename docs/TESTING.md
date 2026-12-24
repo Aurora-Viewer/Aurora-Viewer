@@ -6249,11 +6249,16 @@ both open states and the selection count. Capture at frame 620.
   flies that way, `slow` the pictures come a few a second, `towns` what was
   seen of the regions around from above (houses and towers drawn as plain
   blocks), `objects` the same towns as light objects (houses with roofs and
-  see-through trees, in place of the blocks), a number alone the distance in km (16). A red sign hangs 70 m over
+  see-through trees, in place of the blocks), `dome` those with a sky dome on
+  a region 1,064 m to the west, a number alone the distance in km (16). A red sign hangs 70 m over
   the plaza; `30:flat:90d:10p:256w:4` with
   `AURORA_DEMO_FAR_SURVEY=<file.png>` surveys the demo's region in 16 squares
   (about 30 s, `far survey:` in the log) and writes what it keeps, where the
   sign must not be. `AURORA_FAR_TERRAIN=0` with it is the "before".
+  `10:flat:90d:14p:128w:dome` with `AURORA_FAR_TERRAIN=4` and
+  `AURORA_DEMO_CLICKS=4000,640,640,menu`: the dome's sphere holds the demo's
+  region, and a right click on the land must open the land menu, as it does
+  with `AURORA_FAR_TERRAIN=1` (the dome's region is then out of reach).
   What to look at: `300:flat` and `300`, no hole nor step between the
   patches, distant land melting into the haze, with the curvature sinking
   under the horizon (`100:1000r`); `60:flat:90d:14p:64w`, the real land

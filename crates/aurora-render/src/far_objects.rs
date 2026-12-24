@@ -50,6 +50,28 @@ impl ModelVertex {
             color,
         }
     }
+
+    /// Where it is, from its region's corner (m).
+    fn place(&self) -> Vec3 {
+        let [x, y] = self.xy.map(|v| f32::from(v) / 65535.0 * SPAN + LOWEST);
+        Vec3::new(x, y, self.z)
+    }
+}
+
+/// How far `p` is from a triangle.
+fn from_triangle(p: Vec3, [a, b, c]: [Vec3; 3]) -> f32 {
+    let normal = (b - a).cross(c - a).normalize_or_zero();
+    let edges = [(a, b), (b, c), (c, a)];
+    // (over its inside; one without area has none)
+    if normal != Vec3::ZERO && edges.iter().all(|&(from, to)| (to - from).cross(p - from).dot(normal) >= 0.0) {
+        return (p - a).dot(normal).abs();
+    }
+    let from_edge = |&(from, to): &(Vec3, Vec3)| {
+        let along = to - from;
+        let share = (p - from).dot(along) / along.length_squared().max(f32::MIN_POSITIVE);
+        p.distance(from + along * share.clamp(0.0, 1.0))
+    };
+    edges.iter().map(from_edge).fold(f32::MAX, f32::min)
 }
 
 /// One region's objects. Built off the frame.
@@ -103,6 +125,19 @@ impl FarModel {
         (self.vertices.len() * size_of::<ModelVertex>() + self.indices.len() * 4 + self.objects.len() * 16) as u64
     }
 
+    /// Whether `p` (from the region's corner) is within `near` (m) of the
+    /// surface of its object `k`.
+    fn touches(&self, k: usize, p: Vec3, near: f32) -> bool {
+        let from = if k == 0 { 0 } else { self.ends[k - 1] };
+        let (triangles, _) = self.indices[from as usize..self.ends[k] as usize].as_chunks::<3>();
+        triangles.iter().any(|t| {
+            let t = t.map(|i| self.vertices[i as usize].place());
+            // (most are nowhere near)
+            let (lo, hi) = (t[0].min(t[1]).min(t[2]) - near, t[0].max(t[1]).max(t[2]) + near);
+            p.cmpge(lo).all() && p.cmple(hi).all() && from_triangle(p, t) <= near
+        })
+    }
+
     /// How many indices to draw: those of the objects at least `radius` (m).
     fn until(&self, radius: f32) -> u32 {
         match self.objects.partition_point(|o| o[3] >= radius) {
@@ -127,17 +162,21 @@ impl FarModelDraw {
         Vec3::new(self.origin[0], self.origin[1], 0.0)
     }
 
-    /// Whether one of its objects that is drawn is around `p`.
+    /// Whether `p` is on the surface of one of its objects that is drawn.
+    /// Inside an object's sphere is not enough: a sky dome's, or a region
+    /// surround's, holds the land of the regions around it, whose points were
+    /// then all lost (#7096).
     pub(crate) fn covers(&self, eye: Vec3, p: Vec3, draw_distance: f32) -> bool {
         let at = p - self.corner();
         if at.cmplt(self.model.min).any() || at.cmpgt(self.model.max).any() {
             return false;
         }
         let eye = eye - self.corner();
-        self.model.objects.iter().any(|o| {
+        let near = NEAR + eye.distance(at) * NEAR_FAR;
+        self.model.objects.iter().enumerate().any(|(k, o)| {
             let c = Vec3::new(o[0], o[1], o[2]);
             let shown = !self.loaded || eye.distance(c) - o[3] > draw_distance;
-            shown && at.distance(c) <= o[3] + 0.5
+            shown && at.distance(c) <= o[3] + near && self.model.touches(k, at, near)
         })
     }
 }
@@ -145,6 +184,12 @@ impl FarModelDraw {
 /// How much farther a light object is drawn where the scene's own may be
 /// too: 1 m at 250 m, enough that the real one wins the depth test.
 const PUSH: f32 = 0.004;
+
+/// How far from an object's surface a point read back from the depth is still
+/// its own (m), and how much more for each metre from the camera: `PUSH`, and
+/// the width of a pixel.
+const NEAR: f32 = 0.5;
+const NEAR_FAR: f32 = PUSH + 0.002;
 
 /// What the shader reads of a region drawn.
 #[repr(C)]
@@ -387,10 +432,18 @@ mod tests {
         ModelVertex::new(Vec3::new(10.0, 20.0, 30.0), object, [255; 4])
     }
 
-    /// Two objects of one triangle each.
+    /// Two objects of one triangle each, standing across the way north.
     fn model() -> FarModel {
         let objects = vec![[100.0, 100.0, 30.0, 20.0], [50.0, 50.0, 30.0, 2.0]];
-        let vertices = vec![vertex(0), vertex(0), vertex(0), vertex(1), vertex(1), vertex(1)];
+        let at = |x, y, z, object| ModelVertex::new(Vec3::new(x, y, z), object, [255; 4]);
+        let vertices = vec![
+            at(85.0, 90.0, 30.0, 0),
+            at(115.0, 90.0, 30.0, 0),
+            at(100.0, 90.0, 45.0, 0),
+            at(48.5, 50.0, 29.0, 1),
+            at(51.5, 50.0, 29.0, 1),
+            at(50.0, 50.0, 31.0, 1),
+        ];
         FarModel::new(1, objects, vec![3, 6], vertices, vec![0, 1, 2, 3, 4, 5]).expect("model")
     }
 
@@ -500,10 +553,59 @@ mod tests {
     #[test]
     fn a_loaded_region_s_objects_start_where_the_scene_s_end() {
         let eye = Vec3::new(0.0, 0.0, 30.0);
-        let on_it = Vec3::new(110.0, 100.0, 35.0);
+        let on_it = Vec3::new(100.0, 90.0, 35.0);
         assert!(draw([0.0, 0.0], false).covers(eye, on_it, 128.0));
         assert!(!draw([0.0, 0.0], true).covers(eye, on_it, 128.0), "the scene draws it");
         assert!(draw([0.0, 0.0], true).covers(eye, on_it, 64.0));
         assert!(!draw([0.0, 0.0], false).covers(eye, Vec3::new(10.0, 100.0, 35.0), 64.0));
+        // the small one's, not the big one's, whose sphere is elsewhere
+        assert!(draw([0.0, 0.0], false).covers(eye, Vec3::new(50.0, 50.0, 29.0), 64.0));
+        // (drawn that much farther behind the scene's own)
+        let pushed = eye + (on_it + Vec3::new(0.0, 0.0, 4.0) - eye) * (1.0 + PUSH);
+        assert!(draw([0.0, 0.0], true).covers(eye, pushed, 64.0));
+        let beside = Vec3::new(100.0, 90.0, 22.0);
+        assert!(!draw([0.0, 0.0], false).covers(eye, beside, 64.0), "in its sphere, under it");
+    }
+
+    #[test]
+    fn the_distance_to_a_triangle_is_to_its_inside_an_edge_or_a_corner() {
+        let t = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let far = |x, y, z, t| from_triangle(Vec3::new(x, y, z), t);
+        for t in [t, [t[0], t[2], t[1]]] {
+            assert!((far(0.25, 0.25, -0.5, t) - 0.5).abs() < 1e-6, "its inside");
+            assert!((far(0.5, -1.0, 0.0, t) - 1.0).abs() < 1e-6, "an edge");
+            assert!((far(1.0, 1.0, 0.0, t) - 0.5f32.sqrt()).abs() < 1e-6, "the long edge");
+            assert!((far(-3.0, -4.0, 0.0, t) - 5.0).abs() < 1e-6, "a corner");
+        }
+        assert!((far(0.0, 3.0, 4.0, [Vec3::ZERO; 3]) - 5.0).abs() < 1e-6, "no area");
+        assert!(
+            (far(0.5, 2.0, 0.0, [Vec3::ZERO, Vec3::X, Vec3::X * 0.5]) - 2.0).abs() < 1e-6,
+            "a segment"
+        );
+    }
+
+    /// A sky dome on a region over 1 km away: its sphere holds the land around
+    /// the camera, its surface is nowhere near (#7096).
+    #[test]
+    fn the_land_inside_a_far_dome_is_not_the_dome() {
+        let top = |x, y| ModelVertex::new(Vec3::new(x, y, 1500.0), 0, [255; 4]);
+        let model = FarModel::new(
+            1,
+            vec![[128.0, 128.0, 0.0, 1500.0]],
+            vec![3],
+            vec![top(0.0, 0.0), top(256.0, 0.0), top(128.0, 256.0)],
+            vec![0, 1, 2],
+        );
+        let dome = FarModelDraw {
+            model: Arc::new(model.expect("model")),
+            origin: [-1280.0, 0.0],
+            loaded: false,
+        };
+        let eye = Vec3::new(40.0, 128.0, 30.0);
+        assert!(
+            !dome.covers(eye, Vec3::new(30.0, 128.0, 22.0), 128.0),
+            "the land at the camera's feet"
+        );
+        assert!(dome.covers(eye, Vec3::new(-1152.0, 100.0, 1500.0), 128.0), "the dome itself");
     }
 }

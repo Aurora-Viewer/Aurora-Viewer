@@ -12,11 +12,13 @@
 //! `<km>` the far terrain's distance (16), `slow` the pictures come a few a
 //! second, `<km>o` the camera starts that far out that way, `<m/s>v` it
 //! flies that way at that speed, `towns` what was
-//! seen of the regions around from above (houses and towers). A sign hangs
+//! seen of the regions around from above (houses and towers), `objects` the
+//! same towns as light objects, `dome` a sky dome with them, on a region a
+//! little over 1 km to the west, that reaches past the demo's. A sign hangs
 //! 70 m over the plaza: the survey of the demo's region leaves it out
 //! (`AURORA_DEMO_FAR_SURVEY=<file.png>` writes it).
 
-use crate::far_terrain::objects::{Light, RegionObjects};
+use crate::far_terrain::objects::{Light, RegionObjects, Vertex};
 use crate::far_terrain::survey::{RegionSurvey, Square};
 use crate::far_terrain::tiles::{Answer, Pixels, TileSource};
 use crate::far_terrain::tree::Key;
@@ -49,6 +51,8 @@ pub struct Scenario {
     pub towns: bool,
     /// The light objects of the regions around (the same towns).
     pub objects: bool,
+    /// One of them is a sky dome around everything near.
+    pub dome: bool,
     /// How fast the camera flies (m/s).
     pub speed: f32,
     /// How far out that way the camera starts (m).
@@ -77,6 +81,7 @@ fn parse(value: &str) -> Option<Scenario> {
         slow: false,
         towns: false,
         objects: false,
+        dome: false,
         speed: 0.0,
         out: 0.0,
     };
@@ -86,6 +91,7 @@ fn parse(value: &str) -> Option<Scenario> {
             "slow" => s.slow = true,
             "towns" => s.towns = true,
             "objects" => s.objects = true,
+            "dome" => (s.objects, s.dome) = (true, true),
             _ => {
                 if let Some(v) = part.strip_suffix('r') {
                     let range = crate::settings::PLANET_RADIUS_KM_RANGE;
@@ -209,6 +215,31 @@ fn house(lot: (f64, f64)) -> Option<((f64, f64), (f64, f64), f32, f32)> {
     Some((middle, half, ground, top as f32))
 }
 
+/// The region of the sky dome (from the demo's), and the dome's radius (m).
+const DOME: (i64, i64) = (-5, 0);
+const DOME_RADIUS: f32 = 1500.0;
+
+/// A sky dome as the scene leaves it: its centre and its radius are the whole
+/// object's, but of its surface only what is over its region is kept
+/// (`Part::light`), here the top.
+fn dome() -> Light {
+    const SIDE: u16 = 9;
+    let color = [150, 60, 150, 255];
+    let mut light = Light::block(u64::MAX, Vec3::new(128.0, 128.0, WATER), Vec3::X * DOME_RADIUS, color, color);
+    light.vertices.clear();
+    light.indices.clear();
+    for k in 0..SIDE * SIDE {
+        let along = |n: u16| (f32::from(n) / f32::from(SIDE - 1) * 2.0 - 1.0) * 120.0 / DOME_RADIUS;
+        let (x, y) = (along(k % SIDE), along(k / SIDE));
+        let at = [x, y, (1.0 - x * x - y * y).sqrt()].map(|v| (v * 32767.0) as i16);
+        light.vertices.push(Vertex { at, color });
+        if k % SIDE + 1 < SIDE && k / SIDE + 1 < SIDE {
+            light.indices.extend([k, k + 1, k + SIDE, k + 1, k + SIDE + 1, k + SIDE]);
+        }
+    }
+    light
+}
+
 /// The light objects of the same towns: each house with its roof, and a
 /// see-through tree beside it.
 pub fn objects() -> Vec<(Cell, RegionObjects)> {
@@ -246,6 +277,9 @@ pub fn objects() -> Vec<(Cell, RegionObjects)> {
                 let tree = at(middle.0 + half.0 + 2.0, middle.1 + half.1 + 1.0, ground + 4.0);
                 let leaves = [58, 92, 44, 150];
                 all.push(Light::block(number + 2, tree, Vec3::new(1.8, 1.8, 4.0), leaves, leaves));
+            }
+            if (dx, dy) == DOME && scenario().is_some_and(|s| s.dome) {
+                all.push(dome());
             }
             (region(cell) && !all.is_empty()).then(|| (cell, RegionObjects::of(0, all)))
         })
@@ -467,8 +501,20 @@ mod tests {
         );
         assert_eq!(parse("10:2000r").and_then(|s| s.radius_km), Some(2000.0));
         assert_eq!(parse("10:50r").and_then(|s| s.radius_km), Some(1000.0));
+        let s = parse("4:dome").expect("scenario");
+        assert!(s.objects && s.dome);
         assert_eq!(parse("high"), None);
         assert_eq!(parse("10:near"), None);
+    }
+
+    #[test]
+    fn the_dome_s_region_is_there_and_reaches_the_demo_s() {
+        let cell = ((HOME.0 + DOME.0) as u32, (HOME.1 + DOME.1) as u32);
+        assert!(region(cell) && visited(DOME.0, DOME.1));
+        let dome = dome();
+        assert_eq!(dome.radius, DOME_RADIUS);
+        assert!(((1 - DOME.0) * 256) as f32 - 128.0 < DOME_RADIUS + 128.0);
+        assert!(RegionObjects::of(0, vec![dome]).model(1).is_some());
     }
 
     #[test]
