@@ -5768,7 +5768,9 @@ impl Scene {
             let (texture, mut source) = self.face_texture(renderer, world, base_tex, bake_wearer);
             base_tex = texture;
             // media replaces the diffuse texture (LLViewerMediaTexture::switchTexture)
+            let mut media_replaced = false;
             if let Some(media_tex) = world.media.face_texture(&o.full_id, fi as u8, &base_tex) {
+                media_replaced = true;
                 base_tex = media_tex;
                 source = TexSource::Asset;
             }
@@ -5837,10 +5839,11 @@ impl Scene {
                 // alone, common.wgsl `contact_skin`; rigged clothing on its
                 // own texture keeps them, and an animesh or HUD face showing
                 // the placeholder as an ordinary texture has no wearer and
-                // keeps them too. The marker rides the top bit of `flags[2]`,
+                // keeps them too, as does a face whose bake a media texture
+                // replaces. The marker rides the top bit of `flags[2]`,
                 // outside the HUD zoom packed into `flags[0]`, whose top bit
                 // it shared with the binds readers masked off there.)
-                if skin_face && bake_wearer.is_some() {
+                if skin_face && bake_wearer.is_some() && !media_replaced {
                     rec.flags[2] |= flags::SKIN;
                 }
             }
