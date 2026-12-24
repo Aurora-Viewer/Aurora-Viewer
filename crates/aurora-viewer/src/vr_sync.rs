@@ -478,7 +478,10 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
             for _ in 0..MAX_PEERS {
                 match listener.accept() {
                     Ok((stream, src)) => {
-                        if udp_peers.len() + tcp_peers.len() >= MAX_PEERS {
+                        let same_ip_udp_claim = udp_peers.iter().any(|(a, p)| a.ip() == src.ip() && p.avatar_id.is_some());
+                        let same_ip_tcp_pending = tcp_peers.iter().any(|(a, p)| a.ip() == src.ip() && !p.authenticated);
+                        let full = udp_peers.len() + tcp_peers.len() >= MAX_PEERS;
+                        if full && !(same_ip_udp_claim && !same_ip_tcp_pending) {
                             drop(stream);
                             continue;
                         }
@@ -525,28 +528,35 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                                     continue;
                                 }
                                 let existing_avatar = udp_peers.get(&src).and_then(|p| p.avatar_id);
-                                let id_claimed_other_ip = !pkt.avatar_id.is_nil()
+                                let id_claimed_tcp =
+                                    !pkt.avatar_id.is_nil() && tcp_peers.values().any(|p| p.avatar_id == Some(pkt.avatar_id));
+                                let id_claimed_other_ip_udp = !pkt.avatar_id.is_nil()
                                     && (pkt.avatar_id == local_id
                                         || udp_peers.iter().any(|(&other_src, p)| {
                                             other_src != src && other_src.ip() != src.ip() && p.avatar_id == Some(pkt.avatar_id)
-                                        })
-                                        || tcp_peers
-                                            .iter()
-                                            .any(|(&other_src, p)| other_src.ip() != src.ip() && p.avatar_id == Some(pkt.avatar_id)));
+                                        }));
                                 let id_mismatch = !pkt.avatar_id.is_nil() && existing_avatar.is_some_and(|id| id != pkt.avatar_id);
-                                if id_claimed_other_ip || id_mismatch {
+                                if id_claimed_tcp || id_claimed_other_ip_udp || id_mismatch {
                                     continue;
                                 }
-                                // Allow verified same-IP reconnect / transport handover by replacing
-                                // any superseded claim for this avatar from the same client IP.
+                                // Allow verified same-IP UDP port-rebind handover only when the incoming
+                                // packet is fresh (never let a delayed packet kill an active TCP peer).
                                 if !pkt.avatar_id.is_nil() {
-                                    udp_peers.retain(|&other_src, p| {
-                                        !(other_src != src && other_src.ip() == src.ip() && p.avatar_id == Some(pkt.avatar_id))
+                                    let has_other_same_ip_udp = udp_peers.iter().any(|(&other_src, p)| {
+                                        other_src != src && other_src.ip() == src.ip() && p.avatar_id == Some(pkt.avatar_id)
                                     });
-                                    for (&other_src, p) in &tcp_peers {
-                                        if other_src.ip() == src.ip() && p.avatar_id == Some(pkt.avatar_id) {
-                                            tcp_dead.push(other_src);
+                                    if has_other_same_ip_udp {
+                                        let stale = shared
+                                            .lock()
+                                            .inbound
+                                            .get(&pkt.avatar_id)
+                                            .is_some_and(|existing| pkt.seq.wrapping_sub(existing.seq) >= 0x8000_0000);
+                                        if stale {
+                                            continue;
                                         }
+                                        udp_peers.retain(|&other_src, p| {
+                                            !(other_src != src && other_src.ip() == src.ip() && p.avatar_id == Some(pkt.avatar_id))
+                                        });
                                     }
                                 }
                                 let should_ack = match udp_peers.get_mut(&src) {
@@ -633,6 +643,12 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
             if tcp_dead.contains(&src) {
                 continue;
             }
+            let over_capacity = udp_peers.len() + tcp_peers.len() > MAX_PEERS;
+            let same_ip_udp_ids: Vec<Uuid> = udp_peers
+                .iter()
+                .filter(|&(&other_src, _)| other_src.ip() == src.ip())
+                .filter_map(|(_, p)| p.avatar_id)
+                .collect();
             let other_ip_claimed: Vec<Uuid> = udp_peers
                 .iter()
                 .filter(|&(&other_src, _)| other_src.ip() != src.ip())
@@ -674,6 +690,13 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                             let rx_now = Instant::now();
                             match classify_packet(&frame, room_hash) {
                                 DecodeResult::Valid(pkt) => {
+                                    if !peer.authenticated
+                                        && over_capacity
+                                        && (pkt.avatar_id.is_nil() || !same_ip_udp_ids.contains(&pkt.avatar_id))
+                                    {
+                                        alive = false;
+                                        break;
+                                    }
                                     if !pkt.avatar_id.is_nil() {
                                         let id_taken = pkt.avatar_id == local_id || other_ip_claimed.contains(&pkt.avatar_id);
                                         let id_changed = peer.avatar_id.is_some_and(|id| id != pkt.avatar_id);
@@ -743,12 +766,18 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
             }
         }
 
-        // Complete verified same-IP UDP -> TCP (or reconnect) handovers by
-        // retiring any superseded claim for that avatar from the same client IP.
+        // Select one winning TCP source per avatar (ignoring already-dead sources)
+        // so competing same-IP handovers in one tick cannot mutually retire each other.
+        let mut handover_winners: HashMap<Uuid, SocketAddr> = HashMap::new();
         for (src, avatar_id) in tcp_handovers {
-            udp_peers.retain(|&other_src, p| !(other_src.ip() == src.ip() && p.avatar_id == Some(avatar_id)));
+            if !tcp_dead.contains(&src) {
+                handover_winners.insert(avatar_id, src);
+            }
+        }
+        for (avatar_id, winner_src) in handover_winners {
+            udp_peers.retain(|&other_src, p| !(other_src.ip() == winner_src.ip() && p.avatar_id == Some(avatar_id)));
             for (&other_src, p) in &tcp_peers {
-                if other_src != src && other_src.ip() == src.ip() && p.avatar_id == Some(avatar_id) {
+                if other_src != winner_src && other_src.ip() == winner_src.ip() && p.avatar_id == Some(avatar_id) {
                     tcp_dead.push(other_src);
                 }
             }
@@ -2133,5 +2162,39 @@ mod tests {
             DecodeResult::Valid(pkt) => assert_eq!(pkt.avatar_id, host_id),
             other => panic!("expected valid host ACK over TCP, got {other:?}"),
         }
+
+        // 3. Send a follow-up TCP frame so the host completes a post-handover status
+        // tick, then verify the peer count is 1 (proving the UDP claim was retired).
+        let tcp_pkt2 = encode_packet(room_hash, client_id, region, 3, Some(pose));
+        tcp.write_all(&tcp_pkt2).expect("send follow-up tcp pose");
+        let seq_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < seq_deadline {
+            if host
+                .worker
+                .as_ref()
+                .unwrap()
+                .shared
+                .lock()
+                .inbound
+                .get(&client_id)
+                .is_some_and(|p| p.seq == 3)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Allow the status update at the end of that loop iteration to publish.
+        std::thread::sleep(Duration::from_millis(25));
+        let expected_ready_1 = aurora_i18n::tr!(
+            "vr-sync-status-hosting",
+            proto = "UDP+TCP",
+            addr = host_label.as_str(),
+            count = 1usize
+        );
+        assert_eq!(
+            host.worker.as_ref().unwrap().shared.lock().status,
+            expected_ready_1,
+            "TCP handover must retire the superseded UDP claim so peer count stays 1"
+        );
     }
 }
