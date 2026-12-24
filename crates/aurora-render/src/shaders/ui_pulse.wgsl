@@ -6,8 +6,7 @@
 struct Wave {
     // its colour at the resident, and the seconds since it left (none: < 0)
     first: vec4<f32>,
-    // its colour far from them, and how bright a gift's is (TRIAL: below 0,
-    // as it was before the softer one)
+    // its colour far from them
     second: vec4<f32>,
 }
 
@@ -196,8 +195,7 @@ fn sweep(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
 // falls: on them under each band, then over the ground, which it reaches as
 // the bands do and where it whirls out in a mist, thinner and thinner. The
 // wave goes with them, its edge at the head of the first.
-fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32, strength: f32) -> vec4<f32> {
-    let before = strength < 0.0;
+fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32) -> vec4<f32> {
     let tall = l.feet.w;
     let from_axis = length(s.apart.xy);
     let up = s.apart.z;
@@ -225,7 +223,7 @@ fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32, strength: f3
     let head = wrap_head(time, 0.0);
     let gone = 0.25 + tall * (1.0 - wrap_start(0.0) * wrap_height(head))
         + wrap_round(0.0) * tall * smoothstep(0.6, 1.1, head) + wrap_beyond(head);
-    light += wave(s, first, second, time / WRAP_LASTS, gone) * mix(select(0.72, 0.9, before), 0.7 * wrap_gathered(min(head, 1.0)) * wrap_dawn(time), body);
+    light += wave(s, first, second, time / WRAP_LASTS, gone) * mix(0.9, 0.7 * wrap_gathered(min(head, 1.0)) * wrap_dawn(time), body);
     // the flash, on what is around the place it touched
     let source = vec3<f32>(cos(l.wrap.y) * 0.45, sin(l.wrap.y) * 0.45, l.wrap.z);
     let ray = source - s.apart;
@@ -237,12 +235,12 @@ fn embrace(s: Spot, first: vec3<f32>, second: vec3<f32>, time: f32, strength: f3
         let m = mist_whirled(s, from_axis);
         let behind = far - from_axis + m.wide * 1.3 + m.fine * 0.35;
         let here = smoothstep(-0.25, 0.55, behind) * exp(-max(behind - 0.5, 0.0) / 0.95);
-        let left = smoothstep(0.6, 0.95, head) * (1.0 - smoothstep(select(0.42, 0.5, before), select(0.88, 0.98, before), time / WRAP_LASTS + m.wide * 0.25));
-        let amount = select(0.52, 0.7, before) * here * left * ground * (0.12 + 0.42 * m.bare + 0.3 * m.wisps);
+        let left = smoothstep(0.6, 0.95, head) * (1.0 - smoothstep(0.5, 0.98, time / WRAP_LASTS + m.wide * 0.25));
+        let amount = 0.7 * here * left * ground * (0.12 + 0.42 * m.bare + 0.3 * m.wisps);
         let tone = mix(first, second, clamp(from_axis / 1.9 + m.wide * 0.9, 0.0, 1.0));
         light += vec4<f32>(tone * amount, amount * 0.45);
     }
-    return light * abs(strength);
+    return light;
 }
 
 fn depth_at(texel: vec2<i32>, size: vec2<f32>) -> f32 {
@@ -298,7 +296,7 @@ fn shown(at: vec2<f32>) -> vec4<f32> {
             let first = l.waves[k].first.rgb;
             let second = l.waves[k].second.rgb;
             if l.wrap.x > 0.0 {
-                light += embrace(s, first, second, time, l.waves[k].second.w);
+                light += embrace(s, first, second, time);
             } else {
                 light += sweep(s, first, second, time);
             }

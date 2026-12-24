@@ -376,7 +376,6 @@ impl TeleportMomentUi {
         self.pulse
             .filter(|at| *at <= self.now)
             .map(|at| Wave {
-                strength: 1.0,
                 time: (self.now - at) as f32,
                 colours: TONES,
             })

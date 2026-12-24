@@ -9,8 +9,8 @@ struct WrapOut {
     // along the band from its head (0 to 1), across it (-1 to 1), its place
     // on the way, how much of it lies on the ground
     @location(1) at: vec4<f32>,
-    // the band, the time, how bright it is
-    @location(2) @interpolate(flat) own: vec3<f32>,
+    // the band, the time
+    @location(2) @interpolate(flat) own: vec2<f32>,
     @location(3) @interpolate(flat) first: vec3<f32>,
     @location(4) @interpolate(flat) second: vec3<f32>,
     @location(5) normal: vec3<f32>,
@@ -36,7 +36,7 @@ fn vs_wrap(
     @location(0) feet: vec4<f32>,
     // where the gift touched them, the time
     @location(1) touch: vec4<f32>,
-    // the two colours, the band and half its strength, the side it came from
+    // the two colours, the band, the side it came from
     @location(2) first: vec4<f32>,
     @location(3) second: vec4<f32>,
 ) -> WrapOut {
@@ -45,11 +45,10 @@ fn vs_wrap(
         vec2<f32>(0.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0));
     let c = corners[vertex % 6u];
     let s = (f32(vertex / 6u) + c.x) / WRAP_STEPS;
-    let band = floor(first.w);
-    let strength = fract(first.w) * 2.0;
+    let band = first.w;
     let time = touch.w;
     let tall = feet.w;
-    if (band >= f32(WRAP_BANDS)) {
+    if (first.w >= f32(WRAP_BANDS)) {
         // the flash: a soft glow that faces the eye, a little before them
         let to_eye = normalize(frame.camera_pos.xyz - touch.xyz);
         let aside = normalize(cross(vec3<f32>(0.0, 0.0, 1.0), to_eye) + vec3<f32>(1e-5, 0.0, 0.0));
@@ -62,7 +61,7 @@ fn vs_wrap(
         flash.clip = world_clip(flash.world);
         flash.at = vec4<f32>(q, 0.0, 0.0);
         flash.normal = to_eye;
-        flash.own = vec3<f32>(band, time, strength);
+        flash.own = vec2<f32>(first.w, time);
         flash.first = first.rgb;
         flash.second = second.rgb;
         return flash;
@@ -81,7 +80,7 @@ fn vs_wrap(
     out.clip = world_clip(world);
     out.world = world;
     out.at = vec4<f32>(s, c.y, u, lying);
-    out.own = vec3<f32>(band, time, strength);
+    out.own = vec2<f32>(band, time);
     out.normal = normalize(cross(wrap_over(u + 0.01, band, second.w, time, tall) - over, up));
     out.first = first.rgb;
     out.second = second.rgb;
@@ -96,7 +95,7 @@ fn fs_wrap(in: WrapOut) -> @location(0) vec4<f32> {
         let core = exp(-r * 26.0);
         let close = smoothstep(0.25, 0.9, distance(frame.camera_pos.xyz, in.world));
         let flash = mix(in.first, vec3<f32>(1.0), 0.2) * halo * 0.4 + mix(in.first, vec3<f32>(1.0), 0.75) * core * 0.9;
-        return vec4<f32>(flash * wrap_flash(in.own.y) * close * in.own.z, 0.0);
+        return vec4<f32>(flash * wrap_flash(in.own.y) * close, 0.0);
     }
     let s = in.at.x;
     let x = in.at.y;
@@ -129,6 +128,6 @@ fn fs_wrap(in: WrapOut) -> @location(0) vec4<f32> {
     // there, not cut
     let facing = abs(dot(normalize(in.normal), normalize(frame.camera_pos.xyz - in.world)));
     let turned = mix(smoothstep(0.05, 0.75, facing), smoothstep(0.03, 0.4, facing), lying * lying);
-    let there = left * near * clear * turned * wrap_gathered(u) * wrap_dawn(time) * in.own.z;
+    let there = left * near * clear * turned * wrap_gathered(u) * wrap_dawn(time);
     return vec4<f32>(glow * there, sheet * 0.3 * there);
 }

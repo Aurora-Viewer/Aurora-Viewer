@@ -43,9 +43,6 @@ pub struct Wave {
     pub time: f32,
     /// Its colour at the resident and far from them (gamma-encoded).
     pub colours: [[f32; 3]; 2],
-    /// How bright a gift's is, 0 to 1. TRIAL: below 0, as it was before the
-    /// softer one (Shift+F8).
-    pub strength: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -285,7 +282,7 @@ impl UiPulse {
             for (slot, wave) in waves.as_chunks_mut::<2>().0.iter_mut().zip(&pulse.waves) {
                 let [[r, g, b], [r2, g2, b2]] = wave.colours;
                 slot[0] = [r, g, b, wave.time];
-                slot[1] = [r2, g2, b2, wave.strength];
+                slot[1] = [r2, g2, b2, 0.0];
             }
             let [winds, side, high] = pulse.wrap.map_or([0.0; 3], |[side, high]| [1.0, side, high]);
             let locals = Locals {
@@ -372,7 +369,6 @@ mod tests {
             height: 1.8,
             strength: 1.0,
             waves: vec![Wave {
-                strength: 1.0,
                 time,
                 colours: [[1.0; 3]; 2],
             }],
