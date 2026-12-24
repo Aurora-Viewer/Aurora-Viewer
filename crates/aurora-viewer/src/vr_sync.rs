@@ -525,15 +525,29 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                                     continue;
                                 }
                                 let existing_avatar = udp_peers.get(&src).and_then(|p| p.avatar_id);
-                                let id_claimed_elsewhere = !pkt.avatar_id.is_nil()
+                                let id_claimed_other_ip = !pkt.avatar_id.is_nil()
                                     && (pkt.avatar_id == local_id
-                                        || udp_peers
+                                        || udp_peers.iter().any(|(&other_src, p)| {
+                                            other_src != src && other_src.ip() != src.ip() && p.avatar_id == Some(pkt.avatar_id)
+                                        })
+                                        || tcp_peers
                                             .iter()
-                                            .any(|(&other_src, p)| other_src != src && p.avatar_id == Some(pkt.avatar_id))
-                                        || tcp_peers.values().any(|p| p.avatar_id == Some(pkt.avatar_id)));
+                                            .any(|(&other_src, p)| other_src.ip() != src.ip() && p.avatar_id == Some(pkt.avatar_id)));
                                 let id_mismatch = !pkt.avatar_id.is_nil() && existing_avatar.is_some_and(|id| id != pkt.avatar_id);
-                                if id_claimed_elsewhere || id_mismatch {
+                                if id_claimed_other_ip || id_mismatch {
                                     continue;
+                                }
+                                // Allow verified same-IP reconnect / transport handover by replacing
+                                // any superseded claim for this avatar from the same client IP.
+                                if !pkt.avatar_id.is_nil() {
+                                    udp_peers.retain(|&other_src, p| {
+                                        !(other_src != src && other_src.ip() == src.ip() && p.avatar_id == Some(pkt.avatar_id))
+                                    });
+                                    for (&other_src, p) in &tcp_peers {
+                                        if other_src.ip() == src.ip() && p.avatar_id == Some(pkt.avatar_id) {
+                                            tcp_dead.push(other_src);
+                                        }
+                                    }
                                 }
                                 let should_ack = match udp_peers.get_mut(&src) {
                                     Some(info) => {
@@ -613,18 +627,20 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
 
         // Drain TCP peers (collect decoded frames first so we can relay cleanly without borrow conflicts).
         let mut tcp_relays: Vec<(SocketAddr, DecodedPacket, [u8; PACKET_LEN], Instant)> = Vec::new();
+        let mut tcp_handovers: Vec<(SocketAddr, Uuid)> = Vec::new();
         let tcp_addrs: Vec<SocketAddr> = tcp_peers.keys().copied().collect();
         for src in tcp_addrs {
             if tcp_dead.contains(&src) {
                 continue;
             }
-            let other_claimed: Vec<Uuid> = udp_peers
-                .values()
-                .filter_map(|p| p.avatar_id)
+            let other_ip_claimed: Vec<Uuid> = udp_peers
+                .iter()
+                .filter(|&(&other_src, _)| other_src.ip() != src.ip())
+                .filter_map(|(_, p)| p.avatar_id)
                 .chain(
                     tcp_peers
                         .iter()
-                        .filter(|&(&other_src, _)| other_src != src)
+                        .filter(|&(&other_src, _)| other_src != src && other_src.ip() != src.ip())
                         .filter_map(|(_, p)| p.avatar_id),
                 )
                 .collect();
@@ -659,13 +675,14 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
                             match classify_packet(&frame, room_hash) {
                                 DecodeResult::Valid(pkt) => {
                                     if !pkt.avatar_id.is_nil() {
-                                        let id_taken = pkt.avatar_id == local_id || other_claimed.contains(&pkt.avatar_id);
+                                        let id_taken = pkt.avatar_id == local_id || other_ip_claimed.contains(&pkt.avatar_id);
                                         let id_changed = peer.avatar_id.is_some_and(|id| id != pkt.avatar_id);
                                         if id_taken || id_changed {
                                             continue;
                                         }
                                         if peer.avatar_id.is_none() {
                                             peer.avatar_id = Some(pkt.avatar_id);
+                                            tcp_handovers.push((src, pkt.avatar_id));
                                         }
                                     }
                                     if !peer.authenticated {
@@ -723,6 +740,17 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
             }
             if !alive {
                 tcp_dead.push(src);
+            }
+        }
+
+        // Complete verified same-IP UDP -> TCP (or reconnect) handovers by
+        // retiring any superseded claim for that avatar from the same client IP.
+        for (src, avatar_id) in tcp_handovers {
+            udp_peers.retain(|&other_src, p| !(other_src.ip() == src.ip() && p.avatar_id == Some(avatar_id)));
+            for (&other_src, p) in &tcp_peers {
+                if other_src != src && other_src.ip() == src.ip() && p.avatar_id == Some(avatar_id) {
+                    tcp_dead.push(other_src);
+                }
             }
         }
 
@@ -2028,5 +2056,82 @@ mod tests {
             "host should report room code mismatch, got: {}",
             host.worker.as_ref().unwrap().shared.lock().status
         );
+    }
+
+    #[test]
+    fn vr_sync_tcp_fallback_handover_replaces_same_ip_udp_claim() {
+        let port = pick_free_port();
+        let room = "handover";
+        let room_hash = hash_room(room);
+        let host_id = Uuid::new_v4();
+        let client_id = Uuid::new_v4();
+        let region = 42u64;
+        let host_cfg = SyncConfig {
+            mode: VrSyncMode::Host,
+            port,
+            host: String::new(),
+            room: room.to_owned(),
+        };
+        let mut host = VrSync::default();
+        host.worker = Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), Vec::new()));
+        {
+            let mut st = host.worker.as_ref().unwrap().shared.lock();
+            st.local_avatar_id = host_id;
+            st.region = region;
+        }
+        let host_addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let host_label = format!(
+            "{}:{port}",
+            detect_lan_ip().map(|ip| ip.to_string()).unwrap_or_else(|| "0.0.0.0".to_owned())
+        );
+        let expected_ready_0 = aurora_i18n::tr!(
+            "vr-sync-status-hosting",
+            proto = "UDP+TCP",
+            addr = host_label.as_str(),
+            count = 0usize
+        );
+        let ready_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < ready_deadline {
+            if host.worker.as_ref().unwrap().shared.lock().status == expected_ready_0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // 1. Send a UDP packet from the client so the host registers a live UDP
+        // claim for `client_id` (simulating asymmetric UDP where replies are lost).
+        let udp = UdpSocket::bind("127.0.0.1:0").expect("bind client udp");
+        let pose = VrLocalTargets {
+            head_rotation: Some(Quat::IDENTITY),
+            hands: [None, None],
+            body_offset: None,
+        };
+        let udp_pkt = encode_packet(room_hash, client_id, region, 1, Some(pose));
+        udp.send_to(&udp_pkt, host_addr).expect("send udp hello");
+        let claimed_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < claimed_deadline {
+            if host.worker.as_ref().unwrap().shared.lock().inbound.contains_key(&client_id) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            host.worker.as_ref().unwrap().shared.lock().inbound.contains_key(&client_id),
+            "host should record initial UDP claim"
+        );
+
+        // 2. Immediately open a TCP fallback connection from the same IP with the
+        // same avatar ID without waiting for PEER_TIMEOUT.
+        let mut tcp = TcpStream::connect(host_addr).expect("connect tcp fallback");
+        tcp.set_read_timeout(Some(Duration::from_secs(2))).expect("set tcp timeout");
+        let tcp_pkt = encode_packet(room_hash, client_id, region, 2, Some(pose));
+        tcp.write_all(&tcp_pkt).expect("send tcp hello");
+        let mut ack = [0u8; PACKET_LEN];
+        tcp.read_exact(&mut ack)
+            .expect("host must accept same-IP TCP fallback handover and reply with ACK");
+        match classify_packet(&ack, room_hash) {
+            DecodeResult::Valid(pkt) => assert_eq!(pkt.avatar_id, host_id),
+            other => panic!("expected valid host ACK over TCP, got {other:?}"),
+        }
     }
 }

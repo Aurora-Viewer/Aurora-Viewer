@@ -15537,7 +15537,8 @@ impl Backend {
                     if let Some([vx, vy, vw, vh]) = center_viewport {
                         let cvw = vw.clamp(1.0, (width as f32 - vx).max(1.0));
                         let cvh = vh.clamp(1.0, (height as f32 - vy).max(1.0));
-                        pass.set_viewport(vx, vy, cvw, cvh, 0.0, 0.0);
+                        // Reverse-Z near depth (1.0) matches `selection_viewport(..., false)`.
+                        pass.set_viewport(vx, vy, cvw, cvh, 1.0, 1.0);
                     } else {
                         crate::selection::selection_viewport(&mut pass, [width, height], false);
                     }
