@@ -83,7 +83,9 @@ enum DecodeResult {
 struct InboundPose {
     region: u64,
     seq: u32,
-    pose: VrLocalTargets,
+    /// `None` retains a bounded clear tombstone so delayed older packets cannot
+    /// resurrect a cleared pose.
+    pose: Option<VrLocalTargets>,
     received: Instant,
 }
 
@@ -261,9 +263,12 @@ impl VrSync {
 
         let need_restart = self.worker.as_ref().is_none_or(|w| w.config != cfg);
         if need_restart {
-            let prev = self.worker.take().and_then(|mut old| old.signal_stop());
+            let mut retire = std::mem::take(&mut self.retiring);
+            if let Some(prev) = self.worker.take().and_then(|mut old| old.signal_stop()) {
+                retire.push(prev);
+            }
             self.smoothed.clear();
-            self.worker = Some(spawn_worker(cfg, None, prev));
+            self.worker = Some(spawn_worker(cfg, None, retire));
         }
 
         let Some(worker) = &self.worker else {
@@ -272,7 +277,7 @@ impl VrSync {
 
         let region_val = region.unwrap_or(0);
         let now = Instant::now();
-        let snapshot: Vec<(Uuid, InboundPose)> = {
+        let snapshot: Vec<(Uuid, VrLocalTargets)> = {
             let mut st = worker.shared.lock();
             if st.local_avatar_id != local_avatar_id
                 || st.region != region_val
@@ -287,17 +292,20 @@ impl VrSync {
             self.last_status.clone_from(&st.status);
             st.inbound
                 .iter()
-                .filter(|(id, p)| **id != local_avatar_id && region == Some(p.region) && now.duration_since(p.received) <= POSE_EXPIRE)
-                .map(|(id, p)| (*id, *p))
+                .filter_map(|(id, p)| {
+                    let pose = p.pose?;
+                    (*id != local_avatar_id && region == Some(p.region) && now.duration_since(p.received) <= POSE_EXPIRE)
+                        .then_some((*id, pose))
+                })
                 .collect()
         };
 
         let alpha = 1.0 - (-dt.clamp(0.001, 0.1) / SMOOTH_TAU_S).exp();
         let mut live_ids = HashMap::with_capacity(snapshot.len());
-        for (id, entry) in snapshot {
+        for (id, pose) in snapshot {
             let next = match self.smoothed.get(&id) {
-                Some(prev) => smooth_targets(*prev, entry.pose, alpha),
-                None => entry.pose,
+                Some(prev) => smooth_targets(*prev, pose, alpha),
+                None => pose,
             };
             live_ids.insert(id, next);
         }
@@ -310,7 +318,7 @@ impl VrSync {
     }
 }
 
-fn spawn_worker(config: SyncConfig, bind_override: Option<SocketAddr>, prev_handle: Option<JoinHandle<()>>) -> Worker {
+fn spawn_worker(config: SyncConfig, bind_override: Option<SocketAddr>, retire: Vec<JoinHandle<()>>) -> Worker {
     let stop = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(Mutex::new(SharedState {
         status: match config.mode {
@@ -326,7 +334,7 @@ fn spawn_worker(config: SyncConfig, bind_override: Option<SocketAddr>, prev_hand
     let handle = std::thread::Builder::new()
         .name("aurora-vr-sync".to_owned())
         .spawn(move || {
-            if let Some(prev) = prev_handle {
+            for prev in retire {
                 let _ = prev.join();
             }
             if stop_bg.load(Ordering::Acquire) {
@@ -425,15 +433,14 @@ fn run_host(config: SyncConfig, bind_override: Option<SocketAddr>, stop: Arc<Ato
 
     let (udp_v6, tcp_v6) = if bind_override.is_none() {
         let v6_addr = SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), local_port);
-        // proxy-guard: opt-in peer-to-peer VR sync room IPv6 host listener
-        let u6 = UdpSocket::bind(v6_addr).ok().inspect(|s| {
-            let _ = s.set_nonblocking(true);
-            log::info!("VR Sync host IPv6 UDP listener active on [::]:{local_port}");
-        });
-        let t6 = TcpListener::bind(v6_addr).ok().inspect(|l| {
-            let _ = l.set_nonblocking(true);
-            log::info!("VR Sync host IPv6 TCP listener active on [::]:{local_port}");
-        });
+        let u6 = bind_ipv6_only_udp(v6_addr)
+            .inspect(|_| log::info!("VR Sync host IPv6 UDP listener active on [::]:{local_port}"))
+            .inspect_err(|err| log::warn!("VR Sync host could not bind IPv6 UDP [::]:{local_port}: {err}"))
+            .ok();
+        let t6 = bind_ipv6_only_tcp(v6_addr)
+            .inspect(|_| log::info!("VR Sync host IPv6 TCP listener active on [::]:{local_port}"))
+            .inspect_err(|err| log::warn!("VR Sync host could not bind IPv6 TCP [::]:{local_port}: {err}"))
+            .ok();
         (u6, t6)
     } else {
         (None, None)
@@ -1011,7 +1018,6 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
             // Automatic TCP fallback if UDP gets no response.
             if tcp_stream.is_none()
                 && !host_alive
-                && !room_mismatch
                 && now.duration_since(started_at) >= TCP_FALLBACK_DELAY
                 && last_tcp_attempt.is_none_or(|t| now.duration_since(t) >= TCP_RETRY_INTERVAL)
             {
@@ -1108,7 +1114,7 @@ fn run_join(config: SyncConfig, stop: Arc<AtomicBool>, shared: Arc<Mutex<SharedS
 
             let mut st = shared.lock();
             st.inbound.retain(|_, p| now.duration_since(p.received) <= POSE_EXPIRE);
-            let vr_peers = st.inbound.len();
+            let vr_peers = st.inbound.values().filter(|p| p.pose.is_some()).count();
             if room_mismatch {
                 was_connected = false;
                 st.status = format!("Wrong room code for {target} — match Host's Room code");
@@ -1160,22 +1166,34 @@ fn update_inbound(inbound: &mut HashMap<Uuid, InboundPose>, pkt: DecodedPacket, 
     {
         return;
     }
-    match pkt.pose {
-        Some(pose) => {
-            inbound.insert(
-                pkt.avatar_id,
-                InboundPose {
-                    region: pkt.region,
-                    seq: pkt.seq,
-                    pose,
-                    received: now,
-                },
-            );
-        }
-        None => {
-            inbound.remove(&pkt.avatar_id);
-        }
-    }
+    inbound.insert(
+        pkt.avatar_id,
+        InboundPose {
+            region: pkt.region,
+            seq: pkt.seq,
+            pose: pkt.pose,
+            received: now,
+        },
+    );
+}
+
+fn bind_ipv6_only_udp(addr: SocketAddr) -> std::io::Result<UdpSocket> {
+    // proxy-guard: opt-in peer-to-peer VR sync room IPv6-only UDP host listener
+    let sock = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    sock.set_only_v6(true)?;
+    sock.set_nonblocking(true)?;
+    sock.bind(&addr.into())?;
+    Ok(sock.into())
+}
+
+fn bind_ipv6_only_tcp(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    // proxy-guard: opt-in peer-to-peer VR sync room IPv6-only TCP host listener
+    let sock = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
+    sock.set_only_v6(true)?;
+    sock.set_nonblocking(true)?;
+    sock.bind(&addr.into())?;
+    sock.listen(16)?;
+    Ok(sock.into())
 }
 
 fn smooth_targets(prev: VrLocalTargets, next: VrLocalTargets, alpha: f32) -> VrLocalTargets {
@@ -1552,7 +1570,7 @@ mod tests {
             room: "testroom".to_owned(),
         };
         let mut host = VrSync::default();
-        host.worker = Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), None));
+        host.worker = Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), Vec::new()));
 
         let join_settings = VrSettings {
             sync_mode: VrSyncMode::Join,
@@ -1592,7 +1610,7 @@ mod tests {
                 st.local_avatar_id = host_id;
                 st.region = region;
                 st.own_pose = Some(host_pose);
-                host_got_a |= st.inbound.contains_key(&peer_a_id);
+                host_got_a |= st.inbound.get(&peer_a_id).is_some_and(|p| p.pose.is_some());
             }
             let _ = peer_a.tick(0.016, peer_a_id, Some(region), Some(a_pose), &join_settings);
             let b_remote = peer_b.tick(0.016, peer_b_id, Some(region), None, &join_settings);
@@ -1648,7 +1666,7 @@ mod tests {
             room: "prelogin".to_owned(),
         };
         let mut host = VrSync::default();
-        host.worker = Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), None));
+        host.worker = Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), Vec::new()));
         let join_settings = VrSettings {
             sync_mode: VrSyncMode::Join,
             sync_port: port,
@@ -1775,7 +1793,11 @@ mod tests {
             room: "scanroom".to_owned(),
         };
         let mut host = VrSync::default();
-        host.worker = Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], real_port))), None));
+        host.worker = Some(spawn_worker(
+            host_cfg,
+            Some(SocketAddr::from(([127, 0, 0, 1], real_port))),
+            Vec::new(),
+        ));
         let ready_deadline = Instant::now() + Duration::from_secs(1);
         while Instant::now() < ready_deadline {
             if host.worker.as_ref().unwrap().shared.lock().status.starts_with("Hosting ") {
@@ -1810,7 +1832,7 @@ mod tests {
             room: "alpha".to_owned(),
         };
         let mut host = VrSync::default();
-        host.worker = Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), None));
+        host.worker = Some(spawn_worker(host_cfg, Some(SocketAddr::from(([127, 0, 0, 1], port))), Vec::new()));
         let join_settings = VrSettings {
             sync_mode: VrSyncMode::Join,
             sync_port: port,

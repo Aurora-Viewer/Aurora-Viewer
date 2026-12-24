@@ -17025,35 +17025,32 @@ impl Backend {
         } else {
             spot_shadow_views(f, self.shadow_count as usize, shelter_map, self.traced_projectors()).map(|v| v.map(|(_, m)| m))
         };
-        if !use_shared_shadow {
-            for (i, m) in cascades.iter().copied().map(Some).chain(spot_vp).enumerate() {
-                let Some(m) = m else { continue };
-                let u = ShadowU {
-                    vp: m.to_cols_array_2d(),
-                    anim_clock: self.anim_now,
-                    kind: [
-                        u32::from(shelter_map.is_some_and(|(k, _)| i == CASCADES + k)),
-                        0,
-                        u32::from(shadow_sides),
-                        0,
-                    ],
-                };
-                self.queue.write_buffer(&self.shadow_buffers[i], 0, bytemuck::bytes_of(&u));
+        for (i, m) in cascades.iter().copied().map(Some).chain(spot_vp).enumerate() {
+            let is_shelter = shelter_map.is_some_and(|(k, _)| i == CASCADES + k);
+            if use_shared_shadow && !is_shelter {
+                continue;
             }
-            if self.external {
-                self.last_shadow = Some(SharedShadow {
-                    view: self.shadow_view.clone(),
-                    dims: self.shadow_dims,
-                    size: self.shadow_size,
-                    count: self.shadow_count,
-                    shelter_slot: self.shelter_slot,
-                    generation: self.shadow_gen,
-                    cascades,
-                    splits,
-                    spot_vp,
-                    shelter_centre: self.shelter_centre,
-                });
-            }
+            let Some(m) = m else { continue };
+            let u = ShadowU {
+                vp: m.to_cols_array_2d(),
+                anim_clock: self.anim_now,
+                kind: [u32::from(is_shelter), 0, u32::from(shadow_sides), 0],
+            };
+            self.queue.write_buffer(&self.shadow_buffers[i], 0, bytemuck::bytes_of(&u));
+        }
+        if !use_shared_shadow && self.external {
+            self.last_shadow = Some(SharedShadow {
+                view: self.shadow_view.clone(),
+                dims: self.shadow_dims,
+                size: self.shadow_size,
+                count: self.shadow_count,
+                shelter_slot: self.shelter_slot,
+                generation: self.shadow_gen,
+                cascades,
+                splits,
+                spot_vp,
+                shelter_centre: self.shelter_centre,
+            });
         }
         // glow passes only when some visible face glows (RenderGlow)
         // (a cut-out photo's alpha holds its coverage instead, cutout.rs)
@@ -17331,21 +17328,23 @@ impl Backend {
         // casters of the CPU lists in each projector's shadow map
         let mut spot_lists: [Vec<DrawCmd>; SPOT_SHADOWS] = Default::default();
         let mut spot_terrain_lists: [Vec<DrawCmd>; SPOT_SHADOWS] = Default::default();
-        if !use_shared_shadow {
-            for (k, vp) in spot_vp.iter().enumerate() {
-                let Some(vp) = vp else { continue };
-                let planes = crate::gpu_cull::view_planes(*vp).map(|p| p.to_array());
-                let inside = |c: &&ShadowCaster| crate::gpu_cull::sphere_in(&planes, c.center, c.radius);
-                // the shelter map: what stands still, glass too (as the GPU's
-                // shelter bin), not the shadows' casters
-                let casters = if shelter_map.is_some_and(|(s, _)| s == k) {
-                    &lists.shelter_casters
-                } else {
-                    &lists.shadow_casters
-                };
-                spot_lists[k].extend(casters.iter().filter(inside).map(|c| c.cmd));
-                spot_terrain_lists[k].extend(lists.terrain_shadow_casters.iter().filter(inside).map(|c| c.cmd));
+        for (k, vp) in spot_vp.iter().enumerate() {
+            let is_shelter = shelter_map.is_some_and(|(s, _)| s == k);
+            if use_shared_shadow && !is_shelter {
+                continue;
             }
+            let Some(vp) = vp else { continue };
+            let planes = crate::gpu_cull::view_planes(*vp).map(|p| p.to_array());
+            let inside = |c: &&ShadowCaster| crate::gpu_cull::sphere_in(&planes, c.center, c.radius);
+            // the shelter map: what stands still, glass too (as the GPU's
+            // shelter bin), not the shadows' casters
+            let casters = if is_shelter {
+                &lists.shelter_casters
+            } else {
+                &lists.shadow_casters
+            };
+            spot_lists[k].extend(casters.iter().filter(inside).map(|c| c.cmd));
+            spot_terrain_lists[k].extend(lists.terrain_shadow_casters.iter().filter(inside).map(|c| c.cmd));
         }
 
         // ---- indirect args

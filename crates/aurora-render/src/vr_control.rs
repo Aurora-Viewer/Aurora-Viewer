@@ -322,6 +322,16 @@ impl Control {
     }
     pub fn set_focused(&self, focused: bool) {
         self.focused.store(focused, Ordering::Release);
+        if !focused && let Ok(mut guard) = self.ui_input.try_lock() {
+            *guard = VrUiInput {
+                ui_visible: self.ui_visible(),
+                hand_press_seq: [
+                    self.hand_press_seq[0].load(Ordering::Acquire),
+                    self.hand_press_seq[1].load(Ordering::Acquire),
+                ],
+                ..Default::default()
+            };
+        }
     }
     pub fn state(&self) -> VrState {
         match self.state.load(Ordering::Acquire) {
@@ -578,6 +588,12 @@ mod tests {
         assert_eq!(c.ui_input().move_stick, [-0.5, 0.8]);
         assert!((c.ui_input().turn_stick - 0.65).abs() < 1e-6);
         assert!(c.ui_input().grab_active);
+        // Losing focus clears transient buttons/sticks while preserving ui_visible and press counters.
+        c.set_focused(false);
+        assert!(!c.ui_visible());
+        assert!(!c.ui_input().primary_down);
+        assert!(!c.ui_input().world_primary_down);
+        assert_eq!(c.ui_input().hand_press_seq, [3, 4]);
         c.finish(false);
         assert!(c.ui_visible());
         assert_eq!(c.ui_input().pointer_uv, None);

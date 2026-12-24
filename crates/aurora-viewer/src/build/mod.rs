@@ -3855,7 +3855,9 @@ impl BuildTool {
         let mut cmds = Vec::new();
         let hit = self.manip.vr_update_ray(
             world,
+            Some(scene),
             s,
+            &self.cam,
             &self.selection,
             self.selection_linked,
             mode,

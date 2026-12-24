@@ -15730,11 +15730,14 @@ impl App {
                 && self.in_world()
                 && let Some(ray) = vr_ray_opt
             {
+                let edit_face =
+                    self.build.open && self.build.tool == crate::build::Tool::Edit && self.build.edit_mode == crate::build::EditMode::Face;
                 let (hover_hit, hover_idx) = self.scene.vr_world_pick(
                     &self.world,
                     ray,
                     false,
                     self.build.open,
+                    edit_face,
                     self.settings.build.select_probes,
                     self.settings.draw_distance.min(64.0),
                 );
@@ -15952,11 +15955,15 @@ impl App {
                         self.flush_build();
                         self.left_down = true;
                     } else {
+                        let edit_face = self.build.open
+                            && self.build.tool == crate::build::Tool::Edit
+                            && self.build.edit_mode == crate::build::EditMode::Face;
                         let (hit, target_idx) = self.scene.vr_world_pick(
                             &self.world,
                             ray,
                             true,
                             self.build.open,
+                            edit_face,
                             self.settings.build.select_probes,
                             self.settings.draw_distance,
                         );
@@ -15994,19 +16001,41 @@ impl App {
                             if used {
                                 self.left_down = true;
                             }
-                        } else if let (Some(point), Some(idx)) = (hit, target_idx)
-                            && let Some(action_target) = crate::interaction::target(&self.world, idx, &self.interactions.props)
-                        {
-                            if action_target.action != crate::interaction::Action::Disabled {
-                                if matches!(
-                                    action_target.action,
-                                    crate::interaction::Action::Buy | crate::interaction::Action::Pay | crate::interaction::Action::Open
-                                ) {
-                                    gfx.renderer.show_vr_ui();
+                        } else if let (Some(point), Some(idx)) = (hit, target_idx) {
+                            let mods = aurora_media::Modifiers {
+                                control: false,
+                                alt: false,
+                                shift: self.shift,
+                                command: false,
+                            };
+                            let distance = (point - ray.0).dot(ray.1.normalize_or_zero());
+                            let handled_media = self.media.on_click(
+                                &self.world,
+                                &self.scene,
+                                ray,
+                                (distance.is_finite() && distance > 0.0).then_some(distance),
+                                &self.settings.media,
+                                mods,
+                                true,
+                                Some(idx),
+                                &self.interactions.props,
+                            );
+                            if !handled_media {
+                                if let Some(action_target) = crate::interaction::target(&self.world, idx, &self.interactions.props)
+                                    && action_target.action != crate::interaction::Action::Disabled
+                                {
+                                    if matches!(
+                                        action_target.action,
+                                        crate::interaction::Action::Buy
+                                            | crate::interaction::Action::Pay
+                                            | crate::interaction::Action::Open
+                                    ) {
+                                        gfx.renderer.show_vr_ui();
+                                    }
+                                    self.activate_object_action(action_target, idx, point, Some(ray));
+                                } else {
+                                    self.script_click_down((control::LBUTTON_DOWN, control::LBUTTON_UP));
                                 }
-                                self.activate_object_action(action_target, idx, point, Some(ray));
-                            } else {
-                                self.script_click_down((control::LBUTTON_DOWN, control::LBUTTON_UP));
                             }
                         } else {
                             self.script_click_down((control::LBUTTON_DOWN, control::LBUTTON_UP));
@@ -16015,6 +16044,12 @@ impl App {
                 }
             } else if !vr_ui.world_primary_down && self.vr_world_primary_down {
                 self.vr_world_primary_down = false;
+                self.media.on_release(aurora_media::Modifiers {
+                    control: false,
+                    alt: false,
+                    shift: self.shift,
+                    command: false,
+                });
                 self.release_object_hold();
                 self.script_click_up();
                 if self.build.open {
@@ -16043,6 +16078,7 @@ impl App {
                         ray,
                         false,
                         self.build.open,
+                        false,
                         self.settings.build.select_probes,
                         self.settings.draw_distance,
                     );
@@ -16071,6 +16107,12 @@ impl App {
             self.vr_secondary_owner = None;
             if self.vr_world_primary_down {
                 self.vr_world_primary_down = false;
+                self.media.on_release(aurora_media::Modifiers {
+                    control: false,
+                    alt: false,
+                    shift: self.shift,
+                    command: false,
+                });
                 self.release_object_hold();
                 self.script_click_up();
                 if self.build.open {

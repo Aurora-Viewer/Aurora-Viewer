@@ -53,7 +53,6 @@ Needs Docker Desktop or Podman Desktop (WSL 2 backend) on Windows, or Docker
 ```bash
 # Linux ARM64 machine (or any machine, under QEMU, with --platform linux/arm64)
 docker run --rm -v "$PWD:/src" -w /src -e CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-  -e AURORA_VERSION_TAG=v0.9.15 \
   registry.gitlab.steamos.cloud/steamrt/sniper/sdk/arm64:latest \
   bash packaging/steamframe/build-linux-arm64.sh
 ```
@@ -96,7 +95,7 @@ In the Devkit Client, **Title Upload**:
   Trigger = left click, Grip = right click, Left thumbstick = move,
   Right thumbstick left/right = turn (smooth or comfort snap turn in
   **Preferences › VR**), Right thumbstick up/down = scroll UI,
-  X = recenter UI panel, Y / B / Menu = show/hide VR HUD (and name tags),
+  X = recenter UI panel, Y / B = show/hide VR HUD (and name tags),
   and Esc leaves VR.
 - Web pages / media on a prim use downloadable plugins that exist for
   x86-64 only: not available on the native ARM64 build.

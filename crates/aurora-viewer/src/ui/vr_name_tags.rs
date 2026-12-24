@@ -161,14 +161,16 @@ pub fn build_batch(
                 .filter(|t| !t.trim().is_empty())
         };
         let is_linden = named && super::colors::is_linden(&legacy);
-        let (name_color, border_color) = if blocked {
-            (p.danger, p.danger.gamma_multiply(0.85))
+        let role = super::nameplate::Role::of(own, blocked, is_linden, friend);
+        let name_color = role.name_color(p, &super::colors::get());
+        let border_color = if blocked {
+            p.danger.gamma_multiply(0.85)
         } else if is_linden {
-            (p.indigo_light, p.indigo_light.gamma_multiply(0.85))
+            p.indigo_light.gamma_multiply(0.85)
         } else if friend {
-            (p.teal, p.teal.gamma_multiply(0.85))
+            p.teal.gamma_multiply(0.85)
         } else {
-            (p.ink, p.muted_dim.gamma_multiply(0.85))
+            p.muted_dim.gamma_multiply(0.85)
         };
         let dist_alpha = (1.0 - (dist - 40.0) / 24.0).clamp(0.45, 1.0);
         let alpha = dist_alpha * vis_alpha;

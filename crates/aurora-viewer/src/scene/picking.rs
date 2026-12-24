@@ -497,7 +497,7 @@ impl Scene {
             self.pick.ray_candidates(ray, &mut candidates);
         }
         let point = if !build && ray.is_some_and(|r| self.ignored_before(world, r, depth, far, now, Some(&candidates))) {
-            ray.and_then(|r| self.point_behind_ignored_mode(world, r, far, now, Some(&candidates), mode))
+            ray.and_then(|r| self.point_behind_ignored_filtered(world, r, far, now, Some(&candidates), mode, skip_own_attachments))
         } else {
             depth
         };
@@ -849,12 +849,14 @@ impl Scene {
     /// Pure-CPU 3D world ray pick for VR controllers (no GPU depth readback).
     /// Checks visible objects, avatars (skipping our own avatar in first person),
     /// and terrain occlusion/hits along `ray`.
+    #[allow(clippy::too_many_arguments)]
     pub fn vr_world_pick(
         &self,
         world: &World,
         ray: (Vec3, Vec3),
         left: bool,
         build: bool,
+        edit_face: bool,
         select_probes: bool,
         far: f32,
     ) -> (Option<Vec3>, Option<usize>) {
@@ -875,17 +877,8 @@ impl Scene {
                 .or(base_idx);
             (action_pt.or(base_point), resolved_idx)
         } else {
-            self.selection_pick_mode(
-                world,
-                Some(ray),
-                None,
-                build,
-                select_probes,
-                far,
-                FacePick::Surface,
-                false,
-                skip_own,
-            )
+            let face_mode = if build && edit_face { FacePick::Edit } else { FacePick::Surface };
+            self.selection_pick_mode(world, Some(ray), None, build, select_probes, far, face_mode, false, skip_own)
         };
         let mut nearest = hit_point
             .map(|p| (p - ray.0).dot(dir))
@@ -1890,11 +1883,30 @@ impl Scene {
         among: Option<&[usize]>,
         mode: FacePick,
     ) -> Option<Vec3> {
+        self.point_behind_ignored_filtered(world, ray, far, now, among, mode, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn point_behind_ignored_filtered(
+        &self,
+        world: &World,
+        ray: (Vec3, Vec3),
+        far: f32,
+        now: Instant,
+        among: Option<&[usize]>,
+        mode: FacePick,
+        skip_own_attachments: bool,
+    ) -> Option<Vec3> {
         let mut nearest = far;
         let mut found = false;
         for (idx, g) in self.pick_objects(among) {
             let Some(o) = world.objects.get(idx) else { continue };
-            if g.faces.is_empty() || g.hud || o.extra.reflection_probe.is_some() || o.click_action == crate::interaction::code::IGNORE {
+            if g.faces.is_empty()
+                || g.hud
+                || o.extra.reflection_probe.is_some()
+                || o.click_action == crate::interaction::code::IGNORE
+                || (skip_own_attachments && self.agent_idx.is_some() && g.owner_avatar == self.agent_idx)
+            {
                 continue;
             }
             if !g.is_avatar && !ray_may_hit(g, ray) {
@@ -4624,17 +4636,17 @@ pub(crate) mod tests {
     fn vr_world_pick_hits_ground_and_rejects_invalid_rays() {
         let (world, scene, _, _) = scene_with_two_objects();
         let down = (Vec3::new(140.0, 130.0, 60.0), -Vec3::Z);
-        let (hit, obj) = scene.vr_world_pick(&world, down, true, false, false, 128.0);
+        let (hit, obj) = scene.vr_world_pick(&world, down, true, false, false, false, 128.0);
         assert!(obj.is_none(), "ground hit should have no object index");
         let p = hit.expect("downward ray should hit terrain");
         assert!((p.z - world.ground_height(p).unwrap()).abs() < 0.05);
 
         assert_eq!(
-            scene.vr_world_pick(&world, (Vec3::ZERO, Vec3::ZERO), true, false, false, 64.0),
+            scene.vr_world_pick(&world, (Vec3::ZERO, Vec3::ZERO), true, false, false, false, 64.0),
             (None, None)
         );
         assert_eq!(
-            scene.vr_world_pick(&world, (Vec3::NAN, Vec3::X), false, false, false, 64.0),
+            scene.vr_world_pick(&world, (Vec3::NAN, Vec3::X), false, false, false, false, 64.0),
             (None, None)
         );
     }
@@ -4653,11 +4665,11 @@ pub(crate) mod tests {
         scene.first_person = Some(true);
 
         let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
-        let (_, obj) = scene.vr_world_pick(&world, ray, true, false, false, 64.0);
+        let (_, obj) = scene.vr_world_pick(&world, ray, true, false, false, false, 64.0);
         assert_eq!(obj, Some(back), "own attachment must not block VR world pick in first person");
 
         scene.first_person = None;
-        let (_, obj_3p) = scene.vr_world_pick(&world, ray, true, false, false, 64.0);
+        let (_, obj_3p) = scene.vr_world_pick(&world, ray, true, false, false, false, 64.0);
         assert_eq!(obj_3p, Some(front), "outside first person, unrigged attachment remains pickable");
     }
 

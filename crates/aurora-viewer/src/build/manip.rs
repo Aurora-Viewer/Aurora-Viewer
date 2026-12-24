@@ -945,7 +945,7 @@ impl Manip {
                 let cube_half = vr_scale_cube_half(dist_eye, f.size);
                 let hit_r = (cube_half * 2.2).max(0.055);
                 let b = &f.bounds;
-                let mut best: Option<(f32, Part)> = None;
+                let mut best: Option<(f32, f32, Part)> = None;
                 let mut consider = |part: Part| {
                     let p = handle_pos(b, part);
                     let t = (p - o).dot(dir);
@@ -953,8 +953,8 @@ impl Manip {
                         return;
                     }
                     let d = (o + dir * t).distance(p);
-                    if d <= hit_r && best.is_none_or(|(bt, _)| t < bt) {
-                        best = Some((t, part));
+                    if d <= hit_r && best.is_none_or(|(bd, bt, _)| (d, t) < (bd, bt)) {
+                        best = Some((d, t, part));
                     }
                 };
                 for c in 0..8u8 {
@@ -966,7 +966,7 @@ impl Manip {
                         consider(Part::Face(i, false));
                     }
                 }
-                best.map(|(t, p)| (p, t))
+                best.map(|(_, t, p)| (p, t))
             }
             EditMode::Face | EditMode::Align => None,
         }
@@ -1070,11 +1070,22 @@ impl Manip {
             }
             Part::Ring(i) => {
                 d.axis = g * unit(i);
-                let Some(q) = ray_plane(o, dir, f.pivot, d.axis) else {
-                    return false;
-                };
-                let v = (q - f.pivot).try_normalize().unwrap_or_else(|| d.axis.any_orthonormal_vector());
-                d.down_vec = (v - d.axis * v.dot(d.axis)).normalize_or(d.axis.any_orthonormal_vector());
+                if let Some(q) = ray_plane(o, dir, f.pivot, d.axis) {
+                    d.edge_on = false;
+                    let v = (q - f.pivot).try_normalize().unwrap_or_else(|| d.axis.any_orthonormal_vector());
+                    d.down_vec = (v - d.axis * v.dot(d.axis)).normalize_or(d.axis.any_orthonormal_vector());
+                } else {
+                    // Edge-on ring: project controller ray onto a view-facing plane through the pivot.
+                    d.edge_on = true;
+                    let view_n = (eye - f.pivot).try_normalize().unwrap_or(-dir);
+                    d.normal = (view_n - d.axis * view_n.dot(d.axis))
+                        .try_normalize()
+                        .unwrap_or_else(|| d.axis.any_orthonormal_vector());
+                    let Some(h) = ray_plane(o - f.pivot, dir, Vec3::ZERO, d.normal) else {
+                        return false;
+                    };
+                    d.start_hit_offset = h;
+                }
             }
             Part::Corner(c) => {
                 let b = &f.bounds;
@@ -1111,7 +1122,9 @@ impl Manip {
     pub fn vr_update_ray(
         &mut self,
         world: &mut World,
+        scene: Option<&Scene>,
         s: &BuildSettings,
+        cam: &Cam,
         sel: &[ObjKey],
         linked: bool,
         mode: EditMode,
@@ -1136,7 +1149,13 @@ impl Manip {
                         if s.drag_limit().is_none_or(|max| rel.length() <= max) {
                             let mut mag = rel.dot(d.axis);
                             d.in_snap = false;
-                            if s.snap && d.grid.scale[i] > 1e-4 {
+                            let prev = d.delta;
+                            let axis = d.axis;
+                            if let Some(delta) =
+                                snap_to_objects(&mut d, world, scene, s, cam, Constraint::Axis(axis), prev, axis * mag, now)
+                            {
+                                mag = delta.dot(axis);
+                            } else if s.snap && d.grid.scale[i] > 1e-4 {
                                 let step = d.grid.scale[i];
                                 let coord = (d.pivot - d.grid.origin).dot(d.axis) + mag;
                                 mag = round_to(coord, step) - (d.pivot - d.grid.origin).dot(d.axis);
@@ -1153,7 +1172,11 @@ impl Manip {
                         let mut rel = hit - d.start_hit_offset;
                         if s.drag_limit().is_none_or(|max| rel.length() <= max) {
                             d.in_snap = false;
-                            if s.snap {
+                            let prev = d.delta;
+                            let normal = d.normal;
+                            if let Some(delta) = snap_to_objects(&mut d, world, scene, s, cam, Constraint::Plane(normal), prev, rel, now) {
+                                rel = delta;
+                            } else if s.snap {
                                 let gi = d.grid.rotation.inverse();
                                 let mut local = gi * (d.pivot + rel - d.grid.origin);
                                 for k in 0..3 {
@@ -1172,7 +1195,21 @@ impl Manip {
                 }
                 Part::Ring(_) => {
                     let a = d.axis;
-                    if let Some(q) = ray_plane(o, dir, d.pivot, a).or_else(|| ray_plane(o, -dir, d.pivot, a)) {
+                    if d.edge_on {
+                        if let Some(hit) = ray_plane(o - d.pivot, dir, Vec3::ZERO, d.normal) {
+                            let tangent = a.cross(d.normal).normalize_or_zero();
+                            if tangent.length_squared() > 0.5 {
+                                let along = (hit - d.start_hit_offset).dot(tangent);
+                                let mut ang = along / d.radius.max(0.05);
+                                let step = s.rotation_step.max(0.01).to_radians();
+                                if s.snap {
+                                    ang = (ang / step).round() * step;
+                                }
+                                d.rotation = Quat::from_axis_angle(a, ang);
+                                d.changed = true;
+                            }
+                        }
+                    } else if let Some(q) = ray_plane(o, dir, d.pivot, a).or_else(|| ray_plane(o, -dir, d.pivot, a)) {
                         let v = (q - d.pivot - a * (q - d.pivot).dot(a)).normalize_or_zero();
                         if v.length_squared() > 0.5 {
                             let mut ang = d.down_vec.cross(v).dot(a).atan2(d.down_vec.dot(v));
@@ -4622,7 +4659,9 @@ mod tests {
         let mut cmds = Vec::new();
         let lock = manip.vr_update_ray(
             &mut world,
+            None,
             &settings,
+            &cam,
             &[key],
             false,
             EditMode::Move,

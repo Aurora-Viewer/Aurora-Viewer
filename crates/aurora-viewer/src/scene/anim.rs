@@ -845,6 +845,9 @@ pub struct Controller {
     /// Left system eye captured before VR head/chest IK so the seated First
     /// Person VR camera never chases its own headset rotation.
     pub(super) pre_vr_eye_pos: Option<Vec3>,
+    /// Pre-VR chest rotation captured before `vr_ik::apply` so procedural head
+    /// motion does not feed the previous frame's headset correction back in.
+    pre_vr_chest: Option<(Quat, Vec3)>,
     /// LLControlAvatar disables default head / eye motions.
     pub control: bool,
     pub(super) ground: Option<grounding::Frame>,
@@ -1608,7 +1611,7 @@ impl Controller {
             // over the animations, the reach is the body's as the
             // animation poses it (the chest), not the root's: a stand that
             // turns the body would otherwise leave the head twisted round
-            let chest_rot = p.chest.map(|c| c.0).filter(|_| self.look_over_animations);
+            let chest_rot = self.pre_vr_chest.or(p.chest).map(|c| c.0).filter(|_| self.look_over_animations);
             let head_local = match chest_rot {
                 Some(chest) => {
                     let rel = chest.inverse() * target;
@@ -2559,15 +2562,24 @@ impl Controller {
         let vr_targets = (!self.ik.edit.active && self.poser.is_none())
             .then_some(if hold_pose { self.vr_ik_held.as_ref() } else { self.vr_ik.as_ref() })
             .flatten();
-        if self.sitting && vr_targets.is_some() {
+        if vr_targets.is_some() {
             let base_world = rig.world_with(rotations, pelvis, positions, scale);
-            let eye_l = lj.eye_l.and_then(|j| base_world.get(j).map(|m| m.w_axis.truncate()));
-            let head = lj.head.and_then(|j| {
+            self.pre_vr_chest = lj.chest.and_then(|j| {
                 let m = base_world.get(j)?;
                 Some((Quat::from_mat4(m).normalize(), m.w_axis.truncate()))
             });
-            self.pre_vr_eye_pos = camera_eye(eye_l, head);
+            if self.sitting {
+                let eye_l = lj.eye_l.and_then(|j| base_world.get(j).map(|m| m.w_axis.truncate()));
+                let head = lj.head.and_then(|j| {
+                    let m = base_world.get(j)?;
+                    Some((Quat::from_mat4(m).normalize(), m.w_axis.truncate()))
+                });
+                self.pre_vr_eye_pos = camera_eye(eye_l, head);
+            } else {
+                self.pre_vr_eye_pos = None;
+            }
         } else {
+            self.pre_vr_chest = None;
             self.pre_vr_eye_pos = None;
         }
         let vr_rotations = vr_targets.map(|targets| {

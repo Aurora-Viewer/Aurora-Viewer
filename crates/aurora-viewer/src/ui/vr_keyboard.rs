@@ -229,13 +229,15 @@ impl VrKeyboard {
             if hand_press_seq[idx] == self.last_press_seq[idx] {
                 continue;
             }
-            self.last_press_seq[idx] = hand_press_seq[idx];
             if !self.open {
+                self.last_press_seq[idx] = hand_press_seq[idx];
                 continue;
             }
             let Some(uv) = hand_press_uv[idx] else {
+                // Keep press pending until coherent coordinates arrive (mutex contention).
                 continue;
             };
+            self.last_press_seq[idx] = hand_press_seq[idx];
             let pos = uv_to_pos(uv);
             let matched = self
                 .hit_targets
