@@ -836,6 +836,9 @@ fn explorer_list(
         if let Some(frame) = &mut st.aurora {
             frame.explorer = true;
         }
+        // a row may set another while it is drawn (a link opened by a
+        // double-click): that one is for the next frame
+        let revealing = st.reveal;
         // a band drawn from the empty space selects rows or tiles
         let banded = shown != view::ExplorerView::Combination;
         if banded {
@@ -861,6 +864,7 @@ fn explorer_list(
         // nor is one the list does not hold ever drawn
         if shown == view::ExplorerView::List
             && let Some(id) = st.reveal
+            && revealing == Some(id)
             && !waits(st, id)
             && !st.plain.order.contains(&id)
         {
@@ -2981,6 +2985,43 @@ mod tests {
         h.st.browse = library;
         h.frames(4);
         assert_eq!(h.st.browse, library);
+    }
+
+    /// A link to a folder elsewhere, double-clicked in the explorer, takes it
+    /// to that folder's place.
+    #[test]
+    fn a_folder_link_double_clicked_goes_to_the_folder_elsewhere() {
+        use aurora_net::inventory::{InvFolder, InvItem};
+        let mut h = dated_folders_harness(800.0, 0, false);
+        let (here, there) = (Uuid::from_u128(20_000_060), Uuid::from_u128(20_000_050));
+        let target = Uuid::from_u128(50_000_000);
+        h.inv.created_folders(vec![InvFolder {
+            id: target,
+            parent: there,
+            name: "Linked folder".into(),
+            type_default: -1,
+            ..Default::default()
+        }]);
+        h.inv.server_updated(
+            vec![],
+            vec![InvItem {
+                id: Uuid::from_u128(50_000_001),
+                parent: here,
+                name: "Link to a folder".into(),
+                asset_type: 25,
+                asset_id: target,
+                inv_type: 8,
+                owner: h.facts.agent,
+                ..Default::default()
+            }],
+        );
+        h.st.browse = here;
+        h.frames(8);
+        h.double_click(h.row(50_000_001).center());
+        h.frames(8);
+        assert_eq!(h.st.browse, there);
+        assert_eq!(h.st.selected, Some(target));
+        assert!(h.st.visible.contains(&target));
     }
 
     /// An entry gone before its row was drawn leaves the folder filter alone.
