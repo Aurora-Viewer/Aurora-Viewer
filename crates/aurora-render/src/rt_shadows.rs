@@ -4344,6 +4344,7 @@ impl TraceLight<'_> {
             zenith: rgb(self.sky_zenith),
             horizon: rgb(self.sky_horizon),
             ground: rgb(self.ground_color),
+            share: self.traced_ambient,
         }
     }
 }
