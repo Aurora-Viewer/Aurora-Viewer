@@ -674,7 +674,7 @@ pub fn parcel_panel(
             )
             .clicked()
         {
-            tool.ui.confirm = Some(Confirm::Divide);
+            tool.ui.confirm = tool.land.selection_local(world).map(Confirm::Divide);
         }
         let join = tool.land.can_join(world);
         if ui
@@ -682,7 +682,7 @@ pub fn parcel_panel(
             .clicked()
             && tool.land.join_command(world).is_some()
         {
-            tool.ui.confirm = Some(Confirm::Join);
+            tool.ui.confirm = tool.land.selection_local(world).map(Confirm::Join);
         }
     });
     super::common::section(ui, p, aurora_i18n::tr!("build-ui-tools-transactions"));
@@ -891,9 +891,15 @@ mod tests {
             parcel.area = area;
             tool.ui.confirm = None;
             assert!(!click_join(&mut world, &mut tool, &mut settings));
-            assert!(matches!(tool.ui.confirm, Some(Confirm::Join)));
+            assert!(matches!(tool.ui.confirm, Some(Confirm::Join(_))));
             assert!(tool.out.is_empty(), "joining still requires confirmation");
         }
+        // other land selected while the question is asked: it closes
+        let question = tool.ui.confirm.take().unwrap();
+        let ended = |tool: &BuildTool| super::super::floaters::land_question_ended(tool, &world, &question);
+        assert!(!ended(&tool));
+        tool.land.selection = tool.land.selection.map(|(a, b)| (a, b + glam::Vec2::splat(4.0)));
+        assert!(ended(&tool));
     }
 
     /// Abandoning takes the parcel selected: not the avatar's while the
