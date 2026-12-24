@@ -90,6 +90,8 @@ pub struct LoginForm {
     pub page: usize,
     pub selection_shown_for: Option<(String, String)>,
     pub pending_connect: Option<usize>,
+    /// A place link asks before switching grids: automatic login waits for the answer.
+    pub grid_question_open: bool,
     /// The Cancel beside the login progress was pressed: the app cancels
     /// the login (#5035).
     pub cancel_login: bool,
@@ -882,6 +884,18 @@ impl LoginForm {
         }
     }
 
+    /// A later place handoff supersedes every deferred stage of automatic
+    /// login, including a card click that has not reached the store wait yet.
+    pub fn cancel_pending_auto_login(&mut self) {
+        self.auto_login = None;
+        self.auto_login_refused = false;
+        self.pending_connect = None;
+        self.pending_since = None;
+        if !self.busy {
+            self.transition = None;
+        }
+    }
+
     /// What the login `--login` asked for does now, for the shown account
     /// `key`: nothing while its reads wait (`None`), then the login with
     /// the password found, or the account left waiting for a typed password
@@ -897,7 +911,7 @@ impl LoginForm {
             self.auto_login_refused = false;
             return None;
         }
-        if self.block_reason.is_some() || self.store_read.as_ref().is_some_and(|read| read.key == *key) {
+        if self.grid_question_open || self.block_reason.is_some() || self.store_read.as_ref().is_some_and(|read| read.key == *key) {
             return None;
         }
         if self.store_refused && self.stored.is_none() {

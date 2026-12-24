@@ -289,7 +289,7 @@ impl Transition {
                 });
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
-        let connect = elapsed >= 0.1 && !self.sent && !ctx.will_discard();
+        let connect = elapsed >= 0.1 && !self.sent && !form.grid_question_open && !ctx.will_discard();
         self.sent |= connect;
         connect
     }
@@ -347,6 +347,57 @@ mod tests {
         // neighbours keep their own full-opacity burst away from the chosen card
         let neighbour = split(&ctx, &card, 1.0);
         assert!(neighbour.iter().all(|piece| piece.drift.x > 0.0 && piece.opacity == 1.0));
+    }
+
+    #[test]
+    fn a_grid_question_holds_an_unsent_animation_until_declined_or_cancelled() {
+        for decline in [false, true] {
+            let ctx = Context::default();
+            let p = crate::theme::Theme::default().palette();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+            let rect = Rect::from_min_size(Pos2::new(160.0, 100.0), Vec2::new(264.0, 400.0));
+            let mut form = super::super::LoginForm {
+                grid_question_open: true,
+                transition: Some(Transition {
+                    selected: Snapshot {
+                        rect,
+                        action: Rect::NOTHING,
+                        shapes: vec![ClippedShape::new(screen, Shape::rect_filled(rect, 2.0, p.panel))],
+                    },
+                    others: Vec::new(),
+                    fragments: Arc::new(OnceLock::new()),
+                    started: 0.0,
+                    sent: false,
+                }),
+                ..Default::default()
+            };
+            let mut requests = 0;
+            for time in [0.05, 0.12, 0.3, 0.7, 1.2, 5.0] {
+                if time == 0.7 {
+                    form.grid_question_open = false;
+                    if !decline {
+                        form.cancel_pending_auto_login();
+                    }
+                }
+                let _ = super::super::test_output(ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if let Some(mut transition) = form.transition.take() {
+                            if transition.draw(ui.ctx(), &p, None, &mut form) {
+                                requests += 1;
+                            }
+                            form.transition = Some(transition);
+                        }
+                    },
+                ));
+                assert_eq!(requests, if decline && time >= 0.7 { 1 } else { 0 });
+            }
+            assert_eq!(form.transition.is_some(), decline);
+        }
     }
 
     #[test]

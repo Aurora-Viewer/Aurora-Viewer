@@ -69,12 +69,22 @@ enum StartupLoginAction {
 impl ExternalLinks {
     fn cancel_startup_auto_login(&mut self, form: &mut ui::login::LoginForm) {
         self.login = None;
-        form.auto_login = None;
-        form.auto_login_refused = false;
+        form.cancel_pending_auto_login();
+    }
+
+    fn set_start_location(&mut self, form: &mut ui::login::LoginForm, location: crate::slurl::Location, handed_over: bool) {
+        // Any later place handoff supersedes automatic login, even if it
+        // repeats the destination. Only the URL supplied at launch is part
+        // of --login.
+        if handed_over {
+            self.cancel_startup_auto_login(form);
+        }
+        form.start_slurl = Some(location);
     }
 
     fn answer_grid_question(&mut self, form: &mut ui::login::LoginForm, answer: GridLinkAnswer) -> Option<GridAsk> {
         let ask = self.grid_ask.take()?;
+        form.grid_question_open = false;
         if matches!(answer, GridLinkAnswer::Switch | GridLinkAnswer::Add) {
             self.cancel_startup_auto_login(form);
         }
@@ -82,6 +92,7 @@ impl ExternalLinks {
     }
 
     fn poll_login(&mut self, form: &mut ui::login::LoginForm, shown: &(String, String)) -> Option<StartupLoginAction> {
+        form.grid_question_open = self.grid_ask.is_some();
         if form.busy {
             // Don't interrupt an in-progress login. A launch request the form
             // hasn't taken yet can still be selected when it becomes idle.
@@ -90,7 +101,7 @@ impl ExternalLinks {
         }
         // Neither select the CLI account nor consume the form's attempt
         // before the resident answers the grid question.
-        if self.grid_ask.is_some() {
+        if form.grid_question_open {
             return None;
         }
         match form.auto_login_step(shown) {
@@ -228,12 +239,7 @@ impl App {
                 match grid_switch(&self.settings, location.grid.as_deref()) {
                     GridSwitch::Same => {
                         log::info!("startup links: login start location set");
-                        // A later handoff changes the form's destination.
-                        // Only the URL supplied at launch is part of --login.
-                        if raise {
-                            self.external.cancel_startup_auto_login(&mut self.login_form);
-                        }
-                        self.login_form.start_slurl = Some(location);
+                        self.external.set_start_location(&mut self.login_form, location, raise);
                     }
                     GridSwitch::Ask { login, name } => {
                         log::info!("startup links: the link names another grid, asking before switching");
@@ -292,6 +298,7 @@ impl App {
         if self.login_form.busy {
             // a login started meanwhile: the link no longer applies
             self.external.grid_ask = None;
+            self.login_form.grid_question_open = false;
             return;
         }
         let Some(answer) = ui::context::grid_link_confirm(ctx, p, &ask.login, ask.name.as_deref()) else {
@@ -472,6 +479,63 @@ mod tests {
             assert_eq!(external.poll_login(&mut form, &shown), expected);
             assert_eq!(external.poll_login(&mut form, &shown), None);
             assert!(form.auto_login.is_none());
+        }
+    }
+
+    #[test]
+    fn a_later_place_handoff_cancels_a_queued_card_click() {
+        let mut external = ExternalLinks {
+            login: Some(crate::cli::Login {
+                first: "synthetic".into(),
+                last: "resident".into(),
+            }),
+            ..Default::default()
+        };
+        let shown = ("https://login.example/".into(), "synthetic".into());
+        let mut form = ui::login::LoginForm {
+            pending_connect: Some(0),
+            pending_since: Some(1.0),
+            auto_login: Some(shown.clone()),
+            auto_login_refused: true,
+            ..Default::default()
+        };
+        let location = grid_question().location;
+        external.set_start_location(&mut form, location.clone(), false);
+        assert!(external.login.is_some(), "the URL supplied at launch belongs to the login");
+        assert_eq!(form.pending_connect, Some(0));
+        assert_eq!(form.auto_login.as_ref(), Some(&shown));
+        external.set_start_location(&mut form, location.clone(), true);
+        assert_eq!(form.start_slurl.as_ref(), Some(&location));
+        assert!(external.login.is_none(), "even a repeated destination supersedes the login");
+        assert!(form.pending_connect.is_none());
+        assert!(form.pending_since.is_none());
+        assert!(form.auto_login.is_none());
+        assert!(!form.auto_login_refused);
+        form.stored = Some("synthetic".into());
+        assert_eq!(external.poll_login(&mut form, &shown), None);
+    }
+
+    #[test]
+    fn a_grid_question_holds_a_queued_card_click_and_only_declining_keeps_it() {
+        for answer in [GridLinkAnswer::Cancel, GridLinkAnswer::Switch, GridLinkAnswer::Add] {
+            let mut external = ExternalLinks {
+                grid_ask: Some(grid_question()),
+                ..Default::default()
+            };
+            let shown = ("https://login.example/".into(), "synthetic".into());
+            let mut form = ui::login::LoginForm {
+                pending_connect: Some(0),
+                pending_since: Some(1.0),
+                ..Default::default()
+            };
+            assert_eq!(external.poll_login(&mut form, &shown), None);
+            assert!(form.grid_question_open);
+            assert_eq!(form.pending_connect, Some(0));
+            assert_eq!(form.pending_since, Some(1.0));
+            assert!(external.answer_grid_question(&mut form, answer).is_some());
+            assert!(!form.grid_question_open);
+            assert_eq!(form.pending_connect, (answer == GridLinkAnswer::Cancel).then_some(0));
+            assert_eq!(form.pending_since, (answer == GridLinkAnswer::Cancel).then_some(1.0));
         }
     }
 

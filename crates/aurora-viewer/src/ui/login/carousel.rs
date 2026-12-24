@@ -236,6 +236,7 @@ pub fn show(
     let mut arrow_direction = 0;
     let mut centred = None;
     let enter_shortcut = !grids_open
+        && !form.grid_question_open
         && !form.signup_open
         && !egui::Popup::is_any_open(&ctx)
         && ctx.input(|i| i.modifiers == egui::Modifiers::NONE && i.key_pressed(egui::Key::Enter));
@@ -760,7 +761,9 @@ pub fn show(
     if !matches!(chrome_action, LoginAction::None) {
         action = chrome_action;
     }
-    if let Some(index) = form.pending_connect.take() {
+    if !form.grid_question_open
+        && let Some(index) = form.pending_connect.take()
+    {
         let now = ctx.input(|i| i.time);
         let requested = *form.pending_since.get_or_insert(now);
         // Newly visible egui areas have an invisible sizing pass followed by
@@ -802,7 +805,9 @@ pub fn show(
             form.editing = true;
         }
     }
-    if let Some(index) = clicked {
+    if !form.grid_question_open
+        && let Some(index) = clicked
+    {
         form.motion.stop();
         reveal(form, index, per_page);
         if form.accounts[index].key() != (settings.login_uri(), settings.username.trim().to_lowercase()) {
@@ -1316,6 +1321,54 @@ mod tests {
             form.store_read = None;
             form.stored = Some("synthetic-marker".into());
             assert_eq!(form.auto_login_step(&shown), Some(super::super::AutoLoginStep::Start));
+        }
+    }
+
+    #[test]
+    fn a_grid_question_pauses_the_card_click_before_the_store_wait_or_animation() {
+        for (remembered, decline) in [(false, false), (true, false), (false, true), (true, true)] {
+            let ctx = Context::default();
+            let (mut settings, mut form) = fixture(1);
+            settings.last_login = Some(form.accounts[0].key());
+            for frame in 0..8 {
+                draw_fixture(&ctx, &mut settings, &mut form, frame, vec![]);
+            }
+            let shown = (settings.login_uri(), settings.username.trim().to_lowercase());
+            form.store_read = Some(super::super::StoreRead {
+                id: 1,
+                key: shown.clone(),
+                password: true,
+                mfa: true,
+            });
+            draw_fixture(&ctx, &mut settings, &mut form, 8, vec![key(egui::Key::Enter)]);
+            assert_eq!(form.pending_connect, Some(0));
+            form.grid_question_open = true;
+            if remembered {
+                form.store_read = None;
+                form.stored = Some("synthetic-marker".into());
+            }
+            for frame in 9..30 {
+                draw_fixture(&ctx, &mut settings, &mut form, frame, vec![]);
+                assert_eq!(form.pending_connect, Some(0));
+                assert!(form.auto_login.is_none() && form.transition.is_none());
+                assert!(!form.editing);
+            }
+            form.grid_question_open = false;
+            if !decline {
+                form.cancel_pending_auto_login();
+            }
+            for frame in 30..45 {
+                draw_fixture(&ctx, &mut settings, &mut form, frame, vec![]);
+            }
+            assert!(form.pending_connect.is_none());
+            if !decline {
+                assert!(form.auto_login.is_none() && form.transition.is_none());
+                assert!(!form.editing);
+            } else if remembered {
+                assert!(form.transition.is_some());
+            } else {
+                assert_eq!(form.auto_login.as_ref(), Some(&shown));
+            }
         }
     }
 
