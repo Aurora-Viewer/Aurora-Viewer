@@ -471,19 +471,22 @@ impl Updater {
         // forgets an offered beta (a stable newer than the installed one
         // comes at the next check). A check still under way, for up to
         // CHECK_TIMEOUT, is for the channel just left: it is given up, or
-        // its answer could start a download the new one waits for.
+        // its answer could start a download the new one waits for. Either
+        // way the release of the channel left goes: kept, a check that
+        // fails would leave the login blocked by an update it required.
         if settings.update_channel != self.channel && matches!(self.state, State::Checking) {
             self.channel = settings.update_channel;
             let (manual, open) = (self.manual, self.open);
             self.state = State::Idle;
+            self.release = None;
             self.check(runtime, manual);
             self.open = open;
         }
         if settings.update_channel != self.channel && !self.busy() {
             self.channel = settings.update_channel;
+            self.release = None;
             if matches!(self.state, State::Offer | State::Ready) {
                 self.prepared.take();
-                self.release = None;
                 self.state = State::Idle;
                 self.open = false;
             }
@@ -1111,6 +1114,43 @@ mod tests {
             assert!(updater.channel == Channel::Beta && updater.release.is_none());
             assert_eq!(updater.generation, left + 1);
             assert_eq!((updater.manual, updater.open), (manual, manual));
+        }
+    }
+
+    /// An update the channel left required does not block the login once the
+    /// new channel's check fails, changed during a check or after a failed
+    /// one. On the same channel a failed check keeps the block.
+    #[test]
+    fn a_channel_left_no_longer_requires_its_update() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let failed = || Err(Failure::Network);
+        for (during, changes) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut updater = Updater::new(rt.handle(), Channel::Beta);
+            updater.enabled = true;
+            updater.state = State::Offer;
+            updater.release = Some(release("v0.3.0-beta.1", true));
+            updater.check(rt.handle(), true);
+            let mut info = LoginInfo::preview_release("0.2.0");
+            let mut settings = Settings {
+                update_channel: Channel::Beta,
+                ..Settings::default()
+            };
+            if !during {
+                checked(&updater, failed());
+                updater.poll(&mut settings, &mut info, rt.handle());
+                assert!(updater.required(), "a failed check keeps the block");
+            }
+            if changes {
+                settings.update_channel = Channel::Stable;
+            }
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert_eq!(updater.release.is_none(), changes, "during {during}");
+            if during || changes {
+                checked(&updater, failed());
+                updater.poll(&mut settings, &mut info, rt.handle());
+            }
+            assert!(matches!(updater.state, State::Error(_)));
+            assert_eq!(updater.blocks_login(), !changes, "during {during}");
         }
     }
 
