@@ -1598,6 +1598,11 @@ impl BuildTool {
             // (the view's zoom on a HUD is put back once it is not selected)
             hud_editing: old.hud_editing,
             confirm_contents_delete: old.confirm_contents_delete,
+            // the choices, not the replacement prepared or under way
+            replacement: replace::Replacement {
+                options: old.replacement.options,
+                ..Default::default()
+            },
             // an answer to the old session's requests finds none here
             next_tag: old.next_tag,
             // this viewer's own local textures, nothing sent

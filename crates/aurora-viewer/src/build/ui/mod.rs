@@ -407,14 +407,12 @@ impl FloaterState {
             weights_open: old.weights_open,
             grid_options_open: old.grid_options_open,
             planar_align: old.planar_align,
-            bulk: contents_permissions::BulkState {
-                options: old.bulk.options,
-                ..Default::default()
-            },
             probe_warned: old.probe_warned,
             object_profile: old.object_profile,
             ..Self::default()
         };
+        // the kinds and rights chosen, not the change under way
+        self.bulk.options = old.bulk.options;
     }
 }
 
