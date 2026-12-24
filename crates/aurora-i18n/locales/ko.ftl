@@ -4655,6 +4655,8 @@ build-ui-features-convex-hull = 볼록한 껍질
 build-ui-features-physics-none-root-hint = 링크세트의 자식 프림만 물리 모양 None을 사용할 수 있습니다: 루트 프림이나 단독 프림은 Prim 또는 Convex hull을 유지합니다.
 common-environment = 환경
 ui-environment-shared-environment = 공유 환경
+ui-environment-lighting-closed-for-shared = 개인 조명을 닫았습니다. 지역 또는 토지 구획의 공유 환경으로 돌아갑니다.
+ui-environment-shared-environment-pick-tip = 하늘, 물, 하루 주기를 지역 또는 토지 구획의 공유 환경으로 되돌립니다
 ui-options-shared-environment-region-parcel-eep-day-cycle = 공유 환경 = 지역 / 토지 구획 EEP 일 주기
 ui-bars-shared-environments-region = 공유 환경(지역)
 common-sending-to-destination = 대상으로 보내는 중...
@@ -7854,6 +7856,8 @@ follow-title = 따라가는 중
 follow-distance = 대상 거리
 follow-teleport-if-stuck = 갇힌 경우 텔레포트
 follow-teleport-if-stuck-tip = 막히면 대상 옆으로 텔레포트하여 따라가기를 재개합니다. 끄면 대신 따라가기를 중지합니다.
+follow-teleport-if-stuck-blocked = 목적지 지역에서는 직접 텔레포트가 비활성화되어 있습니다.
+follow-teleport-if-stuck-stopped = 따라가기를 중지했습니다. 목적지 지역에서는 직접 텔레포트가 비활성화되어 있습니다.
 follow-recovering = 텔레포트 후 재개...
 ui-context-go-to-avatar = 이동
 ui-context-stop-following = 팔로우 중지
