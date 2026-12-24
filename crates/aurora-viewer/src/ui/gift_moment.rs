@@ -26,6 +26,7 @@ use crate::world::notifications::{Data, Notifications, Response};
 use aurora_render::ui_moment::{self, Moment};
 use aurora_render::ui_pulse::Wave;
 use egui::{Align2, Color32, Pos2, Rect, Vec2, pos2, vec2};
+use glam::Vec3;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -149,6 +150,9 @@ pub struct GiftMomentUi {
     /// Who a gift of ours reaches, and when: its light winds around them
     /// (`aurora_render::gift_light`).
     reach: Option<(Uuid, f64)>,
+    /// Which side of a resident the light on them came from: kept while it
+    /// lasts, for it not to turn with the camera.
+    sides: HashMap<Uuid, Vec3>,
     /// The pulse of each gift over the world: when it leaves, and the
     /// gift's picture, whose colours it takes.
     pulses: Vec<(f64, Option<Uuid>)>,
@@ -292,6 +296,25 @@ impl GiftMomentUi {
         let (who, at) = self.reach?;
         let time = (self.now - at) as f32;
         (time < aurora_render::gift_light::LASTS).then_some((who, time))
+    }
+
+    /// Keep where the light on each resident came from (`toward`: the way to
+    /// the camera from them), from its first frame to its last.
+    pub fn hold_sides(&mut self, me: Uuid, toward: impl Fn(Uuid) -> Option<Vec3>) {
+        let us = self.pulses.iter().any(|(at, _)| *at <= self.now).then_some(me);
+        let them = self.reached().filter(|(_, time)| *time >= 0.0).map(|(who, _)| who);
+        self.sides.retain(|who, _| us == Some(*who) || them == Some(*who));
+        for who in us.into_iter().chain(them) {
+            if !self.sides.contains_key(&who)
+                && let Some(way) = toward(who)
+            {
+                self.sides.insert(who, way);
+            }
+        }
+    }
+
+    pub fn side(&self, who: &Uuid) -> Option<Vec3> {
+        self.sides.get(who).copied()
     }
 
     /// What the moment lights in the world now, if anything.
@@ -1253,6 +1276,26 @@ mod tests {
         assert!(ui.reached().is_some_and(|(who, time)| who == NOVA && time > 0.9));
         ui.clear();
         assert!(ui.reached().is_none() && !ui.active());
+    }
+
+    #[test]
+    fn the_light_does_not_turn_with_the_camera() {
+        let me = Uuid::from_u128(1);
+        let mut ui = GiftMomentUi::default();
+        ui.try_light(1.0);
+        ui.now = 1.1;
+        ui.hold_sides(me, |_| Some(Vec3::X));
+        ui.now = 2.0;
+        ui.hold_sides(me, |_| Some(Vec3::Y));
+        assert_eq!(ui.side(&me), Some(Vec3::X));
+        // the next one comes from where the camera is by then
+        ui.pulses.clear();
+        ui.hold_sides(me, |_| Some(Vec3::Y));
+        assert_eq!(ui.side(&me), None);
+        ui.try_light(3.0);
+        ui.now = 3.0;
+        ui.hold_sides(me, |_| Some(Vec3::Y));
+        assert_eq!(ui.side(&me), Some(Vec3::Y));
     }
 
     #[test]

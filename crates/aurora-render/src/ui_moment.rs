@@ -60,7 +60,8 @@ impl Moment {
         let side = self.half_line * 1.9 * self.unit;
         Rect::from_min_max(
             self.centre - egui::vec2(side, 0.8 * self.unit),
-            self.centre + egui::vec2(side, 0.42 * self.unit),
+            // (the shade is as long in points in a small view)
+            self.centre + egui::vec2(side, SHADE_ENDS * self.shade_reach * self.unit),
         )
     }
 
@@ -144,6 +145,9 @@ const TRAIL: u32 = 30;
 const TRAIL_LONG: f32 = 0.34;
 
 const SPECKS: u32 = 18;
+
+/// Where nothing is left of the shade under the line, for `shade_reach`.
+const SHADE_ENDS: f32 = 2.2;
 
 impl Locals {
     /// `size`: the surface's, in pixels.
@@ -513,6 +517,23 @@ mod tests {
             }
             .has_stage()
         );
+    }
+
+    /// No edge of its own under the line, in the smallest view either.
+    #[test]
+    fn the_shade_is_gone_where_its_box_ends() {
+        for unit in [439.0, 494.0, 686.0] {
+            let m = Moment {
+                unit,
+                shade_reach: 135.0 / unit,
+                ..moment()
+            };
+            let y = (m.stage_box().bottom() - m.centre.y) / unit;
+            // `down` in fs_stage
+            let d = (y - m.shade_reach * 0.45) / (m.shade_reach * 0.7);
+            assert!(m.shade * (-d * d).exp() < 1.0 / 255.0, "{unit}");
+        }
+        assert!(include_str!("shaders/ui_moment.wgsl").contains("max(u.y - l.shade.x * 0.45, 0.0) / (l.shade.x * 0.7)"));
     }
 
     #[test]

@@ -19,6 +19,11 @@ use std::collections::HashSet;
 const LIGHT_RADIUS: f32 = 11.0;
 const LIGHT: f32 = 1.8;
 
+/// The way to the camera from `at`, along the ground.
+fn way_to(eye: Vec3, at: Vec3) -> Vec3 {
+    (eye - at).with_z(0.0).normalize_or(Vec3::X)
+}
+
 impl App {
     /// The gifts waiting for an answer, drawn in the middle of the view
     /// unless something else has it (`allowed` false, or another moment's
@@ -58,8 +63,12 @@ impl App {
             bell: self.notif_ui.bell,
         };
         let actions = self.gift_moment.show(ctx, p, &self.skin.icons, &shown, allowed, &env);
+        let (world, eye) = (&self.world, self.camera.position);
+        self.gift_moment.hold_sides(world.agent_id, |who| {
+            crate::ui::context::avatar_position(world, &who).map(|at| way_to(eye, at))
+        });
         if self.settings.moment_light {
-            let waves = self.gift_moment.waves(env.colours);
+            let waves = self.gift_moment.waves(self.gift_colours());
             self.paint_pulse_on(ctx, self.world.agent_id, waves, true);
             self.paint_gift_light(ctx);
         }
@@ -238,7 +247,7 @@ impl App {
     fn gift_light_on(&self, who: uuid::Uuid, time: f32, colours: [[f32; 3]; 2]) -> Option<GiftLight> {
         let at = crate::ui::context::avatar_position(&self.world, &who)?;
         let (feet, height) = self.stands(&who, at);
-        let toward = (self.camera.position - at).with_z(0.0).normalize_or(Vec3::X);
+        let toward = self.gift_moment.side(&who).unwrap_or_else(|| way_to(self.camera.position, at));
         Some(GiftLight {
             feet,
             height,
