@@ -261,6 +261,34 @@ impl VrKeyboard {
             .is_some_and(|i| self.suppress_egui_hand[i])
     }
 
+    /// Clear the tracked word prefix and discard stale suggestion targets after
+    /// external edits or caret moves (physical keyboard, paste/cut, or clicking
+    /// outside the VR keyboard).
+    pub fn invalidate_word_buffer(&mut self) {
+        self.current_word.clear();
+        self.hit_targets
+            .retain(|(_, action)| !matches!(action, KbAction::Suggestion { .. }));
+    }
+
+    /// Observe non-VR-keyboard input events and invalidate tracked predictions
+    /// whenever physical keyboard edits, clipboard changes, or desktop clicks
+    /// could alter the focused field or caret position.
+    pub fn observe_external_events(&mut self, events: &[Event]) {
+        let modifies = events.iter().any(|ev| {
+            matches!(
+                ev,
+                Event::Text(_)
+                    | Event::Paste(_)
+                    | Event::Cut
+                    | Event::Key { pressed: true, .. }
+                    | Event::PointerButton { pressed: true, .. }
+            )
+        });
+        if modifies {
+            self.invalidate_word_buffer();
+        }
+    }
+
     /// Drain queued keyboard events into `raw_events` for the upcoming egui pass.
     pub fn drain_into(&mut self, ctx: &egui::Context, raw_events: &mut Vec<Event>) {
         if self.pending.is_empty() {
@@ -1064,5 +1092,46 @@ mod tests {
             })
             .collect();
         assert_eq!(typed, "hi");
+    }
+
+    #[test]
+    fn vr_keyboard_invalidates_predictions_after_physical_edit() {
+        let mut kb = VrKeyboard {
+            open: true,
+            ..Default::default()
+        };
+        kb.press_char('h', 'H');
+        kb.press_char('e', 'E');
+        let suggestions = kb.suggestions();
+        assert!(!suggestions.is_empty());
+        kb.hit_targets.push((
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 40.0)),
+            KbAction::Suggestion {
+                prefix: "he".to_owned(),
+                word: suggestions[0].clone(),
+            },
+        ));
+        kb.pending.clear();
+
+        kb.observe_external_events(&[Event::Key {
+            key: Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert!(kb.current_word.is_empty());
+        assert!(kb.suggestions().is_empty());
+        assert!(kb.hit_targets.iter().all(|(_, a)| !matches!(a, KbAction::Suggestion { .. })));
+        // Even if a stale suggestion action runs, its prefix check now rejects it.
+        kb.exec_action(
+            KbAction::Suggestion {
+                prefix: "he".to_owned(),
+                word: "headset".to_owned(),
+            },
+            Vec2::new(1000.0, 1000.0),
+            None,
+        );
+        assert!(kb.pending.is_empty());
     }
 }

@@ -24,6 +24,19 @@ fn entry() -> Result<xr::Entry> {
     return Ok(xr::Entry::linked(&())?);
     #[cfg(not(feature = "xr-static-loader"))]
     {
+        // Honor an explicitly configured OpenXR loader before the system loader,
+        // matching xr_metal.rs on macOS.
+        #[cfg(windows)]
+        if let Some(env_loader) = std::env::var_os("AURORA_OPENXR_LOADER")
+            && !env_loader.is_empty()
+        {
+            let path = std::path::PathBuf::from(env_loader);
+            // SAFETY: Explicitly configured OpenXR loader; the caller installs it.
+            let entry = unsafe { xr::Entry::load_from(&path, &())? };
+            log::info!("Loaded OpenXR loader from {}", path.display());
+            return Ok(entry);
+        }
+
         // 1. Standard system OpenXR loader.
         // SAFETY: openxr's checked loading of the system loader library.
         if let Ok(entry) = unsafe { xr::Entry::load(&()) } {
@@ -68,11 +81,6 @@ fn windows_loader_candidates() -> Vec<std::path::PathBuf> {
             list.push(p);
         }
     };
-    if let Some(env_loader) = std::env::var_os("AURORA_OPENXR_LOADER")
-        && !env_loader.is_empty()
-    {
-        push_unique(&mut paths, PathBuf::from(env_loader));
-    }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {

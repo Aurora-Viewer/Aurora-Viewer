@@ -15849,6 +15849,7 @@ impl App {
                     egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } if ray_active => false,
                     _ => true,
                 });
+                self.vr_keyboard.observe_external_events(&raw.events);
                 let kb_suppressed = self.vr_keyboard.process_dual_hand_input(
                     &self.egui_ctx,
                     canvas_rect,
@@ -15865,6 +15866,9 @@ impl App {
                     let ui_primary = allow_ui_primary && !kb_suppressed && vr_ui.primary_down;
                     let ui_secondary = allow_ui_secondary && vr_ui.secondary_down;
                     if ui_primary != self.vr_ui_prev_primary {
+                        if ui_primary {
+                            self.vr_keyboard.invalidate_word_buffer();
+                        }
                         raw.events.push(egui::Event::PointerButton {
                             pos,
                             button: egui::PointerButton::Primary,
@@ -16061,7 +16065,7 @@ impl App {
                                 (distance.is_finite() && distance > 0.0).then_some(distance),
                                 &self.settings.media,
                                 mods,
-                                true,
+                                false,
                                 Some(idx),
                                 &self.interactions.props,
                             );

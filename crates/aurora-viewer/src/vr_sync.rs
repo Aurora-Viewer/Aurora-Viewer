@@ -1191,6 +1191,9 @@ fn bind_ipv6_only_tcp(addr: SocketAddr) -> std::io::Result<TcpListener> {
     // proxy-guard: opt-in peer-to-peer VR sync room IPv6-only TCP host listener
     let sock = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
     sock.set_only_v6(true)?;
+    // Match std::net::TcpListener::bind on Unix so restarts don't fail with EADDRINUSE during TIME_WAIT.
+    #[cfg(not(windows))]
+    sock.set_reuse_address(true)?;
     sock.set_nonblocking(true)?;
     sock.bind(&addr.into())?;
     sock.listen(16)?;
@@ -1678,12 +1681,38 @@ mod tests {
         let mut client = VrSync::default();
 
         // Phase 1: Both on login screen (Uuid::nil(), no region).
+        let client_addr = format!("127.0.0.1:{port}");
+        let host_addr = format!(
+            "{}:{port}",
+            detect_lan_ip().map(|ip| ip.to_string()).unwrap_or_else(|| "0.0.0.0".to_owned())
+        );
+        let expected_client_udp = aurora_i18n::tr!(
+            "vr-sync-status-connected",
+            proto = "UDP",
+            addr = client_addr.as_str(),
+            count = 0usize
+        );
+        let expected_client_tcp = aurora_i18n::tr!(
+            "vr-sync-status-connected",
+            proto = "TCP",
+            addr = client_addr.as_str(),
+            count = 0usize
+        );
+        let expected_host_both = aurora_i18n::tr!(
+            "vr-sync-status-hosting",
+            proto = "UDP+TCP",
+            addr = host_addr.as_str(),
+            count = 1usize
+        );
+        let expected_host_udp = aurora_i18n::tr!("vr-sync-status-hosting", proto = "UDP", addr = host_addr.as_str(), count = 1usize);
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut connected_prelogin = false;
         while Instant::now() < deadline {
             let _ = client.tick(0.016, Uuid::nil(), None, None, &join_settings);
             let host_status = host.worker.as_ref().unwrap().shared.lock().status.clone();
-            if client.status().starts_with("Connected (") && host_status.contains("(1 peer)") {
+            let client_ok = client.status() == expected_client_udp || client.status() == expected_client_tcp;
+            let host_ok = host_status == expected_host_both || host_status == expected_host_udp;
+            if client_ok && host_ok {
                 connected_prelogin = true;
                 break;
             }
@@ -1699,6 +1728,18 @@ mod tests {
             hands: [None, None],
             body_offset: None,
         };
+        let expected_client_udp_1 = aurora_i18n::tr!(
+            "vr-sync-status-connected",
+            proto = "UDP",
+            addr = client_addr.as_str(),
+            count = 1usize
+        );
+        let expected_client_tcp_1 = aurora_i18n::tr!(
+            "vr-sync-status-connected",
+            proto = "TCP",
+            addr = client_addr.as_str(),
+            count = 1usize
+        );
         let deadline = Instant::now() + Duration::from_millis(400);
         while Instant::now() < deadline {
             {
@@ -1709,7 +1750,14 @@ mod tests {
             }
             let remote = client.tick(0.016, client_id, Some(200), None, &join_settings);
             assert!(remote.is_empty(), "cross-region pose must not be applied");
-            assert!(client.status().starts_with("Connected ("));
+            assert!(
+                client.status() == expected_client_udp
+                    || client.status() == expected_client_tcp
+                    || client.status() == expected_client_udp_1
+                    || client.status() == expected_client_tcp_1,
+                "unexpected status: {}",
+                client.status()
+            );
             std::thread::sleep(Duration::from_millis(15));
         }
     }
@@ -1759,12 +1807,15 @@ mod tests {
         };
         let mut client = VrSync::default();
         let client_id = Uuid::new_v4();
+        let mock_addr = format!("127.0.0.1:{port}");
+        let expected_tcp_0 = aurora_i18n::tr!("vr-sync-status-connected", proto = "TCP", addr = mock_addr.as_str(), count = 0usize);
+        let expected_tcp_1 = aurora_i18n::tr!("vr-sync-status-connected", proto = "TCP", addr = mock_addr.as_str(), count = 1usize);
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut connected_tcp = false;
         let mut got_host_pose = false;
         while Instant::now() < deadline {
             let remote = client.tick(0.016, client_id, Some(region), None, &join_settings);
-            if client.status().starts_with("Connected (TCP)") {
+            if client.status() == expected_tcp_0 || client.status() == expected_tcp_1 {
                 connected_tcp = true;
             }
             if remote.contains_key(&host_id) {
@@ -1799,9 +1850,25 @@ mod tests {
             Some(SocketAddr::from(([127, 0, 0, 1], real_port))),
             Vec::new(),
         ));
+        let real_addr = format!(
+            "{}:{real_port}",
+            detect_lan_ip().map(|ip| ip.to_string()).unwrap_or_else(|| "0.0.0.0".to_owned())
+        );
+        let expected_ready_0 = aurora_i18n::tr!(
+            "vr-sync-status-hosting",
+            proto = "UDP+TCP",
+            addr = real_addr.as_str(),
+            count = 0usize
+        );
+        let expected_ready_1 = aurora_i18n::tr!(
+            "vr-sync-status-hosting",
+            proto = "UDP+TCP",
+            addr = real_addr.as_str(),
+            count = 1usize
+        );
         let ready_deadline = Instant::now() + Duration::from_secs(1);
         while Instant::now() < ready_deadline {
-            if host.worker.as_ref().unwrap().shared.lock().status.starts_with("Hosting ") {
+            if host.worker.as_ref().unwrap().shared.lock().status == expected_ready_0 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -1820,7 +1887,7 @@ mod tests {
             _ => false,
         };
         assert!(closed, "real host must close non-AVRS TCP scanner, got {res:?}");
-        assert!(!host.worker.as_ref().unwrap().shared.lock().status.contains("(1 peer)"));
+        assert_ne!(host.worker.as_ref().unwrap().shared.lock().status, expected_ready_1);
     }
 
     #[test]
@@ -1842,14 +1909,22 @@ mod tests {
             ..Default::default()
         };
         let mut client = VrSync::default();
+        let client_addr = format!("127.0.0.1:{port}");
+        let host_addr = format!(
+            "{}:{port}",
+            detect_lan_ip().map(|ip| ip.to_string()).unwrap_or_else(|| "0.0.0.0".to_owned())
+        );
+        let expected_client = aurora_i18n::tr!("vr-sync-status-wrong-room", addr = client_addr.as_str());
+        let expected_host_both = aurora_i18n::tr!("vr-sync-status-hosting-mismatch", proto = "UDP+TCP", addr = host_addr.as_str());
+        let expected_host_udp = aurora_i18n::tr!("vr-sync-status-hosting-mismatch", proto = "UDP", addr = host_addr.as_str());
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut client_saw = false;
         let mut host_saw = false;
         while Instant::now() < deadline && !(client_saw && host_saw) {
             let _ = client.tick(0.016, Uuid::nil(), None, None, &join_settings);
             let hs = host.worker.as_ref().unwrap().shared.lock().status.clone();
-            client_saw |= client.status().contains("Wrong room code");
-            host_saw |= hs.contains("room code mismatch");
+            client_saw |= client.status() == expected_client;
+            host_saw |= hs == expected_host_both || hs == expected_host_udp;
             std::thread::sleep(Duration::from_millis(15));
         }
         assert!(client_saw, "client should report Wrong room code, got: {}", client.status());

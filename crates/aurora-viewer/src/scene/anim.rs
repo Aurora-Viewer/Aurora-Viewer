@@ -2567,13 +2567,15 @@ impl Controller {
             let base_world = rig.world_with(rotations, pelvis, positions, scale);
             self.pre_vr_chest = lj.chest.and_then(|j| {
                 let m = base_world.get(j)?;
-                Some((Quat::from_mat4(m).normalize(), m.w_axis.truncate()))
+                let (_, r, t) = m.to_scale_rotation_translation();
+                Some((r.normalize(), t))
             });
             if self.sitting {
                 let eye_l = lj.eye_l.and_then(|j| base_world.get(j).map(|m| m.w_axis.truncate()));
                 let head = lj.head.and_then(|j| {
                     let m = base_world.get(j)?;
-                    Some((Quat::from_mat4(m).normalize(), m.w_axis.truncate()))
+                    let (_, r, t) = m.to_scale_rotation_translation();
+                    Some((r.normalize(), t))
                 });
                 self.pre_vr_eye_pos = camera_eye(eye_l, head);
             } else {
