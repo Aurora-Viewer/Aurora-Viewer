@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
+//   [Firestorm] newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
 //   newview/llscreenchannel.h, newview/llscriptfloater.cpp,
 //   newview/llscriptfloater.h, newview/llsyswellwindow.cpp,
 //   newview/llsyswellwindow.h, llui/lltexteditor.cpp, llui/lltexteditor.h,
@@ -12,7 +12,7 @@
 //     originally LGPL 2.1 only
 //     with changes by Liny Odell (FS:LO, script dialogs in mouselook) and
 //     Ansariel Hiller (FS:Ansariel, no Block for own objects)
-//   newview/skins/default/xui/en/panel_notify_textbox.xml
+//   [Second Life viewer] newview/skins/default/xui/en/panel_notify_textbox.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
