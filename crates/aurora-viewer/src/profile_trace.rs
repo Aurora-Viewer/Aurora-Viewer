@@ -26,7 +26,7 @@
 use crate::frame_profile::{Lap, Part, Parts};
 use crate::sys_probe::{GroupTime, ProcessMemory};
 use aurora_net::{NetEvent, NetMilestoneKind};
-use aurora_render::{GpuElement, GpuSpans, RENDER_PHASES, RenderStats, thread_cpu};
+use aurora_render::{GpuElement, GpuSpans, RENDER_FG_MARKS, RENDER_PHASES, RenderStats, thread_cpu};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -317,8 +317,8 @@ impl Drop for Recorder {
 /// overlap the next frame's work.
 const AGGREGATED_TID: u32 = 18;
 
-/// Track id of the `login / network` lane (19 is free: compile lanes
-/// are 5..=17 and 20 and up for direct makes).
+/// Track id of the `login / network` lane (19 is free: compile batch
+/// lanes are 20 and up, and direct makes start at [`DIRECT_TID`]).
 const NET_TID: u32 = 19;
 
 /// Milestones kept per recording and in the profiler's pending queue
@@ -326,8 +326,6 @@ const NET_TID: u32 = 19;
 /// dozens of arrivals, and dropping the oldest is the bound.
 pub(crate) const NET_MILESTONE_CAP: usize = 1024;
 
-/// Track id of a compile worker's lane (the batch makes pipelines on
-/// at most 12 workers; `u32::MAX` is the making thread's fallback).
 /// Render phases laid inside their parent's slice (the parent's
 /// time is their sum): (child, parent).
 const NESTED_PHASES: [(&str, &str); 9] = [
@@ -509,25 +507,43 @@ pub(crate) fn net_milestone_for(ev: &NetEvent, seen: &mut NetArrivalSeen) -> Opt
     }
 }
 
+/// Worker slot base `aurora-render` uses for direct makes (a make
+/// outside a batch), and the track id base those lanes start at.
+const DIRECT_WORKER_BASE: u32 = 1_000_000;
+const DIRECT_TID: u32 = 1_000_000;
+
+/// Track id of a compile lane: batch workers are `batch * 16 + slot`
+/// (slot 12 is the batch's making-thread fallback), each batch in its
+/// own lane range; `u32::MAX` is the old making-thread marker.
 fn compile_tid(worker: u32) -> u32 {
     if worker == u32::MAX {
         17
-    } else if worker >= 100 {
-        // a direct make's producing thread: its own lane past the
-        // aggregated lane (18), one per index `aurora-render` hands out
-        20 + (worker - 100)
+    } else if worker >= DIRECT_WORKER_BASE {
+        DIRECT_TID + (worker - DIRECT_WORKER_BASE)
     } else {
-        5 + worker.min(11)
+        20 + worker
     }
 }
 
 fn compile_lane_name(tid: u32) -> String {
     if tid == 17 {
         "compile main".to_owned()
-    } else if tid >= 20 {
-        format!("compile direct {}", tid - 19)
+    } else if tid >= DIRECT_TID {
+        format!("compile direct {}", tid - DIRECT_TID + 1)
     } else {
-        format!("compile {}", tid - 5)
+        let worker = tid - 20;
+        let (batch, slot) = (worker / 16, worker % 16);
+        if slot == 12 {
+            if batch == 0 {
+                "compile main".to_owned()
+            } else {
+                format!("compile main {batch}")
+            }
+        } else if batch == 0 {
+            format!("compile {}", slot.min(11))
+        } else {
+            format!("compile {batch}.{}", slot.min(11))
+        }
     }
 }
 
@@ -662,7 +678,7 @@ impl Recorder {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let spawned = std::thread::Builder::new().name("aurora-trace-probe".to_string()).spawn(move || {
-            let mut before: HashMap<u32, u64> = HashMap::new();
+            let mut before = crate::sys_probe::ThreadBaseline::default();
             let _ = crate::sys_probe::sample_group_times(main_id, &mut before);
             let mut at = Instant::now();
             let mut ok_at = at;
@@ -983,7 +999,9 @@ impl Recorder {
                         // wholly before the origin: laid at the origin
                         (prefix, 0, 0.0)
                     } else {
-                        (writes, self.at(started).saturating_sub(us(writes)), 0.0)
+                        // ended before the origin: omitted with its
+                        // children; the setup gap up to acquire stays
+                        (prefix, 0, writes)
                     }
                 }
                 _ => {
@@ -1007,21 +1025,44 @@ impl Recorder {
         let gap = (cursor - replay_ms).max(0.0);
         let mut phases = Vec::new();
         let mut submit_us = None;
+        // a frame generation mark's interval, laid at its measured
+        // length where it ran so the phases after it keep their offsets
+        let push_fg = |phases: &mut Vec<(&'static str, f32, f32)>, cursor: &mut f32, i: usize| {
+            let ms = stats.cpu_fg[i].max(0.0);
+            if us(ms) > 0 {
+                phases.push((RENDER_FG_MARKS[i], ms, 0.0));
+            }
+            *cursor += ms;
+        };
         for (i, &name) in RENDER_PHASES.iter().enumerate() {
-            if name == "acquire" && us(replay_ms) > 0 {
-                phases.push(("resources", replay_ms, 0.0));
+            match name {
+                "egui" => push_fg(&mut phases, &mut cursor, 0),
+                "finish" => push_fg(&mut phases, &mut cursor, 1),
+                "present" => {
+                    for k in 2..RENDER_FG_MARKS.len() {
+                        push_fg(&mut phases, &mut cursor, k);
+                    }
+                }
+                _ => {}
+            }
+            if name == "acquire" {
+                if us(replay_ms) > 0 {
+                    phases.push(("resources", replay_ms, 0.0));
+                }
                 if us(gap) > 0 {
                     phases.push(("setup", gap, 0.0));
                 }
-                if us(buffer_ms) > 0 {
-                    phases.push(("resources_buffer", buffer_ms, phase_wait("resources_buffer")));
-                }
-                if us(texture_ms) > 0 {
-                    phases.push(("resources_texture", texture_ms, phase_wait("resources_texture")));
-                }
-                // the replay's own remainder of `resources_rest`
-                if us(replay_rest) > 0 {
-                    phases.push(("resources_rest", replay_rest, phase_wait("resources_rest")));
+                if us(replay_ms) > 0 {
+                    if us(buffer_ms) > 0 {
+                        phases.push(("resources_buffer", buffer_ms, phase_wait("resources_buffer")));
+                    }
+                    if us(texture_ms) > 0 {
+                        phases.push(("resources_texture", texture_ms, phase_wait("resources_texture")));
+                    }
+                    // the replay's own remainder of `resources_rest`
+                    if us(replay_rest) > 0 {
+                        phases.push(("resources_rest", replay_rest, phase_wait("resources_rest")));
+                    }
                 }
             }
             let ms = match name {
@@ -4101,6 +4142,117 @@ mod tests {
             assert!(json.contains(slice), "missing {slice}: {json}");
         }
         assert!(!json.contains("resources_buffer"), "buffer before the origin is dropped: {json}");
+    }
+
+    #[test]
+    fn a_replay_ended_before_the_epoch_is_omitted_with_its_setup_gap_kept() {
+        // recording starts at 9 ms, after the replay ran 0-8 ms and
+        // acquire is at 10 ms (1 ms after the origin): the replay is
+        // omitted with its children, and the remaining setup gap keeps
+        // acquire at its actual 1 ms, not the replay's full 8 ms
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(
+            t0 + Duration::from_millis(9),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        let mut set = |step: &str, ms: f32| {
+            phases[RENDER_PHASES.iter().position(|p| *p == step).expect("phase")] = ms;
+        };
+        set("acquire", 1.0);
+        set("resources", 8.0);
+        set("resources_buffer", 2.0);
+        set("resources_texture", 1.0);
+        set("resources_rest", 5.0);
+        rec.record_render(&RenderStats {
+            frame_index: 41,
+            render_started: Some(t0 + Duration::from_millis(10)),
+            cpu_phases: phases,
+            writes_ms: 8.0,
+            writes_started: Some(t0),
+            ..Default::default()
+        });
+        let json = rec.to_json();
+        for slice in [
+            "\"name\":\"setup\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":0,\"dur\":1000",
+            "\"name\":\"acquire\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":1000,\"dur\":1000",
+        ] {
+            assert!(json.contains(slice), "missing {slice}: {json}");
+        }
+        for omitted in [
+            "\"name\":\"resources\"",
+            "\"name\":\"resources_buffer\"",
+            "\"name\":\"resources_texture\"",
+            "\"name\":\"resources_rest\"",
+        ] {
+            assert!(!json.contains(omitted), "{omitted} before the origin must be omitted: {json}");
+        }
+    }
+
+    #[test]
+    fn frame_generation_marks_keep_later_render_phases_in_place() {
+        // the FG marks are not render phases, but their measured time
+        // still sits between the phases that follow them: post 1 ms,
+        // fg hudless 2, egui 2, fg 3, finish 1, submit 1, fg hand over
+        // 2, fg present 1, fg acquire 1, present 1
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        let mut set = |step: &str, ms: f32| {
+            phases[RENDER_PHASES.iter().position(|p| *p == step).expect("phase")] = ms;
+        };
+        set("acquire", 1.0);
+        set("post", 1.0);
+        set("egui", 2.0);
+        set("finish", 1.0);
+        set("submit", 1.0);
+        set("present", 1.0);
+        rec.record_render(&RenderStats {
+            frame_index: 41,
+            render_started: Some(t0),
+            cpu_phases: phases,
+            cpu_fg: [2.0, 3.0, 2.0, 1.0, 1.0],
+            ..Default::default()
+        });
+        let json = rec.to_json();
+        for slice in [
+            "\"name\":\"post\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":1000,\"dur\":1000",
+            "\"name\":\"fg hudless\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":2000,\"dur\":2000",
+            "\"name\":\"egui\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":4000,\"dur\":2000",
+            "\"name\":\"fg\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":6000,\"dur\":3000",
+            "\"name\":\"finish\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":9000,\"dur\":1000",
+            "\"name\":\"submit\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":10000,\"dur\":1000",
+            "\"name\":\"fg hand over\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":11000,\"dur\":2000",
+            "\"name\":\"fg present\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":13000,\"dur\":1000",
+            "\"name\":\"fg acquire\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":14000,\"dur\":1000",
+            "\"name\":\"present\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":15000,\"dur\":1000",
+        ] {
+            assert!(json.contains(slice), "missing {slice}: {json}");
+        }
+    }
+
+    #[test]
+    fn each_compile_batch_gets_its_own_lanes() {
+        assert_eq!(compile_lane_name(compile_tid(0)), "compile 0");
+        assert_eq!(compile_lane_name(compile_tid(1)), "compile 1");
+        assert_eq!(compile_lane_name(compile_tid(u32::MAX)), "compile main");
+        // a second batch's worker 0 and making-thread fallback never
+        // share the first batch's lanes
+        assert_eq!(compile_lane_name(compile_tid(16)), "compile 1.0");
+        assert_eq!(compile_lane_name(compile_tid(16 + 12)), "compile main 1");
+        assert_ne!(compile_tid(0), compile_tid(16));
+        assert_ne!(compile_tid(12), compile_tid(16 + 12));
+        // direct makes keep their own lane range
+        assert_eq!(compile_lane_name(compile_tid(1_000_000)), "compile direct 1");
+        assert_ne!(compile_tid(1_000_000), compile_tid(0));
     }
 
     #[test]

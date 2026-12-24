@@ -16469,7 +16469,7 @@ impl App {
             self.settings.save();
             let save_ms = t_save.elapsed().as_secs_f32() * 1000.0;
             if save_ms >= 1.0 {
-                self.frame_profile.note_mark("settings saved", &format!("{save_ms:.1} ms"));
+                self.frame_profile.note_mark("settings save queued", &format!("{save_ms:.1} ms"));
             }
         }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {

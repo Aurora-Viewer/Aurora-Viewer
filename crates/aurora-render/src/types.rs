@@ -3320,6 +3320,11 @@ pub struct RenderStats {
     /// waiting for a lock, or for a core. Measured with AURORA_PROFILE,
     /// where the thread's CPU time is known (thread_cpu.rs); 0 otherwise.
     pub cpu_waits: [f32; RENDER_PHASES.len()],
+    /// Frame generation marks' CPU time (ms), in [`RENDER_FG_MARKS`]
+    /// order: measured apart and kept out of [`RENDER_PHASES`], so
+    /// summaries keep their accounting; the profile timeline lays them
+    /// where they ran so the phases after them keep their offsets.
+    pub cpu_fg: [f32; RENDER_FG_MARKS.len()],
     /// The journal writes' time (ms) included in the `resources`
     /// phase above: measured before the acquire step this packet's
     /// `render_started` stamps, so the profile timeline lays it
@@ -3505,6 +3510,10 @@ pub const RENDER_PHASES: [&str; 27] = [
     "present",
     "poll",
 ];
+
+/// Frame generation steps of the render thread (`Marks` in renderer.rs),
+/// in frame order: not part of [`RENDER_PHASES`].
+pub const RENDER_FG_MARKS: [&str; 5] = ["fg hudless", "fg", "fg hand over", "fg present", "fg acquire"];
 
 /// One span of a GPU element's time in a frame: the element (in
 /// [`GpuElement::ALL`] order), its start from the frame's first GPU

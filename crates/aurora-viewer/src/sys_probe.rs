@@ -9,7 +9,7 @@
 //! milliseconds that the frame must not pay. Elsewhere nothing is read and
 //! no line is written. docs/TESTING.md#profiling lists the fields.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
@@ -174,10 +174,11 @@ pub struct ThreadTime {
     pub cycles: u64,
 }
 
-/// Every thread of the process now, and the cycles of the whole process
-/// (those of finished threads included); nothing where unknown.
+/// Every thread of the process now, the cycles of the whole process
+/// (those of finished threads included) and the threads listed but
+/// whose counters could not be read; nothing where unknown.
 #[cfg(windows)]
-fn read_threads() -> (Vec<ThreadTime>, u64) {
+fn read_threads() -> (Vec<ThreadTime>, u64, Vec<u32>) {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, LocalFree};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -187,6 +188,7 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
     };
     use windows_sys::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
     let mut out = Vec::new();
+    let mut unread = Vec::new();
     let mut process = 0u64;
     // SAFETY: every handle opened here is checked and closed before the
     // function returns; the structures handed to the calls are sized as
@@ -197,7 +199,7 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
         QueryProcessCycleTime(GetCurrentProcess(), &mut process);
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
-            return (out, process);
+            return (out, process, unread);
         }
         let pid = GetCurrentProcessId();
         let mut entry: THREADENTRY32 = std::mem::zeroed();
@@ -208,7 +210,7 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
                 let handle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, entry.th32ThreadID);
                 if !handle.is_null() {
                     let mut cycles = 0u64;
-                    QueryThreadCycleTime(handle, &mut cycles);
+                    let read = QueryThreadCycleTime(handle, &mut cycles) != 0;
                     let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
                     let mut name = String::new();
                     if GetThreadDescription(handle, &mut text) >= 0 && !text.is_null() {
@@ -217,18 +219,24 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
                         LocalFree(text.cast());
                     }
                     CloseHandle(handle);
-                    out.push(ThreadTime {
-                        id: entry.th32ThreadID,
-                        name,
-                        cycles,
-                    });
+                    if read {
+                        out.push(ThreadTime {
+                            id: entry.th32ThreadID,
+                            name,
+                            cycles,
+                        });
+                    } else {
+                        unread.push(entry.th32ThreadID);
+                    }
+                } else {
+                    unread.push(entry.th32ThreadID);
                 }
             }
             more = Thread32Next(snapshot, &mut entry) != 0;
         }
         CloseHandle(snapshot);
     }
-    (out, process)
+    (out, process, unread)
 }
 
 /// Cheap aggregate CPU counters, shared with the mesh scheduler.
@@ -258,16 +266,18 @@ fn system_times() -> Option<(u64, u64)> {
     (ok != 0).then(|| (t(idle), t(kernel) + t(user)))
 }
 
-/// Every thread of the process now, and the CPU time of the whole process
-/// (that of finished threads included), in nanoseconds; nothing where
-/// unknown. One thread's files gone between the listing and the read means
-/// it ended: it is left out.
+/// Every thread of the process now, the CPU time of the whole process
+/// (that of finished threads included) in nanoseconds, and the threads
+/// listed whose `stat` could not be read (a thread gone between the
+/// listing and the read, or a transient read failure): nothing where
+/// unknown.
 #[cfg(target_os = "linux")]
-fn read_threads() -> (Vec<ThreadTime>, u64) {
+fn read_threads() -> (Vec<ThreadTime>, u64, Vec<u32>) {
     let process = process_cpu_ns();
     let mut out = Vec::new();
+    let mut unread = Vec::new();
     let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
-        return (out, process);
+        return (out, process, unread);
     };
     let ns_per_tick = 1e9 / clock_ticks();
     // a thread nobody named carries the name of the thread that started it:
@@ -284,6 +294,7 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
             .ok()
             .and_then(|t| proc_text::parse_stat(&t))
         else {
+            unread.push(id);
             continue;
         };
         // the scheduler's own count is in nanoseconds; the ticks of `stat`
@@ -299,7 +310,7 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
         };
         out.push(ThreadTime { id, name, cycles });
     }
-    (out, process)
+    (out, process, unread)
 }
 
 /// The machine's (idle, total) times, in clock ticks.
@@ -378,22 +389,55 @@ pub fn group_times(before: &HashMap<u32, u64>, now: &[ThreadTime], main: u32, cy
     groups
 }
 
-/// One reading of the thread groups' CPU time since `before` (which it
-/// replaces with this reading's): the profile timeline's worker lanes
-/// sample it on their own thread. `None` where threads cannot be
-/// read — a failed snapshot reads as an empty thread list, which is
-/// not "no threads": the caller must not report exits from it, and
-/// the baseline is kept for the next good reading.
-pub fn sample_group_times(main: u32, before: &mut HashMap<u32, u64>) -> Option<Vec<GroupTime>> {
+/// Thread reading baseline of a sampler: the last readable cycles of
+/// each thread, and the threads listed at the last reading whose
+/// counters could not be read. A returning thread is primed again (no
+/// delta for the interval it missed), while a new thread counts all
+/// its cycles.
+#[derive(Default)]
+pub struct ThreadBaseline {
+    cycles: HashMap<u32, u64>,
+    unread: HashSet<u32>,
+}
+
+impl ThreadBaseline {
+    /// Start from this reading without reporting a delta.
+    pub fn prime(&mut self, now: &[ThreadTime], unread: &[u32]) {
+        self.cycles = now.iter().map(|t| (t.id, t.cycles)).collect();
+        self.unread = unread.iter().copied().collect();
+    }
+
+    /// CPU time of each group since the last reading. `unread` holds
+    /// the threads listed at this reading whose counters could not be
+    /// read (a Linux `stat` failure under descriptor pressure): their
+    /// baseline is dropped and remembered so their return is primed
+    /// again, not reported as one interval's work.
+    pub fn groups(&mut self, now: &[ThreadTime], unread: &[u32], main: u32, cycles_per_ms: f64) -> Vec<GroupTime> {
+        for t in now {
+            if self.unread.contains(&t.id) {
+                self.cycles.insert(t.id, t.cycles);
+            }
+        }
+        let groups = group_times(&self.cycles, now, main, cycles_per_ms);
+        self.prime(now, unread);
+        groups
+    }
+}
+
+/// One reading of the thread groups' CPU time since the baseline's
+/// last reading (which it replaces with this reading's): the profile
+/// timeline's worker lanes sample it on their own thread. `None`
+/// where threads cannot be read — a failed snapshot reads as an empty
+/// thread list, which is not "no threads": the caller must not report
+/// exits from it, and the baseline is kept for the next good reading.
+pub fn sample_group_times(main: u32, before: &mut ThreadBaseline) -> Option<Vec<GroupTime>> {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
-        let (threads, _) = read_threads();
+        let (threads, _, unread) = read_threads();
         if threads.is_empty() {
             return None;
         }
-        let groups = group_times(before, &threads, main, aurora_render::thread_cpu::cycles_per_ms());
-        *before = threads.iter().map(|t| (t.id, t.cycles)).collect();
-        Some(groups)
+        Some(before.groups(&threads, &unread, main, aurora_render::thread_cpu::cycles_per_ms()))
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
@@ -446,17 +490,18 @@ pub fn start(main: u32) {
         let spawned = std::thread::Builder::new().name("aurora-probe".into()).spawn(move || {
             let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
             let rate = aurora_render::thread_cpu::cycles_per_ms();
-            let (threads, mut process) = read_threads();
-            let mut before: HashMap<u32, u64> = threads.iter().map(|t| (t.id, t.cycles)).collect();
+            let (threads, mut process, unread) = read_threads();
+            let mut before = ThreadBaseline::default();
+            before.prime(&threads, &unread);
             let mut system = system_times();
             let mut at = Instant::now();
             loop {
                 std::thread::sleep(PERIOD);
-                let (threads, process_now) = read_threads();
+                let (threads, process_now, unread) = read_threads();
                 let system_now = system_times();
                 let now = Instant::now();
                 let elapsed_ms = now.duration_since(at).as_secs_f64() * 1000.0;
-                let groups = group_times(&before, &threads, main, rate);
+                let groups = before.groups(&threads, &unread, main, rate);
                 let busy = match (system, system_now) {
                     (Some((idle0, total0)), Some((idle1, total1))) if total1 > total0 => {
                         let total = (total1 - total0) as f64;
@@ -466,7 +511,6 @@ pub fn start(main: u32) {
                 };
                 let process_ms = process_now.saturating_sub(process) as f64 / rate.max(1.0);
                 log::info!("cpu summary: {}", cpu_line(&groups, process_ms, elapsed_ms, cores, busy));
-                before = threads.iter().map(|t| (t.id, t.cycles)).collect();
                 process = process_now;
                 system = system_now;
                 at = now;
@@ -596,7 +640,7 @@ fn live_loop() {
 #[derive(Default)]
 struct Sampler {
     at: Option<Instant>,
-    threads: HashMap<u32, u64>,
+    threads: ThreadBaseline,
     process: u64,
     system: Option<(u64, u64)>,
     /// Processes of the watched trees: pid → CPU time (100 ns).
@@ -645,7 +689,7 @@ impl Sampler {
     fn sample(&mut self, main: u32, children: &[u32]) -> Option<CpuSnapshot> {
         let rate = aurora_render::thread_cpu::cycles_per_ms();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let (threads, process) = read_threads();
+        let (threads, process, unread) = read_threads();
         let (system, per_core) = self.system_and_cores();
         // each watched process with its descendants: (root, pid, time, memory)
         let trees = if children.is_empty() {
@@ -662,7 +706,9 @@ impl Sampler {
         let out = self.at.map(|at| {
             let elapsed_ms = now.duration_since(at).as_secs_f64() * 1000.0;
             let pct = |ms: f64| (ms / elapsed_ms.max(1.0) * 100.0) as f32;
-            let groups = group_times(&self.threads, &threads, main, rate)
+            let groups = self
+                .threads
+                .groups(&threads, &unread, main, rate)
                 .into_iter()
                 .map(|g| GroupLoad {
                     percent: pct(g.ms),
@@ -708,7 +754,7 @@ impl Sampler {
             }
         });
         self.at = Some(now);
-        self.threads = threads.iter().map(|t| (t.id, t.cycles)).collect();
+        self.threads.prime(&threads, &unread);
         self.process = process;
         self.system = system;
         self.children = child_times.iter().map(|&(_, pid, t, _)| (pid, t)).collect();
@@ -1256,6 +1302,35 @@ mod tests {
             "process=170% of one core, 21.2% of 8 cores | machine=40.0% | main=90.0% aurora-jobs=70.0%(2t max=50.0%) aurora-net=10.0% \
              | quiet_groups=1"
         );
+    }
+
+    #[test]
+    fn a_thread_unreadable_for_one_reading_is_primed_when_it_returns() {
+        let t = |id, name: &str, cycles| ThreadTime {
+            id,
+            name: name.to_string(),
+            cycles,
+        };
+        let mut base = ThreadBaseline::default();
+        base.prime(&[t(1, "", 1000), t(2, "aurora-jobs-0", 500)], &[]);
+        // thread 2's stat could not be read at this reading
+        let groups = base.groups(&[t(1, "", 2000)], &[2], 1, 1.0);
+        assert!(groups.iter().all(|g| g.group != "aurora-jobs"));
+        // it returns with its lifetime cycles: primed (no work reported
+        // yet), while a genuinely new thread counts all its cycles
+        let third = [t(1, "", 3000), t(2, "aurora-jobs-0", 5000), t(3, "aurora-net", 700)];
+        let groups = base.groups(&third, &[], 1, 1.0);
+        let jobs = groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
+        assert_eq!(jobs.ms, 0.0);
+        let net = groups.iter().find(|g| g.group == "aurora-net").expect("net listed");
+        assert_eq!(net.ms, 700.0);
+        // the next reading reports only the work since the return
+        let fourth = [t(1, "", 4000), t(2, "aurora-jobs-0", 5300), t(3, "aurora-net", 800)];
+        let groups = base.groups(&fourth, &[], 1, 1.0);
+        let jobs = groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
+        assert_eq!(jobs.ms, 300.0);
+        let net = groups.iter().find(|g| g.group == "aurora-net").expect("net listed");
+        assert_eq!(net.ms, 100.0);
     }
 
     #[test]

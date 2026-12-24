@@ -24080,6 +24080,8 @@ impl Backend {
             if let Some(i) = phase(step) {
                 stats.cpu_phases[i] += ms;
                 stats.cpu_waits[i] += waited;
+            } else if let Some(i) = RENDER_FG_MARKS.iter().position(|p| *p == step) {
+                stats.cpu_fg[i] += ms.max(0.0);
             }
         }
         // the replay's own split (the staging sink's timing,

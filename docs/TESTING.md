@@ -21108,7 +21108,9 @@ gigabytes of JSON, and the trace header reports the retained
 renderer's ready queue. The JSON streams into the file (or its
 gzip) event by event; it is never held whole in memory.
 Pipelines compiled while recording ride `compile <n>` lanes (one per
-compile worker, `compile main` for the making thread): each slice is
+compile worker, each batch of compiles in its own lanes so concurrent
+batches never cross, `compile main` for the making thread and
+`compile direct <n>` for a make outside a batch): each slice is
 named by the pipeline's label, spans the measured make's actual
 start and end, and is collected only while recording, so a settings
 change that recompiles the scene set shows which shaders cost the

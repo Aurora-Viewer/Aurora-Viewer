@@ -80,14 +80,20 @@ thread_local! {
     static DIRECT_ID: Cell<u32> = const { Cell::new(u32::MAX) };
 }
 
+/// Worker slot base for a direct make's producing thread: past every
+/// batch lane, so the two never map to one track (the exporter knows
+/// the same base).
+const DIRECT_WORKER_BASE: u32 = 1_000_000;
+
 /// Note a pipeline made outside the batch (a feature's, made lazily
 /// on the thread that first draws with it): its make takes the
 /// producing thread's own compile lane when the viewer is recording,
 /// so a stall it causes inside a frame is visible as a compile span
 /// and two producing threads (the render thread rebuilding on a
 /// resize, the main thread reloading shaders) never cross on one
-/// lane. The lane index is `100 +` a per-thread counter encoded in
-/// the worker slot (the exporter maps it to its own track ids).
+/// lane. The lane index is `DIRECT_WORKER_BASE +` a per-thread counter
+/// encoded in the worker slot (the exporter maps it to its own track
+/// ids).
 pub(super) fn note_direct_compile(started: Instant, label: &str) {
     if in_batch() {
         return;
@@ -102,7 +108,7 @@ pub(super) fn note_direct_compile(started: Instant, label: &str) {
             fresh
         }
     });
-    note_compile(started, Instant::now(), label, 100 + worker);
+    note_compile(started, Instant::now(), label, DIRECT_WORKER_BASE + worker);
 }
 
 /// Instant marks of render-thread events worth a place in the
@@ -131,6 +137,13 @@ pub fn drain_markers() -> Vec<(Instant, String)> {
 /// At most this many workers: drivers compile in parallel, but each
 /// compile holds memory of its own.
 const MAX_WORKERS: usize = 12;
+
+/// Worker slots recorded per batch: the workers and the making-thread
+/// fallback slot (`MAIN_SLOT`), each batch in its own range so two
+/// batches compiling at once never share a lane.
+const LANES_PER_BATCH: u32 = 16;
+const MAIN_SLOT: u32 = MAX_WORKERS as u32;
+static NEXT_BATCH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The initial set holds up the first frame. Later sets can compile
 /// alongside scene downloads, decoding and geometry builds. A settings
@@ -340,6 +353,8 @@ impl<'a> Batch<'a> {
             return None;
         }
         let jobs = self.jobs.into_inner();
+        let batch = NEXT_BATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let lane = |slot: u32| batch * LANES_PER_BATCH + slot;
         let started = Instant::now();
         let made: Vec<OnceLock<wgpu::RenderPipeline>> = jobs.iter().map(|_| OnceLock::new()).collect();
         let available = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
@@ -367,7 +382,7 @@ impl<'a> Batch<'a> {
                                 let (job, slot) = (&jobs[i], &made[i]);
                                 let started = Instant::now();
                                 let pipeline = job.make(device);
-                                note_compile(started, Instant::now(), &job.desc.label, n as u32);
+                                note_compile(started, Instant::now(), &job.desc.label, lane(n as u32));
                                 let _ = slot.set(pipeline);
                             }
                         });
@@ -397,7 +412,7 @@ impl<'a> Batch<'a> {
                 }
                 let started = Instant::now();
                 let pipeline = job.make(device);
-                note_compile(started, Instant::now(), &job.desc.label, u32::MAX);
+                note_compile(started, Instant::now(), &job.desc.label, lane(MAIN_SLOT));
                 let _ = slot.set(pipeline);
             }
         }
