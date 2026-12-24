@@ -3143,6 +3143,8 @@ struct Ab {
     /// `fold`: whether an alpha-masked face met from its front lies on the
     /// surface under it.
     fold: bool,
+    /// `gap`: the normal of a pixel seen between nearer things.
+    gap: bool,
     /// `normal`: how a hit's normal is placed in the world.
     normal: bool,
     /// `layer`: the shadow of a pane of glass near the surface it shades.
@@ -3195,6 +3197,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         march: false,
         facet: false,
         fold: false,
+        gap: false,
         normal: false,
         layer: false,
         lying: false,
@@ -3223,6 +3226,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "march" => ab.march = true,
             "facet" => ab.facet = true,
             "fold" => ab.fold = true,
+            "gap" => ab.gap = true,
             "normal" => ab.normal = true,
             "layer" => ab.layer = true,
             "lying" => ab.lying = true,
@@ -3400,6 +3404,22 @@ fn ab_facet_off() -> bool {
 fn ab_fold_off() -> bool {
     ab_out().is_some_and(|ab| ab.fold)
 }
+
+/// Whether `gap` is taken out this frame: a pixel seen between nearer
+/// things then takes its normal from them, as it did (rt_view.wgsl
+/// `normal_at`).
+fn ab_gap_off() -> bool {
+    ab_out().is_some_and(|ab| ab.gap)
+}
+
+/// The last word of a pass' `camera`: its normal mode (0 where it has
+/// none), with [`ab_gap_off`] beside it, as every pass that reads a normal
+/// from the depths has that word (rt_view.wgsl `gaps_as_before`).
+fn view_word(normals: f32) -> f32 {
+    normals + if ab_gap_off() { GAP_OUT } else { 0.0 }
+}
+
+const GAP_OUT: f32 = 0.0625;
 
 /// Whether `smooth` is taken out this frame: the lamps' and the indirect
 /// light's passes then take a mesh's smooth normal more than 45° from its
@@ -5929,7 +5949,7 @@ impl RtShadows {
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
         let u = ParamsU {
             world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
-            camera: camera.extend(1.0).to_array(),
+            camera: camera.extend(view_word(1.0)).to_array(),
             light: light
                 .normalize_or(glam::Vec3::Z)
                 .extend(if light_up { 1.0 } else { 0.0 })
@@ -8293,7 +8313,7 @@ impl RtShadows {
             world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
             prev_clip_from_world: history_projection(clip_from_world, light.unjittered, l.prev_unjittered).to_cols_array_2d(),
             prev_clip_from_clip: reproj.to_cols_array_2d(),
-            camera: camera.extend(normals).to_array(),
+            camera: camera.extend(view_word(normals)).to_array(),
             prev_camera: l.prev_camera.extend(if tinted { 1.0 } else { 0.0 }).to_array(),
             screen: [w, h, 1.0 / w, 1.0 / h],
             mode: [
@@ -8795,7 +8815,7 @@ impl RtShadows {
             // (2: the prepass's motion is not read, rt_history.wgsl)
             camera: light
                 .camera
-                .extend(round.normal_mode(receivers.motion.is_some(), ab_smooth_off()))
+                .extend(view_word(round.normal_mode(receivers.motion.is_some(), ab_smooth_off())))
                 .to_array(),
             prev_camera: g.prev_camera.extend(1.0).to_array(),
             lit: light.lit(),
@@ -9218,7 +9238,7 @@ impl RtShadows {
         let u = ReflectU {
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
-            camera: light.camera.extend(if normals.is_some() { 1.0 } else { 0.0 }).to_array(),
+            camera: light.camera.extend(view_word(if normals.is_some() { 1.0 } else { 0.0 })).to_array(),
             lit: light.lit(),
             screen: [w, h, 1.0 / w, 1.0 / h],
             mode: [
@@ -10396,6 +10416,156 @@ mod tests {
         assert_eq!(ab_of("fold+layer").map(|ab| (ab.fold, ab.layer)), Ok((true, true)));
     }
 
+    /// rt_view.wgsl's normal and ray start (`normal_at`, `ray_origin`) at a
+    /// pixel of what `scene` draws, as a rule for `blend_tests::evaluate`:
+    /// v.xy the pixel, v.zw `scene`'s own. `scene` is the body of a function
+    /// of the pixel `q`, `way` from the eye through it and `along` that way's
+    /// part of the view's axis, giving the depth (0: the sky). `gives` is
+    /// what the rule returns, of `here` the pixel's place from the eye, `n`
+    /// its normal, `start` its rays' and `lift`; `before`: with `gap` out.
+    fn depths_rule(scene: &str, gives: &str, before: bool) -> String {
+        let view = include_str!("shaders/rt_view.wgsl").replace("\r\n", "\n");
+        let from = view.find("fn from_eye(").expect("from_eye");
+        let to = view
+            .find("// How far along a ray from a pixel the layers")
+            .expect("the layers' reach");
+        let read = "textureLoad(depth_tex, clamp(pixel, vec2<i32>(0), size - vec2<i32>(1)), 0)";
+        assert_eq!(view[from..to].matches(read).count(), 1, "depth_at reads the depth once");
+        let look = glam::Vec3::new(0.97, 0.0, -0.24);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, GAP_SCREEN[0] / GAP_SCREEN[1], 0.1);
+        let view_at = glam::camera::rh::view::look_at_mat4(GAP_EYE, GAP_EYE + look, glam::Vec3::Z);
+        let world_from_clip = (proj * view_at).inverse();
+        let columns: Vec<String> = world_from_clip.to_cols_array().iter().map(|v| format!("{v:?}")).collect();
+        format!(
+            "struct Params {{ world_from_clip: mat4x4<f32>, camera: vec4<f32>, screen: vec4<f32> }}
+var<private> params: Params;
+var<private> tex_clock: vec4<u32>;
+var<private> given: vec4<i32>;
+fn scene_depth(q: vec2<i32>) -> f32 {{
+    let way = from_eye(q, 0.05);
+    let along = dot(way, normalize(vec3<f32>(0.97, 0.0, -0.24)));
+    {scene}
+}}
+{}
+fn rule(v: vec4<f32>) -> f32 {{
+    params.world_from_clip = mat4x4<f32>({});
+    params.camera = vec4<f32>({:?}, {:?}, {:?}, {:?});
+    params.screen = vec4<f32>({:?}, {:?}, {:?}, {:?});
+    given = vec4<i32>(v);
+    let depth = scene_depth(given.xy);
+    if (depth <= 0.0) {{ return -9.0; }}
+    let here = from_eye(given.xy, depth);
+    let n = normal_at(given.xy, depth);
+    let lift = ray_lift(length(here));
+    let start = ray_origin(params.camera.xyz + here, n, length(here));
+    {gives}
+}}",
+            view[from..to].replace(read, "scene_depth(pixel)"),
+            columns.join(", "),
+            GAP_EYE.x,
+            GAP_EYE.y,
+            GAP_EYE.z,
+            if before { 1.0 + GAP_OUT } else { 1.0 },
+            GAP_SCREEN[0],
+            GAP_SCREEN[1],
+            1.0 / GAP_SCREEN[0],
+            1.0 / GAP_SCREEN[1],
+        )
+    }
+
+    /// For [`depths_rule`]: a level floor seen between leaves close to the
+    /// eye. v.z is how many more pixels show the floor to the pixel's left
+    /// and right, v.w above and below it (a + 3 b, each 0 to 2); a leaf hides
+    /// it everywhere else, 2 m from the eye and up to half as far again.
+    const LEAVES: &str = "let o = q - given.xy;
+    let floor_there = o.x >= -(given.z % 3) && o.x <= given.z / 3 && o.y >= -(given.w % 3) && o.y <= given.w / 3;
+    var h = u32(q.x / 2) * 73856093u ^ u32(q.y / 2) * 19349663u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    let leaf = 2.0 + f32((h ^ (h >> 16u)) % 1000u) / 1000.0;
+    return 0.1 / select(leaf, params.camera.z / -way.z * along, floor_there && way.z < 0.0);";
+
+    /// For [`depths_rule`]: a ball v.z cm wide, 3 m from the eye in the
+    /// middle of the view, before the sky.
+    const BALL: &str = "let axis = normalize(vec3<f32>(0.97, 0.0, -0.24));
+    let dir = normalize(way);
+    let r = f32(given.z) * 0.005;
+    let b = dot(dir, axis) * 3.0;
+    let inside = r * r - (9.0 - b * b);
+    if (inside <= 0.0) { return 0.0; }
+    return 0.1 / ((b - sqrt(inside)) * dot(dir, axis));";
+
+    /// [`depths_rule`]'s eye over the floor (m) and its screen (pixels).
+    const GAP_EYE: glam::Vec3 = glam::Vec3::new(0.0, 0.0, 1.9);
+    const GAP_SCREEN: [f32; 2] = [1067.0, 667.0];
+
+    // A pixel's normal is read from the depths beside it. Where the view
+    // goes past a tree close to the eye, the ground shows in the gaps
+    // between its needles a pixel or two at a time, and what stands beside
+    // such a pixel is a leaf metres nearer. The normal then came from the
+    // leaf's place and the ground's, and the pixel's rays started under the
+    // ground, where every one is stopped: no sky, no sun, no moon. The
+    // pixel kept that for as long as its history lasts, and once the tree
+    // was past, the ground showed a dark dot in the place of each gap
+    // (2026-12-21, grid).
+    #[test]
+    fn a_floor_seen_between_leaves_starts_its_rays_over_itself() {
+        let sides = |least: i32| {
+            (0..9).flat_map(move |x| (0..9).map(move |y| (x, y))).filter(move |(x, y)| {
+                let told = |s: i32| s % 3 >= least || s / 3 >= least || (least == 1 && s % 3 >= 1 && s / 3 >= 1);
+                least == 0 || (told(*x) && told(*y))
+            })
+        };
+        let pixels = |least: i32| -> Vec<[f32; 4]> {
+            (0..12)
+                .flat_map(|x| (0..12).map(move |y| (40 + x * 89, 330 + y * 27)))
+                .flat_map(|(x, y)| sides(least).map(move |(a, b)| [x as f32, y as f32, a as f32, b as f32]))
+                .collect()
+        };
+        let every = pixels(0);
+        let Some(starts) = crate::blend_tests::evaluate(&depths_rule(LEAVES, "return start.z / lift;", false), &every) else {
+            return;
+        };
+        let under = starts.iter().filter(|start| **start <= 0.0).count();
+        // (a leaf's two pixels line up with the floor by chance now and then)
+        assert!(
+            under * 1000 <= every.len(),
+            "of {} pixels, {under} start their rays under the floor",
+            every.len()
+        );
+        // two pixels of the floor on a side of each axis tell its normal
+        let told = pixels(2);
+        let normals = crate::blend_tests::evaluate(&depths_rule(LEAVES, "return n.z;", false), &told).expect("a GPU, as above");
+        let off = normals.iter().filter(|up| **up < 0.999).count();
+        assert_eq!(off, 0, "of {} pixels, these lost the floor's normal", told.len());
+    }
+
+    // The outline of a round thing turns from the eye by more from one pixel
+    // to the next the nearer it is: its neighbours are the same surface
+    // still, and its normal stays read from them (`STEP_BEND`), no further
+    // from the ball's own than before `gap`.
+    #[test]
+    fn a_balls_outline_keeps_its_normal() {
+        for wide in [8, 30, 70] {
+            let pixels: Vec<[f32; 4]> = (0..160)
+                .flat_map(|x| (0..160).map(move |y| [(453 + x) as f32, (253 + y) as f32, wide as f32, 0.0]))
+                .collect();
+            let lean = "let own = normalize(here - 3.0 * normalize(vec3<f32>(0.97, 0.0, -0.24)));
+    return degrees(acos(clamp(dot(n, own), -1.0, 1.0)));";
+            let Some(now) = crate::blend_tests::evaluate(&depths_rule(BALL, lean, false), &pixels) else {
+                return;
+            };
+            let before = crate::blend_tests::evaluate(&depths_rule(BALL, lean, true), &pixels).expect("a GPU, as above");
+            let ball: Vec<(f32, f32)> = now.iter().copied().zip(before).filter(|(now, _)| *now >= 0.0).collect();
+            assert!(ball.len() > 100, "{wide} cm: {} pixels", ball.len());
+            let worse = ball.iter().filter(|(now, before)| *now > before + 3.0).count();
+            assert!(
+                worse * 200 <= ball.len(),
+                "{wide} cm: of {} pixels, {worse} lean further from the ball's normal",
+                ball.len()
+            );
+        }
+    }
+
     /// `name` of `shader` (rt_history.wgsl `smooth_normal`, rt_reflect.wgsl
     /// `face_normal`) as a rule for `blend_tests::evaluate`, in a pass whose
     /// normal mode is `mode`: v.xy what the normals target holds at the
@@ -10578,6 +10748,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             march: false,
             facet: false,
             fold: false,
+            gap: false,
             normal: false,
             layer: false,
             lying: false,
@@ -10611,6 +10782,17 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("march"), Ok(Ab { march: true, ..none }));
         assert_eq!(ab_of("facet"), Ok(Ab { facet: true, ..none }));
         assert_eq!(ab_of("fold"), Ok(Ab { fold: true, ..none }));
+        assert_eq!(ab_of("gap"), Ok(Ab { gap: true, ..none }));
+        // (`gap` rides in the normal mode's word and moves none of its own
+        // tests: rt_view.wgsl `gaps_as_before`, rt_history.wgsl)
+        for mode in [0.0, 1.0, 1.25, 2.0, 2.25f32] {
+            let word = mode + GAP_OUT;
+            assert!((mode * 8.0).fract() <= 0.25 && (word * 8.0).fract() > 0.25, "{mode}");
+            assert_eq!(
+                (word < 0.5, word < 1.5, word.fract() > 0.125),
+                (mode < 0.5, mode < 1.5, mode.fract() > 0.125)
+            );
+        }
         assert_eq!(ab_of("strands"), Ok(Ab { strands: true, ..none }));
         assert_eq!(ab_of("hair"), Ok(Ab { hair: true, ..none }));
         assert_eq!(ab_of("glowmap"), Ok(Ab { glow_map: true, ..none }));
@@ -10633,6 +10815,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 march: false,
                 facet: false,
                 fold: false,
+                gap: false,
                 normal: false,
                 layer: false,
                 lying: false,
