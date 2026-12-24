@@ -1421,6 +1421,29 @@ impl ViewCache {
                 starred = true;
             }
         }
+        // A folder's shown name can depend on the names of the two folders
+        // above it (`All` in `Calling Cards/Friends`), so a rename also
+        // refreshes the folders one and two levels below.
+        if !renamed.is_empty() {
+            let mut above: IdSet = renamed.iter().copied().collect();
+            let mut below: Vec<Uuid> = Vec::new();
+            for _ in 0..2 {
+                let level: Vec<Uuid> = inv
+                    .folders
+                    .iter()
+                    .filter(|(id, f)| above.contains(&f.info.parent) && self.shapes.contains_key(*id))
+                    .map(|(id, _)| *id)
+                    .collect();
+                above = level.iter().copied().collect();
+                below.extend(level);
+            }
+            renamed.extend(below);
+            renamed.sort_unstable();
+            renamed.dedup();
+            if renamed.len() > UPDATE_MAX {
+                return false;
+            }
+        }
         let removed: Vec<Uuid> = if inv.folders.len() == self.shapes.len() + added.len() {
             Vec::new()
         } else {
@@ -4485,6 +4508,48 @@ mod tests {
                 assert_same_view(&mut warm, &inv, sort, &facts, step);
             }
         }
+    }
+
+    /// `All` in `Calling Cards/Friends` is shown translated; renaming
+    /// `Friends` changes the label of `All` below it, so the followed view
+    /// must refresh it too. The interface language belongs to the whole
+    /// process, so this test runs again, alone, in a test process of its own.
+    #[test]
+    fn renaming_a_folder_refreshes_the_labels_that_depend_on_it() {
+        const ALONE: &str = "AURORA_TEST_FRENCH_RENAME_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let path = concat!(module_path!(), "::renaming_a_folder_refreshes_the_labels_that_depend_on_it");
+            let name = path.split_once("::").map_or(path, |(_, rest)| rest);
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([name, "--exact", "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .expect("the test binary starts");
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "the French run failed:\n{stdout}\n{stderr}");
+            assert!(stdout.contains("1 passed"), "the French run ran this test:\n{stdout}");
+            return;
+        }
+        aurora_i18n::select("fr", Some("fr"));
+        let (mut inv, facts) = fixture();
+        let root = inv.root;
+        folder(&mut inv, 20, root, 2, "Calling Cards");
+        folder(&mut inv, 21, id(20), -1, "Friends");
+        folder(&mut inv, 22, id(21), -1, "All");
+        inv.generation += 1;
+        let sort = Sort::default();
+        let mut warm = ViewCache::default();
+        warm.prepare(&inv, sort);
+        assert_eq!(warm.entries[&id(22)].name, "tout");
+        if let Some(f) = inv.folders.get_mut(&id(21)) {
+            f.info.name = "Buddies".into();
+        }
+        inv.generation += 1;
+        warm.prepare(&inv, sort);
+        assert_eq!(warm.entries[&id(21)].name, "buddies");
+        assert_eq!(warm.entries[&id(22)].name, "all", "the label of the folder below follows");
+        assert_same_view(&mut warm, &inv, sort, &facts, 0);
     }
 
     /// A folder above several folders dated in one change is dated once for

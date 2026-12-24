@@ -46,8 +46,10 @@ const LEVELS: usize = 4;
 #[derive(Debug, Default)]
 pub(crate) struct PathEdit {
     pub text: String,
-    /// The completion chosen with the arrows, if any.
-    pick: Option<usize>,
+    /// The folder chosen with the arrows, if any. Kept by id, not by row:
+    /// a model update can move another folder into that row before Tab or
+    /// Enter, and a folder no longer offered needs a fresh choice.
+    pick: Option<Uuid>,
     /// A slash inside a name can make the completed text ambiguous.
     completed: Option<Uuid>,
     /// The text Tab wrote and the folder it chose: while the text still
@@ -399,7 +401,9 @@ fn resolve_from_all(
             }
             continue;
         }
-        // Try longer matches first. At equal lengths the reusable path
+        // Try longer matches first, measured in the typed text each one
+        // takes (a name's lowercase form can be longer or shorter than
+        // what was typed for it). At equal lengths the reusable path
         // component wins over an alias.
         let mut matches: Vec<_> = subfolders_with(inv, matched.folder, &display_name)
             .into_iter()
@@ -411,9 +415,10 @@ fn resolve_from_all(
                     (stored, label)
                 };
                 let alternate = (alias != primary).then(|| strip_name(rest, &alias)).flatten();
+                let taken = |after: &str| rest.len() - after.len();
                 [
-                    alternate.map(|after| ((alias.len(), false), id, after)),
-                    strip_name(rest, &primary).map(|after| ((primary.len(), true), id, after)),
+                    alternate.map(|after| ((taken(after), false), id, after)),
+                    strip_name(rest, &primary).map(|after| ((taken(after), true), id, after)),
                 ]
                 .into_iter()
                 .flatten()
@@ -817,17 +822,29 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
             i.key_pressed(egui::Key::Escape),
         )
     });
+    // the row of the folder chosen with the arrows, while it is offered
+    let row = edit.pick.map(|id| options.iter().position(|option| option.id == id));
+    // that folder is no longer in the list: Tab and Enter wait for a
+    // fresh choice instead of taking whatever row is there now
+    let stale = row == Some(None);
+    if stale {
+        edit.pick = None;
+    }
+    let row = row.flatten();
     if !options.is_empty() {
         let last = options.len() - 1;
         if down {
-            edit.pick = Some(edit.pick.map_or(0, |n| (n + 1).min(last)));
+            edit.pick = Some(options[row.map_or(0, |n| (n + 1).min(last))].id);
         }
         if up {
-            edit.pick = edit.pick.and_then(|n| n.checked_sub(1));
+            edit.pick = row.and_then(|n| n.checked_sub(1)).map(|n| options[n].id);
         }
     }
-    if tab && let Some(option) = options.get(edit.pick.unwrap_or(0)) {
-        edit.complete(inv, base, option.id);
+    if tab && !stale {
+        let folder = edit.pick.or_else(|| options.first().map(|option| option.id));
+        if let Some(folder) = folder {
+            edit.complete(inv, base, folder);
+        }
     }
     let field = egui::TextEdit::singleline(&mut edit.text)
         .id(ui.scope_id().with("inventory_path_field"))
@@ -866,10 +883,12 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
             .show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
                     ui.set_min_width(r.rect.width().min(420.0));
-                    for (n, option) in options.iter().enumerate() {
+                    for option in &options {
                         // the parent's path, muted at the right end, tells
                         // two folders of the same name apart
-                        if menu::suggestion_row(ui, p, "folder-filled", &option.label, &option.detail, edit.pick == Some(n)).clicked() {
+                        if menu::suggestion_row(ui, p, "folder-filled", &option.label, &option.detail, edit.pick == Some(option.id))
+                            .clicked()
+                        {
                             chosen = Some(option.id);
                         }
                     }
@@ -883,8 +902,10 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
         return;
     }
     if enter_key {
-        if let Some(option) = edit.pick.and_then(|n| options.get(n)) {
-            chosen = Some(option.id);
+        if let Some(id) = edit.pick {
+            chosen = Some(id);
+        } else if stale {
+            edit.focus = true;
         } else if let Some(id) = edit.completed {
             if !chain(inv, base, id).is_empty() {
                 chosen = Some(id);
@@ -1410,6 +1431,22 @@ mod tests {
     }
 
     #[test]
+    fn the_longest_match_is_measured_in_the_typed_text() {
+        let (mut inv, root) = tree();
+        // nine bytes stored, but it takes only the six of `İİİ` typed
+        folder(&mut inv, 20, 1, "i\u{307}i\u{307}i\u{307}");
+        let nested = folder(&mut inv, 21, 20, "x");
+        // eight bytes, all of the typed text: what Copy Path wrote for it
+        let literal = folder(&mut inv, 22, 1, "İİİ/x");
+        let copied = path_text(&inv, root, literal);
+        assert_eq!(copied, "~/İİİ/x");
+        assert_eq!(resolve(&inv, root, &copied), Some(literal));
+        // the nested folder stays a further choice for the same text
+        let all = resolve_matches(&inv, root, &copied, folder_name, 4);
+        assert_eq!(all.iter().map(|m| m.folder).collect::<Vec<_>>(), [literal, nested]);
+    }
+
+    #[test]
     fn a_shown_name_shared_by_true_siblings_lists_them_all() {
         let (inv, root, cards, friends, twin) = calling_cards();
         assert_eq!(french_name(&inv, friends), "Amis");
@@ -1472,9 +1509,9 @@ mod tests {
         let nested = Uuid::from_u128(3);
         let mut edit = PathEdit::new("Clothing/Sh".into());
         edit.complete(&inv, clothing, nested);
-        edit.pick = Some(0);
+        edit.pick = Some(nested);
         edit.drop_stale_anchor(&inv, clothing);
-        assert_eq!(edit.pick, Some(0), "the anchor still holds");
+        assert_eq!(edit.pick, Some(nested), "the anchor still holds");
         // the chosen folder moves out of the window's reach
         inv.folders.get_mut(&nested).unwrap().info.parent = Uuid::from_u128(1);
         edit.drop_stale_anchor(&inv, clothing);

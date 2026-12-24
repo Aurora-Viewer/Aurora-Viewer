@@ -1330,6 +1330,41 @@ mod tests {
     }
 
     #[test]
+    fn enter_on_a_highlighted_row_whose_folder_left_the_list_opens_nothing() {
+        let key = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let mut h = Harness::new(WIDE_SIZE);
+        h.frames(2);
+        let (root, here) = (h.inv.root, Uuid::from_u128(8000));
+        h.st.path_edit = Some(PathEdit::new(format!("{}{PATH_SEPARATOR}", path_text(&h.inv, root, here))));
+        h.frames(2);
+        // the arrow highlights the first row
+        h.run(vec![key(egui::Key::ArrowDown)]);
+        h.frames(2);
+        // every folder listed is deleted, and a new one takes the first row
+        let listed = h.inv.folders[&here].children.clone();
+        assert!(!listed.is_empty(), "the folder has subfolders to list");
+        h.inv.remove(&listed);
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: Uuid::from_u128(0xbeef),
+            parent: here,
+            name: "Newcomer".into(),
+            ..Default::default()
+        }]);
+        h.frames(2);
+        let browse = h.st.browse;
+        h.run(vec![key(egui::Key::Enter)]);
+        h.frames(2);
+        assert_eq!(h.st.browse, browse, "the folder now in that row is not opened");
+        assert!(h.st.path_edit.is_some(), "the field waits for a fresh choice");
+    }
+
+    #[test]
     fn a_folders_tile_asks_for_its_items_pictures_by_the_tiles_size() {
         let folder = Uuid::from_u128(8000);
         for (side, wanted) in [(96, 0), (128, 1), (192, 4)] {
