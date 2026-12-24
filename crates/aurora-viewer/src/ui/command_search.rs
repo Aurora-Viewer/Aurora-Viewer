@@ -105,7 +105,13 @@ impl CommandSearch {
             });
         });
         if !self.open {
-            self.previous_focus = None;
+            // a preset applies in place, as Escape leaves (`dismiss`): the
+            // focus goes back to where the palette was opened from; the
+            // other results open a window or a question that keeps it
+            let previous = self.previous_focus.take();
+            if let (Some(Action::Environment(_)), Some(id)) = (&action, previous) {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
         }
         (bar, action)
     }

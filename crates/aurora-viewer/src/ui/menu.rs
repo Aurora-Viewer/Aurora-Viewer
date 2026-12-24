@@ -1996,7 +1996,7 @@ struct Filter {
     words: Vec<String>,
     path: Vec<String>,
     shown: Option<Vec<String>>,
-    headed: Vec<Vec<String>>,
+    headed: std::collections::HashSet<Vec<String>>,
     matches: usize,
     selectable: usize,
     selected: Selected,
@@ -2196,7 +2196,7 @@ enum Above {
 
 /// The lead of an entry of `path`, the previous one having been drawn
 /// under `shown` (`None`: the first entry), and the paths already headed.
-fn above(path: &[String], shown: &mut Option<Vec<String>>, headed: &mut Vec<Vec<String>>) -> Above {
+fn above(path: &[String], shown: &mut Option<Vec<String>>, headed: &mut std::collections::HashSet<Vec<String>>) -> Above {
     if shown.as_deref() == Some(path) {
         return Above::Nothing;
     }
@@ -2204,10 +2204,11 @@ fn above(path: &[String], shown: &mut Option<Vec<String>>, headed: &mut Vec<Vec<
     if path.is_empty() {
         return if first { Above::Nothing } else { Above::Divider };
     }
-    if headed.iter().any(|h| h == path) {
+    // a set: a broad search over many saved-place folders heads hundreds
+    if headed.contains(path) {
         return Above::Divider;
     }
-    headed.push(path.to_vec());
+    headed.insert(path.to_vec());
     Above::Heading(path.join(" › "))
 }
 
@@ -2334,7 +2335,7 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
         words,
         path: Vec::new(),
         shown: None,
-        headed: Vec::new(),
+        headed: std::collections::HashSet::new(),
         matches: 0,
         selectable: 0,
         selected,
@@ -2561,7 +2562,7 @@ mod tests {
     #[test]
     fn search_heads_each_path_once() {
         let path = |s: &str| -> Vec<String> { s.split('/').filter(|w| !w.is_empty()).map(String::from).collect() };
-        let (mut shown, mut headed) = (None, Vec::new());
+        let (mut shown, mut headed) = (None, std::collections::HashSet::new());
         let mut next = |s: &str| above(&path(s), &mut shown, &mut headed);
         // Me, Me › Health, back in Me, then the top level
         assert_eq!(next("Me"), Above::Heading("Me".into()));
@@ -2572,7 +2573,7 @@ mod tests {
         assert_eq!(next(""), Above::Divider);
         assert_eq!(next("World"), Above::Heading("World".into()));
         // a top-level entry found first has nothing above it
-        let (mut shown, mut headed) = (None, Vec::new());
+        let (mut shown, mut headed) = (None, std::collections::HashSet::new());
         assert_eq!(above(&[], &mut shown, &mut headed), Above::Nothing);
     }
 

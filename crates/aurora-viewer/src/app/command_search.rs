@@ -117,6 +117,22 @@ impl App {
         false
     }
 
+    /// Whether the palette may open over what is on screen now, whatever
+    /// the key: asked by `command_search_can_open` and by Windows text
+    /// recovery (`ctrl_alt_text_in`), so a key that cannot open the palette
+    /// (under a modal, in mouselook) still types its character.
+    pub(super) fn command_search_reachable(&self) -> bool {
+        matches!(self.screen, Screen::World)
+            && self.windows_drawn()
+            && !self.viewfinder_on()
+            && !self.camera.mouselook()
+            && !self.cursor_hold.held()
+            && !self.web_has_focus()
+            && self.media.focus.is_none()
+            && self.egui_ctx.memory(|m| m.top_modal_layer().is_none())
+            && !egui::Popup::is_any_open(&self.egui_ctx)
+    }
+
     fn command_search_can_open(&self, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {
         let input = Input::key(code);
         let keys = &self.settings.keybinds;
@@ -128,15 +144,7 @@ impl App {
             .get(&self.world.agent_id)
             .is_some_and(|prefs| prefs.pass_wall)
             && keys.pass_wall_triggered(&input, mods);
-        if !matches!(self.screen, Screen::World)
-            || !self.windows_drawn()
-            || self.viewfinder_on()
-            || self.camera.mouselook()
-            || self.cursor_hold.held()
-            || self.web_has_focus()
-            || self.media.focus.is_some()
-            || self.egui_ctx.memory(|m| m.top_modal_layer().is_some())
-            || egui::Popup::is_any_open(&self.egui_ctx)
+        if !self.command_search_reachable()
             // a toolbar shortcut on the same key is the button's (ui/toolbar/shortcuts.rs)
             || self.toolbar_shortcut(&input, mods).is_some()
             // an action the key runs as it is pressed, also through the

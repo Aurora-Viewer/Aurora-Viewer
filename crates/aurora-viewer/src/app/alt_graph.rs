@@ -80,13 +80,15 @@ fn ctrl_alt_character<'a>(
 
 /// Whether a Ctrl+Alt chord is a shortcut in the window it was pressed in:
 /// one `triggered` runs everywhere, while the key given to Command Search
-/// (`command_search`) opens the palette only from the viewer's own window
-/// (`command_search_can_open`), so in a window outside it types its
-/// character instead of doing nothing; a text field focused there keeps it
+/// (`command_search`) is one only where the palette opens or closes now
+/// (`palette_here`: the viewer's own window, nothing over it that keeps the
+/// palette shut, `command_search_reachable`), so elsewhere, a window
+/// outside or a modal dialog, it types its character instead of doing
+/// nothing; a text field focused there keeps it
 /// even while the palette is open in the viewer's window.
 #[cfg(any(target_os = "windows", test))]
-fn bound_in(triggered: bool, command_search: bool, main_window: bool) -> bool {
-    triggered || (command_search && main_window)
+fn bound_in(triggered: bool, command_search: bool, palette_here: bool) -> bool {
+    triggered || (command_search && palette_here)
 }
 
 impl App {
@@ -121,7 +123,7 @@ impl App {
                 bound_in(
                     keys.triggered(&input, mods).is_some(),
                     self.settings.command_search && keys.command_search_key(input, mods),
-                    main_window,
+                    main_window && (self.command_search.is_open() || self.command_search_reachable()),
                 )
             }
             _ => false,
@@ -434,7 +436,10 @@ mod ctrl_alt_text_tests {
     fn a_command_search_key_is_a_shortcut_only_where_the_palette_opens() {
         assert!(bound_in(true, false, false), "another shortcut runs in every window");
         assert!(bound_in(false, true, true));
-        assert!(!bound_in(false, true, false), "no palette outside, so no shortcut there");
+        assert!(
+            !bound_in(false, true, false),
+            "no palette here (a window outside, a modal over the viewer): no shortcut"
+        );
         assert!(!bound_in(false, false, true));
         // German Ctrl+Alt+Q (@) given to Command Search: the viewer's own
         // window opens the palette, a window outside types @

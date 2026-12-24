@@ -4491,7 +4491,10 @@ impl Settings {
         // version 59 (Command Search: `command_search`, its opacity and its
         // shortcut) migrates nothing: its number tells an earlier Aurora,
         // version 58 included, which reads it as newer, to keep these values
-        // when it saves
+        // when it saves. The shortcut is kept only while the shortcuts are
+        // not changed there: an earlier Aurora writes its own whole table,
+        // which has no Command Search, so a key chosen for it goes back to
+        // Ctrl+Shift+P here
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
