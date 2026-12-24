@@ -1803,10 +1803,11 @@ struct Pipelines {
     /// tested against the depth, their edges a hashed alpha test.
     debris: wgpu::RenderPipeline,
     /// The ground cover prototype (ground_cover.rs, `vs_ground_cover`):
-    /// tufts grown from the ground map, writing the depth.
-    ground_cover: wgpu::RenderPipeline,
+    /// tufts grown from the ground map, writing the depth. Made only when
+    /// `AURORA_GROUND_COVER` is set: off, no driver compiles its lighting.
+    ground_cover: Option<wgpu::RenderPipeline>,
     /// Its ground map: the terrain's colour from above (`fs_ground_map`).
-    ground_map: wgpu::RenderPipeline,
+    ground_map: Option<wgpu::RenderPipeline>,
     /// Rain prototype's splashes (`vs_rain_splash`).
     rain_splash: wgpu::RenderPipeline,
     /// Deep snow's surface (`vs_snow_mesh`) drawn whole in one pass: writes
@@ -10191,41 +10192,49 @@ impl Backend {
             },
         );
         // the ground cover's ground map (ground_cover.rs): the terrain's
-        // colour from above, the topmost kept
-        let ground_map = batch.add(
-            &module,
-            &shadow_pl,
-            PipeDesc {
-                vs: "vs_shadow_terrain",
-                format: Some(crate::ground_cover::MAP_FORMAT),
-                gbuf: Some(crate::ground_cover::HEIGHT_FORMAT),
-                depth_format: Some(wgpu::TextureFormat::Depth32Float),
-                depth_compare: wgpu::CompareFunction::Less,
-                depth_bias: level,
-                ..shadow_desc("ground cover map", Some("fs_ground_map"))
-            },
-        );
-        // the tufts: the scene's groups and the ground map's
-        let ground_cover_layout = crate::ground_cover::layout(device);
-        let ground_cover_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ground cover"),
-            bind_group_layouts: &[
-                Some(frame_layout),
-                Some(records_layout),
-                Some(tex_layout),
-                Some(&ground_cover_layout),
-            ],
-            immediate_size: 0,
+        // colour from above, the topmost kept; with the tufts, made only
+        // while the prototype is on
+        let ground_cover_on = crate::ground_cover::enabled();
+        let ground_map = ground_cover_on.then(|| {
+            batch.add(
+                &module,
+                &shadow_pl,
+                PipeDesc {
+                    vs: "vs_shadow_terrain",
+                    format: Some(crate::ground_cover::MAP_FORMAT),
+                    gbuf: Some(crate::ground_cover::HEIGHT_FORMAT),
+                    depth_format: Some(wgpu::TextureFormat::Depth32Float),
+                    depth_compare: wgpu::CompareFunction::Less,
+                    depth_bias: level,
+                    ..shadow_desc("ground cover map", Some("fs_ground_map"))
+                },
+            )
         });
-        let ground_cover = batch.add(
-            &module,
-            &ground_cover_pl,
-            PipeDesc {
-                vb: Vb::None,
-                cull: None,
-                ..base("ground cover", "vs_ground_cover", "fs_ground_cover")
-            },
-        );
+        // the tufts: the scene's groups and the ground map's
+        let ground_cover_pl = ground_cover_on.then(|| {
+            let ground_cover_layout = crate::ground_cover::layout(device);
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ground cover"),
+                bind_group_layouts: &[
+                    Some(frame_layout),
+                    Some(records_layout),
+                    Some(tex_layout),
+                    Some(&ground_cover_layout),
+                ],
+                immediate_size: 0,
+            })
+        });
+        let ground_cover = ground_cover_pl.as_ref().map(|pl| {
+            batch.add(
+                &module,
+                pl,
+                PipeDesc {
+                    vb: Vb::None,
+                    cull: None,
+                    ..base("ground cover", "vs_ground_cover", "fs_ground_cover")
+                },
+            )
+        });
         // (a height map too: no bias; both faces, the nearest kept)
         let shore = batch.add(
             &module,
@@ -10345,8 +10354,8 @@ impl Backend {
             water_crest_mist: water_crest_mist.resolve(&mut done),
             rain: rain.resolve(&mut done),
             debris: debris.resolve(&mut done),
-            ground_cover: ground_cover.resolve(&mut done),
-            ground_map: ground_map.resolve(&mut done),
+            ground_cover: ground_cover.map(|p| p.resolve(&mut done)),
+            ground_map: ground_map.map(|p| p.resolve(&mut done)),
             rain_wet: rain_wet.resolve(&mut done),
             rain_wet_g: rain_wet_g.resolve(&mut done),
             rain_splash: rain_splash.resolve(&mut done),
@@ -16303,7 +16312,10 @@ impl Backend {
         // footprints while snow lies and they are wanted, and for the ground
         // cover prototype's trodden grass (ground_cover.rs)
         let snow_about = snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY;
-        let mut trail_on = (f.rain_look.footprints && snow_about || crate::ground_cover::enabled()) && !f.cutout;
+        // (under lying snow the cover takes the snow's prints only: the
+        // Weather window's footprints switch rules them, as the viewer's)
+        let lying = self.rain_wet.snow > RAIN_WET_DRY;
+        let mut trail_on = (f.rain_look.footprints && snow_about || crate::ground_cover::enabled() && !lying) && !f.cutout;
         // the footprints' map and deep snow's base map their size only while
         // they are drawn (32 MB each, and deep snow's grid textures about
         // 55 MB more with its base map), one texel a side otherwise; a size
@@ -19984,7 +19996,7 @@ impl Backend {
         // grid around the camera
         if shelter_drawn_now
             && !f.cutout
-            && crate::ground_cover::enabled()
+            && let Some(ground_map) = &self.pipelines.ground_map
             && let Some((k, vp)) = self.rain_shelter_map(f)
         {
             let gc = self
@@ -20027,11 +20039,14 @@ impl Backend {
             pass.set_vertex_buffer(1, scene.skin.slice(..));
             pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint16);
             pass.set_bind_group(3, &self.shadow_bind_groups[CASCADES + k], &[]);
-            draw(&mut pass, &self.pipelines.ground_map, rg.spot_terrain[k]);
+            draw(&mut pass, ground_map, rg.spot_terrain[k]);
         }
         let ground_cover_cells = match (&mut self.ground_cover, crate::ground_cover::density()) {
             (Some(gc), Some(density)) if !f.cutout && !f.scene_paused => {
-                let touched = f.snow_prints.as_deref().map_or_else(Vec::new, |p| {
+                // no jiggle under lying snow: with none falling its counter
+                // stops, and the prints would never age
+                let lying = self.rain_wet.snow > RAIN_WET_DRY;
+                let touched = f.snow_prints.as_deref().filter(|_| !lying).map_or_else(Vec::new, |p| {
                     crate::ground_cover::touches(p, f.snow_fallen, f.camera_pos, crate::ground_cover::REACH)
                 });
                 gc.prepare(&self.queue, f.camera_pos, density, &touched)
@@ -21038,11 +21053,12 @@ impl Backend {
             // group without it), under what pass B draws over them
             if ground_cover_cells > 0
                 && let Some(gc) = &self.ground_cover
+                && let Some(tufts) = &self.pipelines.ground_cover
             {
                 let mut pass = begin_scene_b(&mut encoder, &self.targets, "ground cover", false, true);
                 bind_mesh(&mut pass, &self.groups.a);
                 pass.set_bind_group(3, gc.bind_group(), &[]);
-                pass.set_pipeline(&self.pipelines.ground_cover);
+                pass.set_pipeline(tufts);
                 pass.draw(0..crate::ground_cover::VERTICES, 0..ground_cover_cells);
             }
             let last = !split && !st_on;

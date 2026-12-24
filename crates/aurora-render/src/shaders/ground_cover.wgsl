@@ -547,7 +547,7 @@ fn fs_ground_cover(in: GroundCoverOut, @builtin(front_facing) front: bool) -> @l
         // tip: vs_ground_cover)
         let y = clamp(in.uv.y, 0.0, 1.0);
         let pointed = select(0.55, 1.0, (variant & 1u) == 1u);
-        let half = 0.08 + 0.4 * pow(sin(3.14159 * min(pow(y, 0.7), 1.0)), pointed);
+        let half = 0.08 + 0.4 * pow(max(sin(3.14159 * min(pow(y, 0.7), 1.0)), 0.0), pointed);
         let quad = mix(0.14, 0.5, y);
         let edge = half - abs(in.uv.x) * quad;
         let cover = clamp(edge / max(uv_aa.x * quad + uv_aa.y * 0.5, 1e-4) + 0.5, 0.0, 1.0);

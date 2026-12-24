@@ -17327,8 +17327,10 @@ What the inventory must show with these scenarios:
   holds. Look at a mainland field from a few metres: the tufts take the
   terrain's colour and light (classic sky and EEP), bushes fade in with a
   dither at the edge of their range, and walking through them lays the
-  grass flat for about ten seconds, with a short jiggle (1.5 s) where the
-  feet touch. With `AURORA_SHADER_RELOAD=watch`, edits of
+  grass flat, a third of the way back up in about 4 s and nearly all in
+  30 s, with a short jiggle (1.5 s) where the feet touch. Under lying
+  snow the cover takes the snow's footprints only, so the Weather
+  window's footprints switch still decides. With `AURORA_SHADER_RELOAD=watch`, edits of
   `shaders/ground_cover.wgsl` show without a relaunch. It casts no shadow
   and stays out of the depth prepass (no occlusion, reflections or motion
   vectors).

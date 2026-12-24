@@ -15101,18 +15101,15 @@ impl App {
         // The ground cover prototype presses its grass with the same prints
         // (aurora-render ground_cover.rs): with no snow they spring back,
         // the counter that fills them running on time instead
-        // (`GRASS_SPRING`).
+        // (`GRASS_SPRING`). Under lying snow it takes the snow's prints
+        // only, so the Weather window's footprints switch still rules them.
         let snow_prints = self.weather_now.footprints_pressed(gfx.renderer.snow_lying());
-        let grass_prints = aurora_render::ground_cover::enabled();
+        let grass_prints = aurora_render::ground_cover::enabled() && !gfx.renderer.snow_lying();
         if self.in_world() && !scene_paused && (snow_prints || grass_prints) {
             let reach = self.weather_now.footprints_reach() * 0.5 - 1.0;
             let centre = self.trail_centre();
             let snowing = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
-            let springing = if snow_prints || gfx.renderer.snow_lying() {
-                0.0
-            } else {
-                crate::scene::snow_trail::GRASS_SPRING
-            };
+            let springing = if snow_prints { 0.0 } else { crate::scene::snow_trail::GRASS_SPRING };
             crate::scene::snow_trail::SnowTrails::press(&mut self.scene, &self.world, centre, reach, world_clock(), snowing, springing);
         }
         // demo: every frame drawn from the camera has the position its view
