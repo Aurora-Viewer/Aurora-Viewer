@@ -3188,7 +3188,18 @@ impl Camera {
                 self.focus_target + self.focus_offset + self.third_person_joint_delta(s, f.follow_joint_offset)
             }
         };
-        if !s.disable_constraints {
+        // The sphere around the avatar keeps a following camera (and
+        // mouselook) inside the draw distance, as
+        // LLAgentCamera::calcCameraPositionTargetGlobal does when camera
+        // constraints are on. A camera aimed at its own focus (People >
+        // Zoom, alt-cam) is not pulled back onto that sphere on purpose:
+        // from a sky platform the pull would stop short of someone on the
+        // ground. The Second Life viewer and Firestorm still clamp every
+        // camera to that sphere; Aurora does not, so Zoom and alt-cam can
+        // reach a distant focus. Orbiting that focus is still limited by
+        // max_zoom_distance.
+        let tied_to_avatar = self.focus_on_avatar || self.mode == CameraMode::Mouselook;
+        if !s.disable_constraints && tied_to_avatar {
             let offset = camera - self.avatar.position;
             let distance = offset.length();
             if distance > f.draw_distance {
@@ -4978,6 +4989,121 @@ mod tests {
         for _ in 0..300 {
             cam.update(w, s, &frame(1.0 / 60.0));
         }
+    }
+
+    /// People > Zoom on someone the draw distance does not reach (#5412).
+    /// From a sky platform the camera used to move toward their XY and stop
+    /// on the sphere around the avatar, still high in the air. It should
+    /// finish about 3 m from the ground point. A camera that is still
+    /// following the avatar stays inside the draw distance.
+    #[test]
+    fn zoom_to_reaches_a_point_beyond_the_draw_distance() {
+        let s = CameraSettings {
+            disable_constraints: false,
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let avatar = Vec3::new(128.0, 128.0, 1187.5);
+        let ground = Vec3::new(130.0, 130.0, 24.0);
+        let mut w = world_at(avatar);
+        let mut cam = Camera::default();
+        let mut input = frame(1.0 / 60.0);
+        input.draw_distance = 1024.0;
+        for _ in 0..120 {
+            cam.update(&mut w, &s, &input);
+        }
+        assert!(cam.focus_on_avatar);
+        cam.zoom_fraction = 500.0;
+        for _ in 0..120 {
+            cam.update(&mut w, &s, &input);
+        }
+        let followed = cam.position.distance(avatar);
+        assert!(
+            followed <= 1024.0 + 1.0,
+            "a following camera stays inside the draw distance, was {followed}"
+        );
+        assert!(followed > 900.0, "the draw distance clamp did not engage, was {followed}");
+
+        cam.zoom_to(ground, None, &mut w.agent, &s);
+        assert!(!cam.focus_on_avatar);
+        for _ in 0..180 {
+            cam.update(&mut w, &s, &input);
+        }
+        let away = cam.position.distance(ground);
+        assert!(away < 8.0, "camera is {away:.1} m from the ground target, at {:?}", cam.position);
+        assert!(cam.position.z < 80.0, "still above the target at {:?}", cam.position);
+        assert!(
+            cam.position.distance(avatar) > 1100.0,
+            "pulled back toward the avatar at {:?}",
+            cam.position
+        );
+    }
+
+    /// Second half of People > Zoom on a resident beyond the draw distance
+    /// with camera limits on: after `zoom_to` their map point, once they are
+    /// drawn `zoom_avatar` takes over and the camera stays with them as they
+    /// move (the awaited-zoom hand-off in `follow_awaited_zoom`).
+    #[test]
+    fn zoom_avatar_keeps_following_after_a_distant_zoom_to() {
+        let s = CameraSettings {
+            disable_constraints: false,
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let agent = Vec3::new(128.0, 128.0, 1187.5);
+        let mut w = world_at(agent);
+        w.agent_id = crate::demo::DEMO_AGENT;
+        for ev in crate::demo::events() {
+            w.apply(ev);
+        }
+        let mut cam = Camera::default();
+        let mut input = frame(1.0 / 60.0);
+        input.draw_distance = 128.0;
+        for _ in 0..120 {
+            cam.update(&mut w, &s, &input);
+        }
+        let idx = w
+            .objects
+            .iter()
+            .find(|(_, o)| o.is_avatar() && o.parent_id == 0 && o.full_id != cam.own)
+            .map(|(i, _)| i)
+            .expect("the demo has standing residents");
+        // Keep the demo standing height so ground constraints do not lift the
+        // camera. Place the resident beyond the live avatar's draw distance:
+        // demo::events() moves w.agent.position down to the ground, so a
+        // check against the pre-demo `agent` height would not prove that.
+        let standing_z = w.objects.get(idx).unwrap().position.z;
+        let distant = Vec3::new(w.agent.position.x + input.draw_distance + 16.0, w.agent.position.y, standing_z);
+        w.objects.get_mut(idx).unwrap().position = distant;
+        assert!(
+            w.agent.position.distance(distant) > input.draw_distance,
+            "the resident must sit beyond the draw distance"
+        );
+
+        cam.zoom_to(distant, None, &mut w.agent, &s);
+        assert!(!cam.focus_on_avatar);
+        for _ in 0..180 {
+            cam.update(&mut w, &s, &input);
+        }
+        assert!(
+            cam.position.distance(distant) < 8.0,
+            "zoom_to should reach the map point before the avatar is drawn"
+        );
+
+        let avatar = pick_focus_object(&w, idx, Instant::now()).expect("resident focus");
+        cam.zoom_avatar(avatar, &mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        let g = focus_object_geom(&w, &avatar.0, Instant::now()).unwrap();
+        let focus = g.position + Vec3::Z * AVATAR_ZOOM_FOCUS_Z;
+        let eye = g.position + g.rotation * Vec3::new(AVATAR_ZOOM_DISTANCE, 0.0, AVATAR_ZOOM_EYE_Z);
+        assert!(cam.target.distance(focus) < 0.01, "{} vs {focus}", cam.target);
+        assert!(cam.position.distance(eye) < 0.05, "{} vs {eye}", cam.position);
+
+        let step = Vec3::new(4.0, -3.0, 0.0);
+        w.objects.get_mut(idx).unwrap().position += step;
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.target.distance(focus + step) < 0.01, "{} vs {}", cam.target, focus + step);
+        assert!(cam.position.distance(eye + step) < 0.05, "{} vs {}", cam.position, eye + step);
     }
 
     /// The mini-map follows the camera once it has left our avatar: locked
