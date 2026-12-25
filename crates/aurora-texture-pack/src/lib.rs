@@ -80,7 +80,8 @@
 //!   (`silence`; on Windows alone can a thread leave the one it has begun) or at
 //!   the start (`viewers`);
 //! - several viewers on one folder, one of them killed, the better of two
-//!   versions, a texture that one of them forgets (`viewers`);
+//!   versions, a texture that one of them forgets, a clock that was set back since
+//!   the last run (`viewers`);
 //! - the budget, and what is forgotten when the segment that says so leaves
 //!   (`space`).
 //!
@@ -212,9 +213,11 @@ impl Pack {
 
     /// The same for several at once, in their order.
     pub fn find_all(&self, ids: &[Id]) -> Vec<Option<Found>> {
-        self.wait(self.inner.patience());
-        let answers = found::answers(&self.inner, Some(self.inner.table()), ids);
-        answers.map(Answer::found).collect()
+        // (whoever reads the index has the table for a whole segment at a time: when
+        // it takes too long, the table is not waited for either)
+        let known = self.wait(self.inner.patience());
+        let table = if known { Some(self.inner.table()) } else { self.inner.table_now() };
+        found::answers(&self.inner, table, ids).map(Answer::found).collect()
     }
 
     /// Whether [`Pack::put`] would take a record of this grade: to be asked
@@ -236,10 +239,16 @@ impl Pack {
 
     /// [`Pack::put`], for what a file of its own has held until now, or may have:
     /// once this record is on the disk, the pack removes `file`, when there is
-    /// nothing better to do. Never before, nor if the record cannot be written, or
-    /// if somebody has written in the file since. One that is left at the exit
-    /// stays, and so does one that came to its folder after the first was removed
-    /// there: the pack answers first.
+    /// nothing better to do. The file stays if the record cannot be written, if what
+    /// answers for its texture by then is not on the disk (it has left the pack, or
+    /// a finer one waits), or if somebody has written in the file since. One that is
+    /// left at the exit stays, and so does one that came to its folder after the
+    /// first was removed there: the pack answers first.
+    ///
+    /// Only for a file that can be made or downloaded again: its date is looked at
+    /// just before it goes, and what somebody writes there in between goes with it;
+    /// and if the power goes, the system may not have put on the disk yet what was
+    /// written last, whose file is gone.
     pub fn put_instead_of(&self, file: PathBuf, new: &New, bytes: impl AsRef<[u8]> + Send + Sync + 'static) -> bool {
         queue::put(&self.inner, new, Box::new(bytes), Some(file))
     }
@@ -253,10 +262,11 @@ impl Pack {
     }
 
     /// Every record of this texture made until now is over, those that wait to
-    /// be written included, for all viewers and for good. Not in a frame: this
-    /// waits for the threads that look in the table.
+    /// be written included: here at once, for the other viewers and for good once
+    /// the disk says so, some seconds later ([`Pack::flush`] tells). Not in a frame:
+    /// this waits for the threads that look in the table.
     pub fn forget(&self, id: &Id) {
-        queue::forget(&self.inner, *id, self.inner.stamp());
+        queue::forget(&self.inner, *id, None);
     }
 
     /// Bytes the folder may take from now on. As often as one likes: nothing
@@ -286,7 +296,9 @@ impl Pack {
         drop(waited);
     }
 
-    /// Writes what waits, now; false when `within` was not enough.
+    /// Writes what waits, now; false when `within` was not enough, or when the disk
+    /// refused to keep what was forgotten: it is asked again later. (The records that
+    /// it refused are lost, [`Stats::lost`].)
     pub fn flush(&self, within: Duration) -> bool {
         let mut queue = self.inner.queue();
         queue.hurry = true;
@@ -296,7 +308,7 @@ impl Pack {
         self.inner.wake();
         let (mut queue, done) = queue.wait_while(&self.inner.idle, within, |queue| !queue.is_empty(&self.inner));
         queue.hurry = false;
-        done
+        done && queue.has_said_all()
     }
 
     /// Without a wait: what is changed this very moment is said as it was the

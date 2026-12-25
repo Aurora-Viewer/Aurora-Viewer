@@ -170,7 +170,7 @@ fn a_clock_set_back_loses_nothing() {
     let folder = Folder::new("clock");
     let t = Texture::new(1, 1, &[100, 5000]);
     let mut b = Bench::open(folder.path(), &options());
-    queue::forget(&b.pack, t.id, crate::pack::clock() + 86_400_000);
+    queue::forget(&b.pack, t.id, Some(crate::pack::clock() + 86_400_000));
     b.work();
     drop(b);
     let mut b = Bench::open(folder.path(), &options());

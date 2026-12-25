@@ -19,8 +19,10 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
 /// Milliseconds after which no viewer can still be about to write a record made
-/// before a texture was forgotten: they write within seconds, or not at all.
-const SETTLED: u64 = 600_000;
+/// before a texture was forgotten: they write within seconds, or not at all. (A
+/// thread or a PC may be stopped for longer: what has waited for half of this is
+/// not written, and the other half is for the write.)
+pub const SETTLED: u64 = 600_000;
 /// Segments of others tried before a new one is made.
 const TRIED: usize = 8;
 
@@ -155,7 +157,11 @@ impl Writer {
                 pack.queue().look_over();
             }
             Step::Remove(file) => {
-                self.folders.remove(&file);
+                // (everything may have been removed since, or its segment has left)
+                let is_there = pack.table().get(&file.id).is_some_and(|(sheet, _)| sheet.segment().is_some());
+                if is_there {
+                    self.folders.remove(&file);
+                }
                 pack.counts.replaced.fetch_sub(1, Relaxed);
             }
             Step::Tidy => self.tidy(pack),
@@ -170,6 +176,11 @@ impl Writer {
     }
 
     fn write(&mut self, pack: &Inner, records: Vec<Waiting>) {
+        // (a copy is as old as its record, and `store` sees whether it is over)
+        let oldest = clock().saturating_sub(SETTLED / 2);
+        let is_late = |w: &Waiting| !w.copy && w.entry().stamp() < oldest;
+        let (late, records): (Vec<_>, Vec<_>) = records.into_iter().partition(is_late);
+        pack.counts.lost.fetch_add(late.len() as u64, Relaxed);
         let marks = pack.queue().take_marks(pack);
         // (records taken before a failure are lost with it)
         let mut lost = true;
@@ -190,10 +201,12 @@ impl Writer {
             pack.counts.lost.fetch_add(new as u64, Relaxed);
         }
         // they are on the disk now, or nowhere: either way no longer in memory
-        for record in &records {
-            pack.remove(&record.sheet);
+        for records in [late, records] {
+            for record in &records {
+                pack.remove(&record.sheet);
+            }
+            pack.queue().over(pack, &records);
         }
-        pack.queue().over(pack, &records);
     }
 
     /// Seals some records and the textures forgotten, writes them, and makes
@@ -454,18 +467,17 @@ impl Writer {
         }
         let mut total = pack.count(self.known.values());
         // those that nobody can read first, then the oldest
-        let mut order: Vec<(bool, u64, u64)> = self.known.values().map(|k| (k.end > 0, k.segment.name, k.size())).collect();
+        let mut order: Vec<(bool, u64)> = self.known.values().map(|k| (k.end > 0, k.segment.name)).collect();
         order.sort_unstable();
-        for (_, name, size) in order {
+        for (_, name) in order {
             if total <= budget {
                 break;
             }
             // refused for those that somebody writes in, this viewer included
-            if self.remove(pack, name).is_ok() {
-                total -= size;
-            }
+            let _ = self.remove(pack, name);
+            // (some of what it said may have been written elsewhere)
+            total = pack.count(self.known.values());
         }
-        pack.count(self.known.values());
     }
 
     /// Removes the files of a segment that nobody writes in, once `before` is
@@ -481,13 +493,18 @@ impl Writer {
     }
 
     /// Removes a segment, its textures and its files.
-    fn remove(&mut self, pack: &Inner, name: u64) -> io::Result<()> {
+    pub fn remove(&mut self, pack: &Inner, name: u64) -> io::Result<()> {
         Self::unlink(pack, name, || {
-            let marks = self.still_needed(name, clock().saturating_sub(SETTLED));
-            if marks.is_empty() {
-                return Ok(());
+            // another viewer may have written there since the last look; nobody does
+            // now. (One that cannot be read leaves all the same.)
+            if let Some(known) = self.known.get_mut(&name) {
+                let _ = Self::grow(pack, known);
             }
-            self.store(pack, &[], &marks)
+            let mut marks = self.still_needed(name, clock().saturating_sub(SETTLED));
+            while !marks.is_empty() {
+                self.store(pack, &[], &queue::some_of(&mut marks))?;
+            }
+            Ok(())
         })?;
         self.leave(pack, name);
         Ok(())
@@ -496,6 +513,10 @@ impl Writer {
     /// What a segment says is forgotten and has to be said again once it is
     /// gone: no other segment says so, and one holds an older record of the
     /// texture, or may get one, for what was forgotten after `recent`.
+    ///
+    /// Another viewer may be removing a segment that says the same at this very
+    /// moment, and find that this one does: so of two only the older one counts on
+    /// the other, or on the one written here, which nobody else can remove.
     pub fn still_needed(&self, name: u64, recent: u64) -> Marks {
         let mut marks: HashMap<Id, (u64, bool)> = HashMap::new();
         for (id, stamp) in self.known.get(&name).iter().flat_map(|k| k.forgotten()) {
@@ -505,17 +526,19 @@ impl Writer {
         if marks.is_empty() {
             return Marks::new();
         }
-        let others = self.known.iter().filter(|(n, _)| **n != name).flat_map(|(_, k)| &k.sheets);
-        for (_, item) in others.flat_map(|s| index::items(&s.entries)) {
-            match item {
-                Item::Record(e) => {
-                    if let Some(mark) = marks.get_mut(&e.id()) {
-                        mark.1 |= e.stamp() <= mark.0;
+        for (&other, known) in self.known.iter().filter(|(n, _)| **n != name) {
+            let stays = other > name || self.writes_in(other);
+            for (_, item) in known.sheets.iter().flat_map(|s| index::items(&s.entries)) {
+                match item {
+                    Item::Record(e) => {
+                        if let Some(mark) = marks.get_mut(&e.id()) {
+                            mark.1 |= e.stamp() <= mark.0;
+                        }
                     }
-                }
-                Item::Forgotten { id, stamp } => {
-                    if marks.get(&id).is_some_and(|mark| stamp >= mark.0) {
-                        marks.remove(&id);
+                    Item::Forgotten { id, stamp } => {
+                        if marks.get(&id).is_some_and(|mark| stamp > mark.0 || stays && stamp == mark.0) {
+                            marks.remove(&id);
+                        }
                     }
                 }
             }

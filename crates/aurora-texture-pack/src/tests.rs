@@ -321,7 +321,7 @@ impl Bench {
     }
 
     fn forget(&self, t: &Texture) {
-        queue::forget(&self.pack, t.id, self.pack.stamp());
+        queue::forget(&self.pack, t.id, None);
     }
 }
 

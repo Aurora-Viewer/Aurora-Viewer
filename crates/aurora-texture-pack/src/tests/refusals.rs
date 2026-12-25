@@ -114,6 +114,27 @@ fn whoever_may_wait_has_room_in_the_end() {
     assert_eq!(reasons(b.pack.stats()), [3, 0, 0, 1]);
 }
 
+/// Whoever waits for what was forgotten to be on the disk is told when it is not:
+/// it is said later.
+#[test]
+fn what_the_disk_does_not_say_is_told() {
+    let folder = Folder::new("not-said");
+    let path = folder.path().join("pack");
+    let pack = Pack::start(inner(&path, &options(), KEY)).unwrap();
+    assert!(pack.wait(LONG) && pack.flush(LONG));
+    // there is a file in the place of the folder
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, []).unwrap();
+    pack.forget(&[1; 16]);
+    let begin = Instant::now();
+    assert!(!pack.flush(LONG) && begin.elapsed() < LONG);
+    std::fs::remove_file(&path).unwrap();
+    pack.inner.leave_alone(Duration::ZERO);
+    assert!(pack.flush(LONG));
+    pack.close(LONG);
+    assert_eq!(Bench::open(&path, &options()).writer.marks(), 1);
+}
+
 /// The first write of a pack comes with an arrival behind it: the drive has been
 /// measured before.
 #[cfg(windows)]

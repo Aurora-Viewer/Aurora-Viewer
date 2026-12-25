@@ -2,6 +2,8 @@
 //! it.
 
 use super::*;
+use crate::pack::clock;
+use crate::writer::SETTLED;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
@@ -195,7 +197,7 @@ fn nobody_waits_for_a_thread_that_is_stopped() {
     std::thread::scope(|scope| {
         let changes = scope.spawn(|| {
             begins.send(()).unwrap();
-            queue::forget(&b.pack, [0; 16], 0);
+            queue::forget(&b.pack, [0; 16], None);
         });
         begun.recv_timeout(LONG).unwrap();
         let begin = Instant::now();
@@ -281,6 +283,31 @@ fn what_was_just_given_is_like_the_rest() {
     let b = Bench::open(folder.path(), &options);
     assert!(version(100, 5).put(&b.pack) && !version(101, 6).put(&b.pack));
     assert_eq!((b.pack.stats().waiting, b.pack.stats().refused), (500, 1));
+}
+
+/// What has waited for minutes, on a PC that slept or in a thread that was stopped,
+/// is not written: another viewer may have forgotten its texture, and what said so
+/// may have left the disk since.
+#[test]
+fn what_has_waited_for_minutes_is_not_written() {
+    let folder = Folder::new("minutes");
+    let mut b = Bench::open(folder.path(), &options());
+    let [old, new] = [1, 2].map(|n| Texture::new(n, 1, &[100, 5000]));
+    let give = |b: &Bench, age: u64| {
+        assert!(old.put(&b.pack));
+        let given = b.pack.inbox.take(0, &mut b.pack.table_mut()).pop().unwrap();
+        assert!(b.pack.inbox.push(given.given_at(clock() - age)));
+    };
+    give(&b, SETTLED);
+    assert!(b.has(&old) && new.put(&b.pack));
+    b.work();
+    let stats = b.pack.stats();
+    assert_eq!((stats.written, stats.lost, stats.waiting), (1, 1, 0));
+    assert!(b.find(&old).is_none() && b.has(&new));
+    // some seconds are what they all wait for
+    give(&b, 30_000);
+    b.work();
+    assert!(b.pack.stats().written == 2 && b.has(&old));
 }
 
 /// Everything is removed: from that moment on nothing of it is found, wherever

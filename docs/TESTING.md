@@ -20513,7 +20513,7 @@ themselves: none of them is a test setting to choose by hand.
   which the scripts write: do not set it, nor change that file.
 - The texture pack (`aurora-texture-pack`) has four long tests, to run after
   a change to it: cut or changed at every place, a disk full at any byte,
-  and its real sizes (gigabytes written, nine minutes in all):
+  and its real sizes (gigabytes written, some minutes in all):
   `cargo test --workspace files_cut_anywhere -- --ignored`, then
   `files_changed_anywhere`, `a_disk_full_at_any_byte` and
   `several_viewers_at_the_real_sizes`.

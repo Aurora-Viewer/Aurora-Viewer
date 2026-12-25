@@ -27,7 +27,7 @@ pub struct Stats {
     pub crowded: u64,
     /// The disk had just refused a write.
     pub failing: u64,
-    /// Taken, and lost with a write that failed.
+    /// Taken, and lost with a write that failed, or that came minutes after them.
     pub lost: u64,
     /// Files whose place records took, left to be removed at a quiet moment.
     pub replaced: usize,

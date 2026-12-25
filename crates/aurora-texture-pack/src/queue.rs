@@ -49,6 +49,12 @@ const IDLE: Duration = Duration::from_secs(5);
 /// Nothing is taken for this long after a write that failed (disk full, folder
 /// gone).
 const AFTER_FAILURE: Duration = Duration::from_secs(30);
+/// Records written at once, at most, however small...
+const RECORDS: usize = 1 << 14;
+/// ... and textures forgotten. What tells of them all is one block of the index,
+/// which is read again as a whole: 24 MB, a kilobyte a record and 32 bytes a
+/// texture, far below what is read at once (`segment::LONG_INDEX`).
+const MARKS: usize = 1 << 18;
 /// Old records that wait to be copied, at most.
 const RENEWALS: usize = 1 << 14;
 /// Files that wait for a quiet moment to be removed: beyond this many (2 MB of
@@ -98,6 +104,29 @@ impl Waiting {
     pub fn bytes(&self) -> &[u8] {
         self.sheet.waiting().unwrap_or_default()
     }
+
+    /// The same record, as if it were given with this stamp.
+    pub fn given_at(self, stamp: u64) -> Waiting {
+        /// (others may have the sheet of before: its bytes stay where they are)
+        struct Same(Arc<Sheet>);
+        impl AsRef<[u8]> for Same {
+            fn as_ref(&self) -> &[u8] {
+                self.0.waiting().unwrap_or_default()
+            }
+        }
+        let mut entries = self.sheet.entries.clone();
+        index::set_stamp(&mut entries, stamp);
+        let sheet = Arc::new(Sheet {
+            entries,
+            stamp,
+            source: Source::Memory(Box::new(Same(self.sheet))),
+        });
+        Waiting {
+            sheet,
+            order: stamp,
+            ..self
+        }
+    }
 }
 
 /// Textures forgotten: their records with this stamp or an older one are over.
@@ -132,6 +161,9 @@ pub struct Queue {
     /// What was forgotten and is not written yet, and since when.
     marks: Marks,
     marked: Option<Instant>,
+    /// What was forgotten before the index was read: when, and when again
+    /// (`Inner::catch_up`).
+    early: HashMap<Id, (u64, u64)>,
     /// Old records that were used, and the textures of those and of the copies
     /// that wait: a record that is read ten times is copied once.
     renewals: VecDeque<(Arc<Sheet>, u32)>,
@@ -161,6 +193,34 @@ impl Queue {
         let last = self.marks.entry(id).or_default();
         *last = stamp.max(*last);
         self.marked.get_or_insert_with(Instant::now);
+    }
+
+    /// The index is read, whose stamps are later than some that were given
+    /// meanwhile: what was forgotten then is forgotten now.
+    pub fn forget_again(&mut self, pack: &Inner, table: &mut Table) {
+        let mut early = std::mem::take(&mut self.early);
+        for (id, (_, again)) in &mut early {
+            *again = pack.stamp();
+            table.forget(id, *again);
+            self.mark(*id, *again);
+        }
+        self.early = early;
+    }
+
+    /// Whether the texture of a record that was given before the index was read has
+    /// been forgotten since it was given.
+    fn is_forgotten_since(&self, pack: &Inner, table: &Table, record: &Waiting) -> bool {
+        let id = record.entry().id();
+        table.forgotten(&id).is_some_and(|last| match self.early.get(&id) {
+            Some(&(first, again)) if again == last => record.order < first,
+            // (the index said so, or it was forgotten after that was read)
+            _ => !pack.is_behind(last),
+        })
+    }
+
+    /// Whether the disk says all that was forgotten, as far as it was asked to.
+    pub fn has_said_all(&self) -> bool {
+        self.marks.is_empty()
     }
 
     /// Makes the writer quick: somebody waits for it. It goes back by itself once
@@ -195,6 +255,7 @@ impl Queue {
         }
         count_off(pack, &self.waiting);
         self.marks.clear();
+        self.early.clear();
         self.renewals.clear();
         self.renewed.clear();
         // (what took their place is gone)
@@ -242,8 +303,12 @@ impl Queue {
         if self.leaves_alone(pack) {
             return None;
         }
-        self.marked = None;
-        Some(std::mem::take(&mut self.marks))
+        let some = some_of(&mut self.marks);
+        // (else the others are due like these, and come next)
+        if self.marks.is_empty() {
+            self.marked = None;
+        }
+        Some(some)
     }
 
     /// These records are over, written or not.
@@ -290,9 +355,12 @@ impl Queue {
 
     /// Takes a record, which is counted already, unless it is not the best of its
     /// texture: then it is `gone`. So is the coarser one that still waited.
-    fn enter(&mut self, pack: &Inner, table: &mut Table, record: Waiting, gone: &mut Vec<Waiting>) {
+    fn enter(&mut self, pack: &Inner, table: &mut Table, mut record: Waiting, gone: &mut Vec<Waiting>) {
+        let id = record.entry().id();
+        if pack.is_behind(record.order) && !self.is_forgotten_since(pack, table, &record) {
+            record = record.given_at(pack.stamp());
+        }
         let e = record.entry();
-        let id = e.id();
         let worse = in_memory(table, &id);
         if table.wants(&id, e.grade(), None) {
             table.add(&record.sheet, 0, Item::Record(e));
@@ -320,6 +388,19 @@ impl Queue {
         let record = self.waiting.remove(at)?;
         count_off(pack, [&record]);
         Some(record)
+    }
+
+    /// The same for the copy of an old record of this texture, with this stamp or
+    /// an older one.
+    fn leave_copy(&mut self, pack: &Inner, id: &Id, stamp: u64) -> Option<Waiting> {
+        // (most of the time there is none, and nothing has to be looked for)
+        if !self.renewed.contains(id) {
+            return None;
+        }
+        let is_it = |w: &&Waiting| w.copy && w.entry().id() == *id && w.entry().stamp() <= stamp;
+        let order = self.waiting.iter().find(is_it)?.order;
+        self.renewal_over(id);
+        self.leave(pack, order)
     }
 
     /// Whether somebody waits for all this to be written.
@@ -401,7 +482,8 @@ impl Queue {
         }
     }
 
-    /// The oldest records, as many as fit in a block, one at least.
+    /// The oldest records, as many as fit in a block and [`RECORDS`] at most, one
+    /// at least.
     fn take(&mut self, block: usize) -> Vec<Waiting> {
         let mut room = block;
         let fits = |w: &Waiting| {
@@ -409,9 +491,18 @@ impl Queue {
             room = left.unwrap_or(0);
             left.is_some()
         };
-        let count = self.waiting.iter().map(fits).take_while(|&fits| fits).count();
+        let count = self.waiting.iter().take(RECORDS).map(fits).take_while(|&fits| fits).count();
         self.waiting.drain(..count.max(1)).collect()
     }
+}
+
+/// Takes out as many textures forgotten as one block may tell of ([`MARKS`]).
+pub fn some_of(marks: &mut Marks) -> Marks {
+    if marks.len() <= MARKS {
+        return std::mem::take(marks);
+    }
+    let some: Vec<Id> = marks.keys().take(MARKS).copied().collect();
+    some.iter().filter_map(|id| marks.remove_entry(id)).collect()
 }
 
 /// The place in the queue of the record that answers for this texture, if that
@@ -503,11 +594,10 @@ pub fn put(pack: &Inner, new: &New, bytes: Bytes, file: Option<PathBuf>) -> bool
     let Some(mut record) = made(pack, new, bytes, None) else {
         return false;
     };
-    record.file = file.map(Replaced::new);
+    record.file = file.map(|file| Replaced::new(new.id, file));
     let len = record.len;
-    let taken = pack.takes(len).and_then(|()| {
-        // (counted first: it may be taken in, and off, before this comes back)
-        pack.counts.waiting.fetch_add(len, Relaxed);
+    // (counted first: it may be taken in, and off, before this comes back)
+    let taken = pack.count_in(len).and_then(|()| {
         if pack.inbox.push(record) {
             return Ok(());
         }
@@ -532,21 +622,26 @@ pub fn copy(pack: &Inner, new: &New, bytes: Bytes, stamp: u64) -> bool {
     true
 }
 
-/// Every record of this texture with this stamp or an older one is over, for all
-/// viewers. The one that still waits leaves its memory at once, and is never
-/// written.
-pub fn forget(pack: &Inner, id: Id, stamp: u64) {
+/// Every record of this texture is over, for all viewers: all that were made up to
+/// now, or those with this stamp or an older one. The one that still waits leaves
+/// its memory at once, and is never written.
+pub fn forget(pack: &Inner, id: Id, until: Option<u64>) {
     // (from both locks to the waking of the writer: once up, once down)
     let quick = Quick::this();
     let mut queue = pack.queue();
     // (else it wakes by itself, or sees this when it has done what it is doing)
     let wake = queue.marked.is_none() || queue.hurry;
     let mut table = pack.table_mut();
+    // (with the queue in hand: it comes before `Inner::catch_up`, or after)
+    let stamp = until.unwrap_or_else(|| pack.stamp());
     let waits = in_memory(&table, &id).filter(|&order| order <= stamp);
     table.forget(&id, stamp);
     drop(table);
-    let gone = waits.and_then(|order| queue.leave(pack, order));
+    let gone = [waits.and_then(|order| queue.leave(pack, order)), queue.leave_copy(pack, &id, stamp)];
     queue.mark(id, stamp);
+    if until.is_none() && pack.is_early() {
+        queue.early.insert(id, (stamp, stamp));
+    }
     drop(queue);
     if wake {
         pack.wake();

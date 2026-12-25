@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// Bytes of an index file read at once, at most. The writer goes on in another
-/// segment from 16 MB on.
+/// segment from 16 MB on, and no block is longer than 24 (`queue::MARKS`).
 const LONG_INDEX: u64 = 64 << 20;
 
 /// `<name>.data` and `<name>.index`.

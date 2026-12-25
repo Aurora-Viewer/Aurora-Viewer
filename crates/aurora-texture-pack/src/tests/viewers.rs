@@ -199,11 +199,58 @@ fn nothing_is_absent_before_the_index_is_read() {
     let asked = Instant::now();
     assert!((0..20).all(|_| slow.find(&t.id).is_none()));
     assert!(asked.elapsed() < 10 * crate::pack::PATIENCE);
+    // nor is the table then: who reads the index has it for a whole segment
+    let table = slow.inner.table_mut();
+    let (told, answer) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| told.send(slow.find(&t.id).is_none()));
+        let answer = answer.recv_timeout(LONG);
+        drop(table);
+        assert_eq!(answer, Ok(true));
+    });
     // nor is a table that somebody else has
     let table = pack.table_mut();
     let elsewhere = std::thread::scope(|scope| scope.spawn(|| pack.table_now().is_none()).join());
     assert!(elsewhere.unwrap());
     drop(table);
+}
+
+/// The PC's clock was a year ahead when the pack was written, and is right again.
+/// What is given or forgotten while the index is being read comes after all that it
+/// tells of, whatever the stamps say.
+#[test]
+fn a_clock_set_back_does_not_undo_what_comes_before_the_index() {
+    let folder = Folder::new("set-back");
+    let t = |n: u64, grade: u32| Texture::new(n, grade, &[100, 5000]);
+    let mut b = Bench::open(folder.path(), &options());
+    b.pack.set_ahead(365 * 86_400_000);
+    assert!((1..=5).all(|n| t(n, 3).put(&b.pack)));
+    b.work();
+    b.forget(&t(1, 3));
+    b.work();
+    drop(b);
+    let mut b = Bench {
+        pack: Arc::new(inner(folder.path(), &options(), KEY)),
+        writer: Writer::default(),
+    };
+    // made again after it was forgotten in that year
+    assert!(t(1, 1).put(&b.pack));
+    // forgotten; forgotten, then made again; made, then forgotten
+    b.forget(&t(2, 3));
+    b.forget(&t(3, 3));
+    assert!(t(3, 1).put(&b.pack) && t(4, 4).put(&b.pack));
+    b.forget(&t(4, 4));
+    // made, and forgotten as soon as the index is read
+    assert!(t(5, 4).put(&b.pack));
+    b.writer.load(&b.pack);
+    b.forget(&t(5, 4));
+    b.work();
+    let left = |b: &Bench| (1..=5).map(|n| b.find(&t(n, 0)).map(|found| found.grade())).collect::<Vec<_>>();
+    let right = [Some(1), None, Some(1), None, None];
+    assert_eq!(left(&b), right);
+    assert!(b.has(&t(1, 1)) && b.has(&t(3, 1)) && b.pack.stats().waiting == 0);
+    drop(b);
+    assert_eq!(left(&Bench::open(folder.path(), &options())), right);
 }
 
 /// Everything is asked at once while the index is being read, again and again:

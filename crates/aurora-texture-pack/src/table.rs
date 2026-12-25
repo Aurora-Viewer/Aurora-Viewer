@@ -109,6 +109,11 @@ impl Table {
         }
     }
 
+    /// The last stamp of the records of this texture that are over, if any are.
+    pub fn forgotten(&self, id: &Id) -> Option<u64> {
+        self.forgotten.get(id).copied()
+    }
+
     /// Whether it is among the records that were forgotten.
     pub fn is_over(&self, e: &Entry) -> bool {
         // (most of the time none was, and nothing has to be looked for)

@@ -4,7 +4,8 @@
 use super::*;
 use crate::Options;
 use crate::tests::{KEY, LONG, Toy, options};
-use std::sync::atomic::AtomicBool;
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 /// Threads that give records overtake each other between the stamp and the
 /// queue: the records are kept in their order all the same, by which the
@@ -105,7 +106,7 @@ fn a_texture_that_is_forgotten_wakes_the_writer() {
     let pack = Inner::new(&std::env::temp_dir(), Arc::new(Toy(KEY)), &options());
     let _ = pack.writer.set(std::thread::current());
     // (it need not sleep already: who is woken before it sleeps does not)
-    forget(&pack, [1; 16], 1);
+    forget(&pack, [1; 16], None);
     let begin = Instant::now();
     pack.sleep(Some(LONG));
     assert!(begin.elapsed() < LONG);
@@ -157,13 +158,78 @@ fn the_writer_is_pressed_by_what_waits() {
     }
 }
 
+/// What is written at once is one block of the index, which is read again as a whole:
+/// it tells of so much at most, however small the records. The rest comes next.
+#[test]
+fn a_write_tells_of_so_much_at_most() {
+    let pack = Inner::new(&std::env::temp_dir(), Arc::new(Toy(KEY)), &options());
+    let id = |n: usize| (n as u128).to_le_bytes();
+    let (mut queue, mut table) = (pack.queue(), pack.table_mut());
+    queue.hurry = true;
+    for n in 0..RECORDS + 1 {
+        let new = New {
+            id: id(n),
+            kind: 0,
+            grade: 1,
+            meta: &[],
+            sizes: &[1],
+        };
+        pack.counts.waiting.fetch_add(1, Relaxed);
+        let record = made(&pack, &new, Box::new([0]), None).expect("it is right");
+        queue.enter(&pack, &mut table, record, &mut Vec::new());
+    }
+    let mut next = || match queue.step(&pack, Instant::now()) {
+        Step::Write(records) => Some(records.len()),
+        _ => None,
+    };
+    assert_eq!([next(), next(), next()], [Some(RECORDS), Some(1), None]);
+    (0..MARKS + 1).for_each(|n| queue.mark(id(n), 1));
+    let mut said = Marks::new();
+    for len in [MARKS, 1] {
+        assert!(matches!(queue.step(&pack, Instant::now()), Step::Write(records) if records.is_empty()));
+        let some = queue.take_marks(&pack).expect("the disk is not left alone");
+        assert_eq!(some.len(), len);
+        said.extend(some);
+    }
+    assert!(said.len() == MARKS + 1 && queue.has_said_all());
+    assert!(matches!(queue.step(&pack, Instant::now()), Step::Wait(_)));
+}
+
+/// Threads that give records at the same moment never have the same room: what waits
+/// stays below its limit.
+#[test]
+fn the_same_room_is_never_given_twice() {
+    let options = Options { waiting: 10, ..options() };
+    let pack = Inner::new(&std::env::temp_dir(), Arc::new(Toy(KEY)), &options);
+    let (barrier, most) = (Barrier::new(8), AtomicUsize::new(0));
+    let live = |me: u8| {
+        for grade in 1..=1000 {
+            let new = New {
+                id: [me; 16],
+                kind: 0,
+                grade,
+                meta: &[],
+                sizes: &[6],
+            };
+            barrier.wait();
+            put(&pack, &new, Box::new([0; 6]), None);
+            if barrier.wait().is_leader() {
+                most.fetch_max(pack.counts.waiting.load(Relaxed), Relaxed);
+                drop(pack.queue().clear(&pack, &mut pack.table_mut()));
+            }
+        }
+    };
+    std::thread::scope(|scope| (0..8).for_each(|me| drop(scope.spawn(move || live(me)))));
+    assert_eq!((most.into_inner(), pack.counts.waiting.load(Relaxed)), (6, 0));
+}
+
 /// So many files wait for a quiet moment that they no longer do: their names do
 /// not fill the memory of a viewer that is never quiet.
 #[test]
 fn too_many_files_wait_for_no_quiet_moment() {
     let pack = Inner::new(&std::env::temp_dir(), Arc::new(Toy(KEY)), &options());
     pack.reading.fetch_add(1, Relaxed);
-    let files = (0..LEFT + 2).map(|n| Replaced::new(n.to_string().into()));
+    let files = (0..LEFT + 2).map(|n| Replaced::new([0; 16], n.to_string().into()));
     pack.queue().replace(&pack, files);
     let mut removed = 0;
     while let Step::Remove(replaced) = pack.queue().step(&pack, Instant::now()) {

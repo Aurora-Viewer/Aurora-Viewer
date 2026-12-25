@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::disk::full;
+use crate::pack::clock;
 
 const MB: u64 = 1 << 20;
 
@@ -132,6 +133,24 @@ fn a_record_read_often_is_copied_once() {
     b.forget(&all[2]);
     b.writer.work(&b.pack, false);
     assert_eq!(b.pack.stats().waiting, 0);
+    // nor is a copy that waits written, and its memory goes at once
+    let found = b.find(&all[3]).unwrap();
+    b.pack.queue().renew(&found.sheet, found.at);
+    b.pack.rest();
+    b.writer.work(&b.pack, false);
+    assert_eq!(b.pack.stats().waiting, 62_000);
+    b.forget(&all[3]);
+    assert_eq!(b.pack.stats().waiting, 0);
+    b.work();
+    assert_eq!(b.pack.stats().copied, 2);
+    // (made again, it may be copied like any other)
+    assert!(all[3].put(&b.pack));
+    b.work();
+    let found = b.find(&all[3]).unwrap();
+    b.pack.queue().renew(&found.sheet, found.at);
+    b.pack.rest();
+    b.work();
+    assert_eq!(b.pack.stats().copied, 3);
 }
 
 /// Very small textures, or textures forgotten, fill the index of a segment long
@@ -275,6 +294,76 @@ fn what_is_said_again_when_a_segment_leaves() {
     b.work();
     a.look();
     assert!(again(&a, first, u64::MAX).is_empty() && again(&a, second, u64::MAX).is_empty());
+}
+
+/// Two viewers forgot a texture in the same millisecond, each in its own segment:
+/// when both segments leave at once, only the older one counts on the other.
+#[test]
+fn what_two_segments_say_alike_is_said_again_once() {
+    let folder = Folder::new("alike");
+    let mut two = [(); 2].map(|_| Bench::open(folder.path(), &options()));
+    let (t, stamp) = (Texture::new(1, 1, &[100]), clock());
+    for b in &mut two {
+        queue::forget(&b.pack, t.id, Some(stamp));
+        b.work();
+    }
+    let [first, second] = segments(&folder)[..] else {
+        panic!("two viewers, two segments")
+    };
+    let again = |b: &Bench, name: u64| b.writer.still_needed(name, 0).len();
+    let other = Bench::open(folder.path(), &options());
+    assert_eq!((again(&other, first), again(&other, second)), (0, 1));
+    // nobody else removes the one that a viewer writes in
+    let [a, _] = &mut two;
+    a.look();
+    assert_eq!(again(a, second), 0);
+}
+
+/// What a segment says is forgotten is written elsewhere before it leaves, and takes
+/// room there.
+#[test]
+fn what_is_said_again_counts_in_the_budget() {
+    let folder = Folder::new("said-again");
+    let mut b = Bench::open(folder.path(), &budget(64 * MB));
+    for n in 0..10_000 {
+        b.forget(&Texture::new(n, 1, &[1]));
+    }
+    b.work();
+    let first = segments(&folder)[0];
+    assert!((0..64).all(|n| Texture::new(20_000 + n, 1, &[62_000]).put(&b.pack)));
+    b.work();
+    let before = b.pack.stats().bytes;
+    b.shared().set_budget(before - 200_000);
+    b.work();
+    assert!(!segments(&folder).contains(&first) && b.writer.marks() == 10_000);
+    let after = b.pack.stats().bytes;
+    assert!(after <= before - 200_000, "{after} of {before}");
+    drop(b);
+    assert_eq!(Bench::open(folder.path(), &budget(64 * MB)).pack.stats().bytes, after);
+}
+
+/// Another viewer wrote in a segment just before it closed: who removes that segment
+/// reads it once more.
+#[test]
+fn what_was_said_just_before_a_segment_leaves_is_said_again() {
+    let folder = Folder::new("just-before");
+    let mut two = [(); 2].map(|_| Bench::open(folder.path(), &options()));
+    let all = [1, 2].map(|n| Texture::new(n, 1, &[100, 5000]));
+    for (b, t) in two.iter_mut().zip(&all) {
+        assert!(t.put(&b.pack));
+        b.work();
+    }
+    let [mut a, mut b] = two;
+    let first = segments(&folder)[0];
+    b.look();
+    a.forget(&all[1]);
+    a.work();
+    drop(a);
+    assert!(b.has(&all[1]), "it has not looked since");
+    b.writer.remove(&b.pack, first).unwrap();
+    assert!(b.find(&all[1]).is_none() && !segments(&folder).contains(&first));
+    drop(b);
+    assert!(Bench::open(folder.path(), &options()).find(&all[1]).is_none());
 }
 
 /// However small the budget, the segments that somebody writes in stay.

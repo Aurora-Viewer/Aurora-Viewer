@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::disk::full;
+use crate::replaced::Replaced;
 use std::time::SystemTime;
 
 /// A file of its own, as a viewer of before left it.
@@ -155,6 +156,33 @@ fn files_stay_when_the_pack_is_cleared() {
     assert_eq!(b.pack.stats().replaced, 0);
     work(&mut b);
     assert!(old.exists());
+    // nor does it go if its record was being written just then, and is said to be on the
+    // disk after that
+    let written = Replaced::new(Texture::new(1, 1, &[]).id, old.clone());
+    b.pack.queue().replace(&b.pack, [written].into_iter());
+    work(&mut b);
+    assert!(old.exists() && b.pack.stats().replaced == 0);
+}
+
+/// The oldest records leave the pack when it has no more room, and one may do so while
+/// its file still waits for a quiet moment.
+#[test]
+fn a_file_whose_record_has_left_stays() {
+    let folder = Folder::new("left-before");
+    let budget = 64 * SEGMENT;
+    let mut b = Bench::open(folder.path(), &Options { budget, ..options() });
+    let (old, t) = (file(&folder, "old"), Texture::new(1, 1, &[100]));
+    b.shared().busy(true);
+    assert!(give(&b, &t, &old));
+    b.work();
+    let first = segments(&folder)[0];
+    assert!((2..20).all(|n| Texture::new(n, 1, &[62_000]).put(&b.pack)));
+    b.work();
+    b.writer.remove(&b.pack, first).unwrap();
+    assert!(b.find(&t).is_none() && b.pack.stats().replaced == 1);
+    b.shared().busy(false);
+    work(&mut b);
+    assert!(old.exists() && b.pack.stats().replaced == 0);
 }
 
 /// The exit does not wait for them: a file that is left does no harm, since the

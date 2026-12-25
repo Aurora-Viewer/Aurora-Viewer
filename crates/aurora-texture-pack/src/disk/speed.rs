@@ -31,6 +31,11 @@ pub fn fast(folder: &Path) -> bool {
 
 /// Measures again a drive found slow. This comes once the index is read, which
 /// must not wait for it: 50 ms, but 2.5 s with every processor taken.
+///
+/// What it finds is for those who open the folder from then on: this viewer goes on
+/// as it began. So if the drive turns out fast, a second viewer started before this
+/// one is closed reads more slowly than it could ([`super`] says how much), that
+/// once.
 pub fn again(folder: &Path) {
     let said = said(folder);
     if let Some(times) = SLOW.iter().position(|s| *s == said)

@@ -129,6 +129,11 @@ pub struct Inner {
     pub kept: AtomicBool,
     /// The last stamp given.
     stamp: AtomicU64,
+    /// When it was opened, by the clock that gives the stamps.
+    opened: u64,
+    /// Known once the index is read: up to which stamp those that were given
+    /// before are to be given again ([`Inner::catch_up`]); 0: none.
+    early: OnceLock<u64>,
     start: Instant,
     /// Reads under way.
     pub reading: AtomicUsize,
@@ -170,6 +175,8 @@ impl Inner {
             silence: Silence::default(),
             kept: false.into(),
             stamp: 0.into(),
+            opened: clock(),
+            early: OnceLock::new(),
             start: Instant::now(),
             reading: 0.into(),
             read: 0.into(),
@@ -251,10 +258,25 @@ impl Inner {
 
     /// Whether a record of `len` bytes is taken now, or why not.
     pub fn takes(&self, len: usize) -> Result<(), Refusal> {
+        self.with(self.counts.waiting.load(Relaxed), len).map(drop)
+    }
+
+    /// The same, and it is among those that wait: two threads never have the same
+    /// room.
+    pub fn count_in(&self, len: usize) -> Result<(), Refusal> {
+        let mut why = Refusal::Slow;
+        let with = |waiting| self.with(waiting, len).map_err(|refusal| why = refusal).ok();
+        let counted = self.counts.waiting.try_update(Relaxed, Relaxed, with);
+        counted.map(drop).map_err(|_| why)
+    }
+
+    /// Bytes that wait with `len` more, or why these are not taken.
+    fn with(&self, waiting: usize, len: usize) -> Result<usize, Refusal> {
+        let all = waiting.saturating_add(len);
         if !self.left_alone().is_zero() {
             Err(Refusal::Failing)
-        } else if self.counts.waiting.load(Relaxed) + len <= self.options.waiting {
-            Ok(())
+        } else if all <= self.options.waiting {
+            Ok(all)
         } else if self.held.load(Relaxed) {
             Err(Refusal::Held)
         } else {
@@ -357,11 +379,38 @@ impl Inner {
         self.patience().is_zero()
     }
 
-    /// A time that is never given twice, and later than all those of the pack.
+    /// A time that is never given twice, and later than all those of the pack that
+    /// have been read.
     pub fn stamp(&self) -> u64 {
         let now = clock();
         let next = |last: u64| now.max(last.saturating_add(1));
         next(self.stamp.update(Relaxed, Relaxed, next))
+    }
+
+    /// The index is read, and what was given or forgotten meanwhile came after all
+    /// that it tells of. The stamps do not say so if the PC's clock was set back
+    /// since the last run: then they are given again.
+    fn catch_up(&self, known: &[Known]) {
+        let last = known.iter().flat_map(|k| &k.sheets).map(|sheet| sheet.stamp).max();
+        let is_behind = last.is_some_and(|last| last >= self.opened);
+        let mut queue = self.queue();
+        // (those that come from now on are later than the last one)
+        let early = if is_behind { self.stamp.load(Relaxed) } else { 0 };
+        let _ = self.early.set(early);
+        if is_behind {
+            queue.forget_again(self, &mut self.table_mut());
+        }
+    }
+
+    /// Whether the index is still being read.
+    pub fn is_early(&self) -> bool {
+        self.early.get().is_none()
+    }
+
+    /// Whether this stamp was given so early that it may be behind those of the
+    /// index.
+    pub fn is_behind(&self, stamp: u64) -> bool {
+        self.early.get().is_some_and(|&early| stamp <= early)
     }
 
     /// Past the system's cache or through it.
@@ -399,7 +448,7 @@ impl Inner {
     /// next start.
     pub fn lose(&self, e: &Entry) {
         self.counts.damaged.fetch_add(1, Relaxed);
-        queue::forget(self, e.id(), e.stamp());
+        queue::forget(self, e.id(), Some(e.stamp()));
     }
 
     pub fn stats(&self) -> Stats {
@@ -466,6 +515,7 @@ impl Inner {
             Some(known)
         });
         let known: Vec<Known> = known.into_iter().flatten().collect();
+        self.catch_up(&known);
         self.count(&known);
         known
     }
@@ -479,6 +529,12 @@ impl Inner {
     #[cfg(test)]
     pub fn rest(&self) {
         self.read.store(0, Relaxed);
+    }
+
+    /// As if the PC's clock were so many milliseconds ahead.
+    #[cfg(test)]
+    pub fn set_ahead(&self, time: u64) {
+        self.stamp.fetch_max(clock() + time, Relaxed);
     }
 
     /// As if it had been opened long ago.

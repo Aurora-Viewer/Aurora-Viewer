@@ -268,6 +268,11 @@ pub fn add_forgotten(out: &mut Vec<u8>, id: &Id, stamp: u64) {
     finish(out, start);
 }
 
+/// Gives another stamp to a record that is alone in `entries`.
+pub fn set_stamp(entries: &mut [u8], stamp: u64) {
+    entries[24..32].copy_from_slice(&stamp.to_le_bytes());
+}
+
 /// Fills the entry that starts at `start` up to 8 bytes, and writes its size.
 fn finish(out: &mut Vec<u8>, start: usize) {
     out.resize(start + (out.len() - start).next_multiple_of(8), 0);

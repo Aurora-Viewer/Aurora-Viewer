@@ -13,8 +13,10 @@
 //! file that comes later stays, like those that are left at the exit: it does no
 //! harm, since the pack answers first, and it leaves with the others when the
 //! viewer makes room in that folder. One in which somebody has written since its
-//! record was given stays too: what the pack had no room for is there.
+//! record was given stays too: what the pack had no room for is there. And so does
+//! one whose record no longer answers from the disk when its turn comes.
 
+use crate::Id;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -24,6 +26,8 @@ use std::time::SystemTime;
 /// A file whose place a record takes.
 #[derive(Clone)]
 pub struct Replaced {
+    /// The texture of the record.
+    pub id: Id,
     pub file: PathBuf,
     /// When the record was given.
     given: SystemTime,
@@ -31,9 +35,9 @@ pub struct Replaced {
 
 impl Replaced {
     /// By a record that is given now.
-    pub fn new(file: PathBuf) -> Replaced {
+    pub fn new(id: Id, file: PathBuf) -> Replaced {
         let given = SystemTime::now();
-        Replaced { file, given }
+        Replaced { id, file, given }
     }
 
     /// Whether the record has all that is in the file: nobody has written there
