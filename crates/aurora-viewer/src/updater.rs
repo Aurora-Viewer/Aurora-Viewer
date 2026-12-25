@@ -397,17 +397,35 @@ impl Updater {
         }
     }
 
-    /// Another channel is followed: the release of the one left goes, unless
-    /// both require it, and so does the notice that tells of it. Never shown,
-    /// that notice may come back with the other channel's answer.
+    /// Another channel is followed: the release of the one left goes, and so
+    /// does the notice that tells of it. Never shown, that notice may come
+    /// back with the other channel's answer. A release this version needs to
+    /// sign in stays, with its minimum, until that channel answers: a beta
+    /// has the stable releases' minimum (docs/UPDATES.md), so the need is the
+    /// same on both, also when the beta itself is no longer offered.
     fn follow_channel(&mut self, channel: Channel) {
         self.channel = channel;
-        self.release = self.release.take().filter(required_everywhere);
-        let kept = self.release.as_ref().map(|r| &r.version);
+        self.release = self.release.take().filter(|r| r.required);
+        let kept = self.release.as_ref().filter(|r| offered_on(r, channel)).map(|r| &r.version);
         if self.notice.as_ref().is_some_and(|n| Some(&n.version) != kept) {
             self.notice = None;
             self.announced.clear();
         }
+    }
+
+    /// A check has failed: a required update found before, still offered on
+    /// this channel, can be installed all the same.
+    fn offer_again(&mut self) -> bool {
+        let offered = self.release.as_ref().is_some_and(|r| r.required && offered_on(r, self.channel));
+        if offered {
+            self.state = State::Offer;
+            // read before the end of its check, which says what blocks it
+            self.blocked = self
+                .blocked
+                .or_else(|| blocked_without_probe(self.packaged, aurora_updater::installs_here()))
+                .or_else(|| PROBE.answer.borrow().flatten());
+        }
+        offered
     }
 
     pub fn login_block_reason(&self) -> Option<&'static str> {
@@ -547,7 +565,7 @@ impl Updater {
         // its answer could start a download the new one waits for. Either
         // way the release of the channel left goes: kept, a check that
         // fails would leave the login blocked by an update it required.
-        // Only what both channels require stays (`required_everywhere`).
+        // What this version needs to sign in stays (`follow_channel`).
         if settings.update_channel != self.channel && matches!(self.state, State::Checking) {
             self.follow_channel(settings.update_channel);
             let (manual, open, closed) = (self.manual, self.open, self.closed);
@@ -649,8 +667,12 @@ impl Updater {
                     self.last_check = Some(Instant::now());
                     self.policy_pending = false;
                     info.version = VersionState::Failed;
-                    self.state = State::Error(error);
-                    self.open = self.manual;
+                    if self.offer_again() {
+                        self.open = true;
+                    } else {
+                        self.state = State::Error(error);
+                        self.open = self.manual;
+                    }
                     if self.rollback_notice {
                         self.state = State::Rollback;
                         self.open = true;
@@ -728,7 +750,10 @@ impl Updater {
         }
         let release = match result {
             Ok(release) => release,
-            Err(_) => return,
+            Err(_) => {
+                self.offer_again();
+                return;
+            }
         };
         let Some(r) = release else {
             self.release = None;
@@ -979,11 +1004,9 @@ fn blocked_without_probe(packaged: bool, installs_here: bool) -> Option<Failure>
     }
 }
 
-/// A required update already found is required on every channel: a stable
-/// release, which the Beta channel offers too. One this version needs to
-/// sign in is not dropped by a change of channel; a beta is.
-fn required_everywhere(release: &Release) -> bool {
-    release.required && !release.version.contains('-')
+/// Whether `channel` offers this release: Beta has the stable ones too.
+fn offered_on(release: &Release, channel: Channel) -> bool {
+    channel == Channel::Beta || !release.version.contains('-')
 }
 
 fn should_offer(required: bool, manual: bool, mode: Mode, ignored: &str, tag: &str) -> bool {
@@ -1354,14 +1377,15 @@ mod tests {
         }
     }
 
-    /// An update the channel left required does not block the login once the
-    /// new channel's check fails, changed during a check or after a failed
-    /// one. On the same channel a failed check keeps the block.
+    /// A beta this version needs still blocks the login on the Stable channel
+    /// while its check fails, changed during a check or after a failed one:
+    /// a beta's minimum is the stable releases'. That beta is not offered
+    /// there, and Stable's own answer decides.
     #[test]
-    fn a_channel_left_no_longer_requires_its_update() {
+    fn a_minimum_found_on_beta_holds_until_stable_answers() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         let failed = || Err(Failure::Network);
-        for (during, changes) in [(true, true), (false, true), (true, false), (false, false)] {
+        for during in [true, false] {
             let mut updater = Updater::new(rt.handle(), Channel::Beta);
             updater.enabled = true;
             updater.state = State::Offer;
@@ -1375,39 +1399,40 @@ mod tests {
             if !during {
                 checked(&updater, failed());
                 updater.poll(&mut settings, &mut info, rt.handle());
-                assert!(updater.required(), "a failed check keeps the block");
+                assert!(updater.required() && updater.open && matches!(updater.state, State::Offer));
             }
-            if changes {
-                settings.update_channel = Channel::Stable;
-            }
+            settings.update_channel = Channel::Stable;
             updater.poll(&mut settings, &mut info, rt.handle());
-            assert_eq!(updater.release.is_none(), changes, "during {during}");
-            if during || changes {
-                checked(&updater, failed());
-                updater.poll(&mut settings, &mut info, rt.handle());
-            }
-            assert!(matches!(updater.state, State::Error(_)));
-            assert_eq!(updater.blocks_login(), !changes, "during {during}");
+            checked(&updater, failed());
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert!(
+                updater.blocks_login() && matches!(updater.state, State::Error(_)),
+                "during {during}"
+            );
+            updater.check(rt.handle(), true);
+            checked(&updater, Ok(None));
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert!(!updater.blocks_login() && updater.release.is_none(), "during {during}");
         }
     }
 
     /// A stable release this version needs is offered on both channels:
-    /// changing it with no network does not let the login go on.
+    /// changing it with no network does not let the login go on, and the
+    /// update can still be installed.
     #[test]
     fn a_stable_release_required_stays_so_on_the_other_channel() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         let (stable, beta) = (Channel::Stable, Channel::Beta);
-        for (from, to, during, tag, blocks) in [
-            (stable, beta, true, "v0.3.0", true),
-            (stable, beta, false, "v0.3.0", true),
-            (beta, stable, true, "v0.3.0", true),
-            (beta, stable, false, "v0.3.0", true),
-            (beta, stable, false, "v0.3.0-beta.1", false),
+        for (from, to, during) in [
+            (stable, beta, true),
+            (stable, beta, false),
+            (beta, stable, true),
+            (beta, stable, false),
         ] {
             let mut updater = Updater::new(rt.handle(), from);
             updater.enabled = true;
             updater.state = State::Offer;
-            updater.release = Some(release(tag, true));
+            updater.release = Some(release("v0.3.0", true));
             if during {
                 updater.check(rt.handle(), false);
             }
@@ -1420,7 +1445,8 @@ mod tests {
             assert!(updater.channel == to && matches!(updater.state, State::Checking));
             checked(&updater, Err(Failure::Network));
             updater.poll(&mut settings, &mut info, rt.handle());
-            assert_eq!(updater.required(), blocks, "{tag}, during {during}");
+            assert!(updater.blocks_login() && updater.open, "during {during}");
+            assert!(matches!(updater.state, State::Offer), "during {during}");
         }
     }
 
@@ -1800,6 +1826,33 @@ mod tests {
                 let found = probe.ask(protected, Duration::from_secs(30)).await;
                 assert!(matches!(found, Some(Failure::Protected)));
             }
+        });
+        assert_eq!(LOOKS.load(Ordering::Acquire), 1);
+    }
+
+    /// Two checks that wait together (a channel changed twice) share one
+    /// probe: both get its answer.
+    #[test]
+    fn checks_waiting_together_share_one_probe() {
+        static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static ANSWERS: AtomicBool = AtomicBool::new(false);
+        fn protected() -> Option<Failure> {
+            LOOKS.fetch_add(1, Ordering::AcqRel);
+            while !ANSWERS.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Some(Failure::Protected)
+        }
+        let probe: &'static FolderProbe = Box::leak(Box::default());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        rt.block_on(async {
+            let wait = Duration::from_secs(30);
+            let (first, second, ()) = tokio::join!(probe.ask(protected, wait), probe.ask(protected, wait), async {
+                // both wait by now: `join!` polls them in order
+                assert_eq!(probe.answer.receiver_count(), 2);
+                ANSWERS.store(true, Ordering::Release);
+            });
+            assert!(matches!((first, second), (Some(Failure::Protected), Some(Failure::Protected))));
         });
         assert_eq!(LOOKS.load(Ordering::Acquire), 1);
     }
