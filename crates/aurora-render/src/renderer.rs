@@ -94,9 +94,11 @@ fn demo_vr_closed() -> Option<u64> {
 /// (`xr_frame::runtime_leaving`), one call to an in-process queue each time.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 const XR_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
-/// How long a snapshot's DLSS set aside waits for the next film frame
-/// once the window's targets are back (`Backend::dlss_aside`): a film
-/// export asks for it again within a frame or two.
+/// How long a snapshot's DLSS set aside waits for the next snapshot once
+/// the window's targets are back (`Backend::dlss_aside`), and how soon after
+/// the last capture one counts as following it (`Backend::capture_ended`,
+/// `Backend::snapshot_rr_off`). A film whose targets are kept
+/// (`Backend::aside`) keeps its DLSS with them.
 const DLSS_ASIDE: std::time::Duration = std::time::Duration::from_secs(2);
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// A frame this slow on this thread (`Backend::last_frame_ms`) means the
@@ -431,6 +433,8 @@ struct PostU {
     /// The wave in the air around who a gift reaches
     /// (`crate::gift_light::GiftLight::ripple`).
     ripple: [[f32; 4]; 2],
+    /// x: the pixels between CAS's taps (`FrameParams::photo_reduced`).
+    sharpen_step: [f32; 4],
 }
 
 /// One step of a color channel of `format`, for the noise the post pass
@@ -629,12 +633,7 @@ impl Smaa {
         let ldr = make_view(device, "smaa color", w, h, Self::LDR, 1, usage).1;
         let edges = make_view(device, "smaa edges", w, h, wgpu::TextureFormat::Rg8Unorm, 1, usage).1;
         let weights = make_view(device, "smaa weights", w, h, Self::LDR, 1, usage).1;
-        let u = SmaaU {
-            rt: [1.0 / w as f32, 1.0 / h as f32, w as f32, h as f32],
-            output_srgb: if surface_srgb { 1.0 } else { 0.0 },
-            _pad: [0.0; 3],
-        };
-        queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
+        self.write_size(queue, (w, h), surface_srgb);
         let bg = |color: &wgpu::TextureView, e: &wgpu::TextureView, b: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("smaa"),
@@ -658,6 +657,17 @@ impl Smaa {
         };
         let bgs = [bg(&ldr, dummy, dummy), bg(&ldr, &edges, dummy), bg(&ldr, dummy, &weights)];
         SmaaTargets { ldr, edges, weights, bgs }
+    }
+
+    /// The size its passes draw at, which every set of targets shares: written
+    /// again when another set is drawn into.
+    fn write_size(&self, queue: &wgpu::Queue, (w, h): (u32, u32), surface_srgb: bool) {
+        let u = SmaaU {
+            rt: [1.0 / w as f32, 1.0 / h as f32, w as f32, h as f32],
+            output_srgb: if surface_srgb { 1.0 } else { 0.0 },
+            _pad: [0.0; 3],
+        };
+        queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
     }
 
     fn encode(
@@ -1618,6 +1628,53 @@ struct Targets {
     water_air: Option<ReflTarget>,
     mirror: Option<ReflTarget>,
     post_bind_group: wgpu::BindGroup,
+}
+
+/// The render targets of one size with the anti-aliasing made for them, and
+/// what the frames remember of them: what is put aside while another set is
+/// drawn into (`Backend::aside`).
+struct TargetSet {
+    /// The render size (`Backend::config`) they were made for.
+    size: (u32, u32),
+    targets: Targets,
+    smaa: Option<SmaaTargets>,
+    taa: Option<Taa>,
+    /// `Backend::taa_bytes` and `Backend::target_bytes`.
+    taa_bytes: u64,
+    bytes: Option<(u64, u64)>,
+    /// The cameras of the last frame drawn into them
+    /// (`Backend::prev_view_proj`, `Backend::prev_motion_view`).
+    view_proj: Option<Mat4>,
+    motion_view: Option<MotionCamera>,
+    /// And what a click on that frame is placed with (`Backend::last_inv_vp`,
+    /// `Backend::last_curvature`).
+    inv_vp: Mat4,
+    curvature: Curvature,
+}
+
+/// What decides whether a film's targets serve its next frame
+/// ([`FilmSet::serves`]).
+#[derive(Clone, Copy, Debug)]
+struct FilmSet {
+    /// They have the size of the frame asked for.
+    same_size: bool,
+    /// They were made with Ray Reconstruction's guides, refused for the
+    /// captures since: super resolution's pipelines come first
+    /// (`rebuild_targets`).
+    rr_refused: bool,
+    /// They draw with FSR alone where DLSS is asked for: it failed, and new
+    /// ones ask for it again.
+    dlss_missing: bool,
+    /// The view keeps another lit frame for their indirect light than when
+    /// they were made, or has one now and had none.
+    screen_changed: bool,
+}
+
+impl FilmSet {
+    /// A film frame drawn into them looks as one drawn into new ones.
+    fn serves(self) -> bool {
+        self.same_size && !self.rr_refused && !self.dlss_missing && !self.screen_changed
+    }
 }
 
 type SidedPipelines = [wgpu::RenderPipeline; 2];
@@ -3232,6 +3289,16 @@ pub(crate) struct Backend {
     /// The window's size while a photo frame draws at its own size in
     /// `config` (`Capture::Snapshot`); put back by `result`.
     snapshot_window: Option<(u32, u32)>,
+    /// While the Director renders offline (`FrameParams::film_job`), the
+    /// targets not drawn into: the film's between its frames, the window's
+    /// while a film frame is drawn (`snapshot_window`). Each is made once
+    /// for the whole render. Made again at every change from one to the
+    /// other, as a photo's are, a third set was alive beside them: the one
+    /// just let go, which the GPU still drew into.
+    aside: Option<Box<TargetSet>>,
+    /// DLSS was refused for this render's film and asked for once more
+    /// (`install_film_targets`).
+    film_dlss_retried: bool,
     /// `SnapshotSpec::id` of the snapshot `snapshot_window` stands for.
     snapshot_id: u32,
     /// Video memory the size-dependent render targets took when last made,
@@ -3302,6 +3369,8 @@ pub(crate) struct Backend {
     shutter: Option<crate::shutter::ShutterAccum>,
     /// This frame's sub-frame of an offline frame with a shutter.
     shutter_now: Option<crate::Shutter>,
+    /// The sub-frames sent last (`wait_for_sub_frames`).
+    sub_frames: crate::shutter::Ahead<wgpu::SubmissionIndex>,
     /// Frames drawn since the last film frame (`SHUTTER_KEPT_FRAMES`).
     shutter_idle: u32,
     /// The six faces of a 360° capture are drawn one after the other: the
@@ -3688,11 +3757,11 @@ pub(crate) struct Backend {
     dlss_drew: Option<crate::DlssDrawing>,
     /// A DLSS set aside by a remake of the targets, with when: the
     /// window's while a snapshot draws, the snapshot's once it is over.
-    /// A film's export swaps the window's targets and a frame's at every
-    /// frame: each keeps its feature for the next swap (`make_taa`)
-    /// instead of making both again (~35 ms each). A snapshot's left
-    /// unused goes after `DLSS_ASIDE`, and any goes when the targets are
-    /// refused.
+    /// Each keeps its feature for the next remake (`make_taa`) instead of
+    /// making both again (~35 ms each). The kept targets of a film's render
+    /// and of the window beside it do not come here: each set has its DLSS
+    /// in its own `Taa` (`TargetSet`). A snapshot's left unused goes after
+    /// `DLSS_ASIDE`, and any goes when the targets are refused.
     dlss_aside: Option<(crate::dlss::Dlss, Instant)>,
     /// DLSS frame generation's images while it runs (`fg_on`, dlss_fg.rs)
     fg: Option<crate::dlss_fg::FrameGen>,
@@ -8040,6 +8109,8 @@ impl Backend {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             xr_polled: std::time::Instant::now(),
             snapshot_window: None,
+            aside: None,
+            film_dlss_retried: false,
             snapshot_id: 0,
             target_bytes: None,
             taa_bytes: 0,
@@ -8063,6 +8134,7 @@ impl Backend {
             film_reads: Default::default(),
             shutter: None,
             shutter_now: None,
+            sub_frames: Default::default(),
             shutter_idle: 0,
             cube_hold: false,
             cube_keep: false,
@@ -11514,6 +11586,18 @@ impl Backend {
 
     /// Recreate every bind group that references size- or setting-dependent targets.
     fn rebuild_bind_groups(&mut self) {
+        self.bind_targets();
+        if self.taa.is_some() || std::mem::take(&mut self.taa_pending) {
+            self.remake_taa();
+        }
+    }
+
+    /// The bind groups that read the render targets, all but the
+    /// anti-aliasing's own (`Taa`).
+    fn bind_targets(&mut self) {
+        self.exposure
+            .bind(&self.device, &self.targets.color, &self.targets.depth_ss, &self.glow.views[1]);
+        self.histogram.bind(&self.device, &self.targets.color);
         self.remake_frame_groups();
         self.gbuf_group = self.targets.gbuf.as_ref().map(|g| {
             let traced = self.targets.rt.as_ref().and_then(|t| t.reflect.as_ref());
@@ -11563,15 +11647,14 @@ impl Backend {
             };
             (mk(&self.dummies.white), mk(raw))
         });
-        if self.taa.is_some() || std::mem::take(&mut self.taa_pending) {
-            self.remake_taa();
-        }
     }
 
     /// `rebuild_bind_groups` outside the render targets' remake, checked: it
     /// remakes the TAA history, which a full video memory can refuse; then
     /// the interface alone until the next try makes every target again.
     fn rebuild_bind_groups_checked(&mut self, what: &str) {
+        // (a set aside was made with what has just changed)
+        self.aside = None;
         let device = self.device.clone();
         let (_, refused) = crate::gpu_alloc::scoped(&device, || self.rebuild_bind_groups());
         first_use(&mut self.oom, what, true, refused && !self.lost.get());
@@ -11817,6 +11900,11 @@ impl Backend {
     /// try: otherwise a card with room for one set but not two would refuse
     /// every try.
     fn rebuild_targets(&mut self) {
+        // (what makes the window's again is new to a film's set too, or needs
+        // its room; the window's stays aside while a film frame's are made)
+        if self.snapshot_window.is_none() {
+            self.aside = None;
+        }
         // (frame generation's feature waits for a reading of the video
         // memory begun after the targets, whichever return is taken)
         let _made = crate::dlss::FgAllocating;
@@ -11980,6 +12068,31 @@ impl Backend {
         refused && !self.lost.get()
     }
 
+    /// A set of render targets of `size`, for the settings as they are, and
+    /// whether the video memory refused those only Ray Reconstruction reads.
+    fn make_set(&self, refuse: bool, size: (u32, u32)) -> (Targets, bool) {
+        Self::make_targets(
+            &self.device,
+            &self.post_layout,
+            &self.post_sampler,
+            &self.post_buffer,
+            &self.glow.views[1],
+            &self.gtao,
+            &self.contact,
+            self.soft.as_ref(),
+            &self.shadow_view,
+            self.shadow_dims,
+            size.0,
+            size.1,
+            self.msaa_samples,
+            self.gbuf_pipelines,
+            &self.settings,
+            self.rr_compiled,
+            self.external,
+            refuse,
+        )
+    }
+
     /// `size` forces a size: the 1x1 set that frees a refused one. True
     /// when the video memory refused the targets only Ray Reconstruction
     /// reads (`make_targets`).
@@ -12040,26 +12153,7 @@ impl Backend {
         // the new targets are made while the old ones live: the counters'
         // growth in between is what this size takes
         let before = self.live_bytes();
-        let (targets, rr_refused) = Self::make_targets(
-            &self.device,
-            &self.post_layout,
-            &self.post_sampler,
-            &self.post_buffer,
-            &self.glow.views[1],
-            &self.gtao,
-            &self.contact,
-            self.soft.as_ref(),
-            &self.shadow_view,
-            self.shadow_dims,
-            size.0,
-            size.1,
-            self.msaa_samples,
-            self.gbuf_pipelines,
-            &self.settings,
-            self.rr_compiled,
-            self.external,
-            refuse,
-        );
+        let (targets, rr_refused) = self.make_set(refuse, size);
         // (a snapshot's Ray Reconstruction targets refused: super
         // resolution draws every capture from here, the window's left as it
         // was)
@@ -12074,9 +12168,6 @@ impl Backend {
         self.target_bytes = Some((made, u64::from(size.0) * u64::from(size.1)));
         self.targets = targets;
         self.smaa_targets = smaa;
-        self.exposure
-            .bind(&self.device, &self.targets.color, &self.targets.depth_ss, &self.glow.views[1]);
-        self.histogram.bind(&self.device, &self.targets.color);
         self.targets_shrunk = forced;
         self.rebuild_bind_groups();
         rr_refused
@@ -12683,6 +12774,8 @@ impl Backend {
         s: RenderSettings,
         rebuilt: Option<(u32, Option<wgpu::TextureFormat>, Pipelines, ImpostorPipelines)>,
     ) {
+        // (a set aside was made for the settings before)
+        self.aside = None;
         let pipelines_dirty = rebuilt.is_some();
         // (the first settings: what the start made is the defaults', on the
         // pipelines of those it was given)
@@ -13050,8 +13143,8 @@ impl Backend {
     /// set aside (`dlss_aside`); the one that fits the new targets is
     /// kept. Also returns the bytes of the DLSS kept (0 when none), and
     /// the DLSS to set aside now: the window's while a snapshot draws, a
-    /// snapshot's once back at the window (the next film frame's); any
-    /// other is let go.
+    /// snapshot's once back at the window (for the next one); any other is
+    /// let go.
     fn make_taa(&self, old: Option<crate::dlss::Dlss>, aside: Option<crate::dlss::Dlss>) -> (Taa, u64, Option<crate::dlss::Dlss>) {
         let device = &self.device;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -14472,7 +14565,9 @@ impl Backend {
     /// swapchain keeps the window's (it is not reconfigured). The faces of a
     /// 360° capture (`SnapshotSpec::cube`) share one set of targets: they are
     /// made for the first face and kept until the frame after the last.
-    fn begin_snapshot(&mut self, s: SnapshotSpec) {
+    /// `film`: a frame of the Director's offline render, whose targets are
+    /// kept between its frames (`install_film_targets`).
+    fn begin_snapshot(&mut self, s: SnapshotSpec, film: bool) {
         let held = self.cube_hold && self.snapshot_window.is_some();
         self.snapshot_id = s.id;
         if !held {
@@ -14535,9 +14630,179 @@ impl Backend {
                 // history with them)
                 first_use(&mut self.oom, "TAA history", true, refused && !self.lost.get());
             }
-        } else {
+        } else if !(film && self.install_film_targets()) {
             self.rebuild_targets();
         }
+    }
+
+    /// A film frame begins at the size in `config`: the window's targets go
+    /// aside (`aside`) and the film's take their place. True when they are
+    /// ready to draw into, those of its last frame; else they are still to
+    /// be made (`rebuild_targets`). The window's stay aside meanwhile, but
+    /// where they are not worth keeping, or the memory refused even the small
+    /// ones that would stand in for them: the film's then replace them, and
+    /// they are made again after this frame, as after a photo's.
+    ///
+    /// Two sets for as long as the render lasts, each made once. One set less
+    /// would mean the window's made again for each of its frames, while the
+    /// GPU still draws the film's: both alive all the same.
+    fn install_film_targets(&mut self) -> bool {
+        let film = self.aside.take();
+        let Some(window) = self.snapshot_window else {
+            return false;
+        };
+        // (the window's refused or shrunk: nothing worth keeping, both are
+        // made again as a photo's are)
+        if self.remake || self.oom.targets || self.targets_shrunk {
+            return false;
+        }
+        let size = (self.config.width, self.config.height);
+        let kept = film.as_ref().map(|f| self.film_set(f, size));
+        // (DLSS refused again is not asked for before every frame: the film
+        // goes on with FSR)
+        self.film_dlss_retried |= kept.is_some_and(|k| k.dlss_missing);
+        if let Some(film) = film.filter(|_| kept.is_some_and(FilmSet::serves)) {
+            let (window, unbound) = self.install(*film, window);
+            self.aside = Some(Box::new(window));
+            if unbound {
+                self.shrink_targets();
+                return false;
+            }
+            // each film frame starts afresh, as in new targets
+            if let Some(taa) = &mut self.taa {
+                taa.reset = true;
+            }
+            if let Some(gtao) = &mut self.targets.gtao {
+                gtao.start_afresh();
+            }
+            return true;
+        }
+        let device = self.device.clone();
+        let (small, refused) = crate::gpu_alloc::scoped(&device, || self.make_set(false, (1, 1)).0);
+        if refused {
+            return false;
+        }
+        let small = TargetSet {
+            size,
+            targets: small,
+            smaa: None,
+            taa: None,
+            taa_bytes: 0,
+            bytes: None,
+            view_proj: None,
+            motion_view: None,
+            inv_vp: Mat4::IDENTITY,
+            curvature: Curvature::FLAT,
+        };
+        // (what reads the small ones may be refused: the film's targets come
+        // next, checked)
+        let (window, _) = self.install(small, window);
+        // (the film's anti-aliasing is made with its targets, the window's
+        // stays with the window's)
+        self.taa_pending |= window.taa.is_some();
+        self.aside = Some(Box::new(window));
+        false
+    }
+
+    /// What decides whether the film's targets `f` serve a frame of `size`.
+    fn film_set(&self, f: &TargetSet, size: (u32, u32)) -> FilmSet {
+        FilmSet {
+            same_size: f.size == size,
+            rr_refused: self.rr_compiled && (self.snapshot_rr_off.is_some() || self.snapshot_rr_refused()),
+            dlss_missing: !self.film_dlss_retried
+                && self.dlss_wanted()
+                && !crate::dlss::refused_here()
+                && f.taa.as_ref().is_some_and(|t| t.fsr.is_some() && t.dlss.is_none()),
+            screen_changed: f.targets.gtao.as_ref().is_some_and(|t| self.gtao.screen_changed(t)),
+        }
+    }
+
+    /// Draws into `set` from here; returns the set drawn into so far, whose
+    /// size is `size`, and whether the video memory refused a bind group that
+    /// reads the new one: every frame with it would be rejected, so the
+    /// caller has the targets made again (`rebuild_targets`). What only holds
+    /// for the last frame's targets is forgotten, as by new ones
+    /// (`make_targets_now`); the cameras stay the last frame's, for the
+    /// caller to put back.
+    fn install(&mut self, set: TargetSet, size: (u32, u32)) -> (TargetSet, bool) {
+        self.quiet_fsr_fg();
+        let before = TargetSet {
+            size,
+            targets: std::mem::replace(&mut self.targets, set.targets),
+            smaa: std::mem::replace(&mut self.smaa_targets, set.smaa),
+            taa: std::mem::replace(&mut self.taa, set.taa),
+            taa_bytes: std::mem::replace(&mut self.taa_bytes, set.taa_bytes),
+            bytes: std::mem::replace(&mut self.target_bytes, set.bytes),
+            // (none across a cut: the scene moved as a whole since)
+            view_proj: self.prev_view_proj.filter(|_| !self.motion_cut),
+            motion_view: self.prev_motion_view.filter(|_| !self.motion_cut),
+            inv_vp: self.last_inv_vp,
+            curvature: self.last_curvature,
+        };
+        self.targets_shrunk = false;
+        self.occlusion.invalidate();
+        self.depth_pick.scene_changed();
+        if self.smaa_targets.is_some() {
+            self.smaa.write_size(&self.queue, self.scene_size(), self.surface_srgb);
+        }
+        let device = self.device.clone();
+        let (_, refused) = crate::gpu_alloc::scoped(&device, || self.bind_targets());
+        (before, self.memory_refused(refused))
+    }
+
+    /// The targets just put in place, which the video memory refused to
+    /// bind, give way to 1x1 ones: made again beside them
+    /// (`rebuild_targets`), a set more would be asked of a full memory.
+    fn shrink_targets(&mut self) {
+        let device = self.device.clone();
+        let refuse = crate::gpu_alloc::targets_refused();
+        let _ = crate::gpu_alloc::scoped(&device, || self.make_targets_now(refuse, Some((1, 1))));
+    }
+
+    /// The window's targets, set aside for the film frame just drawn, take
+    /// their place again, and the film's (of `film_size`) go aside for its
+    /// next one. False when they are to be made again: none were set aside,
+    /// or the video memory refused what reads them (the film's go too then).
+    fn install_window_targets(&mut self, film_size: (u32, u32)) -> bool {
+        let size = (self.config.width, self.config.height);
+        // (`AURORA_GPU_OOM_TARGETS` refuses the window's as any others)
+        let Some(window) = self
+            .aside
+            .take()
+            .filter(|w| w.size == size && !self.remake && !crate::gpu_alloc::targets_refused())
+        else {
+            return false;
+        };
+        let (view_proj, motion_view) = (window.view_proj, window.motion_view);
+        let (inv_vp, curvature) = (window.inv_vp, window.curvature);
+        let refused = self.oom.targets;
+        let whole = !refused && !self.targets_shrunk;
+        let (film, unbound) = self.install(*window, film_size);
+        if unbound {
+            // (no frame of the window is in the targets made next, and the
+            // last camera is the film's: its motion blur would follow it)
+            self.prev_view_proj = None;
+            self.prev_motion_view = None;
+            self.shrink_targets();
+            return false;
+        }
+        self.prev_view_proj = view_proj;
+        self.prev_motion_view = motion_view;
+        self.last_inv_vp = inv_vp;
+        self.last_curvature = curvature;
+        if let Some(taa) = &mut self.taa {
+            taa.reset = true;
+        }
+        if whole {
+            self.aside = Some(Box::new(film));
+        }
+        if refused {
+            // (what the film frame was refused goes with it, as when the
+            // window's targets are made again)
+            self.drop_first_use_targets();
+            self.oom.targets_made();
+        }
+        true
     }
 
     /// Back to the window's size after a photo frame, however it ended; a
@@ -14577,10 +14842,13 @@ impl Backend {
             live.buffer_memory.read().max(0) >> 20,
             self.msaa_samples
         );
+        let drawn = (self.config.width, self.config.height);
         self.config.width = w;
         self.config.height = h;
         self.gtao.photo = None;
-        self.rebuild_targets();
+        if !self.install_window_targets(drawn) {
+            self.rebuild_targets();
+        }
     }
 
     /// End of a frame that cannot be drawn (no swapchain image, its
@@ -14816,6 +15084,7 @@ impl Backend {
             p.params.fov_y = 2.0 * (1.0 / eye.projection.y_axis.y).atan();
             p.params.photo_tile = Mat4::IDENTITY;
             p.params.photo_scale = 1.0;
+            p.params.photo_reduced = 1;
             p.params.photo_context = crate::types::PhotoContext::None;
             p.params.photo_job = None;
             p.params.film_job = None;
@@ -15284,6 +15553,7 @@ impl Backend {
         if self.world_shed {
             return;
         }
+        self.aside = None;
         let device = self.device.clone();
         let (_, refused) = crate::gpu_alloc::scoped(&device, || {
             // (the size the settings ask for stays recorded: no frame's
@@ -15363,6 +15633,9 @@ impl Backend {
             Some(Capture::Film(_, Some(_), Some(shutter))) => Some(shutter),
             _ => None,
         };
+        if self.shutter_now.is_some() {
+            self.wait_for_sub_frames();
+        }
         self.motion_cut |= motion_cut;
         self.shift_weather(world_shift);
         let mut stats = RenderStats::default();
@@ -15403,6 +15676,12 @@ impl Backend {
             // come for these
             self.release_snapshot();
             self.cube = None;
+        }
+        // the Director's render is over (finished, stopped or refused): its
+        // targets go
+        if params.film_job.is_none() && self.snapshot_window.is_none() {
+            self.aside = None;
+            self.film_dlss_retried = false;
         }
         // the window and the settings as the main thread had them for this frame
         // (the window's size and the swapchain are as they were: the faces
@@ -15515,7 +15794,12 @@ impl Backend {
             if !s.interface {
                 draw_lists.clear_object_highlights();
             }
-            self.begin_snapshot(s);
+            let film = params.film_job.is_some() && matches!(wanted, Some(Capture::Film(..)));
+            if !film && self.snapshot_window.is_none() {
+                // (a photo during a render takes the film's room)
+                self.aside = None;
+            }
+            self.begin_snapshot(s, film);
         } else if let Some((x, y)) = hover {
             // (window pixels: a photo frame has none of them)
             let (x, y) = crate::rlva::resolution::pixel((x, y), (self.config.width, self.config.height), self.scene_size());
@@ -17433,6 +17717,7 @@ impl Backend {
                 .map_or([[0.0; 4]; 2], |light| {
                     light.ripple(unjittered_vp, self.config.width as f32 / self.config.height.max(1) as f32)
                 }),
+            sharpen_step: [f.photo_reduced.max(1) as f32, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
         if let (true, Some(t)) = (self.contact_now, &self.targets.contact) {
@@ -21750,7 +22035,7 @@ impl Backend {
                     )
                 });
                 // a snapshot's DLSS set aside and not asked for again:
-                // no film frame follows, and it holds its feature and
+                // no snapshot follows, and it holds its feature and
                 // textures at the photo's size
                 if self.snapshot_window.is_none() && self.dlss_aside.as_ref().is_some_and(|(_, at)| at.elapsed() > DLSS_ASIDE) {
                     self.dlss_aside = None;
@@ -21843,6 +22128,7 @@ impl Backend {
                             reset: reset || was_on,
                             motion_on: taa_motion_now(),
                             sharpness: self.settings.fsr_sharpness,
+                            sharpen_step: f.photo_reduced,
                             before_blend: fsr_before_blend,
                         },
                     );
@@ -23443,6 +23729,9 @@ impl Backend {
         );
         // (a rejected submit ran none of the frame's passes, its copy included)
         let rejected = crate::device_lost::gpu_errors() != errors;
+        if self.shutter_now.is_some() {
+            self.sub_frames.submitted(submission.clone());
+        }
         self.gpu_frames.submitted(index, submission);
         // the markers' buffer lives until the GPU is through this frame
         if let Some(markers) = pass_markers {
@@ -23866,6 +24155,25 @@ impl Backend {
         self.gpu_frames.finished_through(last);
     }
 
+    /// Before a sub-frame of the Director's shutter is drawn: wait until the
+    /// GPU is through all but the last one sent. They would pile up, each
+    /// with the memory of its frame, where the GPU is slower than the two
+    /// threads.
+    fn wait_for_sub_frames(&mut self) {
+        if let Some(index) = self.sub_frames.wait_for() {
+            let _ = self.lost.poll_with(
+                &self.device,
+                wgpu::PollType::Wait {
+                    submission_index: Some(index),
+                    // (none, as for a photo's pixels: gone on without it, one
+                    // sub-frame more would wait on the GPU. One that hangs is
+                    // the main thread's to tell, `Renderer::stalled_for`)
+                    timeout: None,
+                },
+            );
+        }
+    }
+
     /// Run the callbacks of the GPU work already finished, without waiting:
     /// the frame pacing's news of the frames done (pacing.rs).
     pub fn poll_finished(&self) {
@@ -23906,6 +24214,39 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #7203: a film's targets serve its next frame unless new ones would
+    /// draw it otherwise.
+    #[test]
+    fn a_films_targets_are_kept_only_while_new_ones_would_draw_the_same() {
+        let kept = FilmSet {
+            same_size: true,
+            rr_refused: false,
+            dlss_missing: false,
+            screen_changed: false,
+        };
+        assert!(kept.serves());
+        for (made_again, why) in [
+            (FilmSet { same_size: false, ..kept }, "another size"),
+            (FilmSet { rr_refused: true, ..kept }, "Ray Reconstruction refused since"),
+            (
+                FilmSet {
+                    dlss_missing: true,
+                    ..kept
+                },
+                "DLSS failed in the frame before",
+            ),
+            (
+                FilmSet {
+                    screen_changed: true,
+                    ..kept
+                },
+                "another lit frame of the view than when they were made",
+            ),
+        ] {
+            assert!(!made_again.serves(), "{why}");
+        }
+    }
 
     #[test]
     fn the_stochastic_pipelines_are_asked_of_one_worker_and_never_twice_after_a_failure() {
@@ -24102,6 +24443,72 @@ mod tests {
         ] {
             assert!(post.contains(line), "{line}");
         }
+    }
+
+    /// The same as RCAS's own test (fsr.rs), for the CAS every other
+    /// anti-aliasing is sharpened with.
+    #[test]
+    fn a_photo_reduced_once_drawn_keeps_what_cas_sharpened() {
+        const SIDE: u32 = 32;
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let source = concat!(
+            include_str!("shaders/post.wgsl"),
+            r#"
+@group(0) @binding(9) var<storage, read_write> sharpened: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn check(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(hdr);
+    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
+    sharpened[id.y * size.x + id.x] = vec4<f32>(select(linear_to_srgb(tap_linear(uv)), cas(uv), post.sharpen > 0.0), 1.0);
+}"#
+        );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bloom = crate::test_gpu::mottled(&device, &queue, 1, 1);
+        let draw = |scale: u32, step: u32, strength: f32| {
+            let params = PostU {
+                exposure: 1.0,
+                auto_exposure: 1.0,
+                tonemapper: 2.0,
+                sharpen: strength,
+                sharpen_step: [step as f32, 0.0, 0.0, 0.0],
+                ..bytemuck::Zeroable::zeroed()
+            };
+            let texture = crate::test_gpu::mottled(&device, &queue, SIDE, scale);
+            let image = |binding, view| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            };
+            crate::test_gpu::sharpened(
+                &device,
+                &queue,
+                source,
+                bytemuck::bytes_of(&params),
+                SIDE * scale,
+                |group| match group {
+                    0 => vec![
+                        image(0, &texture),
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&sampler),
+                        },
+                    ],
+                    _ => vec![image(0, &bloom)],
+                },
+            )
+        };
+        let plain = draw(1, 1, 0.0);
+        let view = draw(1, 1, 0.4);
+        let photo = crate::test_gpu::reduced(&draw(2, 2, 0.4), 2);
+        let (gain, lost) = (crate::test_gpu::apart(&view, &plain), crate::test_gpu::apart(&view, &photo));
+        assert!(gain > 0.02, "CAS changes the pattern: {gain}");
+        assert!(lost < gain * 0.02, "sharpened by {gain}, {lost} away once reduced");
     }
 
     #[test]
