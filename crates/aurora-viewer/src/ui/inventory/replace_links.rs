@@ -289,8 +289,14 @@ fn delete_needs_confirm(inv: &Inventory, old: Uuid) -> bool {
 /// A row of the window: its label in the left column, the rest of the row,
 /// returned, for the item. "Old:" and "New:" as in Firestorm's
 /// floater_linkreplace.xml.
-fn labelled_row(ui: &mut egui::Ui, p: &Palette, label: std::sync::Arc<egui::Galley>, column: f32) -> (egui::Rect, egui::Response) {
-    let (row, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), egui::Sense::hover());
+fn labelled_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: std::sync::Arc<egui::Galley>,
+    column: f32,
+    height: f32,
+) -> (egui::Rect, egui::Response) {
+    let (row, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
     ui.painter()
         .galley(egui::pos2(row.min.x, row.center().y - label.size().y * 0.5), label, p.ink);
     (row.with_min_x(row.min.x + column), response)
@@ -348,7 +354,7 @@ pub(super) fn show(
     .show(ctx, p, &mut open, |ui| {
         let old = rules::name(inv, picker.old).to_string();
         let header = if picker.delete_only {
-            aurora_i18n::tr!("ui-inventory-dialogs-replace-links-delete-to", value0 = old)
+            aurora_i18n::tr!("ui-inventory-dialogs-replace-links-delete-to", value0 = old.clone())
         } else {
             aurora_i18n::tr!("ui-inventory-dialogs-replace-links-direction").to_owned()
         };
@@ -395,24 +401,31 @@ pub(super) fn show(
                 .layout_no_wrap(label.to_owned(), egui::FontId::proportional(13.0), p.ink)
         });
         let column = old_label.size().x.max(new_label.size().x) + 8.0;
-        let (current, old_row) = labelled_row(ui, p, old_label, column);
-        if let Some(it) = inv.items.get(&picker.old) {
-            let path = folder_path(inv, it.parent, None).unwrap_or_default();
-            paint_item(
-                ui,
-                p,
-                icons,
-                current,
+        let (current, old_row) = labelled_row(ui, p, old_label, column, ROW);
+        // the window also opens on a link to a folder: the old one is then that
+        // folder
+        let shown = match inv.items.get(&picker.old) {
+            Some(it) => Some((
                 item_icon(it.asset_type, it.inv_type, it.flags),
                 item_icon_color(it.asset_type, it.inv_type, p),
-                &it.name,
-                &path,
-            );
+                it.parent,
+            )),
+            None => inv.folders.get(&picker.old).map(|folder| {
+                (
+                    super::tree::folder_icon(folder.info.type_default, false),
+                    p.violet_light,
+                    folder.info.parent,
+                )
+            }),
+        };
+        if let Some((icon, tint, parent)) = shown {
+            let path = folder_path(inv, parent, None).unwrap_or_default();
+            paint_item(ui, p, icons, current, icon, tint, &old, &path);
             // painted, so named for screen readers, and whole on hover when the
             // row cuts it short
             let label = aurora_i18n::tr!("ui-inventory-dialogs-replace-links-old");
-            old_row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label} {}", it.name)));
-            old_row.on_hover_text(format!("{}\n{path}", it.name));
+            old_row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label} {old}")));
+            old_row.on_hover_text(format!("{old}\n{path}"));
         }
         #[cfg(test)]
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_replace_links_old", st.ui_id)), current));
@@ -428,7 +441,20 @@ pub(super) fn show(
         }
 
         // the drop field of the Legacy Viewer, which shows the chosen target
-        let (zone, response) = labelled_row(ui, p, new_label, column);
+        // the hint of the empty field takes two lines at most, and the field
+        // grows with them when the text is drawn large
+        let hint = picker.selected.and_then(|id| inv.items.get(&id)).is_none().then(|| {
+            let mut job = egui::text::LayoutJob::simple(
+                aurora_i18n::tr!("ui-inventory-dialogs-replace-links-drop").to_owned(),
+                egui::FontId::proportional(12.0),
+                p.muted,
+                (ui.available_width() - column - 16.0).max(0.0),
+            );
+            job.wrap.max_rows = 2;
+            ui.painter().layout_job(job)
+        });
+        let height = hint.as_ref().map_or(ROW, |galley| ROW.max(galley.size().y + 8.0));
+        let (zone, response) = labelled_row(ui, p, new_label, column, height);
         let hovered = response
             .dnd_hover_payload::<InvDrag>()
             .map(|drag| target(inv, picker.old, drag.0).is_some());
@@ -474,20 +500,13 @@ pub(super) fn show(
                 response.on_hover_text(format!("{}\n{path}", it.name));
             }
             None => {
-                // two lines at most: the field keeps its height in a narrow window
-                let mut hint = egui::text::LayoutJob::simple(
-                    aurora_i18n::tr!("ui-inventory-dialogs-replace-links-drop").to_owned(),
-                    egui::FontId::proportional(12.0),
-                    p.muted,
-                    (zone.width() - 16.0).max(0.0),
-                );
-                hint.wrap.max_rows = 2;
-                let galley = ui.painter().layout_job(hint);
-                ui.painter().galley(
-                    egui::pos2(zone.min.x + 8.0, zone.center().y - galley.size().y * 0.5),
-                    galley,
-                    p.muted,
-                );
+                if let Some(galley) = hint {
+                    ui.painter().galley(
+                        egui::pos2(zone.min.x + 8.0, zone.center().y - galley.size().y * 0.5),
+                        galley,
+                        p.muted,
+                    );
+                }
             }
         }
 
@@ -970,37 +989,41 @@ mod tests {
         st.fetch_all = false;
         let prefs = InventoryPreferences::default();
         let facts = Facts::default();
-        let mut texts = Vec::new();
-        for _ in 0..3 {
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 800.0))),
-                    ..Default::default()
-                },
-                |ui| {
-                    super::super::dialogs::show(
-                        ui.ctx(),
-                        &crate::theme::Theme::default().palette(),
-                        &Icons::default(),
-                        &inv,
-                        &mut st,
-                        &prefs,
-                        &facts,
-                        &Default::default(),
-                        &mut Vec::new(),
-                    );
-                },
-            );
-            texts = output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::epaint::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos.y)),
-                    _ => None,
-                })
-                .collect();
-            drop(super::super::headless_output(output));
-        }
+        let drawn = |st: &mut InventoryUi| {
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        super::super::dialogs::show(
+                            ui.ctx(),
+                            &crate::theme::Theme::default().palette(),
+                            &Icons::default(),
+                            &inv,
+                            st,
+                            &prefs,
+                            &facts,
+                            &Default::default(),
+                            &mut Vec::new(),
+                        );
+                    },
+                );
+                texts = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::epaint::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos.y)),
+                        _ => None,
+                    })
+                    .collect();
+                drop(super::super::headless_output(output));
+            }
+            texts
+        };
+        let texts = drawn(&mut st);
         let y = |wanted: &str| {
             let found = texts.iter().find(|(text, _)| text == wanted);
             found.unwrap_or_else(|| panic!("{wanted} is drawn: {texts:?}")).1
@@ -1011,6 +1034,21 @@ mod tests {
         assert!(
             (y(&inv.items[&old].name) - old_label).abs() < ROW / 2.0,
             "the old item is on the Old row"
+        );
+
+        // a link to a folder opens the window too: the folder is named there
+        let folder = inv.items[&old].parent;
+        st.begin_replace_links(folder);
+        st.fetch_all = false;
+        let texts = drawn(&mut st);
+        let y = |wanted: &str| {
+            let found = texts.iter().find(|(text, _)| text == wanted);
+            found.unwrap_or_else(|| panic!("{wanted} is drawn: {texts:?}")).1
+        };
+        let old_label = y(aurora_i18n::tr!("ui-inventory-dialogs-replace-links-old"));
+        assert!(
+            (y(&inv.folders[&folder].info.name) - old_label).abs() < ROW / 2.0,
+            "the old folder is on the Old row"
         );
     }
 
