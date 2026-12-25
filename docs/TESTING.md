@@ -1187,7 +1187,10 @@ settings keep the user's own values (`draw_distance` unchanged in
 `settings.json` after the run); a photo taken then logs
 `photo quality: details loaded in … ms` and is drawn at twice its size
 (`photo: reduced to …`); `save-quality:<W>x<H>…` takes such a photo like
-`save`.
+`save`. A photo is as blurred as its view, whatever its size: with
+`AURORA_DEMO_DOF=8:10.6`, `AURORA_WINDOW_SIZE=1280,681` and `AURORA_AA=3`,
+the own avatar, a little in front of the sharp range, is sharp in the
+capture and in a `save-quality:2880x1533` photo of the same moment.
 `quality-tight[:<MB>[:<MB later>]]` opens it the same on a card short of
 video memory: the photo quality reads the driver's budget as what the
 viewer held when it came on plus `<MB>` (900 by default), then plus

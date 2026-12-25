@@ -431,6 +431,8 @@ struct PostU {
     /// The wave in the air around who a gift reaches
     /// (`crate::gift_light::GiftLight::ripple`).
     ripple: [[f32; 4]; 2],
+    /// x: the pixels between CAS's taps (`FrameParams::photo_reduced`).
+    sharpen_step: [f32; 4],
 }
 
 /// One step of a color channel of `format`, for the noise the post pass
@@ -14811,6 +14813,7 @@ impl Backend {
             p.params.fov_y = 2.0 * (1.0 / eye.projection.y_axis.y).atan();
             p.params.photo_tile = Mat4::IDENTITY;
             p.params.photo_scale = 1.0;
+            p.params.photo_reduced = 1;
             p.params.photo_context = crate::types::PhotoContext::None;
             p.params.photo_job = None;
             p.params.film_job = None;
@@ -17427,6 +17430,7 @@ impl Backend {
                 .map_or([[0.0; 4]; 2], |light| {
                     light.ripple(unjittered_vp, self.config.width as f32 / self.config.height.max(1) as f32)
                 }),
+            sharpen_step: [f.photo_reduced.max(1) as f32, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
         if let (true, Some(t)) = (self.contact_now, &self.targets.contact) {
@@ -21837,6 +21841,7 @@ impl Backend {
                             reset: reset || was_on,
                             motion_on: taa_motion_now(),
                             sharpness: self.settings.fsr_sharpness,
+                            sharpen_step: f.photo_reduced,
                             before_blend: fsr_before_blend,
                         },
                     );
@@ -24096,6 +24101,72 @@ mod tests {
         ] {
             assert!(post.contains(line), "{line}");
         }
+    }
+
+    /// The same as RCAS's own test (fsr.rs), for the CAS every other
+    /// anti-aliasing is sharpened with.
+    #[test]
+    fn a_photo_reduced_once_drawn_keeps_what_cas_sharpened() {
+        const SIDE: u32 = 32;
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let source = concat!(
+            include_str!("shaders/post.wgsl"),
+            r#"
+@group(0) @binding(9) var<storage, read_write> sharpened: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn check(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(hdr);
+    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
+    sharpened[id.y * size.x + id.x] = vec4<f32>(select(linear_to_srgb(tap_linear(uv)), cas(uv), post.sharpen > 0.0), 1.0);
+}"#
+        );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bloom = crate::test_gpu::mottled(&device, &queue, 1, 1);
+        let draw = |scale: u32, step: u32, strength: f32| {
+            let params = PostU {
+                exposure: 1.0,
+                auto_exposure: 1.0,
+                tonemapper: 2.0,
+                sharpen: strength,
+                sharpen_step: [step as f32, 0.0, 0.0, 0.0],
+                ..bytemuck::Zeroable::zeroed()
+            };
+            let texture = crate::test_gpu::mottled(&device, &queue, SIDE, scale);
+            let image = |binding, view| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            };
+            crate::test_gpu::sharpened(
+                &device,
+                &queue,
+                source,
+                bytemuck::bytes_of(&params),
+                SIDE * scale,
+                |group| match group {
+                    0 => vec![
+                        image(0, &texture),
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&sampler),
+                        },
+                    ],
+                    _ => vec![image(0, &bloom)],
+                },
+            )
+        };
+        let plain = draw(1, 1, 0.0);
+        let view = draw(1, 1, 0.4);
+        let photo = crate::test_gpu::reduced(&draw(2, 2, 0.4), 2);
+        let (gain, lost) = (crate::test_gpu::apart(&view, &plain), crate::test_gpu::apart(&view, &photo));
+        assert!(gain > 0.02, "CAS changes the pattern: {gain}");
+        assert!(lost < gain * 0.02, "sharpened by {gain}, {lost} away once reduced");
     }
 
     #[test]
