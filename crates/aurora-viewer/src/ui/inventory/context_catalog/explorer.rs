@@ -85,11 +85,12 @@ pub(super) fn build(
     let single = st.selected_ids(id).len() == 1;
     if all || !background {
         // greyed out when no typed path opens the folder alone
-        // (asked every frame while open: an item's needs only its folder)
+        // (asked every frame while open: an item's needs only a path to
+        // its folder)
         let copyable = single
             && match copy_path_folder(inv, id) {
                 Some(folder) if folder == id => copy_path(inv, st, id).is_some(),
-                Some(_) => true,
+                Some(folder) => super::super::aurora::has_path(inv, copy_path_base(inv, st), folder),
                 None => false,
             };
         c.add(
@@ -320,17 +321,26 @@ fn copy_path_folder(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     }
 }
 
+/// Where this window's paths start: its scope, or the inventory root.
+fn copy_path_base(inv: &Inventory, st: &InventoryUi) -> Uuid {
+    if st.scope.is_nil() { inv.root } else { st.scope }
+}
+
 /// Copy Path's text for an entry from this window. A folder's only when
 /// Enter opens it with that text. An item's is its folder's path and its
 /// name, written out as text: the path field opens no item, so the item
 /// keeps it even where that folder path leads elsewhere.
 fn copy_path(inv: &Inventory, st: &InventoryUi, id: Uuid) -> Option<String> {
-    let base = if st.scope.is_nil() { inv.root } else { st.scope };
+    let base = copy_path_base(inv, st);
     let folder = copy_path_folder(inv, id)?;
     if folder == id {
         return super::super::aurora::copied_path(inv, base, folder);
     }
     let mut path = super::super::aurora::path_text(inv, base, folder);
+    if path.is_empty() {
+        // a folder outside this window's scope has no path from here
+        return None;
+    }
     path.push(super::super::aurora::PATH_SEPARATOR);
     path.push_str(&rules::name(inv, id));
     Some(path)
@@ -435,5 +445,11 @@ mod tests {
         folder(&mut inv, 4, 1, "Clothing/Shirts");
         assert_eq!(copy_path(&inv, &st, shirts), None);
         assert_eq!(copy_path(&inv, &st, tee).as_deref(), Some("~/Clothing/Shirts/Tee"));
+        // a window scoped elsewhere has no path to the item's folder
+        let elsewhere = InventoryUi {
+            scope: Uuid::from_u128(4),
+            ..Default::default()
+        };
+        assert_eq!(copy_path(&inv, &elsewhere, tee), None);
     }
 }

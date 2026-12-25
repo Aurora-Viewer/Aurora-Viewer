@@ -159,6 +159,11 @@ pub(crate) fn path_text(inv: &Inventory, base: Uuid, folder: Uuid) -> String {
     path_text_with(inv, base, folder, folder_name)
 }
 
+/// Whether `folder` has a path from `base` at all (it lies inside it).
+pub(crate) fn has_path(inv: &Inventory, base: Uuid, folder: Uuid) -> bool {
+    !chain(inv, base, folder).is_empty()
+}
+
 fn path_text_with(inv: &Inventory, base: Uuid, folder: Uuid, display_name: impl Fn(&Inventory, Uuid) -> String) -> String {
     let path = chain(inv, base, folder);
     let names: Vec<String> = path
@@ -243,9 +248,13 @@ fn copied_path_with(inv: &Inventory, base: Uuid, folder: Uuid, display_name: imp
     // folders of the same name in one place (two `Shirts`): Enter lists
     // them all, this one with them, as it does for the stored name
     let (parent, name) = duplicates(inv, matched, &display_name)?;
-    let name = name.to_lowercase();
-    let namesake = rules::parent(inv, folder) == Some(parent)
-        && (path_component(inv, folder).to_lowercase() == name || display_name(inv, folder).to_lowercase() == name);
+    // the same names `duplicates` compared, so this folder is in Enter's list
+    let own = if matched.primary {
+        path_component(inv, folder)
+    } else {
+        display_name(inv, folder)
+    };
+    let namesake = rules::parent(inv, folder) == Some(parent) && own.to_lowercase() == name.to_lowercase();
     namesake.then_some(text)
 }
 
@@ -538,24 +547,46 @@ const MAX_DETAIL_CHARS: usize = 40;
 /// The shortest bound a narrow popup gives a detail, in characters.
 const MIN_DETAIL_CHARS: usize = 8;
 
-/// The completion rows' details, each bounded like [`short_detail`], kept
-/// longer where two would read the same (paths that differ early only),
-/// up to the whole path, but never past `room` characters: a narrow popup
-/// keeps space for the folder names, and the hover shows the whole path.
-fn short_details(details: &[&str], room: usize) -> Vec<String> {
-    let room = room.max(MIN_DETAIL_CHARS);
-    let mut limits = vec![MAX_DETAIL_CHARS.min(room); details.len()];
+/// The width a completion detail may take, as drawn: `normal` for every
+/// row, `clash` for a row that would otherwise read like another one.
+#[derive(Clone, Copy)]
+struct DetailRoom {
+    normal: f32,
+    clash: f32,
+}
+
+/// The completion rows' details, each bounded like [`short_detail_in`],
+/// kept longer where two would read the same (paths that differ early
+/// only), up to the whole path. `width` measures a detail as drawn, so
+/// wide (CJK) characters count for what they take; a row never passes its
+/// room, and the hover shows the whole path.
+fn short_details(details: &[&str], width: impl Fn(&str) -> f32, room: DetailRoom) -> Vec<String> {
+    // the longest bound under `limit` whose text fits `budget`
+    let fit = |detail: &str, limit: usize, budget: f32| {
+        let mut limit = limit.max(MIN_DETAIL_CHARS);
+        loop {
+            let shown = short_detail_in(detail, limit);
+            if limit <= MIN_DETAIL_CHARS || width(&shown) <= budget {
+                return shown;
+            }
+            limit = (limit * 3 / 4).max(MIN_DETAIL_CHARS);
+        }
+    };
+    let mut limits = vec![MAX_DETAIL_CHARS; details.len()];
+    let mut grown = vec![false; details.len()];
     loop {
-        let shown: Vec<String> = details
-            .iter()
-            .zip(&limits)
-            .map(|(detail, &limit)| short_detail_in(detail, limit))
+        let shown: Vec<String> = (0..details.len())
+            .map(|n| fit(details[n], limits[n], if grown[n] { room.clash } else { room.normal }))
             .collect();
         let mut grew = false;
-        for (n, limit) in limits.iter_mut().enumerate() {
+        for (n, (limit, grown)) in limits.iter_mut().zip(grown.iter_mut()).enumerate() {
             let clash = (0..details.len()).any(|m| m != n && shown[m] == shown[n] && details[m] != details[n]);
-            if clash && *limit < details[n].chars().count() && *limit < room {
-                *limit = (*limit * 2).min(room);
+            let length = details[n].chars().count();
+            // once in the clash room, a text the width cut has no more room
+            let cut_by_room = shown[n].chars().count() < (*limit).min(length);
+            if clash && *limit < length && !(*grown && cut_by_room) {
+                *limit *= 2;
+                *grown = true;
                 grew = true;
             }
         }
@@ -565,19 +596,21 @@ fn short_details(details: &[&str], room: usize) -> Vec<String> {
     }
 }
 
-/// A completion row's detail bounded to [`MAX_DETAIL_CHARS`]: the last
-/// levels of a long path after `…/`, so the row keeps room for its label
-/// and the levels that tell two parents apart stay.
+/// A completion row's detail bounded to [`MAX_DETAIL_CHARS`].
 #[cfg(test)]
 fn short_detail(detail: &str) -> String {
     short_detail_in(detail, MAX_DETAIL_CHARS)
 }
 
+/// A detail bounded to `max` characters (at least 3): the last levels of
+/// a long path after `…/`, so the row keeps room for its label and the
+/// levels that tell two parents apart stay.
 fn short_detail_in(detail: &str, max: usize) -> String {
     if detail.chars().count() <= max {
         return detail.to_owned();
     }
-    let room = max - 2;
+    debug_assert!(max >= 3, "room for `…/` and a character");
+    let room = max.saturating_sub(2);
     let mut kept: Vec<&str> = Vec::new();
     let mut used = 0;
     for level in detail.rsplit(SEPARATOR) {
@@ -590,7 +623,7 @@ fn short_detail_in(detail: &str, max: usize) -> String {
     }
     if kept.is_empty() {
         // one level longer than the room: its end
-        let skip = detail.chars().count() - (max - 1);
+        let skip = detail.chars().count() - max.saturating_sub(1);
         return format!("…{}", detail.chars().skip(skip).collect::<String>());
     }
     kept.reverse();
@@ -1033,11 +1066,22 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
                     // a long parent path keeps its end and leaves the
                     // folder's name room, longer where two would read the
                     // same; the whole path shows on hover
+                    // most of the row, as drawn: the folder name keeps
+                    // the rest, a little less for two rows that would
+                    // otherwise read the same
                     let width = r.rect.width().min(420.0);
-                    let digit = ui.fonts_mut(|fonts| fonts.glyph_width(&egui::FontId::proportional(11.5), '0'));
-                    // most of the row: the folder name keeps the rest
-                    let room = (width * 0.6 / digit.max(1.0)) as usize;
-                    let details = short_details(&options.iter().map(|option| option.detail.as_str()).collect::<Vec<_>>(), room);
+                    let room = DetailRoom {
+                        normal: width * 0.6,
+                        clash: width * 0.8,
+                    };
+                    let font = egui::FontId::proportional(11.5);
+                    let painter = ui.painter().clone();
+                    let measure = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), p.muted).size().x;
+                    let details = short_details(
+                        &options.iter().map(|option| option.detail.as_str()).collect::<Vec<_>>(),
+                        measure,
+                        room,
+                    );
                     for (option, detail) in options.iter().zip(details) {
                         // the parent's path, muted at the right end, tells
                         // two folders of the same name apart; each row's id
@@ -1750,25 +1794,43 @@ mod tests {
         }
     }
 
+    /// One unit per character, two for a wide (CJK) one, as drawn.
+    fn cells(text: &str) -> f32 {
+        text.chars().map(|c| if c >= '\u{2E80}' { 2.0 } else { 1.0 }).sum()
+    }
+
+    fn room(normal: f32, clash: f32) -> DetailRoom {
+        DetailRoom { normal, clash }
+    }
+
     #[test]
     fn a_narrow_popup_bounds_every_completion_detail() {
         let early = [
             "~/Alpha/Clothing/Boots and shoes/Winter/Archive",
             "~/Beta/Clothing/Boots and shoes/Winter/Archive",
         ];
-        // wide: the two keep enough to differ
-        let wide = short_details(&early, 200);
-        assert_ne!(wide[0], wide[1]);
-        // narrow: no detail grows past the room, the hover has the rest
-        for room in [12, 20] {
-            for shown in short_details(&early, room) {
-                assert!(shown.chars().count() <= room, "{shown} in {room}");
+        // a field about 420 px wide holds some 39 digits at 60%: the two
+        // still grow into the clash room and differ
+        let wide = short_details(&early, cells, room(39.0, 52.0));
+        assert_ne!(wide[0], wide[1], "{wide:?}");
+        // narrow: no detail grows past its room, the hover has the rest
+        for (normal, clash) in [(12.0, 16.0), (20.0, 26.0)] {
+            for shown in short_details(&early, cells, room(normal, clash)) {
+                assert!(cells(&shown) <= clash, "{shown} in {clash}");
             }
         }
         // a room under the floor still shows a few characters
-        for shown in short_details(&early, 2) {
-            assert!(shown.chars().count() <= MIN_DETAIL_CHARS, "{shown}");
+        for shown in short_details(&early, cells, room(2.0, 2.0)) {
+            assert_eq!(shown.chars().count(), MIN_DETAIL_CHARS, "{shown}");
         }
+    }
+
+    #[test]
+    fn a_completion_detail_in_wide_characters_keeps_to_its_drawn_room() {
+        let wide = ["~/服装/冬のコレクション/二号店/靴とブーツ/アーカイブ/古いもの/もっと古いもの"];
+        let shown = short_details(&wide, cells, room(30.0, 40.0));
+        assert!(cells(&shown[0]) <= 30.0, "{}", shown[0]);
+        assert!(shown[0].starts_with('…'), "{}", shown[0]);
     }
 
     #[test]
@@ -1788,10 +1850,13 @@ mod tests {
             "~/Archive 2020/Winter collection/Second shop/Boots and shoes/Archive",
             "Clothing",
         ];
-        let shown = short_details(&early, usize::MAX);
+        let shown = short_details(&early, cells, room(f32::MAX, f32::MAX));
         assert_ne!(shown[0], shown[1]);
         assert_eq!(shown[2], "Clothing");
-        assert_eq!(short_details(&early[..1], usize::MAX), [short_detail(early[0])]);
+        assert_eq!(
+            short_details(&early[..1], cells, room(f32::MAX, f32::MAX)),
+            [short_detail(early[0])]
+        );
     }
 
     #[test]
