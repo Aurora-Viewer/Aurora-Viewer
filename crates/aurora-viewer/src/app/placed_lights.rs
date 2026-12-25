@@ -43,13 +43,15 @@ impl App {
     fn placed_subject(&self) -> Vec3 {
         let now = Instant::now();
         let v = &self.snapshots.vf;
-        // a click on anything but an avatar leaves its point there (not one
-        // left behind by a teleport)
+        // (not a point left behind by a teleport, of a group or not: the
+        // light would shine out of sight)
         let near = |p: &Vec3| p.distance(self.camera.position) < self.settings.draw_distance;
+        // a click on anything but an avatar leaves its point there
         let clicked = || v.last_point.filter(near);
         v.subjects
             .first()
             .and_then(|s| self.vf_subject_at(s, now))
+            .filter(near)
             .or_else(clicked)
             .or_else(|| self.scene.head_world(&self.world, &self.world.agent_id, now))
             .unwrap_or(self.camera.target)
