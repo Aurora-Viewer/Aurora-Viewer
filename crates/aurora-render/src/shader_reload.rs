@@ -183,7 +183,11 @@ pub fn set_development_build(on: bool) {
         log::warn!(
             "shader reload: {} is missing; using baked source until it is back and {}",
             dir.display(),
-            if watch { "the watch sees it" } else { "T2 is pressed" }
+            if watch {
+                "the watch sees it"
+            } else {
+                "T2 is pressed or a module is made again"
+            }
         );
         return;
     }

@@ -348,6 +348,30 @@ mod tests {
     }
 
     #[test]
+    fn a_running_skin_moves_to_the_folder_to_read_now() {
+        let name = format!("test-{}", uuid::Uuid::new_v4());
+        let dirs = skin_dirs(&name);
+        let (user, shipped) = (&dirs[0], &dirs[1]);
+        let ctx = egui::Context::default();
+        // no folder yet: the template is written in the user's, and read
+        let mut skin = Skin::load(&ctx, &name, 1.0);
+        assert_eq!(skin.seen.dir.as_ref(), Some(user));
+        // a skin beside the executable, then the user's own
+        for (dir, violet) in [(shipped, "#100000"), (user, "#200000")] {
+            std::fs::create_dir_all(dir).unwrap();
+            save(&dir.join("theme.json"), &format!(r#"{{ "violet": "{violet}" }}"#), 1);
+            skin.watch.as_mut().unwrap().due_now();
+            frames(|| skin.maybe_reload(&ctx, 1.0).then_some(()));
+            assert_eq!(skin.seen.dir.as_ref(), Some(dir));
+            assert_eq!(skin.theme.violet, violet);
+        }
+        std::fs::remove_dir_all(user).unwrap();
+        std::fs::remove_dir_all(shipped).unwrap();
+        // (the executable's `skins` folder, when this test made it)
+        let _ = std::fs::remove_dir(shipped.parent().unwrap());
+    }
+
+    #[test]
     fn a_theme_value_this_build_cannot_read_costs_only_that_value() {
         let dir = std::env::temp_dir().join(format!("aurora-skin-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
