@@ -940,7 +940,7 @@ impl super::Scene {
         let point = blend.map(|(t, _)| ray.0 + ray.1 * t).or(point);
         let t_point = profile.then(Instant::now);
         let object = point.and_then(|point| self.interaction_at_ray_among(world, point, ray, true, Some(&candidates.point)));
-        let answer = self.hover_through_clear(world, ray, far, (point, object), Some(&candidates.priority));
+        let answer = self.hover_through_clear(world, ray, far, (point, object), Some(&candidates.priority), depth.is_some());
         if let (Some(t_index), Some(t_point)) = (t_index, t_point) {
             let done = Instant::now();
             let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
@@ -983,9 +983,9 @@ impl super::Scene {
     /// Reference search for AURORA_HOVER_CHECK, without the spatial index,
     /// classes or triangle hierarchies.
     fn full_hover_pick(&self, world: &crate::world::World, ray: (Vec3, Vec3), depth: Option<Vec3>, far: f32) -> HoverHit {
-        let point = self.action_point_among(world, ray, depth, far, None);
+        let point = self.action_point_among(world, ray, depth, far, None, depth.is_some());
         let object = point.and_then(|point| self.interaction_at_ray_among(world, point, ray, true, None));
-        self.hover_through_clear(world, ray, far, (point, object), None)
+        self.hover_through_clear(world, ray, far, (point, object), None, depth.is_some())
     }
 
     /// Apply the click's transparent/visible priority on each uncached
@@ -999,6 +999,7 @@ impl super::Scene {
         far: f32,
         answer: HoverHit,
         candidates: Option<&[usize]>,
+        depth_known: bool,
     ) -> HoverHit {
         let (point, Some(idx)) = answer else { return answer };
         // These already win the transparent pick, so no second geometry
@@ -1006,7 +1007,7 @@ impl super::Scene {
         if self.gpu.get(idx).is_some_and(|g| g.owner_avatar.is_some()) || self.touch_wins_alpha(world, idx) {
             return answer;
         }
-        match self.visible_action_point(world, ray, point, far, candidates) {
+        match self.visible_action_point(world, ray, point, far, candidates, depth_known) {
             Some(p) => (Some(p), self.left_interaction_among(world, p, ray, candidates).or(Some(idx))),
             None => answer,
         }

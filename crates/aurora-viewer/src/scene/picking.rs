@@ -2152,9 +2152,9 @@ impl Scene {
         // tests, same order, same answer (AURORA_HOVER_CHECK compares).
         let mut candidates = Vec::new();
         self.pick.point_candidates(ray, depth, &mut candidates);
-        let point = self.action_point_among(world, ray, depth, far, Some(&candidates));
+        let point = self.action_point_among(world, ray, depth, far, Some(&candidates), depth.is_some());
         if super::hover::check_enabled() {
-            let full = self.action_point_among(world, ray, depth, far, None);
+            let full = self.action_point_among(world, ray, depth, far, None, depth.is_some());
             if full != point {
                 log::warn!("click index check: action point {point:?} from the index, {full:?} from every object");
             }
@@ -2170,13 +2170,14 @@ impl Scene {
         depth: Option<Vec3>,
         far: f32,
         among: Option<&[usize]>,
+        depth_known: bool,
     ) -> Option<Vec3> {
         let point = if self.ignored_before(world, ray, depth, far, Instant::now(), among) {
             self.point_behind_ignored_mode(world, ray, far, Instant::now(), among, FacePick::Left, depth)
         } else {
             depth
         };
-        self.left_action_surfaces(world, ray, point, far, among)
+        self.left_action_surfaces(world, ray, point, far, among, depth_known)
     }
 
     /// The pick pass already went through ignored volumes, including opaque
@@ -2184,7 +2185,7 @@ impl Scene {
     pub fn drawn_action_point(&self, world: &World, ray: (Vec3, Vec3), depth: Option<Vec3>, far: f32) -> Option<Vec3> {
         let mut candidates = Vec::new();
         self.pick.point_candidates(ray, depth, &mut candidates);
-        self.left_action_surfaces(world, ray, depth, far, Some(&candidates))
+        self.left_action_surfaces(world, ray, depth, far, Some(&candidates), depth.is_some())
     }
 
     fn left_action_surfaces(
@@ -2194,6 +2195,7 @@ impl Scene {
         depth: Option<Vec3>,
         far: f32,
         among: Option<&[usize]>,
+        depth_known: bool,
     ) -> Option<Vec3> {
         let point = self.transparent_action_point_mode(world, ray, depth, true, far, among, FacePick::Left);
         // Unlike HUDs and worn clickers, world Blend faces let alpha-zero
@@ -2203,7 +2205,7 @@ impl Scene {
         // `point_candidates` already covers the full ray, including a
         // scripted surface behind the first transparent hit, without the
         // rigged meshes whose posed surfaces come from the GPU.
-        self.visible_action_point(world, ray, point, far, among).or(point)
+        self.visible_action_point(world, ray, point, far, among, depth_known).or(point)
     }
 
     /// LLToolPie::handleMouseDown compares two picks: the transparent one
@@ -2220,6 +2222,7 @@ impl Scene {
         point: Option<Vec3>,
         far: f32,
         candidates: Option<&[usize]>,
+        depth_known: bool,
     ) -> Option<Vec3> {
         let actionable = |idx: usize| {
             crate::interaction::target(world, idx, &HashMap::new()).is_some_and(|t| t.action != crate::interaction::Action::Disabled)
@@ -2241,9 +2244,11 @@ impl Scene {
                 let t = self.left_hit_distance(world, idx, ray, now, false, candidates)?;
                 // Past the draw distance only a surface the GPU draws may win,
                 // and only as far as that reach (unknown bounds stay at `far`).
-                // No separate cap at the depth: a clear prim past `far` that is
-                // not drawn must not stop an actionable object behind it.
-                (t <= far || drawn_reach(g, eye, far).is_some_and(|reach| t <= reach)).then_some((t, idx))
+                // Without a depth reading the sky keeps the draw distance, as
+                // `blend_hit_mode` does. No separate cap at the depth: a clear
+                // prim past `far` that is not drawn must not stop an actionable
+                // object behind it.
+                (t <= far || (depth_known && drawn_reach(g, eye, far).is_some_and(|reach| t <= reach))).then_some((t, idx))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))?;
         (visible != transparent && (attachment(visible) || actionable(visible))).then(|| ray.0 + ray.1 * t)
@@ -3333,6 +3338,59 @@ pub(crate) mod tests {
             undrawn.is_none_or(|p| scene.left_interaction_at_ray(&world, p, ray, true) != Some(back)),
             "undrawn actionable must not keep the click: {undrawn:?}"
         );
+    }
+
+    /// Without a depth reading the sky keeps the draw distance: a visible
+    /// actionable hit past `far` is rejected even when the GPU still draws it.
+    /// A Blend face inside `far` supplies the action point that
+    /// `visible_action_point` compares against.
+    #[test]
+    fn without_a_depth_reading_a_visible_hit_past_the_draw_distance_is_rejected() {
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::NONE;
+        world.objects.get_mut(front).unwrap().update_flags = 0;
+        for f in &mut Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap()).faces {
+            f.color[3] = 0.0;
+        }
+        scene.gpu[front].faces[0].pass = super::Pass::Blend;
+        scene.gpu[front].faces[0].pbr_alpha = Some(1);
+        scene.gpu[front].faces[0].te_alpha = 0.0;
+        let o = world.objects.get_mut(back).unwrap();
+        o.click_action = crate::interaction::code::NONE;
+        o.update_flags = crate::ui::context::flags::HANDLE_TOUCH;
+        for idx in [front, back] {
+            scene.gpu[idx].center = world.objects.get(idx).unwrap().position;
+            scene.gpu[idx].radius = 1.0;
+            scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
+        }
+        // Past a short draw distance the back cube must still count as drawn.
+        scene.gpu[back].radius = 5.5;
+        scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let front_point = Vec3::new(2.5, 0.0, 50.0);
+        let behind = Vec3::new(6.5, 0.0, 50.0);
+        let far = 4.0;
+        scene.pick.changed(front);
+        assert!(crate::interaction::target(&world, back, &HashMap::new()).is_some());
+        assert!(drawn_reach(&scene.gpu[back], ray.0, far).is_some());
+        assert_eq!(
+            scene.visible_action_point(&world, ray, Some(front_point), far, None, false),
+            None,
+            "no depth reading: past-far visible hit stays out"
+        );
+        assert_eq!(
+            scene.visible_action_point(&world, ray, Some(front_point), far, None, true),
+            Some(behind),
+            "a depth reading still lets a drawn hit past far win"
+        );
+        let sky = scene.action_point(&world, Some(ray), None, false, far);
+        assert!(
+            sky.is_none_or(|p| scene.left_interaction_at_ray(&world, p, ray, true) != Some(back)),
+            "no depth reading must not click the drawn object past far: {sky:?}"
+        );
+        assert_ne!(scene.hover_pick(&world, Some(ray), None, far).1, Some(back));
+        assert_eq!(scene.action_point(&world, Some(ray), Some(behind), false, far), Some(behind));
+        assert_eq!(scene.hover_pick(&world, Some(ray), Some(behind), far), (Some(behind), Some(back)));
     }
 
     /// Without bounds yet, `drawn_reach` only allows up to the draw distance:
