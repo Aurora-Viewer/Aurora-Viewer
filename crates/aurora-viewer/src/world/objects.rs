@@ -2014,12 +2014,14 @@ impl ObjectStore {
     /// An object and everything linked under it.
     pub fn subtree(&self, idx: usize) -> Vec<usize> {
         let mut out = vec![idx];
+        // (an OpenSim linkset may hold thousands of prims)
+        let mut seen = HashSet::from([idx]);
         let mut next = 0;
         while let Some(&i) = out.get(next) {
             next += 1;
             if let Some(o) = self.get(i) {
                 for &k in self.children_of(&o.key) {
-                    if !out.contains(&k) {
+                    if seen.insert(k) {
                         out.push(k);
                     }
                 }

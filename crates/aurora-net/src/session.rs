@@ -251,6 +251,8 @@ struct Sim {
     caps_requested: bool,
     caps: Arc<HashMap<String, String>>,
     eq_task: Option<JoinHandle<()>>,
+    /// The number of that event queue (`caps::next_queue`), 0 before the first.
+    eq_queue: u64,
     /// The request of the seed capability, while it is asked for.
     caps_task: Option<JoinHandle<()>>,
     /// The same seed asked again (the region sent it twice), while asked.
@@ -333,6 +335,7 @@ impl Sim {
             caps_requested: false,
             caps: Arc::new(HashMap::new()),
             eq_task: None,
+            eq_queue: 0,
             caps_task: None,
             caps_again_task: None,
             features_task: None,
@@ -995,7 +998,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
                 woke = Instant::now();
                 match m {
                     EqMessage::Event(e) => s.on_eq_event(e),
-                    EqMessage::Lost(sim) => s.on_eq_lost(sim),
+                    EqMessage::Lost(sim, queue) => s.on_eq_lost(sim, queue),
                 }
             }
             Some((addr, seed, caps)) = caps_rx.recv() => {
@@ -1622,10 +1625,11 @@ impl Session<'_> {
             if let Some(t) = sim.eq_task.take() {
                 t.abort();
             }
+            sim.eq_queue = caps::next_queue();
             sim.eq_task = Some(tokio::spawn(caps::event_queue_loop(
                 self.sh.caps_http.clone(),
                 eq,
-                addr,
+                (addr, sim.eq_queue),
                 self.eq_tx.clone(),
                 self.sh.stats.clone(),
             )));
@@ -5188,14 +5192,11 @@ impl Session<'_> {
     /// place (#2748). The silent region of `tick` gets none: its circuit is
     /// dead, and LLMessageSystem::sendMessage drops what is sent to a dead
     /// circuit.
-    fn on_eq_lost(&mut self, addr: SocketAddr) {
+    fn on_eq_lost(&mut self, addr: SocketAddr, queue: u64) {
         transition::link(|| format!("event queue of region {} gave up", transition::grid(self.handle_of(addr))));
-        // (a queue replaced since, after a new seed capability, is not lost)
-        if !self
-            .sims
-            .get(&addr)
-            .is_some_and(|sim| sim.eq_task.as_ref().is_some_and(JoinHandle::is_finished))
-        {
+        // (a queue replaced since, after a new seed capability, is not lost.
+        // Told by its number: its task may not be marked finished yet)
+        if self.sims.get(&addr).is_none_or(|sim| sim.eq_queue != queue) {
             return;
         }
         if self.main != Some(addr) {
@@ -9053,18 +9054,21 @@ mod event_queue_tests {
             if let Some(old) = sim.eq_task.replace(task) {
                 old.abort();
             }
+            sim.eq_queue = caps::next_queue();
+            sim.eq_queue
         };
 
         // a neighbour that lost its queue only loses its own events
-        set_queue(&mut session, neighbour_addr, finished_task().await);
-        session.on_eq_lost(neighbour_addr);
+        let queue = set_queue(&mut session, neighbour_addr, finished_task().await);
+        session.on_eq_lost(neighbour_addr, queue);
         assert!(!session.finished);
         assert!(received.is_empty());
 
         // the agent's region asked for a new queue since (new seed
         // capability): the old one giving up is not a loss
+        let old = set_queue(&mut session, main_addr, finished_task().await);
         set_queue(&mut session, main_addr, tokio::spawn(std::future::pending()));
-        session.on_eq_lost(main_addr);
+        session.on_eq_lost(main_addr, old);
         assert!(!session.finished);
         assert!(received.is_empty());
 
@@ -9088,9 +9092,10 @@ mod event_queue_tests {
         let (_, event) = received.try_recv().expect("alert");
         assert!(matches!(event, NetEvent::Alert { .. }), "{event:?}");
 
-        // its queue really stopped: the session ends, as in Firestorm
-        set_queue(&mut session, main_addr, finished_task().await);
-        session.on_eq_lost(main_addr);
+        // its queue really stopped: the session ends, as in Firestorm, also
+        // when the news comes before its task is marked finished
+        let queue = set_queue(&mut session, main_addr, tokio::spawn(std::future::pending()));
+        session.on_eq_lost(main_addr, queue);
         assert!(session.finished);
         let (_, event) = received.try_recv().expect("disconnection");
         // a lost link, not a kick: the viewer offers to reconnect
@@ -11556,7 +11561,7 @@ mod script_dialog_tests {
 
         // A started session: one reliable LogoutRequest, then "connection lost".
         let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
-        session.on_eq_lost(main_addr);
+        session.on_eq_lost(main_addr, 0);
         let request = logout_request_from(&main).await;
         assert_eq!(
             (request.agent_data.agent_id, request.agent_data.session_id),
@@ -11569,7 +11574,7 @@ mod script_dialog_tests {
         // one, as forceDisconnect before STATE_STARTED.
         let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
         session.login_arrival = true;
-        session.on_eq_lost(main_addr);
+        session.on_eq_lost(main_addr, 0);
         no_logout_request(&main).await;
         assert!(session.finished);
         assert!(disconnected(&received));
@@ -11579,7 +11584,7 @@ mod script_dialog_tests {
         let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
         session.on_command(NetCommand::Logout);
         logout_request_from(&main).await;
-        session.on_eq_lost(main_addr);
+        session.on_eq_lost(main_addr, 0);
         no_logout_request(&main).await;
         assert!(session.finished);
         assert!(disconnected(&received));

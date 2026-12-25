@@ -860,8 +860,16 @@ pub struct EqEvent {
 pub enum EqMessage {
     Event(EqEvent),
     /// The poll of this simulator stopped after too many errors in a row:
-    /// nothing it sends through the queue will arrive any more.
-    Lost(std::net::SocketAddr),
+    /// nothing it sends through the queue will arrive any more. With the
+    /// number of that queue (`next_queue`): the simulator may have another
+    /// one by the time this is read.
+    Lost(std::net::SocketAddr, u64),
+}
+
+/// The number of the next event queue started: never 0, never twice.
+pub(crate) fn next_queue() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 /// Which request of the grid a reading of its clock came from (the log
@@ -1002,9 +1010,15 @@ enum PollEnd {
     /// A 200, with or without events.
     Reply,
     Status(u16),
-    /// A reply that is not LLSD, status 499 for HttpCoroLLSDHandler::handleSuccess
-    /// (Second Life viewer, indra/llmessage/llcorehttputil.cpp).
+    /// A reply said to be LLSD that cannot be read: status 499 for
+    /// HttpCoroLLSDHandler::handleSuccess (Second Life viewer,
+    /// indra/llmessage/llcorehttputil.cpp), an error for the poll however
+    /// long it was held.
     Unreadable,
+    /// A 200 that is blank or of another type (a proxy's page): there it
+    /// counts as no event. Here only when the poll was held, or it would be
+    /// asked again at once without end.
+    NotLlsd,
     /// Our own timeout.
     Timeout,
     /// The connection failed or was cut before a complete reply.
@@ -1033,8 +1047,8 @@ fn after_poll(end: PollEnd, held: Duration, errors: &mut u32) -> Next {
     let no_event = match end {
         PollEnd::Reply => true,
         PollEnd::Status(404 | 410) => return Next::Closed,
-        PollEnd::Status(499 | 500 | 502 | 503 | 504) | PollEnd::Unreadable | PollEnd::Timeout | PollEnd::Transport => held >= MIN_HELD,
-        PollEnd::Status(_) => false,
+        PollEnd::Status(499 | 500 | 502 | 503 | 504) | PollEnd::NotLlsd | PollEnd::Timeout | PollEnd::Transport => held >= MIN_HELD,
+        PollEnd::Status(_) | PollEnd::Unreadable => false,
     };
     if no_event {
         *errors = 0;
@@ -1053,7 +1067,7 @@ fn after_poll(end: PollEnd, held: Duration, errors: &mut u32) -> Next {
 pub async fn event_queue_loop(
     http: reqwest::Client,
     url: String,
-    sim: std::net::SocketAddr,
+    (sim, queue): (std::net::SocketAddr, u64),
     tx: mpsc::UnboundedSender<EqMessage>,
     stats: std::sync::Arc<crate::NetStats>,
 ) {
@@ -1075,31 +1089,38 @@ pub async fn event_queue_loop(
         // (errors are described without their URL: it is a capability)
         let (end, why) = match send_timed(req, GridReply::EventQueue).await {
             Ok(resp) => match resp.status().as_u16() {
-                200 => match http_body::read(resp, http_body::EVENT_QUEUE_REPLY).await {
-                    Ok(bytes) => {
-                        let mut end = (PollEnd::Reply, String::new());
-                        match from_xml(&bytes) {
-                            // like Firestorm, a reply without an id keeps the previous ack
-                            Ok(v) if !v["id"].is_undef() => {
-                                ack = v["id"].clone();
-                                for ev in v["events"].as_array() {
-                                    let e = EqEvent {
-                                        sim,
-                                        message: ev["message"].as_str().to_owned(),
-                                        body: ev["body"].clone(),
-                                    };
-                                    if tx.send(EqMessage::Event(e)).is_err() {
-                                        return;
+                200 => {
+                    let llsd = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .is_some_and(|t| t.as_bytes().starts_with(b"application/llsd+xml"));
+                    match http_body::read(resp, http_body::EVENT_QUEUE_REPLY).await {
+                        Ok(bytes) => {
+                            let mut end = (PollEnd::Reply, String::new());
+                            match from_xml(&bytes) {
+                                // like Firestorm, a reply without an id keeps the previous ack
+                                Ok(v) if !v["id"].is_undef() => {
+                                    ack = v["id"].clone();
+                                    for ev in v["events"].as_array() {
+                                        let e = EqEvent {
+                                            sim,
+                                            message: ev["message"].as_str().to_owned(),
+                                            body: ev["body"].clone(),
+                                        };
+                                        if tx.send(EqMessage::Event(e)).is_err() {
+                                            return;
+                                        }
                                     }
                                 }
+                                Ok(_) => log::warn!("event queue for {sim}: reply without an id"),
+                                Err(_) if llsd && !bytes.is_empty() => end = (PollEnd::Unreadable, "malformed LLSD".to_owned()),
+                                Err(_) => end = (PollEnd::NotLlsd, "a reply that is not LLSD".to_owned()),
                             }
-                            Ok(_) => log::warn!("event queue for {sim}: reply without an id"),
-                            Err(_) => end = (PollEnd::Unreadable, "malformed LLSD".to_owned()),
+                            end
                         }
-                        end
+                        Err(e) => (PollEnd::Transport, e.to_string()),
                     }
-                    Err(e) => (PollEnd::Transport, e.to_string()),
-                },
+                }
                 status => (PollEnd::Status(status), format!("status {status}")),
             },
             Err(e) if e.is_timeout() => (PollEnd::Timeout, String::new()),
@@ -1134,7 +1155,7 @@ pub async fn event_queue_loop(
             Next::GiveUp => {
                 stats.eq_errors.fetch_add(1, Ordering::Relaxed);
                 log::warn!("event queue for {sim}: {why}, giving up after {MAX_ERRORS} errors in a row");
-                let _ = tx.send(EqMessage::Lost(sim));
+                let _ = tx.send(EqMessage::Lost(sim, queue));
                 return;
             }
         }
@@ -1180,7 +1201,7 @@ mod tests {
         // every way a held poll ends without an event, for hours
         let mut errors = 0;
         for _ in 0..500 {
-            for end in [PollEnd::Transport, PollEnd::Status(502), PollEnd::Timeout, PollEnd::Status(499)] {
+            for end in [PollEnd::Transport, PollEnd::Status(502), PollEnd::Timeout, PollEnd::NotLlsd] {
                 assert_eq!(after_poll(end, HELD, &mut errors), Next::Again);
             }
         }
@@ -1199,7 +1220,7 @@ mod tests {
         let mut total = Duration::ZERO;
         for n in 0..MAX_ERRORS {
             // a refused connection, a gateway error at once, a forbidden cap
-            let end = [PollEnd::Transport, PollEnd::Status(503), PollEnd::Status(403), PollEnd::Unreadable][n as usize % 4];
+            let end = [PollEnd::Transport, PollEnd::Status(503), PollEnd::Status(403), PollEnd::NotLlsd][n as usize % 4];
             let Next::Wait(wait) = after_poll(end, FAST, &mut errors) else {
                 panic!("error {n} should be retried");
             };
@@ -1212,6 +1233,18 @@ mod tests {
         // a status that is not a gateway one is an error however long it took
         let mut errors = 0;
         assert_eq!(after_poll(PollEnd::Status(403), HELD, &mut errors), Next::Wait(ERROR_RETRY));
+    }
+
+    /// Unreadable LLSD is an error also after a held poll: a queue that
+    /// answers nothing else is lost in the end, and the session told.
+    #[test]
+    fn unreadable_replies_lose_the_queue_however_long_they_were_held() {
+        let mut errors = 0;
+        for n in 0..MAX_ERRORS {
+            let wait = ERROR_RETRY + ERROR_RETRY_INC * n;
+            assert_eq!(after_poll(PollEnd::Unreadable, HELD, &mut errors), Next::Wait(wait));
+        }
+        assert_eq!(after_poll(PollEnd::Unreadable, HELD, &mut errors), Next::GiveUp);
     }
 
     #[test]
@@ -1299,7 +1332,7 @@ mod tests {
         let sim: std::net::SocketAddr = "127.0.0.1:9".parse().expect("address");
         let http = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
         let stats = std::sync::Arc::new(crate::NetStats::default());
-        event_queue_loop(http, url, sim, tx, stats.clone()).await;
+        event_queue_loop(http, url, (sim, 1), tx, stats.clone()).await;
         let snap = stats.snapshot();
         assert_eq!((snap.eq_errors, snap.eq_idle_polls), (1, 0));
         let Some(EqMessage::Event(e)) = rx.recv().await else {
@@ -1341,7 +1374,7 @@ mod tests {
             let (tx, _rx) = mpsc::unbounded_channel();
             let sim: std::net::SocketAddr = "127.0.0.1:9".parse().expect("address");
             let http = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
-            event_queue_loop(http, url, sim, tx, std::sync::Arc::new(crate::NetStats::default())).await;
+            event_queue_loop(http, url, (sim, 1), tx, std::sync::Arc::new(crate::NetStats::default())).await;
             server.await.expect("server");
         };
         let now = Duration::ZERO;
