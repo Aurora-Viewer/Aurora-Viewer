@@ -1935,6 +1935,17 @@ exit-waiting = Déconnexion en cours…
 exit-logout = Déconnecter
 exit-logout-hint = Terminer la session et revenir à l’écran de connexion.
 exit-quit = Quitter
+friend-exit-title = { $count ->
+    [one] Une demande d'amitié attend
+   *[other] { $count } demandes d'amitié attendent
+    }
+friend-exit-body-kept = { $count ->
+    [one] Ce résident vous a proposé son amitié et attend votre réponse. Si vous partez maintenant, la demande reviendra à votre prochaine connexion sur cet ordinateur, dans les 30 jours suivant son envoi.
+   *[other] Ces résidents vous ont proposé leur amitié et attendent votre réponse. Si vous partez maintenant, les demandes reviendront à votre prochaine connexion sur cet ordinateur, dans les 30 jours suivant leur envoi.
+    }
+friend-exit-answer = Répondre maintenant
+friend-exit-quit-anyway = Quitter quand même
+friend-exit-logout-anyway = Déconnecter quand même
 bug-browser-mode = Dans mon navigateur
 bug-direct-mode = Envoyer depuis Aurora
 bug-open-github = Continuer sur GitHub
@@ -4230,6 +4241,7 @@ ui-options-toast-gap = Écart entre les toasts
 ui-options-toast-gap-hint = L'espace entre deux toasts ou cartes de notification empilés
 ui-friend-prompt-later = Plus tard
 ui-moment-later-hint = Répondre plus tard, sous la cloche ou dans votre conversation avec la personne
+ui-moment-later-hint-kept = Répondre plus tard, sous la cloche ou dans votre conversation avec la personne. Si vous vous déconnectez avant, la demande revient à votre prochaine connexion sur cet ordinateur, dans les 30 jours.
 ui-gift-moment-from = Un cadeau de { $name }
 ui-gift-moment-from-several = { $count ->
     [one] { $count } cadeau de { $name }

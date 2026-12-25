@@ -90,6 +90,7 @@ pub mod follow;
 pub mod fonts;
 #[cfg(test)]
 mod frame_output_guard;
+pub mod friend_exit;
 pub mod friend_moment;
 pub mod gestures;
 pub mod gift_moment;

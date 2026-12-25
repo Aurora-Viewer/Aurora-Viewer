@@ -1929,6 +1929,17 @@ exit-waiting = Logging out…
 exit-logout = Log out
 exit-logout-hint = End the session and return to the login screen.
 exit-quit = Quit
+friend-exit-title = { $count ->
+    [one] A friend request is waiting
+   *[other] { $count } friend requests are waiting
+    }
+friend-exit-body-kept = { $count ->
+    [one] This resident offered you friendship and has no answer yet. If you leave now, the request comes back the next time you log in on this computer, within 30 days of it being sent.
+   *[other] These residents offered you friendship and have no answer yet. If you leave now, the requests come back the next time you log in on this computer, within 30 days of being sent.
+    }
+friend-exit-answer = Answer now
+friend-exit-quit-anyway = Quit anyway
+friend-exit-logout-anyway = Log out anyway
 bug-browser-mode = In my browser
 bug-direct-mode = Send from Aurora
 bug-open-github = Continue to GitHub
@@ -4224,6 +4235,7 @@ ui-options-toast-gap = Gap between toasts
 ui-options-toast-gap-hint = The space between two stacked toasts and notification cards.
 ui-friend-prompt-later = Later
 ui-moment-later-hint = Answer it later, under the bell or in your conversation with them.
+ui-moment-later-hint-kept = Answer it later, under the bell or in your conversation with them. If you log out first, it comes back at your next login on this computer, within 30 days.
 ui-gift-moment-from = A gift from { $name }
 ui-gift-moment-from-several = { $count ->
     [one] { $count } gift from { $name }
