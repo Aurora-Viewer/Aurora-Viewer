@@ -255,6 +255,9 @@ fn held_distance_limits(rlva: &crate::world::rlva::Rlva) -> (Option<(f32, f32)>,
     )
 }
 
+/// The smoothed camera this near its goal has arrived (metres).
+const SMOOTHING_ARRIVED: f64 = 0.01;
+
 fn smoothstep(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
@@ -489,7 +492,8 @@ pub struct Camera {
     shoulder: bool,
     /// On the way from the shoulder to the eyes (`anim`).
     leaving_shoulder: bool,
-    /// On the way from the shoulder back to the third person (`anim`).
+    /// On the way from the shoulder back to the third person: the glide
+    /// (`anim`), then what the position smoothing still lags behind.
     shoulder_to_third: bool,
     /// RLVa just ended the shoulder view: no glide this frame, whatever else
     /// starts one.
@@ -845,7 +849,7 @@ impl Camera {
     /// limits as that view is, on its way out to the eyes or to the third
     /// person too. (A glide that has just ended is where it was going.)
     pub fn placed_by_shoulder(&self) -> bool {
-        self.at_or_leaving_shoulder() && !self.first_person_view() || self.shoulder_to_third && self.anim.is_some()
+        self.at_or_leaving_shoulder() && !self.first_person_view() || self.shoulder_to_third && !self.first_person_view()
     }
 
     /// RLVa holds the camera nearer to the avatar than the shoulder view
@@ -2928,7 +2932,6 @@ impl Camera {
         self.rlva_at_min = false;
         self.rlva_at_max = false;
         self.leaving_shoulder &= self.anim.is_some();
-        self.shoulder_to_third &= self.anim.is_some();
         self.rlva_boom = None;
         self.boom_direction = None;
         // Only the actual preference changing invalidates a retained lens.
@@ -3274,6 +3277,8 @@ impl Camera {
         self.smoothing_goal_global = goal_global;
         self.smoothing_goal_agent = goal_agent;
         self.smoothing_stop = false;
+        let lag = (global - goal_global).length();
+        self.shoulder_to_third &= self.anim.is_some() || lag > SMOOTHING_ARRIVED;
 
         self.current_fov_zoom += (self.fov_zoom - self.current_fov_zoom) * interpolant(FOV_ZOOM_HALF_LIFE, dt);
         self.position = camera;
@@ -8489,6 +8494,25 @@ mod tests {
             settle(&mut camera, &mut world, &s);
             assert!(!camera.placed_by_shoulder(), "arrived, to the eyes: {to_eyes}");
         }
+        // a strong smoothing goes on once the glide has ended
+        let s = CameraSettings { smoothing: 30.0, ..s };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        let mut trailing = 0;
+        for _ in 0..20_000 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            let left = camera.smoothing_last_global.distance(camera.smoothing_goal_global);
+            if camera.anim.is_none() {
+                assert_eq!(camera.placed_by_shoulder(), left > SMOOTHING_ARRIVED, "{left} m left");
+                trailing += usize::from(left > SMOOTHING_ARRIVED);
+            }
+        }
+        assert!(trailing > 30, "{trailing}");
+        assert!(!camera.placed_by_shoulder());
     }
 
     /// The avatar's own height counts from the frame it changes in.
