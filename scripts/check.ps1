@@ -22,6 +22,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -and -not $IsWindows) { $clippyArgs 
 $steps = @(
     @{ Name = 'PowerShell scripts (5.1 parser)'; Run = { & "$PSScriptRoot\check-scripts.ps1" } },
     @{ Name = 'Shell hook of the agents'; Run = { & "$PSScriptRoot\test-agent-hook.ps1" } },
+    @{ Name = 'AGENTS.md can be read whole'; Run = { & "$PSScriptRoot\test-agents-md.ps1" } },
     @{ Name = 'Task clean-up (last build, PR)'; Run = { & "$PSScriptRoot\test-task-cleanup.ps1" } },
     @{ Name = 'Review claim rules'; Run = { & "$PSScriptRoot\test-review-claim.ps1" } },
     @{ Name = 'Review queue rules'; Run = { & "$PSScriptRoot\test-review-queue.ps1" } },

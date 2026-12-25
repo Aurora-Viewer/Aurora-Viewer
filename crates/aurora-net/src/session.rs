@@ -5696,7 +5696,7 @@ impl Session<'_> {
             }
             self.attach_queue
                 .observe(objects.iter().map(|o| o.name_values.as_str()), Instant::now());
-            self.sh.stats.objects_full.fetch_add(objects.len() as u64, Ordering::Relaxed);
+            self.sh.stats.note_objects_full(self.handle_of(from), objects.len() as u64);
             crate::probe::objects(crate::probe::ObjectKind::Full, objects.len());
             self.trace_read(from, crate::worn_trace::Form::Full, &objects);
             if !objects.is_empty() {
@@ -5734,7 +5734,7 @@ impl Session<'_> {
                 .collect();
             self.attach_queue
                 .observe(objects.iter().map(|o| o.name_values.as_str()), Instant::now());
-            self.sh.stats.objects_full.fetch_add(objects.len() as u64, Ordering::Relaxed);
+            self.sh.stats.note_objects_full(self.handle_of(from), objects.len() as u64);
             crate::probe::objects(crate::probe::ObjectKind::Compressed, objects.len());
             for b in unread {
                 self.note_rejected_compressed(from, &b.data, b.update_flags);
