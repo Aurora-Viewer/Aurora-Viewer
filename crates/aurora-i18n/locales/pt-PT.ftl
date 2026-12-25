@@ -3659,17 +3659,7 @@ ui-options-toast-friends-seconds-hint = Durante quanto tempo as notificações p
 ui-options-toast-friends-seconds-aurora = Para as notificações pop-up do Legacy Viewer (Preferências › Aurora › Notificações): o centro de notificações do Aurora mantém a sua própria duração
 ui-options-toast-gap = Espaço entre notificações pop-up
 ui-options-toast-gap-hint = O espaço entre duas notificações pop-up empilhadas e os cartões de notificação
-ui-options-friend-request-prompt = Ofertas de amizade no meio do ecrã
-ui-options-friend-request-prompt-hint = Um cartão grande com a imagem do residente em vez de uma notificação pop-up; Mais tarde deixa a oferta sob o sino
-ui-friend-prompt-wants = quer ser seu amigo
-ui-friend-prompt-note = Poderão ver o estado online um do outro.
 ui-friend-prompt-later = Mais tarde
-ui-friend-prompt-later-hint = Manter a oferta sob o sino e responder mais tarde
-ui-friend-prompt-more =
-    { $count ->
-        [one] Está à espera mais uma oferta de amizade
-       *[other] Estão à espera mais { $count } ofertas de amizade
-    }
 ui-options-region-message-prompt = Mensagens de região no meio do ecrã
 ui-options-region-message-prompt-hint = Um cartão que fecha com OK em vez de uma notificação pop-up; a mensagem continua a ser escrita no chat local
 ui-region-message-prompt-sent = enviou uma mensagem à região
@@ -6426,7 +6416,6 @@ camera-preset-lens-tip = Distância focal, abertura e foco, exposição, inclina
 camera-preset-looks = Filtros
 camera-preset-looks-tip = Os filtros da fotografia e as respetivas definições
 camera-preset-light = Luz
-camera-preset-light-tip = O ambiente que escolheu (céu, água, ciclo diurno, iluminação pessoal) e a hora do dia
 camera-preset-save = Guardar a predefinição
 camera-preset-replace = Substituir a predefinição
 camera-preset-delete = Eliminar a predefinição
