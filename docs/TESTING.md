@@ -13277,6 +13277,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     frames 760 and 1300 with `AURORA_FPS_LIMIT=60`: Wren's two history lines
     have no picture in the first image; in the second they have it and
     their name opens the profile. Ash Meadow stays a bare name in both.
+    Where the transcript was not written, or once the transcripts folder was
+    changed, Wren says nothing.
     `restore:senders:history` opens the group's History window beside the
     conversation, where the same lines change the same way.
     `restore:senders:history:alone` closes the conversation, and at frame

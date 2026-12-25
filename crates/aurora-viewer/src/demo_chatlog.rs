@@ -416,10 +416,22 @@ static SENDER_SPOKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// one picked since the start included. With `alone`, only their name comes
 /// (`restore_senders_alone`).
 pub fn restore_senders_event(frame: u64, agent: Uuid, dir: Option<&Path>) -> Option<NetEvent> {
-    if frame < 900 || !history_is_in(SENDERS_SEEDED.get().map(PathBuf::as_path), dir) {
+    senders_event(frame, agent, SENDERS_SEEDED.get().map(PathBuf::as_path), dir, &SENDER_SPOKE)
+}
+
+/// `restore_senders_event` for the history written in `seeded`; `spoke`:
+/// whether the member has spoken.
+fn senders_event(
+    frame: u64,
+    agent: Uuid,
+    seeded: Option<&Path>,
+    dir: Option<&Path>,
+    spoke: &std::sync::atomic::AtomicBool,
+) -> Option<NetEvent> {
+    if frame < 900 || !history_is_in(seeded, dir) {
         return None;
     }
-    if SENDER_SPOKE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    if spoke.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
     if restore_senders_alone() {
@@ -1135,12 +1147,15 @@ mod tests {
     #[test]
     fn restore_senders_is_silent_without_its_transcript() {
         let (own, other) = (Path::new("own"), Path::new("other"));
-        assert!(restore_senders_event(10_000, Uuid::from_u128(1), Some(own)).is_none());
-        assert!(restore_senders_event(10_000, Uuid::from_u128(1), None).is_none());
-        assert!(history_is_in(Some(own), Some(own)));
-        assert!(!history_is_in(Some(own), Some(other)));
-        assert!(!history_is_in(Some(own), None));
-        assert!(!history_is_in(None, None));
+        let spoke = std::sync::atomic::AtomicBool::new(false);
+        let event = |frame, seeded, dir| senders_event(frame, Uuid::from_u128(1), seeded, dir, &spoke);
+        assert!(event(10_000, None, Some(own)).is_none(), "no transcript written");
+        assert!(event(10_000, None, None).is_none(), "nor a folder");
+        assert!(event(10_000, Some(own), Some(other)).is_none(), "another folder picked");
+        assert!(event(10_000, Some(own), None).is_none(), "no folder any more");
+        assert!(event(899, Some(own), Some(own)).is_none(), "too early");
+        assert!(event(900, Some(own), Some(own)).is_some(), "its own transcript");
+        assert!(event(901, Some(own), Some(own)).is_none(), "once only");
     }
 
     /// Each offline message's sent time is its service row's to the second,
