@@ -6107,18 +6107,19 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     // Looking up: a moderate fade near zenith. Looking down: a wide, gentle
     // curve from near the horizon toward nadir, so flat water at 45-100 m
     // (from about 20 m up) has no ring band while straight-down still tapers.
+    // The veil uses this wide fade; the streak loop uses `streak_horizon`
+    // below, which keeps the older narrower downward cutoff so looking down
+    // skips the expensive layers while the veil still softens without a ring.
     let horizon = select(
         1.0 - smoothstep(0.05, 0.92, -d.z),
         1.0 - smoothstep(0.25, 0.55, d.z),
         d.z >= 0.0
     );
     if (horizon <= 0.0) { discard; }
-    // a pixel's angle at the middle of the screen, the same for every pixel:
-    // a layer's columns must keep one width all down the screen, or they
-    // drift sideways and the streaks bend into arcs
-    let mid = normalize(world_from_depth(vec2<f32>(0.5, 0.5), 0.5) - cam);
-    let mid_up = normalize(world_from_depth(vec2<f32>(0.5, 0.5 + frame.screen.w), 0.5) - cam);
-    let pixel = max(length(mid_up - mid), 1e-5);
+    // Streak layers only: same fade as before the wide downward curve
+    // (`1.0 - smoothstep(0.2, 0.4, abs(d.z))`). Multiplied into `lift` so
+    // streaks blend out smoothly at the cutoff instead of a hard edge.
+    let streak_horizon = 1.0 - smoothstep(0.2, 0.4, abs(d.z));
     let depth = scene_depth_at(uv);
     var scene = 1e9;
     if (depth > 0.0) { scene = distance(world_from_depth(uv, depth), cam); }
@@ -6126,23 +6127,37 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     // what is under it, and the layers and the veil drew over the sea, the
     // waves' faces risen over the still water too (the human, 2026-12-01)
     scene = min(scene, water_drawn_distance(uv, d));
+    // Upper bound with open = 1: streak clamp max is 0.5 * fall_seen when
+    // the streak fade still contributes, plus the veil at full openness.
+    // Leave before the shelter taps and the streak loop when even that is
+    // below the discard threshold (same idea as `rain_veiled`).
+    let streak_cap = select(0.0, 0.5 * fall_seen(), streak_horizon > 0.001);
+    if (streak_cap + rain_veil(scene, horizon) < 0.002) { discard; }
     let behind = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
     let open = rain_far_open(cam, d, scene);
     if (open <= 0.01) { discard; }
 
-    // the two anchors: cell centres of a grid, and of the same grid moved
-    // by half a cell; each weighs the more the nearer the camera is to it
-    // (by the distances, which change smoothly everywhere: no jump)
-    let cell = cam.xy / RAIN_FAR_CELL;
-    let anchor_a = (floor(cell) + 0.5) * RAIN_FAR_CELL;
-    let anchor_b = floor(cell + 0.5) * RAIN_FAR_CELL;
-    let to_a = dot(fract(cell) - 0.5, fract(cell) - 0.5);
-    let to_b = dot(fract(cell + 0.5) - 0.5, fract(cell + 0.5) - 0.5);
-    let weight_a = to_b / max(to_a + to_b, 1e-6);
     var lift = 0.0;
-    if (weight_a > 0.001) { lift += rain_far_streaks(anchor_a, d, scene, pixel, heavy) * weight_a; }
-    if (weight_a < 0.999) { lift += rain_far_streaks(anchor_b, d, scene, pixel, heavy) * (1.0 - weight_a); }
-    lift *= horizon * open;
+    if (streak_horizon > 0.001) {
+        // a pixel's angle at the middle of the screen, the same for every pixel:
+        // a layer's columns must keep one width all down the screen, or they
+        // drift sideways and the streaks bend into arcs
+        let mid = normalize(world_from_depth(vec2<f32>(0.5, 0.5), 0.5) - cam);
+        let mid_up = normalize(world_from_depth(vec2<f32>(0.5, 0.5 + frame.screen.w), 0.5) - cam);
+        let pixel = max(length(mid_up - mid), 1e-5);
+        // the two anchors: cell centres of a grid, and of the same grid moved
+        // by half a cell; each weighs the more the nearer the camera is to it
+        // (by the distances, which change smoothly everywhere: no jump)
+        let cell = cam.xy / RAIN_FAR_CELL;
+        let anchor_a = (floor(cell) + 0.5) * RAIN_FAR_CELL;
+        let anchor_b = floor(cell + 0.5) * RAIN_FAR_CELL;
+        let to_a = dot(fract(cell) - 0.5, fract(cell) - 0.5);
+        let to_b = dot(fract(cell + 0.5) - 0.5, fract(cell + 0.5) - 0.5);
+        let weight_a = to_b / max(to_a + to_b, 1e-6);
+        if (weight_a > 0.001) { lift += rain_far_streaks(anchor_a, d, scene, pixel, heavy) * weight_a; }
+        if (weight_a < 0.999) { lift += rain_far_streaks(anchor_b, d, scene, pixel, heavy) * (1.0 - weight_a); }
+        lift *= streak_horizon * open;
+    }
 
     // (the streaks, and the veil in `rain_veil`, faded with the drops as
     // the camera leaves my avatar's weather)
