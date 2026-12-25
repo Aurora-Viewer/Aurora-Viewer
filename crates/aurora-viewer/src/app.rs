@@ -12189,7 +12189,9 @@ impl App {
             match result {
                 ActionResult::Slurl(url) => self.egui_ctx.copy_text(url),
                 ActionResult::Map(global) => {
-                    self.show_on_map(global.x, global.y, global.z as f32);
+                    if command_search::may_show_on_map(&self.world.rlva) {
+                        self.show_on_map(global.x, global.y, global.z as f32);
+                    }
                 }
                 ActionResult::Unavailable => self.inventory_ui.message = aurora_i18n::tr!("inventory-landmark-location-unknown").into(),
             }

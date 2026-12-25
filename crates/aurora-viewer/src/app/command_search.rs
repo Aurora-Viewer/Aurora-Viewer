@@ -18,6 +18,12 @@ pub(super) fn escape_stops_the_cat(escape: bool, playing: bool, palette_open: bo
     escape && playing && !palette_open
 }
 
+/// Whether a landmark's place may be shown on the map. Asked again when its
+/// asset and region have arrived: a restriction may have come since.
+pub(super) fn may_show_on_map(rlva: &crate::world::rlva::Rlva) -> bool {
+    !rlva.has("showloc") && !super::rlva::refuses_shortcut(rlva, crate::keybinds::Action::WorldMap)
+}
+
 impl App {
     pub(super) fn handle_command_search(&mut self, action: crate::ui::command_search::Action) {
         use crate::ui::command_search::Action;
@@ -32,9 +38,7 @@ impl App {
             Action::Teleport { asset, name } if !self.world.rlva.has("showloc") && self.world.rlva_can_teleport_landmark() => {
                 self.places_ui.confirm_landmark(asset, name);
             }
-            Action::ShowOnMap(asset)
-                if !self.world.rlva.has("showloc") && !self.rlva_refuses_shortcut(crate::keybinds::Action::WorldMap) =>
-            {
+            Action::ShowOnMap(asset) if may_show_on_map(&self.world.rlva) => {
                 self.world
                     .landmarks
                     .request_action(asset, crate::world::landmarks::Action::ShowOnMap, std::time::Instant::now());
@@ -185,7 +189,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{dismisses, escape_stops_the_cat};
+    use super::{dismisses, escape_stops_the_cat, may_show_on_map};
     use winit::keyboard::{Key, KeyCode, NamedKey};
 
     #[test]
@@ -201,5 +205,16 @@ mod tests {
         assert!(!escape_stops_the_cat(true, true, true), "the palette over the show closes first");
         assert!(!escape_stops_the_cat(true, false, false));
         assert!(!escape_stops_the_cat(false, true, false));
+    }
+
+    #[test]
+    fn a_restriction_that_arrives_keeps_a_landmark_off_the_map() {
+        use crate::world::rlva_location_tests::showloc_world;
+        assert!(!may_show_on_map(&showloc_world().rlva));
+        let mut world = showloc_world();
+        world.rlva_console_input("@showloc=y");
+        assert!(may_show_on_map(&world.rlva));
+        world.rlva_console_input("@showworldmap=n");
+        assert!(!may_show_on_map(&world.rlva));
     }
 }

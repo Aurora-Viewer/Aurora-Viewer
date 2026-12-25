@@ -2102,6 +2102,8 @@ fn keyboard_row(label: &str) -> Option<KeyRow> {
             };
         if selected {
             f.found = Some(index);
+            #[cfg(test)]
+            LIT.with_borrow_mut(|lit| *lit = Some(label.to_owned()));
         }
         f.keys.push(key);
         Some(KeyRow {
@@ -2162,6 +2164,14 @@ thread_local! {
     /// The rows the last filtered frame listed, greyed ones too, by path and
     /// label.
     static LISTED: std::cell::RefCell<Vec<(Vec<String>, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The row the last filtered frame lit on this thread.
+    static LIT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The row the last filtered frame lit on this thread.
+#[cfg(test)]
+pub(crate) fn lit() -> Option<String> {
+    LIT.with_borrow(Clone::clone)
 }
 
 /// The rows the last filtered frame listed on this thread, by path and label.
@@ -2295,8 +2305,19 @@ pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
     searchable_with_prompt(ui, p, aurora_i18n::tr!("common-search"), false, body);
 }
 
+/// The search of the menu on the layer `popup` starts over at its next
+/// frame: for a popup closed and opened again between two frames, which the
+/// frame count alone takes for one that stayed open.
+pub(crate) fn restart_search(ctx: &egui::Context, popup: Id) {
+    ctx.data_mut(|d| d.remove::<SearchState>(search_state_id(popup)));
+}
+
+fn search_state_id(popup: Id) -> Id {
+    popup.with("aurora_menu_search")
+}
+
 pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, prefer_exact: bool, body: impl FnOnce(&mut Ui)) {
-    let id = ui.layer_id().id.with("aurora_menu_search");
+    let id = search_state_id(ui.layer_id().id);
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     let mut state = ui.data(|d| d.get_temp::<SearchState>(id)).unwrap_or_default();
     let opened = state.field.is_none() || state.frame + 1 < frame;
@@ -2329,7 +2350,9 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     state.field = Some(field.inner.id);
     let query_changed = state.query != before;
     let selected = if query_changed {
-        Selected::At(0)
+        // where an exact match wins, which row that is shows only once all
+        // are drawn: none is lit on this frame, not the first one instead
+        Selected::At(if prefer_exact { usize::MAX } else { 0 })
     } else if down || up {
         Selected::At(step_selection(state.selected, state.count, down, up))
     } else {
@@ -2365,6 +2388,8 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
     }
     #[cfg(test)]
     LISTED.with_borrow_mut(Vec::clear);
+    #[cfg(test)]
+    LIT.set(None);
     FILTER.set(Some(Filter {
         words,
         path: Vec::new(),
@@ -2409,7 +2434,11 @@ pub(crate) fn searchable_with_prompt(ui: &mut Ui, p: &Palette, prompt: &str, pre
             .pointed
             .or(f.exact.filter(|_| query_changed))
             .or(f.found)
-            .unwrap_or(state.selected.min(f.selectable.saturating_sub(1)));
+            .unwrap_or(if query_changed {
+                0
+            } else {
+                state.selected.min(f.selectable.saturating_sub(1))
+            });
         if !lost {
             state.selected_row = f.keys.get(state.selected).cloned();
         }

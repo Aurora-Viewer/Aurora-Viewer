@@ -1934,6 +1934,72 @@ pub(crate) mod tests {
         assert!(draft.is_empty(), "the query stays the palette's");
     }
 
+    #[test]
+    fn command_search_opened_again_between_two_frames_starts_over() {
+        // Escape and the palette's key before the next frame: an empty field
+        // with the keyboard, not the last query without it
+        let world_map = aurora_i18n::tr!("common-world-map");
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let status = status(false, false);
+        let mut search = crate::ui::command_search::CommandSearch::default();
+        let text = |t: &str| egui::Event::Text(t.to_owned());
+        let frames = [
+            vec![],
+            vec![],
+            vec![text("zzz")],
+            vec![],
+            vec![],
+            vec![],
+            vec![text(world_map)],
+            vec![],
+        ];
+        search.toggle(&ctx, false);
+        for (n, events) in frames.into_iter().enumerate() {
+            if n == 4 {
+                search.dismiss(&ctx);
+                search.toggle(&ctx, false);
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
+            }));
+        }
+        assert!(crate::ui::menu::listed().iter().any(|(_, label)| label == world_map));
+    }
+
+    #[test]
+    fn command_search_never_lights_another_row_before_the_exact_match() {
+        let world_map = aurora_i18n::tr!("common-world-map");
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let status = status(false, false);
+        let mut search = crate::ui::command_search::CommandSearch::default();
+        search.toggle(&ctx, false);
+        let frames = [vec![], vec![], vec![egui::Event::Text(world_map.to_owned())], vec![], vec![]];
+        for (n, events) in frames.into_iter().enumerate() {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let _ = search.show(ui.ctx(), &p, &mut panels, &status, Default::default());
+            }));
+            let lit = crate::ui::menu::lit();
+            assert!(lit.is_none() || lit.as_deref() == Some(world_map), "frame {n}: {lit:?}");
+            if n == 4 {
+                assert_eq!(lit.as_deref(), Some(world_map));
+            }
+        }
+    }
+
     /// The palette opened, then these frames of input; what it ran.
     fn palette_frames(
         frames: Vec<Vec<egui::Event>>,

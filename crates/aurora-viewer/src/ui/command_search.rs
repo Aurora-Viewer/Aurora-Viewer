@@ -76,6 +76,8 @@ impl CommandSearch {
             self.chat_bar = chat_bar;
             // a dismissal not drawn yet does not take the keyboard from it
             self.refocus_chat = false;
+            // empty and with the keyboard, also right after a dismissal
+            menu::restart_search(ctx, popup_id());
             self.open = true;
         }
     }
