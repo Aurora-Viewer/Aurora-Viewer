@@ -41,9 +41,12 @@ impl Passes {
 }
 
 /// Removes the folder of a session that ended with nothing to report, its
-/// pass kept first.
-pub(super) fn remove_session(dir: &Path) {
-    if dir.parent().is_some_and(keeps) {
+/// pass kept first. `root` is the crash root as this process was given it:
+/// the watcher's `dir` is a canonical path (mod.rs `session_dir`), whose
+/// parent is spelled otherwise on Windows (`\\?\`), or is another folder in
+/// a packaged application.
+pub(super) fn remove_session(dir: &Path, root: &Path) {
+    if keeps(root) {
         keep(dir, super::unix_now());
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -158,7 +161,6 @@ mod tests {
     #[test]
     fn only_a_pass_that_was_read_is_kept() {
         let (root, dir) = session();
-        let now = super::super::unix_now();
         // no loss, no markers, or the loss simulated or not confirmed
         for (first, later) in [
             ("f1 1 1 1 0 0 0 0\n", ""),
@@ -175,6 +177,7 @@ mod tests {
         std::fs::write(dir.join(GPU_FAULT), "f2 1 1 3 0 0 0 1 8 1\n").unwrap();
         std::fs::write(dir.join(GPU_FAULT_LATER), "l1 2 8 6\n").unwrap();
         keep(&dir, super::super::unix_now());
+        let now = super::super::unix_now();
         let text = row(&dir, now).unwrap();
         assert!(
             text.ends_with("loss 1: the shadow maps [shadows]; loss 2: the ray-traced passes [ray-traced]"),
@@ -213,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn the_row_names_the_viewer_and_the_card_of_its_loss() {
+    fn the_row_names_the_viewer_and_the_card_of_its_session() {
         let (root, dir) = session();
         let now = super::super::unix_now();
         std::fs::write(dir.join(GPU_FAULT_LATER), "l1 2 8 6\n").unwrap();
@@ -235,6 +238,25 @@ mod tests {
         assert!(!keeps(&root(true, None)));
         // a demo folder of the test's own, and the real sessions'
         assert!(keeps(&root(true, Some("own"))) && keeps(&root(false, None)));
+    }
+
+    /// The watcher's own root decides, and not the session's canonical path.
+    #[test]
+    fn a_demo_s_watcher_knows_the_folder_the_demo_runs_share() {
+        // what a demo run without a folder of its own hands to its watcher
+        let shared = super::super::root_for(true, None);
+        let command = super::super::helper_command(&shared.join("session"), "--crash-watch", true).unwrap();
+        let handed = command.get_envs().find(|(name, _)| *name == "AURORA_DEMO_CRASH_DIR");
+        let watcher_root = super::super::root_for(true, handed.unwrap().1.map(Into::into));
+        for (watcher_root, kept) in [(watcher_root, false), ("own".into(), true)] {
+            let (root, dir) = session();
+            std::fs::write(dir.join(GPU_FAULT_LATER), "l1 2 8 6\n").unwrap();
+            let dir = dir.canonicalize().unwrap();
+            remove_session(&dir, &watcher_root);
+            assert!(!dir.exists());
+            assert_eq!(root.join(FILE).exists(), kept, "{}", watcher_root.display());
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

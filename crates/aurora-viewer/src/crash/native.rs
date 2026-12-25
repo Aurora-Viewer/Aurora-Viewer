@@ -133,7 +133,7 @@ mod platform {
             }
             // The viewer has exited and closed its files. This directory is
             // the validated UUID session supplied by our own parent only.
-            _ => super::super::gpu_pass_kept::remove_session(dir),
+            _ => super::super::gpu_pass_kept::remove_session(dir, &super::super::root()),
         }
         Ok(())
     }

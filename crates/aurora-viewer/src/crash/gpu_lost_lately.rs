@@ -3,7 +3,8 @@
 //! (aurora-render's gpu_diagnostics/after_loss.rs), so that a repeat loss
 //! can name the pass it stopped in. That loss removes the time again, or,
 //! where it named no pass, leaves it for one more. Every viewer of this user
-//! but a demo run reads and writes the same file, which holds only a time.
+//! but a demo run reads and writes the same file, which holds the time and
+//! whether such a loss came since.
 use crate::sys_probe::SystemMemory;
 use aurora_render::gpu_diagnostics::Remember;
 use std::path::{Path, PathBuf};

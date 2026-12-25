@@ -17555,11 +17555,12 @@ What the inventory must show with these scenarios:
   Unset, nothing is written until a GPU loss that Vulkan confirms. The devices
   the viewer opens after that are asked for the markers, all but the
   headset's, for the rest of the session and at the starts of the next seven
-  days (`gpu-lost-at` in the crash folder, the time of the loss that turned them on; a
-  demo run keeps it only in a folder of its own, `AURORA_DEMO_CRASH_DIR`). A
-  loss after the session's first gets a row of its own, **GPU pass at a later
-  loss** (`loss 2: …`): the first later loss whose markers say where the card
-  stopped, else the newest. A session closed normally after a loss it
+  days (`gpu-lost-at` in the crash folder, the time of the loss that turned
+  them on; a demo run keeps it only in a folder of its own,
+  `AURORA_DEMO_CRASH_DIR`). A loss after the session's first gets a row of its
+  own, **GPU pass at a later loss** (`loss 2: …`): the first later loss whose
+  markers say where the card stopped, else the newest. A session closed
+  normally after a loss it
   recovered from has no report: its pass is kept (`gpu-pass-kept` in the crash
   folder, but for the demo runs that have no such folder of their own) and
   every report of the next seven days has it in a row **GPU pass in another

@@ -1235,7 +1235,7 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
             // it, or a system shutdown), and no watcher removed it: none
             // outlives the viewer on Linux, and on Windows it could not
             // start. Nobody else will ever clean it.
-            gpu_pass_kept::remove_session(&dir);
+            gpu_pass_kept::remove_session(&dir, root);
             continue;
         }
         // At most one recovery attempt per session, even if the dialog itself
@@ -2273,7 +2273,7 @@ mod tests {
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
-    fn a_kept_pass_names_the_viewer_and_the_card_it_was_lost_on() {
+    fn a_kept_pass_names_the_viewer_and_the_card_of_its_session() {
         let root = scratch_root();
         let quiet = test_session(&root, std::process::id(), 1, &["normal"]);
         std::fs::write(quiet.join(GPU_FAULT_LATER), "l1 2 8 6\n").unwrap();
