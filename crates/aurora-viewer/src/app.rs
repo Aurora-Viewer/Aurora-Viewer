@@ -927,6 +927,8 @@ pub struct App {
     stand_fidget: stand_fidget::Fidget,
     follow_ui: ui::follow::FollowUi,
     portal_ui: ui::portals::PortalUi,
+    /// The wolf menu's sub-menus torn off this session (`ui/bars/torn.rs`).
+    torn_menus: ui::bars::torn::TornMenus,
     /// Build › Edit particles (ParticleEditor).
     object_export: crate::build::ui::export::ExportWindow,
     object_export_job: object_export::Job,
@@ -2812,6 +2814,7 @@ impl App {
             first_arrival_done: false,
             follow_ui: Default::default(),
             portal_ui: Default::default(),
+            torn_menus: Default::default(),
             object_export: Default::default(),
             object_export_job: Default::default(),
             particle_editor: Default::default(),
@@ -4458,6 +4461,8 @@ impl App {
         self.options_ui.chat_log_share_offer = None;
         self.follow_ui = Default::default();
         self.portal_ui = Default::default();
+        // torn-off menus last for the session (`ui/bars/torn.rs`)
+        self.torn_menus.clear(&self.egui_ctx);
         // A preview can already own large buffered downloads.
         self.scene.jobs.discard(std::mem::take(&mut self.object_export_job));
         self.object_export = Default::default();
@@ -22441,6 +22446,7 @@ impl App {
                     chrome.bottom = true;
                 }
                 if self.toolbar_ui.needs_commands(&ctx, self.settings.toolbar.as_ref())
+                    || self.torn_menus.any()
                     || (self.demo && std::env::var_os("AURORA_DEMO_TOOLBAR").is_some())
                 {
                     ui::bars::collect_menu(ui, &p, &mut self.panels, &status);
@@ -22630,6 +22636,14 @@ impl App {
                 // the interface edited: its lock set aside for this frame,
                 // put back below before anything is saved
                 let lock_suspended = self.toolbar_ui.suspend_lock(&ctx, toolbar_settings);
+                // the torn-off menus: windows, shown and hidden with the
+                // others, also while the top bar is not drawn; their
+                // entries ask for their command, run by `dispatch_menu`
+                // (after the lock is set aside: edited as the menu itself)
+                if self.demo {
+                    ui::bars::torn::demo(&ctx, &mut self.torn_menus, self.frame_count);
+                }
+                ui::bars::torn::show(&ctx, &p, &mut self.torn_menus, &mut self.toolbar_ui, toolbar_settings);
                 let chat_edge = toolbar_settings.location("bar_chat", bar_layout);
                 if self.chat_ui.in_use() && chat_edge == Some(ui::toolbar::Bar::Top) {
                     chrome.top = true;
