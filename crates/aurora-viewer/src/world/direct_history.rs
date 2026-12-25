@@ -44,13 +44,13 @@ use super::chat_log::service::message::{HistoryMessage, LiveContext, capture_liv
 use super::chat_service::offers::{self, Presented};
 use super::chat_service::stitch::{self, PREVIEW_LIMIT, ReadResult, SESSION_LIMIT, TranscriptFamily};
 use super::chat_service::storage::{self, Storage};
-use super::chat_service::{Action, Context, Env, Gates, Manager, PreparedArchive, StateLoad};
+use super::chat_service::{Action, Context, Env, Gates, Manager, PreparedArchive, StateLoad, ViewRead};
 use super::names::{AvatarName, AvatarNames, NameScope};
 use super::{ChatKind, ChatLine, Origin, World};
 use crate::ui::bars::clock::{self, ReceiptClock};
 use aurora_net::NetCommand;
 use crossbeam_channel::{Receiver, Sender};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -75,6 +75,36 @@ enum Reply {
     StateWritten(u64, bool),
     /// A view's stitched read (`resident`, its token).
     Read(Uuid, u64, ReadResult),
+}
+
+struct PendingRead {
+    resident: Uuid,
+    token: u64,
+    family: Option<TranscriptFamily>,
+    read: ViewRead,
+    limit: usize,
+}
+
+/// A refused or dropped job must also release the single read slot.
+struct ReadCompletion {
+    tx: Sender<Reply>,
+    resident: Uuid,
+    token: u64,
+    result: ReadResult,
+}
+
+impl ReadCompletion {
+    fn finish(mut self, result: ReadResult) {
+        self.result = result;
+    }
+}
+
+impl Drop for ReadCompletion {
+    fn drop(&mut self) {
+        let _ = self
+            .tx
+            .send(Reply::Read(self.resident, self.token, std::mem::take(&mut self.result)));
+    }
 }
 
 /// How a live line was captured (the history context of its session row).
@@ -135,6 +165,9 @@ struct OfferCopy {
     from_id: Uuid,
     /// The card the offer shows as, for a resident's offer.
     card: Option<ChatKind>,
+    /// The actual system notice written for a received card, including
+    /// any filtering applied before logging, and its logging time.
+    logged_notice: Option<(String, u32)>,
 }
 
 impl Capture {
@@ -211,6 +244,12 @@ pub struct ChatService {
     /// The History window's read, by resident.
     preview: Option<(Uuid, DirectView)>,
     preview_result: Option<(Uuid, Messages)>,
+    /// Shared by IM tabs and the History window, and never reset at logout.
+    read_token: u64,
+    /// One read can own parsed inputs. Waiting requests only hold view metadata
+    /// and the manager's bounded preview, and superseded requests are dropped.
+    read_active: bool,
+    pending_reads: VecDeque<PendingRead>,
     /// The manager has inputs it has not run yet.
     dirty: bool,
     /// The last delete's outcome, for the Options page.
@@ -268,6 +307,29 @@ fn preview_stem(stem: Option<String>, fallback: Option<&str>) -> Option<String> 
 impl ChatService {
     fn sender(&mut self) -> Sender<Reply> {
         self.channel.get_or_insert_with(crossbeam_channel::unbounded).0.clone()
+    }
+
+    fn next_read_token(&mut self) -> u64 {
+        self.read_token += 1;
+        self.read_token
+    }
+
+    fn read_is_current(&self, id: Uuid, token: u64) -> bool {
+        let current = |view: &DirectView| view.loading && view.token == token;
+        self.views.get(&id).is_some_and(current)
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|(resident, view)| *resident == id && current(view))
+    }
+
+    fn take_pending_read(&mut self) -> Option<PendingRead> {
+        while let Some(request) = self.pending_reads.pop_front() {
+            if self.read_is_current(request.resident, request.token) {
+                return Some(request);
+            }
+        }
+        None
     }
 
     /// A direct conversation shows the stitched history.
@@ -340,6 +402,7 @@ impl World {
         }
         cs.storage = Some(Arc::new(Mutex::new(Storage::new(dir, agent))));
         cs.views.clear();
+        cs.pending_reads.clear();
         cs.provisional_receipts.clear();
         cs.preview = None;
         cs.names.clear();
@@ -355,6 +418,7 @@ impl World {
         cs.manager.stop();
         cs.storage = None;
         cs.views.clear();
+        cs.pending_reads.clear();
         cs.provisional_receipts.clear();
         cs.preview = None;
         cs.preview_result = None;
@@ -444,6 +508,7 @@ impl World {
                 }
             }
         }
+        self.start_next_stitched_read();
         self.run_chat_service();
         self.poll_recent_participants();
     }
@@ -493,7 +558,10 @@ impl World {
             Reply::DeleteState(t, b) => m.delete_state_written(t, b),
             Reply::Swept(t, ok) => m.transcripts_swept(t, ok),
             Reply::StateWritten(t, ok) => m.state_written(t, ok),
-            Reply::Read(id, token, result) => return self.direct_read_done(id, token, result),
+            Reply::Read(id, token, result) => {
+                self.chat_service.read_active = false;
+                return self.direct_read_done(id, token, result);
+            }
         }
         self.chat_service.dirty = true;
     }
@@ -644,9 +712,9 @@ impl World {
             v.history.clear();
             v.captures.clear();
             v.placed = None;
-            v.token += 1;
             v.loading = false;
         }
+        self.chat_service.pending_reads.clear();
         self.chat_service.provisional_receipts.clear();
         self.chat_service.preview = None;
         self.chat_service.preview_result = None;
@@ -710,6 +778,7 @@ impl World {
             // no history rows; the service still runs
             if let Some(v) = self.chat_service.views.get_mut(&id) {
                 v.history.clear();
+                v.loading = false;
             }
             self.direct_place(id);
             return;
@@ -722,12 +791,13 @@ impl World {
             names: &self.social.avatar_names,
         };
         let read = self.chat_service.manager.begin_view_read(id, Instant::now(), &env);
+        let token = self.chat_service.next_read_token();
         let Some(v) = self.chat_service.views.get_mut(&id) else {
             return;
         };
         v.stem = stem;
         v.family = family.clone();
-        v.token += 1;
+        v.token = token;
         v.archive_serial = snapshot.archive_serial;
         v.service_allowed = snapshot.service_presentation_allowed;
         let Some(read) = read else {
@@ -738,36 +808,75 @@ impl World {
             return;
         };
         v.loading = true;
-        let token = v.token;
         self.chat_service.dirty = true;
         self.stitched_read(id, token, family, read, SESSION_LIMIT);
     }
 
-    fn stitched_read(&mut self, id: Uuid, token: u64, family: Option<TranscriptFamily>, read: super::chat_service::ViewRead, limit: usize) {
-        let agent = self.agent_id;
-        let tx = self.chat_service.sender();
+    fn stitched_read(&mut self, id: Uuid, token: u64, family: Option<TranscriptFamily>, read: ViewRead, limit: usize) {
+        let mut pending = std::mem::take(&mut self.chat_service.pending_reads);
+        pending.retain(|request| self.chat_service.read_is_current(request.resident, request.token));
+        pending.push_back(PendingRead {
+            resident: id,
+            token,
+            family,
+            read,
+            limit,
+        });
+        self.chat_service.pending_reads = pending;
+        self.start_next_stitched_read();
+    }
+
+    fn start_next_stitched_read(&mut self) {
+        if self.chat_service.read_active || self.chat_service.manager.history_suppressed() {
+            return;
+        }
         let Some(storage) = self.chat_service.storage.clone() else {
             return;
         };
-        let queued = self.chat_log.run_job(move || {
-            let result = match storage.lock() {
-                Ok(s) => stitch::read_stitched(&s, agent, id, family, &read, limit),
-                Err(p) => stitch::read_stitched(&p.into_inner(), agent, id, family, &read, limit),
-            };
-            let _ = tx.send(Reply::Read(id, token, result));
+        let Some(PendingRead {
+            resident: id,
+            token,
+            family,
+            read,
+            limit,
+        }) = self.chat_service.take_pending_read()
+        else {
+            return;
+        };
+        let limit = if limit == SESSION_LIMIT {
+            History::read_limit(limit, self.direct_live_rows(id).len())
+        } else {
+            limit
+        };
+        let agent = self.agent_id;
+        let completion = ReadCompletion {
+            tx: self.chat_service.sender(),
+            resident: id,
+            token,
+            result: ReadResult::default(),
+        };
+        self.chat_service.read_active = true;
+        self.chat_log.run_job(move || {
+            let input = stitch::read_stitch_input(
+                || {
+                    let storage = storage.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    storage.read_archive(id, read.deleted_before_ticks, limit)
+                },
+                agent,
+                family,
+                &read,
+            );
+            // Release the transcript worker before reconciliation so that
+            // appends and deletion can proceed during a large merge.
+            rayon::spawn(move || completion.finish(input.finish(agent, id, &read, limit)));
         });
-        if !queued {
-            // the thread is gone: plaintext only would need it too
-            self.direct_read_done(id, token, ReadResult::default());
-        }
     }
 
     /// A stitched read ended: dropped when another started since, read
     /// again when its inputs changed, else loaded and placed.
     fn direct_read_done(&mut self, id: Uuid, token: u64, result: ReadResult) {
-        if result.maintenance_needed {
-            self.chat_service.manager.view_read_damaged(result.epoch, id, result.archive_serial);
-            self.chat_service.dirty = true;
+        if !self.chat_service.read_is_current(id, token) {
+            return;
         }
         let snapshot = self.chat_service.manager.snapshot(id);
         let suppressed = self.chat_service.manager.history_suppressed();
@@ -789,13 +898,17 @@ impl World {
             if result.epoch != epoch || suppressed {
                 return;
             }
-            if preview_family != v.family {
+            if preview_family != v.family
+                || result.archive_serial != snapshot.archive_serial
+                || result.included_service != snapshot.service_presentation_allowed
+            {
                 self.open_direct_preview(id, fallback.as_deref());
                 return;
             }
             v.history.set_loaded(result.messages);
             let composed = v.history.compose(&[], &[], PREVIEW_LIMIT, false);
             self.chat_service.preview_result = Some((id, composed));
+            self.report_stitched_read_damage(id, result.epoch, result.archive_serial, result.maintenance_needed);
             return;
         }
         let Some(v) = self.chat_service.views.get_mut(&id) else {
@@ -820,7 +933,15 @@ impl World {
         v.history.set_loaded(result.messages);
         v.read_once = true;
         v.settle();
+        self.report_stitched_read_damage(id, result.epoch, result.archive_serial, result.maintenance_needed);
         self.direct_place(id);
+    }
+
+    fn report_stitched_read_damage(&mut self, id: Uuid, epoch: u32, archive_serial: u32, damaged: bool) {
+        if damaged {
+            self.chat_service.manager.view_read_damaged(epoch, id, archive_serial);
+            self.chat_service.dirty = true;
+        }
     }
 
     /// History::onSnapshot: a new preview is shown at once; a consent
@@ -925,6 +1046,10 @@ impl World {
                             ..row.clone()
                         };
                         record_live_message(&mut offer_row, &c.context, c.timing.logged_at);
+                        if let Some((notice, logged_at)) = c.offer.as_ref().and_then(|o| o.logged_notice.as_ref()) {
+                            offer_row.legacy_copies.push((Uuid::nil(), notice.clone()));
+                            offer_row.log_timestamp = Some(*logged_at as i32);
+                        }
                         offer_row
                     })
                     .collect();
@@ -965,7 +1090,11 @@ impl World {
             return;
         };
         let preview: Messages = if snapshot.service_presentation_allowed {
-            snapshot.head_preview.iter().map(stitch::service_message).collect()
+            snapshot
+                .head_preview
+                .iter()
+                .map(|row| stitch::service_message(row, self.agent_id, id))
+                .collect()
         } else {
             v.history.clear_service();
             Vec::new()
@@ -1233,8 +1362,31 @@ impl World {
         let offer = OfferCopy {
             from_id: from,
             card: Some(card),
+            logged_notice: None,
         };
         self.direct_offer_capture(from, line, context, timing, offer);
+    }
+
+    /// Capture the notice of a received card as it is written to the
+    /// transcript, separately from the original service body.
+    pub(super) fn direct_offer_logged(&mut self, from: Uuid, card: ChatKind, notice: &ChatLine) {
+        if !self.chat_log.cfg.log_im || self.chat_log.identity().is_none() || self.transcript_stem(&from).is_none() {
+            return;
+        }
+        let (_, text) = self.transcript_text(NameScope::Roster, notice);
+        let logged_notice = (
+            format::decode_mentions(&text).trim_end_matches('\n').to_owned(),
+            unix_secs(crate::ui::bars::clock::grid_time(notice.time)),
+        );
+        if let Some(offer) = self.chat_service.views.get_mut(&from).and_then(|v| {
+            v.captures
+                .iter_mut()
+                .rev()
+                .filter_map(|c| c.offer.as_mut())
+                .find(|o| o.card == Some(card))
+        }) {
+            offer.logged_notice = Some(logged_notice);
+        }
     }
 
     /// Our offer to `to` just went out as `raw`, the body the server keeps,
@@ -1272,6 +1424,7 @@ impl World {
         let offer = OfferCopy {
             from_id: self.agent_id,
             card: None,
+            logged_notice: None,
         };
         self.direct_offer_capture(to, line, context, timing, offer);
     }
@@ -1333,7 +1486,7 @@ impl World {
         let stem = preview_stem(self.direct_stem(id, snapshot.name.as_ref()), fallback_stem.as_deref());
         let family = self.direct_family(id, stem.as_deref());
         self.chat_service.dirty = true;
-        let token = self.chat_service.preview.as_ref().map_or(0, |(_, v)| v.token) + 1;
+        let token = self.chat_service.next_read_token();
         let view = DirectView {
             token,
             loading: read.is_some(),
@@ -1382,6 +1535,14 @@ impl World {
         // each round answers what the last one queued
         for _ in 0..30 {
             assert!(self.chat_log.flush(Duration::from_secs(10)));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while self.chat_service.read_active {
+                self.poll_chat_service();
+                assert!(Instant::now() < deadline, "stitched history read did not finish");
+                if self.chat_service.read_active {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
             self.poll_chat_service();
         }
     }

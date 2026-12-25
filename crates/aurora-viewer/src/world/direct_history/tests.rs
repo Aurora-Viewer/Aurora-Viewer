@@ -28,6 +28,45 @@ use std::path::{Path, PathBuf};
 const ME: Uuid = Uuid::from_u128(1);
 const JANE: Uuid = Uuid::from_u128(2);
 
+#[test]
+fn reopened_history_and_the_im_tab_have_distinct_read_tokens() {
+    let mut service = ChatService::default();
+    let tab = service.next_read_token();
+    service.views.insert(
+        JANE,
+        DirectView {
+            token: tab,
+            loading: true,
+            ..DirectView::default()
+        },
+    );
+    let old_preview = service.next_read_token();
+    service.preview = Some((
+        JANE,
+        DirectView {
+            token: old_preview,
+            loading: true,
+            ..DirectView::default()
+        },
+    ));
+    let new_preview = service.next_read_token();
+    service.preview = Some((
+        JANE,
+        DirectView {
+            token: new_preview,
+            loading: true,
+            ..DirectView::default()
+        },
+    ));
+
+    assert!(!service.read_is_current(JANE, old_preview));
+    assert!(service.read_is_current(JANE, tab));
+    assert!(service.read_is_current(JANE, new_preview));
+    service.views.clear();
+    assert!(!service.read_is_current(JANE, tab));
+    assert!(service.read_is_current(JANE, new_preview));
+}
+
 fn temp() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("aurora-direct-history-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -137,6 +176,44 @@ fn the_archive_comes_back_as_history_without_touching_unread() {
     let private: Vec<bool> = s.lines.iter().map(|l| l.private_history).collect();
     assert_eq!(private, [true, true, false]);
     assert!(!w.chat_service.view_loading(JANE));
+    clean(&w, &root);
+}
+
+#[test]
+fn complete_archive_deduplicates_offline_ims_on_the_next_login() {
+    let root = temp();
+    let mut rows = Vec::new();
+    {
+        let mut w = world(&root);
+        for i in 0..10 {
+            let text = format!("offline message {i}");
+            let sent = BASE + i * 60;
+            rows.push(row_at(sent, &text, 0));
+            w.on_im(im(&text, true, sent as u32));
+        }
+        w.chat_service_settle();
+        assert!(w.chat_log.settle(Duration::from_secs(10)));
+        assert!(w.chat_log.flush(Duration::from_secs(10)));
+        let path = w.chat_log.file_of("Jane Doe").unwrap();
+        let transcript = std::fs::read_to_string(path).unwrap();
+        for row in &rows {
+            assert!(transcript.contains(&row.message), "offline delivery was logged");
+        }
+        w.chat_service_logout();
+    }
+    rows.push(row_at(BASE + 900, "another archived message", 0));
+    archive(&root, &rows);
+    let mut w = world(&root);
+    w.on_im(im("online now", false, 0));
+    w.chat_service_settle();
+    w.poll_transcripts();
+    w.chat_service_settle();
+    let actual = texts(&w);
+    assert_eq!(actual.len(), 12, "eleven history rows and one live IM");
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(actual[index], (row.message.clone(), Origin::Log));
+    }
+    assert_eq!(actual[11], ("online now".to_owned(), Origin::Live));
     clean(&w, &root);
 }
 
@@ -268,7 +345,7 @@ fn a_provisional_receipt_reconciles_the_same_live_line_after_clock_refinement() 
         is_history: true,
         ..HistoryMessage::default()
     };
-    let stored = stitch::service_message(&row(0, text));
+    let stored = stitch::service_message(&row(0, text), ME, JANE);
     w.chat_service
         .views
         .get_mut(&JANE)
@@ -299,7 +376,7 @@ fn a_provisional_receipt_reconciles_the_same_live_line_after_clock_refinement() 
         "the plaintext was written in the previous minute"
     );
     assert_eq!(texts(&w), [(text.to_owned(), Origin::Live)]);
-    let repeat = stitch::service_message(&row(1, text));
+    let repeat = stitch::service_message(&row(1, text), ME, JANE);
     w.chat_service
         .views
         .get_mut(&JANE)
@@ -891,7 +968,8 @@ fn shared_legacy_folder_stitches_username_transcripts_after_async_placement() {
     w.chat_service_settle();
     let preview = w.chat_service.take_preview(JANE).expect("preview loaded");
     let preview_texts: Vec<&str> = preview.iter().map(|m| m.message.as_str()).collect();
-    assert_eq!(preview_texts, ["from username file", "from the service"]);
+    // The local IM logged after the archive's last row is also history.
+    assert_eq!(preview_texts, ["from username file", "from the service", "hello"]);
     clean(&w, &root);
 }
 
@@ -1159,6 +1237,54 @@ fn a_received_inventory_offer_and_its_service_row_show_once() {
     assert_eq!(again[2], (given, Origin::Log, ChatKind::System));
 }
 
+#[test]
+fn complete_archive_deduplicates_offline_offers_on_the_next_login() {
+    let root = temp();
+    let body = format!("Live music now\r\n{SLURL}");
+    let rows = [
+        row(1, "from the service"),
+        row_at(BASE + 60, "Club Notecard", d::INVENTORY_OFFERED),
+        row_at(BASE + 120, &body, d::LURE_USER),
+    ];
+    {
+        let mut w = world(&root);
+        for (dialog, text, sent) in [
+            (d::INVENTORY_OFFERED, "Club Notecard", BASE + 60),
+            (d::LURE_USER, body.as_str(), BASE + 120),
+        ] {
+            let mut offer = offer_im(dialog, text);
+            offer.offline = true;
+            offer.timestamp = sent as u32;
+            w.on_im(offer);
+        }
+        w.chat_service_settle();
+        assert!(w.chat_log.settle(Duration::from_secs(10)));
+        assert!(w.chat_log.flush(Duration::from_secs(10)));
+        let path = w.chat_log.file_of("Jane Doe").unwrap();
+        let transcript = std::fs::read_to_string(path).unwrap();
+        assert!(transcript.contains("Club Notecard"), "inventory notice was logged");
+        assert!(transcript.contains("Live music now"), "teleport notice was logged");
+        w.chat_service_logout();
+    }
+    archive(&root, &rows);
+    let again = restarted(&root);
+    assert_eq!(again.len(), 3, "one archived message and two offers: {again:?}");
+    assert_eq!(again[0].0, "from the service");
+    let given = aurora_i18n::tr!(
+        "world-mod-gives-you",
+        from = agent_link(JANE),
+        what = crate::world::inventory_offers::item_label("Club Notecard")
+    );
+    let offer = aurora_i18n::tr!(
+        "world-teleport-invites-offer-received",
+        name = agent_link(JANE),
+        message = "Live music now"
+    );
+    let place = aurora_i18n::tr!("world-teleport-invites-place", place = SLURL);
+    assert_eq!(again[1], (given, Origin::Log, ChatKind::System));
+    assert_eq!(again[2], (format!("{offer}\n{place}"), Origin::Log, ChatKind::System));
+}
+
 /// A friendship offer shows only in the notification centre (logging it
 /// to the conversation is #4891's part C): its row is the conversation's
 /// only trace of it, worded as an offer, live and after a restart.
@@ -1264,7 +1390,7 @@ fn the_history_window_reads_offers_as_offers() {
         row_at(BASE + 2, "Busy", AUTO_RESPONSE),
     ]
     .iter()
-    .map(stitch::service_message)
+    .map(|row| stitch::service_message(row, ME, JANE))
     .collect();
     let entries = World::service_entries(&rows, ME, JANE);
     let shown: Vec<(&str, &str)> = entries.iter().map(|e| (e.from.as_str(), e.text.as_str())).collect();
@@ -1298,8 +1424,9 @@ fn an_offer_never_takes_a_typed_line_of_the_same_words() {
     w.on_im(offer_im(d::INVENTORY_OFFERED, "Club Notecard"));
     settle(&mut w);
     let live = lines(&w);
-    // (the offer's own logged notice comes back too: no archive yet, the
-    // transcript is read whole)
+    // The card covers its own logged notice even before the service row
+    // arrives, but not the ordinary IM with the same item name.
+    assert_eq!(live.len(), 2, "{live:?}");
     assert_eq!(live[0], ("Club Notecard".to_owned(), Origin::Log, ChatKind::Im), "{live:?}");
     assert!(
         matches!(live.last(), Some((_, Origin::Live, ChatKind::InventoryOffer(_)))),
