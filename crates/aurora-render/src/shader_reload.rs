@@ -268,6 +268,14 @@ pub struct Failure {
     pub message: String,
 }
 
+impl Failure {
+    /// This build has no source checkout to read. The interface says it in
+    /// the user's language; the other failures are diagnostics.
+    pub fn no_checkout(&self) -> bool {
+        self.place.is_none() && self.message == NO_CHECKOUT
+    }
+}
+
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.place {

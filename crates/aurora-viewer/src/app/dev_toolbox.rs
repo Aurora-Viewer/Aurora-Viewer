@@ -270,7 +270,14 @@ impl App {
                 let files = if changed.is_empty() { "-".to_string() } else { changed.join(", ") };
                 tr!("dev-toolbox-shader-reload-done", files = files, ms = ms)
             }
-            Outcome::Failed(failure) => tr!("dev-toolbox-shader-reload-failed", error = failure.to_string()),
+            Outcome::Failed(failure) => {
+                let error = if failure.no_checkout() {
+                    tr!("dev-toolbox-shader-reload-no-checkout")
+                } else {
+                    failure.to_string()
+                };
+                tr!("dev-toolbox-shader-reload-failed", error = error)
+            }
         };
         self.world.system_message(text);
     }

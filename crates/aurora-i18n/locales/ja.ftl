@@ -4345,6 +4345,7 @@ dev-toolbox-t2 = シェーダーを再読み込み
 dev-toolbox-shader-reload-started = ソースからシェーダーを再読み込みしています…
 dev-toolbox-shader-reload-done = シェーダーを{ $ms }ミリ秒で再読み込みしました。変更：{ $files }
 dev-toolbox-shader-reload-failed = シェーダーの再読み込みに失敗しました。現在のシェーダーを使い続けます：{ $error }
+dev-toolbox-shader-reload-no-checkout = このビルドのソースフォルダーが見つかりません
 dev-toolbox-live = ライブ
 dev-toolbox-see-warnings = 表示してコピー（J3）
 dev-toolbox-no-warning = 起動後に警告はありません
