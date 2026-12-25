@@ -1947,7 +1947,7 @@ impl BuildTool {
     /// drag ends) is not that later step. A later Transform after every stretch
     /// has been undone drops the batch: the simulator has cleared that redo.
     fn note_stretch_transform(&mut self, handle: RegionHandle, updates: &[TransformUpdate], stretch: Option<bool>) {
-        if self.restates_stretch(updates) {
+        if self.restates_stretch(handle, updates) {
             // A restated packet of a drag already open keeps its Later marker
             // alive, so a still handle does not split one edit in two.
             let now = Instant::now();
@@ -1969,7 +1969,7 @@ impl BuildTool {
                     local_id: u.local_id,
                 })
                 .collect();
-            let sent: Vec<StretchSent> = updates.iter().map(StretchSent::from_update).collect();
+            let sent: Vec<StretchSent> = updates.iter().map(|u| StretchSent::from_update(handle, u)).collect();
             self.stretch_sent = sent.clone();
             self.stretch_redo.retain(|step| !shares_prims(step.prims(), &prims));
             self.stretch_stack.push(StretchStep::Stretch { prims, sent });
@@ -1982,7 +1982,7 @@ impl BuildTool {
                 local_id: u.local_id,
             })
             .collect();
-        let sent: Vec<StretchSent> = updates.iter().map(StretchSent::from_update).collect();
+        let sent: Vec<StretchSent> = updates.iter().map(|u| StretchSent::from_update(handle, u)).collect();
         let Some((index, prims)) = self.touched_stretch(handle, updates) else {
             // A move after an undone stretch: the simulator cleared that redo
             // on the moved prims, so the stretch branch they were in is gone.
@@ -2008,11 +2008,13 @@ impl BuildTool {
         }
     }
 
-    fn restates_stretch(&self, updates: &[TransformUpdate]) -> bool {
+    fn restates_stretch(&self, handle: RegionHandle, updates: &[TransformUpdate]) -> bool {
         !self.stretch_sent.is_empty()
-            && updates
-                .iter()
-                .all(|u| self.stretch_sent.iter().any(|sent| sent.local_id == u.local_id && sent.matches(u)))
+            && updates.iter().all(|u| {
+                self.stretch_sent
+                    .iter()
+                    .any(|sent| sent.region == handle && sent.local_id == u.local_id && sent.matches(u))
+            })
     }
 
     /// The newest step about the prims these updates touch, with its prims.
@@ -2111,6 +2113,7 @@ impl BuildTool {
         self.tool_windows.clear();
         self.place.stop();
         self.manip.cancel();
+        self.manip.restore_cancelled(world);
         self.land.cancel();
         self.grab_up();
         self.rect = None;
@@ -3529,6 +3532,7 @@ impl BuildTool {
 
     /// Mouse, drags and land brush, once per frame (before the UI).
     pub fn update(&mut self, world: &mut World, s: &BuildSettings, scene: Option<&Scene>, cursor: (f32, f32), over_ui: bool, mods: Mods) {
+        self.manip.restore_cancelled(world);
         let now = Instant::now();
         let dt = self
             .last_frame
@@ -4580,7 +4584,7 @@ impl StretchStep {
         let prims = self.prims();
         self.sent()
             .iter()
-            .filter_map(|s| prims.iter().find(|k| k.local_id == s.local_id).copied())
+            .filter_map(|s| prims.iter().find(|k| k.region == s.region && k.local_id == s.local_id).copied())
             .collect()
     }
 }
@@ -4600,7 +4604,7 @@ fn split_stretch_step(step: StretchStep, taken: &[ObjKey]) -> (Option<StretchSte
     }
     let sent_for = |sent: &[StretchSent], keys: &[ObjKey]| -> Vec<StretchSent> {
         sent.iter()
-            .filter(|s| keys.iter().any(|k| k.local_id == s.local_id))
+            .filter(|s| keys.iter().any(|k| k.region == s.region && k.local_id == s.local_id))
             .cloned()
             .collect()
     };
@@ -4644,6 +4648,7 @@ fn shares_prims(a: &[ObjKey], b: &[ObjKey]) -> bool {
 /// One prim of a one-axis linkset stretch, as MultipleObjectUpdate sent it.
 #[derive(Clone)]
 struct StretchSent {
+    region: RegionHandle,
     local_id: u32,
     position: Option<Vec3>,
     rotation: Option<Quat>,
@@ -4651,8 +4656,9 @@ struct StretchSent {
 }
 
 impl StretchSent {
-    fn from_update(u: &TransformUpdate) -> Self {
+    fn from_update(region: RegionHandle, u: &TransformUpdate) -> Self {
         Self {
+            region,
             local_id: u.local_id,
             position: u.position,
             rotation: u.rotation,
@@ -4670,8 +4676,10 @@ impl StretchSent {
 /// Tolerance for "the same pose": restating the numbers of the last step
 /// (the Object tab as a drag ends) is not a new edit. The demo simulator
 /// counts on the same values (its `same_placement`).
-pub(crate) const POSE_POS_EPS: f32 = 1e-4;
-pub(crate) const POSE_ROT_EPS: f32 = 1e-3;
+/// Bounds the commit thresholds of `set_transform` (5e-5 m and 1e-4 on a
+/// quaternion component): an edit that goes out is never "the same pose".
+pub(crate) const POSE_POS_EPS: f32 = 5e-5;
+pub(crate) const POSE_ROT_EPS: f32 = 1e-4;
 
 /// How long a later Transform still belongs to the edit its Later marker
 /// covers: the simulator's edit gap (`EDIT_GAP` in demo_sim.rs). Separate

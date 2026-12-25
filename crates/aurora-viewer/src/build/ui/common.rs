@@ -76,7 +76,13 @@ fn wheel_targets(ui: &egui::Ui, r: &egui::Response) -> (bool, bool) {
 /// Text entered in a focused field this pass: typing, paste, cut, Backspace
 /// or Delete (egui-winit sends no Event::Text for the last four).
 fn field_typing(ui: &egui::Ui) -> bool {
-    ui.input(|i| {
+    field_typing_now(ui.ctx())
+}
+
+/// Whether this frame carries a field edit (text, paste, cut, backspace or
+/// delete), read before the fields are drawn.
+pub(super) fn field_typing_now(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
         i.events.iter().any(|e| {
             matches!(
                 e,
@@ -172,6 +178,11 @@ pub(crate) fn note_spinner_keyboard(ui: &egui::Ui, r: &egui::Response) {
 /// from the drag; without this check a click that typed nothing would
 /// swallow the keys and the press would do nothing.
 pub(crate) fn idle_spinner_history(ctx: &egui::Context) -> bool {
+    // A Paste followed by Ctrl+Z in one frame, before the spinners draw:
+    // the field's typing has not been noted yet, and the keys are the field's.
+    if field_typing_now(ctx) {
+        return false;
+    }
     let Some(focused) = ctx.memory(|m| m.focused()) else {
         return false;
     };

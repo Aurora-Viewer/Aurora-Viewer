@@ -18531,7 +18531,9 @@ impl App {
                         self.flush_build();
                     }
                     crate::build::demo::Step::StretchLinksets(on) => {
-                        self.settings.build.stretch_linksets = on;
+                        // The scenario's override is for this run only: held as
+                        // a launch override, the file keeps the user's value.
+                        self.settings.hold_over(|s| s.build.stretch_linksets = on);
                     }
                     crate::build::demo::Step::Link => {
                         self.build.link(&mut self.world);

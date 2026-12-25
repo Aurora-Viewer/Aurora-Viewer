@@ -65,6 +65,15 @@ fn the_viewer_runs_with_the_variables_and_the_file_keeps_the_users_settings() {
 
 /// Every setting there is, changed by a variable: found without a list.
 #[test]
+fn a_demo_override_of_the_linkset_stretch_setting_stays_out_of_the_file() {
+    let mut s = mine();
+    s.hold_over(|s| s.build.stretch_linksets = true);
+    assert!(s.build.stretch_linksets, "the demo runs with the setting on");
+    assert!(!s.to_saved().build.stretch_linksets, "the file keeps the user's value");
+    assert!(!next_launch(&s).build.stretch_linksets);
+}
+
+#[test]
 fn any_setting_a_variable_changes_is_held() {
     let own = document(&mine()).expect("document");
     let all = own.as_object().expect("an object");

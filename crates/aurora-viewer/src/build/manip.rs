@@ -349,6 +349,9 @@ pub struct Manip {
     pub grid_ref: Option<Bounds>,
     pub hover: Option<Part>,
     pub drag: Option<Drag>,
+    /// A cancelled release-only linkset stretch preview whose world pose and
+    /// textures wait to be put back (`restore_cancelled`).
+    cancelled: Option<Drag>,
     arrow_scale: [f32; 3],
     ring_scale: [f32; 5],
     last: Option<Instant>,
@@ -514,8 +517,40 @@ impl Manip {
     }
 
     pub fn cancel(&mut self) {
-        self.drag = None;
+        // A linkset stretch streams nothing before release: the preview in the
+        // world was never sent, so a cancelled drag must put it back.
+        if let Some(d) = self.drag.take()
+            && linkset_stretch(&d)
+            && d.changed
+        {
+            self.cancelled = Some(d);
+        }
         self.hover = None;
+    }
+
+    /// Put back the world pose and textures of a cancelled linkset stretch
+    /// preview (release-only: nothing reached the simulator yet).
+    pub fn restore_cancelled(&mut self, world: &mut World) {
+        let Some(d) = self.cancelled.take() else { return };
+        for m in &d.movers {
+            if let Some(o) = world.objects.get_mut(m.idx) {
+                o.position = match m.parent {
+                    Some((pp, pr)) => pr.inverse() * (m.pos - pp) / m.position_scale,
+                    None => m.pos - m.region_off,
+                };
+                o.rotation = m.rot;
+                o.scale = m.scale;
+                o.render.needs_records = true;
+            }
+            for c in &m.children {
+                if let Some(o) = world.objects.get_mut(c.idx) {
+                    o.position = c.local_pos;
+                    o.scale = c.scale;
+                    o.render.needs_records = true;
+                }
+            }
+        }
+        adjust_textures(world, &d.textures, d.stretch_textures);
     }
 
     fn animate(&mut self, active: Option<Part>) {
@@ -617,6 +652,7 @@ impl Manip {
         cursor: (f32, f32),
         now: Instant,
     ) -> bool {
+        self.restore_cancelled(world);
         if !can_transform_selection(world, sel, linked, mode) {
             return false;
         }
@@ -1708,9 +1744,18 @@ fn apply(world: &mut World, d: &Drag, targets: &[(Vec3, Quat, Vec3)]) {
             // axis that faces the stretch.
             let f = sc / m.scale.max(Vec3::splat(1e-6));
             let uniform = (f.x - f.y).abs() < 1e-6 && (f.y - f.z).abs() < 1e-6;
+            let frame_rot = d.bounds.rotation;
             for c in &m.children {
                 let Some(o) = world.objects.get_mut(c.idx) else { continue };
-                o.position = c.local_pos * f;
+                // A linkset stretch runs along the selection's box axes: a
+                // second selected linkset turned relative to it takes its
+                // children's offsets through the box frame, so the axes not
+                // stretched keep their length.
+                o.position = if linkset_stretch(d) {
+                    linkset_child_offset(m.rot, frame_rot, c.local_pos, d.factor)
+                } else {
+                    c.local_pos * f
+                };
                 // One-axis child sizes are the setting; off, a linkset follows
                 // the root uniformly, as the Legacy Viewer does.
                 let factor = if uniform || !d.stretch_linksets || d.linked {
@@ -1723,6 +1768,14 @@ fn apply(world: &mut World, d: &Drag, targets: &[(Vec3, Quat, Vec3)]) {
             }
         }
     }
+}
+
+/// Offset of a child of a stretched linkset: taken through the selection's
+/// box frame, scaled along its axes, and back into the root's frame. A second
+/// linkset turned relative to the selection's first object then keeps the
+/// axes the stretch does not lengthen.
+fn linkset_child_offset(root_rot: Quat, box_rot: Quat, local_pos: Vec3, factor: Vec3) -> Vec3 {
+    root_rot.inverse() * (box_rot * ((box_rot.inverse() * (root_rot * local_pos)) * factor))
 }
 
 /// Size factors of a child of a stretched linkset: the root's per-axis
@@ -4275,6 +4328,53 @@ mod tests {
                 rp.position,
                 expect_root - mover.region_off
             );
+        }
+    }
+
+    /// A second linkset turned relative to the selection's box takes its
+    /// children's offsets through the box frame: only the stretched box axis
+    /// lengthens, not the root's own local axes.
+    #[test]
+    fn a_turned_linkset_child_offset_follows_the_selection_box_axis() {
+        let rot = Quat::from_rotation_z(30f32.to_radians());
+        let offset = linkset_child_offset(rot, Quat::IDENTITY, Vec3::new(1.0, 0.0, 0.0), Vec3::new(2.0, 1.0, 1.0));
+        let world = rot * offset;
+        let want = Vec3::new(2.0 * 30f32.to_radians().cos(), 30f32.to_radians().sin(), 0.0);
+        assert!(world.abs_diff_eq(want, 1e-5), "world offset {world:?}, want {want:?}");
+    }
+
+    /// Cancelling a linkset stretch drag puts back the preview it wrote: the
+    /// linkset streams nothing before release, so the world was the only place
+    /// the stretch existed.
+    #[test]
+    fn cancelling_a_linkset_stretch_preview_puts_the_linkset_back() {
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.snap = false;
+        settings.stretch_linksets = true;
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+        let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let now = Instant::now();
+        let sel = tool.selection.clone();
+        let before: Vec<_> = [root, child]
+            .iter()
+            .map(|&i| {
+                let o = world.objects.get(i).unwrap();
+                (o.position, o.rotation, o.scale)
+            })
+            .collect();
+        let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
+        let drag = manip.drag.as_ref().unwrap();
+        let targets: Vec<_> = drag.movers.iter().map(|m| scale_target(drag, m)).collect();
+        apply(&mut world, drag, &targets);
+        assert!(world.objects.get(root).unwrap().scale.x > 1.5, "the preview stretched the root");
+        manip.cancel();
+        manip.restore_cancelled(&mut world);
+        for (&idx, &want) in [root, child].iter().zip(&before) {
+            let o = world.objects.get(idx).unwrap();
+            assert!(o.position.abs_diff_eq(want.0, 1e-6), "position {:?} want {:?}", o.position, want.0);
+            assert!(o.rotation.abs_diff_eq(want.1, 1e-6));
+            assert!(o.scale.abs_diff_eq(want.2, 1e-6), "scale {:?} want {:?}", o.scale, want.2);
         }
     }
 

@@ -573,6 +573,10 @@ impl DemoSim {
                 Vec::new()
             }
             BuildCmd::Transform { handle, updates } => {
+                // A one-axis linkset stretch names every prim itself: the
+                // viewer records it as its own step, so the edit closes here
+                // and a later move within EDIT_GAP is a step of its own.
+                let stretch_packet = updates.len() >= 2 && updates.iter().any(|u| u.scale.is_some()) && updates.iter().all(|u| !u.linked);
                 let mut objects = Vec::new();
                 for update in updates {
                     let Some(id) = Self::uuids(world, *handle, &[update.local_id]).first().copied() else {
@@ -605,6 +609,9 @@ impl DemoSim {
                     let mut o = super::replace::demo_update(o);
                     (o.position, o.rotation, o.scale) = after;
                     history.placed = Some((o.position, o.rotation, o.scale));
+                    if stretch_packet {
+                        history.last = None;
+                    }
                     objects.push(o);
                 }
                 let echo = self.object_updates(*handle, objects);
@@ -1469,6 +1476,86 @@ mod tests {
             o.position
         );
         assert!(o.scale.abs_diff_eq(original.2, 1e-5), "{:?}", o.scale);
+    }
+
+    /// A move right after a linkset stretch is a step of its own, matching
+    /// the viewer's stretch step: the first Ctrl+Z restores the stretched
+    /// root, the second the original.
+    #[test]
+    fn a_move_after_a_linkset_stretch_step_is_its_own_undo() {
+        let mut world = world();
+        let (id, local, handle, original) = prim(&world, 99610);
+        let (other_local, other_id) = world
+            .objects
+            .iter()
+            .find(|(_, o)| !o.is_avatar() && o.key.region == handle && o.key.local_id != local)
+            .map(|(_, o)| (o.key.local_id, o.full_id))
+            .unwrap();
+        let mut sim = DemoSim::default();
+        apply(
+            &mut world,
+            &mut sim,
+            BuildCmd::Select {
+                handle,
+                local_ids: vec![local, other_local],
+            },
+        );
+        let stretched = original.2 * 2.0;
+        apply(
+            &mut world,
+            &mut sim,
+            BuildCmd::Transform {
+                handle,
+                updates: vec![
+                    TransformUpdate {
+                        local_id: local,
+                        position: None,
+                        rotation: None,
+                        scale: Some(stretched),
+                        linked: false,
+                        uniform: false,
+                    },
+                    TransformUpdate {
+                        local_id: other_local,
+                        position: None,
+                        rotation: None,
+                        scale: Some(stretched),
+                        linked: false,
+                        uniform: false,
+                    },
+                ],
+            },
+        );
+        apply(
+            &mut world,
+            &mut sim,
+            BuildCmd::Transform {
+                handle,
+                updates: vec![TransformUpdate {
+                    local_id: local,
+                    position: Some(original.0 + Vec3::X),
+                    rotation: None,
+                    scale: None,
+                    linked: true,
+                    uniform: false,
+                }],
+            },
+        );
+        for want in [stretched, original.2] {
+            apply(
+                &mut world,
+                &mut sim,
+                BuildCmd::Undo {
+                    handle,
+                    ids: vec![id],
+                    group_id: Uuid::nil(),
+                },
+            );
+            let o = world.objects.get(world.objects.index_of_uuid(&id).unwrap()).unwrap();
+            assert!(o.scale.abs_diff_eq(want, 1e-5), "root scale {:?} want {want:?}", o.scale);
+        }
+        let o = world.objects.get(world.objects.index_of_uuid(&other_id).unwrap()).unwrap();
+        assert!(o.scale.abs_diff_eq(stretched, 1e-5), "the other prim keeps its stretch");
     }
 
     /// Streaming updates inside EDIT_GAP stay one step: the first Ctrl+Z
