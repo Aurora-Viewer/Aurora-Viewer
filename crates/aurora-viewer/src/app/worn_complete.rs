@@ -384,6 +384,14 @@ impl WornComplete {
         self.starts_again(&[], now);
     }
 
+    /// A border crossing changed what positions are relative to.
+    pub(super) fn shift(&mut self, delta: glam::Vec3) {
+        let eye = self.eye.iter_mut().map(|(at, _)| at);
+        for at in self.spots.iter_mut().map(|(at, _)| at).chain(eye) {
+            *at += delta;
+        }
+    }
+
     /// The regions start their sending again, from where the camera is.
     fn starts_again(&mut self, near: &[Near], now: Instant) {
         self.flow.starts_again(now);
@@ -1096,6 +1104,17 @@ mod tests {
             let log = looks_from(&mut w, x, &other, 4, &mut t, 400);
             let asked = log.iter().find(|(_, c)| matches!(c, Change::Started { .. })).map(|(s, _)| s + 17);
             assert_eq!(asked, Some(next), "{x} m from there");
+        }
+        // (a border crossed meanwhile: what positions are relative to moved)
+        for (x, next) in [(256.0, 317), (0.0, 28)] {
+            let (mut w, mut t) = (WornComplete::default(), Instant::now());
+            looks(&mut w, &[near(1, 7, 0..1)], 4, &mut t, 11);
+            looks(&mut w, &[near(1, 7, 0..0)], 4, &mut t, 6);
+            w.shift(glam::Vec3::X * 256.0);
+            assert_eq!(w.eye.map(|(at, _)| at), Some(glam::Vec3::X * 256.0));
+            let log = looks_from(&mut w, x, &other, 4, &mut t, 400);
+            let asked = log.iter().find(|(_, c)| matches!(c, Change::Started { .. })).map(|(s, _)| s + 17);
+            assert_eq!(asked, Some(next), "{x} m across the border");
         }
         let (mut w, t) = (WornComplete::default(), Instant::now());
         for s in 0..60 {
