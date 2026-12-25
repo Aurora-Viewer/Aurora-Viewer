@@ -408,19 +408,67 @@ pub enum JobResult {
     Done,
 }
 
-/// Start of a thread of this pool or of pnj2k's shared pool (`aurora-j2k-*`):
-/// below normal priority, and off the cores kept for the frame
-/// (sys_probe/cores.rs).
+/// Start of a thread that works beside the frame, for later (saves, writes, housekeeping): below
+/// normal priority, and off the cores kept for the frame (sys_probe/cores.rs).
 pub(crate) fn background_pool_thread() {
     below_normal_priority();
     crate::sys_probe::cores::register_background_thread();
 }
 
-/// Background jobs give way to the frame: while decodes keep every core
-/// busy (arrival in a region), the main thread, the workers that help it
-/// (frame_par.rs) and the encoder threads would otherwise wait for a core
-/// behind them (frames of 2.4 ms stretched to 5–8 ms in AURORA_DEMO_STREAM).
-/// Idle cores still go to the jobs, so loading is not slower.
+/// The most workers that are at normal priority: PCs of up to twelve logical processors.
+const FEW: usize = 10;
+
+/// Start of a worker of the pool, which makes what the scene waits for (textures, meshes, poses).
+/// Where there are only a few `workers`, on Windows, they are at normal priority, level with the
+/// other programs and one step behind the frame's threads (frame_priority.rs). One step below
+/// normal, as they all were before those were raised, two of them only had what the whole PC left:
+/// on two cores that other programs kept busy each waited for a processor nearly half of the time,
+/// its texture half made. On four logical processors, two of them taken by other programs, half of
+/// the demo's arrival is there after 4.5 s instead of 7.5, all of it after 8.8 instead of 11.7, and
+/// the frames are as short (2026-12-25).
+///
+/// What a frame waits for must not be at normal priority then: it would wait for a processor behind
+/// them. The sea's maps were (water_fft.rs, `OceanThreads`): one frame in ten took 27 ms or more.
+///
+/// Many of them stay below normal: they would fill the PC, and the threads of the card's driver,
+/// which are at normal priority, would wait for a processor behind them (one time in a hundred
+/// 14 ms late beside 22 workers on a busy PC, instead of 0.5; beside 6 or 10, 0.5 as before).
+/// What has to be on time among our own threads is one step above (the voice, `main.rs`): a
+/// thread at normal priority that wakes up by itself every 10 ms is then 7 ms late.
+fn worker_thread(workers: usize) {
+    if !beside_the_others(workers) {
+        below_normal_priority();
+    }
+    crate::sys_probe::cores::register_background_thread();
+}
+
+/// Start of a thread of pnj2k's shared pool (`aurora-j2k-*`): with the priority of the workers,
+/// who wait for what they gave it of a texture.
+fn codec_thread() {
+    worker_thread(workers_of(std::thread::available_parallelism().map_or(4, |n| n.get())));
+}
+
+/// The workers of the pool on a PC of so many logical processors: the frame keeps two.
+fn workers_of(processors: usize) -> usize {
+    processors.saturating_sub(2).max(1)
+}
+
+/// Never where the frame's threads are at normal priority themselves
+/// (`AURORA_FRAME_PRIORITY=normal`, Linux). `AURORA_JOBS_PRIORITY=normal` or `below` to compare.
+fn beside_the_others(workers: usize) -> bool {
+    static ASKED: std::sync::LazyLock<Option<bool>> = std::sync::LazyLock::new(|| {
+        let asked = std::env::var("AURORA_JOBS_PRIORITY").ok()?;
+        match asked.trim() {
+            "normal" => Some(true),
+            "below" => Some(false),
+            _ => None,
+        }
+    });
+    cfg!(windows) && aurora_render::frame_priority::raised() && ASKED.unwrap_or(workers <= FEW)
+}
+
+/// What nobody waits for gives way to the frame, to the workers and to the other programs.
+/// Idle cores still go to it.
 pub(crate) fn below_normal_priority() {
     #[cfg(windows)]
     {
@@ -436,8 +484,8 @@ pub(crate) fn below_normal_priority() {
     // the cores by weight rather than by strict priority as Windows does
     // (a step of nice is ~1.25× less weight). +10 over the nice the thread
     // was created with leaves it about a tenth of a frame thread's weight
-    // (110 / 1024), near Windows' "frame first" without starving the
-    // decodes (the AURORA_DEMO_STREAM arrival loads in the same time).
+    // (110 / 1024): "frame first", without starving the decodes (the
+    // AURORA_DEMO_STREAM arrival loads in the same time).
     // Lowering needs no privilege, unlike the frame's raise, which Linux
     // leaves out (frame_priority.rs). With the default autogroups the nice
     // value only weighs threads of the same session: the jobs give way to
@@ -494,9 +542,8 @@ impl JobResult {
 
 #[cfg(test)]
 thread_local! {
-    /// Tests: `execute` runs its work on the calling thread. The pool's
-    /// threads run below normal priority, and on a loaded CI runner a UI
-    /// test could wait more than 5 s for its preview job.
+    /// Tests: `execute` runs its work on the calling thread: on a loaded CI
+    /// runner a UI test could wait more than 5 s for its preview job.
     static EXECUTE_INLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -624,7 +671,7 @@ impl LargeMeshWorker {
             .num_threads(1)
             .thread_name(|_| LARGE_MESH_THREAD.into())
             .start_handler(move |_| {
-                background_pool_thread();
+                worker_thread(1);
                 MESH_POOL.set(Some(state.clone()));
             })
             .panic_handler(job_stopped)
@@ -679,7 +726,7 @@ impl TextureWorker {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(1)
             .thread_name(|_| "aurora-texture".into())
-            .start_handler(|_| background_pool_thread())
+            .start_handler(|_| worker_thread(1))
             .panic_handler(job_stopped)
             .build()
             .inspect_err(|e| log::warn!("texture worker: {e}; using the shared pool"))
@@ -815,13 +862,14 @@ impl Jobs {
         let fallback = mesh_pool.clone();
         // pnj2k's shared pool (aurora-assets j2k/pool.rs) gives way to the
         // frame as this one does
-        aurora_assets::j2k::set_pool_thread_start(background_pool_thread);
+        aurora_assets::j2k::set_pool_thread_start(codec_thread);
+        let workers = workers_of(threads);
         // (without a panic handler, rayon ends the process when a job panics)
         let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads.saturating_sub(2).max(1))
+            .num_threads(workers)
             .thread_name(|i| format!("aurora-jobs-{i}"))
             .start_handler(move |_| {
-                background_pool_thread();
+                worker_thread(workers);
                 MESH_POOL.set(Some(mesh_pool.clone()));
             })
             .panic_handler(job_stopped)
@@ -1839,6 +1887,44 @@ pub(super) fn mesh_job_faces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The priority of the thread that calls this.
+    #[cfg(windows)]
+    fn priority() -> i32 {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+        // SAFETY: the calling thread's pseudo-handle is always valid for it.
+        unsafe { GetThreadPriority(GetCurrentThread()) }
+    }
+
+    /// What the scene waits for is made level with the other programs where a few workers make it,
+    /// behind them where there are many; what nobody waits for is always behind.
+    #[test]
+    #[cfg(windows)]
+    fn a_few_workers_are_level_with_the_other_programs() {
+        use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
+        let of_a_job = |processors| {
+            let (jobs, _results) = Jobs::with_parallelism(processors);
+            let (tell, told) = std::sync::mpsc::channel();
+            jobs.run(move || tell.send(priority()).expect("the test waits"));
+            told.recv().expect("a job runs")
+        };
+        for few in [2, 4, FEW + 2] {
+            assert_eq!(of_a_job(few), THREAD_PRIORITY_NORMAL, "{few} processors");
+        }
+        for many in [FEW + 3, 24] {
+            assert_eq!(of_a_job(many), THREAD_PRIORITY_BELOW_NORMAL, "{many} processors");
+        }
+        let texture = TextureWorker::new().expect("a thread");
+        assert_eq!(texture.pool.install(priority), THREAD_PRIORITY_NORMAL);
+        let (jobs, _results) = Jobs::with_parallelism(4);
+        let large = LargeMeshWorker::new(&jobs).expect("a thread");
+        assert_eq!(large.pool.install(priority), THREAD_PRIORITY_NORMAL);
+        let aside = std::thread::spawn(|| {
+            background_pool_thread();
+            priority()
+        });
+        assert_eq!(aside.join().expect("no panic"), THREAD_PRIORITY_BELOW_NORMAL);
+    }
 
     #[test]
     fn streamed_faces_reuse_only_scratch_and_keep_the_draw_and_skin_order() {

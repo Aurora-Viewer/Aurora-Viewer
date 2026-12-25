@@ -1576,6 +1576,23 @@ impl Drop for Scope {
     }
 }
 
+/// What the main thread does between two frames (the `between` lap), in named
+/// steps ([`step`]): a slow frame's line then says where it waited.
+#[derive(Default)]
+pub struct Loop(Option<Instant>);
+
+impl Loop {
+    /// A frame is over: what follows stands before the next one.
+    pub fn start(&mut self) {
+        self.0 = collecting().then(Instant::now);
+    }
+
+    /// The part `name` ends here, and another begins.
+    pub fn turn(&mut self, name: &'static str) {
+        self.0 = self.0.map(|started| step(name, started));
+    }
+}
+
 fn add_step(steps: &mut Vec<(&'static str, f32)>, name: &'static str, ms: f32) {
     match steps.iter_mut().find(|(n, _)| *n == name) {
         Some((_, total)) => *total += ms,

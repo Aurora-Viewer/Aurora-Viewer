@@ -1820,8 +1820,10 @@ impl MeshStreamer {
 
     pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, rig: &Arc<super::anim::Rig>) {
         self.submit_saves(jobs);
-        let room = admission::room(jobs.workers(), jobs.pending(), self.parsing + self.builds);
+        let under_way = self.parsing + self.builds;
+        let room = self.admission.depth.room(jobs.workers(), jobs.pending(), under_way);
         self.update_with_room(jobs, fetcher, viewer_asset, rig, room);
+        self.admission.depth.started(self.parsing + self.builds);
     }
 
     fn update_with_room(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, rig: &Arc<super::anim::Rig>, room: usize) {
