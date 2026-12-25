@@ -1307,11 +1307,32 @@ fn load_mixed(
     // before it leave
     let base = budget.after_rows(&[]);
     let mut entries = load_paths_within(paths, choice, options, sound_limit, prefs, local, filters, budget);
+    let mut roots = HashSet::new();
     for folder in &folders {
-        let more = load_folder_within(folder, prefs, options, sound_limit, base.after_rows(&entries));
+        let mut more = load_folder_within(folder, prefs, options, sound_limit, base.after_rows(&entries));
+        unique_root(&mut more, &mut roots);
         entries.extend(more);
     }
     entries
+}
+
+/// Two dropped folders of the same name (`a/Textures`, `b/Textures`) are
+/// two roots: the later one is renamed `Textures (2)`, so each keeps its own
+/// inventory folder and rename control instead of sharing one.
+fn unique_root(rows: &mut [Entry], roots: &mut HashSet<String>) {
+    let Some(name) = rows.iter().find_map(|entry| entry.source_folders.first().cloned()) else {
+        return;
+    };
+    let unique = (1..)
+        .map(|n| if n == 1 { name.clone() } else { format!("{name} ({n})") })
+        .find(|candidate| !roots.contains(candidate))
+        .unwrap_or_else(|| name.clone());
+    if unique != name {
+        for entry in rows.iter_mut().filter(|entry| entry.source_folders.first() == Some(&name)) {
+            entry.source_folders[0].clone_from(&unique);
+        }
+    }
+    roots.insert(unique);
 }
 
 /// do_bulk_upload / LLMaterialEditor::loadMaterial: accept all materials in
@@ -1737,6 +1758,31 @@ mod tests {
         let inner = entries.iter().find(|e| e.path == folder.join("inner.wav")).expect("folder file");
         assert!(matches!(inner.source, Some(Source::Sound(_))));
         assert_eq!(inner.source_folders, ["dropped-folder"]);
+    }
+
+    #[test]
+    fn dropped_folders_of_the_same_name_keep_their_own_roots() {
+        let files = Files::new();
+        let mut paths = Vec::new();
+        for parent in ["a", "b"] {
+            let folder = files.0.join(parent).join("Textures");
+            std::fs::create_dir_all(&folder).expect("folder");
+            std::fs::copy(files.0.join("texture-demo.png"), folder.join("inner.png")).expect("copy");
+            paths.push(folder);
+        }
+        let prefs = Preferences::default();
+        let entries = load_mixed(
+            paths,
+            Choice::Bulk,
+            Default::default(),
+            30,
+            &prefs,
+            false,
+            [true; 5],
+            Budget::default(),
+        );
+        let roots: Vec<_> = entries.iter().map(|entry| entry.source_folders[0].as_str()).collect();
+        assert_eq!(roots, ["Textures", "Textures (2)"]);
     }
 
     #[test]

@@ -760,9 +760,10 @@ fn the_window_upload_takes_its_unreadable_rows_a_quick_import_none() {
     f.imports.start_confirmed(&f.world, &f.inventory, &f.prefs, &f.prices);
     assert!(f.imports.busy(), "the window's upload starts");
     assert_eq!(f.imports.left_out, [broken_id]);
-    // a quick import's upload records none
+    // a quick import's upload records none, even a row its own kind accepts
     let mut f = fixture(10);
-    let broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    let mut broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    broken.load_choice = Some(Choice::Texture);
     f.imports.entries.push(broken);
     f.pick(Choice::Texture, vec![texture("b.png", 16)]);
     f.answer(Answer::Upload(None));
@@ -801,6 +802,27 @@ fn a_reload_that_fails_after_the_upload_keeps_its_row() {
     f.frame();
     let row = f.imports.entries.iter().find(|entry| entry.id == broken_id).expect("kept");
     assert!(matches!(row.status, Status::Error(_)));
+}
+
+#[test]
+fn a_row_being_reloaded_does_not_hold_back_the_retirement() {
+    let mut f = fixture(10);
+    f.imports.choice = Choice::Bulk;
+    let broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    let broken_id = broken.id;
+    let mut reloading = Entry::new("again.png".into(), Err("unreadable".into()), Default::default());
+    // Reload pressed: `load_again` marks the row Preparing while it reads
+    reloading.reloading = true;
+    reloading.status = Status::Preparing;
+    let reloading_id = reloading.id;
+    let uploaded = texture("a.png", 16);
+    f.imports.entries = vec![uploaded, broken, reloading];
+    f.imports.left_out = vec![broken_id];
+    f.imports.entries[0].status = Status::Done(Uuid::new_v4());
+    f.frame();
+    f.frame();
+    let ids: Vec<_> = f.imports.entries.iter().map(|entry| entry.id).collect();
+    assert_eq!(ids, [reloading_id], "the left-out row goes, the reloading one stays");
 }
 
 #[test]

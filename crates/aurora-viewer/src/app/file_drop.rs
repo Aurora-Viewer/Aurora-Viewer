@@ -62,7 +62,7 @@ impl App {
                                 .size(20.0)
                                 .color(p.ink),
                         );
-                        ui.label(egui::RichText::new(aurora_i18n::tr!("import-drop-detail")).color(p.muted));
+                        ui.label(egui::RichText::new(aurora_i18n::tr!("import-drop-detail", count = count)).color(p.muted));
                     });
                 });
             });
