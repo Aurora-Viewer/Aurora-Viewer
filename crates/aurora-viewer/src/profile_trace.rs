@@ -4860,7 +4860,14 @@ mod tests {
         };
         rec.record_gpu(&stats(3), t0 + Duration::from_millis(30));
         // prune with packet 3 at the front: nothing aged out
-        rec.record_main(t0 + Duration::from_secs(1), &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.record_main(
+            t0 + Duration::from_secs(1),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
         rec.record_gpu(&stats(2), t0 + Duration::from_millis(20));
         let keys: Vec<(u64, u64)> = rec.gpus.iter().map(|g| (g.generation, g.index)).collect();
         assert!(keys.contains(&(0, 3)), "the newer readback is recorded: {keys:?}");

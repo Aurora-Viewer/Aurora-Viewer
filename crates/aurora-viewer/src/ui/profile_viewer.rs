@@ -4798,63 +4798,75 @@ impl ProfileWindowApp {
         let ui_ms = frame_start.elapsed().as_millis();
         let primitives = context.tessellate(output.shapes, output.pixels_per_point);
         let tess_ms = frame_start.elapsed().as_millis();
-        if self.gpu.is_some() {
-            let presented = self.render_gpu(size, &primitives, output.pixels_per_point, &output.textures_delta)?;
-            if !presented {
-                // the surface was reconfigured under a skipped
-                // frame: redraw at once, so recovery does not
-                // depend on the next input event
-                window.request_redraw();
-            }
-            self.frames += 1;
-        } else {
-            let surface = self.surface.as_mut().ok_or_else(|| anyhow::anyhow!("missing profile surface"))?;
-            surface.resize(width, height).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let mut buffer = surface.buffer_mut().map_err(|e| anyhow::anyhow!("{e}"))?;
-            self.painter.paint(
-                &mut buffer,
-                [size.width as usize, size.height as usize],
-                &primitives,
-                &output.textures_delta,
-                output.pixels_per_point,
-                self.palette.panel,
-            );
-            self.frames += 1;
-            // `AURORA_PROFILE_WINDOW_CAPTURE=<file.png>`: a screenshot
-            // of this window alone, for the hosted path's own checks
-            // (the in-viewer capture keeps the floater's). The frame
-            // it lands on is `AURORA_PROFILE_WINDOW_CAPTURE_FRAMES`
-            // (default 3), later ones letting a snapshot fetch land.
-            // A capture forces this CPU path (see `resumed`).
-            let capture_frame: u32 = std::env::var("AURORA_PROFILE_WINDOW_CAPTURE_FRAMES")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(3)
-                .max(1);
-            if self.frames == capture_frame
-                && let Some(path) = std::env::var_os("AURORA_PROFILE_WINDOW_CAPTURE")
-            {
-                let rgba: Vec<_> = buffer
-                    .iter()
-                    .flat_map(|p| [(*p >> 16) as u8, (*p >> 8) as u8, *p as u8, 255])
-                    .collect();
-                image::save_buffer(path, &rgba, size.width, size.height, image::ColorType::Rgba8)?;
-                log::info!("profile viewer window captured");
-                if std::env::var_os("AURORA_PROFILE_WINDOW_CAPTURE_EXIT").is_some() {
-                    // a capture-and-exit is the test asking us to
-                    // leave, not a failure: report it as a close
-                    self.deliberate_close = true;
-                    event_loop.exit();
+        let painted: anyhow::Result<()> = if self.gpu.is_some() {
+            match self.render_gpu(size, &primitives, output.pixels_per_point, &output.textures_delta) {
+                Ok(presented) => {
+                    if !presented {
+                        // the surface was reconfigured under a skipped
+                        // frame: redraw at once, so recovery does not
+                        // depend on the next input event
+                        window.request_redraw();
+                    }
+                    self.frames += 1;
+                    Ok(())
                 }
+                Err(e) => Err(e),
             }
-            buffer.present().map_err(|e| anyhow::anyhow!("{e}"))?;
-        }
+        } else {
+            // an error here (surface, buffer, capture or present) must
+            // still leave through the `clear` below, before its `?`
+            (|| -> anyhow::Result<()> {
+                let surface = self.surface.as_mut().ok_or_else(|| anyhow::anyhow!("missing profile surface"))?;
+                surface.resize(width, height).map_err(|e| anyhow::anyhow!("{e}"))?;
+                let mut buffer = surface.buffer_mut().map_err(|e| anyhow::anyhow!("{e}"))?;
+                self.painter.paint(
+                    &mut buffer,
+                    [size.width as usize, size.height as usize],
+                    &primitives,
+                    &output.textures_delta,
+                    output.pixels_per_point,
+                    self.palette.panel,
+                );
+                self.frames += 1;
+                // `AURORA_PROFILE_WINDOW_CAPTURE=<file.png>`: a screenshot
+                // of this window alone, for the hosted path's own checks
+                // (the in-viewer capture keeps the floater's). The frame
+                // it lands on is `AURORA_PROFILE_WINDOW_CAPTURE_FRAMES`
+                // (default 3), later ones letting a snapshot fetch land.
+                // A capture forces this CPU path (see `resumed`).
+                let capture_frame: u32 = std::env::var("AURORA_PROFILE_WINDOW_CAPTURE_FRAMES")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(3)
+                    .max(1);
+                if self.frames == capture_frame
+                    && let Some(path) = std::env::var_os("AURORA_PROFILE_WINDOW_CAPTURE")
+                {
+                    let rgba: Vec<_> = buffer
+                        .iter()
+                        .flat_map(|p| [(*p >> 16) as u8, (*p >> 8) as u8, *p as u8, 255])
+                        .collect();
+                    image::save_buffer(path, &rgba, size.width, size.height, image::ColorType::Rgba8)?;
+                    log::info!("profile viewer window captured");
+                    if std::env::var_os("AURORA_PROFILE_WINDOW_CAPTURE_EXIT").is_some() {
+                        // a capture-and-exit is the test asking us to
+                        // leave, not a failure: report it as a close
+                        self.deliberate_close = true;
+                        event_loop.exit();
+                    }
+                }
+                buffer.present().map_err(|e| anyhow::anyhow!("{e}"))?;
+                Ok(())
+            })()
+        };
         // both painters borrowed the delta (applied above, frees
         // included on every path): clear it in place, or dropping
         // the output with a nonempty delta asserts in debug
         // epaint builds when the font atlas first installs (and an
-        // assignment would drop the old, nonempty delta first)
+        // assignment would drop the old, nonempty delta first). Done
+        // before `painted` is checked, so an error path clears it too.
         output.textures_delta.clear();
+        painted?;
         // name a frame that felt slow, so lag reports arrive with
         // numbers instead of impressions
         let total_ms = frame_start.elapsed().as_millis();

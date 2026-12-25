@@ -11317,7 +11317,14 @@ mod script_dialog_tests {
         let sims = [(main_addr, Sim::new(main_addr, 10))].into();
         let mut session = test_session(&sh, sock, sims, main_addr);
         received.try_iter().for_each(drop);
-        session.switch_region(20, Some(Ipv4Addr::LOCALHOST), dest.port(), "http://127.0.0.1:9/seed".into(), (256, 256), false);
+        session.switch_region(
+            20,
+            Some(Ipv4Addr::LOCALHOST),
+            dest.port(),
+            "http://127.0.0.1:9/seed".into(),
+            (256, 256),
+            false,
+        );
         assert_eq!(session.main, Some(dest));
         assert!(
             received.try_iter().any(|(_, event)| matches!(
