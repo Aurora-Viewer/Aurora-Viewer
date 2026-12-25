@@ -42,8 +42,8 @@ pub(crate) struct TornMenus {
     windows: Vec<Torn>,
 }
 
-/// One torn-off sub-menu: its path of labels, its window id, the width of
-/// its body (the menu it came from, widened to its widest entry) at the
+/// One torn-off sub-menu: its path of labels, its window id, its width
+/// (the menu it came from, widened until its widest entry fits) at the
 /// windows' scale, shown at the bars' (`bar_scale`).
 struct Torn {
     path: Vec<String>,
@@ -91,12 +91,39 @@ fn window_pos(row: Rect, scale: f32) -> Pos2 {
     row.min - body_offset(scale)
 }
 
-/// The width a window's body takes when its entries, `drawn` wide, do not
-/// fit in its `room` (a label longer than the menu it came from, a demo's
-/// guess); `None` when they fit. The rows fill the room they are given, so
-/// the window only ever widens to its widest entry.
+/// How much wider a window gets when its entries, `drawn` wide, do not fit
+/// in its body's `room` (its margins, a longer label than the menu it came
+/// from had, a demo's guess); `None` when they fit. The rows fill the room
+/// they are given, so the window only ever widens to its widest entry. What
+/// is missing, never the entries' own width: a floater's width counts its
+/// margins, and a window as wide as its entries never had the room for them.
 fn widen(room: f32, drawn: f32) -> Option<f32> {
-    (drawn > room + 0.5).then(|| drawn.ceil())
+    (drawn > room + 0.5).then(|| (drawn - room).ceil())
+}
+
+/// Draw the window of `w`, its entries by `entries` (whether its sub-menu
+/// was found); whether it stays open.
+fn window(ctx: &egui::Context, p: &Palette, w: &mut Torn, scale: f32, entries: &mut dyn FnMut(&mut egui::Ui, &[String]) -> bool) -> bool {
+    let mut open = true;
+    let mut found = true;
+    let mut missing = None;
+    let title = w.path.last().cloned().unwrap_or_default();
+    widgets::Floater::new(&w.id, title, Pos2::new(200.0, 120.0), Vec2::new(w.width * scale, 120.0))
+        .auto_height()
+        .no_minimize()
+        .scale(scale)
+        // its sub-menus open beside it, in the viewer's window
+        .stays_inside()
+        .show(ctx, p, &mut open, |ui| {
+            let room = ui.available_width();
+            let drawn = ui.scope(|ui| entries(ui, &w.path));
+            found = drawn.inner;
+            missing = widen(room, drawn.response.rect.width());
+        });
+    if let Some(missing) = missing {
+        w.width += missing / scale;
+    }
+    open && found
 }
 
 /// Take the tear-off row clicked this frame, then draw the torn-off
@@ -111,26 +138,9 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, menus: &mut TornMenus, tool
         widgets::move_floater(ctx, &id, window_pos(request.rect, scale));
     }
     menus.windows.retain_mut(|w| {
-        let mut open = true;
-        let mut found = true;
-        let mut wider = None;
-        let title = w.path.last().cloned().unwrap_or_default();
-        widgets::Floater::new(&w.id, title, Pos2::new(200.0, 120.0), Vec2::new(w.width * scale, 120.0))
-            .auto_height()
-            .no_minimize()
-            .scale(scale)
-            // its sub-menus open beside it, in the viewer's window
-            .stays_inside()
-            .show(ctx, p, &mut open, |ui| {
-                let room = ui.available_width();
-                let drawn = ui.scope(|ui| menu::scoped(ui, p, &w.path, |ui| commands::show(ui, p, toolbar, settings, "")));
-                found = drawn.inner;
-                wider = widen(room, drawn.response.rect.width());
-            });
-        if let Some(width) = wider {
-            w.width = width / scale;
-        }
-        open && found
+        window(ctx, p, w, scale, &mut |ui, path| {
+            menu::scoped(ui, p, path, |ui| commands::show(ui, p, toolbar, settings, ""))
+        })
     });
     menu::set_torn(ctx, menus.paths());
 }
@@ -218,7 +228,38 @@ mod tests {
     fn a_window_widens_to_its_widest_entry_only() {
         assert_eq!(widen(200.0, 200.0), None);
         assert_eq!(widen(200.0, 200.3), None);
-        assert_eq!(widen(200.0, 263.4), Some(264.0));
+        assert_eq!(widen(200.0, 263.4), Some(64.0));
+    }
+
+    /// The window settles with the room its widest entry needs, whatever
+    /// its margins take: its rows then share one right edge.
+    #[test]
+    fn a_window_settles_with_room_for_its_widest_entry() {
+        let p = crate::theme::Theme::default().palette();
+        for scale in [1.0, 1.5] {
+            let ctx = egui::Context::default();
+            let mut menus = TornMenus::default();
+            menus.toggle(path(&["World"]), row(), scale);
+            let input = || egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                ..Default::default()
+            };
+            let entry = 246.0 * scale;
+            let (mut room, mut width) = (0.0, 0.0);
+            for _ in 0..8 {
+                width = menus.windows[0].width;
+                let _output = crate::ui::login::test_output(ctx.run_ui(input(), |ui| {
+                    assert!(window(ui.ctx(), &p, &mut menus.windows[0], scale, &mut |ui, _| {
+                        room = ui.available_width();
+                        ui.allocate_exact_size(Vec2::new(entry.max(room), 22.0), egui::Sense::hover());
+                        true
+                    }));
+                }));
+            }
+            assert!(room + 0.5 >= entry, "{room} for an entry of {entry} at {scale}");
+            assert!(room < entry + 4.0, "{room} is too wide for {entry} at {scale}");
+            assert_eq!(menus.windows[0].width, width, "still widening at {scale}");
+        }
     }
 
     #[test]
