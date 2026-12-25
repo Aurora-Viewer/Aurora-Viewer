@@ -492,3 +492,71 @@ fn a_menu_without_a_search_keeps_the_place_egui_gives_it() {
     let menu = shots(case, "", None)[99].menu;
     assert!(menu.top() >= case.button().bottom(), "{menu:?} {:?}", case.button());
 }
+
+/// The search field keeps the keyboard while the menu starts to scroll, and
+/// while its results come and go: letters typed one at a time all arrive.
+#[test]
+fn a_menu_that_scrolls_keeps_the_keyboard_in_its_search() {
+    let mut wrongs = Vec::new();
+    for height in [900.0, 260.0] {
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        frames.screen_size = Vec2::new(900.0, height);
+        let ctx = frames.ctx.clone();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let button = Rect::from_min_size(Pos2::new(EDGE, EDGE), Vec2::splat(SIDE));
+        let mut popup = Id::NULL;
+        let text = |t: &str| vec![egui::Event::Text(t.to_owned())];
+        let back = |pressed| egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let press = |pressed| egui::Event::PointerButton {
+            pos: button.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut typed = Vec::new();
+        let mut scrolled = false;
+        for frame in 0..90 {
+            let events = match frame {
+                4 => vec![egui::Event::PointerMoved(button.center())],
+                5 => vec![press(true)],
+                6 => vec![press(false)],
+                20 => text("e"),
+                30 => text("n"),
+                40 | 50 => vec![back(true), back(false)],
+                60 => text("t"),
+                _ => Vec::new(),
+            };
+            frames.run(events, |ui| {
+                let resp = ui.interact(button, Id::unique("search keyboard button"), Sense::click());
+                popup = Popup::default_response_id(&resp);
+                let place = Some((RectAlign::BOTTOM_START, 10.0));
+                dropdown_placed(&resp, &p, PopupCloseBehavior::CloseOnClickOutside, place, |ui| {
+                    searchable(ui, &p, |ui| {
+                        for i in 0..16 {
+                            item(ui, &p, "copy", &format!("Entry {i}"));
+                        }
+                    });
+                });
+            });
+            if frame == 19 {
+                scrolled = ctx.data(|d| d.get_temp::<(u64, ScrollParts)>(scroll_parts_id())).is_some();
+            }
+            if matches!(frame, 25 | 35 | 45 | 55 | 65) {
+                let state = ctx.data(|d| d.get_temp::<SearchState>(popup.with("aurora_menu_search")));
+                typed.push(state.map_or_else(|| "(closed)".to_owned(), |s| s.query));
+            }
+        }
+        assert_eq!(scrolled, height < 500.0, "{height}: only the menu of the short window scrolls");
+        if typed != ["e", "en", "e", "", "t"] {
+            wrongs.push(format!("height {height}: {typed:?}"));
+        }
+    }
+    assert!(wrongs.is_empty(), "{}", wrongs.join("\n"));
+}
