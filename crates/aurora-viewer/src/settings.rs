@@ -2439,8 +2439,14 @@ pub struct Settings {
     pub rt_shadow_lamps: u8,
     /// The traced indirect light's global illumination probes (aurora-render
     /// `RtTuning::probes`): more bounces, and no sky's light in a closed
-    /// room. On by default; read only with the traced indirect light.
+    /// room with `rt_gi_sky_shut`. On by default; read only with the traced
+    /// indirect light.
     pub rt_gi_probes: bool,
+    /// The sky's ambient light is shut out of the places the probes find
+    /// closed (aurora-render `RtTuning::sky_shut`). Off by default: a place
+    /// keeps the ambient it has without ray tracing, as the Second Life
+    /// viewer lights it; read only with the probes.
+    pub rt_gi_sky_shut: bool,
     /// The ray tracing quality, 0 Low, 1 Medium, 2 High (`RT_QUALITY_HIGH`,
     /// the default and Deluxe (RT)'s image): every traced effect stays on,
     /// traced with fewer samples, at a coarser grid for the indirect light
@@ -3610,6 +3616,7 @@ impl Default for Settings {
             deluxe_rt_warned: false,
             rt_sun_softness: RT_SOFTNESS,
             rt_gi_probes: true,
+            rt_gi_sky_shut: false,
             rt_lamp_softness: RT_SOFTNESS,
             rt_shadow_lamps: RT_SHADOW_LAMPS_MAX,
             rt_quality: RT_QUALITY_HIGH,
@@ -5210,6 +5217,7 @@ impl Settings {
             lamp_softness: self.rt_lamp_softness.clamp(0.0, RT_SOFTNESS_MAX),
             projectors: self.projector_shadows,
             probes: self.rt_gi_probes,
+            sky_shut: aurora_render::RtTuning::sky_shut_from_env().unwrap_or(self.rt_gi_sky_shut),
             ..aurora_render::RtTuning::default()
         };
         let gi = aurora_render::RtTuning::gi_quality_from_env().unwrap_or(usize::from(level));
@@ -6082,6 +6090,18 @@ mod tests {
         assert!(old.rt_gi_probes);
         let off: Settings = serde_json::from_str(r#"{"rt_gi_probes":false}"#).expect("preferences");
         assert!(!off.render_settings().rt_tuning.probes);
+    }
+
+    #[test]
+    fn the_skys_ambient_stays_indoors_by_default_and_a_saved_choice_reaches_the_renderer() {
+        use super::Settings;
+        assert!(!Settings::default().rt_gi_sky_shut);
+        assert!(!Settings::default().render_settings().rt_tuning.sky_shut);
+        // preferences saved before the setting existed
+        let old: Settings = serde_json::from_str("{}").expect("older preferences");
+        assert!(!old.rt_gi_sky_shut);
+        let shut: Settings = serde_json::from_str(r#"{"rt_gi_sky_shut":true}"#).expect("preferences");
+        assert!(shut.render_settings().rt_tuning.sky_shut);
     }
 
     #[test]

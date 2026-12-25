@@ -359,8 +359,19 @@ fn ray_tracing(cx: &mut Cx) {
             );
             // (Aurora's own, under the traced indirect light it completes)
             cx.greyed(!cx.s.ray_tracing.indirect);
-            cx.experimental()
-                .toggle(tr!("ui-options-gi-probes"), tr!("ui-options-gi-probes-help"), &field!(rt_gi_probes));
+            cx.experimental().toggle(
+                tr!("ui-options-gi-probes"),
+                tr!("ui-options-gi-probes-bounces-help"),
+                &field!(rt_gi_probes),
+            );
+            // (off by default: the Second Life viewer lights a closed place
+            // with the sky's ambient, which most places are built for)
+            cx.greyed(!cx.s.ray_tracing.indirect || !cx.s.rt_gi_probes);
+            cx.experimental().toggle(
+                tr!("ui-options-gi-sky-shut"),
+                tr!("ui-options-gi-sky-shut-help"),
+                &field!(rt_gi_sky_shut),
+            );
             cx.greyed(false);
             let ssr = cx.s.ssr;
             cx.experimental().row(

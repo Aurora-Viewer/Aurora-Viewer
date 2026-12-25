@@ -16675,6 +16675,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_GI=1` or `0` | Ray-traced indirect light forced on or off for this launch |
 | `AURORA_RT_REFLECTIONS=1` or `0` | Ray-traced reflections forced on or off for this launch |
 | `AURORA_GI=0` | The traced indirect light without the global illumination probes, whatever Preferences say: its hits keep the sky's light, and the sky's ambient reaches every place |
+| `AURORA_RT_SKY_SHUT=0` or `1` | With the global illumination probes: the sky's ambient kept in the places the probes find closed (`0`) or shut out of them (`1`) for this launch, in place of Preferences' (kept by default) |
 | `AURORA_RT_GI_QUALITY=low`, `medium` or `high` | The traced indirect light's ray tracing quality for this launch (`high`, today's image, by default) |
 | `AURORA_RT_GI_GRID=quality` | The traced indirect light keeps its quality's grid at every world size, as before the grid followed the size |
 | `AURORA_RT_SUN_SOFTNESS=<0 to 4>` | The traced sun's softness for this launch, in place of Preferences' (0.2 by default) |
@@ -17082,7 +17083,8 @@ What the inventory must show with these scenarios:
     off the view draws no emission on opaque PBR faces (common.wgsl
     `FEATURE_NO_EMISSIVE`) and the hits still send theirs, as before:
     compare the two with HDR on.
-  - `ambiance` (with the traced indirect light): a face takes from the
+  - `ambiance` (with the traced indirect light, and the sky's light kept
+    out of closed rooms, `AURORA_RT_SKY_SHUT=1`): a face takes from the
     traced light the share of its ambient that the sky's reflection probe
     ambiance says, 1 at most, and keeps the rest of the sky's ambient
     whatever stands over it, as the Second Life viewer mixes its probes
@@ -17097,7 +17099,8 @@ What the inventory must show with these scenarios:
     bounced light's grain; without the probes the room was 2.6 times as
     bright. Nothing changes under a sky
     whose ambiance is 1 or more. The demos: `AURORA_DEMO_NEON_ROOM=closed`
-    (and `=1`, the room with its doorway) with `AURORA_DEMO_TOD=0` and
+    (and `=1`, the room with its doorway) with `AURORA_RT_SKY_SHUT=1`,
+    `AURORA_DEMO_TOD=0` and
     `AURORA_DEMO_SKY=0.8,0.8,1.83,0.15,0`, or
     `AURORA_DEMO_SKY=1.08,0.8,2.04` for a sky without an ambiance; with
     `AURORA_GI=0` for the same without the probes, and against
@@ -18284,7 +18287,8 @@ What the inventory must show with these scenarios:
   camera (`gi.rs`, `rt_gi_probes.rs`, 2,048 of them traced a frame, about
   48 MB), which have the light the faces bounce, more than once, and the
   closed rooms' dark; the same probes say how much of
-  the sky each place on screen sees, and the sky's ambient is darkened
+  the sky each place on screen sees, and where Preferences ask for it
+  (`AURORA_RT_SKY_SHUT` below) the sky's ambient is darkened
   where a roof, a room's walls or a tree hide it (`screen_sky`), at the
   hits of the traced reflections and of the indirect light too
   (`hit_color`, `gi_hit_radiance`). Such a hit is lit by the sky's own
@@ -18298,7 +18302,26 @@ What the inventory must show with these scenarios:
   and turned on again they start from nothing). **`AURORA_GI=0`** leaves
   the probes out whatever that setting says, to compare: the hits take
   the sky's hemisphere, and the sky's ambient reaches every place, as
-  before them. **`AURORA_RT_SUN_SOFTNESS=<0 to 4>`** sets the traced sun's softness
+  before them. **`AURORA_RT_SKY_SHUT=0`** or **`1`** sets for the launch
+  Preferences' "Keep the sky's light out of closed rooms" (under the
+  probes, off by default; types.rs `sky_shut_from_env`). Off, a face
+  keeps the sky's whole ambient whatever stands over it, as without ray
+  tracing and as the Second Life viewer lights a closed place, and the
+  traced light adds what the sun, the lamps and a glow bounce, which the
+  probes still carry round corners (gi.rs `ambient_share`). On, the sky's
+  ambient is darkened where the probes find the sky hidden, by the share
+  the sky's reflection probe ambiance gives (`ambiance` of
+  `AURORA_RT_AB`): a closed place is then lit by its lamps, its glow and
+  the light that comes in alone. A shopping event in a closed building,
+  under a sky whose ambiance is 2, was black but for its vendor boards
+  that way, and what was left of its light showed as grain. Under such a
+  sky (`AURORA_DEMO_TOD=0 AURORA_DEMO_SKY=1.5,0.8,0.4,2`, frame 4000, the
+  picture's mean luminance): `AURORA_DEMO_NEON_ROOM=closed` reads 0.226
+  without the traced indirect light, 0.253 off (the neons' bounce over
+  it) and 0.052 on; `dark`, the room with no light of its own, 0.2225
+  without the traced indirect light and off alike (the kept ambient is
+  not bounced), 0.011 on; `1`, the room with its doorway, 0.322, 0.342
+  and 0.237. **`AURORA_RT_SUN_SOFTNESS=<0 to 4>`** sets the traced sun's softness
   for the launch without writing the shared settings (types.rs
   `sun_softness_from_env`; 1 is the real sun's, a tester's 2.95 throws
   wide soft shadows). **`AURORA_RT_SUN_MORE=<0 to 3072>`** sets how many
@@ -18468,15 +18491,18 @@ What the inventory must show with these scenarios:
   second, frame 900 still shows the room black): the walls and the roof
   take the sky's light bounced in from the doorway, the room takes a warm
   tint from the red wall, the walls around the strip and the tube take
-  pink and cyan, and the porch's floor under its roof (turn the camera to
-  the doorway) is darker than the open ground. With `AURORA_GI=0` the
+  pink and cyan, and with `AURORA_RT_SKY_SHUT=1` the porch's floor under
+  its roof (turn the camera to the doorway) is darker than the open
+  ground. With `AURORA_GI=0` the
   bounces and the neons stay, but the room takes the sky's whole ambient:
   its far corners and the porch's floor as light as the doorway. With
   `AURORA_RT_GI=0`, the Legacy Viewer's light: the sky's ambient
   everywhere, the neons lighting nothing. `closed`: the doorway walled up,
-  the neons the only light (the room pink and dimmer); `dark`: walled up
+  the neons the only light with `AURORA_RT_SKY_SHUT=1` (the room pink and
+  dimmer); `dark`: walled up
   and the neons plain, no light at all: the room must be black with the
-  probes; with `AURORA_GI=0` it stays grey, the traced light's hits beyond
+  probes and `AURORA_RT_SKY_SHUT=1`, and lit by the sky's ambient as
+  without ray tracing with `AURORA_RT_SKY_SHUT=0`; with `AURORA_GI=0` it stays grey, the traced light's hits beyond
   the screen taking the open sky's hemisphere (what the probes are for).
   `board`: walled up, the strip and the tube fullbright white faces: with
   `AURORA_DEMO_TOD=0` and `AURORA_DEMO_SKY=1.08,0.8,0.1` (a dim sky

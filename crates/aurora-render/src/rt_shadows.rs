@@ -3526,12 +3526,12 @@ fn ab_glow_map_off() -> bool {
 /// kept ambient bounced, as they were, while `ambiance` is taken out; the
 /// kept ambient bounced and weighed by the ambient's share while `bounce`
 /// is.
-pub(crate) fn traced_ambient(sky: &crate::types::SkyParams) -> f32 {
+pub(crate) fn traced_ambient(sky: &crate::types::SkyParams, shut: bool) -> f32 {
     let out = ab_out();
     if out.is_some_and(|ab| ab.ambiance) {
         return 1.0;
     }
-    crate::gi::traced_shares(sky, !out.is_some_and(|ab| ab.bounce))
+    crate::gi::traced_shares(sky, shut, !out.is_some_and(|ab| ab.bounce))
 }
 
 /// The parts a frame runs with: those `AURORA_RT_AB` names (`named`) are on
@@ -11115,7 +11115,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         let renderer = include_str!("renderer.rs");
         assert_eq!(
             renderer
-                .matches("sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky);")
+                .matches("sky_optics[3] = crate::rt_shadows::traced_ambient(&f.sky, self.settings.rt_tuning.sky_shut);")
                 .count(),
             3
         );

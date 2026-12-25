@@ -646,8 +646,18 @@ pub struct CascadeGpu {
 /// ambient reaches every place whole, so none of it is the traced light's
 /// here either, and a shop built under such a sky keeps the light it was
 /// built with.
-pub fn ambient_share(sky: &crate::types::SkyParams) -> f32 {
-    if sky.classic || sky.no_post {
+///
+/// That share only where the sky's ambient is `shut` out of closed places
+/// (`RtTuning::sky_shut`, Preferences' option). Otherwise none, under every
+/// sky: a face keeps the ambient it has without ray tracing whatever stands
+/// over it, and the traced light adds what is bounced ([`traced_shares`]).
+/// The probes find a room closed that the Second Life viewer lights, its
+/// automatic probes taking the sky through walls: a shopping event in a
+/// closed building, under a sky whose ambiance of 2 asks that viewer for a
+/// bright interior, was left black but for its vendor boards, and what was
+/// left of its light showed as grain on every face.
+pub fn ambient_share(sky: &crate::types::SkyParams, shut: bool) -> f32 {
+    if !shut || sky.classic || sky.no_post {
         return 0.0;
     }
     if !sky.probe_ambiance.is_finite() {
@@ -684,8 +694,8 @@ pub const ARRIVING: f32 = 2.0;
 /// kept ambient bounces as light and a face takes the bounced light by
 /// `ambient_share`, the Second Life viewer's weight of a probe's
 /// irradiance, so none under a sky without an ambiance.
-pub fn traced_shares(sky: &crate::types::SkyParams, arriving: bool) -> f32 {
-    ambient_share(sky) + if arriving { ARRIVING } else { 0.0 }
+pub fn traced_shares(sky: &crate::types::SkyParams, shut: bool, arriving: bool) -> f32 {
+    ambient_share(sky, shut) + if arriving { ARRIVING } else { 0.0 }
 }
 
 /// `GiUniforms` of gi_common.wgsl (its size is checked against naga's).

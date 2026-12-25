@@ -3113,7 +3113,10 @@ fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
 // sky's ambient indoors too: by the probes' sight of the sky alone, a shop
 // under a sky with no sun was left a third as bright, lit by little more
 // than the bounced light's grain. None under a sky without an ambiance,
-// whose ambient that viewer gives every place whole (`classic_mode`).
+// whose ambient that viewer gives every place whole (`classic_mode`), and
+// none under any sky unless the sky's light is kept out of closed places
+// (`RtTuning::sky_shut`): a face then keeps the ambient it has without ray
+// tracing.
 // `frame.sky_optics.w` holds it, and 2 more for `traced_bounced` (gi.rs
 // `traced_shares`); 1 without the traced indirect light.
 fn traced_ambient() -> f32 {

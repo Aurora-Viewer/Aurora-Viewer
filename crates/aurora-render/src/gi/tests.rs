@@ -676,42 +676,69 @@ fn the_update_passes_fold_the_rays_into_the_tiles() {
     }
 }
 
-// The traced light's share of the ambient is the sky's probe ambiance, as
+// Where the sky's ambient is shut out of closed places (`RtTuning::sky_shut`):
+// the traced light's share of the ambient is the sky's probe ambiance, as
 // the Second Life viewer mixes a probe with the sky's ambient
 // (`min(refParams.x, 1.0)`): a sky of a low ambiance keeps most of its own
 // ambient indoors, one of 1 or more gives the probes the whole, and a sky
 // without one, which that viewer lights with no probe, keeps all of its
 // own.
 #[test]
-fn the_traced_ambient_follows_the_skys_probe_ambiance() {
+fn the_traced_ambient_follows_the_skys_probe_ambiance_where_the_sky_is_shut_out() {
     let sky = |classic, probe_ambiance: f32| crate::types::SkyParams {
         classic,
         no_post: probe_ambiance == 0.0,
         probe_ambiance,
         ..Default::default()
     };
-    assert_eq!(ambient_share(&sky(false, 0.15)), 0.15);
-    assert_eq!(ambient_share(&sky(false, 0.6)), 0.6);
-    assert_eq!(ambient_share(&sky(false, 1.0)), 1.0);
-    assert_eq!(ambient_share(&sky(false, 4.0)), 1.0);
+    assert_eq!(ambient_share(&sky(false, 0.15), true), 0.15);
+    assert_eq!(ambient_share(&sky(false, 0.6), true), 0.6);
+    assert_eq!(ambient_share(&sky(false, 1.0), true), 1.0);
+    assert_eq!(ambient_share(&sky(false, 4.0), true), 1.0);
     // no ambiance: classic (no key) and linear (a key at 0)
     for none in [sky(true, 0.0), sky(false, 0.0), sky(true, 1.0)] {
-        assert_eq!(ambient_share(&none), 0.0);
+        assert_eq!(ambient_share(&none, true), 0.0);
     }
     // (the sky a renderer starts with is a classic one)
-    assert_eq!(ambient_share(&crate::types::SkyParams::default()), 0.0);
+    assert_eq!(ambient_share(&crate::types::SkyParams::default(), true), 0.0);
     // what the shaders take: the share, and whether the bounced light is of
     // the light that arrives alone, each read back whatever the other is
     for s in [sky(true, 0.0), sky(false, 0.0), sky(false, 0.15), sky(false, 1.0), sky(false, 4.0)] {
-        let share = ambient_share(&s);
-        assert_eq!(traced_shares(&s, false), share);
-        assert_eq!(traced_shares(&s, true), share + ARRIVING);
+        let share = ambient_share(&s, true);
+        assert_eq!(traced_shares(&s, true, false), share);
+        assert_eq!(traced_shares(&s, true, true), share + ARRIVING);
         // (the shaders' test: `w >= 2.0`)
-        assert!(traced_shares(&s, false) < ARRIVING && traced_shares(&s, true) >= ARRIVING);
+        assert!(traced_shares(&s, true, false) < ARRIVING && traced_shares(&s, true, true) >= ARRIVING);
     }
     // a sky's file is a resident's: no value of it darkens or blows the light
-    assert_eq!(ambient_share(&sky(false, -2.0)), 0.0);
+    assert_eq!(ambient_share(&sky(false, -2.0), true), 0.0);
     for odd in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        assert_eq!(ambient_share(&sky(false, odd)), 1.0, "{odd}");
+        assert_eq!(ambient_share(&sky(false, odd), true), 1.0, "{odd}");
     }
+}
+
+// Without that option, the default: a face keeps its whole ambient under
+// every sky, whatever stands over it, as without ray tracing (a closed
+// shopping event under a sky whose ambiance is 2 was black with the probes),
+// and the bounced light of what arrives comes on top.
+#[test]
+fn a_face_keeps_its_whole_ambient_unless_the_sky_is_shut_out() {
+    let sky = |classic, probe_ambiance: f32| crate::types::SkyParams {
+        classic,
+        no_post: probe_ambiance == 0.0,
+        probe_ambiance,
+        ..Default::default()
+    };
+    let odd = [f32::NAN, f32::INFINITY, -2.0];
+    for ambiance in [0.0, 0.15, 0.6, 1.0, 2.0, 4.0].into_iter().chain(odd) {
+        for classic in [false, true] {
+            let s = sky(classic, ambiance);
+            assert_eq!(ambient_share(&s, false), 0.0, "{ambiance} {classic}");
+            assert_eq!(traced_shares(&s, false, false), 0.0);
+            assert_eq!(traced_shares(&s, false, true), ARRIVING);
+        }
+    }
+    // the event's sky, shut out: all of the ambient is the traced light's
+    assert_eq!(ambient_share(&sky(false, 2.0), true), 1.0);
+    assert!(!crate::types::RtTuning::default().sky_shut);
 }
