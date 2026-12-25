@@ -2172,6 +2172,23 @@ mod tests {
     }
 
     #[test]
+    fn a_none_chosen_for_several_faces_stays_only_where_the_picture_had_alpha() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[BLEND, NONE]);
+            set_texture(world, prims[0], 0, HOLES);
+            set_texture(world, prims[1], 0, OPAQUE);
+            let sel = super::super::texture::selected(tool, world);
+            tool.set_alpha_mode(env, world, &sel, NONE);
+            open(tool, world, env, PickTarget::Diffuse);
+            tool.preview_texture(world, env, LEAVES);
+            tool.dismiss_texture_picker();
+            update(tool, world, env);
+            assert_eq!(modes(tool, world, env, prims), [Some(NONE), Some(BLEND)]);
+        });
+    }
+
+    #[test]
     fn the_alpha_mode_follows_a_picture_tried_after_the_control_was_used() {
         use crate::scene::legacy_mat::alpha_mode::{MASK, NONE};
         for (to, expected) in [(OPAQUE, NONE), (LEAVES, MASK)] {

@@ -24,8 +24,8 @@
 //! On purpose, unlike the reference viewers (the picker's OK and a drop:
 //! lltexturectrl.cpp, lltooldraganddrop.cpp):
 //! - Masking and Emissive mask stay when the new picture has an alpha
-//!   channel, and so does a None chosen in this session, or found on a
-//!   picture known to have one already: somebody chose them.
+//!   channel, and so does a None chosen on a picture with an alpha channel,
+//!   in this session or on one known to have it already: somebody chose it.
 //! - A local picture, confirmed with OK too, changes no stored mode: the
 //!   region keeps the picture it has.
 //! - A picture still loading is waited for, instead of counting as one

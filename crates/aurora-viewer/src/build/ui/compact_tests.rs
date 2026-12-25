@@ -2198,6 +2198,66 @@ fn a_texture_dropped_on_a_texture_slot_applies_to_the_selected_faces() {
 }
 
 #[test]
+fn a_picture_dropped_on_the_diffuse_slot_sets_the_stored_alpha_mode() {
+    use crate::scene::{jobs::AlphaKind, legacy_mat};
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let mut inspector = material_inspector();
+    inspector.tool.tab = 3;
+    inspector.tool.ui.tex_tab = 0;
+    let idx = inspector.tool.sel_prims(&inspector.world)[0];
+    let (texture, asset, material) = (
+        uuid::Uuid::from_u128(0x0721_4001),
+        uuid::Uuid::from_u128(0x0721_4002),
+        uuid::Uuid::from_u128(0x0721_4003),
+    );
+    let all = crate::build::contents_drop::UNRESTRICTED;
+    let item = aurora_net::inventory::InvItem {
+        id: texture,
+        asset_id: asset,
+        owner: inspector.world.agent_id,
+        base_mask: all,
+        owner_mask: all,
+        ..Default::default()
+    };
+    inspector.world.inventory.items.insert(texture, item);
+    inspector.scene.textures.alpha_channel_by_slot.resize(2, false);
+    inspector.scene.textures.register_local_image(asset, 1, AlphaKind::Mask, true);
+    let stored = legacy_mat::LegacyMaterial {
+        normal_st: [3.0, 1.0, 0.0, 0.0],
+        diffuse_alpha_mode: legacy_mat::alpha_mode::NONE,
+        ..Default::default()
+    };
+    inspector.scene.legacy_mats.insert(material, stored);
+    let object = inspector.world.objects.get_mut(idx).unwrap();
+    std::sync::Arc::make_mut(object.te.as_mut().unwrap()).faces[0].material_id = material;
+    let face = (object.full_id, 0);
+    for _ in 0..5 {
+        inspector.show(vec![]);
+    }
+    let id = egui::Id::unique(("material_preview", format!("{:?}", super::super::PickTarget::Diffuse)));
+    let pos = inspector.ctx.data(|d| d.get_temp::<egui::Rect>(id)).expect("diffuse slot").center();
+    egui::DragAndDrop::set_payload(&inspector.ctx, crate::ui::inventory::InvDrag(texture));
+    inspector.show(vec![egui::Event::PointerMoved(pos)]);
+    inspector.show(vec![egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }]);
+    let settings = BuildSettings::default();
+    inspector.tool.update(
+        &mut inspector.world,
+        &settings,
+        Some(&inspector.scene),
+        (0.0, 0.0),
+        false,
+        Mods::default(),
+    );
+    let sent = inspector.tool.ui.legacy_pending.get(&face).and_then(|(_, m)| m.as_ref());
+    assert_eq!(sent.map(|m| m.diffuse_alpha_mode), Some(legacy_mat::alpha_mode::BLEND));
+}
+
+#[test]
 fn material_previews_are_larger_above_their_options_and_open_the_correct_picker() {
     let _inline = crate::scene::jobs::execute_inline_on_this_thread();
     for pbr in [false, true] {
