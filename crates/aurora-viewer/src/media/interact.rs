@@ -144,6 +144,7 @@ impl MediaManager {
                     .gpu
                     .get(om.idx)
                     .is_some_and(|g| g.owner_avatar == world.objects.index_of_uuid(&world.agent_id))
+                    && !world.hud_put_away(om.idx)
             })
             .filter_map(|(id, om)| {
                 let d = om.data.as_ref()?;
@@ -468,13 +469,18 @@ impl MediaManager {
             || pressed
     }
 
-    /// Release the focus (LLViewerMediaFocus::clearFocus).
+    /// Release the focus (LLViewerMediaFocus::clearFocus) of a prim RLVa
+    /// lets no longer be touched, or of a HUD that is hidden since its lock
+    /// was released (`World::hud_put_away`): an unseen page would keep the
+    /// keyboard.
     pub fn enforce_focus(&mut self, world: &World) {
-        if world.rlva.enabled()
-            && self
-                .focus
-                .is_some_and(|key| matches!(key, MediaKey::Prim { .. }) && !self.may_touch(world, &key))
-        {
+        let lost = |key: MediaKey| match key {
+            MediaKey::Prim { object, .. } => {
+                !self.may_touch(world, &key) || world.objects.index_of_uuid(&object).is_some_and(|idx| world.hud_put_away(idx))
+            }
+            _ => false,
+        };
+        if world.rlva.enabled() && self.focus.is_some_and(lost) {
             self.unfocus();
         }
     }
@@ -634,6 +640,19 @@ mod tests {
             }
             other => panic!("expected a prim hit, got {other:?}"),
         }
+
+        // The front HUD is hidden beside the back one, which RLVa locks: its
+        // page takes neither the pointer nor the keyboard any more.
+        world.rlva_configure(true);
+        media.enforce_focus(&world);
+        assert!(media.focus.is_some(), "a HUD on screen keeps the focus");
+        world.kept_huds = Some(vec![world.objects.get(back).unwrap().full_id]);
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        media.enforce_focus(&world);
+        assert_eq!(media.focus, None);
+        let hover = media.hit_test(&world, &scene, ray.0, ray.1, None, true, None);
+        let id = world.objects.get(back).unwrap().full_id;
+        assert!(matches!(hover.map(|h| h.key), Some(MediaKey::Prim { object, .. }) if object == id));
     }
 
     /// A HUD resized on this screen only (the HUD key + wheel): a click on

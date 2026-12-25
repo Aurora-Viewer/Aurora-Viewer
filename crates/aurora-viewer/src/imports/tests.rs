@@ -3301,3 +3301,121 @@ fn a_reloaded_queued_row_watches_the_files_its_new_source_reads() {
     assert!(watch.paths.contains(&PathBuf::from("C.png")));
     assert!(watch.stamp.contains(&kept), "a file already watched keeps its stamp");
 }
+
+/// The first price of a long queue is still good when the last one comes, and
+/// when its own turn to be sent does: the time counts once nothing holds it.
+#[test]
+fn a_price_waits_for_the_queue_before_its_time_counts() {
+    let entries: Vec<_> = ["first.dae", "last.dae"]
+        .into_iter()
+        .map(|name| Entry::new(name.into(), Ok(Source::Mesh(Box::new(mesh_fixture()))), Default::default()))
+        .collect();
+    let mut imports = Imports {
+        choice: Choice::Mesh,
+        entries,
+        ..Default::default()
+    };
+    fn draft(imports: &mut Imports, index: usize) -> &mut mesh::Draft {
+        let Some(Source::Mesh(draft)) = &mut imports.entries[index].source else {
+            panic!("mesh")
+        };
+        draft
+    }
+    let price = |imports: &mut Imports, index: usize| {
+        let request = Uuid::new_v4();
+        draft(imports, index).pending = Some(request);
+        imports.mesh_quoted(
+            request,
+            Ok(aurora_net::inventory::mesh_upload::Quote {
+                token: request,
+                cost: 10,
+                data: aurora_llsd::Llsd::Undef,
+            }),
+        );
+        request
+    };
+    let too_old = |imports: &mut Imports| {
+        for index in 0..2 {
+            let draft = draft(imports, index);
+            draft.quoted_at = draft.quoted_at.map(|_| Instant::now() - mesh::QUOTE_KEPT);
+        }
+    };
+    let priced = |imports: &mut Imports| [0, 1].map(|index| draft(imports, index).quote.is_some());
+
+    let first = price(&mut imports, 0);
+    draft(&mut imports, 1).pending = Some(Uuid::new_v4());
+    too_old(&mut imports);
+    imports.expire_quotes();
+    assert_eq!(priced(&mut imports), [true, false], "the last price is still asked");
+    let last = price(&mut imports, 1);
+    imports.expire_quotes();
+    assert_eq!(priced(&mut imports), [true, true], "the first one's time starts now");
+    assert_eq!(imports.total(&prices()), Some(20));
+
+    // the question asked, then an upload longer than that
+    imports.confirm = true;
+    too_old(&mut imports);
+    imports.expire_quotes();
+    assert_eq!(priced(&mut imports), [true, true], "the question is open");
+    imports.confirm = false;
+    let step = material_step(&imports.entries[0], Default::default(), Box::new([None, None, None, None]));
+    imports.current = Some((Uuid::new_v4(), step));
+    too_old(&mut imports);
+    imports.expire_quotes();
+    assert_eq!(priced(&mut imports), [true, true], "the queue is being sent");
+    imports.current = None;
+    imports.expire_quotes();
+    assert_eq!(priced(&mut imports), [true, true], "and its time starts again after");
+    assert!(imports.discarded_quotes.is_empty());
+
+    too_old(&mut imports);
+    imports.expire_quotes();
+    assert_eq!(priced(&mut imports), [false, false], "nothing holds them any more");
+    assert_eq!(imports.discarded_quotes, [first, last], "the session is told to let go of them");
+}
+
+/// The doubt an upload left stays with its row, put back and priced again:
+/// the footer's next message took it away.
+#[test]
+fn an_upload_s_doubt_stays_with_its_row_until_it_is_in() {
+    let (mut imports, request) = paid_texture_batch();
+    let failed = imports.entries[0].id;
+    let doubt = aurora_i18n::tr!("import-unknown-outcome");
+    imports.uploaded(request, Err(Error::Unknown));
+    assert_eq!(imports.entries[1].unsure, None, "never sent");
+    imports.restore_draft(failed);
+    imports.message = "No price".into();
+    assert!(matches!(imports.entries[0].status, Status::Ready));
+    assert_eq!(imports.entries[0].unsure.as_deref(), Some(doubt));
+
+    // refused for certain this time: the first one may be in all the same
+    let again = |imports: &mut Imports| {
+        let request = Uuid::new_v4();
+        let entry = &imports.entries[0];
+        let step = Step {
+            kind: Kind::Texture,
+            source: Source::Texture(image(16, 16)),
+            cost: 10,
+            ..material_step(entry, Default::default(), Box::new([None, None, None, None]))
+        };
+        imports.current = Some((request, step));
+        request
+    };
+    let request = again(&mut imports);
+    imports.uploaded(request, Err(Error::Rejected));
+    assert_eq!(imports.entries[0].unsure.as_deref(), Some(doubt));
+
+    let request = again(&mut imports);
+    let item = aurora_net::inventory::InvItem {
+        id: Uuid::new_v4(),
+        ..Default::default()
+    };
+    imports.uploaded(request, Ok(aurora_net::inventory::upload::Receipt { item, cost: 10 }));
+    assert!(matches!(imports.entries[0].status, Status::Done(_)));
+    assert_eq!(imports.entries[0].unsure, None);
+
+    // a refusal leaves no doubt
+    let (mut imports, request) = paid_texture_batch();
+    imports.uploaded(request, Err(Error::Rejected));
+    assert_eq!(imports.entries[0].unsure, None);
+}
