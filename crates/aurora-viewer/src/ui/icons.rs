@@ -1027,14 +1027,43 @@ fn extension(path: &std::path::Path) -> Option<String> {
     path.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase())
 }
 
-/// Whether [`Icons::load`] reads this entry of a skin's `icons` folder.
+/// Whether [`read_skin_icons`] reads this entry of a skin's `icons` folder.
 pub(super) fn is_skin_icon(path: &std::path::Path) -> bool {
     matches!(extension(path).as_deref(), Some("png" | "svg")) && path.is_file()
+}
+
+/// An icon file of a skin and what it holds.
+pub(super) type IconFile = (std::path::PathBuf, Vec<u8>);
+
+/// The icons of a skin's `icons` folder, and the error of one that is there but
+/// cannot be read now.
+pub(super) fn read_skin_icons(dir: &std::path::Path) -> (Vec<IconFile>, Option<std::io::Error>) {
+    let (mut icons, mut error) = (Vec::new(), None);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !is_skin_icon(&path) {
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => icons.push((path, bytes)),
+            // (removed meanwhile: no icon)
+            Err(e) if path.is_file() => error = Some(e),
+            Err(_) => {}
+        }
+    }
+    (icons, error)
 }
 
 impl Icons {
     /// Built-in icons, overridden/extended by PNG or SVG files in `override_dir`.
     pub fn load(ctx: &egui::Context, override_dir: Option<&std::path::Path>) -> Icons {
+        let files = override_dir.map(|dir| read_skin_icons(dir).0);
+        Icons::with_files(ctx, files.unwrap_or_default())
+    }
+
+    /// Built-in icons, overridden/extended by these files of a skin
+    /// ([`read_skin_icons`]).
+    pub(super) fn with_files(ctx: &egui::Context, files: Vec<IconFile>) -> Icons {
         let mut map: HashMap<String, egui::TextureHandle> = HashMap::new();
         let opts = egui::TextureOptions::LINEAR;
         let mut sources: HashMap<String, Source> = HashMap::new();
@@ -1102,33 +1131,25 @@ impl Icons {
         }
         // the names the skin gives an image of its own
         let mut skinned = std::collections::HashSet::new();
-        if let Some(dir) = override_dir
-            && let Ok(rd) = std::fs::read_dir(dir)
-        {
-            for e in rd.flatten() {
-                let path = e.path();
-                let ext = extension(&path);
-                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                    continue;
+        for (path, bytes) in files {
+            let ext = extension(&path);
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let ci = match ext.as_deref() {
+                Some("png") => decode_png(&bytes),
+                Some("svg") => rasterize_svg(&bytes, RASTER_PX),
+                _ => None,
+            };
+            if let Some(ci) = ci {
+                skinned.insert(stem.to_owned());
+                map.insert(stem.to_owned(), ctx.load_texture(stem, ci, opts));
+                let source = if ext.as_deref() == Some("svg") {
+                    Source::Svg(Cow::Owned(bytes))
+                } else {
+                    Source::Png
                 };
-                let Ok(bytes) = std::fs::read(&path) else {
-                    continue;
-                };
-                let ci = match ext.as_deref() {
-                    Some("png") => decode_png(&bytes),
-                    Some("svg") => rasterize_svg(&bytes, RASTER_PX),
-                    _ => None,
-                };
-                if let Some(ci) = ci {
-                    skinned.insert(stem.to_owned());
-                    map.insert(stem.to_owned(), ctx.load_texture(stem, ci, opts));
-                    let source = if ext.as_deref() == Some("svg") {
-                        Source::Svg(Cow::Owned(bytes))
-                    } else {
-                        Source::Png
-                    };
-                    sources.insert(stem.to_owned(), source);
-                }
+                sources.insert(stem.to_owned(), source);
             }
         }
         // a skin made for the Legacy Viewer: its images of a system folder's
