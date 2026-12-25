@@ -19,6 +19,7 @@
 //! pointer), `recent` (four residents met lately) and `blocked` (a resident
 //! blocked in full, one for voice and text, an object for its sounds;
 //! `blocked-empty`: nobody blocked, the server's "emptymutelist" answer;
+//! `blocked-parts`: one more resident, blocked in part on this PC only;
 //! with AURORA_BLOCK_NOTES=1 their notes and dates, and `blocked-why` the
 //! "Why?" dialog of a block just made, `blocked-legacy` the same tab in the
 //! Legacy layout). `friends-legacy` and `sets-legacy`: the Friends and Contact
@@ -65,7 +66,7 @@ pub fn mode() -> Option<Mode> {
             "groups" | "groupes" | "groups-hover" | "groups-hover-active" => Some(Mode::Groups),
             "sets" | "sets-import" | "cercles" | "visuals" | "visuals-stack" | "visuals-legacy" => Some(Mode::Sets),
             "recent" | "récent" | "recent-save" | "recent-restore" => Some(Mode::Recent),
-            "blocked" | "bloqué" | "blocked-empty" | "blocked-why" | "blocked-legacy" => Some(Mode::Blocked),
+            "blocked" | "bloqué" | "blocked-empty" | "blocked-parts" | "blocked-why" | "blocked-legacy" => Some(Mode::Blocked),
             name if name.starts_with("sets-") => Some(Mode::Sets),
             _ => Some(Mode::Rows),
         }
@@ -184,6 +185,7 @@ pub const ORION_EXAMPLE: Uuid = buddy(102);
 pub const ZED: Uuid = id(30);
 const KAEL: Uuid = id(31);
 const NOISY_SELLER: Uuid = id(32);
+const LYRA: Uuid = id(33);
 
 /// The names of the tabs' residents who are not around: (first, last,
 /// chosen display name).
@@ -209,6 +211,25 @@ pub fn hides_buddy(id: &Uuid) -> bool {
 /// the request with "emptymutelist" (a resident who blocks nobody).
 pub fn server_empty_mute_list() -> bool {
     std::env::var("AURORA_DEMO_PEOPLE").is_ok_and(|value| value.split(':').next().is_some_and(|mode| mode.trim() == "blocked-empty"))
+}
+
+/// AURORA_DEMO_PEOPLE=blocked-parts: a resident the block list does not
+/// have, whose worn and gesture sounds are blocked on this PC only
+/// (`world::partial_blocks`), and the name they are listed under.
+pub fn local_blocks() -> Option<(Uuid, String, u8)> {
+    use crate::world::partial_blocks::{SOUND_GESTURE, SOUND_WORN};
+    if mode() != Some(Mode::Blocked) {
+        return None;
+    }
+    std::env::var("AURORA_DEMO_PEOPLE")
+        .is_ok_and(|value| value.split(':').next().is_some_and(|mode| mode.trim() == "blocked-parts"))
+        .then(|| {
+            (
+                LYRA,
+                format!("Lyra {}", aurora_i18n::tr!("demo-example")),
+                SOUND_WORN | SOUND_GESTURE,
+            )
+        })
 }
 
 /// AURORA_DEMO_PEOPLE=blocked|groups: the block list (a set flag means "not
