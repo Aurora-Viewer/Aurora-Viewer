@@ -2112,11 +2112,11 @@ bug-version = إصدار العارض
 bug-commit = إيداع البناء (commit)
 bug-build = ملف تعريف البناء
 bug-location = الموقع (SLURL)
-bug-gpu = بطاقة الرسوميات
-bug-driver = برنامج تشغيل الرسوميات
+bug-gpu = بطاقة الرسومات
+bug-driver = برنامج تشغيل الرسومات
 bug-vram = ذاكرة الفيديو
 bug-resolution = دقة النافذة
-bug-graphics = إعدادات الرسوميات
+bug-graphics = إعدادات الرسومات
 bug-performance = معدل الإطارات ووقت الإطار
 bug-language = لغة العارض
 bug-duration = مدة الجلسة
@@ -2646,12 +2646,12 @@ ui-options-dlss-quality = وضع DLSS
 ui-options-dlss-quality-help = اختر مقدار تصغير رسم العالم مقارنة بالنافذة. يحتفظ DLAA بحجم النافذة وينعّم الحواف فقط.
 ui-options-dlss-dlaa = DLAA (100%)
 ui-options-dlss-fallback = لا يستطيع DLSS البدء، لذلك يقوم FSR بالرسم بدلاً من ذلك: { $why }
-ui-options-dlss-no-device = ملفات DLSS مثبّتة، لكن بطاقة الرسوميات هذه أو برنامج تشغيلها لم يفتح DLSS. يذكر السجل السبب.
-ui-options-dlss-failed = تعذر تشغيل DLSS على بطاقة الرسوميات هذه أثناء تشغيل العارض: لم تقبلها مكتبة NVIDIA. السجل يوضح السبب.
+ui-options-dlss-no-device = ملفات DLSS مثبّتة، لكن بطاقة الرسومات هذه أو برنامج تشغيلها لم يفتح DLSS. يذكر السجل السبب.
+ui-options-dlss-failed = تعذر تشغيل DLSS على بطاقة الرسومات هذه أثناء تشغيل العارض: لم تقبلها مكتبة NVIDIA. السجل يوضح السبب.
 ui-options-dlss-off = DLSS متوقف لهذا التشغيل (AURORA_DLSS=0).
 ui-options-metalfx = Apple MetalFX
 ui-options-metalfx-fallback = تعذّر العرض باستخدام MetalFX، فانتقل العارض إلى FSR. السبب: { $why }
-ui-options-metalfx-no-device = لا تدعم بطاقة الرسوميات في هذا الـ Mac أو نسخة macOS المثبّتة رفع الدقة باستخدام MetalFX.
+ui-options-metalfx-no-device = لا تدعم بطاقة الرسومات في هذا الـ Mac أو نسخة macOS المثبّتة رفع الدقة باستخدام MetalFX.
 ui-options-metalfx-failed = تعذّر على MetalFX رفع الدقة بحجم النافذة أو وضع الجودة الحالي. راجع السجل لمعرفة السبب.
 ui-options-dlss-model = نموذج DLSS
 ui-options-dlss-model-help = اختر الشبكة العصبية التي يرسم بها DLSS. «تلقائي» يترك لـ NVIDIA اختيار واحدة لكل وضع، وقد يغيرها تحديث برنامج التشغيل. K هو الأخف. L وM يعطيان صورة أكثر حدة وثباتاً بتكلفة أعلى، وهما الأفضل على بطاقات RTX 40 وما بعدها.
@@ -2661,13 +2661,13 @@ ui-options-dlss-model-l = L (الأكثر حدة)
 ui-options-dlss-model-m = M (حاد، أخف من L)
 ui-options-dlss = NVIDIA DLSS
 ui-options-dlss-vr = ملفات DLSS مثبّتة، لكن جهاز نظارة الواقع الافتراضي فُتح دون ما يحتاجه DLSS، لذلك يرسم FSR أثناء استخدام النظارة. يذكر السجل السبب.
-ui-options-dlss-busy = أعيد ضبط بطاقة الرسوميات بينما كانت مكتبة NVIDIA لا تزال مشغولة عليها، لذلك DLSS متوقف حتى يعاد تشغيل العارض. السجل يوضح السبب.
+ui-options-dlss-busy = أعيد ضبط بطاقة الرسومات بينما كانت مكتبة NVIDIA لا تزال مشغولة عليها، لذلك DLSS متوقف حتى يعاد تشغيل العارض. السجل يوضح السبب.
 ui-options-dlss-retry = إعادة تجربة DLSS
 ui-options-dlss-retry-help = يطلب من مكتبة NVIDIA بدء DLSS مرة أخرى، مثلاً بعد تحديث برنامج التشغيل أو عند تحرر ذاكرة الفيديو. يواصل FSR الرسم إذا رفضت مجدداً.
 ui-options-dlss-retry-button = حاول مرة أخرى
 ui-options-dlss-rr = Ray Reconstruction
 ui-options-dlss-rr-help = فعّل Ray Reconstruction ليقوم DLSS أيضًا بتنظيف الظلال والأضواء والإضاءة غير المباشرة والانعكاسات المتتبَّعة عند تشغيل تتبع الأشعة، فوق ترشيح Aurora الخاص: ضوء أكثر ثباتًا وتفاصيل أدق، بتكلفة أعلى. مع إيقاف تتبع الأشعة أو الظلال، يرسم DLSS كالمعتاد. تجريبي، متوقف افتراضيًا.
-ui-options-dlss-rr-unavailable = ميزة DLSS Ray Reconstruction غير متاحة على بطاقة الرسوميات أو برنامج التشغيل هذا.
+ui-options-dlss-rr-unavailable = ميزة DLSS Ray Reconstruction غير متاحة على بطاقة الرسومات أو برنامج التشغيل هذا.
 ui-options-dlss-rr-refused = رفضت مكتبة NVIDIA ميزة Ray Reconstruction أثناء تشغيل العارض: يرسم DLSS من دونها.
 ui-options-dlss-rr-idle = لا يرسم الآن: ينظّف Ray Reconstruction ما يُرسم بتتبع الأشعة، لذلك يعمل عند تشغيل تتبع الأشعة والظلال. في هذه الأثناء يرسم DLSS كالمعتاد.
 ui-options-dlss-rr-snapshot-refused = تعذر استخدام Ray Reconstruction لصورة أو فيلم: تستخدم الصور والأفلام DLSS بدونه حتى تحاول مجدداً؛ ويحتفظ به المنظر.
@@ -2682,7 +2682,7 @@ ui-options-dlss-fg-help = ينشئ DLSS إطاراً بين كل إطارين ي
 ui-options-dlss-fg-help-windows = ينشئ DLSS إطاراً بين كل إطارين يرسمهما العارض ويعرضه، لحركة أسلس بتكلفة الرسم نفسها. تعرض مكتبة NVIDIA الإطارات بنفسها، مع Reflex لإبقاء تأخير الإدخال منخفضاً؛ ولا تُطبق المزامنة الرأسية أثناء عمله. يسري تشغيله بعد إعادة التشغيل؛ وإيقافه يوقفه فوراً، وتترك مكتبة NVIDIA النافذة عند إعادة التشغيل التالية. يتطلب Windows 10 (20H1) أو أحدث مع تفعيل جدولة GPU المسرّعة بالعتاد. تجريبي، متوقف افتراضياً.
 ui-options-dlss-fg-restart = أعد تشغيل العارض لتطبيق هذا التغيير.
 ui-options-dlss-fg-unavailable = توليد الإطارات في DLSS غير متاح هنا: يحتاج إلى بطاقة رسوميات NVIDIA تدعمه ومكتبة DLSS فيها توليد الإطارات.
-ui-options-dlss-fg-unavailable-gpu-scheduling = يحتاج توليد الإطارات في DLSS إلى جدولة وحدة معالجة الرسوميات المسرّعة بالعتاد في Windows، وهي متوقفة: فعّلها من Settings › System › Display › Graphics، ثم أعد تشغيل الحاسوب.
+ui-options-dlss-fg-unavailable-gpu-scheduling = يحتاج توليد الإطارات في DLSS إلى جدولة وحدة معالجة الرسومات المسرّعة بالعتاد في Windows، وهي متوقفة: فعّلها من Settings › System › Display › Graphics، ثم أعد تشغيل الحاسوب.
 ui-options-dlss-fg-unavailable-windows = يحتاج توليد الإطارات في DLSS إلى Windows 10 (20H1) أو أحدث.
 ui-options-dlss-fg-unavailable-driver = يحتاج توليد الإطارات في DLSS إلى برنامج تشغيل NVIDIA أحدث.
 ui-options-dlss-fg-unavailable-files = توليد الإطارات في DLSS غير متاح هنا: مجلد DLSS لا يحتوي على مكتبة توليد الإطارات، أو تعذّر تحميلها. شغّل إعداد DLSS من جديد.
@@ -2693,22 +2693,22 @@ ui-options-dlss-fg-status-streamline = يعمل: توليد إطارات DLSS، 
 ui-options-dlss-fg-status-streamline-off = لا يعمل: عطّل Streamline توليد الإطارات عند حجم النافذة هذا ({ $status }). يعود عند حجم آخر.
 ui-options-dlss-fg-status-fallback = يعمل بالطريقة الاحتياطية: يعرض العارض الإطارين بنفسه، لذلك يرسم بنصف معدل تحديث الشاشة وReflex متوقف. السبب: { $why }
 ui-options-dlss-fg-why-old-sl-ngx = نسخة sl-ngx المثبتة أقدم من أن تحتوي مكوّن العرض.
-ui-options-dlss-fg-why-no-queue = لم توفّر بطاقة الرسوميات طابورًا ثانيًا لعارض الإطارات.
+ui-options-dlss-fg-why-no-queue = لم توفّر بطاقة الرسومات طابورًا ثانيًا لعارض الإطارات.
 ui-options-dlss-fg-why-second-camera = الكاميرا الثانية تشغل النافذة. يبدأ مكوّن العرض عند إغلاقها.
 ui-options-dlss-fg-why-stalled = توقف مكوّن العرض عن استقبال الإطارات. عطّل توليد الإطارات ثم أعد تفعيله للمحاولة مرة أخرى.
 ui-options-dlss-fg-why-failed = تعذر تشغيل مكوّن العرض ({ $detail }).
 ui-options-dlss-fg-why-none = هذه النسخة لا تحتوي على مكوّن عرض.
-ui-options-dlss-fg-status-reflex-off = خاصية Reflex متوقفة، لأن برنامج تشغيل الرسوميات يفتقر إلى VK_NV_low_latency2؛ تأخير الإدخال أعلى قليلاً.
+ui-options-dlss-fg-status-reflex-off = خاصية Reflex متوقفة، لأن برنامج تشغيل الرسومات يفتقر إلى VK_NV_low_latency2؛ تأخير الإدخال أعلى قليلاً.
 ui-options-dlss-fg-status-held-small = لا يعمل: النافذة أصغر من { $min } بكسل في أحد أضلاعها، وهو أقل ما يقبله توليد الإطارات. يعود عند حجم أكبر.
 ui-options-dlss-fg-status-held-memory = لا يعمل: لم تتسع ذاكرة الفيديو لنسخ توليد الإطارات من العمق والحركة.
 ui-options-dlss-fg-status-held-no-copy = لا يعمل: لا يمكن نسخ العمق أو الحركة التي يقرأها DLSS لتوليد الإطارات.
-ui-options-dlss-fg-status-held-room = لا يعمل توليد الإطارات حاليًا لعدم توفر مساحة كافية في ذاكرة الفيديو. سيبدأ تلقائيًا عند توفر مساحة كافية. خفّض «ذاكرة النسيج»، أو صغّر النافذة، أو أغلق البرامج الأخرى التي تستخدم بطاقة الرسوميات.
+ui-options-dlss-fg-status-held-room = لا يعمل توليد الإطارات حاليًا لعدم توفر مساحة كافية في ذاكرة الفيديو. سيبدأ تلقائيًا عند توفر مساحة كافية. خفّض «ذاكرة النسيج»، أو صغّر النافذة، أو أغلق البرامج الأخرى التي تستخدم بطاقة الرسومات.
 ui-options-dlss-fg-status-gave-up = لا يعمل: فشل توليد الإطارات مرات عديدة متتالية (السجل يذكر السبب)، لذا أوقفه العارض. سيحاول العارض مرة أخرى من تلقاء نفسه، ثم عند حجم نافذة آخر، أو عندما توقفه وتشغّله هنا.
 ui-options-dlss-fg-status-gave-up-again = لا يعمل: فشل توليد الإطارات مرات عديدة متتالية مجددًا (السجل يذكر السبب)، لذا أوقفه العارض. سيحاول العارض مرة أخرى عند حجم نافذة آخر، أو عندما توقفه وتشغّله هنا.
 ui-options-dlss-fg-status-present-mode = يعمل بالطريقة الاحتياطية: المتغيّر AURORA_PRESENT_MODE يفرض وضع عرض غير Fifo الخاص بمكوّن العرض، لذلك يعرض العارض الإطارين بنفسه في ذلك الوضع، وReflex متوقف.
 ui-options-dlss-fg-status-reflex-failed = خاصية Reflex متوقفة، لأن أحد استدعاءاتها فشل (السجل يذكر أيها)؛ تأخير الإدخال أعلى قليلاً.
 ui-options-dlss-reflex = Reflex
-ui-options-dlss-reflex-help = تقلّل NVIDIA Reflex زمن الاستجابة بين الإدخال وعرض النتيجة على الشاشة بالحد من تراكم الإطارات في قائمة انتظار بطاقة الرسوميات. يحافظ خيار «تشغيل + تعزيز» على ارتفاع تردد البطاقة أيضًا عندما يحدّ المعالج من سرعتها، مما يستهلك طاقة أكبر. يتطلب توليد الإطارات تشغيل Reflex على الأقل، وفقًا لمتطلبات NVIDIA. في Windows، يسري التبديل من «إيقاف» بعد إعادة التشغيل، إلا إذا كان توليد الإطارات نشطًا عند بدء التشغيل. في Linux، يستخدم مكوّن العرض في sl-ngx سلسلة تبديل خاصة به تعمل بالمزامنة الرأسية بغض النظر عن إعدادها، مع نسخ كل إطار. الميزة تجريبية ومتوقفة افتراضيًا.
+ui-options-dlss-reflex-help = تقلّل NVIDIA Reflex زمن الاستجابة بين الإدخال وعرض النتيجة على الشاشة بالحد من تراكم الإطارات في قائمة انتظار بطاقة الرسومات. يحافظ خيار «تشغيل + تعزيز» على ارتفاع تردد البطاقة أيضًا عندما يحدّ المعالج من سرعتها، مما يستهلك طاقة أكبر. يتطلب توليد الإطارات تشغيل Reflex على الأقل، وفقًا لمتطلبات NVIDIA. في Windows، يسري التبديل من «إيقاف» بعد إعادة التشغيل، إلا إذا كان توليد الإطارات نشطًا عند بدء التشغيل. في Linux، يستخدم مكوّن العرض في sl-ngx سلسلة تبديل خاصة به تعمل بالمزامنة الرأسية بغض النظر عن إعدادها، مع نسخ كل إطار. الميزة تجريبية ومتوقفة افتراضيًا.
 ui-options-dlss-reflex-off = إيقاف
 ui-options-dlss-reflex-on = تشغيل
 ui-options-dlss-reflex-boost = تشغيل + تعزيز
@@ -2716,7 +2716,7 @@ ui-options-dlss-reflex-kept-on = توليد الإطارات يعمل، لذلك
 ui-options-dlss-reflex-present-mode = خاصية Reflex متوقفة: المتغيّر AURORA_PRESENT_MODE يفرض وضع عرض غير Fifo الخاص بمكوّن العرض في sl-ngx، الذي يشغل Reflex على Linux.
 ui-options-dlss-reflex-refused = خاصية Reflex متوقفة: مكوّن العرض في sl-ngx، الذي يشغل Reflex على Linux، لا يمكن تشغيله. السبب: { $why }
 ui-options-dlss-reflex-unavailable = خاصية Reflex غير متاحة هنا: تحتاج إلى بطاقة رسوميات NVIDIA وبرنامج تشغيل يدعمانها، وإلى ملفات NVIDIA التالية في مجلد DLSS: sl.reflex.dll وsl.pcl.dll وNvLowLatencyVk.dll (يضيفها سكربت إعداد DLSS: شغّله من جديد).
-ui-options-dlss-reflex-unavailable-linux = خاصية Reflex غير متاحة هنا: على Linux تعمل عبر مكوّن العرض في sl-ngx، الذي يحتاج إلى sl-ngx مبني معه، وإلى قائمة انتظار ثانية على بطاقة الرسوميات، وبرنامج تشغيل رسوميات يدعم VK_NV_low_latency2.
+ui-options-dlss-reflex-unavailable-linux = خاصية Reflex غير متاحة هنا: على Linux تعمل عبر مكوّن العرض في sl-ngx، الذي يحتاج إلى sl-ngx مبني معه، وإلى قائمة انتظار ثانية على بطاقة الرسومات، وبرنامج تشغيل رسوميات يدعم VK_NV_low_latency2.
 ui-options-dlss-update-running = جارٍ بناء sl-ngx لإصدار العارض هذا في الخلفية… سيُستخدم اعتباراً من التشغيل التالي.
 ui-options-dlss-update-done = تم تحديث sl-ngx لإصدار العارض هذا. أعد تشغيل العارض لاستخدامه.
 ui-options-dlss-update-licence = لم يتم تحديث sl-ngx: تغير ترخيص NVIDIA DLSS منذ تثبيته. شغّل { $script } لقراءته والتحديث.
@@ -2759,7 +2759,7 @@ ui-options-specular-aa = تنعيم اللمعان المرآوي
 ui-options-specular-aa-help = تهدئة وميض اللمعات الصغيرة الساطعة (التضاريس الدقيقة، المعدن، الشعر اللامع) عند تحرك الكاميرا، بتوسيع اللمعة حيث يدور السطح أسرع مما يمكن للبكسل إظهاره. شبه مجاني.
 ui-options-transparency = الشفافية
 ui-options-blend-order = ترتيب الأسطح الشفافة
-ui-options-blend-order-help = اختر طريقة ترتيب الأسطح الشفافة. «القياسي» يرتبها مجسمًا بمجسم، كما يفعل Legacy Viewer: قد تظهر الأسطح المتقاطعة أو المتداخلة بترتيب خاطئ. «الدقيق» يركّبها بترتيبها الصحيح عند كل بكسل أيًّا كان المجسم، مقابل وقت أطول لوحدة معالجة الرسوميات وذاكرة فيديو أكثر. تحدد مستوياته مدى خفوت الطبقة حتى تُمزج مع جاراتها بدل وضعها وحدها: «الكامل» يضع كل طبقة، و«السريع» أقلها كلفة. «العشوائي» يقدّر الترتيب من 8 عينات عشوائية لكل بكسل تُوسَّط عبر الإطارات: قريب من «الدقيق» عند السكون، مع حبيبات خفيفة وصورة أنعم عند الحركة، وهو الوحيد بينهما الذي يعمل أيضًا مع MSAA. ويُستخدم «القياسي» بدل «الدقيق» مع MSAA.
+ui-options-blend-order-help = اختر طريقة ترتيب الأسطح الشفافة. «القياسي» يرتبها مجسمًا بمجسم، كما يفعل Legacy Viewer: قد تظهر الأسطح المتقاطعة أو المتداخلة بترتيب خاطئ. «الدقيق» يركّبها بترتيبها الصحيح عند كل بكسل أيًّا كان المجسم، مقابل وقت أطول لوحدة معالجة الرسومات وذاكرة فيديو أكثر. تحدد مستوياته مدى خفوت الطبقة حتى تُمزج مع جاراتها بدل وضعها وحدها: «الكامل» يضع كل طبقة، و«السريع» أقلها كلفة. «العشوائي» يقدّر الترتيب من 8 عينات عشوائية لكل بكسل تُوسَّط عبر الإطارات: قريب من «الدقيق» عند السكون، مع حبيبات خفيفة وصورة أنعم عند الحركة، وهو الوحيد بينهما الذي يعمل أيضًا مع MSAA. ويُستخدم «القياسي» بدل «الدقيق» مع MSAA.
 ui-options-blend-order-standard = القياسي
 ui-options-blend-order-exact = الدقيق
 ui-options-blend-order-fast = السريع
@@ -3034,7 +3034,7 @@ common-aurora-viewer = { "Aurora Viewer " }{ $value0 }
 app-aurora-viewer-unable-to-initialize-vulkan = { "Aurora Viewer: تعذر تهيئة Vulkan: " }{ $e }
 splash-starting = جارٍ البدء…
 splash-settings = جارٍ تحميل الإعدادات…
-splash-gpu = جارٍ تجهيز بطاقة الرسوميات…
+splash-gpu = جارٍ تجهيز بطاقة الرسومات…
 splash-shaders = جارٍ تصريف المظللات ({ $done }/{ $total })…
 splash-interface = جارٍ تحميل الواجهة…
 splash-ready = جاهز
@@ -3044,17 +3044,17 @@ splash-update-cache = جارٍ مسح ذاكرة التخزين المؤقت…
 splash-update-launching = جارٍ بدء تشغيل النسخة الجديدة…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: تعذر تهيئة Metal: " }{ $e }
 app-graphics-start-memory-full-advice =
-    لم تعد في بطاقة الرسوميات ذاكرة فيديو متاحة لـAurora Viewer: برنامج آخر يشغلها.
+    لم تعد في بطاقة الرسومات ذاكرة فيديو متاحة لـAurora Viewer: برنامج آخر يشغلها.
 
     ما يمكنك تجربته:
-    • أغلق البرامج التي تستخدم بطاقة الرسوميات (عارض آخر، أو لعبة، أو محرر فيديو أو ثلاثي الأبعاد)، ثم شغّل Aurora Viewer من جديد؛
+    • أغلق البرامج التي تستخدم بطاقة الرسومات (عارض آخر، أو لعبة، أو محرر فيديو أو ثلاثي الأبعاد)، ثم شغّل Aurora Viewer من جديد؛
     • على حاسوب محمول ببطاقتي رسومات، تحقق من البطاقة التي يعمل عليها Aurora Viewer.
 app-graphics-start-failed-title = تعذر بدء Aurora Viewer
 app-graphics-start-failed-advice =
     تعذر على Aurora Viewer فتح بطاقة رسومات لرسم نافذته.
 
     ما يمكنك تجربته:
-    • حدّث برنامج تشغيل بطاقة الرسوميات؛
+    • حدّث برنامج تشغيل بطاقة الرسومات؛
     • على حاسوب ببطاقتي رسومات، تحقق من تفعيل كلتيهما في «إدارة الأجهزة»، ومن توصيل الشاشة بالبطاقة التي يجب أن ترسم؛
     • على حاسوب محمول برسومات AMD وNVIDIA، حدّث برنامج تشغيل AMD من موقع AMD، إضافةً إلى برنامج تشغيل NVIDIA؛
     • أعد تشغيل الحاسوب.
@@ -3098,7 +3098,7 @@ app-graphics-start-lacks-other =
     عثر Aurora Viewer على { $gpu }، لكنه لا يستطيع استخدامها: { $why }
 
     ما يمكنك تجربته:
-    • حدّث برنامج تشغيل الرسوميات: على Linux، إصدار حديث من Mesa لبطاقات Intel وAMD، أو برنامج تشغيل NVIDIA الرسمي لبطاقة NVIDIA؛
+    • حدّث برنامج تشغيل الرسومات: على Linux، إصدار حديث من Mesa لبطاقات Intel وAMD، أو برنامج تشغيل NVIDIA الرسمي لبطاقة NVIDIA؛
     • أعد تشغيل الحاسوب.
 
     إذا ظل أحدث برنامج تشغيل يفتقر إليه، فهذه البطاقة أقدم من أن تعمل مع Aurora Viewer.
@@ -3108,7 +3108,7 @@ app-graphics-start-lacks-dozen =
     في هذا التشغيل، لم يصل Vulkan إلى البطاقة إلا عبر طبقة التوافق في Windows (Dozen، من «OpenCL, OpenGL, and Vulkan Compatibility Pack» من Microsoft)، لا عبر برنامج تشغيل من الشركة المصنّعة للبطاقة، وتفتقر تلك الطبقة إلى ما يحتاجه Aurora Viewer.
 
     ما يمكنك تجربته:
-    • ثبّت برنامج تشغيل الرسوميات من موقع الشركة المصنّعة للبطاقة (intel.com أو amd.com أو nvidia.com): قد يأتي برنامج التشغيل من الشركة المصنّعة للحاسوب أو من Windows Update بلا Vulkan؛
+    • ثبّت برنامج تشغيل الرسومات من موقع الشركة المصنّعة للبطاقة (intel.com أو amd.com أو nvidia.com): قد يأتي برنامج التشغيل من الشركة المصنّعة للحاسوب أو من Windows Update بلا Vulkan؛
     • أعد تشغيل الحاسوب.
 app-graphics-start-lacks-dozen-beside =
     لا يستطيع Aurora Viewer استخدام { $gpu } عبر طبقة التوافق في Windows الخاصة بـVulkan (Dozen، من «OpenCL, OpenGL, and Vulkan Compatibility Pack» من Microsoft): { $why }
@@ -3118,15 +3118,15 @@ app-graphics-start-lacks-dozen-beside =
     ما يمكنك تجربته:
     • ثبّت أحدث برنامج تشغيل لهذه البطاقة من موقع الشركة المصنّعة لها (intel.com أو amd.com أو nvidia.com)؛
     • أعد تشغيل الحاسوب.
-app-gpu-stall-title = Aurora Viewer: بطاقة الرسوميات لا تستجيب
+app-gpu-stall-title = Aurora Viewer: بطاقة الرسومات لا تستجيب
 app-gpu-stall =
-    لم تُنهِ بطاقة الرسوميات أي صورة منذ { $seconds } ث. ما زال Aurora يعمل (العالم والصوت والدردشة مستمرة)، لكن لا يمكن رسم شيء حتى تستجيب البطاقة من جديد.
+    لم تُنهِ بطاقة الرسومات أي صورة منذ { $seconds } ث. ما زال Aurora يعمل (العالم والصوت والدردشة مستمرة)، لكن لا يمكن رسم شيء حتى تستجيب البطاقة من جديد.
 
     ما يمكنك تجربته:
-    • انتظر قليلًا: قد يستغرق برنامج تشغيل الرسوميات الذي يعيد ضبط نفسه عدة ثوانٍ؛
-    • حدّث برنامج تشغيل بطاقة الرسوميات؛
+    • انتظر قليلًا: قد يستغرق برنامج تشغيل الرسومات الذي يعيد ضبط نفسه عدة ثوانٍ؛
+    • حدّث برنامج تشغيل بطاقة الرسومات؛
     • أوقف التراكبات الخاصة بالبرامج الأخرى (Discord وSteam وMSI Afterburner…)؛
-    • عند التشغيل التالي، اختر الرسوميات الآمنة التي سيعرضها Aurora.
+    • عند التشغيل التالي، اختر الرسومات الآمنة التي سيعرضها Aurora.
 
     هل تتابع الانتظار؟ «نعم» يتابع الانتظار، و«لا» يغلق Aurora (مع تسجيل خروجك بشكل صحيح).
 app-gpu-stall-software-title = يرسم Aurora Viewer الإطارات ببطء شديد
@@ -3135,8 +3135,8 @@ app-gpu-stall-software =
 
     ما يمكنك فعله:
     • انتظر قليلًا حتى تعود الصورة تدريجيًا.
-    • عند تشغيل Aurora مجددًا، اختر إعدادات الرسوميات الآمنة التي يعرضها.
-    • لاستخدام بطاقة الرسوميات مجددًا، راجع شاشة تسجيل الدخول أو التفضيلات › الرسوميات › بطاقة الرسوميات لمعرفة سبب عدم استخدامها.
+    • عند تشغيل Aurora مجددًا، اختر إعدادات الرسومات الآمنة التي يعرضها.
+    • لاستخدام بطاقة الرسومات مجددًا، راجع شاشة تسجيل الدخول أو التفضيلات › الرسومات › بطاقة الرسومات لمعرفة سبب عدم استخدامها.
 
     هل تريد متابعة الانتظار؟ اختر «نعم» للانتظار أو «لا» لتسجيل الخروج وإغلاق Aurora بصورة سليمة.
 app-gpu-stall-software-chosen =
@@ -3144,35 +3144,35 @@ app-gpu-stall-software-chosen =
 
     ما يمكنك فعله:
     • انتظر قليلًا حتى تعود الصورة تدريجيًا.
-    • لاستخدام بطاقة الرسوميات عند التشغيل التالي، اختر «تلقائي» في التفضيلات › الرسوميات › بطاقة الرسوميات، وأزل متغير البيئة AURORA_GPU إن كان مضبوطًا.
+    • لاستخدام بطاقة الرسومات عند التشغيل التالي، اختر «تلقائي» في التفضيلات › الرسومات › بطاقة الرسومات، وأزل متغير البيئة AURORA_GPU إن كان مضبوطًا.
 
     هل تريد متابعة الانتظار؟ اختر «نعم» للانتظار أو «لا» لتسجيل الخروج وإغلاق Aurora بصورة سليمة.
-app-gpu-software-title = يرسم المعالج الإطارات بدلًا من بطاقة الرسوميات
+app-gpu-software-title = يرسم المعالج الإطارات بدلًا من بطاقة الرسومات
 app-gpu-software-failed = تعذر على Aurora تشغيل { $gpu }، لذلك يتولى المعالج (CPU) رسم كل إطار. سيكون العارض بطيئًا جدًا وقد يتوقف عن الاستجابة. يظهر السبب أدناه. قد يساعد برنامج تشغيل أحدث، ما لم تكن البطاقة غير متوافقة مع Aurora.
-app-gpu-software-cannot-present = لا يمكن للبطاقة { $gpu } الرسم في نافذة العارض، لذلك يتولى المعالج (CPU) رسم كل إطار. سيكون العارض بطيئًا جدًا وقد يتوقف عن الاستجابة. وصّل شاشتك ببطاقة الرسوميات بدلًا من اللوحة الأم.
-app-gpu-software-no-gpu = تعذّر على Vulkan العثور على بطاقة رسومات، لذا يرسم المعالج (CPU) كل الإطارات. سيصبح العارض بطيئًا جدًا وقد يتوقف عن الاستجابة. قد يكون برنامج تشغيل الرسوميات غير مثبّت أو غير محمّل. أعد تثبيته ثم أعد تشغيل الحاسوب.
+app-gpu-software-cannot-present = لا يمكن للبطاقة { $gpu } الرسم في نافذة العارض، لذلك يتولى المعالج (CPU) رسم كل إطار. سيكون العارض بطيئًا جدًا وقد يتوقف عن الاستجابة. وصّل شاشتك ببطاقة الرسومات بدلًا من اللوحة الأم.
+app-gpu-software-no-gpu = تعذّر على Vulkan العثور على بطاقة رسومات، لذا يرسم المعالج (CPU) كل الإطارات. سيصبح العارض بطيئًا جدًا وقد يتوقف عن الاستجابة. قد يكون برنامج تشغيل الرسومات غير مثبّت أو غير محمّل. أعد تثبيته ثم أعد تشغيل الحاسوب.
 app-gpu-software-asked-gone = تعذر العثور على { $gpu }، وهي البطاقة المحددة في التفضيلات أو عبر AURORA_GPU. ولا يرى Vulkan بطاقة رسومات أخرى، لذلك يتولى المعالج (CPU) رسم كل إطار. سيكون العارض بطيئًا جدًا وقد يتوقف عن الاستجابة. ربما يكون برنامج تشغيل البطاقة مفقودًا أو لم يُحمّل. أعد تثبيته ثم أعد تشغيل الحاسوب.
-app-gpu-software-chosen = اخترت التصيير البرمجي هنا أو عبر AURORA_GPU، لذلك يتولى المعالج (CPU) رسم كل إطار ويعمل العارض ببطء شديد. لاستخدام بطاقة الرسوميات عند التشغيل التالي، اختر «تلقائي» هنا وأزل متغير البيئة AURORA_GPU إن كان مضبوطًا.
+app-gpu-software-chosen = اخترت التصيير البرمجي هنا أو عبر AURORA_GPU، لذلك يتولى المعالج (CPU) رسم كل إطار ويعمل العارض ببطء شديد. لاستخدام بطاقة الرسومات عند التشغيل التالي، اختر «تلقائي» هنا وأزل متغير البيئة AURORA_GPU إن كان مضبوطًا.
 app-gpu-software-reason = السبب: { $why }
-app-gpu-software-lacks-descriptor-indexing = لا يدعم برنامج تشغيل بطاقة الرسوميات فهرسة الواصفات (مصفوفات ربط الأنسجة) التي يحتاج إليها Aurora.
-app-gpu-software-lacks-first-instance = لا يدعم برنامج تشغيل بطاقة الرسوميات بدء أمر رسم غير مباشر من مثيل محدد (indirect first instance)، وهو ما يحتاج إليه Aurora.
-app-gpu-software-lacks-storage-buffers = يدعم برنامج تشغيل الرسوميات { $found } من مخازن البيانات المؤقتة لكل مرحلة تظليل، ويحتاج Aurora إلى { $needed }.
+app-gpu-software-lacks-descriptor-indexing = لا يدعم برنامج تشغيل بطاقة الرسومات فهرسة الواصفات (مصفوفات ربط الأنسجة) التي يحتاج إليها Aurora.
+app-gpu-software-lacks-first-instance = لا يدعم برنامج تشغيل بطاقة الرسومات بدء أمر رسم غير مباشر من مثيل محدد (indirect first instance)، وهو ما يحتاج إليه Aurora.
+app-gpu-software-lacks-storage-buffers = يدعم برنامج تشغيل الرسومات { $found } من مخازن البيانات المؤقتة لكل مرحلة تظليل، ويحتاج Aurora إلى { $needed }.
 app-gpu-software-dismiss = حسنًا
-app-gpu-recovered-title = أعيد ضبط بطاقة الرسوميات
-app-gpu-recovered = أعيد ضبط برنامج تشغيل بطاقة الرسوميات (استغرق رسم صورة وقتًا طويلًا جدًا، أو امتلأت ذاكرة الفيديو، أو استحوذ برنامج آخر على البطاقة). أعاد Aurora فتح نافذته على البطاقة مرة أخرى: بقيت مسجلًا الدخول، وسيُعاد تحميل العالم بعد لحظات.
-app-gpu-recovered-safe = أعيد ضبط برنامج تشغيل بطاقة الرسوميات مرة أخرى خلال دقائق قليلة. أعاد Aurora فتح نافذته بالرسوميات الآمنة (مستوى البطاطس) حتى لا يتكرر ذلك: بقيت مسجلًا الدخول. إعدادات الرسوميات الخاصة بك محفوظة، وتعرض شاشة تسجيل الدخول استعادتها.
+app-gpu-recovered-title = أعيد ضبط بطاقة الرسومات
+app-gpu-recovered = أعيد ضبط برنامج تشغيل بطاقة الرسومات (استغرق رسم صورة وقتًا طويلًا جدًا، أو امتلأت ذاكرة الفيديو، أو استحوذ برنامج آخر على البطاقة). أعاد Aurora فتح نافذته على البطاقة مرة أخرى: بقيت مسجلًا الدخول، وسيُعاد تحميل العالم بعد لحظات.
+app-gpu-recovered-safe = أعيد ضبط برنامج تشغيل بطاقة الرسومات مرة أخرى خلال دقائق قليلة. أعاد Aurora فتح نافذته بالرسومات الآمنة (مستوى البطاطس) حتى لا يتكرر ذلك: بقيت مسجلًا الدخول. إعدادات الرسومات الخاصة بك محفوظة، وتعرض شاشة تسجيل الدخول استعادتها.
 app-vr-runtime-closed-title = أُغلق برنامج الواقع الافتراضي
 app-vr-runtime-closed = أُغلق برنامج الواقع الافتراضي لديك (SteamVR مثلًا). أعاد Aurora فتح نافذته بدونه: بقيت مسجلًا الدخول، وسيُعاد تحميل العالم بعد لحظات. يعود الواقع الافتراضي عند التشغيل التالي لـ Aurora.
 app-vr-runtime-closed-at-start = أُغلق برنامج الواقع الافتراضي لديك (SteamVR مثلًا). أعاد Aurora فتح نافذته بدونه: بقيت مسجلًا الدخول، وسيُعاد تحميل العالم بعد لحظات. يعود الواقع الافتراضي عند التشغيل التالي لـ Aurora. يحمّل Aurora برنامج الواقع الافتراضي عند كل تشغيل: لإيقاف ذلك، عطّل «تهيئة الواقع الافتراضي عند بدء التشغيل» في التفضيلات › الكاميرا › VR.
-app-gpu-lost-title = Aurora Viewer: فُقد الاتصال ببطاقة الرسوميات
+app-gpu-lost-title = Aurora Viewer: فُقد الاتصال ببطاقة الرسومات
 app-gpu-lost =
-    توقفت بطاقة الرسوميات عن العمل مع Aurora: أُعيد ضبط برنامج تشغيلها (استغرق رسم صورة وقتًا طويلًا، أو امتلأت ذاكرة الفيديو)، أو أزيلت البطاقة، أو استولى عليها برنامج آخر. لم يعد الرسم ممكنًا: سيُغلق Aurora عند الضغط على «موافق» (مع تسجيل خروجك بشكل صحيح).
+    توقفت بطاقة الرسومات عن العمل مع Aurora: أُعيد ضبط برنامج تشغيلها (استغرق رسم صورة وقتًا طويلًا، أو امتلأت ذاكرة الفيديو)، أو أزيلت البطاقة، أو استولى عليها برنامج آخر. لم يعد الرسم ممكنًا: سيُغلق Aurora عند الضغط على «موافق» (مع تسجيل خروجك بشكل صحيح).
 
     ما يمكنك تجربته:
-    • حدّث برنامج تشغيل بطاقة الرسوميات؛
-    • قلّل حجم الصور الكبيرة جدًا، أو جودة الرسوميات؛
-    • أغلق البرامج الأخرى التي تستخدم بطاقة الرسوميات بكثرة؛
-    • عند التشغيل التالي، اختر الرسوميات الآمنة التي سيعرضها Aurora.
+    • حدّث برنامج تشغيل بطاقة الرسومات؛
+    • قلّل حجم الصور الكبيرة جدًا، أو جودة الرسومات؛
+    • أغلق البرامج الأخرى التي تستخدم بطاقة الرسومات بكثرة؛
+    • عند التشغيل التالي، اختر الرسومات الآمنة التي سيعرضها Aurora.
 cmdline-mod-aurora-does-not-have-an-animation-overrider-ao-yet = لا يحتوي Aurora على مُبدِّل الحركات (AO) بعد.
 cmdline-mod-zoffset-usage = حدد ارتفاع تحليق أفاتارك (الاستخدام: /zoffset value أو +delta).
 ui-context-aurora-recommends-against-opening-this-link-if-it-asks = يوصي Aurora بعدم فتح هذا الرابط. فإذا طلب منك تسجيل الدخول أو الدفع، فمن المرجح جدًا أنه احتيال: لا تعطه أبدًا كلمة مرورك أو معلومات الدفع.
@@ -4717,9 +4717,9 @@ dev-toolbox-r6 = مستويات الظل المتتالية
 dev-toolbox-r7 = الإغلاق المحيطي
 dev-toolbox-r8 = المجسمات المتوهجة
 dev-toolbox-r9 = الأضواء
-dev-toolbox-r10 = مجسات الانعكاس
+dev-toolbox-r10 = مسبارات الانعكاس
 dev-toolbox-r11 = ترتيب فرز الأضواء المحلية
-dev-toolbox-r12 = ترتيب فرز مجسات الانعكاس
+dev-toolbox-r12 = ترتيب فرز مسبارات الانعكاس
 dev-toolbox-r13 = إيقاف العرض مؤقتًا
 dev-toolbox-o1 = الصناديق الحدودية
 dev-toolbox-o2 = مستويات التفصيل (LOD)
@@ -4794,7 +4794,7 @@ dev-toolbox-send = إرسال تشخيص
 dev-toolbox-what-j1 = النص نفسه كما في J2، مكتوب أيضاً في سجل الجلسة
 dev-toolbox-what-j2 = ما يرتديه الهدف، وجهًا بوجه، والمجسمات ضمن 12 m
 dev-toolbox-what-j3 = التحذيرات والأخطاء الخمسون الأخيرة، بدون عناوين
-dev-toolbox-what-j4 = الإصدار والعتاد وإعدادات الرسوميات
+dev-toolbox-what-j4 = الإصدار والعتاد وإعدادات الرسومات
 dev-toolbox-what-j9 = مجسمات Animesh التي يرتديها الهدف: المفاصل المرتبطة بالجلد، وتجاوزات المفاصل، وهيكل التحكم، والحركات
 dev-toolbox-what-j5 = ما كتبته أدوات التشخيص المفعّلة في آخر 60 ثانية (P3, P4, P5, P6, O9, M1)
 dev-toolbox-what-l1 = آخر بريم أُشير إليه، بكل وجوهه
@@ -4806,7 +4806,7 @@ dev-toolbox-what-n4 = المجلدات المقروءة والفاشلة وال�
 dev-toolbox-hide-names = إخفاء أسماء المقيمين
 dev-toolbox-hide-names-hint = استخدام "أفاتار 1، أفاتار 2…" في النص المنسوخ. يُنصح به عند النشر العلني.
 dev-toolbox-with-system = إرفاق مواصفات النظام (J4)
-dev-toolbox-with-system-hint = تضمين الإصدار ومعالج الرسوميات (GPU) وبرنامج التشغيل وإعدادات الرسوميات.
+dev-toolbox-with-system-hint = تضمين الإصدار ومعالج الرسومات (GPU) وبرنامج التشغيل وإعدادات الرسومات.
 dev-toolbox-preview = معاينة
 dev-toolbox-stats =
     { $lines ->
@@ -6033,7 +6033,7 @@ build-mesh-transition = المرحلة الانتقالية (م)
 build-mesh-current = الحالي
 build-mesh-factor = معامل LOD
 build-mesh-distances-note = مسافات إرشادية من الكاميرا.
-build-mesh-distances-help = يستخدم LL القيمة 1.25، وLegacy القيمة 2، أما «الحالي» فيقرأ معامل LOD في إعدادات الرسوميات لديك. تعتمد المسافات أيضًا على مجال الرؤية والقرب، وعلى الأفاتار بالنسبة للشبكات المزوّدة بهيكل عظمي.
+build-mesh-distances-help = يستخدم LL القيمة 1.25، وLegacy القيمة 2، أما «الحالي» فيقرأ معامل LOD في إعدادات الرسومات لديك. تعتمد المسافات أيضًا على مجال الرؤية والقرب، وعلى الأفاتار بالنسبة للشبكات المزوّدة بهيكل عظمي.
 ui-options-camera-avatar-hover-height-also-moves-the-camera = ارتفاع تحويم الأفاتار يحرك الكاميرا أيضًا
 ui-land-access-the-imported-list-contains-entries-but-only-slots-are = { "تحتوي القائمة المستوردة على " }{ $value0 }{ " من الإدخالات، لكن الخانات المتاحة " }{ $available }{ " فقط." }
 ui-options-camera-the-mouse-wheel-does-not-move-the-camera-closer = لا تقرّب عجلة الفأرة الكاميرا ولا تبعدها.
@@ -6100,7 +6100,7 @@ ui-music-no-device = لا يوجد مخرج صوتي
 ui-bars-tip-hints = انقر على الساعة: SLT أو التوقيت المحلي · وعلى معدل الإطارات: الأداء · ضع المؤشر فوق مكبر الصوت: مستويات الصوت. انقر بالزر الأيمن: الإعدادات المسبقة، العناصر المعروضة، إخفاء الواجهة.
 ui-bars-graphics-presets = الإعدادات المسبقة للرسوميات
 ui-bars-camera-presets = الإعدادات المسبقة للكاميرا
-ui-bars-open-graphics-preferences = تفضيلات الرسوميات
+ui-bars-open-graphics-preferences = تفضيلات الرسومات
 ui-bars-performance-window = الأداء
 ui-bars-network-window = رسم بياني للشبكة…
 ui-bars-camera-controls = عناصر التحكم بالكاميرا
@@ -6332,11 +6332,11 @@ ui-options-avatar-physics-detail-help = عند 1 تتحرك كل الأفاتا�
 ui-options-limit-when-unfocused = الحد عند عدم التركيز
 ui-options-pause-when-card-busy = إيقاف العرض مؤقتًا عندما تكون بطاقة الرسومات مثقلة
 ui-options-pause-when-card-busy-tip = عندما يُبقي برنامج آخر بطاقة الرسومات مشغولة ويتأخر Aurora، يتوقف Aurora عن رسم العالم حتى تنقر عليه، كي لا يُعاد تعيين البطاقة. عند تعطيل هذا الخيار، قد يُغلق Aurora برسالة «فُقدت بطاقة الرسومات». ينطبق على كل نوافذ Aurora المفتوحة. مفعّل افتراضيًا.
-busy-pause-notice = توقف العرض: بطاقة الرسوميات مشغولة ببرنامج آخر. انقر لاستئنافه.
-ui-options-gpu-recovery = إعادة الفتح بعد إعادة تعيين بطاقة الرسوميات
+busy-pause-notice = توقف العرض: بطاقة الرسومات مشغولة ببرنامج آخر. انقر لاستئنافه.
+ui-options-gpu-recovery = إعادة الفتح بعد إعادة تعيين بطاقة الرسومات
 ui-options-gpu-recovery-tip = عندما يُعاد تعيين مشغّل بطاقة الرسومات (غالبًا بسبب برنامج آخر يُبقي البطاقة مشغولة)، يعيد Aurora فتح نافذته على البطاقة وتبقى مسجّل الدخول بدلًا من أن يُغلق. إعادة تعيين ثانية خلال دقائق قليلة تعيد الفتح برسومات آمنة، والثالثة تغلقه. عند تعطيل هذا الخيار، يُغلق Aurora برسالة «فُقدت بطاقة الرسومات». مفعّل افتراضيًا.
 busy-pause-window-title = { $title } — متوقف مؤقتًا
-video-memory-full-notice = ذاكرة الفيديو ممتلئة ولا يمكن رسم العالم. أغلق البرامج التي تستخدم بطاقة الرسوميات: ستعود من تلقاء نفسها.
+video-memory-full-notice = ذاكرة الفيديو ممتلئة ولا يمكن رسم العالم. أغلق البرامج التي تستخدم بطاقة الرسومات: ستعود من تلقاء نفسها.
 shader-notice-compiling = جارٍ ترجمة برنامج التظليل
 shader-notice-loading = جارٍ تحميل برنامج التظليل
 video-memory-full-window-title = { $title } — ذاكرة الفيديو ممتلئة
@@ -6509,7 +6509,7 @@ ui-sound-menu-option-5-hovered = القائمة: المرور فوق الخيا�
 ui-sound-menu-option-6-hovered = القائمة: المرور فوق الخيار 6
 ui-sound-menu-option-7-hovered = القائمة: المرور فوق الخيار 7
 ui-sound-menu-option-8-hovered = القائمة: المرور فوق الخيار 8
-ui-bars-aurora-menu = قائمة أورورا
+ui-bars-aurora-menu = قائمة Aurora
 ui-bars-menu-no-match = لا يوجد عنصر في القائمة يطابق “{ $query }”.
 ui-sound-context-menu-closed = إغلاق قائمة السياق
 ui-sound-context-menu-opened = فتح قائمة السياق
@@ -6750,7 +6750,7 @@ ui-options-probe-count = عدد المسبارات
 ui-options-probe-range = مدى المسبارات
 ui-options-probe-range-help = المسافة حولك التي يحصل فيها المشهد على مسبارات انعكاس، ضمن مسافة الرسم (المسافة الأبعد لا تكلف شيئًا إضافيًا في ذاكرة الفيديو).
 ui-options-probe-refresh = معدل تحديث المسبارات
-ui-options-probe-refresh-help = عدد أوجه المسبارات التي يُعاد التقاطها في الثانية بعد أن يحصل كل مسبار على التقاطه. القيمة الأقل توفّر من وقت الرسوميات، لكن الانعكاسات تواكب تغيّرات المشهد ببطء أكبر. المسبارات الجديدة تُلتقط فورًا أيًّا كان المعدل.
+ui-options-probe-refresh-help = عدد أوجه المسبارات التي يُعاد التقاطها في الثانية بعد أن يحصل كل مسبار على التقاطه. القيمة الأقل توفّر من وقت الرسومات، لكن الانعكاسات تواكب تغيّرات المشهد ببطء أكبر. المسبارات الجديدة تُلتقط فورًا أيًّا كان المعدل.
 ui-options-probe-refresh-suffix = { " /s" }
 ui-options-maximum-pages-videos-loaded-at-once-plugininstancestotal = الحد الأقصى للصفحات/الفيديوهات المحملة في وقت واحد (PluginInstancesTotal)
 ui-options-maximum-particles-0-disabled = الحد الأقصى للجسيمات (صفر = معطل)
@@ -7117,7 +7117,7 @@ ui-land-options-no-pushing-region-rules-take-precedence = ممنوع الدفع 
 ui-audio-no-music-on-this-parcel = لا موسيقى على قطعة الأرض هذه
 ui-profile-no-web-profile-on-this-grid = لا يوجد ملف شخصي على الويب في هذه الشبكة.
 ui-options-camera-no-mouse-wheel-zoom = بلا تكبير بعجلة الفأرة
-common-not-available-in-aurora-yet = غير متاح في أورورا بعد
+common-not-available-in-aurora-yet = غير متاح في Aurora بعد
 keybinds-strafe-right = التحرك الجانبي يمينًا
 keybinds-strafe-left = التحرك الجانبي يسارًا
 ui-land-general-not-for-sale = غير مخصصة للبيع
@@ -7335,7 +7335,7 @@ common-previous = السابق
 common-preferences = التفضيلات
 ui-inventory-controls-preferences-kept-between-sessions = تُحفظ التفضيلات بين الجلسات.
 ui-inventory-controls-inventory-preferences = تفضيلات المخزون
-ui-bars-graphics-preferences = تفضيلات الرسوميات
+ui-bars-graphics-preferences = تفضيلات الرسومات
 ui-bars-preferences = التفضيلات…
 ui-perf-preparing-rendering-commands-with-the-render-thread-only-the = إعداد أوامر العرض؛ مع خيط العرض، فقط حزمة الإطار المسلّمة إليه
 ui-options-camera-preset = إعداد مسبق
@@ -7408,7 +7408,7 @@ build-shapes-pyramid = الهرم
 ui-options-devices = الأجهزة
 ui-options-quality = الجودة
 ui-options-presets = الإعدادات المسبقة
-ui-options-preset-level = مستوى الرسوميات
+ui-options-preset-level = مستوى الرسومات
 ui-options-preset-level-help = يضبط إعدادات الجودة أدناه دفعة واحدة، من جهاز متواضع إلى بطاقة رسومات قوية.
 ui-options-preset-potato = البطاطس
 ui-options-preset-low = منخفض
@@ -7665,7 +7665,7 @@ world-notifications-override-your-animations = تجاوز حركاتك
 ui-appearance-gallery-replace-your-outfit = استبدال زيّك
 demo-met-at-the-beach-very-friendly = التقينا على الشاطئ؛ ودود جدًا.
 common-rendering = العرض
-ui-perf-gpu-rendering = معالجة الرسوميات
+ui-perf-gpu-rendering = معالجة الرسومات
 ui-options-enhances-fine-details-amd-cas-0-4-as-in = تحسين التفاصيل الدقيقة باستخدام AMD CAS (القيمة 0.4 كما في Legacy Viewer). القيمة 0 تعطل زيادة الحدة.
 common-rename = إعادة تسمية
 ui-appearance-gallery-rename-your-outfit = إعادة تسمية زيّك
@@ -8233,9 +8233,9 @@ ui-land-sound-sound = الصوت
 world-inventory-demo-demo-sound = صوت تجريبي
 ui-options-sound-and-voice = الصوت والدردشة الصوتية
 common-reflection-probe = مجس الانعكاس
-ui-options-active-probes-around-you-video-memory = المجسات النشطة حولك (ذاكرة الفيديو)
-common-reflection-probes = مجسات الانعكاس
-ui-options-sl-mirror-probes-render-resolution-low-by-default = تعيين دقة الرسم لمجسات مرايا Second Life. الافتراضي «منخفضة».
+ui-options-active-probes-around-you-video-memory = المسبارات النشطة حولك (ذاكرة الفيديو)
+common-reflection-probes = مسبارات الانعكاس
+ui-options-sl-mirror-probes-render-resolution-low-by-default = تعيين دقة الرسم لمسبارات مرايا Second Life. الافتراضي «منخفضة».
 common-sounds = الأصوات
 ui-land-sound-avatar-sounds = أصوات الأفاتار
 ui-options-collision-sounds = أصوات الاصطدام
@@ -8426,7 +8426,7 @@ ui-options-graphics-card-automatic = تلقائي
 ui-options-graphics-card-help = الخيار «تلقائي» يأخذ البطاقة المخصصة أولًا. يُطبَّق عند التشغيل التالي.
 ui-options-graphics-card-in-use = المستخدمة: { $name }.
 ui-options-graphics-card-choice = البطاقة المستخدمة
-ui-options-graphics-card-no-discrete = لا يرى العارض سوى الرسوميات المدمجة. على حاسوب ببطاقة NVIDIA، اضبط «معالج الرسومات المفضل» على بطاقة NVIDIA لـ aurora-viewer.exe في لوحة تحكم NVIDIA، ثم أعد تشغيل الحاسوب إذا لم تظهر البطاقة بعد.
+ui-options-graphics-card-no-discrete = لا يرى العارض سوى الرسومات المدمجة. على حاسوب ببطاقة NVIDIA، اضبط «معالج الرسومات المفضل» على بطاقة NVIDIA لـ aurora-viewer.exe في لوحة تحكم NVIDIA، ثم أعد تشغيل الحاسوب إذا لم تظهر البطاقة بعد.
 ui-options-graphics-card-cannot-present = لا تستطيع البطاقة المخصصة رسم نافذة العارض: صِل الشاشة بمخارج البطاقة المخصصة، لا بمخارج اللوحة الأم.
 ui-options-overlays = طبقات العرض العلوية
 ui-options-allow-overlays = السماح بطبقات البرامج الأخرى فوق النافذة
@@ -8437,7 +8437,7 @@ common-system = النظام
 build-ui-floaters-selected = محدد
 ui-land-options-safe-no-damage = آمن (لا ضرر)
 build-ui-floaters-security = الأمان
-build-ui-tools-select-reflection-probes = تحديد مجسات الانعكاس
+build-ui-tools-select-reflection-probes = تحديد مسبارات الانعكاس
 ui-bars-environment-picker = منتقي البيئة…
 ui-bars-new-sky = سماء جديدة…
 ui-bars-new-water = ماء جديد…
@@ -8624,14 +8624,14 @@ ui-options-crosshair = علامة التصويب
 ui-options-crosshair-show = إظهار علامة التصويب
 ui-options-crosshair-show-tip = علامة في منتصف الشاشة في منظور العين، حيث تصوّب وتنقر.
 ui-options-crosshair-shape = الشكل
-ui-options-crosshair-shape-tip = خيار «تراث» يستخدم علامة التصويب رباعية الأركان الخاصة بـ Legacy Viewer. خيار «صورة» يستخدم صورة تقدّمها أنت.
+ui-options-crosshair-shape-tip = خيار «التقليدي» يستخدم علامة التصويب رباعية الأركان الخاصة بـ Legacy Viewer. خيار «صورة» يستخدم صورة تقدّمها أنت.
 ui-options-crosshair-dot = نقطة
 ui-options-crosshair-cross = صليب
 ui-options-crosshair-circle = دائرة
-ui-options-crosshair-legacy = تراث
+ui-options-crosshair-legacy = تقليدي
 ui-options-crosshair-preview = معاينة
 ui-options-crosshair-size = الحجم
-ui-options-crosshair-size-tip = عرض العلامة المتقاطعة وقطر الدائرة وحجم أركان «تراث» وحجم الصورة.
+ui-options-crosshair-size-tip = عرض العلامة المتقاطعة وقطر الدائرة وحجم أركان «التقليدي» وحجم الصورة.
 ui-options-crosshair-dot-size = حجم النقطة
 ui-options-crosshair-thickness = سمك الخط
 ui-options-crosshair-gap = الفجوة
@@ -8843,7 +8843,7 @@ ui-options-debug-settings-warning = التحذير عند فتح إعدادات 
 ui-options-debug-settings-warning-help = يعرض تحذيرًا بشأن تغيير إعدادات التصحيح في كل مرة تفتح فيها النافذة.
 ui-options-fly-override-caution = شرح تجاوز قيود الطيران
 ui-options-fly-override-caution-help = يعرض تنبيهًا بشأن الطيران دون إذن مالك قطعة الأرض في المرة القادمة التي تتجاوز فيها قيود الطيران.
-ui-options-driver-warning = برنامج تشغيل الرسوميات قديم
+ui-options-driver-warning = برنامج تشغيل الرسومات قديم
 ui-options-driver-warning-help = سبق أن تجاهلت التحذير لهذا الإصدار من برنامج التشغيل. اختر «عرض مجددًا» لإظهاره عند فتح شاشة تسجيل الدخول التالية.
 ui-options-skipped-update = الإصدار المتخطّى
 ui-options-skipped-update-help = اخترت تخطّي هذا الإصدار. اضغط «عرض مجددًا» ليظهر عند التحقق التالي من التحديثات.
@@ -8927,7 +8927,7 @@ login-safe-graphics-offer-title = توقفت بطاقة الرسومات عن ا
 login-safe-graphics-offer = البدء بالرسومات الآمنة (مستوى «البطاطس»): حمل أخف على بطاقة الرسومات. تُحفظ إعداداتك الحالية جانبًا، وستعرض هذه النافذة استعادتها.
 login-safe-graphics-use = استخدام الرسومات الآمنة
 login-safe-graphics-keep = الإبقاء على إعداداتي
-login-safe-graphics-active-title = الرسوميات الآمنة تعمل
+login-safe-graphics-active-title = الرسومات الآمنة تعمل
 login-safe-graphics-active = يعمل Aurora على مستوى «البطاطس» منذ توقف بطاقة الرسومات عن الاستجابة. بعد إصلاح السبب (تحديث برنامج التشغيل، إيقاف الطبقات المتراكبة)، أعد إعداداتك الخاصة.
 login-safe-graphics-asked = بدأ Aurora بالرسومات الآمنة (مستوى البطاطس)، كما طلب --safe. إعداداتك محفوظة جانبًا: أعدها من هنا بعد إصلاح السبب (تحديث برنامج التشغيل، أو إيقاف التراكبات).
 login-safe-graphics-older = يعمل Aurora بالرسومات الآمنة (مستوى البطاطس)، لكن تعذر حفظ إعداداتك الحالية جانبًا. يعيد «استعادة رسوماتي» إعدادات أقدم محفوظة جانبًا من قبل.
@@ -12610,7 +12610,7 @@ ui-options-aurora-rez-effect-classic = الرمادي (القديم)
 ui-options-aurora-hover-tips = تلميحات التمرير
 ui-options-aurora-hover-tips-help = خيار Aurora: فقاعة أو بطاقة أو عرض بيانات بأيقونات وتسميات (اختر شكله في التفضيلات › الواجهة). خيار «النص (القديم)»: نص مع زر “i” كما في Legacy Viewer.
 ui-options-aurora-hover-tips-legacy = النص (القديم)
-ui-options-aurora-bridge = جسر أورورا
+ui-options-aurora-bridge = جسر Aurora
 ui-options-aurora-building = البناء
 ui-options-aurora-move-hologram = صورة هولوغرافية أثناء التحريك
 ui-options-aurora-move-hologram-help = أثناء سحب مجسم بمقابض التحريك: «المجسم المتحرك» يرسمه كهولوغرام حتى تفلته؛ «حيث بدأ» يترك هولوغرامًا في موضع البداية.
@@ -12649,7 +12649,7 @@ ui-options-aurora-animation-clock = توقيت الرسوم المتحركة
 ui-options-aurora-animation-clock-experimental = تجريبي: لا يزال التشغيل المتزامن قيد التحقق على الشبكة للأفاتارات وAnimesh. يبقى «القديم» هو الافتراضي.
 ui-options-aurora-clouds = السحب
 ui-options-aurora-clouds-help = يرسم Aurora السحب ككتل حجمية على ارتفاعات السحب الحقيقية، تضيئها شمس السماء وتشكلها إعدادات السحب: أكوام وصفائح وقواعد مظللة بدل الطبقة المسطحة كما في Legacy Viewer. تبقى في السماء ولا يمكن بلوغها. تتطلب بطاقة رسوميات حديثة.
-ui-options-aurora-clouds-experimental = تجريبي: تبقى السحب المسطحة بنمط Legacy Viewer هي الافتراضية حتى تُختبر السحب الحجمية على مزيد من بطاقات الرسوميات.
+ui-options-aurora-clouds-experimental = تجريبي: تبقى السحب المسطحة بنمط Legacy Viewer هي الافتراضية حتى تُختبر السحب الحجمية على مزيد من بطاقات الرسومات.
 ui-options-aurora-clouds-volumetric = حجمي
 ui-options-aurora-clouds-flat = طبقة مسطحة
 ui-options-aurora-animation-clock-help = الأفاتارات وAnimesh: تتبع الساعة المتزامنة الوقت المنقضي منذ أول إشارة مستلمة، حتى بعد التحميل المتأخر أو التحرير. أما «القديم» فيبدأ عند التحميل ويستأنف من الوضعية المتوقفة بعد التحرير.
@@ -14889,7 +14889,7 @@ buy-land-can-change = يمكن ضمها أو تقسيمها.
 buy-land-can-not-change = لا يجوز ضمها أو تقسيمها.
 buy-land-covenant-section = عهد العقار
 buy-land-must-agree = يجب أن توافق على عهد العقار:
-buy-land-agree-covenant = أنا أوافق على العهد المحدد أعلاه.
+buy-land-agree-covenant = أنا أوافق على الميثاق المحدد أعلاه.
 buy-land-cannot-close = لا يمكنك إغلاق نافذة «شراء الأرض» حتى يقدّر Aurora Viewer تكلفة الشراء.
 buy-land-nothing-selected = تعذر شراء الأرض: لم تُحدَّد قطعة أرض.
 buy-land-across-regions = لا يمكن شراء الأرض لأن الاختيار يشمل مناطق متعددة. يرجى اختيار مساحة أصغر ثم المحاولة مرة أخرى.
