@@ -1580,14 +1580,16 @@ fn a_paste_and_ctrl_z_in_one_frame_stays_in_the_focused_spinner() {
                 ..Default::default()
             },
             |ui| {
+                // As in the app, the shortcuts run before the spinners draw.
+                super::super::shortcuts(ui.ctx(), tool, world, settings);
                 let r = ui.add(egui::DragValue::new(value));
                 r.request_focus();
                 super::super::common::note_spinner_keyboard(ui, &r);
-                super::super::shortcuts(ui.ctx(), tool, world, settings);
             },
         );
         output.textures_delta.clear();
     };
+    frame(&mut world, &mut tool, &mut settings, &mut value, vec![]);
     frame(&mut world, &mut tool, &mut settings, &mut value, vec![]);
     tool.out.clear();
     frame(

@@ -517,15 +517,18 @@ impl Manip {
     }
 
     pub fn cancel(&mut self) {
-        // A linkset stretch streams nothing before release: the preview in the
-        // world was never sent, so a cancelled drag must put it back.
-        if let Some(d) = self.drag.take()
-            && linkset_stretch(&d)
-            && d.changed
-        {
-            self.cancelled = Some(d);
+        if let Some(d) = self.drag.take() {
+            self.hold_cancelled(d);
         }
         self.hover = None;
+    }
+
+    /// A linkset stretch streams nothing before release: the preview in the
+    /// world was never sent, so a dropped drag of one must put it back.
+    fn hold_cancelled(&mut self, d: Drag) {
+        if linkset_stretch(&d) && d.changed {
+            self.cancelled = Some(d);
+        }
     }
 
     /// Put back the world pose and textures of a cancelled linkset stretch
@@ -615,6 +618,8 @@ impl Manip {
     ) {
         if let Some(mut d) = self.drag.take() {
             if !d.movers.iter().all(|m| super::can_transform(world, m.idx, d.linked, d.mode)) {
+                self.hold_cancelled(d);
+                self.restore_cancelled(world);
                 self.hover = None;
                 return;
             }
@@ -788,7 +793,12 @@ impl Manip {
         let Some(d) = self.drag.take() else {
             return;
         };
-        if !d.started || !d.changed || !d.movers.iter().all(|m| super::can_transform(world, m.idx, d.linked, d.mode)) {
+        if !d.started || !d.changed {
+            return;
+        }
+        if !d.movers.iter().all(|m| super::can_transform(world, m.idx, d.linked, d.mode)) {
+            self.hold_cancelled(d);
+            self.restore_cancelled(world);
             return;
         }
         let _ = s;
@@ -1686,9 +1696,10 @@ fn gltf_scale(planar: bool, saved: f32, old: f32, new: f32) -> f32 {
 }
 
 /// Offset that keeps the texture centred when its repeat changes, wrapped to
-/// 0..1 (LLSelectMgr::adjustTexturesByScale).
+/// 0..1 (LLSelectMgr::adjustTexturesByScale). With the scale restored to the
+/// saved one it gives the saved offset itself, not half of it.
 fn gltf_offset(saved_offset: f32, saved_scale: f32, scale: f32) -> f32 {
-    let o = (saved_offset + (saved_scale - scale)) / 2.0 % 1.0;
+    let o = (saved_offset + (saved_scale - scale) / 2.0) % 1.0;
     if o < 0.0 { o + 1.0 } else { o }
 }
 
@@ -4363,11 +4374,38 @@ mod tests {
                 (o.position, o.rotation, o.scale)
             })
             .collect();
+        // A planar face and a glTF override with its own offset: the saved
+        // texture scales and offsets must come back exactly too.
+        let key = world.objects.get(root).unwrap().key;
+        let mut te = aurora_prim::te::TextureEntry::default();
+        te.faces[0].media_flags = 2;
+        te.faces[0].scale_s = 1.5;
+        te.faces[0].scale_t = 2.0;
+        let mut over = aurora_assets::material::PbrOverride::default();
+        over.transforms[0].offset = [0.4, 0.3];
+        over.transforms[0].scale = [1.2, 0.8];
+        world.gltf_overrides.insert(key, std::sync::Arc::from(vec![(0u8, over)]));
+        {
+            let o = world.objects.get_mut(root).unwrap();
+            o.te = Some(std::sync::Arc::new(te));
+            o.extra.render_materials.push((0, uuid::Uuid::from_u128(9)));
+        }
+        let te_before = world.objects.get(root).unwrap().te.clone().unwrap();
+        let over_before = super::super::BuildTool::gltf_override(&world, root, 0);
         let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
-        let drag = manip.drag.as_ref().unwrap();
+        let drag = manip.drag.as_mut().unwrap();
+        drag.textures = save_textures(&world, &drag.movers);
         let targets: Vec<_> = drag.movers.iter().map(|m| scale_target(drag, m)).collect();
         apply(&mut world, drag, &targets);
         assert!(world.objects.get(root).unwrap().scale.x > 1.5, "the preview stretched the root");
+        adjust_textures(&mut world, &drag.textures, drag.stretch_textures);
+        let preview_over = super::super::BuildTool::gltf_override(&world, root, 0);
+        assert_eq!(preview_over.transforms[0].scale, [0.6, 0.8]);
+        let preview_off = preview_over.transforms[0].offset;
+        assert!(
+            (preview_off[0] - 0.7).abs() < 1e-5 && (preview_off[1] - 0.3).abs() < 1e-5,
+            "the offset centres the texture, not halves the saved one: {preview_off:?}"
+        );
         manip.cancel();
         manip.restore_cancelled(&mut world);
         for (&idx, &want) in [root, child].iter().zip(&before) {
@@ -4375,6 +4413,88 @@ mod tests {
             assert!(o.position.abs_diff_eq(want.0, 1e-6), "position {:?} want {:?}", o.position, want.0);
             assert!(o.rotation.abs_diff_eq(want.1, 1e-6));
             assert!(o.scale.abs_diff_eq(want.2, 1e-6), "scale {:?} want {:?}", o.scale, want.2);
+        }
+        let te_after = world.objects.get(root).unwrap().te.clone().unwrap();
+        assert_eq!(
+            (te_after.faces[0].scale_s, te_after.faces[0].scale_t),
+            (te_before.faces[0].scale_s, te_before.faces[0].scale_t)
+        );
+        let over_after = super::super::BuildTool::gltf_override(&world, root, 0);
+        assert_eq!(over_after.transforms[0].scale, over_before.transforms[0].scale);
+        assert_eq!(
+            over_after.transforms[0].offset, over_before.transforms[0].offset,
+            "the saved glTF offset comes back exactly"
+        );
+    }
+
+    /// Losing the rights mid-stretch drops the drag on the update and on the
+    /// release path both: the preview was never sent, so it goes back.
+    #[test]
+    fn losing_the_rights_mid_linkset_stretch_puts_the_preview_back() {
+        use crate::ui::context::flags::{OBJECT_MODIFY, OBJECT_MOVE};
+        for via_update in [true, false] {
+            let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+            settings.snap = false;
+            settings.stretch_linksets = true;
+            let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+            let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+            tool.click_select(&mut world, &settings, Some(root), false);
+            let now = Instant::now();
+            let sel = tool.selection.clone();
+            let before: Vec<_> = [root, child]
+                .iter()
+                .map(|&i| {
+                    let o = world.objects.get(i).unwrap();
+                    (o.position, o.rotation, o.scale)
+                })
+                .collect();
+            let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
+            let (cam, cursor) = {
+                let drag = manip.drag.as_ref().unwrap();
+                let targets: Vec<_> = drag.movers.iter().map(|m| scale_target(drag, m)).collect();
+                apply(&mut world, drag, &targets);
+                (drag.camera, drag.start_cursor)
+            };
+            assert!(world.objects.get(root).unwrap().scale.x > 1.5, "the preview stretched the root");
+            world.objects.get_mut(root).unwrap().update_flags &= !(OBJECT_MODIFY | OBJECT_MOVE);
+            let mut out = Vec::new();
+            if via_update {
+                manip.update(
+                    &mut world,
+                    &settings,
+                    &cam,
+                    &sel,
+                    false,
+                    EditMode::Stretch,
+                    cursor,
+                    true,
+                    Mods::default(),
+                    now,
+                    &mut out,
+                    None,
+                );
+            } else {
+                let settings = BuildSettings { snap: false, ..settings };
+                manip.release(&mut world, &settings, false, &mut out);
+            }
+            assert!(out.is_empty(), "nothing goes out after the rights are gone");
+            assert!(manip.drag.is_none(), "via_update={via_update}");
+            for (&idx, &want) in [root, child].iter().zip(&before) {
+                let o = world.objects.get(idx).unwrap();
+                assert!(
+                    o.position.abs_diff_eq(want.0, 1e-6),
+                    "via_update={via_update}: position {:?} want {:?}",
+                    o.position,
+                    want.0
+                );
+                assert!(o.rotation.abs_diff_eq(want.1, 1e-6));
+                assert!(
+                    o.scale.abs_diff_eq(want.2, 1e-6),
+                    "via_update={via_update}: scale {:?} want {:?}",
+                    o.scale,
+                    want.2
+                );
+            }
         }
     }
 
