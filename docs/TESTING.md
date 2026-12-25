@@ -14538,37 +14538,39 @@ within the draw distance, in view or not, are compared once a second with
 what the region lists for them. A region sends the nearest avatars first,
 from where the camera is when it starts, and in a crowd it stops before the
 farthest; in its usual mode it also passes over most of those out of the
-camera's view, however near. Each region is followed apart from its
-neighbours. Nothing is asked of one while it sends: it has done once what it sends, known already or not,
-has been under half of its best since its mode last changed for 5 s, counted
+camera's view, however near. Asked again from the same place, it sends the
+same ones. Each region is followed apart from its neighbours. Nothing is asked
+of one while it sends: it has done once what it sends, known already or not, has been under half of its best since its mode last changed for 5 s, counted
 over 10 s, and few of the missing objects still come (one that never looks
 done is asked after 90 s in which it dressed nobody). Then that region alone
 is asked for everything once:
 
 - an avatar has missed as many objects for 10 s (25 s when others are still
   arriving);
-- the camera is a third closer to it, and 5 m at least, than when the region
-  last started sending, or when the avatar came (30 m away then, 20 m or less
-  now), and has stayed within 1 m for 3 s. One request is made without coming
-  closer when the avatar is nearer than half of those dressed (it was passed
-  over behind the camera), or where the avatars wear fewer than 12,000 prims in
-  all (the region did not stop short);
+- the camera is 3 m or more from where it was when the region last started
+  sending, and has stayed within 1 m for 3 s;
+- the avatar is nearer than half of those dressed (it was passed over behind
+  the camera), or the camera is a third closer to it, and 5 m at least, than
+  when the region last started sending, or when the avatar came (30 m away
+  then, 20 m or less now). Where the avatars wear fewer than 12,000 prims in
+  all (the region did not stop short), one request is made without moving;
 - no such request to that region started or ended within 10 m of there in the
-  last 5 minutes (closing Area Search or the 360° photo does not count). Away
-  from those spots, there is no other wait.
+  last 5 minutes (closing Area Search or the 360° photo does not count, nor
+  does a request made without moving, once the camera has moved). Away from
+  those spots, there is no other wait.
 
 The request lasts until none is missing and their prims have stopped coming
 for 5 s, or until the region has done (not before 45 s when nothing new came).
 It also ends when its avatars are gone, when nothing new came for 90 s, and
 after 5 minutes at most. What did not come to an avatar the sending went as
 far as is asked for again three times at most; a request the region never
-answered is made again the same way, without coming closer. Meanwhile an avatar of which less
+answered is made again the same way. Meanwhile an avatar of which less
 than three quarters has come stays a cloud or the rez effect's grid, past the
 60 s limit, until three requests failed for it or 5 minutes have passed. The
 log says it in lines opening with `avatars without what they wear`: `left to
 it` when some have waited long enough but the regions still send, `asked for
-once the camera comes closer` when they have done and nobody left out is near
-enough (each once until the mode changes), then the request and its end.
+once the camera has moved near them` when they have done and nobody left out
+is near enough, or the camera has not moved (each once until the mode changes), then the request and its end.
 "Reload avatar" on someone else makes the same request, at once, for at least
 20 s.
 
@@ -14579,8 +14581,9 @@ wait starts after the loading screen clears.
 **`AURORA_DEMO_WORN_COMPLETE=1`**: Violet Wolf's list names its two objects
 and three that come 3 s after they are asked for. Expected in the log, after
 10 s: `1 within the draw distance, 3 objects missing, 0 closer than at the
-last sending, everything asked of 1 region(s)`, then, 8 s later or so, `request over, 1 avatars, … 0 objects
-still missing, looked at in <x> ms at most` (the longest of the looks made
+last sending, 0 m from where it started, everything asked of 1 region(s)`,
+then, 8 s later or so, `request over, 1 avatars, … 0 objects still missing,
+looked at in <x> ms at most` (the longest of the looks made
 once a second while it lasted). With a number (`=40000`), as many prims are
 added high above: what the looks take in a region of that many, with
 `AURORA_DEMO_CROWD` for the avatars.
