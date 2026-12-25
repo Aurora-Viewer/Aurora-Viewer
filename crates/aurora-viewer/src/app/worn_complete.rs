@@ -189,6 +189,8 @@ struct Flow {
     /// of mode.
     sending: Option<Instant>,
     turned: Option<Instant>,
+    /// The last look that found it dressing someone.
+    dressed: Option<Instant>,
 }
 
 impl Flow {
@@ -214,6 +216,9 @@ impl Flow {
         }
         // (one in twenty in that time: a few strays do not count)
         self.dressing = self.gaining > 0 && self.gaining * 20 >= missing;
+        if self.dressing {
+            self.dressed = Some(now);
+        }
     }
 
     /// The region was told another mode: it starts all over again.
@@ -227,9 +232,11 @@ impl Flow {
         self.dressing || self.sending.is_some_and(|t| now.saturating_duration_since(t) < LULL)
     }
 
-    /// It has been long enough in this mode to have gone through it all.
+    /// It has been long enough in this mode to have gone through it all, and
+    /// dressed nobody for as long.
     fn had_its_time(&self, now: Instant) -> bool {
-        self.turned.is_none_or(|t| now.saturating_duration_since(t) >= PATIENCE)
+        let long_ago = |t: Option<Instant>| t.is_none_or(|t| now.saturating_duration_since(t) >= PATIENCE);
+        long_ago(self.turned) && long_ago(self.dressed)
     }
 
     /// It sent something since: the change of mode reached it.
@@ -370,6 +377,8 @@ struct GivenUp {
 #[derive(Default)]
 pub(super) struct WornComplete {
     looked: Option<Instant>,
+    /// A border was crossed in this frame.
+    crossed: bool,
     /// Number of missing attachment roots at the last survey, for profiling.
     pub(super) missing_roots: Option<usize>,
     /// How many objects each incomplete avatar misses, since when.
@@ -420,15 +429,20 @@ impl WornComplete {
         }
     }
 
-    /// A border crossing changed what positions are relative to. The camera
-    /// looks go by is only made again later in the frame: the next one
-    /// waits its turn.
-    pub(super) fn shift(&mut self, delta: glam::Vec3, now: Instant) {
-        self.looked = Some(now);
+    /// A border crossing changed what positions are relative to.
+    pub(super) fn shift(&mut self, delta: glam::Vec3) {
+        self.crossed = true;
         let eye = self.eye.iter_mut().map(|(at, _)| at);
         for at in self.senders.values_mut().flat_map(|s| &mut s.spots).map(|(at, _)| at).chain(eye) {
             *at += delta;
         }
+    }
+
+    /// Asked every frame: a look is made in this one. Not in the one that
+    /// crosses a border: the camera looks go by is made again after them.
+    fn due(&mut self, now: Instant) -> bool {
+        let crossed = std::mem::take(&mut self.crossed);
+        !crossed && self.looked.is_none_or(|t| now.saturating_duration_since(t) >= LOOK)
     }
 
     /// These regions start their sending again, from where the camera is;
@@ -570,7 +584,7 @@ impl WornComplete {
             let Some(s) = self.senders.get_mut(&region) else { continue };
             let there: Vec<&Wanting> = wanting.iter().filter(|w| w.avatar.region == region).collect();
             let waits = |d: Duration| there.iter().filter(|w| waited(w, d)).count();
-            let too_long = waits(PATIENCE) > 0 && s.flow.had_its_time(now) && !s.flow.dressing;
+            let too_long = waits(PATIENCE) > 0 && s.flow.had_its_time(now);
             let wait = s.flow.at_work(now) && !too_long;
             let stuck = waits(STUCK);
             if stuck == 0 || (stuck < there.len() && waits(STUCK_LONG) == 0) || (wait && s.left_to_it) {
@@ -713,7 +727,7 @@ impl App {
         }
         self.demo_worn_complete(false);
         let now = Instant::now();
-        if self.worn_complete.looked.is_some_and(|t| now.saturating_duration_since(t) < LOOK) {
+        if !self.worn_complete.due(now) {
             return;
         }
         let (beyond, around): (Vec<Around>, Vec<Around>) = self.avatars_around(now).into_iter().partition(|a| a.beyond);
@@ -1209,8 +1223,9 @@ mod tests {
             let (mut w, mut t) = (WornComplete::default(), Instant::now());
             looks(&mut w, &[near(1, 7, 0..1)], 4, &mut t, 11);
             looks(&mut w, &[near(1, 7, 0..0)], 4, &mut t, 6);
-            w.shift(glam::Vec3::X * 256.0, t);
-            assert_eq!(w.looked, Some(t), "the camera of this frame is not made yet");
+            w.shift(glam::Vec3::X * 256.0);
+            // (however long that frame, whose camera is not made yet)
+            assert_eq!([w.due(t + SECOND * 9), w.due(t + SECOND * 9)], [false, true]);
             assert_eq!(w.eye.map(|(at, _)| at), Some(glam::Vec3::X * 256.0));
             let log = looks_from(&mut w, x, &other, 4, &mut t, 400);
             let asked = log.iter().find(|(_, c)| matches!(c, Change::Started { .. })).map(|(s, _)| s + 17);
@@ -1789,8 +1804,9 @@ mod tests {
         region.eye = 20.0;
         let (log, _) = region.run(&mut w, 600);
         let started = requests(&log).first().map(|(s, _)| *s);
-        // 90 s after the first avatars it left out stopped getting anything
-        assert_eq!(started, Some(PATIENCE.as_secs() as u32 + 1 - 20), "{log:?}");
+        // (it dresses the last one it reaches after 32 s, and what it dresses
+        // is counted over 10 s)
+        assert_eq!(started.map(|s| s + 20), Some(40 + PATIENCE.as_secs() as u32), "{log:?}");
         assert!(region.undressed() < 50, "{} left: {log:?}", region.undressed());
         assert!(w.regions().is_empty(), "and told the usual mode again");
     }
