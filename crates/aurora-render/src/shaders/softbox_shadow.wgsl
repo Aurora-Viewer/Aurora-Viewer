@@ -4,6 +4,15 @@
 // brings its shadow to the point, so that one far above does not blur the
 // edge of one that touches; and the margins are in metres, small enough for
 // a nose to shadow a cheek under a wide beam.
+//
+// The search for casters is the same at every pixel; only the filter's taps
+// turn with the pixel. A search that turned found a caster in some pixels and
+// not in their neighbours, where only one or two of its samples could meet it
+// (one close above, its penumbra a few centimetres; a far one only just
+// within reach), and so dotted the edge or blurred it by fits. What a sample
+// misses is now missed alike by neighbouring pixels: no dots. Where a caster
+// is first met the light can still step, in a clean line, which neither a
+// turned search nor more samples takes away.
 
 const SOFTBOX_SEARCH: u32 = 64u;
 const SOFTBOX_TAPS: u32 = 64u;
@@ -57,9 +66,11 @@ fn softbox_light(map: texture_depth_2d, compare: sampler_comparison, m: mat4x4<f
     var width = 0.0;
     var casters = 0.0;
     for (var i = 0u; i < SOFTBOX_SEARCH; i++) {
-        // (closer together near the point, where the small gaps are)
-        let away = light * (f32(i) + 0.5) / f32(SOFTBOX_SEARCH);
-        let at = vec2<i32>(floor(origin + clamp(uv + softbox_way(i, turn) * away * per_metre, low, high) * side));
+        // closer together near the point, where the small gaps are, and
+        // where a caster close above has its whole reach
+        let step = (f32(i) + 0.5) / f32(SOFTBOX_SEARCH);
+        let away = light * step * sqrt(step);
+        let at = vec2<i32>(floor(origin + clamp(uv + softbox_way(i, 0.0) * away * per_metre, low, high) * side));
         let stored = textureLoad(map, at, 0);
         let centre = (vec2<f32>(at) + 0.5 - origin) / side;
         if (stored < 1.0 && stored < receiver + dot(slope, centre - uv) - margin) {

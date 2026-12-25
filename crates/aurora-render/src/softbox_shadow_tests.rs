@@ -107,6 +107,11 @@ impl Gpu {
     /// lamp, among `casters`, all on a surface of normal `n`. A point is its
     /// place and the turn of its samples.
     fn light(&self, casters: &[Vec3], n: Vec3, points: &[(Vec3, f32)]) -> Vec<f32> {
+        self.light_of(LIGHT, casters, n, points)
+    }
+
+    /// [`Self::light`] under a softbox of radius `radius` (m).
+    fn light_of(&self, radius: f32, casters: &[Vec3], n: Vec3, points: &[(Vec3, f32)]) -> Vec<f32> {
         let (device, queue) = (&self.device, &self.queue);
         let m = lamp();
         let map = device.create_texture(&wgpu::TextureDescriptor {
@@ -175,7 +180,7 @@ impl Gpu {
         let mut lamp: Vec<f32> = m.to_cols_array().to_vec();
         lamp.extend(n.extend(0.0).to_array());
         // the map's square, the last of the atlas, and the light's radius
-        lamp.extend([(ATLAS - SIDE) as f32, (ATLAS - SIDE) as f32, SIDE as f32, LIGHT]);
+        lamp.extend([(ATLAS - SIDE) as f32, (ATLAS - SIDE) as f32, SIDE as f32, radius]);
         let lamp = self.buffer(bytemuck::cast_slice(&lamp), wgpu::BufferUsages::UNIFORM);
         let at: Vec<[f32; 4]> = points.iter().map(|(p, turn)| p.extend(*turn).to_array()).collect();
         let at = self.buffer(bytemuck::cast_slice(&at), wgpu::BufferUsages::STORAGE);
@@ -276,9 +281,27 @@ impl Gpu {
 
     /// The standard deviation of the light over the turns: the grain.
     fn deviation_over_turns(&self, casters: &[Vec3], x: f32) -> f32 {
-        let lit = self.over_turns(casters, x);
-        let mean = lit.iter().sum::<f32>() / TURNS as f32;
-        (lit.iter().map(|l| (l - mean) * (l - mean)).sum::<f32>() / TURNS as f32).sqrt()
+        deviation(&self.over_turns(casters, x))
+    }
+
+    /// The largest grain (the standard deviation over the turns) on the floor
+    /// every centimetre from 60 cm before x = 0 to 60 cm past it, and where,
+    /// under a softbox of radius `radius`. The casters, and the points with
+    /// them, are turned by `angle` about the lamp's axis, so that no way the
+    /// map faces passes by luck.
+    fn worst_grain(&self, radius: f32, casters: &[Vec3], angle: f32) -> (f32, f32) {
+        let turned = Quat::from_rotation_z(angle);
+        let casters: Vec<Vec3> = casters.iter().map(|c| turned * *c).collect();
+        let places: Vec<f32> = (-60..=60).map(|i| i as f32 * 0.01).collect();
+        let points: Vec<(Vec3, f32)> = places
+            .iter()
+            .flat_map(|&x| (0..TURNS).map(move |i| (turned * Vec3::new(x, 0.0, 0.0), i as f32 / TURNS as f32)))
+            .collect();
+        let lit = self.light_of(radius, &casters, Vec3::Z, &points);
+        places.iter().zip(lit.chunks(TURNS)).fold((0.0, 0.0), |worst, (&x, lit)| {
+            let grain = deviation(lit);
+            if grain > worst.0 { (grain, x) } else { worst }
+        })
     }
 
     /// The light on the floor every `step` metres of x from `from` to `to`,
@@ -306,6 +329,12 @@ impl Gpu {
             .collect();
         self.light(&casters, n, &points)
     }
+}
+
+/// The standard deviation of `lit`.
+fn deviation(lit: &[f32]) -> f32 {
+    let mean = lit.iter().sum::<f32>() / lit.len() as f32;
+    (lit.iter().map(|l| (l - mean) * (l - mean)).sum::<f32>() / lit.len() as f32).sqrt()
 }
 
 /// Runs `test` where there is a GPU.
@@ -455,4 +484,48 @@ fn a_softbox_shadow_takes_the_face_on_the_side_of_the_normal_gpu() {
     for (value, expected) in values.iter().zip([1.0, 60.8, 60.8]) {
         assert!((value - expected).abs() < 1e-3, "{values:?}");
     }
+}
+
+/// A caster close above what it shades (a head over a shoulder): its penumbra
+/// is a few centimetres, and whether a pixel finds it must not depend on how
+/// its samples are turned, or the edge is dotted.
+#[test]
+fn a_softbox_shadow_has_little_grain_near_a_caster_close_above_gpu() {
+    on_gpu(|gpu| {
+        for (radius, height, angle) in [0.5, 1.0].into_iter().flat_map(|r| {
+            [0.03, 0.1, 0.2]
+                .into_iter()
+                .flat_map(move |h| [0.0, 2.5].into_iter().map(move |a| (r, h, a)))
+        }) {
+            let (grain, x) = gpu.worst_grain(radius, &plate(height), angle);
+            assert!(grain < 0.03, "radius {radius}, {height} m up, turned {angle}: grain {grain} at {x}");
+        }
+    });
+}
+
+/// Two casters of different heights whose penumbras meet: the far one, only
+/// just within the light's reach of a point, must not widen the blur of the
+/// near one's edge for some pixels and not for their neighbours.
+#[test]
+fn a_softbox_shadow_has_little_grain_under_two_casters_gpu() {
+    on_gpu(|gpu| {
+        for radius in [0.5, 1.0_f32] {
+            for (near, far) in [(0.05, 1.0), (0.2, 1.0), (0.2, 1.5), (0.5, 2.0_f32)] {
+                // where the far one's edge is over the floor, in shares of
+                // the light's reach past the near one's
+                for gap in [0.6, 0.9, 1.0_f32] {
+                    let mut casters = plate(near);
+                    let edge = gap * radius * (3.0 - far) / 3.0;
+                    casters.extend(quad(Vec3::new(edge, -10.0, far), Vec3::X * 9.0, Vec3::Y * 20.0));
+                    for angle in [0.0, 2.5] {
+                        let (grain, x) = gpu.worst_grain(radius, &casters, angle);
+                        assert!(
+                            grain < 0.03,
+                            "radius {radius}, {near} m and {far} m up, {gap}, turned {angle}: grain {grain} at {x}"
+                        );
+                    }
+                }
+            }
+        }
+    });
 }
