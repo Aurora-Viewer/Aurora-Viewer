@@ -4951,7 +4951,6 @@ impl Settings {
         copy.shared_autoresponse();
         copy.remember_chat_log_account();
         copy.end_passing_holds();
-        copy.command_search_keys = Some(copy.keybinds.get(crate::keybinds::Action::CommandSearch));
         // the demo's scripted cache folder is never written (cache_location.rs)
         if let Some(hold) = hold {
             copy.cache_location = hold.saved(&copy.cache_location).to_owned();
@@ -4962,6 +4961,8 @@ impl Settings {
         if let Some(hold) = &self.test_hold {
             hold.restore(&mut copy);
         }
+        // of the keys that are saved, so after the holds gave theirs back
+        copy.command_search_keys = Some(copy.keybinds.get(crate::keybinds::Action::CommandSearch));
         if !copy.remember_username {
             copy.username.clear();
             copy.last_login = None;

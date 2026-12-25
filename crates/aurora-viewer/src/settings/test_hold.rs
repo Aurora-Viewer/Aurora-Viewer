@@ -100,9 +100,14 @@ impl Clone for TestHold {
 fn document(s: &Settings) -> Option<Value> {
     #[cfg(test)]
     tests::DOCUMENTS.set(tests::DOCUMENTS.get() + 1);
-    serde_json::to_value(at_rest(s))
+    let mut document = serde_json::to_value(at_rest(s))
         .map_err(|e| log::warn!("test variables: the settings cannot be read ({e})"))
-        .ok()
+        .ok()?;
+    // written at every save from the shortcut table: no setting of its own
+    if let Value::Object(fields) = &mut document {
+        fields.remove("command_search_keys");
+    }
+    Some(document)
 }
 
 fn at_rest(s: &Settings) -> Cow<'_, Settings> {
