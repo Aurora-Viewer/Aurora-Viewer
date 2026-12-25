@@ -1990,8 +1990,9 @@ fn keep_open_id(layer: LayerId) -> Id {
 }
 
 /// What a menu taller than its window scrolls with ([`fitted`]): its arrow
-/// rows and its scroll bar, in the points of the layer they are drawn in.
-type ScrollParts = Vec<(LayerId, egui::Rect)>;
+/// rows and its scroll bar, with the window and the layer they are drawn in,
+/// in that layer's points.
+type ScrollParts = Vec<(egui::ViewportId, LayerId, egui::Rect)>;
 
 /// egui temp data: the [`ScrollParts`] of the menus on the screen, and the
 /// frame they were drawn in.
@@ -2007,12 +2008,13 @@ fn scroll_parts_id() -> Id {
 fn note_scroll_parts(ui: &Ui, rects: [egui::Rect; 3]) {
     let ctx = ui.ctx();
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let viewport = ctx.viewport_id();
     ctx.data_mut(|d| {
         let noted = d.get_temp_mut_or_default::<(u64, ScrollParts)>(scroll_parts_id());
         if noted.0 != frame {
             *noted = (frame, Vec::new());
         }
-        noted.1.extend(rects.map(|rect| (ui.layer_id(), rect)));
+        noted.1.extend(rects.map(|rect| (viewport, ui.layer_id(), rect)));
     });
 }
 
@@ -2024,13 +2026,16 @@ pub(crate) fn clicks_kept_row(ctx: &egui::Context, popup: Id) -> bool {
     let Some(pos) = ctx.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_click())) else {
         return false;
     };
+    // (each window has its own points: a menu that scrolls in another one is
+    // not under this pointer)
+    let here = ctx.viewport_id();
     let scrolls = ctx
         .data(|d| d.get_temp::<(u64, ScrollParts)>(scroll_parts_id()))
         .filter(|(frame, _)| frame + 1 >= now)
         .is_some_and(|(_, parts)| {
-            parts
-                .iter()
-                .any(|(layer, rect)| crate::ui::bar_scale::layer_rect_on_screen(ctx, *layer, *rect).contains(pos))
+            parts.iter().any(|(viewport, layer, rect)| {
+                *viewport == here && crate::ui::bar_scale::layer_rect_on_screen(ctx, *layer, *rect).contains(pos)
+            })
         });
     scrolls || clicks_voice_row(ctx, popup)
 }
@@ -2347,7 +2352,12 @@ pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
     };
     let before = state.query.clone();
     let w = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
-    let field = ui.horizontal(|ui| super::widgets::clearable_search_box(ui, p, &mut state.query, aurora_i18n::tr!("common-search"), w));
+    // (an id of its own: the automatic one changes as the menu goes in and
+    // out of its scroll area (`fitted`), and the field dropped the keyboard)
+    let field_id = id.with("field");
+    let field = ui.horizontal(|ui| {
+        super::widgets::clearable_search_box_with_id(ui, p, &mut state.query, aurora_i18n::tr!("common-search"), w, field_id)
+    });
     if opened {
         field.inner.request_focus();
     }
@@ -3164,7 +3174,7 @@ mod tests {
             .map(|(_, parts)| parts)
             .unwrap_or_default()
             .into_iter()
-            .map(|(layer, rect)| crate::ui::bar_scale::layer_rect_on_screen(ctx, layer, rect))
+            .map(|(_, layer, rect)| crate::ui::bar_scale::layer_rect_on_screen(ctx, layer, rect))
             .collect()
     }
 
@@ -3399,6 +3409,60 @@ mod tests {
                 out.textures_delta.clear();
             }
             assert_eq!(found, Some(kept), "a click at {pos:?}");
+        }
+    }
+
+    /// A click in one window is not taken for a click on what scrolls a menu
+    /// of another window at the same place.
+    #[test]
+    fn what_scrolls_a_menu_is_kept_apart_by_window() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| {
+            let egui::ImmediateViewport {
+                ids, mut viewport_ui_cb, ..
+            } = viewport;
+            let info = egui::ViewportInfo {
+                parent: Some(ids.parent),
+                ..Default::default()
+            };
+            let input = egui::RawInput {
+                viewport_id: ids.this,
+                viewports: std::iter::once((ids.this, info)).collect(),
+                screen_rect: Some(window),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| viewport_ui_cb(ui));
+            out.textures_delta.clear();
+        });
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 100.0), egui::vec2(80.0, ARROW_H));
+        let pos = rect.center();
+        for (outside, kept) in [(false, true), (true, false)] {
+            let mut found = None;
+            for events in [
+                Vec::new(),
+                vec![egui::Event::PointerMoved(pos), primary(pos, true), primary(pos, false)],
+            ] {
+                let input = egui::RawInput {
+                    screen_rect: Some(window),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let ctx = ui.ctx().clone();
+                    found = Some(clicks_kept_row(&ctx, Id::unique("another menu")));
+                    let note = |ui: &mut Ui| note_scroll_parts(ui, [rect, egui::Rect::NOTHING, egui::Rect::NOTHING]);
+                    if outside {
+                        let id = egui::ViewportId::from_hash_of("a window with a menu that scrolls");
+                        ctx.show_viewport_immediate(id, egui::ViewportBuilder::default(), |ui, _| note(ui));
+                    } else {
+                        note(ui);
+                    }
+                });
+                out.textures_delta.clear();
+            }
+            assert_eq!(found, Some(kept), "the menu that scrolls in another window: {outside}");
         }
     }
 }
