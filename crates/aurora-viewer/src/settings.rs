@@ -111,6 +111,31 @@ pub enum BlockedChat {
     Greyed,
 }
 
+/// Whose offers open in the middle of the view (`ui::gift_moment`,
+/// `ui::teleport_moment`; the human's request, 2026-12-23), the others'
+/// staying toasts. An Aurora addition: by default a stranger puts no picture
+/// in the middle of the screen.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MomentsFrom {
+    Everyone,
+    #[default]
+    Friends,
+    /// The partner of our profile only.
+    Partner,
+}
+
+impl MomentsFrom {
+    /// Whether the offers of a resident do. One whose name RLVa hides
+    /// (`named` false) is not told to be a friend or the partner.
+    pub fn includes(self, friend: bool, partner: bool, named: bool) -> bool {
+        match self {
+            MomentsFrom::Everyone => true,
+            MomentsFrom::Friends => named && (friend || partner),
+            MomentsFrom::Partner => named && partner,
+        }
+    }
+}
+
 /// What shows and hides the recent emojis' row from the chat fields
 /// (Preferences › Chat; the human's request, 2026-12-01): a right click on
 /// the emoji button, with no arrow (the default, the human's choice of
@@ -1341,6 +1366,11 @@ pub struct Settings {
     /// With it, the system lines of the conversations (calls, automatic
     /// replies) too (off, the human's choice of 2026-10-24).
     pub compact_im_system_lines: bool,
+    /// With it, a compact line holding a keyword still alerts: sound and
+    /// "Keyword alert" (#6291; off, so #741's quiet stays the default). Not in
+    /// the reference viewers: Firestorm, which has no compact option, alerts
+    /// on every line.
+    pub compact_keyword_alerts: bool,
     /// What the nearby chat shows of a blocked resident's lines
     /// (FSShowMutedChatHistory, off: hidden; Preferences › Chat).
     pub blocked_chat: BlockedChat,
@@ -1538,8 +1568,8 @@ pub struct Settings {
     pub friends_online_in_chat: bool,
     /// Where those toasts stand with Aurora's notification center.
     pub presence_position: PresencePosition,
-    /// A friendship offer shows as a card in the middle of the screen
-    /// instead of a toast (`ui::friend_prompt`, #465; on, an Aurora
+    /// A friendship offer shows in the middle of the view
+    /// instead of a toast (`ui::friend_moment`, #465; on, an Aurora
     /// addition the Legacy Viewer does not have: its toast stays one switch
     /// away).
     pub friend_request_prompt: bool,
@@ -1548,6 +1578,26 @@ pub struct Settings {
     /// an Aurora addition: off gives back the Legacy Viewer's GodMessage
     /// toast). Its line of nearby chat stays either way.
     pub region_message_prompt: bool,
+    /// A resident's inventory offer opens in the middle of the view instead
+    /// of a toast (`ui::gift_moment`; on, an Aurora addition: off gives back
+    /// the toast of UserGiveItem).
+    pub gift_moment: bool,
+    /// Its light takes the colours of the gift's picture (on).
+    pub gift_moment_colours: bool,
+    /// A resident's teleport offer opens in the middle of the view, with a
+    /// picture of the place, instead of a toast (`ui::teleport_moment`; on,
+    /// an Aurora addition: off gives back the toast of TeleportOffered).
+    pub teleport_moment: bool,
+    /// A resident's request to join us does too, with their picture (on, an
+    /// Aurora addition: off gives back the toast of TeleportRequest).
+    pub request_moment: bool,
+    /// Whose gifts, teleport offers and requests do (friends).
+    pub moments_from: MomentsFrom,
+    /// Their light falls on the world around us (on).
+    pub moment_light: bool,
+    /// A light goes from us to who we give something to or invite, and comes
+    /// back when they accept, on this screen only (on).
+    pub moment_sent: bool,
     /// Toast of an IM or conference message out of sight (EnableIMChatPopups, on).
     pub toast_im: bool,
     /// Toast of a group chat message (EnableGroupChatPopups, off).
@@ -3226,6 +3276,7 @@ impl Default for Settings {
             group_emotes: false,
             chat_show_usernames: false,
             compact_im_system_lines: false,
+            compact_keyword_alerts: false,
             blocked_chat: BlockedChat::Hidden,
             mark_unnamed_objects: false,
             chat_keep_focus: true,
@@ -3290,6 +3341,13 @@ impl Default for Settings {
             presence_position: PresencePosition::TopRight,
             friend_request_prompt: true,
             region_message_prompt: true,
+            gift_moment: true,
+            gift_moment_colours: true,
+            teleport_moment: true,
+            request_moment: true,
+            moments_from: MomentsFrom::Friends,
+            moment_light: true,
+            moment_sent: true,
             toast_im: true,
             toast_group_im: false,
             ims_in_notification_center: false,
@@ -8800,6 +8858,28 @@ mod tests {
         assert_eq!(super::auto_render_scale(-1.0), 100);
         assert_eq!(super::auto_render_scale(f64::NAN), 100);
         assert_eq!(super::auto_render_scale(f64::INFINITY), 100);
+    }
+
+    #[test]
+    fn whose_offers_open_in_the_middle_of_the_view() {
+        use MomentsFrom::{Everyone, Friends, Partner};
+        assert_eq!(Settings::default().moments_from, Friends);
+        // (friend, partner, named): for everyone, friends, the partner
+        for (who, shown) in [
+            ((false, false, true), [true, false, false]),
+            ((true, false, true), [true, true, false]),
+            ((true, true, true), [true, true, true]),
+            // a partner is not always on the friends list
+            ((false, true, true), [true, true, true]),
+            // hidden by RLVa: nothing tells that it is a friend
+            ((true, true, false), [true, false, false]),
+        ] {
+            assert_eq!(
+                [Everyone, Friends, Partner].map(|from| from.includes(who.0, who.1, who.2)),
+                shown,
+                "{who:?}"
+            );
+        }
     }
 
     #[test]

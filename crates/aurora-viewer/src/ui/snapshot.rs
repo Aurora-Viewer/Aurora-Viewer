@@ -73,6 +73,9 @@ pub struct SnapshotUi {
     /// The quick light, for the photo only (never saved), set in the
     /// viewfinder's light panel (`light_only`).
     pub light: crate::snapshot::light::PhotoLight,
+    /// The studio lights placed around the subject (never saved but in a
+    /// camera preset; they last until the logout).
+    pub placed: crate::snapshot::placed_lights::PlacedLights,
     /// The free camera's switch and flight (never saved).
     pub free: crate::camera::free::FreeSettings,
     /// The looks editor's state (`ui::looks_editor`).
@@ -2140,7 +2143,7 @@ fn file_rows(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View, name
 
 /// A setting: its label (and a hint under it) on the left, its control on
 /// the right.
-fn row(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn row(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         let width = ui.available_width();
         ui.vertical(|ui| {
