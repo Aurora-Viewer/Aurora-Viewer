@@ -169,11 +169,16 @@ fn find_checkout_skins<'a>(starts: impl IntoIterator<Item = &'a Path>, is_file: 
 
 /// Whether the folder changes anything: a theme, a layout or an icon (a note
 /// left in `icons` is none). The template written at the first run
-/// (`*.example.json`, no icon) does not.
+/// (`*.example.json`, no icon) does not. An `icons` folder that cannot be
+/// listed now counts: it may hold some.
 fn customises(dir: &Path) -> bool {
+    let icons = dir.join("icons");
     dir.join("theme.json").is_file()
         || dir.join("layout.json").is_file()
-        || std::fs::read_dir(dir.join("icons")).is_ok_and(|icons| icons.flatten().any(|icon| super::icons::is_skin_icon(&icon.path())))
+        || match std::fs::read_dir(&icons) {
+            Ok(entries) => entries.flatten().any(|icon| super::icons::is_skin_icon(&icon.path())),
+            Err(_) => icons.is_dir(),
+        }
 }
 
 /// The skin folder to read among `dirs`, in their order: the first that
