@@ -42,7 +42,7 @@ mod environment;
 mod experiences;
 pub(crate) mod files;
 /// The FS:PP import of a CSV list, also the estate lists'.
-pub(crate) use access::import_csv;
+pub(crate) use access::{csv_field, import_csv};
 mod general;
 mod manage;
 mod media;
@@ -418,9 +418,10 @@ pub struct LandUi {
     /// "Custom" was chosen: the app opens the day cycle editor on the
     /// parcel's day (taken once).
     pub custom_day: bool,
-    /// Sound tab: the music URL last sent (parcel, URL) and the selection
-    /// revision then (FIRE-29157).
-    last_music_url: Option<(i32, String)>,
+    /// Sound tab: the music URL last sent (region and parcel, whose number
+    /// other regions use too, then URL) and the selection revision then
+    /// (FIRE-29157).
+    last_music_url: Option<((RegionHandle, i32), String)>,
     last_music_rev: u64,
     /// Access tab: passes sold to the group (the combo, not kept by the
     /// parcel), pass price / hours being edited.
@@ -1120,8 +1121,8 @@ impl LandUi {
                 self.undo = (!undo.is_empty()).then_some((undo, time));
                 // FIRE-29157: a stream the region answers with another URL
                 // leaves the saved streams; only once it was really sent
-                if let (Some(url), Some((_, local_id))) = (stage.music_url(), stage.target) {
-                    self.last_music_url = Some((local_id, url.to_owned()));
+                if let (Some(url), Some(target)) = (stage.music_url(), stage.target) {
+                    self.last_music_url = Some((target, url.to_owned()));
                     self.last_music_rev = world.land.sel.as_ref().map_or(0, |sel| sel.properties);
                 }
             }

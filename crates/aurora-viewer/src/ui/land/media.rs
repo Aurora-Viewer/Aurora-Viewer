@@ -88,7 +88,7 @@ pub(super) fn show(
     };
     let can = v.can(powers::LAND_CHANGE_MEDIA);
     let mime = if parcel.media.mime.is_empty() || parcel.media.mime == "none/none" {
-        "aucun/aucun".to_owned()
+        "none/none".to_owned()
     } else {
         parcel.media.mime.clone()
     };

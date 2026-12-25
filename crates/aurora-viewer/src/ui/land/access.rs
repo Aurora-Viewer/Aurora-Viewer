@@ -243,7 +243,10 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
             pass_on,
             egui::DragValue::new(&mut price)
                 .custom_parser(aurora_i18n::parse_number)
-                .range(0..=500),
+                .range(0..=500)
+                // what the region has stays until it is edited
+                // (LLSpinCtrl::setValue does not clamp, #5700)
+                .clamp_existing_to_range(false),
         );
         ui.add_space(16.0);
         dim(ui, p, aurora_i18n::tr!("ui-land-access-duration-in-hours"));
@@ -252,6 +255,9 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
             egui::DragValue::new(&mut hours)
                 .custom_parser(aurora_i18n::parse_number)
                 .range(0.0..=24.0)
+                // what the region has stays until it is edited
+                // (LLSpinCtrl::setValue does not clamp, #5700)
+                .clamp_existing_to_range(false)
                 .speed(0.1)
                 .fixed_decimals(2),
         );
@@ -548,24 +554,60 @@ pub(super) fn commit(world: &mut World, parcel: &aurora_net::ParcelInfo, a: &Acc
 pub(super) fn export_csv(list: &[AccessEntry], name: impl Fn(&Uuid) -> String) -> String {
     let mut out = String::from("Name,UUID\n");
     for e in list {
-        out.push_str(&format!("{},{}\n", name(&e.id), e.id));
+        out.push_str(&format!("{},{}\n", csv_field(&name(&e.id)), e.id));
     }
     out
 }
 
-/// ll_sd_from_csv + the "UUID" column of each row.
+/// A field of an exported list, quoted when it holds a comma ("Example,
+/// Inc."), which Firestorm's export leaves to shift the columns.
+pub(crate) fn csv_field(text: &str) -> String {
+    // (read back line by line)
+    let line = text.replace(['\n', '\r'], " ");
+    crate::world::chat_log::service::csv::quote_csv(&line).into_owned()
+}
+
+/// The fields of a line, quoted ones without their quotes.
+fn csv_line(line: &str) -> Vec<String> {
+    let mut fields = vec![String::new()];
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let field = fields.last_mut().expect("never empty");
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                chars.next();
+                field.push('"');
+            }
+            '"' if quoted => quoted = false,
+            '"' if field.trim().is_empty() => {
+                field.clear();
+                quoted = true;
+            }
+            ',' if !quoted => fields.push(String::new()),
+            c => field.push(c),
+        }
+    }
+    fields
+}
+
+/// ll_sd_from_csv + the "UUID" column of each row. In a row whose name has
+/// commas and no quotes (Firestorm's files, our earlier ones) the id is the
+/// first field that is one.
 pub(crate) fn import_csv(text: &str) -> Vec<Uuid> {
     let mut lines = text.lines();
     let Some(header) = lines.next() else {
         return Vec::new();
     };
-    let cols: Vec<&str> = header.split(',').map(|c| c.trim().trim_matches('"')).collect();
-    let Some(at) = cols.iter().position(|c| *c == "UUID") else {
+    let Some(at) = csv_line(header).iter().position(|c| c.trim() == "UUID") else {
         return Vec::new();
     };
     lines
-        .filter_map(|l| l.split(',').nth(at))
-        .filter_map(|v| Uuid::parse_str(v.trim().trim_matches('"')).ok())
+        .filter_map(|l| {
+            let fields = csv_line(l);
+            let id = |field: &String| Uuid::parse_str(field.trim()).ok();
+            fields.get(at).and_then(id).or_else(|| fields.iter().find_map(id))
+        })
         .filter(|id| !id.is_nil())
         .collect()
 }
@@ -635,5 +677,19 @@ mod tests {
         assert_eq!(csv, format!("Name,UUID\nTess Touch,{id}\n"));
         assert_eq!(import_csv(&csv), vec![id]);
         assert!(import_csv("nothing\nhere").is_empty());
+    }
+
+    #[test]
+    fn a_name_with_a_comma_keeps_its_row() {
+        let id = Uuid::from_u128(0x1234);
+        let list = [AccessEntry { id, time: 0, flags: 0 }];
+        for name in ["Example, Inc.", "The \"Best\", really", "Two\nlines"] {
+            let csv = export_csv(&list, |_| name.into());
+            assert_eq!(csv.lines().count(), 2, "{csv}");
+            assert_eq!(import_csv(&csv), vec![id], "{csv}");
+        }
+        // Firestorm's files quote nothing
+        assert_eq!(import_csv(&format!("Name,UUID\nExample, Inc.,{id}\n")), vec![id]);
+        assert_eq!(import_csv(&format!("\"Name\",\"UUID\"\n\"Jane Doe\",\"{id}\"\n")), vec![id]);
     }
 }

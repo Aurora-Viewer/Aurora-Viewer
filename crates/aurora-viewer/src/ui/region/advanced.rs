@@ -451,6 +451,9 @@ fn transforms(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut Worl
                             [72.0, 24.0],
                             egui::DragValue::new(&mut v)
                                 .range(range)
+                                // what the region has stays until it is edited
+                                // (LLSpinCtrl::setValue does not clamp, #5700)
+                                .clamp_existing_to_range(false)
                                 .speed(0.01)
                                 .custom_parser(aurora_i18n::parse_number)
                                 .custom_formatter(|v, _| aurora_i18n::number(v, 2)),

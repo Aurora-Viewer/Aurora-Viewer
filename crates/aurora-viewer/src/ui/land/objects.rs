@@ -153,8 +153,13 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                 egui::TextEdit::singleline(b).desired_width(46.0)
             });
         if let Some(t) = s.clean_time.after(&r) {
-            // onCommitClean: only a changed value is sent
-            let minutes: i32 = t.parse().unwrap_or(0);
+            // onCommitClean: only a changed value is sent. An empty field is
+            // 0, never return; a number too large for the message is not
+            let minutes: i32 = if t.trim().is_empty() {
+                0
+            } else {
+                t.trim().parse().unwrap_or(parcel.other_clean_time)
+            };
             if minutes != parcel.other_clean_time {
                 world
                     .land

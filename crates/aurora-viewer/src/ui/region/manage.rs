@@ -327,6 +327,9 @@ pub(super) fn number(
             [width, 24.0],
             egui::DragValue::new(&mut v)
                 .range(f64::from(*range.start())..=f64::from(*range.end()))
+                // what the region has stays until it is edited
+                // (LLSpinCtrl::setValue does not clamp, #5700)
+                .clamp_existing_to_range(false)
                 .speed(speed)
                 .custom_parser(aurora_i18n::parse_number)
                 .custom_formatter(move |v, _| format!("{}{unit}", aurora_i18n::number(v, decimals))),

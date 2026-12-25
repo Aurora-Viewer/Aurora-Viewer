@@ -343,6 +343,9 @@ fn passes(rows: &mut Rows, e: &Env, now: &mut AccessState, can: bool, group_know
                 egui::DragValue::new(&mut now.price)
                     .custom_parser(aurora_i18n::parse_number)
                     .range(0..=500)
+                    // what the region has stays until it is edited
+                    // (LLSpinCtrl::setValue does not clamp, #5700)
+                    .clamp_existing_to_range(false)
                     .suffix(format!(" {}", aurora_i18n::currency())),
             );
         });
@@ -353,6 +356,9 @@ fn passes(rows: &mut Rows, e: &Env, now: &mut AccessState, can: bool, group_know
                 egui::DragValue::new(&mut now.hours)
                     .custom_parser(aurora_i18n::parse_number)
                     .range(0.0..=24.0)
+                    // what the region has stays until it is edited
+                    // (LLSpinCtrl::setValue does not clamp, #5700)
+                    .clamp_existing_to_range(false)
                     .speed(0.1)
                     .fixed_decimals(2)
                     .suffix(" h"),
@@ -844,9 +850,12 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
     let can_media = !e.lock && v.can(powers::LAND_CHANGE_MEDIA);
     let mut streams_changed = false;
     // FIRE-29157: the region answered with another URL than the one we set
-    if let Some((local_id, url)) = s.last_music_url.clone()
-        && local_id == parcel.local_id
-        && world.land.sel.as_ref().is_some_and(|sel| sel.properties > s.last_music_rev)
+    if let Some((target, url)) = s.last_music_url.clone()
+        && world
+            .land
+            .sel
+            .as_ref()
+            .is_some_and(|sel| target == (sel.handle, parcel.local_id) && sel.properties > s.last_music_rev)
     {
         // the region's answer, not the stage shown over it
         let answered = world

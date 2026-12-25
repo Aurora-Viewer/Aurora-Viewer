@@ -358,7 +358,9 @@ impl RegionTitles {
         }
         match serde_json::to_vec_pretty(&self.saved) {
             Ok(bytes) => {
-                if let Err(e) = std::fs::write(path, bytes) {
+                // whole or not at all: a viewer killed here left an empty
+                // file, and every rule was gone
+                if let Err(e) = crate::atomic_file::write(path, &bytes) {
                     log::warn!("region group titles not saved ({e}): {}", path.display());
                 }
             }
