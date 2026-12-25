@@ -1780,9 +1780,12 @@ mod tests {
     #[test]
     fn a_check_that_replaces_another_gets_the_answer_of_its_probe() {
         static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static ANSWERS: AtomicBool = AtomicBool::new(false);
         fn protected() -> Option<Failure> {
             LOOKS.fetch_add(1, Ordering::AcqRel);
-            std::thread::sleep(Duration::from_millis(200));
+            while !ANSWERS.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             Some(Failure::Protected)
         }
         let probe: &'static FolderProbe = Box::leak(Box::default());
@@ -1792,6 +1795,7 @@ mod tests {
                 probe.ask(protected, Duration::from_millis(1)).await.is_none(),
                 "not answered in time"
             );
+            ANSWERS.store(true, Ordering::Release);
             for _ in 0..2 {
                 let found = probe.ask(protected, Duration::from_secs(30)).await;
                 assert!(matches!(found, Some(Failure::Protected)));
