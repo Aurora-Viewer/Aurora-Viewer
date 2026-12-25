@@ -8533,7 +8533,6 @@ photo-vf-help-adjust = Настройка без отрыва от кадра
 photo-vf-help-wheel = Колёсико
 photo-vf-help-wheel-text = Масштаб камеры, как вне видоискателя. Ctrl или Shift по отдельности по-прежнему меняют высоту камеры.
 photo-vf-help-alt-shift-wheel = Alt+Shift+колёсико
-photo-vf-help-alt-shift-wheel-text = Диафрагма (от f/1,4 до f/22)
 photo-vf-help-alt-wheel = Alt+колёсико
 photo-vf-help-alt-wheel-text = Меняет подчёркнутое значение на нижней панели (сначала фокусное расстояние). Щёлкните, чтобы подчеркнуть значение. Перетащите или прокрутите колёсико над ним, чтобы изменить. Настройка расстояния включает ручной фокус.
 photo-vf-help-alt-ctrl-wheel = Alt+Ctrl+колёсико

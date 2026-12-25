@@ -44,6 +44,7 @@ impl super::snapshot::Snapshots {
             avatar: crate::camera::presets::to_global(origin, avatar),
             fov: camera.fov_y,
             free: camera.free().is_some(),
+            seat: camera.seat(),
         });
         self.roll_kept = camera.roll;
     }
@@ -180,8 +181,9 @@ impl App {
     /// holds the camera or forces its lens, nor past the draw distance (as
     /// for a place preset), nor once the avatar has moved away from where
     /// it stood (#4604, `vf::KEPT_VIEW_MOVE_MAX`), nor when a vehicle or
-    /// script locks the camera (#5098), or while Director or Avatar Studio owns the view.
-    /// Ordinary camera movement does not discard kept framing (#6239,
+    /// script locks the camera (#5098), unless the shot was composed on the
+    /// seat we are still on (#6937), or while Director or Avatar Studio owns
+    /// the view. Ordinary camera movement does not discard kept framing (#6239,
     /// #6185, #7051). The outfit's square viewfinder frames its own camera.
     /// Returns whether the view was restored (its tilt follows it:
     /// `vf::tilt_back`).
@@ -790,18 +792,9 @@ impl App {
                 let next = vf::step_focal(mm, dir, crate::ui::snapshot::FOCAL_RANGE);
                 self.settings.camera.fov = crate::snapshot::fov_of_focal(next);
             }
-            // past f/22, all sharp (the photo's depth of field off), and back
+            // past the last stop, all sharp (the photo's depth of field off), and back
             Dial::Aperture => {
-                if !s.dof.enabled {
-                    if dir < 0 {
-                        s.dof.enabled = true;
-                        s.dof.f_number = vf::STOPS[vf::STOPS.len() - 1];
-                    }
-                } else if dir > 0 && s.dof.f_number >= vf::STOPS[vf::STOPS.len() - 1] {
-                    s.dof.enabled = false;
-                } else {
-                    s.dof.f_number = vf::step_aperture(s.dof.f_number, dir);
-                }
+                (s.dof.enabled, s.dof.f_number) = vf::turn_aperture(s.dof.enabled, s.dof.f_number, dir);
             }
             Dial::Exposure => {
                 let base = self.settings.exposure;
@@ -1526,7 +1519,8 @@ mod tests {
             let restored = snapshots.vf_saved_framing(false).expect("saved framing");
             let open = vf::OpenView {
                 locked: false,
-                flycam: false,
+                seat: None,
+                owned: false,
             };
             assert_eq!(restored.restore(origin, agent.position, 64.0, open), Some((eye, at)));
             assert_eq!(vf::tilt_back(true, camera.roll, snapshots.roll_kept), Some(roll));

@@ -8398,7 +8398,6 @@ photo-vf-help-adjust = Einstellen, ohne wegzuschauen
 photo-vf-help-wheel = Mausrad
 photo-vf-help-wheel-text = Der Zoom der Kamera, wie außerhalb des Suchers (Strg oder Umschalt allein behalten ihre Kamerahöhen)
 photo-vf-help-alt-shift-wheel = Alt + Umschalt + Rad
-photo-vf-help-alt-shift-wheel-text = Blende (f/1,4 bis f/22)
 photo-vf-help-alt-wheel = Alt + Mausrad
 photo-vf-help-alt-wheel-text = Der unterstrichene Wert der unteren Leiste (zunächst die Brennweite). Ein Klick auf einen Wert unterstreicht ihn, Ziehen oder das Mausrad darüber verstellt ihn; die Entfernung schaltet auf manuellen Fokus um
 photo-vf-help-alt-ctrl-wheel = Alt + Strg + Rad

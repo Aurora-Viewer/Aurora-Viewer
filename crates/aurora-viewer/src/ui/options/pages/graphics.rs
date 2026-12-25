@@ -2204,7 +2204,7 @@ fn depth_of_field(cx: &mut Cx) {
                 tr!("ui-options-dof-max-blur"),
                 tr!("ui-options-dof-max-blur-help"),
                 &field!(dof.max_coc),
-                |ui, s| plain_slider(ui, &mut s.dof.max_coc, 1.0..=64.0, " px", 0),
+                |ui, s| plain_slider(ui, &mut s.dof.max_coc, crate::dof::MAX_COC, " px", 0),
             );
             cx.row(
                 tr!("ui-options-dof-transition"),
@@ -2216,7 +2216,7 @@ fn depth_of_field(cx: &mut Cx) {
                 tr!("ui-options-dof-quality"),
                 tr!("ui-options-dof-quality-help"),
                 &field!(dof.quality),
-                |ui, s| plain_slider(ui, &mut s.dof.quality, 0.25..=1.0, "", 2),
+                |ui, s| plain_slider(ui, &mut s.dof.quality, crate::dof::QUALITY, "", 2),
             );
         });
     });
