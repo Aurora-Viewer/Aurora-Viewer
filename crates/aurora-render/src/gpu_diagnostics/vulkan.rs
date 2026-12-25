@@ -1,9 +1,9 @@
 //! `VK_EXT_device_fault`: asked for when the device is created, on every
 //! way it opens (main_thread.rs `open_device`, dlss.rs, frame_gen_present.rs,
 //! xr_device.rs), and read once after a loss. Nothing is removed from what
-//! wgpu or those paths ask for. With `AURORA_GPU_MARKERS=1`, the pass
-//! markers' `VK_AMD_buffer_marker` too (not on the XR device). On the same
-//! ways, the queue that lets the geometry's memory grow in place
+//! wgpu or those paths ask for. While the pass markers are asked for
+//! (after_loss.rs), their `VK_AMD_buffer_marker` too (not on the XR device).
+//! On the same ways, the queue that lets the geometry's memory grow in place
 //! (geometry_memory.rs; not on the XR device either).
 use super::model::{FaultStatus, MAX_ADDRESSES, MAX_VENDORS, PASS_COUNT, Report};
 use ash::{amd, ext, vk};
@@ -18,8 +18,10 @@ pub(crate) struct Plan {
     pub(crate) offered: bool,
     /// The device is asked for it: offered, and not `AURORA_GPU_DEVICE_FAULT=0`.
     pub(crate) enabled: bool,
-    /// `AURORA_GPU_MARKERS=1`.
+    /// The markers are asked for (after_loss.rs).
     pub(crate) markers_asked: bool,
+    /// They are by themselves, after a loss: not with `AURORA_GPU_MARKERS=1`.
+    pub(crate) markers_by_itself: bool,
     /// The driver offers `VK_AMD_buffer_marker`.
     pub(crate) markers_offered: bool,
     /// The device is asked for it: asked for and offered.
@@ -44,10 +46,11 @@ impl Plan {
     /// What `adapter` offers; nothing on an adapter that is not Vulkan.
     pub(crate) fn query(adapter: &wgpu::Adapter) -> Self {
         let off = std::env::var("AURORA_GPU_DEVICE_FAULT").is_ok_and(|v| v.trim() == "0");
-        let markers = std::env::var("AURORA_GPU_MARKERS").is_ok_and(|v| v.trim() == "1");
+        let (markers, by_itself) = super::after_loss::asked();
         let offers = Offers::of(adapter);
         Self {
             geometry: crate::geometry_memory::offered(adapter),
+            markers_by_itself: by_itself,
             ..Self::choose(offers.fault, off).with_markers(markers, offers.markers, offers.coherent)
         }
     }
@@ -436,6 +439,46 @@ impl Native {
 }
 
 impl Drop for Native {
+    fn drop(&mut self) {
+        // SAFETY: the fence is this device's, never submitted, and dropped
+        // before `owner` lets the device go.
+        unsafe { self.raw.destroy_fence(self.loss_probe, None) };
+        let _ = &self.owner;
+    }
+}
+
+/// Asks Vulkan about a loss for a device with neither the fault report nor
+/// the markers, whose own fences do it otherwise.
+pub(super) struct Probe {
+    owner: wgpu::Device,
+    raw: ash::Device,
+    loss_probe: vk::Fence,
+}
+
+impl Probe {
+    /// `None` for a device that is not Vulkan, or whose fence could not be
+    /// made: its loss is then never confirmed.
+    pub(super) fn new(device: &wgpu::Device) -> Option<Self> {
+        // SAFETY: the handle is copied while the device lives; `owner`
+        // keeps it alive as long as it is used.
+        let raw = unsafe { device.as_hal::<Vulkan>() }?.raw_device().clone();
+        // SAFETY: a fence of this live device, never submitted.
+        let loss_probe = unsafe { raw.create_fence(&vk::FenceCreateInfo::default(), None) }.ok()?;
+        Some(Self {
+            owner: device.clone(),
+            raw,
+            loss_probe,
+        })
+    }
+
+    /// Vulkan itself has lost the device ([`vulkan_lost`]).
+    pub(super) fn vulkan_lost(&self) -> bool {
+        // SAFETY: a live fence of this device, never submitted.
+        unsafe { vulkan_lost(&self.raw, self.loss_probe) }
+    }
+}
+
+impl Drop for Probe {
     fn drop(&mut self) {
         // SAFETY: the fence is this device's, never submitted, and dropped
         // before `owner` lets the device go.

@@ -330,12 +330,17 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     {
         rows.push(("Driver fault report", fault.text_at_known_loss()));
         // the pass the GPU stopped in, where the markers were on
-        // (AURORA_GPU_MARKERS=1): a word of a fixed list; at the first
+        // (AURORA_GPU_MARKERS=1, or a loss before this one): a word of a fixed list; at the first
         // loss of the session, as the driver's report (the GPU work row's
         // can be a later one)
         if let Some(pass) = fault.pass_text_at_known_loss() {
             rows.push(("GPU pass at the first loss", pass));
         }
+    }
+    // a loss after it: the markers turn themselves on after the first, so
+    // this row without the one above says that they were off then
+    if let Some(later) = aurora_render::gpu_diagnostics::LaterLoss::decode_public(&text(super::GPU_FAULT_LATER)) {
+        rows.push(("GPU pass at a later loss", later.text()));
     }
     let has_gpu_trouble = dir.join("gpu-lost.txt").exists()
         || dir.join("gpu-stall.txt").exists()
@@ -4300,6 +4305,35 @@ mod tests {
             body.contains("| GPU pass at the first loss | on; not saved at the loss |"),
             "{body}"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_later_loss_has_a_gpu_pass_row_of_its_own() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nscreen=world\n").unwrap();
+        std::fs::write(dir.join("gpu-lost.txt"), "").unwrap();
+        // off at the first loss, on by itself at the second
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 3 0 0 0 1\n").unwrap();
+        assert!(!build_at(&record, &dir, Some(10)).body.contains("GPU pass at a later loss"));
+        std::fs::write(dir.join(super::super::GPU_FAULT_LATER), "l1 2 8 6\n").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(!body.contains("GPU pass at the first loss"), "{body}");
+        assert!(
+            body.contains("| GPU pass at a later loss | loss 2: the ray-traced passes [ray-traced] |"),
+            "{body}"
+        );
+        // on at both: both rows
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f2 1 1 3 0 0 0 1 8 1\n").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(
+            body.contains("| GPU pass at the first loss | the shadow maps [shadows] |"),
+            "{body}"
+        );
+        assert!(body.contains("| GPU pass at a later loss | loss 2: "), "{body}");
+        // a changed file publishes nothing of its own
+        std::fs::write(dir.join(super::super::GPU_FAULT_LATER), "l1 2 private-text 6\n").unwrap();
+        assert!(!build_at(&record, &dir, Some(10)).body.contains("GPU pass at a later loss"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

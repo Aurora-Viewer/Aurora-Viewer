@@ -1,9 +1,10 @@
-//! The first loss's fault report and pass markers, read on a thread of
-//! their own.
-use super::model::{MarkerStatus, PASSES, Report, pass_at_loss};
+//! The first loss's fault report, and the pass markers of each loss, read
+//! on a thread of their own.
+use super::after_loss::{self, Remember};
+use super::model::{LaterLoss, MarkerStatus, PASSES, Report, pass_at_loss};
 use super::vulkan;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Where a report goes: its public part and the private text
@@ -16,6 +17,40 @@ static SINK: OnceLock<Box<Sink>> = OnceLock::new();
 /// The report of the first loss of the process: a recovery's later losses
 /// do not replace it.
 static FIRST_LOSS: OnceLock<Mutex<Report>> = OnceLock::new();
+
+/// The pass markers of a loss after it ([`LaterLoss::replaces`] says which).
+static LATER_LOSS: Mutex<Option<LaterLoss>> = Mutex::new(None);
+
+/// The devices of the process lost so far.
+static LOSSES: AtomicU32 = AtomicU32::new(0);
+
+/// Where the crash reporter keeps what follows the first loss's report.
+/// Called from the reader thread alone.
+type LossSink = dyn Fn(LossNote) + Send + Sync;
+static LOSS_SINK: OnceLock<Box<LossSink>> = OnceLock::new();
+
+/// What a loss leaves for the crash reporter besides the first one's report.
+pub enum LossNote {
+    /// [`later_loss`] changed.
+    Later,
+    Remember(Remember),
+}
+
+/// Set once, by the crash reporter, before any device opens.
+pub fn set_loss_sink(sink: impl Fn(LossNote) + Send + Sync + 'static) {
+    let _ = LOSS_SINK.set(Box::new(sink));
+}
+
+fn note(loss: LossNote) {
+    if let Some(sink) = LOSS_SINK.get() {
+        sink(loss);
+    }
+}
+
+/// The pass markers of the later loss on record, as they stand.
+pub fn later_loss() -> Option<LaterLoss> {
+    LATER_LOSS.lock().ok().and_then(|later| *later)
+}
 
 /// Set once, by the crash reporter, before any device opens.
 pub fn set_sink(sink: impl Fn(&Report, &[u8]) + Send + Sync + 'static) {
@@ -33,6 +68,12 @@ pub(crate) struct Recorder {
     at_start: Report,
     native: Option<vulkan::Native>,
     markers: Option<vulkan::Markers>,
+    /// Asks Vulkan about a loss where neither of them can.
+    probe: Option<vulkan::Probe>,
+    /// The markers turned themselves on (after_loss.rs).
+    by_itself: bool,
+    /// This device's loss was taken: it is seen more than once.
+    lost: AtomicBool,
     /// The newest frame number given to the markers (none can be higher);
     /// counted here, one renderer writing them.
     sent: AtomicU32,
@@ -72,7 +113,12 @@ impl Recorder {
         };
         log::info!("Driver fault report: {}", at_start.text());
         if let Some(markers) = at_start.pass_text() {
-            log::info!("GPU pass markers: {markers}");
+            let why = if plan.markers_by_itself {
+                " (turned on after a GPU loss)"
+            } else {
+                ""
+            };
+            log::info!("GPU pass markers: {markers}{why}");
         }
         if first_loss().is_none()
             && let Some(sink) = SINK.get()
@@ -81,10 +127,16 @@ impl Recorder {
         }
         // the thread is made now, not in the loss callback
         let _ = reader();
+        let probe = (native.is_none() && markers.is_none())
+            .then(|| vulkan::Probe::new(device))
+            .flatten();
         Arc::new(Self {
             at_start,
             native,
+            by_itself: plan.markers_by_itself && markers.is_some(),
             markers,
+            probe,
+            lost: AtomicBool::new(false),
             sent: AtomicU32::new(0),
         })
     }
@@ -97,7 +149,7 @@ impl Recorder {
         match (&self.native, &self.markers) {
             (Some(native), _) => native.vulkan_lost(),
             (None, Some(markers)) => markers.device_lost(),
-            (None, None) => false,
+            (None, None) => self.probe.as_ref().is_some_and(vulkan::Probe::vulkan_lost),
         }
     }
 
@@ -123,19 +175,26 @@ impl Recorder {
     }
 
     /// The device is lost; `confirmed` unless the loss is simulated. The
-    /// first loss of the process alone is read. Called from wgpu's loss
+    /// driver's report is read at the first loss of the process alone, the
+    /// markers at each. Called from wgpu's loss
     /// callback too: it takes no lock that waits, calls neither Vulkan nor
     /// wgpu, and writes no file.
     pub(crate) fn lost(self: &Arc<Self>, confirmed: bool) {
-        let report = self.at_start.at_loss(confirmed);
-        if FIRST_LOSS.set(Mutex::new(report.clone())).is_err() {
+        if self.lost.swap(true, Ordering::Relaxed) {
             return;
+        }
+        let number = LOSSES.fetch_add(1, Ordering::Relaxed) + 1;
+        let report = self.at_start.at_loss(confirmed);
+        let first = FIRST_LOSS.set(Mutex::new(report.clone())).is_ok();
+        if !first {
+            keep_later(LATER_LOSS.try_lock().ok(), number, &report);
         }
         if let Some(reader) = reader() {
             let _ = reader.try_send(Job {
                 recorder: self.clone(),
                 confirmed,
                 report,
+                later: (!first).then_some(number),
             });
         }
     }
@@ -189,6 +248,18 @@ struct Job {
     recorder: Arc<Recorder>,
     confirmed: bool,
     report: Report,
+    /// Which loss of the process it is, `None` for the first.
+    later: Option<u32>,
+}
+
+/// Puts loss `number` on record, where it takes the place of the one held.
+fn keep_later(held: Option<std::sync::MutexGuard<'_, Option<LaterLoss>>>, number: u32, report: &Report) {
+    if let Some(mut held) = held
+        && let Some(later) = LaterLoss::of(number, report)
+        && later.replaces(held.as_ref())
+    {
+        *held = Some(later);
+    }
 }
 
 /// The thread that reads the report, made with the first device. It is
@@ -218,6 +289,16 @@ fn read(job: Job) {
     // wgpu calls a device lost for errors of its own too, the GPU still
     // running then: Vulkan's word settles it, asked once for both rows
     let lost = job.confirmed && job.recorder.vulkan_lost();
+    // before anything that can wait: the recovery opens the next device
+    // meanwhile, and asks whether to record on it
+    if job.confirmed
+        && let Some(remember) = after_loss::checked(lost, job.recorder.by_itself)
+    {
+        if remember == Remember::Nothing {
+            log::warn!("GPU pass markers: off from now on, the device was lost without Vulkan losing it");
+        }
+        note(LossNote::Remember(remember));
+    }
     // the markers first, and saved before the driver's report is asked
     // for: a driver stuck in that call leaves only its own row pending
     if job.confirmed
@@ -229,11 +310,20 @@ fn read(job: Job) {
             report.markers = MarkerStatus::Unconfirmed;
         }
         if let Some(pass) = report.pass_text() {
-            log::info!("GPU pass at the first loss: {pass}");
+            match job.later {
+                None => log::info!("GPU pass at the first loss: {pass}"),
+                Some(number) => log::info!("GPU pass at loss {number}: {pass}"),
+            }
         }
-        if job.recorder.native.is_some() {
+        if job.later.is_none() && job.recorder.native.is_some() {
             publish(&report, &[]);
         }
+    }
+    if let Some(number) = job.later {
+        keep_later(LATER_LOSS.lock().ok(), number, &report);
+        note(LossNote::Later);
+        drop_recorder(job.recorder, job.confirmed);
+        return;
     }
     let mut private = Vec::new();
     if job.confirmed
@@ -243,10 +333,13 @@ fn read(job: Job) {
     }
     log::info!("Driver fault report after the loss: {}", report.text());
     publish(&report, &private);
-    // the lost device's last holder may be this job, once the renderer
-    // is gone: dropped as a lost backend is (device_lost.rs, #3915)
-    let recorder = job.recorder;
-    let read = job.confirmed && (recorder.native.is_some() || recorder.markers.is_some());
+    drop_recorder(job.recorder, job.confirmed);
+}
+
+/// The lost device's last holder may be the reader's job, once the renderer
+/// is gone: dropped as a lost backend is (device_lost.rs, #3915).
+fn drop_recorder(recorder: Arc<Recorder>, confirmed: bool) {
+    let read = confirmed && (recorder.native.is_some() || recorder.markers.is_some() || recorder.probe.is_some());
     crate::device_lost::drop_guarded(read, move || drop(recorder));
 }
 
@@ -260,5 +353,44 @@ fn publish(report: &Report, private: &[u8]) {
     }
     if let Some(sink) = SINK.get() {
         sink(report, private);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A device that records, with no Vulkan behind it: its loss can only
+    /// be a simulated one.
+    fn recorder() -> Arc<Recorder> {
+        let mut at_start = Report::at_start(false, false);
+        at_start.markers = MarkerStatus::Running;
+        Arc::new(Recorder {
+            at_start,
+            native: None,
+            markers: None,
+            probe: None,
+            by_itself: true,
+            lost: AtomicBool::new(false),
+            sent: AtomicU32::new(0),
+        })
+    }
+
+    /// The only test that loses a recorder's device: the counts are the
+    /// process's.
+    #[test]
+    fn a_later_device_s_loss_is_taken_once_and_beside_the_first() {
+        let (first, second) = (recorder(), recorder());
+        first.lost(false);
+        first.lost(true);
+        assert_eq!(LOSSES.load(Ordering::Relaxed), 1);
+        assert_eq!(later_loss(), None);
+        second.lost(false);
+        second.lost(true);
+        assert_eq!(LOSSES.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            later_loss().map(|later| later.text()).as_deref(),
+            Some("loss 2: not read: the loss was simulated")
+        );
     }
 }

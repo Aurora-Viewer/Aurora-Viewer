@@ -17,6 +17,7 @@
 //! asked for by default; the full diagnostics stay in the session folder.
 
 pub mod github;
+mod gpu_lost_lately;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(target_os = "macos", test))]
@@ -286,6 +287,13 @@ fn start_inner() -> anyhow::Result<()> {
             let _ = std::fs::write(session.dir.join(GPU_FAULT_PRIVATE), private);
         }
     });
+    // the pass markers of the losses after it, and what the next starts
+    // must know of a loss
+    aurora_render::gpu_diagnostics::set_loss_sink(|note| match note {
+        aurora_render::gpu_diagnostics::LossNote::Later => save_later_loss(),
+        aurora_render::gpu_diagnostics::LossNote::Remember(what) => gpu_lost_lately::remember(what),
+    });
+    gpu_lost_lately::at_start();
     if record.demo && std::env::var("AURORA_DEMO_CRASH").as_deref() == Ok("recovery") {
         return Ok(());
     }
@@ -551,6 +559,7 @@ pub fn gpu_loss_snapshot() {
     if let Some(report) = aurora_render::gpu_diagnostics::first_loss() {
         save_gpu_fault(&report);
     }
+    save_later_loss();
 }
 
 /// The public part of the driver's fault report, numbers only
@@ -558,6 +567,10 @@ pub fn gpu_loss_snapshot() {
 pub(crate) const GPU_FAULT: &str = "gpu-fault.txt";
 /// [`GPU_FAULT`] being written, before it is renamed over it.
 const GPU_FAULT_PENDING: &str = "gpu-fault.pending";
+
+/// The pass markers of a later loss of the session
+/// (`LaterLoss::encode_public`), beside the first one's report.
+pub(crate) const GPU_FAULT_LATER: &str = "gpu-fault-later.txt";
 
 /// Its addresses and the driver's texts: kept on the PC, never read into
 /// the crash report.
@@ -578,6 +591,21 @@ fn save_gpu_fault(report: &aurora_render::gpu_diagnostics::Report) {
         let pending = session.dir.join(GPU_FAULT_PENDING);
         if std::fs::write(&pending, report.encode_public()).is_ok() {
             let _ = std::fs::rename(pending, session.dir.join(GPU_FAULT));
+        }
+    }
+}
+
+/// The later loss on record, if any: written by the snapshot at the loss
+/// (not read yet) and by the reader once it is, the newest after the lock.
+fn save_later_loss() {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_write) = WRITE.lock() else {
+        return;
+    };
+    if let (Some(later), Some(session)) = (aurora_render::gpu_diagnostics::later_loss(), SESSION.get()) {
+        let pending = session.dir.join("gpu-fault-later.pending");
+        if std::fs::write(&pending, later.encode_public()).is_ok() {
+            let _ = std::fs::rename(pending, session.dir.join(GPU_FAULT_LATER));
         }
     }
 }

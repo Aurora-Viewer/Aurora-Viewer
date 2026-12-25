@@ -259,7 +259,7 @@ pub struct DeviceLost {
     /// the device keeps its loss callback, which keeps a clone of this, and
     /// the recorder keeps the device.
     fault_report: Option<std::sync::Weak<crate::gpu_diagnostics::Recorder>>,
-    /// That recorder writes the GPU pass markers (`AURORA_GPU_MARKERS=1`).
+    /// That recorder writes the GPU pass markers (gpu_diagnostics).
     markers: bool,
 }
 
@@ -838,13 +838,13 @@ fn hang_or_fault(submitted: Option<(u64, Duration)>, finished: Option<(u64, Dura
     )
 }
 
-/// The renderers made so far in the run, for `AURORA_DEMO_GPU_LOST`'s list,
-/// and whether the demo's hang was given to one already.
+/// The renderers made so far in the run, for the lists of
+/// `AURORA_DEMO_GPU_LOST` and `AURORA_DEMO_GPU_HANG`.
 pub(crate) static DEMO_RENDERERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-pub(crate) static DEMO_HANG_TAKEN: AtomicBool = AtomicBool::new(false);
 
-/// `AURORA_DEMO_GPU_HANG=<frame>`: a real GPU hang, for the recovery's test
-/// on a real driver reset. One compute dispatch whose loop runs about 12 s
+/// `AURORA_DEMO_GPU_HANG=<frame>,<frame>…`: a real GPU hang, for the
+/// recovery's test on a real driver reset; one for each renderer of the run,
+/// as `AURORA_DEMO_GPU_LOST`'s list ([`demo_frame_of`]). One compute dispatch whose loop runs about 12 s
 /// on a recent card: the driver's watchdog resets the GPU first (a Windows
 /// TDR after 2 s, amdgpu's lockup timeout on Linux), as in the crash
 /// reports; the loop ends by itself where no watchdog does. Other programs
