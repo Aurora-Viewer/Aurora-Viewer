@@ -349,6 +349,7 @@ impl App {
                 let mut target = answer.map_or(vf::FAR, |p| dof::distance_along(eye, at, p));
                 self.snapshots.vf.subjects.clear();
                 self.snapshots.vf.last_point = answer;
+                self.snapshots.vf.last_point_origin = self.world.main_origin();
                 if let Some((id, head)) = avatar {
                     self.snapshots.vf.subjects.push(Subject::Avatar(id));
                     self.snapshots.vf.last_point = None;

@@ -19,7 +19,8 @@ use std::ops::RangeInclusive;
 #[derive(Debug, Clone, Copy)]
 pub struct PlacedView {
     pub eye: [f64; 3],
-    /// What a new light is aimed at: the subject in focus, else our avatar.
+    /// What a light is aimed at when it is added, moved to the camera or
+    /// aimed again: the subject in focus, else our avatar.
     pub subject: [f64; 3],
     /// RLVa holds the scene's light: the lights are out.
     pub locked: bool,
@@ -58,6 +59,9 @@ pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights,
                 .on_hover_text(tr!("photo-placed-to-camera-tip"))
                 .clicked()
             {
+                // (with the subject of now: around the one it had, a light
+                // left somewhere else would stay there)
+                light.aim_at(view.subject);
                 light.move_to_camera(view.eye);
             }
             if widgets::flat_button(ui, p, tr!("photo-placed-aim"))

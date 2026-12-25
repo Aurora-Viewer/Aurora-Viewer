@@ -6399,7 +6399,6 @@ camera-preset-lens-tip = Brennvidde, blenderåpning og fokus, eksponering, tilt
 camera-preset-looks = Filtre
 camera-preset-looks-tip = Filtrene til fotoet og innstillingene deres
 camera-preset-light = Lys
-camera-preset-light-tip = Omgivelsene du valgte (himmel, vann, døgnsyklus, personlig belysning) og tiden på døgnet
 camera-preset-save = Lagre forhåndsvalget
 camera-preset-replace = Erstatt forhåndsvalget
 camera-preset-delete = Slett forhåndsvalget

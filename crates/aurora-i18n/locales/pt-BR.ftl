@@ -6455,7 +6455,6 @@ camera-preset-lens-tip = Distância focal, abertura, foco, exposição e inclina
 camera-preset-looks = Filtros
 camera-preset-looks-tip = Os filtros da foto e suas configurações
 camera-preset-light = Luz
-camera-preset-light-tip = O ambiente que você escolheu (céu, água, ciclo diurno, iluminação pessoal) e a hora do dia
 camera-preset-save = Salvar a predefinição
 camera-preset-replace = Substituir a predefinição
 camera-preset-delete = Excluir a predefinição

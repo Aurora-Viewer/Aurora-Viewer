@@ -75,6 +75,8 @@ pub struct Viewfinder {
     /// The point a click alone focused on, the first of a group Shift +
     /// click starts from there.
     pub last_point: Option<glam::Vec3>,
+    /// The corner of the main region `last_point` was taken in.
+    pub last_point_origin: Option<(u32, u32)>,
     /// The zone the group keeps sharp (None for one subject).
     pub zone: Option<vf::Zone>,
     /// The depth under the AF point asked of the renderer.

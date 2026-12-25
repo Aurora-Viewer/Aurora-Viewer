@@ -83,6 +83,10 @@ impl Default for Tint {
 /// One studio light. The positions are global metres (the region's corner
 /// plus the position in it), as a camera preset's; in a preset, metres in
 /// the frame of what holds its camera.
+///
+/// Read from a file, a light without a place (a damaged settings file) is
+/// nowhere, and `sanitize` drops it: at the zero of its frame it would shine
+/// on the avatar's feet.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlacedLight {
@@ -98,9 +102,15 @@ pub struct PlacedLight {
     /// of it seen from the light; 0 and 0, straight at it.
     pub tilt: f32,
     pub turn: f32,
+    #[serde(default = "nowhere")]
     pub position: [f64; 3],
     /// What it is aimed at, and what it turns around.
+    #[serde(default = "nowhere")]
     pub target: [f64; 3],
+}
+
+fn nowhere() -> [f64; 3] {
+    [f64::NAN; 3]
 }
 
 impl Default for PlacedLight {
@@ -304,9 +314,12 @@ impl PlacedLights {
         self.lights = lights;
     }
 
-    /// How many of them ask for a shadow map: the spots that are on.
-    pub fn spots(&self) -> u8 {
-        self.lights.iter().filter(|l| l.on && l.kind == Kind::Spot).count() as u8
+    /// The frame's lights (`PlacedLight::point_light`): those that shine and
+    /// whose sphere starts within `range` of the camera, at `eye` in the main
+    /// region, as the world's lights (`Scene::light_candidates`).
+    pub fn point_lights(&self, origin: (u32, u32), beam: u32, eye: Vec3, range: f32) -> Vec<PointLight> {
+        let lights = self.lights.iter().filter_map(|l| l.point_light(origin, beam));
+        lights.filter(|l| l.position.distance(eye) - l.radius < range).collect()
     }
 }
 
@@ -332,8 +345,9 @@ pub fn sanitize(lights: &mut Vec<PlacedLight>) {
     }
 }
 
-/// A light's colour in linear light, its largest channel at 1: the
-/// brightness alone says how much light there is.
+/// A light's colour in linear light. A temperature has its largest channel
+/// at 1: the brightness alone says how much light there is. A colour of one's
+/// own is taken as it is, like a prim light's: a dark one gives less light.
 pub fn tint_linear(tint: Tint) -> Vec3 {
     match tint {
         Tint::Kelvin(k) => kelvin_linear(k),
@@ -489,17 +503,42 @@ mod tests {
         assert!(lights.current().is_none());
     }
 
+    /// What the frame draws, and what asks for a shadow map: not the lights
+    /// that are off or dark, nor those left in another place.
     #[test]
-    fn only_the_spots_that_are_on_ask_for_a_shadow() {
+    fn only_the_lights_that_shine_here_are_in_the_frame() {
         let mut lights = PlacedLights::default();
-        for _ in 0..3 {
+        for _ in 0..4 {
             lights.add(EYE, SUBJECT);
         }
-        assert_eq!(lights.spots(), 0);
-        lights.lights[0].kind = Kind::Spot;
-        lights.lights[1].kind = Kind::Spot;
-        lights.lights[1].on = false;
-        assert_eq!(lights.spots(), 1);
+        lights.lights.iter_mut().for_each(|l| l.kind = Kind::Spot);
+        let eye = from_global(ORIGIN, EYE);
+        let slots = |lights: &PlacedLights, eye: Vec3| {
+            let drawn = lights.point_lights(ORIGIN, 7, eye, 128.0);
+            drawn.iter().map(|l| l.source_id - SOURCE_ID).collect::<Vec<_>>()
+        };
+        assert_eq!(slots(&lights, eye), [0, 1, 2, 3]);
+        lights.lights[0].on = false;
+        lights.lights[1].brightness = 0.0;
+        assert_eq!(slots(&lights, eye), [2, 3]);
+        // 142 m away their 15 m still reach the range, not from 144 m
+        assert_eq!(slots(&lights, eye + Vec3::X * 142.0), [2, 3]);
+        assert_eq!(slots(&lights, eye + Vec3::X * 144.0), [0; 0]);
+        // seen from the region to the east, 256 m away
+        assert!(lights.point_lights((256_256, 256_000), 7, eye, 128.0).is_empty());
+    }
+
+    /// A light left somewhere else is brought here: at the camera, on the
+    /// subject of now, whatever it was aimed at.
+    #[test]
+    fn moved_to_the_camera_a_light_comes_from_anywhere() {
+        let mut l = one();
+        (l.tilt, l.turn) = (20.0, 30.0);
+        let (subject, eye) = ([500_000.0, 300_000.0, 30.0], [500_003.0, 300_000.0, 30.0]);
+        l.aim_at(subject);
+        l.move_to_camera(eye);
+        assert!(near(l.position, eye), "{:?}", l.position);
+        assert_eq!((l.target, l.tilt, l.turn), (subject, 0.0, 0.0));
     }
 
     #[test]
@@ -608,6 +647,13 @@ mod tests {
         let l = lights[0];
         assert_eq!((l.brightness, l.tint, l.reach, l.beam), (0.5, Tint::Kelvin(DAYLIGHT), 20.0, 10.0));
         assert_eq!((l.tilt, l.turn), (0.0, 90.0));
+        // a file has no NaN: a place that is missing, whole or in part, is
+        // what is left of a damaged one
+        for text in [r#"{"slot":1,"target":[1.0,2.0,3.0]}"#, r#"{"slot":1,"position":[1.0,2.0,3.0]}"#] {
+            let mut lights = vec![serde_json::from_str::<PlacedLight>(text).unwrap()];
+            sanitize(&mut lights);
+            assert!(lights.is_empty(), "{text}");
+        }
         // a sound light is left as it is
         let mut lights = vec![one()];
         sanitize(&mut lights);

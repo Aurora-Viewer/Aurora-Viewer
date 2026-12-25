@@ -6455,7 +6455,6 @@ camera-preset-lens-tip = Brennweite, Blende und Fokus, Belichtung und Neigung
 camera-preset-looks = Filter
 camera-preset-looks-tip = Die Filter des Fotos und ihre Einstellungen
 camera-preset-light = Licht
-camera-preset-light-tip = Die von Ihnen gewählte Umgebung (Himmel, Wasser, Tageszyklus, persönliche Beleuchtung) und die Tageszeit
 camera-preset-save = Voreinstellung speichern
 camera-preset-replace = Voreinstellung ersetzen
 camera-preset-delete = Voreinstellung löschen

@@ -91,9 +91,12 @@ impl App {
                 environment: environment.map(|d| aurora_llsd::to_notation(&d)),
                 time_of_day,
             });
-            // and the studio lights, none of them included
-            if let Some(frame) = self.preset_light_frame(shot.anchor.as_ref()) {
-                let placed = &self.snapshots.ui.placed.lights;
+            // and the studio lights, when there are any: a preset saved
+            // without leaves those placed since alone
+            let placed = &self.snapshots.ui.placed.lights;
+            if !placed.is_empty()
+                && let Some(frame) = self.preset_light_frame(shot.anchor.as_ref())
+            {
                 shot.placed = Some(placed.iter().map(|l| frame.keep(l)).collect());
             }
         }
@@ -219,7 +222,7 @@ impl App {
         // the studio lights around what holds the camera now; those of a
         // place or an object that is not there stay where they are
         if placed.is_ok()
-            && let Some(lights) = &shot.placed
+            && let Some(lights) = shot.placed.as_ref().filter(|l| !l.is_empty())
             && let Some(frame) = self.preset_light_frame(shot.anchor.as_ref())
         {
             let lights = lights.iter().map(|l| frame.give(l)).collect();

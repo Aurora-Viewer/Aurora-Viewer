@@ -24,9 +24,11 @@ impl App {
     }
 
     /// The studio lights shine. Not in the Avatar Studio, whose stage has
-    /// its own lights and none of the world's.
+    /// its own lights and none of the world's, nor in the Director's track
+    /// and films.
     fn placed_shine(&self) -> bool {
-        self.viewfinder_on() && self.in_world() && !self.avatar_studio.active && !self.placed_locked()
+        let directed = self.director_playing() || self.director_filming();
+        self.viewfinder_on() && self.in_world() && !self.avatar_studio.active && !directed && !self.placed_locked()
     }
 
     /// No studio light left, nor a handle held: the session ends.
@@ -36,13 +38,21 @@ impl App {
         self.snapshots.placed_from = None;
     }
 
-    /// What a light is aimed at: the first subject in focus, else our
-    /// avatar's head, else what the camera looks at.
-    pub(super) fn placed_subject(&self) -> Vec3 {
+    /// What a light is aimed at: the avatar or the point in focus (the first
+    /// of a group), else our avatar's head, else what the camera looks at.
+    fn placed_subject(&self, origin: (u32, u32)) -> Vec3 {
         let now = Instant::now();
-        let focus = self.snapshots.vf.subjects.first();
-        focus
+        let v = &self.snapshots.vf;
+        // a click on anything but an avatar leaves its point there, in the
+        // metres of the region of then
+        let clicked = || {
+            let at = from_global(origin, to_global(v.last_point_origin?, v.last_point?));
+            (at.distance(self.camera.position) < self.settings.draw_distance).then_some(at)
+        };
+        v.subjects
+            .first()
             .and_then(|s| self.vf_subject_at(s, now))
+            .or_else(clicked)
             .or_else(|| self.scene.head_world(&self.world, &self.world.agent_id, now))
             .unwrap_or(self.camera.target)
     }
@@ -56,7 +66,7 @@ impl App {
         let origin = self.world.main_origin()?;
         Some(PlacedView {
             eye: to_global(origin, self.camera.position),
-            subject: to_global(origin, self.placed_subject()),
+            subject: to_global(origin, self.placed_subject(origin)),
             locked: self.placed_locked(),
             shadows: self.photo_shadow_quality() > 0,
         })
@@ -91,8 +101,13 @@ impl App {
             return;
         };
         let position = from_global(origin, light.position);
-        // (none for a light at the camera or behind it: the sliders move it)
+        // none for a light at the camera or behind it: the sliders move it.
+        // A drag that took it there ends: kept, it would go on from the
+        // pointer once the light is in view again, and Escape would undo
+        // what the sliders did since
         let Some(geometry) = Geometry::new(projector, position, Quat::IDENTITY, Tool::Move) else {
+            snapshots.placed_gizmo.cancel();
+            snapshots.placed_from = None;
             return;
         };
         let pose = Pose {
@@ -147,10 +162,9 @@ impl App {
             self.snapshots.placed_gizmo.cancel();
             self.snapshots.placed_from = None;
         }
-        let shine = self.placed_shine();
-        let placed = &self.snapshots.ui.placed;
-        let lit = shine && placed.lights.iter().any(|l| l.on);
-        self.snapshots.ui.light.placed_spots = if shine { placed.spots() } else { 0 };
+        let lights = self.placed_point_lights(0);
+        let lit = !lights.is_empty();
+        self.snapshots.ui.light.placed_spots = lights.iter().filter(|l| l.projector.is_some()).count() as u8;
         if std::mem::replace(&mut self.snapshots.placed_lit, lit) && !lit {
             self.probes.refresh();
         }
@@ -162,9 +176,10 @@ impl App {
     /// of the light panel. With `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or
     /// `save-object`), the presets saved at 610 keep them, they are taken
     /// away at 650 and the preset applied at 660 brings them back: the log
-    /// gives where they are at 605 and 700.
+    /// gives where they are at 605 and 700. At 780 they are aimed at the
+    /// subject: with `viewfinder-point-focus`, the point in focus.
     fn placed_demo(&mut self) {
-        if !self.demo || !matches!(self.frame_count, 605 | 650 | 700) || !self.viewfinder_on() {
+        if !self.demo || !matches!(self.frame_count, 605 | 650 | 700 | 780) || !self.viewfinder_on() {
             return;
         }
         let Ok(asked) = std::env::var("AURORA_DEMO_PLACED_LIGHTS") else {
@@ -173,6 +188,11 @@ impl App {
         match self.frame_count {
             650 if std::env::var_os("AURORA_DEMO_CAMERA_PRESETS").is_some() => self.placed_reset(),
             605 => self.placed_demo_add(&asked),
+            // "Aim at subject", once the `focus` of frame 700 has locked
+            780 if let Some(view) = self.placed_view() => {
+                let lights = self.snapshots.ui.placed.lights.iter_mut();
+                lights.for_each(|l| l.aim_at(view.subject));
+            }
             _ => {}
         }
         let places: Vec<_> = self
@@ -265,26 +285,27 @@ impl App {
         }
         self.snapshots.vf.light |= panel;
         self.snapshots.vf.studio |= panel;
-        log::info!("studio lights demo: {} placed, {} spots", placed.lights.len(), placed.spots());
+        log::info!("studio lights demo: {} placed", placed.lights.len());
     }
 
-    /// The frame's studio lights: those that are on, near enough to be drawn.
-    pub(super) fn placed_lights_frame(&mut self, renderer: &mut Renderer) -> Vec<PointLight> {
-        if !self.placed_shine() {
-            return Vec::new();
-        }
-        let Some(origin) = self.world.main_origin() else {
+    /// The studio lights that shine here, the spots through the image in
+    /// slot `beam`; none while they are out.
+    fn placed_point_lights(&self, beam: u32) -> Vec<PointLight> {
+        let Some(origin) = self.world.main_origin().filter(|_| self.placed_shine()) else {
             return Vec::new();
         };
-        // (the beam's image is made with the first spot)
+        let placed = &self.snapshots.ui.placed;
+        placed.point_lights(origin, beam, self.camera.position, self.settings.draw_distance)
+    }
+
+    /// The frame's studio lights (the beam's image is made with the first
+    /// spot).
+    pub(super) fn placed_lights_frame(&mut self, renderer: &mut Renderer) -> Vec<PointLight> {
         let beam = if self.snapshots.ui.light.placed_spots > 0 {
             self.scene.light_beam.slot(renderer)
         } else {
             0
         };
-        let (eye, range) = (self.camera.position, self.settings.draw_distance);
-        let placed = &self.snapshots.ui.placed.lights;
-        let lights = placed.iter().filter_map(|l| l.point_light(origin, beam));
-        lights.filter(|l| l.position.distance(eye) - l.radius < range).collect()
+        self.placed_point_lights(beam)
     }
 }

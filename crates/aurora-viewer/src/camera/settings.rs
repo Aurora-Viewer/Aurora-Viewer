@@ -642,7 +642,8 @@ pub struct CameraShot {
     pub light: Option<super::presets::Light>,
     /// The photo mode's studio lights, kept with the light, their positions
     /// in the frame of what holds the camera (`presets::LightFrame`). None:
-    /// kept without the light, or saved before there were any.
+    /// saved without the light, or with no studio light: applied, it leaves
+    /// those there are alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed: Option<Vec<crate::snapshot::placed_lights::PlacedLight>>,
 }

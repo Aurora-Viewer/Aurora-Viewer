@@ -6383,7 +6383,6 @@ camera-preset-lens-tip = 焦距、光圈与对焦、曝光、倾斜
 camera-preset-looks = 滤镜
 camera-preset-looks-tip = 照片的滤镜及其设置
 camera-preset-light = 光照
-camera-preset-light-tip = 您选择的环境（天空、水体、昼夜循环、个人光照）和一天中的时间
 camera-preset-save = 保存预设
 camera-preset-replace = 替换预设
 camera-preset-delete = 删除预设

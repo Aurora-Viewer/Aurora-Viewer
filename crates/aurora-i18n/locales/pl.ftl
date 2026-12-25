@@ -6514,7 +6514,6 @@ camera-preset-lens-tip = Ogniskowa, przysłona i ostrość, ekspozycja, przechyl
 camera-preset-looks = Filtry
 camera-preset-looks-tip = Filtry zdjęcia i ich ustawienia
 camera-preset-light = Światło
-camera-preset-light-tip = Wybrane otoczenie (niebo, woda, cykl dnia, oświetlenie osobiste) i pora dnia
 camera-preset-save = Zapisz profil
 camera-preset-replace = Zastąp profil
 camera-preset-delete = Usuń profil

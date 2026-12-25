@@ -152,6 +152,11 @@ pub fn out_of_frame(position: Vec3, rotation: Quat, local: [f32; 3]) -> Vec3 {
     position + rotation * Vec3::from(local)
 }
 
+/// How far from the avatar or the object that holds its camera a preset's
+/// studio light may be (m): wide of any draw distance, and far under the
+/// grid's own metres.
+const HELD_REACH: f64 = 2048.0;
+
 /// What a preset's studio lights (`CameraShot::placed`) are placed in: what
 /// holds its camera, so that they stay around the subject with it.
 #[derive(Debug, Clone, Copy)]
@@ -245,6 +250,8 @@ pub fn sanitize(list: &mut Vec<CameraShot>) {
         };
         if broken {
             shot.anchor = None;
+            // (their places were in its frame)
+            shot.placed = None;
         }
         if let Some(lens) = &mut shot.lens {
             lens.fov = if lens.fov.is_finite() {
@@ -274,6 +281,12 @@ pub fn sanitize(list: &mut Vec<CameraShot>) {
             }
         }
         if let Some(placed) = &mut shot.placed {
+            // global metres where what held the camera was a place, and its
+            // anchor did not come back from a damaged file: nowhere near
+            if !matches!(shot.anchor, Some(Anchor::World { .. })) {
+                let near = |g: &[f64; 3]| g.iter().all(|v| v.abs() < HELD_REACH);
+                placed.retain(|l| near(&l.position) && near(&l.target));
+            }
             crate::snapshot::placed_lights::sanitize(placed);
         }
         if !shot.has_any() {
@@ -339,15 +352,12 @@ mod tests {
     #[test]
     fn studio_lights_are_kept_and_older_presets_have_none() {
         let mut s = shot("Backlit");
-        s.placed = Some(lights([256_128.0, 256_128.0, 25.0]));
+        // (held by the avatar: metres from it)
+        s.placed = Some(lights([0.2, 0.0, 0.8]));
         let text = serde_json::to_string(&s).unwrap();
         let mut list = vec![serde_json::from_str::<CameraShot>(&text).unwrap()];
         sanitize(&mut list);
         assert_eq!(list[0], s);
-        // none placed is kept too: applied, it takes the lights away
-        s.placed = Some(Vec::new());
-        let back: CameraShot = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
-        assert_eq!(back.placed, Some(Vec::new()));
         // saved before: the lights are left alone
         let old = r#"{"name":"Old","camera_offset":[-1.0,0.0,0.5],"focus_offset":[0.5,0.0,0.8],
             "light":{"environment":null,"time_of_day":3}}"#;
@@ -378,6 +388,39 @@ mod tests {
             }
             assert_eq!(LightFrame::World.give(&LightFrame::World.keep(l)), *l);
         }
+    }
+
+    /// The lights of a place are in the grid's metres: read as if around the
+    /// avatar, they would shine 256 km away, in the place of those there are.
+    #[test]
+    fn studio_lights_go_with_the_anchor_they_were_placed_in() {
+        let place = lights([256_128.0, 256_128.0, 25.0]);
+        let mut broken = shot("Broken place");
+        broken.anchor = Some(Anchor::World {
+            camera: [f64::NAN, 0.0, 0.0],
+            focus: [0.0; 3],
+        });
+        broken.lens = Some(Lens {
+            fov: 1.0,
+            dof: PhotoDof::default(),
+            exposure: None,
+            tilt: 0.0,
+        });
+        broken.placed = Some(place.clone());
+        // its anchor not read back at all: the avatar, by default
+        let mut lost = shot("Lost place");
+        lost.placed = Some(place.clone());
+        let mut sound = shot("Place");
+        sound.anchor = Some(Anchor::World {
+            camera: [256_120.0, 256_128.0, 25.0],
+            focus: [256_128.0, 256_128.0, 25.0],
+        });
+        sound.placed = Some(place.clone());
+        let mut list = vec![broken, lost, sound];
+        sanitize(&mut list);
+        assert_eq!(list[0].placed, None);
+        assert_eq!(list[1].placed.as_ref().map(Vec::len), Some(0));
+        assert_eq!(list[2].placed, Some(place));
     }
 
     #[test]
