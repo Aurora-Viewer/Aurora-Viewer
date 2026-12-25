@@ -6504,7 +6504,7 @@ impl World {
                     Data::None,
                 );
                 // their own offer still waiting asks nothing of a friend
-                self.friend_offers_settled(im.from_agent_id);
+                self.friend_offers_settled(im.from_agent_id, false);
             }
             d::INVENTORY_ACCEPTED | d::INVENTORY_DECLINED => {
                 let verb = if im.dialog == d::INVENTORY_ACCEPTED {
@@ -7098,10 +7098,12 @@ impl World {
             self.inventory_offer_answered(id, outcome);
         }
         if let Some(accepted) = friend_accepted {
-            self.friend_offer_answered(id, accepted);
+            // accepted through the resident's newer entry: the history
+            // shows the one clicked as answered, not as ignored
             if id != clicked {
-                self.friend_offer_accepted_through(clicked);
+                self.notifications.note(clicked, notification_history::Outcome::Answered);
             }
+            self.friend_offer_answered(id, accepted);
         }
         if let Some((object, task)) = kept {
             self.reveal_kept_offer(object, task);

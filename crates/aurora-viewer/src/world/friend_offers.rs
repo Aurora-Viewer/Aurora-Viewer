@@ -343,7 +343,7 @@ impl World {
             }
         }
         if let Some(from) = settled {
-            self.friend_offers_settled(from);
+            self.friend_offers_settled(from, true);
         }
     }
 
@@ -358,26 +358,20 @@ impl World {
             .map(|n| n.id)
     }
 
-    /// The offer of entry `notification` was accepted through the
-    /// resident's newer one: its card reads "Accepted" too, not "No
-    /// longer waiting".
-    pub(super) fn friend_offer_accepted_through(&mut self, notification: u64) {
-        if let Some(v) = self
-            .friend_offers
-            .list
-            .iter_mut()
-            .find(|v| v.notification == notification && v.answer == Answer::Gone)
-        {
-            v.answer = Answer::Accepted;
-        }
-    }
-
     /// `from` is a friend now (an offer of theirs accepted, or ours
     /// accepted by them): their other offers still waiting answer nothing
-    /// any more. Their entries go, with no answer sent, and their cards
-    /// say they no longer wait, so neither the prompt nor the exit dialog
-    /// asks about a friend.
-    pub(super) fn friend_offers_settled(&mut self, from: Uuid) {
+    /// any more. Their entries go, with no answer sent, so neither the
+    /// prompt nor the exit dialog asks about a friend. `accepted`: one of
+    /// their offers was accepted, and all their cards read "Accepted",
+    /// whichever was clicked; otherwise they say they no longer wait.
+    pub(super) fn friend_offers_settled(&mut self, from: Uuid, accepted: bool) {
+        if accepted {
+            for v in self.friend_offers.list.iter_mut() {
+                if v.from == from && v.answer == Answer::Pending {
+                    v.answer = Answer::Accepted;
+                }
+            }
+        }
         self.notifications
             .list
             .retain(|n| !matches!(n.data, Data::Friend { from: f, .. } if f == from));
@@ -901,7 +895,7 @@ mod tests {
         );
         // a friend now: the kept offer asks nothing more
         assert!(w.waiting_friend_offers().is_empty());
-        assert_eq!(w.friend_offers.get(pending[0]).expect("kept").answer, Answer::Gone);
+        assert_eq!(w.friend_offers.get(pending[0]).expect("kept").answer, Answer::Accepted);
     }
 
     /// An offline copy delivered after a kept offer shown again: its
@@ -970,7 +964,8 @@ mod tests {
     }
 
     /// Two offers from one resident, the newest accepted: the other closes
-    /// with no decline sent, and nothing waits any more.
+    /// with no decline sent, both cards read "Accepted", and nothing waits
+    /// any more.
     #[test]
     fn accepting_one_offer_closes_the_others_of_that_resident() {
         let mut w = world();
@@ -982,7 +977,7 @@ mod tests {
             matches!(&out[..], [NetCommand::AcceptFriendship { transaction, .. }] if *transaction == Uuid::from_u128(0x20)),
             "{out:?}"
         );
-        assert_eq!(w.friend_offers.get(ids[0]).expect("first").answer, Answer::Gone);
+        assert_eq!(w.friend_offers.get(ids[0]).expect("first").answer, Answer::Accepted);
         assert_eq!(w.friend_offers.get(ids[1]).expect("second").answer, Answer::Accepted);
         assert!(w.waiting_friend_offers().is_empty());
         assert!(w.kept_friend_offers().is_empty());
@@ -1007,6 +1002,131 @@ mod tests {
         assert_eq!(w.friend_offers.get(ids[1]).expect("second").answer, Answer::Accepted);
         assert!(w.waiting_friend_offers().is_empty());
         assert!(!w.notifications.list.iter().any(|n| matches!(n.data, Data::Friend { .. })));
+    }
+
+    /// The older of two offers accepted from its entry under the bell (or
+    /// the prompt): the newest offer's transaction is answered, and the
+    /// history shows both entries as answered, the clicked one included.
+    #[test]
+    fn accepting_the_older_entry_answers_the_newest_offer() {
+        use super::super::notification_history::Outcome;
+        let mut w = world();
+        offer(&mut w, 0x10);
+        offer(&mut w, 0x20);
+        w.record_notification_history();
+        let older = w
+            .notifications
+            .list
+            .iter()
+            .find(|n| matches!(n.data, Data::Friend { .. }))
+            .map(|n| n.id)
+            .expect("the older entry");
+        let (out, _) = w.respond_notification(older, Response::Accept);
+        assert!(
+            matches!(&out[..], [NetCommand::AcceptFriendship { transaction, .. }] if *transaction == Uuid::from_u128(0x20)),
+            "{out:?}"
+        );
+        assert!(w.friend_offers.list.iter().all(|v| v.answer == Answer::Accepted));
+        let gone = w.notifications.take_departures();
+        assert_eq!(gone.len(), 2, "{gone:?}");
+        assert!(gone.iter().all(|e| e.outcome == Outcome::Answered), "{gone:?}");
+    }
+
+    /// Three offers from one resident, the middle one accepted: every card
+    /// reads "Accepted", whichever was clicked.
+    #[test]
+    fn every_card_of_a_resident_accepted_reads_accepted() {
+        let mut w = world();
+        offer(&mut w, 0x10);
+        offer(&mut w, 0x20);
+        offer(&mut w, 0x30);
+        let ids: Vec<u64> = w.friend_offers.list.iter().map(|v| v.id).collect();
+        let out = w.answer_friend_offer(ids[1], true);
+        assert!(
+            matches!(&out[..], [NetCommand::AcceptFriendship { transaction, .. }] if *transaction == Uuid::from_u128(0x30)),
+            "{out:?}"
+        );
+        for id in ids {
+            assert_eq!(w.friend_offers.get(id).expect("card").answer, Answer::Accepted);
+        }
+    }
+
+    /// Declining the older card refuses only that offer: the newer one
+    /// still waits, and the exit dialog still names the resident.
+    #[test]
+    fn declining_the_older_card_leaves_the_newer_offer_waiting() {
+        let mut w = world();
+        offer(&mut w, 0x10);
+        offer(&mut w, 0x20);
+        let ids: Vec<u64> = w.friend_offers.list.iter().map(|v| v.id).collect();
+        let out = w.answer_friend_offer(ids[0], false);
+        assert!(
+            matches!(&out[..], [NetCommand::DeclineFriendship { transaction }] if *transaction == Uuid::from_u128(0x10)),
+            "{out:?}"
+        );
+        assert_eq!(w.friend_offers.get(ids[0]).expect("first").answer, Answer::Declined);
+        assert_eq!(w.friend_offers.get(ids[1]).expect("second").answer, Answer::Pending);
+        assert_eq!(w.waiting_friend_offers(), vec![JIN]);
+    }
+
+    /// A kept offer received online, then a new offer made while we were
+    /// away (no transaction): accepting the kept card answers the newest
+    /// through the offline capability, naming the resident.
+    #[test]
+    fn accepting_a_kept_card_answers_a_newer_offline_offer_by_capability() {
+        let mut w = world();
+        let now = u32::try_from(unix_now()).expect("time");
+        w.friend_offers.carried = vec![Kept {
+            received: now - 3600,
+            ..kept(0x10, now - 3600)
+        }];
+        w.record_notification_history();
+        w.on_im(InstantMessage {
+            from_agent_id: JIN,
+            from_name: "Jin Ichibara".into(),
+            to_agent_id: ME,
+            dialog: im::FRIENDSHIP_OFFERED,
+            session_id: Uuid::nil(),
+            message: "Still friends?".into(),
+            offline: true,
+            from_group: false,
+            binary_bucket: Vec::new(),
+            timestamp: now - 60,
+        });
+        let ids: Vec<u64> = w.friend_offers.list.iter().map(|v| v.id).collect();
+        assert_eq!(ids.len(), 2);
+        let out = w.answer_friend_offer(ids[0], true);
+        assert!(
+            matches!(&out[..], [NetCommand::AnswerOfflineFriendship { from, accept: true, .. }] if *from == JIN),
+            "{out:?}"
+        );
+        assert!(w.waiting_friend_offers().is_empty());
+    }
+
+    /// A kept offer first received offline has no receipt time: an offline
+    /// copy is compared with its send time (the grid's clock).
+    #[test]
+    fn a_kept_offline_offer_is_compared_with_its_send_time() {
+        let now = u32::try_from(unix_now()).expect("time");
+        let pending = |w: &World| w.friend_offers.list.iter().filter(|v| v.answer == Answer::Pending).count();
+        for (timestamp, shown) in [(now - 3600 + 60, 1), (now - 60, 2)] {
+            let mut w = world();
+            w.friend_offers.carried = vec![kept(0x10, now - 3600)];
+            w.record_notification_history();
+            w.on_im(InstantMessage {
+                from_agent_id: JIN,
+                from_name: "Jin Ichibara".into(),
+                to_agent_id: ME,
+                dialog: im::FRIENDSHIP_OFFERED,
+                session_id: Uuid::nil(),
+                message: "Still friends?".into(),
+                offline: true,
+                from_group: false,
+                binary_bucket: Vec::new(),
+                timestamp,
+            });
+            assert_eq!(pending(&w), shown, "dated {}", i64::from(timestamp) - i64::from(now));
+        }
     }
 
     /// The resident accepts our own offer while theirs waits ("Later"):

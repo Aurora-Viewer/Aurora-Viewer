@@ -19650,11 +19650,23 @@ impl App {
             }
             BarAction::Logout => {
                 self.ik_editor.stop_editing();
-                self.want_scene_capture = true;
-                self.release_bridge();
-                self.send_waiting_rights();
-                self.net.send(NetCommand::Logout);
-                self.world.system_message(aurora_i18n::tr!("app-logging-out"));
+                // friendship offers still waiting: the menu's logout asks
+                // first too (ui/friend_exit.rs), then goes on as the exit
+                // prompt's "Log out"
+                let waiting = if self.in_world() {
+                    self.world.waiting_friend_offers().len()
+                } else {
+                    0
+                };
+                if self.friend_exit.holds(ui::exit::Action::Logout, waiting) {
+                    self.confirm_exit(ui::exit::Action::Logout);
+                } else {
+                    self.want_scene_capture = true;
+                    self.release_bridge();
+                    self.send_waiting_rights();
+                    self.net.send(NetCommand::Logout);
+                    self.world.system_message(aurora_i18n::tr!("app-logging-out"));
+                }
             }
             BarAction::Quit => {
                 self.request_exit();
