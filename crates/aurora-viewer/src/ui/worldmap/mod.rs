@@ -3302,8 +3302,8 @@ mod focus_tests {
     }
 
     /// With the Globe switch off, a region search from the globe seen past
-    /// the flat map's widest view still brings the flat map back, during a
-    /// flight too.
+    /// the flat map's widest view brings the flat map back during a flight
+    /// too.
     #[test]
     fn a_region_search_from_an_unpinned_globe_brings_the_flat_map_back() {
         for style in [WorldMapStyle::Legacy, WorldMapStyle::Aurora] {
@@ -3311,18 +3311,7 @@ mod focus_tests {
             bench.settings.world_globe = false;
             bench.frame(true, vec![]);
             assert!(bench.map.globe.is_some(), "{style:?}: too far out for the flat map");
-            bench.world.map.apply_blocks(vec![aurora_net::MapBlock {
-                x: 1200,
-                y: 1100,
-                name: "Searched Region".into(),
-                access: 13,
-                region_flags: 0,
-                water_height: 20,
-                agents: 0,
-                map_image_id: Uuid::nil(),
-                size_x: 256,
-                size_y: 256,
-            }]);
+            bench.world.map.apply_blocks(vec![searched_region()]);
             centre_on(&mut bench, middle_of(1300, 1000));
             bench.frame(true, vec![]);
             bench.map.select_region(&mut bench.world, &bench.camera, (1200, 1100));
