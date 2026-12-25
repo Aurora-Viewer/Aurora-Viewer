@@ -109,6 +109,9 @@ pub struct GpuInfo {
     /// Whether Apple MetalFX can interpolate frames (Preferences ›
     /// Graphics › Image), on a Mac.
     pub metalfx_fg: crate::MetalFxSupport,
+    /// Whether direct presentation is offered on this card (Preferences ›
+    /// Graphics › Smoothness; `present::direct_offered`).
+    pub direct_present: bool,
 }
 
 impl GpuInfo {
@@ -436,7 +439,7 @@ pub struct Renderer {
     size: (u32, u32),
     /// The window is 0 x 0 (minimised): `size` keeps the last real size.
     minimised: bool,
-    vsync: bool,
+    presentation: crate::present::Presentation,
     /// `SurfaceState::fg_allowed`.
     fg_allowed: bool,
     settings: RenderSettings,
@@ -628,7 +631,7 @@ impl Renderer {
         window: Arc<W>,
         width: u32,
         height: u32,
-        vsync: bool,
+        presentation: crate::present::Presentation,
         gpu: &str,
         xr: bool,
         start: impl FnOnce(&GpuInfo) -> RenderSettings,
@@ -983,6 +986,7 @@ impl Renderer {
             dlss_folder: crate::dlss::folder_named(),
             metalfx: crate::metalfx::support_on(&device),
             metalfx_fg: crate::metalfx_fg::support_on(&device),
+            direct_present: crate::present::direct_offered(ainfo.vendor),
         };
 
         // ---- the scene's stores; what they write at creation is replayed
@@ -1071,7 +1075,7 @@ impl Renderer {
             adapter,
             width,
             height,
-            vsync,
+            presentation,
             timestamps,
             adapter_specific,
             gpu_cull,
@@ -1158,7 +1162,7 @@ impl Renderer {
             gpu_cull,
             size: (width.max(1), height.max(1)),
             minimised: width == 0 || height == 0,
-            vsync,
+            presentation,
             fg_allowed: true,
             settings: RenderSettings::default(),
             msaa_supported,
@@ -1680,8 +1684,10 @@ impl Renderer {
         self.settings.rain_surfaces = on;
     }
 
-    pub fn set_vsync(&mut self, vsync: bool) {
-        self.vsync = vsync;
+    /// What the settings ask of the window's presentation, sent with the
+    /// next frame.
+    pub fn set_presentation(&mut self, presentation: crate::present::Presentation) {
+        self.presentation = presentation;
     }
 
     /// The windowing side of the window's present gate (present_gate.rs):
@@ -1703,11 +1709,16 @@ impl Renderer {
     }
 
     pub fn vsync(&self) -> bool {
-        self.vsync
+        self.presentation.vsync
     }
 
-    /// Presentation mode the swapchain is configured with, as the backend
-    /// reported it with the last frame it finished (None before the first).
+    pub fn presentation(&self) -> crate::present::Presentation {
+        self.presentation
+    }
+
+    /// Presentation mode of the swapchain the window is shown by, as the
+    /// backend reported it with the last frame it finished (None before the
+    /// first).
     pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
         self.last_stats.present_mode
     }
@@ -2387,7 +2398,7 @@ impl Renderer {
             surface: SurfaceState {
                 width: self.size.0,
                 height: self.size.1,
-                vsync: self.vsync,
+                presentation: self.presentation,
                 fg_allowed: self.fg_allowed,
                 minimised: self.minimised,
             },
