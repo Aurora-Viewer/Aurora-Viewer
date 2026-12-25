@@ -1028,6 +1028,12 @@ pub struct Imports {
     pub pending_remote: HashSet<Uuid>,
     pub demo_started: bool,
     pub demo_mode: String,
+    /// `AURORA_DEMO_IMPORTS=drop`: set once the background job has written
+    /// the files the demo drops (demo.rs), so the drop never takes a file
+    /// still being written
+    pub demo_drop_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// the frame the demo's drag started on, once its files were ready
+    pub demo_drop_from: Option<u64>,
     pub demo_local_applied: bool,
     /// `AURORA_DEMO_IMPORTS=live`: a streamed object was added.
     pub demo_live_added: bool,
@@ -1155,6 +1161,8 @@ impl Default for Imports {
             pending_remote: HashSet::new(),
             demo_started: false,
             demo_mode: String::new(),
+            demo_drop_ready: Default::default(),
+            demo_drop_from: None,
             demo_local_applied: false,
             demo_live_added: false,
             demo_upload_started: false,

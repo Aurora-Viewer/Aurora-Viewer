@@ -166,10 +166,10 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
     if mode == "drop" {
         // the files the viewer's own drop of `app/file_drop.rs` takes
         imports.demo_mode = mode;
-        jobs.execute(|| {
-            if let Err(reason) = fixtures(&drop_root()) {
-                log::warn!("import demo drop: {reason}");
-            }
+        let ready = imports.demo_drop_ready.clone();
+        jobs.execute(move || match fixtures(&drop_root()) {
+            Ok(()) => ready.store(true, std::sync::atomic::Ordering::Release),
+            Err(reason) => log::warn!("import demo drop: {reason}"),
         });
         return;
     }

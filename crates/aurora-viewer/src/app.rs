@@ -29214,14 +29214,16 @@ impl ApplicationHandler for App {
         let mut event = event;
         #[cfg(windows)]
         crate::wide_chars::attach(id, &mut event);
+        // files dragged from the system, over any window of the viewer
+        // (app/file_drop.rs), the retired one included: a drop or a cancel
+        // that lands while a lost device is replaced still reaches the
+        // importer, rather than leave the file out and the hint up
+        if self.file_drop_event(&event) {
+            return;
+        }
         // the window of a lost device, on screen until its successor has
         // presented: its redraws and sizes are not the new renderer's
         if self.retired_window.as_ref().is_some_and(|w| w.id() == id) && !matches!(event, WindowEvent::CloseRequested) {
-            return;
-        }
-        // files dragged from the system, over any window of the viewer
-        // (app/file_drop.rs)
-        if self.file_drop_event(&event) {
             return;
         }
         // an item in hand between two windows: the press of the click that

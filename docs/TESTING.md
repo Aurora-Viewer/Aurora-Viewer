@@ -9326,8 +9326,9 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   window or its Upload defaults page. Build > Import and its Preferences shortcut
   open the upload window; the import floating block's own Ctrl+U goes first.
 - **`AURORA_DEMO_IMPORTS=drop`** drags a texture, a sound and an animation of
-  the demo's files over the viewer as the system does (frame 640: the hint
-  covers the window), then drops them (frame 760): the import window opens on
+  the demo's files over the viewer as the system does (frame 640, or later
+  once its files are written: the hint covers the window), then drops them
+  120 frames later: the import window opens on
   its batch with the three files, and nothing is uploaded before its
   confirmation. A real drop from Explorer (Windows), Finder (macOS) or an X11
   file manager (Linux) takes the same way; native Wayland sends no drop events

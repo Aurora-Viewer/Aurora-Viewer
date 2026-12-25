@@ -69,21 +69,61 @@ impl App {
     }
 
     /// `AURORA_DEMO_IMPORTS=drop`: three of the demo's files dragged over
-    /// the viewer, then dropped on it, as the system hands them over.
+    /// the viewer, then dropped on it, as the system hands them over. The
+    /// drag starts at frame 640, or later once the background job has
+    /// written the files, and the drop comes 120 frames after it.
     fn demo_file_drop(&mut self) {
         if !self.demo || self.imports.demo_mode != "drop" {
             return;
         }
+        let ready = self.imports.demo_drop_ready.load(std::sync::atomic::Ordering::Acquire);
+        let Some(from) = demo_drop_from(&mut self.imports.demo_drop_from, self.frame_count, ready) else {
+            return;
+        };
         let root = crate::imports::demo::drop_root();
         let files = ["texture-demo.png", "sound-demo.wav", "animation-demo.bvh"].map(|name| root.join(name));
-        match self.frame_count {
-            640 => files.iter().for_each(|path| {
+        if self.frame_count == from {
+            files.iter().for_each(|path| {
                 self.file_drop_event(&WindowEvent::HoveredFile(path.clone()));
-            }),
-            760 => files.into_iter().for_each(|path| {
+            });
+        } else if self.frame_count == from + DEMO_DROP_AFTER {
+            files.into_iter().for_each(|path| {
                 self.file_drop_event(&WindowEvent::DroppedFile(path));
-            }),
-            _ => {}
+            });
         }
+    }
+}
+
+/// The demo's drag never starts before this frame (after the loading fade).
+const DEMO_DROP_START: u64 = 640;
+/// Frames between the demo's drag and its drop.
+const DEMO_DROP_AFTER: u64 = 120;
+
+/// The frame the demo's drag starts on: the first frame from
+/// `DEMO_DROP_START` on where its files are written, kept once chosen.
+fn demo_drop_from(from: &mut Option<u64>, frame: u64, ready: bool) -> Option<u64> {
+    if from.is_none() && ready && frame >= DEMO_DROP_START {
+        *from = Some(frame);
+    }
+    *from
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_demo_drop_waits_for_its_files() {
+        let mut from = None;
+        assert_eq!(demo_drop_from(&mut from, 700, false), None, "files not written yet: no drag");
+        assert_eq!(demo_drop_from(&mut from, 705, true), Some(705), "written: the drag starts now");
+        assert_eq!(demo_drop_from(&mut from, 900, true), Some(705), "the start is kept");
+    }
+
+    #[test]
+    fn the_demo_drop_never_starts_before_its_frame() {
+        let mut from = None;
+        assert_eq!(demo_drop_from(&mut from, 10, true), None);
+        assert_eq!(demo_drop_from(&mut from, DEMO_DROP_START, true), Some(DEMO_DROP_START));
     }
 }
