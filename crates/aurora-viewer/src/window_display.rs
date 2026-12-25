@@ -303,6 +303,20 @@ pub(crate) fn restore_placement(
     })
 }
 
+/// The size to open at instead of `saved` (both logical), when the saved one
+/// covers the screen and does not fit it: 80 % of the screen. That is a size
+/// from a larger screen, or a maximized one an early version recorded. A size
+/// that fits is the user's own and is kept, however close to the whole screen
+/// (#7265). A window wider or higher than the screen in one direction only,
+/// stretched over two screens for example, is kept too.
+pub(crate) fn size_for_smaller_screen(saved: (u32, u32), screen: (u32, u32), scale: f64) -> Option<(u32, u32)> {
+    let (width, height) = (f64::from(saved.0), f64::from(saved.1));
+    let (screen_width, screen_height) = (f64::from(screen.0) / scale, f64::from(screen.1) / scale);
+    let covers = width >= screen_width * 0.95 && height >= screen_height * 0.9;
+    let fits = width <= screen_width && height <= screen_height;
+    (covers && !fits).then_some(((screen_width * 0.8) as u32, (screen_height * 0.8) as u32))
+}
+
 /// A useful part of the title bar must remain visible to recover a window.
 pub(crate) fn titlebar_reachable(display: &Display, x: i32, y: i32) -> bool {
     let left = i64::from(display.x);
@@ -503,6 +517,31 @@ mod tests {
         let (x, y) = clamp_to_display(&screen, -900, -800, (1200, 700));
         assert_eq!((x, y), (-320, -200));
         assert!(titlebar_reachable(&screen, x, y));
+    }
+
+    #[test]
+    fn a_nearly_full_size_that_fits_the_screen_is_kept() {
+        // (#7265: these opened at 80 % of the screen)
+        assert_eq!(size_for_smaller_screen((3732, 2054), (3840, 2160), 1.0), None);
+        assert_eq!(size_for_smaller_screen((1900, 1000), (1920, 1080), 1.0), None);
+        assert_eq!(size_for_smaller_screen((1920, 1080), (1920, 1080), 1.0), None);
+        // scaled screens: the saved size is logical, the screen's is not
+        assert_eq!(size_for_smaller_screen((2500, 1380), (3840, 2160), 1.5), None);
+        assert_eq!(size_for_smaller_screen((2194, 1234), (3840, 2160), 1.75), None);
+    }
+
+    #[test]
+    fn a_size_from_a_larger_screen_opens_at_80_percent() {
+        assert_eq!(size_for_smaller_screen((3732, 2054), (1920, 1080), 1.0), Some((1536, 864)));
+        assert_eq!(size_for_smaller_screen((1900, 1000), (1920, 1080), 1.25), Some((1228, 691)));
+        // too high alone, and nearly as wide
+        assert_eq!(size_for_smaller_screen((1900, 1100), (1920, 1080), 1.0), Some((1536, 864)));
+    }
+
+    #[test]
+    fn a_window_stretched_over_two_screens_is_kept() {
+        assert_eq!(size_for_smaller_screen((3800, 900), (1920, 1080), 1.0), None);
+        assert_eq!(size_for_smaller_screen((1200, 2000), (1920, 1080), 1.0), None);
     }
 
     #[test]

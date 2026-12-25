@@ -25661,14 +25661,11 @@ impl ApplicationHandler for App {
                 monitor = monitors.get(placement.monitor_index).cloned();
             }
         }
-        // a "normal" size covering the whole screen is a maximized window
-        // recorded as normal (older versions): restore to 80 % of the screen
+        // a size too large for the screen opens at 80 % of it, centered
         if let (Some(m), Some(size), false) = (&monitor, monitor.as_ref().and_then(crate::screen_info::size), capture) {
             let sf = m.scale_factor();
-            let (mw, mh) = (size.width as f64 / sf, size.height as f64 / sf);
-            if w as f64 >= mw * 0.95 && h as f64 >= mh * 0.9 {
-                w = (mw * 0.8) as u32;
-                h = (mh * 0.8) as u32;
+            if let Some(smaller) = crate::window_display::size_for_smaller_screen((w, h), (size.width, size.height), sf) {
+                (w, h) = smaller;
                 let p = m.position();
                 pos = Some((
                     p.x + ((size.width as f64 - w as f64 * sf) / 2.0) as i32,
