@@ -3420,6 +3420,50 @@ fn the_volume_selector_works_in_every_conversation_style() {
     }
 }
 
+/// The nearby chat's row in the smallest window, every optional button
+/// shown: Send stays inside, and the window keeps its size.
+#[test]
+fn send_stays_inside_the_smallest_window_of_nearby_chat() {
+    for style in [ChatStyle::Bubbles, ChatStyle::Legacy] {
+        for detached in [false, true] {
+            let at = format!("{style:?}, detached={detached}");
+            let mut h = H::new(style);
+            h.st.show_channel = true;
+            h.st.gifs.demo = true;
+            h.st.recent_emojis.control = crate::settings::RecentEmojisToggle::Arrow;
+            h.open(None);
+            let floater = if detached {
+                h.st.pop_out(None);
+                super::popout::floater_id(None)
+            } else {
+                "conversations".to_owned()
+            };
+            crate::ui::widgets::place_floater(&h.frames.ctx, &floater, egui::pos2(100.0, 100.0), egui::vec2(100.0, 100.0));
+            for _ in 0..10 {
+                h.settle();
+            }
+            let window = |h: &H| {
+                h.frames
+                    .ctx
+                    .memory(|m| m.area_rect(egui::Id::unique(floater.as_str())))
+                    .expect("the window")
+            };
+            let small = window(&h);
+            // each window has its own ids (`classic_id`, `control_id`)
+            let host = detached.then_some(None::<Uuid>);
+            let of = |kind: &str, name: &str| egui::Id::unique((kind, name, host));
+            let send = h.shown(of("conv_classic", "send")).expect("Send");
+            let volume = h.shown(of("conv_control", "box-volume")).expect("the volume");
+            assert!(volume.right() <= send.left(), "{at}: {volume:?} before {send:?}");
+            assert!(send.right() <= small.right(), "{at}: {send:?} inside {small:?}");
+            for _ in 0..10 {
+                h.settle();
+            }
+            assert_eq!(window(&h), small, "{at}: the window keeps its size");
+        }
+    }
+}
+
 /// The window of tabs (Bubbles, Lines): its tabs, its head's buttons, the
 /// emoji, find (Ctrl+F) and send still act as before the redesign.
 #[test]

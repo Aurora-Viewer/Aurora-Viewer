@@ -23709,7 +23709,9 @@ impl App {
                         }
                         // shown and in front even when already open
                         // (LLAvatarActions::share → showInstance), else the
-                        // menu entry seems to do nothing (#627)
+                        // menu entry seems to do nothing (#627), never past
+                        // @showinv
+                        ui::chat::ConvAction::OpenInventory if self.world.rlva.has("showinv") => {}
                         ui::chat::ConvAction::OpenInventory => {
                             ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                             self.egui_ctx

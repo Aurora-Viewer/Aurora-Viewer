@@ -482,10 +482,12 @@ fn volume_name(ui: &egui::Ui, volume: Volume) -> std::sync::Arc<egui::Galley> {
     )
 }
 
+/// The width of `volume_button` without its name: its icon and its arrow.
+pub(super) const VOLUME_ICON_W: f32 = 43.0;
+
 /// The width of `volume_button`, for the row that keeps room for it.
 pub(super) fn volume_width(ui: &egui::Ui, volume: Volume, named: bool) -> f32 {
-    let text_w = if named { volume_name(ui, volume).size().x + 5.0 } else { 0.0 };
-    6.0 + 17.0 + text_w + 3.0 + 12.0 + 5.0
+    VOLUME_ICON_W + if named { volume_name(ui, volume).size().x + 5.0 } else { 0.0 }
 }
 
 /// The volume of the nearby chat: its icon, its name when `named`, and a

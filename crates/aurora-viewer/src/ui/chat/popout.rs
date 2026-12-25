@@ -584,6 +584,9 @@ pub(super) fn show(ctx: &egui::Context, env: Env, world: &mut World, st: &mut Ch
             floater = floater.flush_body();
         }
         floater.min_size = floater.min_size.max(MIN_SIZE);
+        if w.conversation.is_none() && !style.workspace() {
+            floater.min_size.x = floater.min_size.x.max(super::nearby_row_least(st) + super::BODY_MARGINS);
+        }
         w.view.swap(st);
         WINDOW.with(|cell| cell.set(Some(w.conversation)));
         let (conversation, minimized) = (w.conversation, crate::ui::widgets::floater_minimized(ctx, &w.floater));

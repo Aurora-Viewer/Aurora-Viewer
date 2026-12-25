@@ -3186,6 +3186,28 @@ const NAMED_VOLUME_W: f32 = 380.0;
 /// Width of the send button at the end of the input.
 const SEND_BTN_W: f32 = 32.0;
 
+/// The least width of a text field in the row of its buttons.
+const FIELD_LEAST_W: f32 = 40.0;
+
+/// What a window's frame takes from the width of its body.
+const BODY_MARGINS: f32 = 22.0;
+
+/// The least width of the nearby chat's row in the Bubbles and Legacy
+/// styles (`classic_pane`), with the buttons the settings show: narrower,
+/// the window cuts Send off.
+fn nearby_row_least(st: &ChatUi) -> f32 {
+    let tool = |shown: bool| if shown { INPUT_H + 4.0 } else { 0.0 };
+    tool(st.recent_emojis.arrow_shown())
+        + tool(true)
+        + tool(st.gifs.usable())
+        + FIELD_LEAST_W
+        + if st.show_channel { channel::RESERVED_WIDTH } else { 0.0 }
+        + 4.0
+        + compose::VOLUME_ICON_W
+        + 4.0
+        + SEND_BTN_W
+}
+
 /// The send button: the accent face of the window's main action, greyed
 /// while there is nothing to send (Enter sends too).
 fn send_button(ui: &mut egui::Ui, p: &Palette, icons: &super::icons::Icons, enabled: bool) -> egui::Response {
@@ -4664,7 +4686,8 @@ pub fn show(
     // a resize and the messages, laid out for the smaller size first,
     // hopped for a frame. During a call the workspace's column also keeps
     // two whole entries above the call's panel (`ChatUi::column_short`).
-    let mut least = egui::vec2(if style.workspace() { 300.0 } else { 0.0 }, 240.0);
+    let tabs = LIST_W + 8.0 + nearby_row_least(st) + BODY_MARGINS;
+    let mut least = egui::vec2(if style.workspace() { 300.0 } else { tabs }, 240.0);
     // the column grows 1:1 with the window: its shortfall is how much the
     // least height must be above the window's own (the window's rect read
     // only then: nothing more per frame without a call)
@@ -5140,7 +5163,7 @@ fn classic_pane(
             };
             let field_w = (ui.available_width() - SEND_BTN_W - ui.spacing().item_spacing.x - channel_w - volume_w)
                 .floor()
-                .max(40.0);
+                .max(FIELD_LEAST_W);
             let hint = input::hint(ui, conv_input, hint, field_w, true);
             input::prepare(ui, conv_input, st.selected.is_none());
             let recalled = st.input_history.entry(st.selected).or_default().recall(ui, conv_input, &mut draft);
@@ -5165,8 +5188,10 @@ fn classic_pane(
                 channel::show(ui, p, &mut st.chat_channel, sidebar::control_id("box-channel"));
             }
             // between the channel and send, where Firestorm's nearby chat
-            // has it (floater_fs_nearby_chat.xml, chat_type; Alchemy's has
-            // the keys and the typed triggers alone)
+            // has it (floater_fs_nearby_chat.xml, chat_type, shown by
+            // default: FSShowChatType). Alchemy's chat bar has a menu that
+            // sends the line once as a shout or a whisper
+            // (menu_al_chatbar_gear.xml); Firestorm's stays on the volume.
             if local {
                 compose::volume_button(ui, p, st, named);
             }
