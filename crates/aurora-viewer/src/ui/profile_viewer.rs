@@ -2423,22 +2423,59 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
         .sum();
     let plot_min = AXIS_H + lanes_min - LANE_GAP;
     let minimap_min = 22.0 + spacing;
-    let pie_min = if state.pie_open { 16.0 + 20.0 + 92.0 + spacing } else { 0.0 };
+    // the pie card's real height for the slices and graph in view: the
+    // legend grows with the slice count, so the scroll area must start
+    // before the card can clip
+    let (view_start, view_end) = view_range(state, cache);
+    let pie_slices = if state.pie_open {
+        capped_pie_slices(pie_totals(cache, (view_start, view_end)))
+    } else {
+        Vec::new()
+    };
+    let pie_frames = if state.pie_open {
+        frame_series(cache, (view_start, view_end))
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let pie_card_h = if state.pie_open {
+        pie_card_height(pie_slices.len(), pie_frames.0.len() >= 2)
+    } else {
+        0.0
+    };
+    let pie_min = if state.pie_open { pie_card_h + spacing } else { 0.0 };
     let available = ui.available_height();
     if plot_min + minimap_min + pie_min > available {
         crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("profile-viewer-overflow")
             .max_height(available)
             .auto_shrink([false, true])
-            .show(ui, |ui| draw_column(ui, p, state, cache))
+            .show(ui, |ui| {
+                draw_column(ui, p, state, cache, (view_start, view_end), &pie_slices, &pie_frames, pie_card_h)
+            })
             .inner
     } else {
-        draw_column(ui, p, state, cache)
+        draw_column(ui, p, state, cache, (view_start, view_end), &pie_slices, &pie_frames, pie_card_h)
     }
 }
 
-fn draw_column(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cache) -> (String, String, Option<String>, String) {
-    let (view_start, view_end) = view_range(state, cache);
+/// Height of the pie card for its slice count and whether the frame graph
+/// shows: the donut, the legend's rows, or the graph, whichever is tallest.
+fn pie_card_height(slices: usize, graph: bool) -> f32 {
+    let content = 92.0f32.max(slices as f32 * 18.0).max(if graph { 62.0 } else { 0.0 });
+    16.0 + 20.0 + content
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_column(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    state: &mut ProfileViewerUi,
+    cache: &Cache,
+    (view_start, view_end): (u64, u64),
+    pie_slices: &[(crate::ui::monitor::model::RowId, u64)],
+    pie_frames: &(Vec<f64>, Vec<u64>),
+    pie_card_h: f32,
+) -> (String, String, Option<String>, String) {
     let span = (view_end - view_start).max(1);
     // rows sized to the height the plot actually has (the minimap
     // takes its share below, always, so nothing pops in or out):
@@ -2453,27 +2490,9 @@ fn draw_column(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cach
         (cache.main_first_us, cache.last_us)
     };
     let minimap_h = 22.0 + ui.spacing().item_spacing.y;
-    // the pie card's slices and height, worked out before the rows
-    // are sized: open, it sits below the minimap in the layout
-    // (not over the plot), and the plot rows shrink to fit it
-    let pie_slices = if state.pie_open {
-        capped_pie_slices(pie_totals(cache, (view_start, view_end)))
-    } else {
-        Vec::new()
-    };
-    let pie_frames = if state.pie_open {
-        frame_series(cache, (view_start, view_end))
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    let pie_card_h = if state.pie_open {
-        let content = 92.0f32
-            .max(pie_slices.len() as f32 * 18.0)
-            .max(if pie_frames.0.len() >= 2 { 62.0 } else { 0.0 });
-        16.0 + 20.0 + content
-    } else {
-        0.0
-    };
+    // the pie card's slices and height were worked out before the rows
+    // are sized: open, it sits below the minimap in the layout (not over
+    // the plot), and the plot rows shrink to fit it
     let pie_reserve = if state.pie_open {
         pie_card_h + ui.spacing().item_spacing.y
     } else {
@@ -5299,6 +5318,13 @@ mod tests {
         assert_eq!(row_height(AXIS_H + gaps + 3.0 * 10.0, 10), ROW_H_MIN);
         // zero rows never divides by zero
         assert_eq!(row_height(AXIS_H + gaps + 15.0, 0), 15.0);
+    }
+
+    #[test]
+    fn the_pie_card_height_grows_with_its_legend() {
+        assert_eq!(pie_card_height(0, false), 16.0 + 20.0 + 92.0);
+        assert_eq!(pie_card_height(8, false), 16.0 + 20.0 + 144.0);
+        assert_eq!(pie_card_height(2, true), 16.0 + 20.0 + 92.0);
     }
 
     #[test]
