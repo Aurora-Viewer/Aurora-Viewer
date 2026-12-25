@@ -45,33 +45,152 @@ use crate::world::World;
 use aurora_net::build::BuildCmd;
 use egui::{RichText, Vec2};
 
+/// The settings the selected faces do not share, shown as mixed and left
+/// out of OK and Apply until they are changed (the "tentative" controls of
+/// LLPanelMediaSettingsGeneral, Permissions and Security).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Mixed {
+    controls: bool,
+    home_url: bool,
+    auto_loop: bool,
+    auto_play: bool,
+    auto_scale: bool,
+    auto_zoom: bool,
+    first_click_interact: bool,
+    width_pixels: bool,
+    height_pixels: bool,
+    whitelist_enable: bool,
+    whitelist: bool,
+    /// The bits that differ (PERM_OWNER…).
+    perms_interact: u8,
+    perms_control: u8,
+}
+
 /// The media settings being edited (LLFloaterMediaSettings).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MediaSettingsState {
-    pub entry: MediaEntry,
-    pub tab: usize,
+    entry: MediaEntry,
+    mixed: Mixed,
+    /// The faces it shows and their media, as it was filled.
+    faces: Option<Vec<(uuid::Uuid, u8, Option<MediaEntry>)>>,
+    /// `entry` and `mixed` as filled: what was changed since is the user's.
+    filled: (MediaEntry, Mixed),
+    tab: usize,
     whitelist_sel: Option<usize>,
     /// The "Whitelist entry" dialog, open with its text.
     whitelist_entry: Option<String>,
 }
 
 impl MediaSettingsState {
-    /// From the first selected face's entry; a new media autoplays and
-    /// scales (EXT-5172 defaults of the panel).
-    pub fn new(entry: Option<MediaEntry>) -> MediaSettingsState {
-        MediaSettingsState {
-            entry: entry.unwrap_or(MediaEntry {
-                auto_play: true,
-                auto_scale: true,
-                width_pixels: 256,
-                height_pixels: 256,
-                ..Default::default()
-            }),
-            tab: 0,
-            whitelist_sel: None,
-            whitelist_entry: None,
+    /// Fill the window from the selected faces (LLFloaterMediaSettings::
+    /// initValues, called by each refresh of the Texture tab): at once for
+    /// another selection, whose faces must not get the settings of the one
+    /// before; when the media of the same faces changes, as long as nothing
+    /// was edited here.
+    fn follow(&mut self, faces: Vec<(uuid::Uuid, u8, Option<MediaEntry>)>) {
+        if self.faces.as_ref() == Some(&faces) {
+            return;
+        }
+        let key = |faces: &[(uuid::Uuid, u8, Option<MediaEntry>)]| faces.iter().map(|(id, face, _)| (*id, *face)).collect::<Vec<_>>();
+        let same = self.faces.as_deref().is_some_and(|shown| key(shown) == key(&faces));
+        if same && (&self.entry, &self.mixed) != (&self.filled.0, &self.filled.1) {
+            return;
+        }
+        (self.entry, self.mixed) = shared(faces.iter().filter_map(|(_, _, media)| media.as_ref()));
+        self.filled = (self.entry.clone(), self.mixed.clone());
+        self.faces = Some(faces);
+        self.whitelist_sel = None;
+        self.whitelist_entry = None;
+    }
+
+    /// What OK gives a face: the settings of the window, and the face's own
+    /// where they are mixed (LLSelectMgr::selectionSetMedia merges what
+    /// `getValues(settings, false)` returns). The current page is only
+    /// changed by navigating, never from here.
+    fn onto(&self, face: Option<MediaEntry>) -> MediaEntry {
+        let (new, mixed) = (&self.entry, &self.mixed);
+        let mut out = face.unwrap_or_default();
+        macro_rules! give {
+            ($($field:ident),*) => {
+                $(if !mixed.$field {
+                    out.$field = new.$field.clone();
+                })*
+            };
+        }
+        give!(
+            controls,
+            home_url,
+            auto_loop,
+            auto_play,
+            auto_scale,
+            auto_zoom,
+            first_click_interact,
+            width_pixels,
+            height_pixels,
+            whitelist_enable,
+            whitelist
+        );
+        let bits = |own: u8, new: u8, mixed: u8| own & mixed | new & !mixed;
+        out.perms_interact = bits(out.perms_interact, new.perms_interact, mixed.perms_interact);
+        out.perms_control = bits(out.perms_control, new.perms_control, mixed.perms_control);
+        out
+    }
+}
+
+/// The settings `entries` share, and which they do not; the texts, sizes and
+/// addresses that differ are left empty. Without any media: a new one, which
+/// autoplays and scales (EXT-5172 defaults of the panel).
+fn shared<'a>(mut entries: impl Iterator<Item = &'a MediaEntry>) -> (MediaEntry, Mixed) {
+    let mut mixed = Mixed::default();
+    let Some(first) = entries.next() else {
+        let new = MediaEntry {
+            auto_play: true,
+            auto_scale: true,
+            width_pixels: 256,
+            height_pixels: 256,
+            ..Default::default()
+        };
+        return (new, mixed);
+    };
+    let mut entry = first.clone();
+    for other in entries {
+        macro_rules! compare {
+            ($($field:ident),*) => {
+                $(mixed.$field |= other.$field != first.$field;)*
+            };
+        }
+        compare!(
+            controls,
+            home_url,
+            auto_loop,
+            auto_play,
+            auto_scale,
+            auto_zoom,
+            first_click_interact,
+            width_pixels,
+            height_pixels,
+            whitelist_enable,
+            whitelist
+        );
+        mixed.perms_interact |= other.perms_interact ^ first.perms_interact;
+        mixed.perms_control |= other.perms_control ^ first.perms_control;
+        if other.current_url != first.current_url {
+            entry.current_url.clear();
         }
     }
+    if mixed.home_url {
+        entry.home_url.clear();
+    }
+    if mixed.width_pixels {
+        entry.width_pixels = 0;
+    }
+    if mixed.height_pixels {
+        entry.height_pixels = 0;
+    }
+    if mixed.whitelist {
+        entry.whitelist.clear();
+    }
+    (entry, mixed)
 }
 
 pub fn secondary(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut World, s: &mut BuildSettings, env: &mut Env) {
@@ -351,6 +470,15 @@ fn weights(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &World
 /// LLFloaterMediaSettings: General, Customize, Security; OK / Cancel / Apply.
 fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut World, env: &mut Env) {
     let Some(mut st) = tool.ui.media_settings.take() else { return };
+    let faces: Vec<_> = super::texture::selected(tool, world)
+        .iter()
+        .filter_map(|x| {
+            let id = world.objects.get(x.idx)?.full_id;
+            Some((id, x.face, tool.face_media(env.media, world, x.idx, x.face)))
+        })
+        .collect();
+    let any = !faces.is_empty();
+    st.follow(faces);
     let mut open = true;
     let mut apply = false;
     let mut close = false;
@@ -374,15 +502,17 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
             ],
         );
         ui.add_space(6.0);
-        let e = &mut st.entry;
+        let (e, m) = (&mut st.entry, &mut st.mixed);
         match st.tab {
             0 => {
                 label(ui, p, aurora_i18n::tr!("common-home-page"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut e.home_url)
-                        .char_limit(1024)
-                        .desired_width(f32::INFINITY),
-                );
+                let mut home = egui::TextEdit::singleline(&mut e.home_url)
+                    .char_limit(1024)
+                    .desired_width(f32::INFINITY);
+                if m.home_url {
+                    home = home.hint_text(aurora_i18n::tr!("build-ui-texture-multiple-media"));
+                }
+                m.home_url &= !ui.add(home).changed();
                 if !e.home_url.is_empty() && !e.check_url(&e.home_url) {
                     ui.label(
                         RichText::new(aurora_i18n::tr!("build-ui-floaters-this-page-does-not-meet-the-whitelist-criteria"))
@@ -410,38 +540,45 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                 {
                     tool.media_home(world, env, &e.home_url);
                 }
-                if let Some(v) = check(ui, p, e.auto_loop, false, aurora_i18n::tr!("build-ui-floaters-loop-playback"), true) {
-                    e.auto_loop = v;
+                if let Some(v) = check(
+                    ui,
+                    p,
+                    e.auto_loop,
+                    m.auto_loop,
+                    aurora_i18n::tr!("build-ui-floaters-loop-playback"),
+                    true,
+                ) {
+                    (e.auto_loop, m.auto_loop) = (v, false);
                 }
                 if let Some(v) = check(
                     ui,
                     p,
                     e.first_click_interact,
-                    false,
+                    m.first_click_interact,
                     aurora_i18n::tr!("build-ui-floaters-interact-on-first-click"),
                     true,
                 ) {
-                    e.first_click_interact = v;
+                    (e.first_click_interact, m.first_click_interact) = (v, false);
                 }
                 if let Some(v) = check(
                     ui,
                     p,
                     e.auto_zoom,
-                    false,
+                    m.auto_zoom,
                     aurora_i18n::tr!("build-ui-floaters-automatic-zoom"),
                     true,
                 ) {
-                    e.auto_zoom = v;
+                    (e.auto_zoom, m.auto_zoom) = (v, false);
                 }
                 if let Some(v) = check(
                     ui,
                     p,
                     e.auto_play,
-                    false,
+                    m.auto_play,
                     aurora_i18n::tr!("build-ui-floaters-auto-play-media"),
                     true,
                 ) {
-                    e.auto_play = v;
+                    (e.auto_play, m.auto_play) = (v, false);
                 }
                 small(
                     ui,
@@ -452,22 +589,24 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                     ui,
                     p,
                     e.auto_scale,
-                    false,
+                    m.auto_scale,
                     aurora_i18n::tr!("build-ui-floaters-automatically-resize-media-to-the-object-face"),
                     true,
                 ) {
-                    e.auto_scale = v;
+                    (e.auto_scale, m.auto_scale) = (v, false);
                 }
                 ui.horizontal(|ui| {
                     label(ui, p, aurora_i18n::tr!("common-size"));
-                    ui.add_enabled_ui(!e.auto_scale, |ui| {
+                    ui.add_enabled_ui(!e.auto_scale || m.auto_scale, |ui| {
                         let mut w = e.width_pixels as i32;
                         let mut h = e.height_pixels as i32;
                         spin_i(ui, &mut w, 0..=2048, 60.0);
                         ui.label("X");
                         spin_i(ui, &mut h, 0..=2048, 60.0);
-                        e.width_pixels = w as u16;
-                        e.height_pixels = h as u16;
+                        let (w, h) = (w as u16, h as u16);
+                        m.width_pixels &= w == e.width_pixels;
+                        m.height_pixels &= h == e.height_pixels;
+                        (e.width_pixels, e.height_pixels) = (w, h);
                     });
                 });
             }
@@ -478,8 +617,9 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                 ];
                 ui.horizontal(|ui| {
                     label(ui, p, aurora_i18n::tr!("build-ui-floaters-controls"));
-                    if let Some(c) = super::common::combo(ui, "media_controls", Some(e.controls), &controls, 100.0, true) {
-                        e.controls = c;
+                    if let Some(c) = super::common::combo(ui, "media_controls", (!m.controls).then_some(e.controls), &controls, 100.0, true)
+                    {
+                        (e.controls, m.controls) = (c, false);
                     }
                 });
                 let group_name = tool
@@ -505,21 +645,23 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                         ui,
                         p,
                         e.perms_interact & bit != 0,
-                        false,
+                        m.perms_interact & bit != 0,
                         aurora_i18n::tr!("build-ui-floaters-allow-navigation-interaction"),
                         true,
                     ) {
                         e.perms_interact = if v { e.perms_interact | bit } else { e.perms_interact & !bit };
+                        m.perms_interact &= !bit;
                     }
                     if let Some(v) = check(
                         ui,
                         p,
                         e.perms_control & bit != 0,
-                        false,
+                        m.perms_control & bit != 0,
                         aurora_i18n::tr!("build-ui-floaters-show-control-bar"),
                         true,
                     ) {
                         e.perms_control = if v { e.perms_control | bit } else { e.perms_control & !bit };
+                        m.perms_control &= !bit;
                     }
                 }
             }
@@ -528,11 +670,11 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                     ui,
                     p,
                     e.whitelist_enable,
-                    false,
+                    m.whitelist_enable,
                     aurora_i18n::tr!("build-ui-floaters-allow-access-only-to-specified-urls"),
                     true,
                 ) {
-                    e.whitelist_enable = v;
+                    (e.whitelist_enable, m.whitelist_enable) = (v, false);
                 }
                 egui::Frame::new().fill(p.field).inner_margin(4).show(ui, |ui| {
                     ui.set_min_size(Vec2::new(370.0, 200.0));
@@ -579,20 +721,30 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                         && i < e.whitelist.len()
                     {
                         e.whitelist.remove(i);
+                        m.whitelist = false;
                     }
                 });
             }
         }
         crate::ui::widgets::divider(ui, p);
         ui.horizontal(|ui| {
-            if flat_button(ui, p, aurora_i18n::tr!("common-ok")).clicked() {
+            // (nothing to give them to without a face selected)
+            if ui
+                .add_enabled_ui(any, |ui| flat_button(ui, p, aurora_i18n::tr!("common-ok")))
+                .inner
+                .clicked()
+            {
                 apply = true;
                 close = true;
             }
             if flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
                 close = true;
             }
-            if flat_button(ui, p, aurora_i18n::tr!("common-apply")).clicked() {
+            if ui
+                .add_enabled_ui(any, |ui| flat_button(ui, p, aurora_i18n::tr!("common-apply")))
+                .inner
+                .clicked()
+            {
                 apply = true;
             }
         });
@@ -613,6 +765,7 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                     let t = entry.trim();
                     if !t.is_empty() && st.entry.whitelist.len() < 64 {
                         st.entry.whitelist.push(t.to_owned());
+                        st.mixed.whitelist = false;
                     }
                     keep = false;
                 }
@@ -641,7 +794,14 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
 /// settings (issue #4030, a scripted player that sets only its current
 /// page lost "Allow navigation" and "Show control bar" on OK).
 fn commit_media_settings(tool: &mut BuildTool, world: &mut World, env: &mut super::Env, st: &MediaSettingsState) {
-    tool.apply_media(world, env, Some(st.entry.clone()));
+    let faces = super::texture::selected(tool, world)
+        .iter()
+        .map(|x| {
+            let own = tool.face_media(env.media, world, x.idx, x.face);
+            (x.idx, x.face, Some(st.onto(own)))
+        })
+        .collect();
+    tool.set_media(world, env, faces);
 }
 
 /// LLFloaterGroupPicker: the agent's groups and "none".
@@ -934,7 +1094,7 @@ fn confirm(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut W
                 tool.land.selection = None;
             }
         }
-        Confirm::DeleteMedia => tool.apply_media(world, env, None),
+        Confirm::DeleteMedia => tool.delete_media(world, env),
         Confirm::HideWater => {
             // FSPanelFace::onCommitHideWater
             let sel: Vec<(usize, u8)> = tool.sel_te(world);
@@ -1094,10 +1254,18 @@ mod media_settings_tests {
             property_lines: &mut false,
             demo: false,
         };
-        let mut st = MediaSettingsState::new(Some(MediaEntry {
+        let own = MediaEntry {
             current_url: "https://example.org/".into(),
             ..Default::default()
-        }));
+        };
+        let n = tool.num_faces(&world, idx);
+        let data = crate::media::entry::ObjectMediaData {
+            version: 1,
+            faces: vec![Some(own.clone()); n],
+        };
+        tool.ui.media_data.insert(id, data);
+        let mut st = MediaSettingsState::default();
+        st.follow(vec![(id, 0, Some(own))]);
         st.entry.perms_interact = PERM_OWNER | PERM_ANYONE;
         st.entry.perms_control = PERM_OWNER | PERM_ANYONE;
         assert!(st.entry.home_url.is_empty());
@@ -1120,5 +1288,54 @@ mod media_settings_tests {
             )),
             "the ObjectMedia UPDATE is sent"
         );
+    }
+
+    fn page(home: &str, looped: bool) -> MediaEntry {
+        MediaEntry {
+            home_url: home.into(),
+            current_url: format!("{home}now"),
+            auto_loop: looped,
+            ..Default::default()
+        }
+    }
+
+    /// Faces with different pages keep them on OK; only what was changed in
+    /// the window, or was the same everywhere, is given to all.
+    #[test]
+    fn what_the_faces_do_not_share_stays_their_own() {
+        let id = uuid::Uuid::from_u128(7);
+        let mut a = page("https://a.example/", true);
+        let mut b = page("https://b.example/", false);
+        (a.perms_control, b.perms_control) = (PERM_OWNER, PERM_OWNER | PERM_ANYONE);
+        let mut st = MediaSettingsState::default();
+        st.follow(vec![(id, 0, Some(a.clone())), (id, 1, Some(b.clone()))]);
+        assert!(st.mixed.home_url && st.mixed.auto_loop && !st.mixed.auto_zoom);
+        assert!(st.entry.home_url.is_empty());
+        assert_eq!(st.mixed.perms_control, PERM_ANYONE);
+        assert_eq!(st.onto(Some(a.clone())), a);
+        assert_eq!(st.onto(Some(b.clone())), b);
+
+        st.entry.auto_zoom = true;
+        (st.entry.auto_loop, st.mixed.auto_loop) = (true, false);
+        let given = st.onto(Some(b.clone()));
+        assert!(given.auto_zoom && given.auto_loop);
+        assert_eq!((given.home_url, given.current_url), (b.home_url, b.current_url));
+    }
+
+    /// Another selection is shown at once, what was typed for the one before
+    /// included; the same faces' new media waits for an edit under way.
+    #[test]
+    fn the_window_follows_the_selected_faces() {
+        let (one, two) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let mut st = MediaSettingsState::default();
+        st.follow(vec![(one, 0, None)]);
+        assert!(st.entry.auto_play && st.entry.auto_scale, "a new media");
+        st.follow(vec![(one, 0, Some(page("https://a.example/", false)))]);
+        assert_eq!(st.entry.home_url, "https://a.example/");
+        st.entry.home_url = "https://typed.example/".into();
+        st.follow(vec![(one, 0, Some(page("https://b.example/", false)))]);
+        assert_eq!(st.entry.home_url, "https://typed.example/");
+        st.follow(vec![(two, 0, Some(page("https://c.example/", false)))]);
+        assert_eq!(st.entry.home_url, "https://c.example/");
     }
 }

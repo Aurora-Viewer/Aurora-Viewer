@@ -165,6 +165,10 @@ pub struct FaceClip {
     /// and the paste keeps the target's own (NormMapNoCopy, SpecMapNoCopy).
     pub normal_kept: bool,
     pub specular_kept: bool,
+    /// The face's media, None inside when it has none
+    /// (TEXTURE_MEDIA_DATA_KEY). None while it is not known: the paste
+    /// keeps the target's own.
+    pub media: Option<Option<crate::media::entry::MediaEntry>>,
 }
 
 /// Object parameters copied with "Copy" of the Object tab (LLPanelObject::onCopyParams).

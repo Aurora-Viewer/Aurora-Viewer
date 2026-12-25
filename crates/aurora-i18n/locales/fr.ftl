@@ -6344,6 +6344,7 @@ ui-options-auto-media = Média auto.
 ui-land-mod-media = Médias
 ui-options-hud-media = Médias des HUD
 ui-options-media-on-other-people-s-attachments-mediashowonothers-disabled-by = Médias des objets portés par les autres (MediaShowOnOthers, désactivé par défaut)
+build-ui-texture-media-not-loaded = Les médias de cet objet sont encore en cours de chargement. Patientez quelques secondes et réessayez.
 build-ui-texture-multiple-media = Médias multiples
 ui-options-scripted-media = Médias par script
 ui-options-media-filter = Filtre média

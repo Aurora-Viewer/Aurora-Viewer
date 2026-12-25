@@ -235,7 +235,9 @@ impl BuildTool {
     pub(super) fn on_media_reply(&mut self, _world: &mut World, purpose: CapPurpose, result: Result<Llsd, String>) {
         match (purpose, result) {
             (CapPurpose::MediaGet(id), Ok(v)) => {
-                if let Ok(d) = crate::media::entry::parse_get_response(&v, id) {
+                if let Ok(d) = crate::media::entry::parse_get_response(&v, id)
+                    && self.ui.media_data.get(&id).is_none_or(|ours| ours.version <= d.version)
+                {
                     self.ui.media_data.insert(id, d);
                 }
             }
@@ -252,9 +254,15 @@ impl BuildTool {
         }
     }
 
-    /// Media data of an object: ours (just sent / fetched for the panel)
-    /// or the media manager's.
+    /// Media data of an object: ours (just sent / fetched for the panel) or
+    /// the media manager's, whichever has the higher version: the manager
+    /// follows the object's (LLVOVolume::updateObjectMediaData,
+    /// indra/newview/llvovolume.cpp), changed by a script or another
+    /// resident since.
     pub fn object_media<'a>(&'a self, media: &'a crate::media::MediaManager, id: &Uuid) -> Option<&'a ObjectMediaData> {
-        self.ui.media_data.get(id).or_else(|| media.object_media(id))
+        match (self.ui.media_data.get(id), media.object_media(id)) {
+            (Some(ours), Some(followed)) if ours.version > followed.version => Some(ours),
+            (ours, followed) => followed.or(ours),
+        }
     }
 }

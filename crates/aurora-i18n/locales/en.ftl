@@ -6335,6 +6335,7 @@ ui-options-auto-media = Auto media
 ui-land-mod-media = Media
 ui-options-hud-media = HUD media
 ui-options-media-on-other-people-s-attachments-mediashowonothers-disabled-by = Media on other people’s attachments (MediaShowOnOthers, off by default)
+build-ui-texture-media-not-loaded = The media of this object is still loading. Wait a few seconds and try again.
 build-ui-texture-multiple-media = Multiple media
 ui-options-scripted-media = Scripted media
 ui-options-media-filter = Media filter

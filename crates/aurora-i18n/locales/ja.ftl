@@ -6229,6 +6229,7 @@ ui-options-auto-media = メディアを自動再生
 ui-land-mod-media = メディア
 ui-options-hud-media = ＨＵＤ内のメディア
 ui-options-media-on-other-people-s-attachments-mediashowonothers-disabled-by = 他の人の装着アイテム上のメディア（MediaShowOnOthers。デフォルトでは無効）
+build-ui-texture-media-not-loaded = このオブジェクトのメディアはまだ読み込み中です。数秒待ってからもう一度お試しください。
 build-ui-texture-multiple-media = 複数のメディア
 ui-options-scripted-media = スクリプトによるメディア
 ui-options-media-filter = メディアフィルター
