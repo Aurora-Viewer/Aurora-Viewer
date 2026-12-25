@@ -867,6 +867,10 @@ mod tests {
         ] {
             assert_eq!(classify_with(url, &TrustedSites::default()), Trust::Trusted, "{url}");
         }
+        // a site with such a name of its own is no region's
+        for url in ["https://simhosting.example.org/", "https://simhost.example.org:12043/"] {
+            assert!(!crate::link_preview::leads_to_script(url), "{url}");
+        }
         // a relay the user trusts by name stays trusted
         let sites = TrustedSites {
             added: vec!["myshop.casperdns.com".into()],

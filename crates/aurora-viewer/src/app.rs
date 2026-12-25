@@ -19136,7 +19136,13 @@ impl App {
 
     /// Local chat from the chat bar or the conversations window: a chat bar
     /// command (FSCmdLine) or a line sent on its channel.
-    fn send_local_chat(&mut self, mut c: ui::chat::OutgoingChat) {
+    fn send_local_chat(&mut self, c: ui::chat::OutgoingChat) {
+        self.send_chat_line(c, true);
+    }
+
+    /// `send_local_chat`; without `shortcodes`, a line the user agreed to is
+    /// said as they read it.
+    fn send_chat_line(&mut self, mut c: ui::chat::OutgoingChat, shortcodes: bool) {
         if c.channel == 0 {
             // the OOC close and the MU* pose first, then the gesture
             // (FSNearbyChat::sendChat), the "/whisper" or "/shout" trigger,
@@ -19166,7 +19172,11 @@ impl App {
             self.send(NetCommand::AgentAnimation { anim, start: true });
         }
         // :shortcode: emoji
-        let message = ui::emoji::expand_shortcodes(&c.message);
+        let message = if shortcodes {
+            ui::emoji::expand_shortcodes(&c.message)
+        } else {
+            c.message
+        };
         self.chat_ui.recent_emojis.note(&message);
         self.send(NetCommand::Chat {
             message,

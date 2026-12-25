@@ -695,10 +695,10 @@ pub fn leads_to_script(url: &str) -> bool {
     let path = crate::slapp::unescape(parsed.path());
     let mut parts = path.split('/').filter(|part| !part.is_empty());
     let capability = parts.any(|part| part.eq_ignore_ascii_case("cap")) && parts.next().is_some_and(|id| id.parse::<uuid::Uuid>().is_ok());
+    let simulator = host.split('.').any(|label| label.starts_with("simhost"));
     REGION_DOMAINS.iter().any(|domain| in_domain(&host, domain))
-        || host.split('.').any(|label| label.starts_with("simhost"))
         || (crate::link_trust::second_life_host(&format!("https://{host}/"))
-            && (matches!(parsed.port(), Some(12043 | 12046)) || capability))
+            && (simulator || matches!(parsed.port(), Some(12043 | 12046)) || capability))
 }
 
 /// The link leads to a region rather than to a site: a host of

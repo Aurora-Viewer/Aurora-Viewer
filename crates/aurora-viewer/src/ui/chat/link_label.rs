@@ -126,12 +126,16 @@ fn same_site(named: &str, real: &str) -> bool {
             .any(|(a, b)| (within(named, a) && within(real, b)) || (within(named, b) && within(real, a)))
 }
 
-/// "readme.md" on the address of that file: some file endings are also those
-/// of countries.
+/// "readme.md" on the address of that file, whatever its query or its anchor:
+/// some file endings are also those of countries. A name with one dot alone: a
+/// longer one could hold a site's name.
 fn names_the_file(word: &str, url: &str) -> bool {
     const FILES: &[&str] = &["md", "mov", "pl", "ps", "py", "rs", "sh", "zip"];
     word.split_once('.').is_some_and(|(_, ending)| FILES.contains(&ending))
-        && url.to_lowercase().rsplit('/').next().is_some_and(|last| last == word)
+        && reqwest::Url::parse(&super::web_target(url)).is_ok_and(|url| {
+            let path = crate::slapp::unescape(url.path()).to_lowercase();
+            path.rsplit('/').next().is_some_and(|last| last == word)
+        })
 }
 
 /// `text` normalised to compare it with an address: in lower case, without the
@@ -292,6 +296,18 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_named_by_the_path_of_its_address() {
+        for url in [
+            "https://example.org/a?file=/example.sh",
+            "https://example.org/a#/example.sh",
+            "https://example.org/",
+        ] {
+            assert_eq!(other_site("example.sh", url).as_deref(), Some("example.sh"), "{url}");
+        }
+        assert_eq!(other_site("example.sh", "https://example.org/a/example.sh"), None);
+    }
+
+    #[test]
     fn a_text_of_the_links_own_site_is_left_alone() {
         for (label, url) in [
             ("primfeed", "https://www.primfeed.com/someone"),
@@ -303,6 +319,8 @@ mod tests {
             ("marketplace.secondlife.com", "https://secondlife.com/shop"),
             ("www.example.org/a", "http://example.org/a"),
             ("readme.md", "https://github.com/someone/project/blob/main/README.md"),
+            ("README.md", "https://github.com/someone/project/blob/main/README.md#usage"),
+            ("README.md", "https://github.com/someone/project/blob/main/README.md?plain=1"),
             ("Version 1.2.3", "https://github.com/x"),
             ("v2.0 notes.txt", "https://github.com/x"),
             ("Mr. Smith's gallery", "https://flickr.com/x"),

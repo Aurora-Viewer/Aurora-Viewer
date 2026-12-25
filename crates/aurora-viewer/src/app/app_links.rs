@@ -375,10 +375,12 @@ impl App {
             return;
         };
         if said {
-            self.run_app_link(AppLink::Chat {
+            let line = ui::chat::OutgoingChat {
+                message: ask.text,
                 channel: ask.channel,
-                text: ask.text,
-            });
+                chat_type: aurora_net::ChatType::Normal,
+            };
+            self.send_chat_line(line, false);
         } else {
             self.page_chat_quiet = Some(std::time::Instant::now() + PAGE_CHAT_QUIET);
         }
