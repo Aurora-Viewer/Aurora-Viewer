@@ -396,17 +396,21 @@ pub struct SnowTrails {
     region: Option<u64>,
     /// The ground cover was on last frame (`follow_grass`).
     grass: bool,
+    /// Snow was about last frame (`follow_grass`).
+    snow: bool,
 }
 
 impl SnowTrails {
     /// The ground cover's switch this frame. Turned off with no snow about
     /// (`snow`), the prints pressed in its grass go with it: nothing else
-    /// fills them in, and the next snow would show them.
+    /// fills them in, and the next snow would show them. When snow comes
+    /// while it is on they go too: they were pressed in grass, not in it.
     pub fn follow_grass(&mut self, on: bool, snow: bool) {
-        if self.grass && !on && !snow {
+        if self.grass && if snow { !self.snow } else { !on } {
             self.clear();
         }
         self.grass = on;
+        self.snow = snow;
     }
 
     /// Every footprint gone at once (the Weather window's clean-up button);
@@ -898,9 +902,14 @@ mod tests {
         // (only once: off, it touches nothing)
         trails.follow_grass(false, false);
         assert_eq!(trails.epoch, 1);
-        let mut snowy = pressed();
+        let mut snowy = SnowTrails { snow: true, ..pressed() };
+        snowy.follow_grass(true, true);
         snowy.follow_grass(false, true);
         assert_eq!(snowy.prints.len(), 1);
+        // (snow starting on trodden grass shows none of its prints)
+        let mut started = pressed();
+        started.follow_grass(true, true);
+        assert!(started.prints.is_empty());
     }
 
     #[test]
