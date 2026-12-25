@@ -152,6 +152,9 @@ struct WorkerSample {
     /// its threads exited (a failed or partial snapshot omits a running
     /// group instead).
     groups_valid: bool,
+    /// Exit-reset counters this sample emits (three per group its
+    /// snapshot dropped), counted in the event budget.
+    reset_events: u64,
     /// (working set, private, peak working set) in MB and page faults
     /// per second over the interval, when known.
     memory_mb: Option<(f64, f64, f64, f64)>,
@@ -224,6 +227,9 @@ pub struct Recorder {
     /// scanning the ring every recorded frame would put that scan
     /// on the main thread the trace measures.
     event_estimate: u64,
+    /// Groups the worker samples already recorded have reported, for
+    /// charging their exit-reset counters to the next sample.
+    worker_groups: std::collections::HashSet<String>,
     /// Login / network milestones on their own lane, in time order.
     /// Unlike the frame ring they are not pruned by the time window
     /// or the event cap: a login that fails seconds after the world
@@ -290,6 +296,7 @@ impl Default for Recorder {
             scalars: std::collections::HashMap::new(),
             scalars_order: std::collections::VecDeque::new(),
             event_estimate: 0,
+            worker_groups: std::collections::HashSet::new(),
             net_milestones: std::collections::VecDeque::new(),
             net_evicted: 0,
             last_page_faults: None,
@@ -622,11 +629,14 @@ fn gpu_events(sample: &GpuSample) -> u64 {
     1 + sample.spans.len() as u64
 }
 
-/// Events one worker sample exports (the memory counters, and the
-/// power-state counters when the system reports one), as counted for
-/// the event cap.
+/// Events one worker sample exports: three counters per group, any
+/// exit-reset counters it emits, the four memory counters and the two
+/// power-state counters when present, as counted for the event cap.
 fn worker_events(sample: &WorkerSample) -> u64 {
-    8 + if sample.power.is_some() { 2 } else { 0 }
+    sample.groups.len() as u64 * 3
+        + sample.reset_events
+        + if sample.memory_mb.is_some() { 4 } else { 0 }
+        + if sample.power.is_some() { 2 } else { 0 }
 }
 
 /// Page faults per second between the last successful memory
@@ -821,11 +831,22 @@ impl Recorder {
             });
             let power = power.map(crate::power_state::State::counters);
             if !groups.is_empty() || memory_mb.is_some() || power.is_some() {
+                let now_groups: std::collections::HashSet<String> = groups.iter().map(|(group, _, _, _)| group.clone()).collect();
+                let mut reset_events = 0;
+                if groups_valid {
+                    reset_events = self.worker_groups.difference(&now_groups).count() as u64 * 3;
+                    self.worker_groups = now_groups;
+                } else {
+                    // an incomplete reading may omit a running group: keep
+                    // the groups it did list so their exit still resets
+                    self.worker_groups.extend(now_groups);
+                }
                 let at_us = self.at(at);
                 let sample = WorkerSample {
                     at_us,
                     groups,
                     groups_valid,
+                    reset_events,
                     memory_mb,
                     power,
                 };
@@ -2251,16 +2272,18 @@ impl Recorder {
         // otherwise Perfetto holds its last values to the trace end
         let mut previous_groups: std::collections::HashSet<&str> = Default::default();
         for sample in &self.workers {
+            let now_groups: std::collections::HashSet<&str> = sample
+                .groups
+                .iter()
+                .filter(|(group, _, _, _)| live_groups.contains(group.as_str()))
+                .map(|(group, _, _, _)| group.as_str())
+                .collect();
             // only a successful snapshot can report exits: a failed
             // one reads empty with the threads still running, and
-            // leaves the previous set standing for the next sample
+            // leaves the previous set standing for the next sample; a
+            // partial one's listed groups are still tracked, so a group
+            // first seen there falls to zero when it exits
             if sample.groups_valid {
-                let now_groups: std::collections::HashSet<&str> = sample
-                    .groups
-                    .iter()
-                    .filter(|(group, _, _, _)| live_groups.contains(group.as_str()))
-                    .map(|(group, _, _, _)| group.as_str())
-                    .collect();
                 for &group in previous_groups.difference(&now_groups) {
                     let esc = json_escape(group);
                     counter(out, &mut first, &esc, sample.at_us, "0.0");
@@ -2268,6 +2291,8 @@ impl Recorder {
                     counter(out, &mut first, &format!("{esc} threads"), sample.at_us, "0");
                 }
                 previous_groups = now_groups;
+            } else {
+                previous_groups.extend(now_groups);
             }
             for (group, pct, busiest, threads) in &sample.groups {
                 if !live_groups.contains(group.as_str()) {
@@ -3329,6 +3354,7 @@ mod tests {
             at_us: 500,
             groups: vec![("aurora-jobs".to_string(), 42.5, 80.0, 3)],
             groups_valid: true,
+            reset_events: 0,
             memory_mb: Some((123.4, 56.7, 200.0, 12.5)),
             power: Some((2.0, 1.0)),
         });
@@ -3533,6 +3559,7 @@ mod tests {
             at_us: 500,
             groups: vec![("aurora-never".to_string(), 0.0, 0.0, 1), ("aurora-jobs".to_string(), 10.0, 5.0, 2)],
             groups_valid: true,
+            reset_events: 0,
             memory_mb: None,
             power: None,
         });
@@ -3542,6 +3569,7 @@ mod tests {
             at_us: 1000,
             groups: Vec::new(),
             groups_valid: false,
+            reset_events: 0,
             memory_mb: None,
             power: None,
         });
@@ -3551,6 +3579,7 @@ mod tests {
             at_us: 1500,
             groups: vec![("aurora-never".to_string(), 0.0, 0.0, 1)],
             groups_valid: true,
+            reset_events: 0,
             memory_mb: None,
             power: None,
         });
@@ -3561,6 +3590,94 @@ mod tests {
         assert!(json.contains("\"aurora-jobs busiest\":0.0"), "{json}");
         assert!(json.contains("\"aurora-jobs threads\":0"), "{json}");
         assert_eq!(json.matches("\"aurora-jobs\":0.0").count(), 1, "{json}");
+    }
+
+    #[test]
+    fn worker_events_charge_each_group_counter_and_exit_reset() {
+        let group = |name: &str| (name.to_string(), 10.0, 5.0, 2);
+        let mut sample = WorkerSample {
+            at_us: 0,
+            groups: vec![group("a"), group("b"), group("c"), group("d")],
+            groups_valid: true,
+            reset_events: 0,
+            memory_mb: Some((1.0, 2.0, 3.0, 0.0)),
+            power: None,
+        };
+        assert_eq!(worker_events(&sample), 16, "four groups and four memory counters");
+        sample.power = Some((1.0, 0.0));
+        assert_eq!(worker_events(&sample), 18);
+        sample.groups.pop();
+        sample.memory_mb = None;
+        sample.power = None;
+        sample.reset_events = 3;
+        assert_eq!(worker_events(&sample), 12, "three group counters plus one exit reset");
+    }
+
+    #[test]
+    fn a_group_seen_in_an_incomplete_reading_falls_to_zero_when_it_exits() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let group = |name: &str, pct: f64| (name.to_string(), pct, pct, 1usize);
+        // a partial reading first lists aurora-jobs
+        rec.workers.push_back(WorkerSample {
+            at_us: 500,
+            groups: vec![group("aurora-jobs", 20.0)],
+            groups_valid: false,
+            reset_events: 0,
+            memory_mb: None,
+            power: None,
+        });
+        // the next complete reading no longer lists it: its counters fall
+        // to zero there, once
+        rec.workers.push_back(WorkerSample {
+            at_us: 1000,
+            groups: vec![group("aurora-net", 10.0)],
+            groups_valid: true,
+            reset_events: 3,
+            memory_mb: None,
+            power: None,
+        });
+        let json = rec.to_json();
+        assert!(json.contains("\"aurora-jobs\":0.0"), "{json}");
+        assert!(json.contains("\"aurora-jobs busiest\":0.0"), "{json}");
+        assert!(json.contains("\"aurora-jobs threads\":0"), "{json}");
+        assert_eq!(json.matches("\"aurora-jobs\":0.0").count(), 1, "{json}");
+    }
+
+    #[test]
+    fn a_disappearing_group_charges_its_exit_reset_to_the_budget() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        rec.worker_rx = Some(rx);
+        let group = |name: &str| GroupTime {
+            group: name.to_string(),
+            ms: 125.0,
+            threads: 2,
+            busiest_ms: 100.0,
+        };
+        for (i, name) in ["aurora-jobs", "aurora-net"].into_iter().enumerate() {
+            tx.send((
+                t0 + Duration::from_millis(250 * (i as u64 + 1)),
+                Duration::from_millis(250),
+                Duration::from_millis(250),
+                Some(GroupReading {
+                    groups: vec![group(name)],
+                    complete: true,
+                }),
+                None,
+                None,
+            ))
+            .expect("sent");
+        }
+        rec.drain_workers();
+        assert_eq!(rec.workers.len(), 2);
+        assert_eq!(rec.workers[0].reset_events, 0);
+        assert_eq!(rec.workers[1].reset_events, 3, "jobs ended: its three counters reset");
     }
 
     #[test]
