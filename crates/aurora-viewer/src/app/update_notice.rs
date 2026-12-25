@@ -58,6 +58,7 @@ impl App {
             title,
             body,
             Data::Update {
+                version: notice.version,
                 ready: notice.ready,
                 blocked: self.updater.blocked.is_some(),
             },
@@ -83,8 +84,9 @@ impl App {
     /// close button leave it until the next launch. The card itself goes
     /// with the usual answer (`World::respond_notification`).
     pub(super) fn update_notice_answer(&mut self, id: u64, r: &Response) {
-        let Some((ready, blocked)) = self.world.notifications.list.iter().find_map(|n| match n.data {
-            Data::Update { ready, blocked } if n.id == id => Some((ready, blocked)),
+        let offered = self.updater.release.as_ref().map(|r| r.version.as_str());
+        let Some((ready, blocked, same)) = self.world.notifications.list.iter().find_map(|n| match &n.data {
+            Data::Update { version, ready, blocked } if n.id == id => Some((*ready, *blocked, Some(version.as_str()) == offered)),
             _ => None,
         }) else {
             return;
@@ -97,7 +99,7 @@ impl App {
             ready,
             blocked,
             self.updater.blocked.is_some(),
-            matches!(self.updater.state, crate::updater::State::Offer),
+            same && matches!(self.updater.state, crate::updater::State::Offer),
         ) {
             self.updater.open = true;
         } else {
@@ -109,7 +111,8 @@ impl App {
 /// Whether the notice's Update opens the update window instead of starting
 /// the download. A card raised while the folder could still be written
 /// (`card_blocked` false) checks the updater's own answer too: a slow probe
-/// may have found the folder protected since.
+/// may have found the folder protected since. `offer`: the version the card
+/// names is still the one offered; after a change of channel another may be.
 fn notice_opens_window(ready: bool, card_blocked: bool, updater_blocked: bool, offer: bool) -> bool {
     ready || card_blocked || updater_blocked || !offer
 }
@@ -119,7 +122,7 @@ fn notice_opens_window(ready: bool, card_blocked: bool, updater_blocked: bool, o
 /// install the release.
 fn mark_cards_blocked(list: &mut [crate::world::notifications::Notification]) {
     for n in list {
-        if let Data::Update { ready: false, blocked } = &mut n.data {
+        if let Data::Update { ready: false, blocked, .. } = &mut n.data {
             *blocked = true;
         }
     }
@@ -186,6 +189,7 @@ mod tests {
             "v9.9.9",
             "",
             Data::Update {
+                version: "9.9.9".into(),
                 ready: false,
                 blocked: false,
             },
@@ -195,6 +199,7 @@ mod tests {
             "v9.9.9",
             "",
             Data::Update {
+                version: "9.9.9".into(),
                 ready: true,
                 blocked: false,
             },
@@ -204,7 +209,7 @@ mod tests {
             .list
             .iter()
             .filter_map(|n| match n.data {
-                Data::Update { ready, blocked } => Some((ready, blocked)),
+                Data::Update { ready, blocked, .. } => Some((ready, blocked)),
                 _ => None,
             })
             .collect();

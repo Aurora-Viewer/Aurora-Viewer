@@ -34,7 +34,8 @@ use aurora_updater::{
     feed::{Channel, Release, Source},
     install::Workspace,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -157,6 +158,8 @@ pub struct Updater {
     channel: Channel,
     tx: crossbeam_channel::Sender<Event>,
     rx: crossbeam_channel::Receiver<Event>,
+    /// The last check that has sent an answer, read or not (its generation).
+    answered: Arc<AtomicU64>,
     manual: bool,
     /// The user closed the window while the check runs: an update that is
     /// not required does not open it again.
@@ -246,6 +249,7 @@ impl Updater {
             channel,
             tx,
             rx,
+            answered: Arc::default(),
             manual: false,
             rollback_notice: rollback,
             rollback_reason,
@@ -255,7 +259,8 @@ impl Updater {
             on_login_screen: true,
             cancel: Cancel::default(),
             prepared: None,
-            generation: 0,
+            // (`answered` starts below it)
+            generation: 1,
             quiet_check: false,
             quiet_download: false,
             last_check: None,
@@ -340,10 +345,11 @@ impl Updater {
     /// The login still waits for the check under way: for [`LOGIN_WAIT`] at
     /// most, as long as it waited before the check had more time (#4168). A
     /// result that comes later still applies: a required update found then
-    /// blocks a login not started yet, one here but not read (`poll`) too.
+    /// blocks a login not started yet, one here but not read (`poll`) too;
+    /// the answer of a check another one replaced does not count.
     fn policy_waits(&self, now: Instant) -> bool {
         self.policy_pending
-            && (!self.rx.is_empty()
+            && (self.answered.load(Ordering::Acquire) == self.generation
                 || self
                     .policy_since
                     .is_none_or(|since| now.saturating_duration_since(since) < LOGIN_WAIT))
@@ -431,6 +437,7 @@ impl Updater {
         let channel = self.channel;
         let tx = self.tx.clone();
         let packaged = self.packaged;
+        let answered = self.answered.clone();
         runtime.spawn(async move {
             let result = async { tokio::time::timeout(CHECK_TIMEOUT, source.check(aurora_version::version(), channel)).await? }
                 .await
@@ -441,6 +448,7 @@ impl Updater {
             if let Ok(Some(release)) = &result
                 && release.required
             {
+                answered.fetch_max(generation, Ordering::AcqRel);
                 let _ = tx.send(Event::Required {
                     release: release.clone(),
                     generation,
@@ -484,6 +492,7 @@ impl Updater {
                 }
                 _ => None,
             };
+            answered.fetch_max(generation, Ordering::AcqRel);
             let _ = tx.send(Event::Checked {
                 result,
                 generation,
@@ -597,7 +606,9 @@ impl Updater {
                         };
                         self.open = should_offer(r.required, self.manual, self.mode(settings), &settings.ignored_update, &r.tag);
                         if self.open {
+                            // the window tells it: no notice after it
                             self.announced = r.tag.clone();
+                            self.notice = None;
                         }
                         if self.open
                             && !self.manual
@@ -1068,6 +1079,7 @@ mod tests {
 
     fn checked_blocked(updater: &Updater, result: Result<Option<Release>, Failure>, blocked: Option<Failure>) {
         let generation = updater.generation;
+        updater.answered.fetch_max(generation, Ordering::AcqRel);
         updater
             .tx
             .send(Event::Checked {
@@ -1109,6 +1121,41 @@ mod tests {
         assert!(updater.blocks_login(), "an answer not read yet is read first");
         updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
         assert!(updater.required() && updater.blocks_login(), "a late required update still blocks");
+    }
+
+    /// The answer of a check another one replaced, not read yet, does not
+    /// hold a login past the wait.
+    #[test]
+    fn a_replaced_checks_answer_does_not_hold_the_login() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.policy_pending = true;
+        checked(&updater, Ok(Some(release("v0.3.0", true))));
+        updater.generation += 1;
+        updater.policy_since = Some(Instant::now() - LOGIN_WAIT);
+        assert!(!updater.rx.is_empty() && !updater.blocks_login());
+        checked(&updater, Ok(None));
+        assert!(updater.blocks_login(), "its own answer is read first");
+        updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+        assert!(!updater.blocks_login() && updater.release.is_none());
+    }
+
+    /// A notice still waiting for the world goes once the window of a check
+    /// the user asked for has told of the update.
+    #[test]
+    fn a_manual_checks_window_replaces_the_notice_waiting() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        updater.state = State::Idle;
+        updater.notice = Some(Notice {
+            version: "0.3.0".into(),
+            ready: false,
+        });
+        updater.check(rt.handle(), true);
+        checked(&updater, Ok(Some(release("v0.3.0", false))));
+        updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+        assert!(updater.open && updater.take_notice().is_none());
     }
 
     /// #4168: a check at launch that ends once the session has started

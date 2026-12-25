@@ -101,7 +101,13 @@ impl App {
                 self.start_login();
             }
             HeldLogin::Wait => {
-                self.login_progress = Some(pending.progress(now));
+                let (mut text, done) = pending.progress(now);
+                if now >= pending.until
+                    && let Some(reason) = self.updater.login_block_reason()
+                {
+                    text = reason.to_owned();
+                }
+                self.login_progress = Some((text, done));
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
         }

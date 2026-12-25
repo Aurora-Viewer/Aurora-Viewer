@@ -349,6 +349,8 @@ pub enum Data {
     /// installation cannot install it (`Updater::blocked`), the button only
     /// opens the window, which says how to update.
     Update {
+        /// The version the card names.
+        version: String,
         ready: bool,
         blocked: bool,
     },
