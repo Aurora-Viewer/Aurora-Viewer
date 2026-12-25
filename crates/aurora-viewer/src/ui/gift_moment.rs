@@ -1219,17 +1219,30 @@ mod tests {
                 .find(|n| gives(&n.data))
                 .map(|n| n.id)
                 .expect("its offer");
-            gifts(&world, &[id]).remove(0).can.unwrap_or_default().split("  ·  ").count()
+            gifts(&world, &[id]).remove(0).can
         };
         let (copy, modify, transfer) = (1 << 15, 1 << 14, 1 << 13);
         let full = copy | modify | transfer;
-        assert_eq!(said(full, &|_| {}), 3);
+        let words = |masks: u32| {
+            let named = [
+                (copy, aurora_i18n::tr!("common-copy")),
+                (modify, aurora_i18n::tr!("common-modify")),
+                (transfer, aurora_i18n::tr!("common-transfer")),
+            ];
+            let held: Vec<_> = named.iter().filter(|(bit, _)| masks & bit != 0).map(|(_, word)| *word).collect();
+            Some(held.join("  ·  "))
+        };
+        assert_eq!(said(full, &|_| {}), words(full));
         for lost in [copy, modify, transfer] {
-            assert_eq!(said(full & !lost, &|_| {}), 2);
+            assert_eq!(said(full & !lost, &|_| {}), words(full & !lost));
         }
+        assert_eq!(said(0, &|_| {}), None);
         // a group's, someone else's: ours says nothing of what they allow
-        assert_eq!(said(full, &|it| it.group_owned = true), 1);
-        assert_eq!(said(full, &|it| (it.owner, it.everyone_mask) = (NOVA, copy | modify)), 2);
+        assert_eq!(said(full, &|it| it.group_owned = true), None);
+        assert_eq!(
+            said(full, &|it| (it.owner, it.everyone_mask) = (NOVA, copy | modify)),
+            words(copy | modify)
+        );
     }
 
     /// The next one does not step aside for the time the first was left.

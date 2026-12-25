@@ -10391,7 +10391,7 @@ Viewer's upload window.
   to have come: a light gathers at them (capture at
   `1000,1125,1150,1180,1290,1335,1380`). `request-decline` closes the line without
   a question.
-- **The prompts in the middle of the view together** (`AURORA_DEMO_GIFT`,
+- **The immersive notifications together** (`AURORA_DEMO_GIFT`,
   `AURORA_DEMO_TELEPORT_OFFER` and `AURORA_DEMO_FRIEND_PROMPT` in one run):
   one at a time, the teleport offer first, then the friendship offer, then
   the gift, 0.6 s apart. One nobody answers goes under the bell after 30 s
