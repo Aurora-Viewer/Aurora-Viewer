@@ -18,6 +18,7 @@ const MAX_FILE: u64 = 6 * MAX_SOURCE as u64 + 4096;
 const EXTENSION: &str = "rev";
 const GENERATION: &str = "generation";
 const CLEARED: &str = "cleared";
+const CLEAR_INCOMPLETE: &str = "clear-incomplete";
 const VERSION: u32 = 1;
 pub(crate) const STORE_ENTRY: (&str, &str) = ("Aurora Viewer script history", "local revisions v1");
 
@@ -431,6 +432,24 @@ fn append_with_key(
     Ok(())
 }
 
+/// Whether an earlier exit left a confirmed clear unfinished (failed or
+/// still queued when the drain timed out): the next launch shows the
+/// clear-failed notice until a clear succeeds.
+pub(super) fn clear_incomplete(scope: &Scope) -> bool {
+    scope.folder().join(CLEAR_INCOMPLETE).exists()
+}
+
+pub(super) fn note_clear_incomplete(scope: &Scope) {
+    let folder = scope.folder();
+    if fs::create_dir_all(&folder).is_ok() {
+        let _ = crate::atomic_file::write(&folder.join(CLEAR_INCOMPLETE), b"1");
+    }
+}
+
+pub(super) fn clear_clear_incomplete(scope: &Scope) {
+    let _ = fs::remove_file(scope.folder().join(CLEAR_INCOMPLETE));
+}
+
 pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
     let _lock = scope.lock()?;
     // Invalidate other viewers before deleting anything: if a removal
@@ -442,6 +461,7 @@ pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
     for file in snapshots(&scope.folder(), None)? {
         fs::remove_file(file.path)?;
     }
+    clear_clear_incomplete(scope);
     Ok(())
 }
 
@@ -633,6 +653,11 @@ mod tests {
         let bytes = fs::read(&files[0].path).unwrap();
         assert!(aurora_assets::sealed::is_sealed(&bytes));
         assert!(decode(&key, Uuid::nil(), &files[0]).is_err());
+        assert!(!clear_incomplete(&scope));
+        note_clear_incomplete(&scope);
+        assert!(clear_incomplete(&scope));
+        clear_clear_incomplete(&scope);
+        assert!(!clear_incomplete(&scope));
         clear_grid(&scope).unwrap();
         assert!(list(&scope, target).unwrap().revisions.is_empty());
         assert!(generation(&scope).unwrap() > stored);
