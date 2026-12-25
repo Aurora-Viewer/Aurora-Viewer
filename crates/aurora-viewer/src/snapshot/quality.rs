@@ -192,10 +192,19 @@ pub const MSAA_8X: u8 = 4;
 /// MSAA 8x. The particles, the screen-space reflections, the sharpening, the
 /// glow and Aurora's effects (bloom, contact shadows, indirect light) stay
 /// the user's own choices.
+///
+/// The exact blend order (1 to 4) keeps the user's anti-aliasing instead:
+/// the renderer only runs the exact pass without multisampled targets, so
+/// MSAA would silently fall back to the sorted order (#4543). The sorted
+/// order (0) and the stochastic transparency (5, drawn under MSAA) take
+/// MSAA 8x as before.
 pub fn boosted(user: Values) -> Values {
     let top = photo_maxima();
     Values {
-        antialiasing: MSAA_8X,
+        antialiasing: match user.blend_order {
+            1..=crate::graphics_presets::BLEND_ORDER_FULL => user.antialiasing,
+            _ => MSAA_8X,
+        },
         draw_distance: user.draw_distance.max(top.draw_distance),
         lod_factor: user.lod_factor.max(top.lod_factor),
         tree_lod_factor: user.tree_lod_factor.max(top.tree_lod_factor),
@@ -258,9 +267,12 @@ pub fn samples(antialiasing: u8) -> u32 {
 /// distance (384, 256, 128 m, then the user's), then the shadows (level 3,
 /// a quarter of level 4's atlas, then the user's), then everything else
 /// (reflections, probes, details). Never below the user's own: a step that
-/// would change nothing is left out.
+/// would change nothing is left out. With the exact blend order the boost
+/// keeps the user's anti-aliasing, so there are no MSAA steps at all: an
+/// MSAA step would disable the exact pass it is meant to preserve (#4543).
 pub fn ladder(user: Values) -> Vec<Values> {
-    let mut steps = vec![boosted(user)];
+    let boosted = boosted(user);
+    let mut steps = vec![boosted];
     let mut then = |change: &dyn Fn(&mut Values)| {
         let mut v = *steps.last().expect("the ladder starts with the boost");
         change(&mut v);
@@ -268,12 +280,14 @@ pub fn ladder(user: Values) -> Vec<Values> {
             steps.push(v);
         }
     };
-    for aa in [MSAA_4X, MSAA_2X] {
-        if samples(aa) > samples(user.antialiasing) {
-            then(&|v| v.antialiasing = aa);
+    if boosted.antialiasing != user.antialiasing {
+        for aa in [MSAA_4X, MSAA_2X] {
+            if samples(aa) > samples(user.antialiasing) {
+                then(&|v| v.antialiasing = aa);
+            }
         }
+        then(&|v| v.antialiasing = user.antialiasing);
     }
-    then(&|v| v.antialiasing = user.antialiasing);
     for d in [384.0, 256.0, 128.0] {
         if d > user.draw_distance {
             then(&|v| v.draw_distance = d);
@@ -505,6 +519,8 @@ mod tests {
             shadow_quality: 0,
             shadows: false,
             antialiasing: 3,
+            // the sorted order: the boost raises the anti-aliasing to MSAA 8x
+            blend_order: 0,
             max_complexity: 80_000,
             ..Settings::default()
         };
@@ -637,18 +653,19 @@ mod tests {
 
     #[test]
     fn the_ladder_lowers_one_thing_at_a_time_down_to_the_users_own() {
+        // the default user: the exact blend order (4) with SMAA, so the
+        // boost keeps their anti-aliasing and the ladder has no MSAA steps
         let user = user();
+        assert_eq!((user.blend_order, user.antialiasing), (4, 6));
         let steps = ladder(user);
         assert_eq!(steps[0], boosted(user));
         assert_eq!(*steps.last().expect("steps"), user);
-        // MSAA 8x, 4x, 2x, SMAA; 512, 384, 256, 128, 96 m; shadows 4, 3 (the
-        // user's); then the rest
-        let aa: Vec<u8> = steps.iter().map(|v| v.antialiasing).collect();
-        assert_eq!(&aa[..4], &[MSAA_8X, MSAA_4X, MSAA_2X, user.antialiasing]);
-        let dd: Vec<f32> = steps[3..].iter().map(|v| v.draw_distance).collect();
+        assert!(steps.iter().all(|v| v.antialiasing == user.antialiasing));
+        // 512, 384, 256, 128, 96 m; shadows 4, 3 (the user's); then the rest
+        let dd: Vec<f32> = steps.iter().map(|v| v.draw_distance).collect();
         assert_eq!(&dd[..5], &[512.0, 384.0, 256.0, 128.0, 96.0]);
-        assert_eq!(steps[8].shadow_quality, 3);
-        assert_eq!(steps.len(), 10);
+        assert_eq!(steps[5].shadow_quality, 3);
+        assert_eq!(steps.len(), 7);
         // never below the user's own
         for v in &steps {
             assert!(v.draw_distance >= user.draw_distance && v.shadow_quality >= user.shadow_quality);
@@ -666,6 +683,75 @@ mod tests {
         assert!(steps.iter().all(|v| v.draw_distance >= 256.0 && v.antialiasing >= MSAA_4X));
         let shadows: Vec<u8> = steps.iter().map(|v| v.shadow_quality).collect();
         assert!(shadows.contains(&3) && shadows.ends_with(&[1]));
+    }
+
+    /// #4543: the exact blend order (1 to 4) keeps the user's
+    /// anti-aliasing through the boost and every ladder step; MSAA is
+    /// forced only for the sorted order (0) and the stochastic one (5),
+    /// which are drawn under MSAA.
+    #[test]
+    fn the_boost_forces_msaa_only_without_the_exact_order() {
+        for blend_order in 1..=4 {
+            for antialiasing in [0, 1, MSAA_2X, MSAA_4X, 5, 6] {
+                let user = Values {
+                    blend_order,
+                    antialiasing,
+                    ..user()
+                };
+                assert_eq!(
+                    boosted(user).antialiasing,
+                    antialiasing,
+                    "exact {blend_order} with AA {antialiasing}"
+                );
+                let steps = ladder(user);
+                assert_eq!(steps[0], boosted(user));
+                assert!(
+                    steps.iter().all(|v| v.antialiasing == antialiasing),
+                    "exact {blend_order} with AA {antialiasing}: MSAA step in {steps:?}"
+                );
+                assert_eq!(*steps.last().expect("steps"), user);
+            }
+        }
+        for blend_order in [0, 5] {
+            let user = Values {
+                blend_order,
+                antialiasing: 6,
+                ..user()
+            };
+            assert_eq!(boosted(user).antialiasing, MSAA_8X, "order {blend_order}");
+            let aa: Vec<u8> = ladder(user).iter().map(|v| v.antialiasing).collect();
+            assert_eq!(&aa[..4], &[MSAA_8X, MSAA_4X, MSAA_2X, 6], "order {blend_order}");
+        }
+    }
+
+    /// The memory plan (`photo_quality_fit` in `app/snapshot.rs`) retargets
+    /// through `ladder(held.user())`: with the exact order, a lowered step
+    /// must not re-force MSAA 8x over the user's anti-aliasing.
+    #[test]
+    fn a_retargeted_step_keeps_the_exact_orders_anti_aliasing() {
+        let mut s = Settings {
+            draw_distance: 96.0,
+            shadow_quality: 2,
+            antialiasing: 6,
+            blend_order: 4,
+            ..Settings::default()
+        };
+        let mut held = boost(&mut s);
+        assert_eq!((s.antialiasing, s.blend_order), (6, 4));
+        let steps = ladder(held.user());
+        // every step, whole boost and lowered alike, keeps the user's AA
+        for step in &steps {
+            held.retarget(&mut s, *step);
+            assert_eq!((s.antialiasing, s.blend_order), (6, 4), "step {step:?}");
+        }
+        // and the plan over the same user never proposes MSAA 8x either
+        for memory in [memory(23_370, 9_000, 0), memory(5_280, 4_431, 6), None] {
+            let p = plan(memory, held.user(), screen(2560, 1368), None, false);
+            assert_eq!(p.values.antialiasing, 6, "plan {p:?}");
+            assert_eq!(p.values.blend_order, 4);
+        }
+        held.restore(&mut s);
+        assert_eq!((s.antialiasing, s.blend_order), (6, 4));
     }
 
     #[test]
@@ -716,8 +802,10 @@ mod tests {
             s,
         ) / MB;
         assert!((380..430).contains(&ground), "{ground} MB");
-        // the whole boost there: about 1.4 GB
-        let all = extra_bytes(&user, &boosted(user), s) / MB;
+        // the whole boost there: about 1.4 GB (the sorted order, so the
+        // boost includes MSAA 8x; the exact order keeps the user's AA)
+        let standard = Values { blend_order: 0, ..user };
+        let all = extra_bytes(&standard, &boosted(standard), s) / MB;
         assert!((1300..1550).contains(&all), "{all} MB");
     }
 
@@ -881,6 +969,33 @@ mod tests {
         assert!(s.shadows);
         held.retarget(&mut s, held.user());
         assert!(!s.shadows);
+    }
+
+    /// A blend order switched while the boost is on changes what the boost
+    /// must do with the anti-aliasing, even at the same step: sorted to
+    /// exact restores the user's anti-aliasing, exact to sorted forces
+    /// MSAA 8x. `photo_quality_fit` retargets at the same step for this.
+    #[test]
+    fn a_blend_order_change_at_the_same_step_reconciles_the_anti_aliasing() {
+        let mut s = Settings {
+            antialiasing: 6,
+            blend_order: 0,
+            ..Settings::default()
+        };
+        let mut held = boost(&mut s);
+        assert_eq!(s.antialiasing, MSAA_8X, "sorted: MSAA 8x");
+        s.blend_order = 1;
+        held.sync(&s);
+        let step_plan = plan(None, held.user(), screen(1920, 1080), Some(0), false);
+        assert_eq!(step_plan.step, 0);
+        held.retarget(&mut s, step_plan.values);
+        assert_eq!((s.blend_order, s.antialiasing), (1, 6), "exact: the user's anti-aliasing back");
+        s.blend_order = 0;
+        held.sync(&s);
+        let step_plan = plan(None, held.user(), screen(1920, 1080), Some(0), false);
+        assert_eq!(step_plan.step, 0);
+        held.retarget(&mut s, step_plan.values);
+        assert_eq!((s.blend_order, s.antialiasing), (0, MSAA_8X), "sorted: MSAA 8x again");
     }
 
     #[test]

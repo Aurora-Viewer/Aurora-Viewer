@@ -58,6 +58,14 @@ impl RangeAllocator {
         self.used
     }
 
+    /// Only the last hole can be extended in place by growing the buffer.
+    fn free_tail(&self) -> u32 {
+        match self.free.last_key_value() {
+            Some((&off, &len)) if off + len == self.capacity => len,
+            _ => 0,
+        }
+    }
+
     pub fn alloc(&mut self, len: u32) -> Option<u32> {
         if len == 0 {
             return Some(0);
@@ -119,6 +127,80 @@ pub struct MeshAlloc {
 impl MeshAlloc {
     fn index_alloc_len(&self) -> u32 {
         (self.index_count + 1) & !1
+    }
+}
+
+/// Necessary space for a streamed level, or available ranges during a
+/// failed growth's cooldown. A face needs contiguous ranges in both
+/// streams. No upload buffers or references to a mesh are retained.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MeshSpace {
+    vertices: u32,
+    indices: u32,
+    vertex_span: u32,
+    index_span: u32,
+}
+
+impl MeshSpace {
+    /// Counts are per face. Reserve an even number of 16-bit indices
+    /// for each face separately, just as GeometryArena::reserve does.
+    pub fn from_faces(faces: impl IntoIterator<Item = (u32, u32)>) -> Self {
+        let mut space = Self::default();
+        for (vertices, indices) in faces {
+            if vertices == 0 || indices == 0 {
+                continue;
+            }
+            let indices = indices.saturating_add(1) & !1;
+            space.vertices = space.vertices.saturating_add(vertices);
+            space.indices = space.indices.saturating_add(indices);
+            space.vertex_span = space.vertex_span.max(vertices);
+            space.index_span = space.index_span.max(indices);
+        }
+        space
+    }
+
+    fn available(vertices: &RangeAllocator, indices: &RangeAllocator) -> Self {
+        Self {
+            vertices: vertices.capacity - vertices.used,
+            indices: indices.capacity - indices.used,
+            vertex_span: vertices.by_len.last().map_or(0, |&(len, _)| len),
+            index_span: indices.by_len.last().map_or(0, |&(len, _)| len),
+        }
+    }
+
+    /// Bytes in both vertex streams and in the padded index ranges.
+    pub fn bytes(self) -> u64 {
+        u64::from(self.vertices) * (VERTEX_SIZE + SKIN_SIZE) + u64::from(self.indices) * 2
+    }
+
+    /// The complete face span in each stream which lacks a contiguous
+    /// range. A large enough block from either stream already available
+    /// remains usable when the other stream needs a release.
+    fn missing(self, mut face: Self) -> Option<Self> {
+        if self.vertex_span >= face.vertex_span {
+            face.vertices = 0;
+            face.vertex_span = 0;
+        }
+        if self.index_span >= face.index_span {
+            face.indices = 0;
+            face.index_span = 0;
+        }
+        (face.vertices != 0 || face.indices != 0).then_some(face)
+    }
+
+    /// Reject only impossible fits. The allocator still checks the
+    /// actual packing and any changes while the worker is preparing it.
+    pub fn admit(&mut self, need: Self) -> bool {
+        if need.vertices > self.vertices
+            || need.indices > self.indices
+            || need.vertex_span > self.vertex_span
+            || need.index_span > self.index_span
+        {
+            return false;
+        }
+        self.vertices -= need.vertices;
+        self.indices -= need.indices;
+        true
     }
 }
 
@@ -200,6 +282,19 @@ struct Growth {
     defer_exact: bool,
 }
 
+impl Growth {
+    /// If one stream has already moved, prefer completing the pair to
+    /// asking for another (larger) copy of the same stream. A smaller
+    /// skin buffer can also use its prefix.
+    fn reuse_vertices(&mut self, ranges: &RangeAllocator, physical: u32, need: u32) {
+        let old = ranges.capacity();
+        if physical > old && need <= physical - old + ranges.free_tail() {
+            self.sizes.retain(|&size| size < physical);
+            self.sizes.insert(0, physical);
+        }
+    }
+}
+
 impl Stream {
     fn ahead(&self, old: u32, wish: u32, max: u32, pressure: u8) -> u32 {
         let limit = match pressure {
@@ -223,13 +318,7 @@ impl Stream {
                 defer_exact: false,
             });
         }
-        // grow() joins the new space to the final free range. Credit only
-        // that range: other holes cannot extend a contiguous allocation.
-        let tail = match ranges.free.last_key_value() {
-            Some((&off, &len)) if off + len == old => len,
-            _ => 0,
-        };
-        let least = (old - tail).checked_add(need)?;
+        let least = (old - ranges.free_tail()).checked_add(need)?;
         if least > max || least <= old {
             return None;
         }
@@ -430,6 +519,18 @@ impl GeometryArena {
         (self.vertices.capacity(), self.indices.capacity())
     }
 
+    /// If this face would force growth, report what a single unused
+    /// geometry must give back to avoid it. Reserve is still authoritative.
+    pub fn missing_for_face(&self, vertices: u32, indices: u32) -> Option<MeshSpace> {
+        MeshSpace::available(&self.vertices, &self.indices).missing(MeshSpace::from_faces([(vertices, indices)]))
+    }
+
+    /// A failed growth blocks both streams for a short time. Only in
+    /// that interval can we rule out a retry from the free ranges alone.
+    pub fn retry_room(&self, now: Instant) -> Option<MeshSpace> {
+        (!self.backoff.ready(now)).then(|| MeshSpace::available(&self.vertices, &self.indices))
+    }
+
     fn max_vertices(&self) -> u32 {
         (self.max_buffer_size / VERTEX_SIZE).min(u32::MAX as u64) as u32
     }
@@ -444,7 +545,7 @@ impl GeometryArena {
             return false;
         }
         let old = self.vertices.capacity();
-        let Some(growth) = VERTICES.growth(
+        let Some(mut growth) = VERTICES.growth(
             &self.vertices,
             need,
             self.max_vertices(),
@@ -457,9 +558,15 @@ impl GeometryArena {
         if self.vertex_delay.waiting(&growth, now) {
             return false;
         }
+        let physical = (self.vertex_buffer.size() / VERTEX_SIZE) as u32;
+        growth.reuse_vertices(&self.vertices, physical, need);
         let mut why = String::new();
+        let last = growth.sizes.last().copied();
         for c in growth.sizes {
-            match self.grow_vertices_to(device, writes, uploads, c) {
+            // Try all smaller pairs first. Only keep a modest extension
+            // when the second allocation of the last pair failed.
+            let split = self.retryable && self.pressure > 0 && physical == old && Some(c) == last && c - old <= old / 16;
+            match self.grow_vertices_to(device, writes, uploads, c, split) {
                 Ok(()) => {
                     self.backoff.succeeded();
                     return true;
@@ -482,7 +589,7 @@ impl GeometryArena {
     fn growth_failed(&mut self, what: &str, bytes: u64, why: &str, now: Instant) {
         if !self.backoff.waiting() {
             log::warn!(
-                "{what} arena could not grow past {} MiB ({why}), keeping existing buffers and deferring meshes that do not fit",
+                "{what} arena could not grow past {} MiB ({why}), preserving live ranges and deferring meshes that do not fit",
                 bytes / (1024 * 1024)
             );
         }
@@ -495,22 +602,60 @@ impl GeometryArena {
         writes: &mut GpuWrites,
         uploads: &mut UploadQueue,
         new_cap: u32,
+        split: bool,
+    ) -> Result<(), String> {
+        self.replace_streams(device, writes, uploads, new_cap, split, |label, size| {
+            Self::try_make(device, label, size, wgpu::BufferUsages::VERTEX)
+        })
+    }
+
+    /// The allocator exposes only the prefix present in *both* streams.
+    /// On a small GPU the two new buffers may each fit, but not together
+    /// with both old buffers. If the skin allocation fails on the last
+    /// attempt, retire the old vertices in this frame and leave the old
+    /// skin in use. The next attempt can then replace just the skin.
+    fn replace_streams(
+        &mut self,
+        device: &wgpu::Device,
+        writes: &mut GpuWrites,
+        uploads: &mut UploadQueue,
+        new_cap: u32,
+        split: bool,
+        mut make: impl FnMut(&'static str, u64) -> Result<wgpu::Buffer, String>,
     ) -> Result<(), String> {
         let old = self.vertices.capacity();
-        let nb = Self::try_make(device, "vertex arena", new_cap as u64 * VERTEX_SIZE, wgpu::BufferUsages::VERTEX)?;
-        let ns = Self::try_make(device, "skin arena", new_cap as u64 * SKIN_SIZE, wgpu::BufferUsages::VERTEX)?;
+        let bytes = u64::from(new_cap) * VERTEX_SIZE;
+        let vertices = if self.vertex_buffer.size() < bytes {
+            Some(make("vertex arena", bytes)?)
+        } else {
+            None
+        };
+        let skin = make("skin arena", u64::from(new_cap) * SKIN_SIZE);
+        if skin.is_err() && (!split || vertices.is_none()) {
+            return skin.map(drop);
+        }
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("grow vb") });
-        enc.copy_buffer_to_buffer(&self.vertex_buffer, 0, &nb, 0, old as u64 * VERTEX_SIZE);
-        enc.copy_buffer_to_buffer(&self.skin_buffer, 0, &ns, 0, old as u64 * SKIN_SIZE);
-        // the writes and the copies already recorded into the old buffers
-        // come first: the journal keeps the growth at this point of the frame
+        if let Some(buffer) = &vertices {
+            enc.copy_buffer_to_buffer(&self.vertex_buffer, 0, buffer, 0, u64::from(old) * VERTEX_SIZE);
+        }
+        if let Ok(buffer) = &skin {
+            enc.copy_buffer_to_buffer(&self.skin_buffer, 0, buffer, 0, u64::from(old) * SKIN_SIZE);
+        }
+        // Keep the copies after all CPU writes and staged uploads that
+        // targeted the previous buffers, even if only one stream moves.
         uploads.flush(writes, Some(enc));
-        self.grown += nb.size() + ns.size();
-        self.vertex_buffer = nb;
-        self.skin_buffer = ns;
+        if let Some(buffer) = vertices {
+            self.grown += buffer.size();
+            self.vertex_buffer = buffer;
+        }
+        let skin = skin.inspect_err(|_| {
+            log::info!("vertex arena copied ahead of skin, keeping {old} usable vertices until the next growth");
+        })?;
+        self.grown += skin.size();
+        self.skin_buffer = skin;
         self.vertices.grow(new_cap);
         self.vertex_delay = GrowthDelay::default();
-        log::info!("vertex arena grown to {} MB", new_cap as u64 * VERTEX_SIZE / (1024 * 1024));
+        log::info!("vertex arena grown to {} MB", bytes / (1024 * 1024));
         Ok(())
     }
 
@@ -603,7 +748,7 @@ impl GeometryArena {
         };
         let mut grown = false;
         if vertices > self.vertices.capacity() {
-            match self.grow_vertices_to(device, writes, uploads, vertices) {
+            match self.grow_vertices_to(device, writes, uploads, vertices, false) {
                 Ok(()) => grown = true,
                 Err(e) => {
                     self.ahead_refused = self.pressure != 0;
@@ -1267,6 +1412,182 @@ mod tests {
         assert!(BLOCK.is_multiple_of(crate::gpu_cull::CHUNK));
     }
 
+    #[test]
+    fn only_a_missing_span_needs_replacing_and_never_just_the_difference() {
+        let room = MeshSpace::from_faces([(10, 9), (3, 5)]);
+        let need = |v, i| room.missing(MeshSpace::from_faces([(v, i)]));
+        assert_eq!(need(10, 10), None);
+        assert_eq!(need(0, 100), None);
+        assert_eq!(
+            need(11, 3),
+            Some(MeshSpace {
+                vertices: 11,
+                vertex_span: 11,
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            need(1, 11),
+            Some(MeshSpace {
+                indices: 12,
+                index_span: 12,
+                ..Default::default()
+            })
+        );
+        let both = need(11, 11).unwrap();
+        assert_eq!(both, MeshSpace::from_faces([(11, 11)]));
+        assert!(!{
+            let mut spans = room;
+            spans.admit(both)
+        });
+        assert!(MeshSpace::from_faces([(11, 1), (2, 11)]).admit(both));
+        assert_eq!(room.bytes(), 13 * (VERTEX_SIZE + SKIN_SIZE) + 32);
+    }
+
+    #[test]
+    fn retry_room_counts_fragmentation_and_each_faces_index_padding() {
+        let mut vertices = RangeAllocator::new(23);
+        let mut indices = RangeAllocator::new(24);
+        vertices.alloc(23).unwrap();
+        indices.alloc(24).unwrap();
+        vertices.free(0, 9);
+        vertices.free(12, 9);
+        indices.free(0, 8);
+        indices.free(12, 8);
+        let mut room = MeshSpace::available(&vertices, &indices);
+        let initial = room;
+        // Large enough in total but no single hole can hold the face.
+        assert!(!room.admit(MeshSpace::from_faces([(10, 3)])));
+        assert!(!room.admit(MeshSpace::from_faces([(5, 9)])));
+        // Five triangles in five faces need twenty indices, not sixteen.
+        assert!(!room.admit(MeshSpace::from_faces([(3, 3); 5])));
+        assert_eq!(room, initial);
+        assert!(room.admit(MeshSpace::from_faces([(0, 9), (12, 0), (9, 6), (9, 3)])));
+        assert!(!room.admit(MeshSpace::from_faces([(1, 3)])));
+        assert_eq!((room.vertices, room.indices), (0, 6));
+    }
+
+    #[test]
+    fn a_reserved_vertex_tail_only_skips_growth_if_the_new_face_fits() {
+        let mut ranges = RangeAllocator::new(100);
+        ranges.alloc(90).unwrap();
+        let initial = vec![140, 120, 105];
+        let mut growth = Growth {
+            sizes: initial.clone(),
+            defer_exact: false,
+        };
+        growth.reuse_vertices(&ranges, 110, 21);
+        assert_eq!(growth.sizes, initial);
+        growth.reuse_vertices(&ranges, 110, 20);
+        assert_eq!(growth.sizes, [110, 105]);
+        ranges.alloc(10).unwrap();
+        ranges.free(0, 20);
+        assert_eq!(ranges.free_tail(), 0);
+        let mut more = Growth {
+            sizes: initial.clone(),
+            defer_exact: false,
+        };
+        more.reuse_vertices(&ranges, 110, 21);
+        assert_eq!(more.sizes, initial);
+        more.reuse_vertices(&ranges, 140, 21);
+        assert_eq!(more.sizes, initial);
+    }
+
+    /// Refuse only the second allocation of a pair. Exercise uploads to
+    /// both sides of the split and compare the final bytes after both
+    /// frames have run, without depending on the machine's free VRAM.
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn split_vertex_growth_keeps_the_shared_prefix_and_both_upload_paths() {
+        let _gpu = crate::test_gpu::lock();
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("Vulkan adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut arena = GeometryArena::new(&device, device.limits().max_buffer_size);
+        let mut uploads = UploadQueue::new(&device, true);
+        let mut writes = GpuWrites::default();
+        let submit = |uploads: &mut UploadQueue, writes: &mut GpuWrites| {
+            writes.replay(&mut crate::writes::QueueSink(&queue));
+            let mut frame = uploads.take_frame();
+            queue.submit(frame.take_commands());
+            frame.after_submit();
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        };
+        let v = [Vertex::new([2., 3., 5.], [0., 0., 1.], [0.2, 0.7]); 6];
+        let skin = [SkinVertex {
+            joints: [7, 3, 2, 1],
+            weights: [20000, 21000, 23000, 1535],
+        }; 6];
+        let indices = [0, 1, 2];
+        let (old, _) = arena.capacity();
+        let cap = old + 2048;
+        let first = arena
+            .alloc(&device, &mut writes, &mut uploads, &v[..3], Some(&skin[..3]), &indices)
+            .unwrap();
+        assert_eq!(first.vertex_offset, 0);
+        let original_skin = arena.skin_buffer.clone();
+        let refuse = |label: &'static str, size| {
+            if label == "skin arena" {
+                return Err(String::from("no room for both"));
+            }
+            GeometryArena::try_make(&device, label, size, wgpu::BufferUsages::VERTEX)
+        };
+        assert!(
+            arena
+                .replace_streams(&device, &mut writes, &mut uploads, cap, false, refuse)
+                .is_err()
+        );
+        assert_eq!(arena.take_grown(), 0);
+        assert!(
+            arena
+                .replace_streams(&device, &mut writes, &mut uploads, cap, true, refuse)
+                .is_err()
+        );
+        assert_eq!(arena.take_grown(), u64::from(cap) * VERTEX_SIZE);
+        assert_eq!(arena.capacity().0, old);
+        assert_eq!(arena.skin_buffer, original_skin);
+        assert_eq!(arena.vertex_buffer.size(), u64::from(cap) * VERTEX_SIZE);
+        assert!(arena.vertices.alloc(old - 2).is_none());
+        submit(&mut uploads, &mut writes);
+        let staged = StagedMesh::new(uploads.pool(), &v[3..], Some(&skin[3..]), &indices).expect("staging");
+        uploads.prepare();
+        let second = arena.alloc_staged(&device, &mut writes, &mut uploads, &staged).unwrap();
+        assert_eq!(second.vertex_offset, 3);
+        let vertex = arena.vertex_buffer.clone();
+        arena.set_pressure(2);
+        // Fill the rest of the prefix. The next allocation needs new skin.
+        assert_eq!(arena.vertices.alloc(old - 6), Some(6));
+        let next = arena.reserve(&device, &mut writes, &mut uploads, 3, 3).unwrap();
+        assert_eq!(next.vertex_offset, old);
+        assert_eq!(arena.capacity().0, cap);
+        assert_eq!(arena.vertex_buffer, vertex);
+        assert_ne!(arena.skin_buffer, original_skin);
+        assert_eq!(arena.take_grown(), u64::from(cap) * SKIN_SIZE);
+        submit(&mut uploads, &mut writes);
+        for (src, expected) in [
+            (&arena.vertex_buffer, bytemuck::cast_slice::<_, u8>(&v)),
+            (&arena.skin_buffer, bytemuck::cast_slice::<_, u8>(&skin)),
+        ] {
+            let size = expected.len() as u64;
+            let out = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: crate::readback::readback_size(size),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut enc = device.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(src, 0, &out, 0, size);
+            queue.submit([enc.finish()]);
+            out.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            assert_eq!(&out.get_mapped_range(..size).unwrap()[..], expected);
+        }
+        assert!(pollster::block_on(scope.pop()).is_none());
+    }
+
     /// GPU round trip of the geometry arena: meshes written by the main
     /// thread and meshes staged as by a job, across a growth of both
     /// arenas (the copies recorded before it must land first), read back
@@ -1446,7 +1767,14 @@ mod tests {
         assert!(arena.reserve(&device, &mut writes, &mut uploads, 1 << 20, 3).is_none());
         assert!(!arena.backoff.ready(before));
         assert_eq!(arena.vertex_buffer, current);
+        let need = MeshSpace::from_faces([(1 << 20, 3)]);
+        assert!(!arena.retry_room(before).unwrap().admit(need));
+        assert!(arena.missing_for_face(1 << 20, 3).is_some());
+        assert!(arena.retry_room(before + Duration::from_secs(31)).is_none());
         arena.free(first);
+        assert!(arena.missing_for_face(1 << 20, 3).is_none());
+        assert!(arena.missing_for_face(1 << 20, i + 1).is_some());
+        assert!(arena.retry_room(before).unwrap().admit(need));
         let recycled = arena.reserve(&device, &mut writes, &mut uploads, 1 << 20, 3).unwrap();
         assert_eq!(recycled.vertex_offset, 0);
         assert_eq!(recycled.index_offset, 0);

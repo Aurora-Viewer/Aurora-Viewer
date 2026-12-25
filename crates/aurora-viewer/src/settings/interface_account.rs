@@ -171,7 +171,7 @@ impl Settings {
     /// for the login screen and for an account that has none yet.
     pub(crate) fn release_interface_account(&mut self) {
         if let Some(binding) = self.interface_account.take() {
-            binding.save(self);
+            binding.save(&self.own());
         }
     }
 

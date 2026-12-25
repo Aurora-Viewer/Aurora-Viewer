@@ -76,6 +76,7 @@ mod hover_height;
 pub mod interface_account;
 pub mod registry;
 pub mod stream_list;
+mod test_hold;
 
 /// Where a contact-set marker stands on an avatar (`ui/contact_markers.rs`).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -509,6 +510,8 @@ pub enum DownloadConnections {
     Adaptive,
     /// Always the Legacy Viewer's bounded connections.
     Limited,
+    /// The user's own number, `Settings::downloads_at_once`, on every grid.
+    Custom,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -713,6 +716,13 @@ pub const FPS_LIMIT_MIN: u32 = 10;
 pub const FPS_LIMIT_MAX: u32 = 360;
 /// The nearest reach of the automatic reflection probes (`probe_range`).
 pub const PROBE_RANGE_MIN: f32 = 32.0;
+/// The reflection probes' refresh rate range (captures a second): the slider
+/// of Preferences › Graphics (`probe_refresh`). The default is the pace the
+/// Second Life viewer draws at 60 fps: one probe face a frame, with no
+/// setting.
+pub const PROBE_REFRESH_MIN: u32 = 5;
+pub const PROBE_REFRESH_MAX: u32 = 60;
+pub const PROBE_REFRESH_DEFAULT: u32 = 60;
 
 /// ToastGap's default (settings.xml) and its slider's top
 /// (panel_preferences_UI.xml).
@@ -908,6 +918,11 @@ pub struct Settings {
     /// live ones: never saved, they are what is written in their place.
     #[serde(skip)]
     pub autotune_hold: Option<autotune::Hold>,
+    /// The user's values where the test variables of this launch
+    /// (`AURORA_*`) hold others (settings/test_hold.rs): never saved, they
+    /// are what is written in their place.
+    #[serde(skip)]
+    pub test_hold: Option<test_hold::TestHold>,
     /// The GPU to draw with (Preferences › Graphics; #894): empty for the
     /// automatic choice (discrete first), or the adapter's name; read at
     /// startup (`aurora_render::adapter_choice`), `AURORA_GPU` overrides it.
@@ -921,6 +936,11 @@ pub struct Settings {
     /// (`aurora_render::vulkan_layers`), read by `allow_overlays_at_start`.
     pub allow_overlays: bool,
     pub vsync: bool,
+    /// Direct presentation (Preferences › Graphics › Smoothness; off): with
+    /// vsync off, on Windows with an NVIDIA card, the window leaves the
+    /// driver's slow path and may tear (aurora-render's present.rs
+    /// `VsyncFirst`). `AURORA_DIRECT_PRESENT` forces it for a launch.
+    pub direct_present: bool,
     pub shadows: bool,
     pub force_midday: bool,
     /// Local time of day: 0 shared (region EEP), 1 sunrise, 2 noon, 3 sunset, 4 midnight.
@@ -997,8 +1017,8 @@ pub struct Settings {
     /// A mesh with a dense high level is drawn from a lighter version that
     /// Aurora generates from it while the object does not fill the screen
     /// (`scene::high_band`), and as uploaded up close. The Legacy Viewer has
-    /// one high level. Off by default while it is marked experimental, like
-    /// `lod_repair`.
+    /// one high level. On by default (the human's request, 2026-12-22; off
+    /// from 2026-12-09 until then), and still marked experimental.
     pub lod_lighten: bool,
     /// With `lod_lighten`, what an avatar wears is drawn as uploaded while
     /// the avatar stands closer than `lod_worn_distance`; off, from its
@@ -1613,6 +1633,11 @@ pub struct Settings {
     pub group_snooze_ask: bool,
     /// FSReportBlockToNearbyChat: say in nearby chat when the block list changes.
     pub report_blocks: bool,
+    /// MuteListLimit: how many entries the block list takes before it
+    /// refuses a new one (1000, as in the Second Life viewer, Firestorm and
+    /// Alchemy). Debug Settings only, like theirs; kept within 1000..=5000
+    /// (`world::mutes::clamp_limit`, #6780).
+    pub mute_list_limit: usize,
     /// Show the invitations to a group we are already in (the Legacy
     /// Viewer's FSShowJoinedGroupInvitations, off: they are dropped).
     pub show_joined_group_invitations: bool,
@@ -1838,6 +1863,12 @@ pub struct Settings {
     /// a hovered name plate), and egui's transitions end at once
     /// (`theme::apply_motion`).
     pub reduce_motion: bool,
+    /// Preferences › Accessibility › Previews: the camera's buttons (turn,
+    /// higher, lower, nearer, further) under the 3D previews (Inspect,
+    /// Area Search, the AO window, the import window), for those who cannot
+    /// drag; off, the pointer and the keys turn them (human request,
+    /// 2026-12-21). `ui::object_stage::set_camera_buttons`.
+    pub preview_camera_buttons: bool,
     /// Preferences › Accessibility › Colour blindness: the interface's
     /// colours adapted to a colour vision deficiency (`crate::colorblind`),
     /// off by default.
@@ -1856,9 +1887,9 @@ pub struct Settings {
     /// Preferences › Accessibility › Scrolling: the width, look and
     /// behaviour of every scroll bar (`crate::scroll_bars`).
     pub scroll_bars: crate::scroll_bars::ScrollBars,
-    /// Preferences › Appearance › Skin: the accent, background and text
-    /// colours of the interface (`crate::interface_colors`), each the
-    /// skin's by default.
+    /// Preferences › Appearance › Skin: the accent, background, text and
+    /// teal of the interface (`crate::interface_colors`), each the skin's
+    /// by default.
     pub interface_colors: crate::interface_colors::InterfaceColors,
     /// Firestorm's camera and movement windows (floater_camera.xml,
     /// floater_moveview.xml) instead of `ui/controls.rs`.
@@ -1905,6 +1936,10 @@ pub struct Settings {
     /// written in their place.
     #[serde(skip)]
     pub photo_held: Option<crate::snapshot::quality::Held>,
+    /// The ordinary camera preference while the viewfinder uses a temporary
+    /// lens. All settings saves must write this preference, not the photo lens.
+    #[serde(skip)]
+    pub photo_fov_before: Option<f32>,
     /// About Land as Firestorm's nine tabs (`ui/land`) instead of the
     /// overview and the settings grouped by intent (`ui/land/aurora`).
     pub classic_about_land: bool,
@@ -2270,6 +2305,11 @@ pub struct Settings {
     /// Legacy Viewer has no such limit (the draw distance); the largest
     /// value keeps its reach. 512 by default.
     pub probe_range: f32,
+    /// How fast the kept reflection probes are recaptured once they all
+    /// have a capture (captures a second, 5 to 60; 60 by default). A
+    /// probe's first capture is not paced. Lower saves graphics time;
+    /// reflections and the light the probes give update less often.
+    pub probe_refresh: u32,
     /// RenderAvatarMaxComplexity: avatars above it show as grey silhouettes
     /// (0 = no limit; Firestorm's Ultra preset is 350 000).
     pub max_complexity: u32,
@@ -2393,8 +2433,12 @@ pub struct Settings {
     /// How many asset downloads may be under way at once (Preferences ›
     /// Network and cache): automatic follows the link, or stays limited
     /// when a network adapter known to drop under it is present
-    /// (`net_adapters.rs`). Read when the network starts.
+    /// (`net_adapters.rs`). A change applies at once.
     pub download_connections: DownloadConnections,
+    /// The number of `DownloadConnections::Custom`
+    /// (`aurora_net::CUSTOM_FETCH_SLOTS`). Kept as chosen with an adapter
+    /// that allows fewer: `net_adapters::resolve` applies its ceiling.
+    pub downloads_at_once: u32,
     /// Connect only to the region we are in (the Legacy Viewer's
     /// FSDisableNeighbourRegionConnections, off): the neighbours are not
     /// shown nor their nearby voice heard (`voice.rs`), and crossings on
@@ -2575,7 +2619,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 56;
+const SETTINGS_VERSION: u32 = 58;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3027,10 +3071,12 @@ impl Default for Settings {
             draw_stepping: None,
             autotune: Default::default(),
             autotune_hold: None,
+            test_hold: None,
             gpu_adapter: String::new(),
             gpu_driver_dismissed: String::new(),
             allow_overlays: false,
             vsync: false,
+            direct_present: false,
             shadows: true,
             force_midday: false,
             time_of_day: 0,
@@ -3059,7 +3105,7 @@ impl Default for Settings {
             occlusion_culling: true,
             lod_factor: 2.0,
             lod_repair: false,
-            lod_lighten: false,
+            lod_lighten: true,
             lod_worn_original: true,
             lod_worn_distance: crate::scene::WORN_NEAR,
             lod_test_bar: false,
@@ -3271,6 +3317,7 @@ impl Default for Settings {
             former_group_snooze_seconds: None,
             group_snooze_ask: false,
             report_blocks: false,
+            mute_list_limit: crate::world::mutes::MUTE_LIMIT_DEFAULT,
             show_joined_group_invitations: false,
             script_count_alert: false,
             script_count_threshold: 100,
@@ -3343,6 +3390,7 @@ impl Default for Settings {
             region_restart: Default::default(),
             collisions: Default::default(),
             reduce_motion: false,
+            preview_camera_buttons: false,
             color_blindness: crate::colorblind::Deficiency::Off,
             color_blindness_strength: 1.0,
             high_contrast: false,
@@ -3371,6 +3419,7 @@ impl Default for Settings {
             world_map_style: WorldMapStyle::Aurora,
             photo_window: PhotoWindowStyle::Aurora,
             photo_held: None,
+            photo_fov_before: None,
             classic_about_land: false,
             classic_search: false,
             classic_region_estate: false,
@@ -3479,6 +3528,7 @@ impl Default for Settings {
             reflection_probes: 3,
             probe_count: 256,
             probe_range: 512.0,
+            probe_refresh: PROBE_REFRESH_DEFAULT,
             max_complexity: 350_000,
             max_attachment_area: 1000.0,
             complexity_notice_seconds: 0,
@@ -3522,6 +3572,7 @@ impl Default for Settings {
             chat_log_account: None,
             bandwidth_kbps: aurora_net::throttle::DEFAULT_KBPS as u32,
             download_connections: DownloadConnections::Automatic,
+            downloads_at_once: aurora_net::LIMITED_FETCH_SLOTS as u32,
             no_neighbour_regions: false,
             proxy: Default::default(),
             parcel_visibility: Default::default(),
@@ -3853,7 +3904,10 @@ impl Settings {
             })
             .unwrap_or_default();
         let forced = std::env::var_os("AURORA_CAPTURE").is_some();
-        s.window_maximized = window_starts_maximized(saved_window.0, saved_window.1, forced);
+        s.window_maximized = window_starts_maximized(saved_window.0, saved_window.1, false);
+        if forced {
+            s.for_this_launch(|s| s.window_maximized = window_starts_maximized(saved_window.0, saved_window.1, true));
+        }
         s.new_profile = new_profile;
         s.defaults_follow_reported_layout |= new_profile;
         if let Some(e) = refused {
@@ -4091,6 +4145,7 @@ impl Settings {
             }
         }
         self.fps_limit = self.fps_limit.clamp(10, 500);
+        self.mute_list_limit = crate::world::mutes::clamp_limit(self.mute_list_limit);
         self.background_fps_limit = self.background_fps_limit.clamp(1, 120);
         for limit in [&mut self.low_power_fps_limit, &mut self.heat_fps_limit] {
             *limit = (*limit).clamp(crate::power_saving::LIMIT_MIN, crate::power_saving::LIMIT_MAX);
@@ -4428,6 +4483,19 @@ impl Settings {
         if self.settings_version < 56 {
             crate::graphics_presets::upgrade_pbr(&mut self);
         }
+        if self.settings_version < 57 {
+            // dense meshes are lightened from a distance by default (the
+            // human's request, 2026-12-22): every earlier file wrote the
+            // former "off", which cannot be told from a choice, so it turns
+            // on once, and turning it off since stays
+            self.lod_lighten = true;
+        }
+        if self.settings_version < 58 {
+            // Alt+Shift+C, the second default key of Show / hide HUDs
+            // (human request, 2026-12-24): every earlier file wrote the
+            // former empty slot; the user's own shortcuts stay
+            self.keybinds.add_second_huds_key();
+        }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -4487,6 +4555,8 @@ impl Settings {
         }
         self.cache_size_mb = self.cache_size_mb.clamp(512, 65536);
         self.bandwidth_kbps = self.bandwidth_kbps.clamp(50, aurora_net::throttle::MAX_SETTING_KBPS as u32);
+        let at_once = aurora_net::CUSTOM_FETCH_SLOTS;
+        self.downloads_at_once = self.downloads_at_once.clamp(*at_once.start() as u32, *at_once.end() as u32);
         if !self.chat_bar_width.is_finite() || self.chat_bar_width < 0.0 {
             self.chat_bar_width = 0.0;
         }
@@ -4646,6 +4716,7 @@ impl Settings {
         } else {
             512.0
         };
+        self.probe_refresh = self.probe_refresh.clamp(PROBE_REFRESH_MIN, PROBE_REFRESH_MAX);
         self.tonemapper = self.tonemapper.min(1);
         self.tonemap_mix = if self.tonemap_mix.is_finite() {
             self.tonemap_mix.clamp(0.0, 1.0)
@@ -4737,6 +4808,11 @@ impl Settings {
     /// writes the folder the file held at the launch (`ScriptedHold`) and not
     /// the default one; a folder picked by hand goes back to the default.
     pub(crate) fn reset_keeping_account_holding(&mut self, hold: Option<&crate::cache_location::ScriptedHold>) {
+        // (what the reset keeps stays held for the test variables)
+        self.choose(|s| s.reset_keeping_account_now(hold));
+    }
+
+    fn reset_keeping_account_now(&mut self, hold: Option<&crate::cache_location::ScriptedHold>) {
         let responses = self.autoresponse_binding();
         let mut old = std::mem::take(self);
         let cache_location = if hold.is_some_and(|hold| hold.holds(&old.cache_location)) {
@@ -4801,8 +4877,8 @@ impl Settings {
     /// yet is replaced by the newer one.
     pub fn save(&self) {
         self.save_autoresponse_account();
-        self.save_interface_account();
         let copy = self.to_saved();
+        copy.save_interface_account();
         let path = Self::path();
         crate::saves::replace(path.clone(), move || {
             copy.write_owed(&OWED, &path);
@@ -4816,8 +4892,9 @@ impl Settings {
     /// the settings kept aside go once the ones they gave back are saved).
     pub fn save_then(&self, then: impl FnOnce() + Send + 'static) {
         self.save_autoresponse_account();
-        self.save_interface_account();
-        self.to_saved().write_in_turn(&OWED, Self::path(), then);
+        let copy = self.to_saved();
+        copy.save_interface_account();
+        copy.write_in_turn(&OWED, Self::path(), then);
     }
 
     /// `self`, a copy from `to_saved`, written to `path` by
@@ -4830,23 +4907,9 @@ impl Settings {
         });
     }
 
-    /// `save`, with the view angle `fov` (radians) written as the user's
-    /// own: the viewfinder puts its focal length in `camera.fov` while it
-    /// is on and gives the user's back when it closes, so a save made in
-    /// the meantime must not keep the focal length.
-    pub fn save_with_fov(&self, fov: Option<f32>) {
-        match fov {
-            Some(fov) if (fov - self.camera.fov).abs() > 1e-6 => {
-                let mut copy = self.clone();
-                copy.camera.fov = fov;
-                copy.save();
-            }
-            _ => self.save(),
-        }
-    }
-
     /// What is written to the file: the user's own graphics values while
-    /// the photo quality raises them, no user name unless remembered.
+    /// the photo quality raises them, their own settings where a test
+    /// variable of this launch holds others, no user name unless remembered.
     pub(crate) fn to_saved(&self) -> Settings {
         self.to_saved_holding(crate::cache_location::scripted_hold())
     }
@@ -4857,29 +4920,45 @@ impl Settings {
         copy.remember_hover_account();
         copy.shared_autoresponse();
         copy.remember_chat_log_account();
-        if let Some(mut held) = copy.photo_held.take() {
-            // a setting changed since the last frame is the user's too
-            held.sync(&copy);
-            held.restore(&mut copy);
-        }
-        // the draw distance being stepped: the user's
-        if let Some(steps) = copy.draw_stepping.take() {
-            copy.draw_distance = steps.user;
-        }
-        // the values Autotune holds: the user's (after the two above, whose
-        // own values the hold leaves alone)
-        if let Some(hold) = copy.autotune_hold.take() {
-            hold.restore(&mut copy);
-        }
+        copy.end_passing_holds();
         // the demo's scripted cache folder is never written (cache_location.rs)
         if let Some(hold) = hold {
             copy.cache_location = hold.saved(&copy.cache_location).to_owned();
+        }
+        // the values the test variables hold: the user's (last, the others
+        // above giving back what they found, a variable's too)
+        copy.test_hold = None;
+        if let Some(hold) = &self.test_hold {
+            hold.restore(&mut copy);
         }
         if !copy.remember_username {
             copy.username.clear();
             copy.last_login = None;
         }
         copy
+    }
+
+    /// The values the viewer holds for a while (a photo's quality, the draw
+    /// distance steps, Autotune) given back, and the holds let go of: for a
+    /// copy.
+    fn end_passing_holds(&mut self) {
+        if let Some(mut held) = self.photo_held.take() {
+            // a setting changed since the last frame is the user's too
+            held.sync(self);
+            held.restore(self);
+        }
+        if let Some(fov) = self.photo_fov_before.take() {
+            self.camera.fov = fov;
+        }
+        // the draw distance being stepped: the user's
+        if let Some(steps) = self.draw_stepping.take() {
+            self.draw_distance = steps.user;
+        }
+        // the values Autotune holds: the user's (after the two above, whose
+        // own values the hold leaves alone)
+        if let Some(hold) = self.autotune_hold.take() {
+            hold.restore(self);
+        }
     }
 
     #[cfg(test)]
@@ -5106,6 +5185,14 @@ impl Settings {
         self.normal_precision().high(true, traced)
     }
 
+    /// What the window's presentation follows: vsync and direct presentation.
+    pub fn presentation(&self) -> aurora_render::present::Presentation {
+        aurora_render::present::Presentation {
+            vsync: self.vsync,
+            direct: self.direct_present,
+        }
+    }
+
     pub fn render_settings(&self) -> aurora_render::RenderSettings {
         use aurora_render::{AntiAliasing, AoMethod, FsrQuality, Tonemapper};
         let mut water_effects = self.water_effects.render();
@@ -5195,6 +5282,8 @@ impl Settings {
             occlusion: self.occlusion_culling,
             // the stochastic choice of the order of the blended faces
             oit: self.blend_order == crate::graphics_presets::BLEND_ORDER_STOCHASTIC,
+            // the photo window's (`snapshot::light::render_settings`)
+            photo_paths: false,
         }
     }
 
@@ -5856,6 +5945,19 @@ mod tests {
             }
             .sanitized();
             assert_eq!(s.probe_range, kept, "{asked} m");
+        }
+    }
+
+    #[test]
+    fn probe_refresh_is_kept_on_its_slider() {
+        assert_eq!(super::Settings::default().probe_refresh, 60);
+        for (asked, kept) in [(0, 5), (5, 5), (20, 20), (60, 60), (240, 60)] {
+            let s = super::Settings {
+                probe_refresh: asked,
+                ..Default::default()
+            }
+            .sanitized();
+            assert_eq!(s.probe_refresh, kept, "{asked} captures a second");
         }
     }
 
@@ -7255,6 +7357,42 @@ mod tests {
         assert!(!chosen.maps.world_globe);
     }
 
+    /// Dense meshes are lightened from a distance by default since version
+    /// 57: an earlier file, which wrote the former "off", turns it on once;
+    /// one saved since keeps its choice. The repair of poor levels, in the
+    /// same group of Preferences, stays off and as it was chosen.
+    #[test]
+    fn dense_meshes_are_lightened_by_default_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let default = Settings::default().sanitized();
+        assert!(default.lod_lighten && !default.lod_repair);
+        for (version, repair) in [(0, false), (55, true), (56, false)] {
+            let former = read(serde_json::json!({ "settings_version": version, "lod_lighten": false, "lod_repair": repair }));
+            assert!(former.lod_lighten, "version {version}");
+            assert_eq!(former.lod_repair, repair, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "lod_lighten": false }));
+        assert!(!chosen.lod_lighten);
+    }
+
+    /// Show / hide HUDs has a second default key since version 58: an
+    /// earlier file gets it once, and clearing it since stays.
+    #[test]
+    fn the_second_huds_key_comes_once() {
+        use crate::keybinds::Action::ShowHuds;
+        let default = Settings::default();
+        let keys = default.keybinds.get(ShowHuds);
+        assert!(keys.iter().all(Option::is_some));
+        for (version, expected) in [(56, keys.clone()), (57, keys.clone()), (SETTINGS_VERSION, [keys[0].clone(), None])] {
+            let mut file = Settings {
+                settings_version: version,
+                ..Settings::default()
+            };
+            file.keybinds.set(ShowHuds, 1, None);
+            assert_eq!(file.sanitized().keybinds.get(ShowHuds), expected, "version {version}");
+        }
+    }
+
     /// The bandwidth is the Second Life viewer's 3,000 by default since
     /// version 53 (#3249): an earlier file still on the former 4,000 takes
     /// it once; another value stays, as does 4,000 picked again since.
@@ -8323,6 +8461,55 @@ mod tests {
         let saved = serde_json::to_string(&limited).expect("settings JSON");
         let loaded: Settings = serde_json::from_str(&saved).expect("settings JSON");
         assert_eq!(loaded.download_connections, DownloadConnections::Limited);
+    }
+
+    #[test]
+    fn a_custom_number_of_downloads_is_kept_within_its_range() {
+        // a file written before the choice existed
+        let mut value = serde_json::to_value(Settings {
+            download_connections: DownloadConnections::Limited,
+            ..Settings::default()
+        })
+        .expect("settings JSON");
+        value.as_object_mut().expect("object").remove("downloads_at_once");
+        let loaded: Settings = serde_json::from_value(value).expect("settings JSON");
+        let loaded = loaded.sanitized();
+        assert_eq!(loaded.download_connections, DownloadConnections::Limited);
+        assert_eq!(loaded.downloads_at_once, 24);
+
+        for (saved, kept) in [(0, 2), (2, 2), (60, 60), (192, 192), (5000, 192)] {
+            let json = serde_json::to_string(&Settings {
+                download_connections: DownloadConnections::Custom,
+                downloads_at_once: saved,
+                ..Settings::default()
+            })
+            .expect("settings JSON");
+            let loaded: Settings = serde_json::from_str(&json).expect("settings JSON");
+            let loaded = loaded.sanitized();
+            assert_eq!(loaded.download_connections, DownloadConnections::Custom);
+            assert_eq!(loaded.downloads_at_once, kept, "{saved}");
+        }
+    }
+
+    /// What an Aurora without the Custom choice does with it: a choice this
+    /// build does not know stands for it. Only that choice is lost.
+    #[test]
+    fn an_unknown_download_choice_costs_only_itself() {
+        let path = scratch_settings_file();
+        let mut file = serde_json::to_value(Settings {
+            draw_distance: 180.0,
+            bandwidth_kbps: 1500,
+            ..Settings::default()
+        })
+        .expect("synthetic settings");
+        file["download_connections"] = serde_json::json!("SomethingLater");
+        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
+        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let s = s.finished(newer);
+        assert_eq!(s.download_connections, DownloadConnections::Automatic);
+        assert_eq!((s.draw_distance, s.bandwidth_kbps), (180.0, 1500));
+        assert!(crate::tolerant::backup_path(&path).exists(), "the file is kept aside");
+        let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 
     #[test]
