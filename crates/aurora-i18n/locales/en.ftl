@@ -17709,6 +17709,26 @@ ui-options-proxy-direct-media-warning = Media connects directly, around the prox
 ui-options-proxy-direct-media-confirm-title = Play media without the proxy?
 ui-options-proxy-direct-media-confirm-text = Video and any web pages outside the HTTP proxy connect directly from this computer. Whoever chose the media for a parcel or an object can see your real IP address. Everything else keeps going through the proxy. Restart the viewer to play media without the proxy.
 ui-options-proxy-direct-media-confirm = Play media directly
+ui-options-proxy-extra-ca = Extra simulator authorities
+ui-options-proxy-extra-ca-help = Certificate authorities that a companion program on this computer, such as a local proxy that reads the simulator’s secure traffic, added for the simulator connections only: capabilities (voice setup and signaling included), the event queue, asset downloads, the Aurora bridge and the release notes. Each one is trusted only for the exact host names its certificates are valid for. Login, map tiles, web pages, media playback, voice audio and audio streams never use them. Removing them applies at the next start. Whoever holds such an authority can read and change these connections, including where voice connects: remove it if you do not know the program that added it.
+ui-options-proxy-extra-ca-fingerprint = SHA-256: { $fingerprint }
+ui-options-proxy-extra-ca-no-name = (no name)
+ui-options-proxy-extra-ca-unreadable = (name unreadable)
+ui-options-proxy-extra-ca-refused = { $count ->
+    [one] { $count } entry cannot be used and is ignored
+   *[other] { $count } entries cannot be used and are ignored
+    }
+ui-options-proxy-extra-ca-remove = Remove all
+ui-options-proxy-extra-ca-in-use = Installed when the viewer started, and in use until it closes:
+ui-options-proxy-extra-ca-outside = { $count ->
+    [one] { $count } authority is outside its dates and not listed: it is trusted only while its dates hold
+   *[other] { $count } authorities are outside their dates and not listed: they are trusted only while their dates hold
+    }
+ui-options-proxy-extra-ca-in-use-earlier = A connection that such an authority secured earlier can stay in use until the viewer closes.
+ui-options-proxy-extra-ca-replaced = The settings hold another list now (above): the next start installs what the settings file holds then.
+ui-options-proxy-extra-ca-gone = No longer in the settings file: the next start does not install them, unless another viewer running with them saves its settings before then.
+ui-options-proxy-extra-ca-unsaved = Removed here, but not written to the settings file yet (it is saved when Preferences close): until it is, the next start installs them again.
+ui-options-proxy-extra-ca-not-saving = This session saves no settings (the settings file could not be read at startup): if the file still holds them, the next start installs them again.
 
 game-control-title = Game controls
 game-control-about = Map a game controller’s inputs to actions in each mode, and send them to scripts in the region.

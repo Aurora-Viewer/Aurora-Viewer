@@ -460,6 +460,16 @@ struct ObjMedia {
     changed_by: Uuid,
 }
 
+/// The HTTP clients media uses. The simulator's capabilities (ObjectMedia,
+/// ObjectMediaNavigate) go through the first, which trusts the extra
+/// authorities of `proxy.extra_ca_pem`; the web address of a parcel or an
+/// object, whoever set it, goes through the second, which never does.
+pub struct MediaNet<'a> {
+    pub rt: &'a tokio::runtime::Handle,
+    pub caps_http: reqwest::Client,
+    pub web_http: reqwest::Client,
+}
+
 /// Inputs of one update.
 pub struct MediaFrame<'a> {
     pub view: &'a CullView,
@@ -476,7 +486,8 @@ pub struct MediaFrame<'a> {
     pub window_focused: bool,
     /// Gaming mode (app/gaming_mode.rs): no media draws.
     pub gaming_mode: bool,
-    pub net: Option<(&'a tokio::runtime::Handle, reqwest::Client)>,
+    /// The network, none in the demo.
+    pub net: Option<MediaNet<'a>>,
     pub cache_dir: &'a std::path::Path,
     pub language: &'a str,
 }

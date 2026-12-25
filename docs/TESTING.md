@@ -10873,6 +10873,41 @@ Viewer's upload window.
     the proxy" switches (voice, media) with their warning; turning one on
     asks for a confirmation first. The demo is on loopback, which always
     stays direct: nothing here goes through a proxy.
+    The Proxy group ends with an "Extra simulator authorities" row (the
+    trust anchors a companion program put in `proxy.extra_ca_pem`, and the
+    entries that cannot be used, with a Remove all button) only when the
+    setting holds at least one anchor or one unusable entry: a value of
+    comment lines alone, or an empty one, shows nothing. The demo's settings
+    have none, so it does not show there. When the anchors this viewer
+    installed at startup are no longer the setting's (removed with Remove
+    all, or a settings file that could not be read after the install), the
+    row stays and lists them as installed and in use until the viewer
+    closes, also while one is outside its dates (the verifier keeps it:
+    new connections refuse it until its dates hold, a connection it secured
+    earlier is not closed; such an authority is counted on its own line,
+    not among the entries that are ignored), and says whether they
+    come back at the next start: removed and saved, a removal the settings
+    file does not hold yet (Preferences save when they close; a refused
+    write is tried again), or a session that saves no settings; or, when
+    the setting holds a list of its own (the file changed between the
+    install and the settings' own reading), that the next start installs
+    what the file holds then. A saved
+    removal is undone by another viewer still running with them: the
+    settings file is shared and written whole. The anchors serve the simulator's
+    capability traffic only (capabilities, voice provisioning and
+    signalling, event queue, assets, the LSL bridge, release notes), for the
+    exact host name; the map tiles, the OpenID cookie and the media type
+    probes never take them. Whoever holds one answers those requests in the
+    simulator's place, the voice provisioning answer (the address voice
+    connects to) and the redirects of a capability or an asset included.
+    A companion program writes `settings.json` while
+    the viewer is closed (the viewer rewrites the whole file when it saves),
+    and its certificates must be valid CA certificates: a basicConstraints
+    extension, when there is one, must say CA:TRUE, and a keyUsage one, when
+    there is one, must allow keyCertSign (each is checked alone, and a
+    certificate with neither is taken), an authority is trusted only while its dates
+    contain the time of the connection, and a chain longer than the
+    authority's pathLenConstraint allows is refused.
   - `alerts` on `confirmations`: reveals its last two groups, the one list
     of every "don't ask / don't show again" answer: the questions of other
     pages (their own rows, still counted on their page) and the warnings

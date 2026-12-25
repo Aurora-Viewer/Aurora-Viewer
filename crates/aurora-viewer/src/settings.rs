@@ -3766,6 +3766,22 @@ pub fn save_before_exit() {
     finish_owed(&OWED, EXIT_RETRY_WAIT);
 }
 
+/// `proxy.extra_ca_pem` as the last write of settings.json carried it, once
+/// that write was tried (it may have been refused, and then is owed): what
+/// the file holds as soon as nothing is owed. None before the first save of
+/// the session. Held by a write from before it starts until it has been
+/// tried, so that the value is never read as written while the disk is
+/// still being asked; the frame thread only tries the lock
+/// ([`Settings::extra_ca_saved`]).
+static EXTRA_CA_HANDED: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+
+/// Whether settings.json holds `value` as its `proxy.extra_ca_pem`: the last
+/// write of the file carried it (`handed`) and nothing is owed for the file
+/// (`settled`), in a session that writes its settings (not `blocked`).
+fn extra_ca_written(handed: Option<&str>, value: &str, blocked: bool, settled: bool) -> bool {
+    !blocked && settled && handed == Some(value)
+}
+
 /// [`save_before_exit`] for the writes kept in `owed`, waiting `timeout` at
 /// most: true when its last try ended within it, or none was needed.
 fn finish_owed(owed: &crate::save_retry::OwedFiles, timeout: std::time::Duration) -> bool {
@@ -5079,13 +5095,39 @@ impl Settings {
         let Some(bytes) = self.saved_bytes() else {
             return false;
         };
-        match owed.write(path, bytes) {
+        // settings.json itself (not a test's file): what its last write
+        // carried, held across the write and noted once it was tried, so
+        // that it is never taken as written before it is owed or on the disk
+        let mut handed = std::ptr::eq(owed, &OWED).then(|| EXTRA_CA_HANDED.lock());
+        let written = owed.write(path, bytes);
+        if let Some(handed) = handed.as_mut() {
+            **handed = Some(self.proxy.extra_ca_pem.clone());
+        }
+        drop(handed);
+        match written {
             Ok(()) => true,
             Err(e) => {
                 log::warn!("cannot save settings ({e}): kept, tried again later");
                 false
             }
         }
+    }
+
+    /// Whether settings.json holds `proxy.extra_ca_pem` as it is here, asked
+    /// without waiting for the disk: the Preferences say a removal of the
+    /// extra authorities is saved only then. False before the first save of
+    /// the session (Preferences save when they close), while a write is owed
+    /// or under way, and in a session that writes no settings.
+    pub fn extra_ca_saved(&self) -> bool {
+        let Some(handed) = EXTRA_CA_HANDED.try_lock() else {
+            return false; // a write of the file is under way
+        };
+        extra_ca_written(
+            handed.as_deref(),
+            &self.proxy.extra_ca_pem,
+            self.save_blocked,
+            OWED.settled(&Self::path()),
+        )
     }
 
     /// The bytes of the file `self` (a copy from `to_saved`) is written as;
@@ -8658,9 +8700,11 @@ mod tests {
         assert!(!path.exists(), "nothing written while refused");
         let owed = OWED.owed(&path).expect("kept owed");
         assert_eq!(Some(owed), newer.to_saved().saved_bytes(), "the latest state only");
+        assert!(!OWED.settled(&path), "what the Preferences ask before saying a change is saved");
         std::fs::remove_file(&folder).expect("blocker removed");
         OWED.retry_now();
         assert_eq!(OWED.owed(&path), None, "nothing owed once written");
+        assert!(OWED.settled(&path));
         let read = Settings::load_from(&path);
         assert!(read.glow);
         assert_eq!(read.draw_distance, 96.0);
@@ -8972,5 +9016,95 @@ mod tests {
         let loaded = file.sanitized();
         assert!(!loaded.render_scale_auto);
         assert_eq!(loaded.render_scale_percent, 67);
+    }
+
+    #[test]
+    fn extra_ca_pem_loads_empty_from_an_older_proxy_block_and_keeps_its_value() {
+        let path = scratch_settings_file();
+        // a proxy block written before the field existed
+        std::fs::write(
+            &path,
+            r#"{"proxy":{"socks_enabled":true,"socks_host":"127.0.0.1","socks_port":9080,"socks_auth":"None","http_type":"None"}}"#,
+        )
+        .expect("synthetic older settings");
+        let older = Settings::load_from(&path).proxy;
+        assert_eq!(older.extra_ca_pem, "");
+        assert!(older.socks_enabled);
+        assert_eq!((older.socks_host.as_str(), older.socks_port), ("127.0.0.1", 9080));
+        assert_eq!(older.http_type, aurora_proxy::HttpProxyType::None);
+        // with the field: read, and written back on save
+        let pem = "# synthetic comment\n-----BEGIN CERTIFICATE-----\nMIIBsynthetic\n-----END CERTIFICATE-----\n";
+        std::fs::write(
+            &path,
+            serde_json::json!({"proxy":{"socks_enabled":true,"http_type":"Socks","extra_ca_pem":pem}}).to_string(),
+        )
+        .expect("synthetic settings");
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.proxy.extra_ca_pem, pem);
+        assert_eq!(loaded.proxy.http_type, aurora_proxy::HttpProxyType::Socks);
+        loaded.save_to(&path);
+        assert_eq!(read_back(&path)["proxy"]["extra_ca_pem"], pem);
+    }
+
+    #[test]
+    fn extra_ca_pem_counts_as_saved_only_once_the_file_holds_it() {
+        let pem = "-----BEGIN CERTIFICATE-----\nMIIBsaved\n-----END CERTIFICATE-----\n";
+        // the last write carried this value and went through
+        assert!(extra_ca_written(Some(""), "", false, true));
+        assert!(extra_ca_written(Some(pem), pem, false, true));
+        // no save yet in this session: the file is as it was at the start
+        // (Preferences save when they close, not at "Remove all")
+        assert!(!extra_ca_written(None, "", false, true));
+        // the last write carried the value from before the removal
+        assert!(!extra_ca_written(Some(pem), "", false, true));
+        // refused and owed, or under way: not on the disk yet
+        assert!(!extra_ca_written(Some(""), "", false, false));
+        // a session that writes no settings
+        assert!(!extra_ca_written(Some(""), "", true, true));
+        // a test's own file never counts as settings.json's
+        static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-test-extra-ca-saved", "settings");
+        let path = scratch_settings_file();
+        let before = EXTRA_CA_HANDED.lock().clone();
+        let mut settings = Settings::default();
+        settings.proxy.extra_ca_pem = pem.into();
+        assert!(settings.to_saved().write_owed(&OWED, &path));
+        assert_eq!(*EXTRA_CA_HANDED.lock(), before);
+        // while a write of settings.json is under way, nothing is saved yet
+        let writing = EXTRA_CA_HANDED.lock();
+        assert!(!settings.extra_ca_saved());
+        drop(writing);
+    }
+
+    #[test]
+    fn extra_ca_pem_key_is_written_inside_the_proxy_block() {
+        // A local companion proxy detects that this build knows the field by
+        // the key's presence in the saved `proxy` block (every known field is
+        // written on save, unknown ones dropped): it must stay written even
+        // when empty.
+        let saved = serde_json::to_value(Settings::default()).expect("default settings");
+        assert_eq!(saved["proxy"].get("extra_ca_pem"), Some(&serde_json::json!("")));
+        let path = scratch_settings_file();
+        Settings::default().save_to(&path);
+        assert_eq!(read_back(&path)["proxy"].get("extra_ca_pem"), Some(&serde_json::json!("")));
+    }
+
+    #[test]
+    fn extra_ca_pem_of_another_type_falls_back_to_empty_alone() {
+        // written by hand or by another program: the tolerant read drops
+        // that one value, the rest of the proxy block stays
+        let path = scratch_settings_file();
+        for wrong in [serde_json::json!(42), serde_json::Value::Null, serde_json::json!(["x"])] {
+            std::fs::write(
+                &path,
+                serde_json::json!({"proxy":{"socks_enabled":true,"socks_host":"127.0.0.1","socks_port":9080,"http_type":"Socks","extra_ca_pem":wrong}})
+                    .to_string(),
+            )
+            .expect("synthetic settings");
+            let proxy = Settings::load_from(&path).proxy;
+            assert_eq!(proxy.extra_ca_pem, "", "{wrong}");
+            assert!(proxy.socks_enabled, "{wrong}");
+            assert_eq!((proxy.socks_host.as_str(), proxy.socks_port), ("127.0.0.1", 9080), "{wrong}");
+            assert_eq!(proxy.http_type, aurora_proxy::HttpProxyType::Socks, "{wrong}");
+        }
     }
 }

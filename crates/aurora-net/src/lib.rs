@@ -95,6 +95,9 @@ pub mod xmlrpc;
 pub use fetch::{FetchRequest, FetchResult, Fetcher, Lane};
 pub use login::{LoginRequest, LoginResponse, StartLocation};
 pub use profile::{AvatarProfile, ClassifiedInfo, ParcelSummary, PickInfo, ProfileGroup};
+pub use sim_tls::{
+    AnchorSubject, ExtraAnchor, ExtraAnchors, Refusal, describe_extra_anchors, install_extra_anchors, installed_extra_anchors,
+};
 pub use social::{CallMethod, GroupMembership, HistoryLine, MuteListSource, SessionAgent, SessionInvite, SessionMethod, VoiceInvite};
 pub use stats::{NetStats, NetStatsSnapshot};
 pub use types::*;
@@ -140,6 +143,8 @@ pub struct NetClient {
     /// Bandwidth setting, in kb/s (throttle.rs).
     bandwidth_kbps: Arc<std::sync::atomic::AtomicU32>,
     caps_http: reqwest::Client,
+    /// For what is not capability traffic: no extra trust anchor (`web_http`).
+    web_http: reqwest::Client,
     /// The viewer's part of Linden Lab's viewer statistics (viewer_stats.rs).
     viewer_stats: Arc<Mutex<viewer_stats::ViewerSide>>,
     viewer_stats_posts: Arc<viewer_stats::PostsInFlight>,
@@ -157,10 +162,17 @@ pub enum NetError {
     Http(String),
 }
 
-/// The TLS configuration of every client that talks to the simulator side
-/// (capabilities, assets, bridge, release notes): sim_tls.rs has the rules.
+/// The TLS configuration of every client of the simulator's capability
+/// traffic (capabilities, assets, bridge, release notes): sim_tls.rs has the
+/// rules, the user's extra trust anchors (`proxy.extra_ca_pem`) among them.
 pub(crate) fn simulator_tls() -> Result<rustls::ClientConfig, NetError> {
     sim_tls::client_config().map_err(|e| NetError::Http(format!("simulator TLS: {e}")))
+}
+
+/// The same rules without the extra trust anchors, for the web hosts the
+/// viewer reaches (map tiles, the OpenID cookie, media type probes).
+pub(crate) fn web_tls() -> Result<rustls::ClientConfig, NetError> {
+    sim_tls::web_client_config().map_err(|e| NetError::Http(format!("simulator TLS: {e}")))
 }
 
 /// How many asset downloads may be under way at once.
@@ -236,9 +248,9 @@ const CAPS_IDLE_PER_HOST: usize = 8;
 /// instead of a new handshake with each simulator every 20 s (#3626).
 const CAPS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The connection pool of the capabilities client: `CAPS_IDLE_PER_HOST`
-/// connections kept per simulator, for `idle_timeout` (`CAPS_IDLE_TIMEOUT`;
-/// a test passes a shorter one).
+/// The connection pool of the capabilities client, and of the web client
+/// beside it (`web_http`): `CAPS_IDLE_PER_HOST` connections kept per host,
+/// for `idle_timeout` (`CAPS_IDLE_TIMEOUT`; a test passes a shorter one).
 fn caps_pool(builder: reqwest::ClientBuilder, idle_timeout: std::time::Duration) -> reqwest::ClientBuilder {
     builder.pool_max_idle_per_host(CAPS_IDLE_PER_HOST).pool_idle_timeout(idle_timeout)
 }
@@ -334,14 +346,29 @@ impl NetClient {
         })
         .map_err(|e| NetError::Http(e.to_string()))?;
         // Capabilities / assets: Linden Lab's CA for any simulator name (as
-        // llcorehttp, mVerifyHost = false), public authorities only for the
-        // host's own name (sim_tls.rs).
+        // llcorehttp, mVerifyHost = false), public authorities and the
+        // user's extra authorities (proxy.extra_ca_pem) only for the host's
+        // own name (sim_tls.rs).
         let caps_tls = simulator_tls()?;
         let caps_http = aurora_proxy::http_client(|b| {
             caps_pool(b, CAPS_IDLE_TIMEOUT)
                 .user_agent(aurora_version::user_agent())
                 .connect_timeout(std::time::Duration::from_secs(15))
                 .tls_backend_preconfigured(caps_tls)
+        })
+        .map_err(|e| NetError::Http(e.to_string()))?;
+        // Web hosts (map tiles, the OpenID cookie of the login, the media
+        // type probes of parcel media): the same, but an extra authority
+        // never vouches for them. Its pool has the settings of the
+        // capabilities client's (`caps_pool`: the two clients share the
+        // limits, not the connections), the ones these requests had before
+        // they got a client of their own.
+        let web_tls = web_tls()?;
+        let web_http = aurora_proxy::http_client(|b| {
+            caps_pool(b, CAPS_IDLE_TIMEOUT)
+                .user_agent(aurora_version::user_agent())
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .tls_backend_preconfigured(web_tls)
         })
         .map_err(|e| NetError::Http(e.to_string()))?;
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<NetCommand>();
@@ -436,6 +463,7 @@ impl NetClient {
             bandwidth_kbps,
             agent_language,
             caps_http: shared_caps_http,
+            web_http,
             viewer_stats,
             viewer_stats_posts,
             seen_avatars,
@@ -545,12 +573,24 @@ impl NetClient {
         self.rt.handle()
     }
 
-    /// HTTP client for capabilities (voice provisioning uses it too). Its
-    /// requests run on [`NetClient::runtime`]: a connection opened from a
+    /// HTTP client for the simulator's capabilities (the voice provisioning
+    /// and signalling ones, the postcard and legacy materials ones too). It
+    /// trusts the extra authorities of `proxy.extra_ca_pem`, as the asset,
+    /// bridge and release notes clients do (`simulator_tls`), and follows
+    /// the redirects of a capability under the same rules. Never for a web
+    /// address: that is `web_http`.
+    /// Its requests run on [`NetClient::runtime`]: a connection opened from a
     /// runtime that ends fails under the request that reuses it, an event
     /// queue poll included.
     pub fn caps_http(&self) -> reqwest::Client {
         self.caps_http.clone()
+    }
+
+    /// HTTP client for web hosts that are not capabilities: the map tiles,
+    /// the login's OpenID cookie, the media type probes of parcel media.
+    /// The simulator rules of `caps_http`, with no extra trust anchor.
+    pub fn web_http(&self) -> reqwest::Client {
+        self.web_http.clone()
     }
 }
 

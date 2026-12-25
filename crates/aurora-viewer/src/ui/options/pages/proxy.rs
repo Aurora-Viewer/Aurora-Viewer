@@ -30,6 +30,7 @@ use super::super::{OptionsUi, SLIDER_W};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use crate::ui::widgets::{self, ActionKind, action_button};
+use aurora_net::{AnchorSubject, ExtraAnchors};
 use aurora_proxy::{Endpoint, HttpProxyType, SocksAuth};
 use egui::{RichText, Vec2};
 
@@ -48,6 +49,13 @@ pub struct ProxyPage {
     forget_on_close: bool,
     /// New credentials were saved: they apply at the next start.
     credentials_saved: bool,
+    /// The extra trust anchors, read from the PEM they were described from:
+    /// parsing and hashing the certificates is not free, so it is redone
+    /// only when the value differs or a date has passed (`described`).
+    extra_ca: Option<(String, ExtraAnchors)>,
+    /// The same for the anchors this viewer installed at startup, while
+    /// they are not the setting's (`still_in_use`).
+    extra_ca_in_use: Option<(String, ExtraAnchors)>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -241,7 +249,263 @@ pub fn group(cx: &mut Cx) {
             ],
             &field!(proxy.direct_media),
         );
+        // not about a proxy: the greying above stops here
+        cx.greyed(false);
+        extra_anchors(cx);
     });
+}
+
+/// The extra simulator trust anchors a companion program added
+/// (`proxy.extra_ca_pem`), read-only, with one button that removes them all.
+/// The row exists only while there is something to show: the viewer never
+/// adds an anchor itself, and the program can add them again. A value with
+/// neither an anchor nor an ignored entry (only comment lines, such as the
+/// fences a program left) has none. The setting stays declared when the row
+/// is off, so the search, the reset and the coverage test still see it.
+///
+/// The anchors this viewer installed at startup stay in the row until it
+/// closes, whatever the setting holds since (`in_use_row`): removed here,
+/// they serve until then, and a settings file that could not be read after
+/// the install leaves the setting empty while they serve. Also while one is
+/// outside its dates: the verifier keeps it, trusts it again as soon as its
+/// dates hold (a start date reached, a clock corrected), and does not close
+/// the connections it secured, so the row says so instead of going
+/// (`outside_notice`), under the setting's list too while the setting is
+/// the value installed.
+/// The row then says whether the next start installs them again
+/// (`NextStart`).
+fn extra_anchors(cx: &mut Cx) {
+    use aurora_i18n::tr;
+    let p = cx.p;
+    let listed = !cx.s.proxy.extra_ca_pem.trim().is_empty() && worth_a_row(described(&mut cx.st.proxy.extra_ca, &cx.s.proxy.extra_ca_pem));
+    let in_use = in_use_row(
+        &mut cx.st.proxy.extra_ca_in_use,
+        aurora_net::installed_extra_anchors(),
+        &cx.s.proxy.extra_ca_pem,
+    );
+    if !listed && in_use.is_none() {
+        cx.track(&field!(proxy.extra_ca_pem));
+        return;
+    }
+    cx.below().keywords("proxy certificate authority tls ca trust").row_with(
+        tr!("ui-options-proxy-extra-ca"),
+        tr!("ui-options-proxy-extra-ca-help"),
+        &field!(proxy.extra_ca_pem),
+        |ui, s, st, _| {
+            let mut remove = false;
+            ui.vertical(|ui| {
+                if listed {
+                    let found = described(&mut st.proxy.extra_ca, &s.proxy.extra_ca_pem);
+                    anchor_lines(ui, &p, found);
+                    // the entries themselves, not the log's summary lines;
+                    // without the anchors kept outside their dates, which
+                    // are not ignored and have their own line
+                    let ignored = found.ignored_entries();
+                    if ignored > 0 {
+                        ui.label(
+                            RichText::new(tr!("ui-options-proxy-extra-ca-refused", count = ignored))
+                                .size(11.5)
+                                .color(p.warn),
+                        );
+                    }
+                    let of_installed = s.proxy.extra_ca_pem == aurora_net::installed_extra_anchors();
+                    outside_lines(ui, &p, found.outside_dates(), of_installed);
+                    ui.add_space(2.0);
+                    remove = action_button(
+                        ui,
+                        &p,
+                        "trash-filled",
+                        tr!("ui-options-proxy-extra-ca-remove"),
+                        ActionKind::FlatDanger,
+                        Vec2::new(0.0, 26.0),
+                    )
+                    .clicked();
+                }
+                if let Some(installed) = in_use {
+                    if listed {
+                        ui.add_space(4.0);
+                    }
+                    ui.label(RichText::new(tr!("ui-options-proxy-extra-ca-in-use")).size(11.5).color(p.warn));
+                    let found = described(&mut st.proxy.extra_ca_in_use, installed);
+                    anchor_lines(ui, &p, found);
+                    // the lines list the anchors within their dates only
+                    outside_lines(ui, &p, found.outside_dates(), true);
+                    // the setting may hold other anchors, or some of these (it
+                    // is read again after the install, and the file may have
+                    // changed in between): then nothing was removed
+                    let other = described(&mut st.proxy.extra_ca, &s.proxy.extra_ca_pem);
+                    let replaced = kept(other.anchors.len(), other.outside_dates());
+                    let next = NextStart::of(replaced, s.save_blocked, s.extra_ca_saved());
+                    let color = if next == NextStart::Gone { p.muted } else { p.warn };
+                    ui.add(egui::Label::new(RichText::new(next.text()).size(11.5).color(color)).wrap());
+                }
+            });
+            // applies at the next start, like the rest of the page: the
+            // note at the top says so once the value differs from the one in use
+            if remove {
+                s.proxy.extra_ca_pem.clear();
+            }
+            remove
+        },
+    );
+}
+
+/// One line per anchor: its subject, and its fingerprint in short.
+fn anchor_lines(ui: &mut egui::Ui, p: &Palette, found: &ExtraAnchors) {
+    use aurora_i18n::tr;
+    for anchor in &found.anchors {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(subject_label(&anchor.subject)).size(12.5).color(p.ink));
+            // the full SHA-256 is what a user compares with the
+            // companion program's own display
+            ui.label(
+                RichText::new(short_fingerprint(&anchor.sha256))
+                    .monospace()
+                    .size(11.5)
+                    .color(p.muted),
+            )
+            .on_hover_text(tr!("ui-options-proxy-extra-ca-fingerprint", fingerprint = anchor.sha256.as_str()));
+        });
+    }
+}
+
+/// Under a list, the anchors of its value that are outside their dates
+/// (`outside` of them): they are not in the list, and not among the
+/// ignored entries either, since they are trusted once their dates hold.
+/// Under a list of the value installed (`of_installed`), also that the
+/// connections one secured earlier are not closed ([`outside_notice`]).
+fn outside_lines(ui: &mut egui::Ui, p: &Palette, outside: usize, of_installed: bool) {
+    use aurora_i18n::tr;
+    fn line(ui: &mut egui::Ui, p: &Palette, text: impl Into<String>) {
+        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.warn)).wrap());
+    }
+    if outside == 0 {
+        return;
+    }
+    line(ui, p, tr!("ui-options-proxy-extra-ca-outside", count = outside));
+    if outside_notice(of_installed, outside) {
+        line(ui, p, tr!("ui-options-proxy-extra-ca-in-use-earlier"));
+    }
+}
+
+/// The value this viewer installed its anchors from (`installed`,
+/// aurora-net's `installed_extra_anchors`) while it is not the setting's
+/// `value`: the verifier trusts them until the viewer closes, so the row
+/// lists them from the verifier's side, not from a setting that no longer
+/// holds them. None when nothing was installed, or the setting still is the
+/// value installed (the row then lists it once).
+fn still_in_use<'a>(installed: &'a str, value: &str) -> Option<&'a str> {
+    (!installed.is_empty() && installed != value).then_some(installed)
+}
+
+/// [`still_in_use`], for a value the verifier keeps an anchor of
+/// ([`kept`]).
+fn in_use_row<'a>(slot: &mut Option<(String, ExtraAnchors)>, installed: &'a str, value: &str) -> Option<&'a str> {
+    still_in_use(installed, value).filter(|installed| {
+        let found = described(slot, installed);
+        kept(found.anchors.len(), found.outside_dates())
+    })
+}
+
+/// Whether the verifier keeps an anchor of a value installed: one within
+/// its dates (`trusted`), or one outside them (`outside`, aurora-net's
+/// `ExtraAnchors::outside_dates`), which it trusts again once its dates
+/// hold and whose earlier connections are not closed. The dates alone do
+/// not say whether such an anchor served (the clock may have been
+/// corrected), so the row stays for any. An entry that is not kept (a
+/// damaged block) gives no row.
+fn kept(trusted: usize, outside: usize) -> bool {
+    trusted > 0 || outside > 0
+}
+
+/// Whether a list says that a connection secured earlier by an anchor now
+/// outside its dates can stay in use: `outside` of them, in a list of the
+/// value installed (`of_installed`). Never under the setting's list while
+/// it is another value: its anchors outside their dates may never have
+/// been installed.
+fn outside_notice(of_installed: bool, outside: usize) -> bool {
+    of_installed && outside > 0
+}
+
+/// Whether the next start installs again the anchors still in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextStart {
+    /// The setting holds anchors of its own, which may be some of those in
+    /// use: nothing says they are gone. The next start installs what the
+    /// file holds then, whichever they are.
+    Replaced,
+    /// settings.json holds the setting as it is here, without them
+    /// (`Settings::extra_ca_saved`). The file is shared and written whole:
+    /// the text says that another viewer running with them writes them back
+    /// when it saves.
+    Gone,
+    /// The file does not hold it yet: no save since the change (Preferences
+    /// save when they close), or a write refused or still under way.
+    Unsaved,
+    /// This session writes no settings (settings.json could not be read at
+    /// the start, `Settings::save_blocked`): the file is as it was.
+    NotSaving,
+}
+
+impl NextStart {
+    fn of(replaced: bool, save_blocked: bool, saved: bool) -> NextStart {
+        if replaced {
+            NextStart::Replaced
+        } else if save_blocked {
+            NextStart::NotSaving
+        } else if saved {
+            NextStart::Gone
+        } else {
+            NextStart::Unsaved
+        }
+    }
+
+    fn text(self) -> &'static str {
+        use aurora_i18n::tr;
+        match self {
+            NextStart::Replaced => tr!("ui-options-proxy-extra-ca-replaced"),
+            NextStart::Gone => tr!("ui-options-proxy-extra-ca-gone"),
+            NextStart::Unsaved => tr!("ui-options-proxy-extra-ca-unsaved"),
+            NextStart::NotSaving => tr!("ui-options-proxy-extra-ca-not-saving"),
+        }
+    }
+}
+
+/// The anchors of `pem`, described again only when it is not the value they
+/// were last described from, or when an authority of it has entered or left
+/// its dates since: the verifier checks them at each connection, and the row
+/// says what it does now.
+fn described<'a>(slot: &'a mut Option<(String, ExtraAnchors)>, pem: &str) -> &'a ExtraAnchors {
+    if slot.as_ref().is_none_or(|(from, found)| from != pem || found.outdated()) {
+        *slot = Some((pem.to_owned(), aurora_net::describe_extra_anchors(pem)));
+    }
+    &slot.get_or_insert_with(Default::default).1
+}
+
+/// Whether the value holds an anchor to show or an entry to report.
+fn worth_a_row(found: &ExtraAnchors) -> bool {
+    !found.anchors.is_empty() || found.refused_entries() > 0
+}
+
+/// An anchor's subject in the user's language: the reader's English
+/// placeholders are for the log only.
+fn subject_label(subject: &AnchorSubject) -> &str {
+    use aurora_i18n::tr;
+    match subject {
+        AnchorSubject::Named(name) => name,
+        AnchorSubject::NoName => tr!("ui-options-proxy-extra-ca-no-name"),
+        AnchorSubject::Unreadable => tr!("ui-options-proxy-extra-ca-unreadable"),
+    }
+}
+
+/// The first four pairs of a SHA-256 ("AB:CD:EF:01:…"): enough to tell the
+/// anchors apart in a line, the whole value being on hover.
+fn short_fingerprint(sha256: &str) -> String {
+    const PAIRS: usize = 4;
+    let mut pairs = sha256.split(':');
+    let head: Vec<&str> = pairs.by_ref().take(PAIRS).collect();
+    let cut = pairs.next().is_some();
+    format!("{}{}", head.join(":"), if cut { "…" } else { "" })
 }
 
 /// A switch that lets `direct` connect around the proxy: turned off at once,
@@ -420,5 +684,137 @@ fn direct_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &mut Opt
     });
     if modal.should_close() {
         st.proxy.confirm = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fingerprint_is_cut_after_four_pairs() {
+        let full = (0..32).map(|i| format!("{:02X}", i * 7)).collect::<Vec<_>>().join(":");
+        assert_eq!(short_fingerprint(&full), "00:07:0E:15…");
+        assert_eq!(short_fingerprint("AB:CD:EF:01"), "AB:CD:EF:01");
+        assert_eq!(short_fingerprint(""), "");
+    }
+
+    #[test]
+    fn the_anchors_are_described_again_only_when_the_value_changes() {
+        let mut slot = None;
+        assert!(described(&mut slot, "no certificate here").anchors.is_empty());
+        // the same value: the stored description, not a new one
+        let kept = aurora_net::Refusal {
+            reason: "kept".to_owned(),
+            entries: 1,
+        };
+        slot.as_mut().expect("described").1.refused.push(kept.clone());
+        assert!(described(&mut slot, "no certificate here").refused.contains(&kept));
+        // another value: described again
+        let broken = "-----BEGIN CERTIFICATE-----
+AAAA
+-----END CERTIFICATE-----
+";
+        assert!(!described(&mut slot, broken).refused.is_empty());
+        assert!(!described(&mut slot, broken).refused.contains(&kept));
+        assert_eq!(slot.as_ref().map(|(from, _)| from.as_str()), Some(broken));
+    }
+
+    #[test]
+    fn extra_ca_row_only_for_an_anchor_or_an_ignored_entry() {
+        // the fences a companion program left once its block was removed
+        let fences = "# ---- companion proxy: added automatically ----\n# ---- end companion proxy ----\n";
+        assert!(!worth_a_row(&aurora_net::describe_extra_anchors(fences)));
+        assert!(!worth_a_row(&aurora_net::describe_extra_anchors("")));
+        // something to report
+        assert!(worth_a_row(&aurora_net::describe_extra_anchors("not a certificate")));
+        let broken = "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n".repeat(100);
+        let found = aurora_net::describe_extra_anchors(&broken);
+        assert!(worth_a_row(&found));
+        // the count shown is the entries, not the log's summary lines
+        assert_eq!(found.refused_entries(), 100);
+        assert!(found.refused.len() < 100);
+    }
+
+    #[test]
+    fn extra_ca_installed_anchors_stay_listed_while_they_are_not_the_settings() {
+        let installed = "-----BEGIN CERTIFICATE-----\nMIIBinstalled\n-----END CERTIFICATE-----\n";
+        // the usual case: the setting is the value installed, listed once
+        assert_eq!(still_in_use(installed, installed), None);
+        // nothing installed: nothing in use, whatever the setting holds
+        assert_eq!(still_in_use("", ""), None);
+        assert_eq!(still_in_use("", installed), None);
+        // removed here (Remove all), or a settings file that could not be
+        // read after the install (the defaults, an empty value): still in use
+        assert_eq!(still_in_use(installed, ""), Some(installed));
+        // another value in the setting: both are shown
+        assert_eq!(still_in_use(installed, "# another value\n"), Some(installed));
+        // this process installed nothing: the row of an empty setting is off
+        assert_eq!(aurora_net::installed_extra_anchors(), "");
+    }
+
+    #[test]
+    fn extra_ca_installed_row_follows_what_the_verifier_keeps() {
+        // an anchor within its dates, or one outside them (expired, or not
+        // valid yet; counted by aurora-net, tested there with dated
+        // certificates): the row of the value installed stays
+        assert!(kept(1, 0));
+        assert!(kept(0, 1));
+        assert!(!kept(0, 0));
+        // an entry refused for its format is not kept: no row for it
+        let damaged = "not a certificate";
+        let found = aurora_net::describe_extra_anchors(damaged);
+        assert!(found.anchors.is_empty() && found.refused_entries() > 0);
+        assert_eq!(found.outside_dates(), 0);
+        let mut slot = None;
+        assert_eq!(in_use_row(&mut slot, damaged, ""), None);
+        assert_eq!(in_use_row(&mut slot, "# nothing\n", ""), None);
+        // the line about dates: under the installed list, and under the
+        // setting's only while the setting is the value installed
+        assert!(outside_notice(true, 1));
+        assert!(!outside_notice(true, 0));
+        assert!(!outside_notice(false, 1));
+        for text in [
+            aurora_i18n::tr!("ui-options-proxy-extra-ca-outside", count = 1).to_string(),
+            aurora_i18n::tr!("ui-options-proxy-extra-ca-outside", count = 2).to_string(),
+            aurora_i18n::tr!("ui-options-proxy-extra-ca-in-use-earlier").to_string(),
+        ] {
+            assert!(!text.is_empty() && !text.contains("ui-options"), "{text}");
+        }
+    }
+
+    #[test]
+    fn extra_ca_row_says_whether_the_next_start_installs_them_again() {
+        // the file holds the setting without them: gone at the next start
+        assert_eq!(NextStart::of(false, false, true), NextStart::Gone);
+        // not in the file yet (Preferences still open, a write refused or
+        // under way): the file still holds them
+        assert_eq!(NextStart::of(false, false, false), NextStart::Unsaved);
+        // a session that writes no settings
+        assert_eq!(NextStart::of(false, true, false), NextStart::NotSaving);
+        assert_eq!(NextStart::of(false, true, true), NextStart::NotSaving);
+        // the setting holds anchors of its own, perhaps some of those in
+        // use: never "removed" nor "gone", whatever was saved
+        for (save_blocked, saved) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert_eq!(NextStart::of(true, save_blocked, saved), NextStart::Replaced);
+        }
+        let texts = [NextStart::Replaced, NextStart::Gone, NextStart::Unsaved, NextStart::NotSaving].map(NextStart::text);
+        assert!(texts.iter().all(|text| !text.is_empty() && !text.starts_with("ui-options")));
+        let distinct: std::collections::HashSet<_> = texts.iter().collect();
+        assert_eq!(distinct.len(), texts.len());
+    }
+
+    #[test]
+    fn extra_ca_placeholder_subjects_are_translated() {
+        assert_eq!(subject_label(&AnchorSubject::Named("CN=Proxy".into())), "CN=Proxy");
+        assert_eq!(
+            subject_label(&AnchorSubject::NoName),
+            aurora_i18n::tr!("ui-options-proxy-extra-ca-no-name")
+        );
+        assert_eq!(
+            subject_label(&AnchorSubject::Unreadable),
+            aurora_i18n::tr!("ui-options-proxy-extra-ca-unreadable")
+        );
+        assert_ne!(subject_label(&AnchorSubject::NoName), subject_label(&AnchorSubject::Unreadable));
     }
 }
