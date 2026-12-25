@@ -1345,13 +1345,42 @@ fn closing_over_an_unpublished_classic_classified_says_it_is_lost() {
     let out = classified_frame(&mut f);
     assert!(text_at(&out, lost).is_none());
     assert!(text_at(&out, aurora_i18n::tr!("ui-profile-there-are-unsaved-changes")).is_some());
+    // Cancel there keeps both, the new classified included
+    assert!(classified_click(&mut f, aurora_i18n::tr!("common-cancel")).is_empty());
+    assert!(text_at(&classified_frame(&mut f), lost).is_none());
     let w = &mut f.profiles.windows[0];
-    w.about.text = w.about.base.clone();
-    w.confirm_close = false;
+    assert!(w.open && !w.confirm_close && !w.lose_classified && w.about.text == "A new line");
+    assert!(super::super::classifieds::unpublished(w), "the new classified is gone");
+    // closing again says it again, and Save keeps the About text alone
+    w.confirm_close = true;
+    assert!(classified_click(&mut f, ok).is_empty());
+    let w = &mut f.profiles.windows[0];
+    let mut actions = Vec::new();
+    w.answer_close(super::super::CloseChoice::Save, &mut actions);
+    assert!(!w.open && matches!(&actions[..], [ProfileAction::Save { .. }]));
+}
+
+/// OK closes when nothing else is unsaved; with another edit, the second
+/// click of a double click does not answer the bar that comes next.
+#[test]
+fn ok_to_losing_a_classic_classified_answers_that_question_alone() {
+    let ok = aurora_i18n::tr!("common-ok");
+    let (mut f, _) = classic_classifieds();
     classified_click(&mut f, aurora_i18n::tr!("ui-profile-new-2"));
     f.profiles.windows[0].confirm_close = true;
     assert!(classified_click(&mut f, ok).is_empty());
     assert!(f.profiles.windows.is_empty(), "nothing else is unsaved");
+
+    let (mut f, _) = classic_classifieds();
+    classified_click(&mut f, aurora_i18n::tr!("ui-profile-new-2"));
+    let w = &mut f.profiles.windows[0];
+    w.confirm_close = true;
+    w.about.text = "A new line".into();
+    let at = text_at(&classified_frame(&mut f), ok).expect("OK in the question").center();
+    let clicks = click_at(at).into_iter().chain([Vec::new(), Vec::new()]).chain(click_at(at));
+    assert!(classified_commands(&mut f, clicks).is_empty());
+    let w = f.profiles.windows.first().expect("the second click answered the bar");
+    assert!(w.confirm_close && w.lose_classified && w.about.text == "A new line");
 }
 
 /// Saving with the window follows the rule of the form's Save: a title that

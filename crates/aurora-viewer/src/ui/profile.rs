@@ -257,6 +257,9 @@ struct Window {
     fl_preview: bool,
     /// Closing with unsaved changes (ProfileUnsavedChanges).
     confirm_close: bool,
+    /// Closing: OK was answered to losing the new classified; it is only
+    /// lost with the window.
+    lose_classified: bool,
     /// Bring to front on the next frame.
     raise: bool,
     web: WebView,
@@ -413,6 +416,7 @@ impl Window {
             about_preview: false,
             fl_preview: false,
             confirm_close: false,
+            lose_classified: false,
             raise: true,
             web: WebView::default(),
             pick_sel: None,
@@ -921,6 +925,8 @@ impl ProfileUi {
             {
                 w.follow_pick(info);
             }
+            // (Cancel on a later question keeps the new classified)
+            w.lose_classified &= w.confirm_close && classifieds::unpublished(w);
             if !classic {
                 let profile = world.profiles.get(&w.id);
                 if let Some(pr) = profile {
@@ -1217,7 +1223,8 @@ struct TabCtx<'a> {
 /// "Save changes?" shown when closing with edits. A classified not published
 /// yet cannot be saved here: it is said first that it will be lost
 /// (ProfileUnpublishedClassified), then the other edits are asked about,
-/// where Firestorm closes over them.
+/// where Firestorm closes over them. Cancel keeps it all, the classified
+/// included.
 fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec<ProfileAction>) {
     egui::Frame::new()
         .fill(p.warn.gamma_multiply(0.18))
@@ -1225,8 +1232,9 @@ fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec
         .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if classifieds::unpublished(w) {
-                unpublished_question(ui, p, w);
+            // (asked again when the other edits are gone meanwhile)
+            if classifieds::unpublished(w) && !(w.lose_classified && others_unsaved(w)) {
+                unpublished_question(ui, p, w, actions);
                 return;
             }
             ui.horizontal(|ui| {
@@ -1254,8 +1262,9 @@ fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec
         });
 }
 
-/// Closing with a classified not published: OK drops it.
-fn unpublished_question(ui: &mut egui::Ui, p: &Palette, w: &mut Window) {
+/// Closing with a classified not published: OK gives it up, and it goes with
+/// the window.
+fn unpublished_question(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec<ProfileAction>) {
     ui.add(
         egui::Label::new(
             RichText::new(aurora_i18n::tr!("ui-profile-classified-unpublished"))
@@ -1267,12 +1276,13 @@ fn unpublished_question(ui: &mut egui::Ui, p: &Palette, w: &mut Window) {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
-                w.confirm_close = false;
+                w.answer_close(CloseChoice::Cancel, actions);
             }
             if flat_button(ui, p, aurora_i18n::tr!("common-ok")).clicked() {
-                classifieds::drop_edit(w);
-                w.confirm_close = has_unsaved(w);
-                w.open = w.confirm_close;
+                w.lose_classified = true;
+                if !others_unsaved(w) {
+                    w.answer_close(CloseChoice::Ignore, actions);
+                }
             }
         });
     });
@@ -1280,9 +1290,13 @@ fn unpublished_question(ui: &mut egui::Ui, p: &Palette, w: &mut Window) {
 
 /// Some text or pick of the window is edited and not saved.
 fn has_unsaved(w: &Window) -> bool {
+    others_unsaved(w) || w.classified_edit.as_ref().is_some_and(|(e, base)| e != base)
+}
+
+/// The same, the classified left out.
+fn others_unsaved(w: &Window) -> bool {
     let pick_dirty = w.pick_edit.as_ref().is_some_and(|(e, base)| e != base);
-    let classified_dirty = w.classified_edit.as_ref().is_some_and(|(e, base)| e != base);
-    w.about.dirty() || w.fl_about.dirty() || w.notes.dirty() || pick_dirty || classified_dirty
+    w.about.dirty() || w.fl_about.dirty() || w.notes.dirty() || pick_dirty
 }
 
 /// The close button was pressed when `open` is false:
@@ -1301,7 +1315,13 @@ fn close_or_confirm(w: &mut Window, open: bool) {
 }
 
 fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
-    if !w.save_pick(actions) || classifieds::title_refused(w) {
+    if !w.save_pick(actions) {
+        return false;
+    }
+    if w.lose_classified {
+        classifieds::drop_edit(w);
+    }
+    if classifieds::title_refused(w) {
         return false;
     }
     for (edit, key) in [
