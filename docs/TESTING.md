@@ -8888,7 +8888,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_SCROLL=up\|new` | The friend's conversation, long, shown from its top: no button with `up`; `new` with three messages come in and the button back to the latest messages (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_LINE_MENU=1\|object` | Open a visible message's context menu in Aurora or Compact (with `AURORA_DEMO_CONV`), or an object line's in any style (with `AURORA_DEMO_OBJECT_CHAT`) |
 | `AURORA_DEMO_CONV_MODERATE=menu\|eject\|ban\|banned\|error\|ban-all\|unban-all\|ban-all-run\|profile` | A group chat's moderator options on a member: the menu, the eject and ban questions, a ban sent, a refused text mute, a ban in all our groups and its report, the profile's menu (with `AURORA_DEMO_CONV=aurora:group`) |
-| `AURORA_DEMO_PROFILE=<avatar>[:tab\|edit\|compact\|classic\|form\|publish\|new-pick]` | An avatar's profile window |
+| `AURORA_DEMO_PROFILE=<avatar>[:tab\|edit\|compact\|classic\|form\|publish\|close\|new-pick]` | An avatar's profile window |
 | `AURORA_DEMO_INSPECT=wolf\|self\|crowd\|objects\|glass\|market[:item,grow-…\|…]` | Inspect on what someone wears, or on objects; options separated by commas |
 | `AURORA_DEMO_CONTENTS_DROP=world\|hud\|panel[:ctrl][:drop]` | A selection of four inventory entries carried over an object, over a worn HUD or onto the Contents tab, with or without Ctrl |
 | `AURORA_DEMO_SHARE=multi[:n=<count>]` | Dozens of Orion-like friends (default 80) for inventory Share multi-select (#3074) |
@@ -13515,7 +13515,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   states), `self:edit:2` (our picks in their form, the card that adds
   one), `self:edit:3:form` (our classified in its form, with its clicks)
   and `self:3:publish` (a new classified and the strip that asks its
-  price). Publishing takes the price from the demo balance; the demo keeps
+  price); `self:classic:3:form` and `self:classic:3:publish` show the same
+  two in the classic window (its form, then the price window), and
+  `self:classic:3:publish:close` adds the question asked when it is
+  closed. Publishing takes the price from the demo balance; the demo keeps
   our classifieds for the run. Under `AURORA_DEMO_PROFILE` (without
   `AURORA_DEMO_GROUP_PROFILE`), our abilities in "Aurora Builders" are an
   officer's, so clicking "Invite" on another resident's profile opens the

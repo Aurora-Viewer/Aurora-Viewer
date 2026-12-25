@@ -6134,7 +6134,6 @@ ui-options-gifs-rating-relaxed = Entspannt
 ui-options-gifs-key = { $service }-Schlüssel
 ui-options-gifs-key-placeholder = API-Schlüssel
 build-ui-floaters-preview = Vorschau
-ui-profile-publish-a-classified-listing-paid-coming-soon = Kleinanzeige veröffentlichen (kostenpflichtig): demnächst verfügbar
 ui-inventory-dialogs-purge = Endgültig löschen
 ui-inventory-dialogs-purge-selection = Auswahl löschen
 ui-inventory-context-purge-object = Objekt löschen

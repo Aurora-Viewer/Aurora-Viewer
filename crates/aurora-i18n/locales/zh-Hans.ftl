@@ -6068,7 +6068,6 @@ ui-options-gifs-rating-relaxed = 宽松
 ui-options-gifs-key = { $service } 密钥
 ui-options-gifs-key-placeholder = API 密钥
 build-ui-floaters-preview = 预览
-ui-profile-publish-a-classified-listing-paid-coming-soon = 发布分类广告（付费）：即将推出
 ui-inventory-dialogs-purge = 清除
 ui-inventory-dialogs-purge-selection = 清除所选
 ui-inventory-context-purge-object = 清除物件

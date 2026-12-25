@@ -38,13 +38,15 @@
 //! "Second Life" (name, key, status, picture, birth date, account, partner,
 //! about, groups, actions), "Feed" (the my.secondlife.com feed in a
 //! browser), "Favorites" (picks), "Classifieds", "Real life" and
-//! "Notes". Our own profile can be edited (texts, pictures, picks, show in
-//! search, full birth date); notes can be written on anyone.
+//! "Notes". Our own profile can be edited (texts, pictures, picks,
+//! classifieds (`classifieds`), show in search, full birth date); notes can
+//! be written on anyone.
 //!
 //! This is the classic window (Preferences › Aurora › Profiles); the
 //! default one is drawn by `aurora`, on the same state, data and actions.
 
 mod aurora;
+mod classifieds;
 
 pub use aurora::banner_image;
 
@@ -261,10 +263,12 @@ struct Window {
     /// A texture held over our own picture: the asset and whether its press
     /// was seen (the inventory can clear the payload before the release).
     photo_drop: Option<(Uuid, bool)>,
-    /// Our classified being edited and its saved state (the Aurora window).
+    /// Our classified being edited and its saved state.
     classified_edit: Option<(ClassifiedEdit, ClassifiedEdit)>,
     /// The price asked before a new classified is published.
     publish: Option<Publish>,
+    /// Why the classic form's Save or Publish was refused, until a change.
+    classified_error: Option<&'static str>,
     /// Classifieds whose details, statistics and profile click were asked
     /// (LLPanelProfileClassified::onOpen).
     classifieds_opened: HashSet<Uuid>,
@@ -407,6 +411,7 @@ impl Window {
             photo_drop: None,
             classified_edit: None,
             publish: None,
+            classified_error: None,
             classifieds_opened: HashSet::new(),
             notes_saved: false,
             demo_classified: None,
@@ -793,6 +798,7 @@ impl ProfileUi {
                 "edit" => w.editing = true,
                 "form" => w.demo_classified = Some(false),
                 "publish" => w.demo_classified = Some(true),
+                "close" => w.confirm_close = true,
                 "new-pick" => w.demo_new_pick = true,
                 "photo" => w.demo_photo = Some((PictureSlot::SecondLife, false)),
                 "first-photo" => {
@@ -982,7 +988,16 @@ impl ProfileUi {
                 match w.tab {
                     TAB_FEED => feed_tab(ui, &c, w, web),
                     TAB_PICKS => picks_tab(ui, &c, emoji, w, want_names, &mut self.wanted_images, &mut actions),
-                    TAB_CLASSIFIEDS => classifieds_tab(ui, &c, emoji, w, want_names, &mut self.wanted_images, &mut actions),
+                    TAB_CLASSIFIEDS => classifieds_tab(
+                        ui,
+                        &c,
+                        emoji,
+                        w,
+                        want_names,
+                        &mut self.wanted_images,
+                        &mut actions,
+                        &mut pick_picture,
+                    ),
                     TAB_RL => first_life_tab(
                         ui,
                         &c,
@@ -1015,6 +1030,7 @@ impl ProfileUi {
             if let Some(rights) = w.rights_edit {
                 rights_dialog(ctx, p, w, &name, rights, &mut actions);
             }
+            classifieds::price_dialog(ctx, p, w, &mut actions);
             photo_window(ctx, p, world, pics, images, w);
             close_or_confirm(w, open);
             if !w.open {
@@ -1153,7 +1169,10 @@ struct TabCtx<'a> {
     own: bool,
 }
 
-/// "Save changes?" shown when closing with edits.
+/// "Save changes?" shown when closing with edits. A classified not published
+/// yet cannot be saved here: it is said first that it will be lost
+/// (ProfileUnpublishedClassified), then the other edits are asked about,
+/// where the Legacy Viewer closes over them.
 fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec<ProfileAction>) {
     egui::Frame::new()
         .fill(p.warn.gamma_multiply(0.18))
@@ -1161,6 +1180,10 @@ fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec
         .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if classifieds::unpublished(w) {
+                unpublished_question(ui, p, w);
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(aurora_i18n::tr!("ui-profile-there-are-unsaved-changes"))
@@ -1184,6 +1207,30 @@ fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec
                 });
             });
         });
+}
+
+/// Closing with a classified not published: OK drops it.
+fn unpublished_question(ui: &mut egui::Ui, p: &Palette, w: &mut Window) {
+    ui.add(
+        egui::Label::new(
+            RichText::new(aurora_i18n::tr!("ui-profile-classified-unpublished"))
+                .size(12.0)
+                .color(p.ink),
+        )
+        .wrap(),
+    );
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
+                w.confirm_close = false;
+            }
+            if flat_button(ui, p, aurora_i18n::tr!("common-ok")).clicked() {
+                classifieds::drop_edit(w);
+                w.confirm_close = has_unsaved(w);
+                w.open = w.confirm_close;
+            }
+        });
+    });
 }
 
 /// Some text or pick of the window is edited and not saved.
@@ -1224,18 +1271,12 @@ fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
             actions.push(ProfileAction::Save { target: w.id, data });
         }
     }
-    if let Some((e, base)) = &mut w.classified_edit
-        && e != base
-    {
-        if e.id.is_nil() {
-            // a new classified is paid: its price is asked first
-            // (LLPanelProfileClassified::onSaveClick)
-            w.publish.get_or_insert_with(Publish::default);
-        } else {
-            e.location = None;
-            *base = e.clone();
-            actions.push(ProfileAction::Net(NetCommand::ClassifiedUpdate(Box::new(classified_of(e)))));
-        }
+    if w.classified_edit.as_ref().is_some_and(|(e, base)| e.id.is_nil() && e != base) {
+        // a new classified is paid: its price is asked first
+        // (LLPanelProfileClassified::onSaveClick)
+        w.publish.get_or_insert_with(Publish::default);
+    } else {
+        classifieds::save_edit(w, actions);
     }
     true
 }
@@ -2528,6 +2569,7 @@ fn classifieds_tab(
     want_names: &mut HashSet<Uuid>,
     wanted_images: &mut HashSet<Uuid>,
     actions: &mut Vec<ProfileAction>,
+    pick_picture: &mut Option<(PictureSlot, Uuid)>,
 ) {
     let (p, world, own) = (c.p, c.world, c.own);
     if !w.classifieds_asked {
@@ -2535,9 +2577,9 @@ fn classifieds_tab(
         actions.push(ProfileAction::Net(NetCommand::ClassifiedsRequest(w.id)));
     }
     if own {
+        classifieds::demo(w, world);
         ui.horizontal(|ui| {
-            ui.add_enabled(false, egui::Button::new(aurora_i18n::tr!("ui-profile-new-2")))
-                .on_disabled_hover_text(aurora_i18n::tr!("ui-profile-publish-a-classified-listing-paid-coming-soon"));
+            classifieds::new_button(ui, world, w);
             if ui
                 .add_enabled(w.classified_sel.is_some(), egui::Button::new(aurora_i18n::tr!("common-delete-2")))
                 .clicked()
@@ -2552,7 +2594,7 @@ fn classifieds_tab(
                 );
                 if flat_button(ui, p, aurora_i18n::tr!("common-yes")).clicked() {
                     if let Some(id) = w.classified_sel.take() {
-                        actions.push(ProfileAction::Net(NetCommand::ClassifiedDelete(id)));
+                        classifieds::delete(w, id, actions);
                     }
                     w.confirm_delete = false;
                 }
@@ -2563,7 +2605,7 @@ fn classifieds_tab(
         });
         ui.add_space(4.0);
     }
-    let items = world.profiles.classified_lists.get(&w.id).cloned().unwrap_or_default();
+    let items = classifieds::listed(w, world);
     if items.is_empty() {
         ui.add_space(160.0);
         ui.vertical_centered(|ui| {
@@ -2581,12 +2623,21 @@ fn classifieds_tab(
     }
     let height = ui.available_height() - 12.0;
     ui.horizontal_top(|ui| {
+        let before = w.classified_sel;
         side_list(ui, p, &items, &mut w.classified_sel, height, "classifieds");
+        if w.classified_sel != before {
+            // "Delete…" was asked about the other one
+            w.confirm_delete = false;
+        }
         ui.add_space(6.0);
         ui.vertical(|ui| {
             let Some(sel) = w.classified_sel else {
                 return;
             };
+            if own && w.classified_edit.as_ref().is_some_and(|(e, _)| e.id == sel) {
+                classifieds::form(ui, c, w, height, wanted_images, actions, pick_picture);
+                return;
+            }
             let Some(info) = world.profiles.classifieds.get(&sel) else {
                 w.ask(sel, NetCommand::ClassifiedInfoRequest(sel), actions);
                 loading(ui, p);
@@ -2603,7 +2654,7 @@ fn classifieds_tab(
     });
 }
 
-/// panel_profile_classified.xml (read only).
+/// panel_profile_classified.xml, read; ours is edited in `classifieds::form`.
 #[allow(clippy::too_many_arguments)]
 fn classified_detail(
     ui: &mut egui::Ui,
@@ -2684,8 +2735,7 @@ fn classified_detail(
             actions.push(ProfileAction::ShowOnMap(info.pos_global));
         }
         if c.own {
-            ui.add_enabled(false, egui::Button::new(aurora_i18n::tr!("common-edit")))
-                .on_disabled_hover_text(aurora_i18n::tr!("ui-profile-coming-soon"));
+            classifieds::edit_button(ui, w, info);
         }
     });
 }

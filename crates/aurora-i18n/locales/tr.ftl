@@ -6091,7 +6091,6 @@ ui-options-gifs-rating-relaxed = Serbest
 ui-options-gifs-key = { $service } anahtarı
 ui-options-gifs-key-placeholder = API anahtarı
 build-ui-floaters-preview = Önizleme
-ui-profile-publish-a-classified-listing-paid-coming-soon = Bir ilan yayınla (ücretli): yakında
 ui-inventory-dialogs-purge = Temizle
 ui-inventory-dialogs-purge-selection = Seçimi temizle
 ui-inventory-context-purge-object = Nesneyi temizle
