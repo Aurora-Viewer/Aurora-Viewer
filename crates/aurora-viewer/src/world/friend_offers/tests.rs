@@ -135,7 +135,8 @@ fn waiting_offers_are_kept_for_the_next_login() {
     save(&path, vec![ahead]);
     assert!(load(&path).is_empty());
     // answered: nothing kept, and the file goes
-    let _ = w.answer_teleport_invite(cards(&w)[0], false);
+    let card = cards(&w)[0];
+    let _ = w.answer_teleport_invite(card, false);
     assert!(w.kept_friend_offers().is_empty());
     save(&path, w.kept_friend_offers());
     crate::saves::wait_for(&path, std::time::Duration::from_secs(10));
@@ -173,7 +174,8 @@ fn a_kept_offer_comes_back_at_login() {
     assert_eq!(again.len(), 1);
     assert_eq!((again[0].sent, again[0].received), (sent, sent));
     // answered with its transaction, not the offline capability
-    let out = w.answer_teleport_invite(cards(&w)[0], true);
+    let card = cards(&w)[0];
+    let out = w.answer_teleport_invite(card, true);
     assert!(accepts(&out, 0x10), "{out:?}");
     assert!(w.social.is_friend(&JIN));
     assert!(w.kept_friend_offers().is_empty());
@@ -192,7 +194,8 @@ fn a_server_copy_arriving_first_is_the_kept_offer() {
     offline_offer(&mut w, 0, sent);
     w.record_notification_history();
     assert_eq!(cards(&w).len(), 1);
-    let out = w.answer_teleport_invite(cards(&w)[0], true);
+    let card = cards(&w)[0];
+    let out = w.answer_teleport_invite(card, true);
     assert!(accepts(&out, 0x10), "{out:?}");
 }
 
