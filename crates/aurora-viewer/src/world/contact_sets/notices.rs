@@ -147,13 +147,13 @@ impl ContactSets {
     }
 
     /// getAutoresponseForFriend: among `id`'s sets whose response for
-    /// `mode` is on and not empty, the one of the set with the fewest
+    /// `mode` is on and not blank, the one of the set with the fewest
     /// members (the first by name on a tie, the order of the file's map).
     pub fn response_for(&self, id: &Uuid, mode: ResponseMode) -> Option<&str> {
         let mut best: Option<(usize, &str)> = None;
         for set in self.sets.values().filter(|s| s.friends.contains(id)) {
             let r = set.response(mode);
-            if !r.enabled || r.text.is_empty() {
+            if !r.enabled || crate::world::status::is_blank(&r.text) {
                 continue;
             }
             if best.is_none_or(|(size, _)| set.friends.len() < size) {
@@ -205,8 +205,10 @@ mod tests {
         cs.add_to_set(&[id(1)], "Small", is_friend);
         cs.add_to_set(&[id(1)], "Empty text", is_friend);
         cs.set_response("Big", ResponseMode::Busy, on("Busy, big"));
-        cs.set_response("Empty text", ResponseMode::Busy, on(""));
-        assert_eq!(cs.response_for(&id(1), ResponseMode::Busy), Some("Busy, big"));
+        for blank in ["", " \n"] {
+            cs.set_response("Empty text", ResponseMode::Busy, on(blank));
+            assert_eq!(cs.response_for(&id(1), ResponseMode::Busy), Some("Busy, big"));
+        }
         // a response kept while it is off answers nothing
         cs.set_response(
             "Small",

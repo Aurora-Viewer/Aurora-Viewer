@@ -10879,8 +10879,9 @@ Viewer's upload window.
     (Chat › Notifications), `tip-toast` (Chat › Notifications, the online /
     offline toasts' duration, greyed with Aurora's center) and
     `tip-toast-legacy` (the same with the Legacy toasts for the session: the
-    row on), `keywords`, `gifs` (Chat › Nearby chat › GIFs,
-    its keys explained), `7:voice`, `7:processing`,
+    row on), `keywords`, `auto-replies` (the Do Not Disturb reply's switch
+    over its text), `gifs` (Chat › Nearby chat › GIFs, its keys explained),
+    `7:voice`, `7:processing`,
     `7:indicators` (Sound and voice › Voice), `13:animations` /
     `13:animations-sync` (Aurora › Behaviour, Legacy / Synchronized clock),
     `layout:title-bars` (Layout › Window title bars).

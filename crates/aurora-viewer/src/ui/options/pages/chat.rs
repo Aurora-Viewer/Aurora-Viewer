@@ -1634,6 +1634,14 @@ fn away_and_replies(cx: &mut Cx) {
     }
     cx.group(tr!("ui-options-auto-replies"), |cx| {
         cx.note(tr!("ui-options-enable-these-modes-in-communicate-online-status"));
+        // each switch over the text it sends. An addition of Aurora's: the
+        // reference viewers have no switch for do not disturb. RLVa @sendim
+        // leaves it free, it only sends the locked text or nothing.
+        cx.wide().toggle(
+            tr!("ui-options-reply-in-do-not-disturb"),
+            tr!("ui-options-send-the-text-below-in-do-not-disturb"),
+            &field!(autoresponse.send_dnd),
+        );
         // LLFloaterPreference::refreshEnabledState greys do_not_disturb_response under
         // RLVa @sendim, and only that response.
         cx.greyed(cx.st.rlva_sendim_locked);
@@ -1649,7 +1657,6 @@ fn away_and_replies(cx: &mut Cx) {
             tr!("ui-options-in-auto-respond-to-non-friends-mode"),
             &field!(autoresponse.nonfriends_text),
         );
-        // each switch over the text it sends
         cx.wide().toggle(
             tr!("ui-options-reply-when-away"),
             tr!("ui-options-send-the-text-below-when-i-am-away"),

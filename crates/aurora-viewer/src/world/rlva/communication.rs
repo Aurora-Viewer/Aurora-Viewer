@@ -222,8 +222,9 @@ impl World {
     }
 
     pub(crate) fn rlva_teleport_dnd(&mut self, sender: Uuid) {
-        if self.status.dnd {
-            let text = self.dnd_response_to(&sender);
+        if self.status.dnd
+            && let Some(text) = self.dnd_response_to(&sender)
+        {
             self.auto_im(sender, Uuid::nil(), &text);
         }
     }

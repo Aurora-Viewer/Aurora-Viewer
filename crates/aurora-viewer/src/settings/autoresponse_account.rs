@@ -51,6 +51,7 @@ pub(crate) struct Account {
     reject_teleports: bool,
     reject_group_invites: bool,
     reject_friendship: bool,
+    send_dnd: bool,
     send_away: bool,
     send_muted: bool,
     dont_reject_friends_teleports: bool,
@@ -78,6 +79,7 @@ impl Account {
             reject_teleports: a.reject_teleports,
             reject_group_invites: a.reject_group_invites,
             reject_friendship: a.reject_friendship,
+            send_dnd: a.send_dnd,
             send_away: a.send_away,
             send_muted: a.send_muted,
             dont_reject_friends_teleports: a.dont_reject_friends_teleports,
@@ -98,6 +100,7 @@ impl Account {
         a.reject_teleports = self.reject_teleports;
         a.reject_group_invites = self.reject_group_invites;
         a.reject_friendship = self.reject_friendship;
+        a.send_dnd = self.send_dnd;
         a.send_away = self.send_away;
         a.send_muted = self.send_muted;
         a.dont_reject_friends_teleports = self.dont_reject_friends_teleports;
@@ -111,7 +114,8 @@ impl Account {
         a.reject_friendship_text.clone_from(&self.reject_friendship_text);
     }
 
-    /// The texts, every mode and option back to its default (off).
+    /// The texts, every mode and option back to its default (off, but for
+    /// the do not disturb response, which is sent unless turned off).
     fn texts_only(self) -> Self {
         let off = Account::default();
         Account {
@@ -120,6 +124,7 @@ impl Account {
             reject_teleports: off.reject_teleports,
             reject_group_invites: off.reject_group_invites,
             reject_friendship: off.reject_friendship,
+            send_dnd: off.send_dnd,
             send_away: off.send_away,
             send_muted: off.send_muted,
             dont_reject_friends_teleports: off.dont_reject_friends_teleports,
@@ -304,6 +309,33 @@ mod tests {
         assert_eq!(s.autoresponse.autorespond_text, "Back soon, the store is open");
         s.select_autoresponse_account(alt);
         assert!(!s.autoresponse.autorespond && s.autoresponse.reject_teleports);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The do not disturb response's switch: per account, on for a new
+    /// account and for a file written before the switch existed.
+    #[test]
+    fn the_do_not_disturb_switch_is_kept_per_account_and_starts_on() {
+        let dir = scratch();
+        let (store, alt) = (dir.join("store").join(FILE), dir.join("alt").join(FILE));
+        let mut s = Settings::default();
+        s.select_autoresponse_account(store.clone());
+        assert!(s.autoresponse.send_dnd);
+        s.autoresponse.send_dnd = false;
+        s.autoresponse.dnd_text = "Building, back at noon".into();
+        s.release_autoresponse_account();
+        flush();
+        let mut s = restart(&s);
+        s.select_autoresponse_account(alt);
+        assert!(s.autoresponse.send_dnd, "the store's choice does not reach the alt");
+        s.select_autoresponse_account(store);
+        assert!(!s.autoresponse.send_dnd);
+        assert_eq!(s.autoresponse.dnd_text, "Building, back at noon", "the text is kept while off");
+        let older = dir.join("older.json");
+        std::fs::write(&older, br#"{"send_away": true, "dnd_text": "busy"}"#).unwrap();
+        s.select_autoresponse_account(older);
+        assert!(s.autoresponse.send_dnd && s.autoresponse.send_away);
+        assert_eq!(s.autoresponse.dnd_text, "busy");
         std::fs::remove_dir_all(dir).ok();
     }
 

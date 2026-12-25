@@ -370,6 +370,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "keywords" => row(Page::Chat, 2, tr!("ui-options-keywords-on")),
         "spelling" => row(Page::Chat, 6, tr!("ui-options-spelling-on")),
         "auto-replace" => row(Page::Chat, 6, tr!("ui-options-auto-replace-on")),
+        "auto-replies" => row(Page::Chat, 4, tr!("ui-options-reply-in-do-not-disturb")),
         "gifs" => row(Page::Chat, 0, tr!("ui-options-gifs-show")),
         // the conversation options (AURORA_DEMO_CONV_OPTIONS)
         "conversation-options" => row(Page::Chat, 0, tr!("ui-options-im-tab-order")),

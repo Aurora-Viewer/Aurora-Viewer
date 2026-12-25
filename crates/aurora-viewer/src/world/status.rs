@@ -96,6 +96,10 @@ pub struct AutoResponse {
     pub ignore_adhoc: bool,
     pub report_ignored_adhoc: bool,
     pub adhoc_from_friends: bool,
+    /// Do not disturb answers with its text (on). None of the reference
+    /// viewers has this switch: there, the text has to be deleted, and typed
+    /// again later.
+    pub send_dnd: bool,
     pub dnd_text: String,
     pub autorespond_text: String,
     pub nonfriends_text: String,
@@ -121,6 +125,14 @@ pub struct AutoResponse {
     pub friends_only: bool,
 }
 
+/// A response text with nothing to say: it is never sent. Firestorm's
+/// LLIMProcessing::sendAutoresponseTextForAvatar (indra/newview/
+/// llimprocessing.cpp) stops at an empty text for the modes; here it holds for
+/// every automatic response, and for spaces alone.
+pub(super) fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
 impl Default for AutoResponse {
     fn default() -> Self {
         // The Legacy Viewer's defaults (strings.xml) without their [APP_NAME]: a
@@ -135,6 +147,7 @@ impl Default for AutoResponse {
             ignore_adhoc: false,
             report_ignored_adhoc: false,
             adhoc_from_friends: false,
+            send_dnd: true,
             dnd_text: aurora_i18n::tr!("world-status-this-resident-has-enabled-do-not-disturb-and-will").into(),
             autorespond_text: aurora_i18n::tr!("world-status-auto-reply-mode").into(),
             nonfriends_text: aurora_i18n::tr!("world-status-auto-reply-mode").into(),
@@ -387,11 +400,12 @@ impl Status {
 
     /// Some automatic response mode is on (getAutoresponseTextForAvatar):
     /// its global text, and the mode a contact set may answer with its own
-    /// (none for the away response).
+    /// (none for the away response). Do not disturb with its response off
+    /// answers nothing: no other mode steps in.
     fn response_for(&self, friend: bool) -> Option<(Option<ResponseMode>, &str)> {
         let c = &self.cfg;
         if self.dnd {
-            Some((Some(ResponseMode::Busy), &c.dnd_text))
+            c.send_dnd.then_some((Some(ResponseMode::Busy), c.dnd_text.as_str()))
         } else if c.autorespond_nonfriends && !friend {
             Some((Some(ResponseMode::NonFriends), &c.nonfriends_text))
         } else if c.autorespond {
@@ -411,7 +425,8 @@ impl World {
 
     /// The automatic response `from` gets, if any: the text of their
     /// smallest contact set that has its own for the mode, else the global
-    /// one (getAutoresponseTextForAvatar, getAutoresponseForFriend).
+    /// one (getAutoresponseTextForAvatar, getAutoresponseForFriend). None
+    /// when that text is blank.
     ///
     /// RLVa @sendim changes none of it: LLIMProcessing::
     /// getAutoresponseTextForAvatar (indra/newview/llimprocessing.cpp) and
@@ -424,20 +439,28 @@ impl World {
     pub(super) fn response_to(&self, from: &Uuid) -> Option<String> {
         let (mode, text) = self.status.response_for(self.is_friend(from))?;
         let own = mode.and_then(|m| self.contact_sets.response_for(from, m));
-        Some(own.unwrap_or(text).to_owned())
+        Some(own.unwrap_or(text)).filter(|t| !is_blank(t)).map(str::to_owned)
     }
 
     /// The do not disturb response `from` gets (send_do_not_disturb_message,
     /// indra/newview/llviewermessage.cpp, asks getAutoresponseTextForAvatar
-    /// in the BUSY mode only): their set's own text under @sendim too.
-    pub(super) fn dnd_response_to(&self, from: &Uuid) -> String {
-        self.contact_sets
-            .response_for(from, ResponseMode::Busy)
-            .unwrap_or(&self.status.cfg.dnd_text)
-            .to_owned()
+    /// in the BUSY mode only): their set's own text under @sendim too. None
+    /// when the response is off or blank.
+    pub(super) fn dnd_response_to(&self, from: &Uuid) -> Option<String> {
+        if !self.status.cfg.send_dnd {
+            return None;
+        }
+        let own = self.contact_sets.response_for(from, ResponseMode::Busy);
+        Some(own.unwrap_or(&self.status.cfg.dnd_text))
+            .filter(|t| !is_blank(t))
+            .map(str::to_owned)
     }
 
+    /// Sends an automatic response; a blank one is not sent.
     pub(super) fn auto_im(&mut self, to: Uuid, session: Uuid, text: &str) {
+        if is_blank(text) {
+            return;
+        }
         self.groups.out.push(NetCommand::SendImDialog {
             to,
             dialog: AUTO_RESPONSE,
@@ -549,8 +572,10 @@ impl World {
         if self.status.cfg.send_muted {
             let t = self.status.cfg.muted_text.clone();
             self.auto_im(im.from_agent_id, im.session_id, &t);
-        } else if self.status.dnd && !self.social.has_session(&im.from_agent_id) {
-            let t = self.dnd_response_to(&im.from_agent_id);
+        } else if self.status.dnd
+            && !self.social.has_session(&im.from_agent_id)
+            && let Some(t) = self.dnd_response_to(&im.from_agent_id)
+        {
             self.auto_im(im.from_agent_id, im.session_id, &t);
         }
     }
@@ -886,6 +911,126 @@ mod tests {
         assert_eq!(s.response_for(true), Some((None, s.cfg.away_text.as_str())));
         s.dnd = true;
         assert_eq!(s.response_for(true), Some((Some(ResponseMode::Busy), s.cfg.dnd_text.as_str())));
+        // its response off: no other mode answers in its place
+        s.cfg.autorespond = true;
+        s.cfg.send_dnd = false;
+        assert_eq!((s.response_for(true), s.response_for(false)), (None, None));
+        s.dnd = false;
+        assert!(s.response_for(true).is_some(), "the switch is do not disturb's alone");
+    }
+
+    fn incoming(dialog: u8, from: Uuid) -> InstantMessage {
+        InstantMessage {
+            from_agent_id: from,
+            from_name: "Tess Touch".into(),
+            to_agent_id: Uuid::from_u128(1),
+            dialog,
+            session_id: Uuid::from_u128(5),
+            message: "hello".into(),
+            offline: false,
+            from_group: false,
+            binary_bucket: Vec::new(),
+            timestamp: 0,
+        }
+    }
+
+    /// The automatic responses queued since the last call.
+    fn replies(world: &mut World) -> Vec<String> {
+        world
+            .groups
+            .take_commands()
+            .into_iter()
+            .filter_map(|c| match c {
+                NetCommand::SendImDialog {
+                    dialog: AUTO_RESPONSE,
+                    message,
+                    ..
+                } => Some(message),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_blank_response_is_never_sent() {
+        let tess = Uuid::from_u128(7);
+        type Setup = fn(&mut World, &str);
+        let modes: [Setup; 4] = [
+            |w, t| {
+                w.status.dnd = true;
+                w.status.cfg.dnd_text = t.into();
+            },
+            |w, t| {
+                w.status.cfg.autorespond = true;
+                w.status.cfg.autorespond_text = t.into();
+            },
+            |w, t| {
+                w.status.cfg.autorespond_nonfriends = true;
+                w.status.cfg.nonfriends_text = t.into();
+            },
+            |w, t| {
+                w.status.away = true;
+                w.status.cfg.send_away = true;
+                w.status.cfg.away_text = t.into();
+            },
+        ];
+        for (i, setup) in modes.into_iter().enumerate() {
+            for (text, sent) in [("Later", 1), ("", 0), (" \n ", 0)] {
+                let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+                world.agent_id = Uuid::from_u128(1);
+                setup(&mut world, text);
+                world.on_im(incoming(0, tess));
+                assert_eq!(replies(&mut world).len(), sent, "mode {i}, {text:?}");
+                let lines = &world.social.ims.iter().find(|s| s.other == tess).expect("her conversation").lines;
+                assert_eq!(lines.len(), 1 + sent, "no line for a reply not sent: mode {i}, {text:?}");
+            }
+        }
+    }
+
+    /// The offers are still refused, and a blocked resident still ignored,
+    /// when the text that says so is blank.
+    #[test]
+    fn a_blank_text_still_refuses_the_offers() {
+        let tess = Uuid::from_u128(7);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        let c = &mut world.status.cfg;
+        c.reject_teleports = true;
+        c.reject_friendship = true;
+        c.send_muted = true;
+        for blank in [false, true] {
+            if blank {
+                let c = &mut world.status.cfg;
+                for text in [&mut c.reject_teleports_text, &mut c.reject_friendship_text, &mut c.muted_text] {
+                    text.clear();
+                }
+            }
+            for dialog in [d::LURE_USER, d::TELEPORT_REQUEST, d::FRIENDSHIP_OFFERED] {
+                assert!(world.on_status_im(&incoming(dialog, tess)), "refused: {dialog}, {blank}");
+                assert_eq!(replies(&mut world).is_empty(), blank, "{dialog}");
+            }
+            world.answer_blocked_im(&incoming(0, tess));
+            assert_eq!(replies(&mut world).is_empty(), blank, "blocked");
+        }
+    }
+
+    #[test]
+    fn do_not_disturb_answers_nobody_with_its_response_off() {
+        let tess = Uuid::from_u128(7);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        world.status.dnd = true;
+        for on in [true, false] {
+            world.status.cfg.send_dnd = on;
+            world.on_status_im(&incoming(d::LURE_USER, tess));
+            world.answer_blocked_im(&incoming(0, tess));
+            world.calling_card_declined(tess);
+            world.rlva_teleport_dnd(tess);
+            assert_eq!(replies(&mut world).len(), if on { 4 } else { 0 });
+        }
+        assert!(!world.status.cfg.dnd_text.is_empty(), "the text is kept");
+        world.on_im(incoming(0, tess));
+        assert!(replies(&mut world).is_empty());
     }
 
     /// getAutoresponseTextForAvatar: a member of a set with its own text for
@@ -923,8 +1068,8 @@ mod tests {
         assert_eq!(world.response_to(&member).as_deref(), Some("Hello, close"));
         world.status.dnd = true;
         assert_eq!(world.response_to(&member).as_deref(), Some("Busy, close"));
-        assert_eq!(world.dnd_response_to(&member), "Busy, close");
-        assert_eq!(world.dnd_response_to(&other), world.status.cfg.dnd_text);
+        assert_eq!(world.dnd_response_to(&member).as_deref(), Some("Busy, close"));
+        assert_eq!(world.dnd_response_to(&other), Some(world.status.cfg.dnd_text.clone()));
         world.rlva.configure(true);
         world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
             from_name: "Controller".into(),
@@ -937,9 +1082,20 @@ mod tests {
             message: "@sendim=n".into(),
         }));
         assert!(world.rlva.has("sendim"));
-        assert_eq!(world.dnd_response_to(&member), "Busy, close");
-        assert_eq!(world.dnd_response_to(&other), world.status.cfg.dnd_text);
+        assert_eq!(world.dnd_response_to(&member).as_deref(), Some("Busy, close"));
+        assert_eq!(world.dnd_response_to(&other), Some(world.status.cfg.dnd_text.clone()));
         assert_eq!(world.response_to(&member).as_deref(), Some("Busy, close"));
+        // the switch covers the sets' own texts, under @sendim too
+        world.status.cfg.send_dnd = false;
+        for id in [&member, &other] {
+            assert_eq!((world.dnd_response_to(id), world.response_to(id)), (None, None));
+        }
+        world.status.cfg.send_dnd = true;
+        // a blank global text silences it for who has no text of their own
+        let text = std::mem::take(&mut world.status.cfg.dnd_text);
+        assert_eq!((world.dnd_response_to(&other), world.response_to(&other)), (None, None));
+        assert_eq!(world.dnd_response_to(&member).as_deref(), Some("Busy, close"));
+        world.status.cfg.dnd_text = text;
         world.status.dnd = false;
         assert_eq!(world.response_to(&member).as_deref(), Some("Hello, close"));
         world.status.cfg.autorespond_nonfriends = false;
