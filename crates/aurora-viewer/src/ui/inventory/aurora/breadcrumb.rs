@@ -515,8 +515,12 @@ fn completions_under(
     display_name: impl Fn(&Inventory, Uuid) -> String,
 ) -> Vec<Completion> {
     let (head, tail) = split_last(rest);
-    let parents = resolve_from(inv, at, head.trim(), &display_name).map(|matched| matched.folder);
-    listed(inv, base, parents.into_iter().collect(), tail, display_name)
+    // every folder the typed part names below `at`, as at the root
+    let parents = resolve_from_all(inv, at, head.trim(), &display_name, MAX_PARENTS)
+        .into_iter()
+        .map(|matched| matched.folder)
+        .collect();
+    listed(inv, base, parents, tail, display_name)
 }
 
 fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Vec<Completion> {
@@ -529,14 +533,21 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
         .then(|| top_suffix(inv, base, head, &display_name))
         .flatten();
     let parents = if let Some(after) = scoped_prefix {
-        let explicit = resolve_from(inv, base, after, &display_name).map(|matched| matched.folder);
-        let relative = resolve_from(inv, base, head, &display_name).map(|matched| matched.folder);
+        // every folder each reading names, not only its first
+        let explicit = resolve_from_all(inv, base, after, &display_name, MAX_PARENTS);
+        let relative = resolve_from_all(inv, base, head, &display_name, MAX_PARENTS);
         let order = if prefers_relative_path(inv, base, head) {
             [relative, explicit]
         } else {
             [explicit, relative]
         };
-        order.into_iter().flatten().collect()
+        let mut parents: Vec<Uuid> = Vec::new();
+        for matched in order.into_iter().flatten() {
+            if !parents.contains(&matched.folder) && parents.len() < MAX_PARENTS {
+                parents.push(matched.folder);
+            }
+        }
+        parents
     } else {
         // a name can lead to several folders (a resident `Habits` and the
         // system folder shown as `Habits`): Enter's choice first
@@ -1559,6 +1570,25 @@ mod tests {
         for id in [Uuid::from_u128(3), Uuid::from_u128(4), second, third] {
             assert!(ids.contains(&id), "{id} in {ids:?}");
         }
+    }
+
+    #[test]
+    fn scoped_and_tab_anchored_completions_list_the_children_of_every_matching_parent() {
+        let (mut inv, root) = tree();
+        let clothing = Uuid::from_u128(2);
+        inv.folders.get_mut(&clothing).unwrap().info.type_default = 5;
+        // two folders the same typed name leads to, inside Clothing
+        folder(&mut inv, 30, 2, "Sub");
+        folder(&mut inv, 31, 2, "SUB");
+        let alpha = folder(&mut inv, 32, 30, "Alpha");
+        let avocado = folder(&mut inv, 33, 31, "Avocado");
+        let ids = |rows: Vec<Completion>| rows.into_iter().map(|row| row.id).collect::<Vec<_>>();
+        // a window whose top is Clothing, with its shown name leading the path
+        let scoped = ids(completions_with(&inv, clothing, "Habits/Sub/A", french_name));
+        assert!(scoped.contains(&alpha) && scoped.contains(&avocado), "{scoped:?}");
+        // the text typed after a Tab that chose Clothing
+        let under = ids(completions_under(&inv, root, clothing, "Sub/A", french_name));
+        assert!(under.contains(&alpha) && under.contains(&avocado), "{under:?}");
     }
 
     #[test]
