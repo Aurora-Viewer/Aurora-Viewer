@@ -5,10 +5,13 @@
 
 mod instruments;
 mod paint;
+mod weather;
+
+pub use weather::{demo_size as weather_demo_size, show as show_weather};
 
 use super::{menu, widgets};
 use crate::theme::Palette;
-use crate::vehicle_hud::{Action, Laps, Mode, Prefs, Reading, SpeedUnit, Widget};
+use crate::vehicle_hud::{Action, Laps, Mode, Prefs, Reading, SeaState, SpeedUnit, Widget};
 use egui::{Rect, Sense, Vec2, pos2};
 use std::time::Instant;
 
@@ -78,6 +81,7 @@ fn widget_label(mode: Mode, widget: Widget) -> &'static str {
     match widget {
         Widget::Speed => aurora_i18n::tr!("vehicle-speed"),
         Widget::Wind => aurora_i18n::tr!("vehicle-wind"),
+        Widget::Sea => aurora_i18n::tr!("vehicle-sea"),
         Widget::Depth => aurora_i18n::tr!("vehicle-depth"),
         Widget::Attitude if mode == Mode::Boating => aurora_i18n::tr!("vehicle-heel"),
         Widget::Attitude => aurora_i18n::tr!("vehicle-horizon"),
@@ -93,6 +97,7 @@ fn widget_icon(widget: Widget) -> &'static str {
     match widget {
         Widget::Speed => "gauge-filled",
         Widget::Wind => "wind",
+        Widget::Sea => "ripple",
         Widget::Depth => "droplet-filled",
         Widget::Attitude => "plane-tilt-filled",
         Widget::Altitude => "mountain-filled",
@@ -100,6 +105,20 @@ fn widget_icon(widget: Widget) -> &'static str {
         Widget::Drift => "steering-wheel-filled",
         Widget::Navigation => "compass-filled",
         Widget::Radar => "radar-filled",
+    }
+}
+
+fn sea_state_label(state: SeaState) -> &'static str {
+    match state {
+        SeaState::Calm => aurora_i18n::tr!("vehicle-sea-calm"),
+        SeaState::Smooth => aurora_i18n::tr!("vehicle-sea-smooth"),
+        SeaState::Slight => aurora_i18n::tr!("vehicle-sea-slight"),
+        SeaState::Moderate => aurora_i18n::tr!("vehicle-sea-moderate"),
+        SeaState::Rough => aurora_i18n::tr!("vehicle-sea-rough"),
+        SeaState::VeryRough => aurora_i18n::tr!("vehicle-sea-very-rough"),
+        SeaState::High => aurora_i18n::tr!("vehicle-sea-high"),
+        SeaState::VeryHigh => aurora_i18n::tr!("vehicle-sea-very-high"),
+        SeaState::Phenomenal => aurora_i18n::tr!("vehicle-sea-phenomenal"),
     }
 }
 
@@ -146,6 +165,11 @@ pub fn submenu(ui: &mut egui::Ui, p: &Palette, prefs: &Prefs) -> Option<Action> 
                     }
                 }
             });
+        }
+        menu::separator(ui, p);
+        // Aurora Weather's tile: with any mode, or none
+        if menu::command(ui, p, "vehicle-weather").check("umbrella-filled", aurora_i18n::tr!("vehicle-weather-tile"), prefs.weather, true) {
+            action = Some(Action::Weather);
         }
         menu::separator(ui, p);
         if menu::command(ui, p, "vehicle-calibrate").item("navigation-filled", aurora_i18n::tr!("vehicle-calibrate")) {
@@ -229,7 +253,7 @@ fn tile(ui: &mut egui::Ui, p: &Palette, view: &View, widget: Widget) -> Option<A
     menu::context_menu(&response, p, |ui| {
         if matches!(
             widget,
-            Widget::Attitude | Widget::Wind | Widget::Drift | Widget::Navigation | Widget::Radar
+            Widget::Attitude | Widget::Wind | Widget::Sea | Widget::Drift | Widget::Navigation | Widget::Radar
         ) && menu::item(ui, p, "navigation-filled", aurora_i18n::tr!("vehicle-calibrate"))
         {
             action = Some(Action::Calibrate);

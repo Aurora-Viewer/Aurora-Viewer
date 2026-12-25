@@ -219,6 +219,7 @@ fn status(classic: bool) -> StatusInfo<'static> {
         recent: Vec::new(),
         favorites: Box::leak(Box::default()),
         system_island: Default::default(),
+        weather: None,
         net_stats: false,
         perf: Box::leak(Box::default()),
         net_loss: 0.0,

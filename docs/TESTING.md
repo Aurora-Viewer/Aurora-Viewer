@@ -1433,6 +1433,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_DIRECTOR_FILM=<file>` | The Director's recording writes its raw frames to that file, with no encoder (see Details) |
 | `AURORA_DIRECTOR_FFMPEG=pack` | The Director looks for no ffmpeg but the project's pack, to try its download on a computer that has ffmpeg (see Details) |
 | `AURORA_DEMO_VEHICLE=boating\|flying\|driving[,live]` | The vehicle instruments of that mode, on made-up figures or on the demo's world (see Details) |
+| `AURORA_DEMO_WEATHER_TILE=small\|wide\|large` | The weather tile at that size, and the top bar's weather readout, for this launch |
 | `AURORA_DEMO_SECOND_CAMERA=face\|body\|back[,w,h]` | The second camera's window open on that framing, at that size (see Details) |
 | `AURORA_DEMO_CROSSHAIR=dot\|cross\|circle\|legacy\|off\|image:<file>` | The mouselook crosshair in that shape for the session (see Details) |
 | `AURORA_DEMO_MOUSELOOK_COMBAT=1` | Mouselook combat aids and target markers on for the session (see Details) |
@@ -1497,7 +1498,19 @@ when unfocused") is ignored during a screenshot.
   from 4 s to 16 s. Look for tiles that do not overlap, each moved by a
   drag, resized by its edges and hidden by its right-click menu; figures
   inside their tile; red for shallow water, the land ahead and a collision
-  course.
+  course. Boating's Sea instrument shows a moderate sea, the swell from the
+  west-south-west and the wind rising.
+- **`AURORA_DEMO_WEATHER_TILE=small|wide|large`**: the weather tile (wolf
+  menu › Vehicles › Weather tile) over the plaza, 172 px square, 480 by
+  172 or 480 by 400 the first time, and the weather readout in the top
+  bar's system island; the saved choices are not changed. With
+  `AURORA_DEMO_WEATHER_WINDOW=auto` (the auto weather on) the tile has the
+  temperature, the chance of rain within the hour on its arc and Aurora's
+  day; wide, the graph of the 12 hours ahead (the rain when some comes);
+  large, the weather days under it. Without it, the sky drawn, larger, and
+  how to get a forecast. Look for figures inside the tile at every size,
+  and the readout's tooltip (the next three hours) and click (Aurora
+  Weather).
 - **`AURORA_DEMO_SECOND_CAMERA=face|body|back`**: at frame 300, the second
   camera's window (View › Second camera) opens on that framing, the main
   camera staying behind our avatar (`second camera demo: Face` in the log,
@@ -5611,7 +5624,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_ENV_SELECT=<mode>` | Environment picker |
 | `AURORA_DEMO_ENV_EDITOR=<mode>` | Sky, water and day cycle editors |
 | `AURORA_DEMO_ENV_KEYS=u\|y\|n\|x\|j[:hdr][:<frame>]` | World › Environment shortcut pressed (Ctrl+Shift + the letter); `hdr`: the presets' skies lit by the reflection probes |
-| `AURORA_DEMO_WEATHER_WINDOW=rain\|snow\|night` | Aurora Weather window open on a weather of its own |
+| `AURORA_DEMO_WEATHER_WINDOW=rain\|snow\|night\|auto` | Aurora Weather window open on a weather of its own |
 | `AURORA_DEMO_DOF=<f>:<m>[:debug]` | Depth of field at this aperture and focus distance |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
@@ -5645,6 +5658,9 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_FOG_TIER=height\|volumetric\|lights` | How the fog is drawn until the Aurora Weather window is used |
 | `AURORA_FOG_COLOUR=sky\|<r>,<g>,<b>` | The fog's colour (the sky's light, or its own in sRGB 0..1) until the Aurora Weather window is used |
 | `AURORA_WEATHER_PRESET=<name>` | An Aurora Weather preset (colour, fall, fog, wind) until the window is used |
+| `AURORA_AUTO_WEATHER=1` | "Let Aurora decide" on (with the weather) until the Aurora Weather window is used |
+| `AURORA_AUTO_WEATHER_AT=<unix s>[:<speed>]` | The auto weather's clock starts at that time and runs that many times as fast |
+| `AURORA_AUTO_CLIMATE=plain\|snowy\|coast\|island\|desert\|high` | That climate for every region, in place of the one measured |
 | `AURORA_DEBRIS=<kind>[,stream]` | Aurora Weather's debris (leaves, sand, paper, embers or dust motes) on until the window is used |
 | `AURORA_DEBRIS_PICTURES=<file>[;<file>…]` | Image files as the debris leaves' and paper's pictures until the window is used |
 | `AURORA_DEMO_TUMBLEWEEDS=1` | Aurora Weather's tumbleweeds start in view, 10 m ahead (demo only) |
@@ -5669,6 +5685,22 @@ both open states and the selection count. Capture at frame 620.
   soon as the avatar turns back (the trees keep the Second Life viewer's
   thresholds, without that margin); with `AURORA_LOD_FADE=0` they pop at
   once, as in Firestorm.
+- **Auto weather (`AURORA_AUTO_WEATHER`, `AURORA_AUTO_WEATHER_AT`,
+  `AURORA_AUTO_CLIMATE`)**: the Aurora Weather window's "Let Aurora decide"
+  card (`weather/auto`). `AURORA_AUTO_WEATHER=1` turns it on with the
+  weather's main switch until the window is used. `AURORA_AUTO_WEATHER_AT`
+  sets its clock, for example `1798761600:120` (1 January 2027 at 00:00
+  UTC, a weather day of 4 hours in 2 minutes): the clouds gather and darken
+  before each rain, the rain gets heavier and eases, days without rain come
+  in spells; the model's sun is the sky day's, sped up with it (the sky
+  drawn keeps its own clock). The Forecast card under the Auto card shows
+  the 12 hours and 6 weather days (4 hours each) ahead. `AURORA_AUTO_CLIMATE` replaces the
+  climate measured from the region's ground (the demo's is plain): `snowy`
+  snows in any season and lays the snow on arrival, `coast` and `island`
+  rain less and bring sea fog in the cool season, `desert` hardly rains and
+  never fogs, `high` is colder. The log says each region's climate
+  (`auto weather: the region's climate`) and when a snowy place's snow is
+  laid.
 - **Fog (`AURORA_FOG`, `AURORA_FOG_TIER`, `AURORA_DEMO_FOG`)**: the Fog card
   of the Aurora Weather window, for this viewer only. `AURORA_FOG=<0..1>`
   turns it on at that thickness, `AURORA_FOG_TIER` chooses height fog, the
@@ -6582,7 +6614,7 @@ both open states and the selection count. Capture at frame 620.
   not how dark a real night is: the stale ambient light itself (a dark,
   shadowed look for up to two seconds after a real night sky gives way to
   a day sky) is checked on the grid.
-- **`AURORA_DEMO_WEATHER_WINDOW=rain|snow|night`**: the Aurora Weather
+- **`AURORA_DEMO_WEATHER_WINDOW=rain|snow|night|auto`**: the Aurora Weather
   window opens at the start (`demo_env.rs`, `ui/weather_window.rs`) on a
   weather it sets as the window does (the weather variables no longer
   apply): `rain` a thunderstorm with puddles and a west wind (the summary
@@ -6590,7 +6622,10 @@ both open states and the selection count. Capture at frame 620.
   lights chips), `snow` a snowfall that settles, with footprints (the
   ground card lists the snow's rows, the thunder card is greyed), `night`
   a clear sky with green northern lights (their preview shows the curtain
-  a little east of north). Click or drag on the wind's compass: the dot
+  a little east of north), `auto` the Let Aurora decide card on (the day
+  and the place in words, the Precipitation, Thunder, Wind and Fog cards
+  greyed with Aurora's weather in them; with `AURORA_AUTO_WEATHER_AT` and
+  `AURORA_AUTO_CLIMATE` for a chosen moment and place). Click or drag on the wind's compass: the dot
   goes where the pointer is, the arrow the other way, and "Wind from"
   follows in steps of 5°. Its switches are on (Precipitation off in
   `night`): turn the main switch on the summary's right off and every card

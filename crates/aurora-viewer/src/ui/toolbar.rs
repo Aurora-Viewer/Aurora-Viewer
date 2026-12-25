@@ -332,6 +332,39 @@ impl ToolbarSettings {
         !removed.is_empty()
     }
 
+    /// `command` beside `after` (on whatever bar holds it; at the end of the
+    /// top one without it), unless a bar or a drawer already holds it: a
+    /// control added since the layout was made (the weather readout,
+    /// shown from the clock's menu). Whether it was placed.
+    pub fn place_beside(&mut self, command: &str, after: &str) -> bool {
+        let Some(c) = catalogue::find(command) else {
+            return false;
+        };
+        let held = |list: &[ToolButton]| list.iter().any(|button| button.command == command);
+        if [&self.top, &self.left, &self.right].into_iter().any(|list| held(list))
+            || self.buttons.as_deref().is_some_and(held)
+            || self.drawers.values().any(|drawer| held(&drawer.buttons))
+        {
+            return false;
+        }
+        let button = ToolButton {
+            command: c.id.into(),
+            icon: c.icon.into(),
+            tooltip: String::new(),
+        };
+        for list in [&mut self.top, &mut self.left, &mut self.right]
+            .into_iter()
+            .chain(self.buttons.iter_mut())
+        {
+            if let Some(at) = list.iter().position(|b| b.command == after) {
+                list.insert(at + 1, button);
+                return true;
+            }
+        }
+        self.top.push(button);
+        true
+    }
+
     pub fn compose_top(&mut self) -> bool {
         if self.composed {
             return self.split_chrome_blocks();

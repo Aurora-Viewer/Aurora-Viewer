@@ -738,6 +738,25 @@ pub(crate) fn hour_text(h: i64, m: i64, secs: &str, twelve: bool) -> String {
     }
 }
 
+/// A whole hour, short, for a graph's axis: "4 PM" in 12 hours (the
+/// language's marker in its place), "16:00" in 24.
+pub(crate) fn hour_short(h: i64, twelve: bool) -> String {
+    if twelve {
+        let marker = if h < 12 {
+            aurora_i18n::tr!("ui-bars-clock-am")
+        } else {
+            aurora_i18n::tr!("ui-bars-clock-pm")
+        };
+        let h12 = match h % 12 {
+            0 => 12,
+            h => h,
+        };
+        aurora_i18n::tr!("ui-bars-clock-twelve-hours", time = h12.to_string(), marker = marker)
+    } else {
+        format!("{h:02}:00")
+    }
+}
+
 /// The time of `unix` as the clock writes it (its zone, 12 or 24 hours),
 /// without seconds nor zone: when the session's places were reached.
 pub(crate) fn time_of(s: SystemIsland, unix: i64) -> String {

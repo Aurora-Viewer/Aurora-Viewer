@@ -328,6 +328,17 @@ pub struct IslandsLook {
     pub rights_text: bool,
 }
 
+/// The bars' weather readout (Aurora Weather's glance,
+/// `weather_window::glance`): the sky's icon, the temperature (or the sky's
+/// name without the auto weather) and the next hours in its tooltip; a
+/// click opens the Aurora Weather window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BarWeather {
+    pub icon: &'static str,
+    pub text: String,
+    pub tip: String,
+}
+
 pub struct StatusInfo<'a> {
     pub location_hidden: bool,
     pub show_bug_report: bool,
@@ -458,6 +469,8 @@ pub struct StatusInfo<'a> {
     /// What the system island shows, the traffic indicator, the
     /// network's samples and the share of packets lost last second.
     pub system_island: crate::settings::SystemIsland,
+    /// The weather readout, while `system_island.weather` shows it.
+    pub weather: Option<BarWeather>,
     pub net_stats: bool,
     pub perf: &'a super::perf::PerfData,
     pub net_loss: f32,
@@ -1692,6 +1705,15 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             // lights the scene, so @setenv holds it like the rest
             if menu::command(ui, p, "ui-bars-aurora-weather").item_if("umbrella-filled", aurora_i18n::tr!("ui-bars-aurora-weather"), free) {
                 *action = BarAction::AuroraWeather;
+            }
+            // its glance as a tile over the world (also under Vehicles)
+            if menu::command(ui, p, "ui-bars-weather-tile").check(
+                "umbrella-filled",
+                aurora_i18n::tr!("vehicle-weather-tile"),
+                st.vehicle_hud.weather,
+                true,
+            ) {
+                *action = BarAction::VehicleHud(crate::vehicle_hud::Action::Weather);
             }
             // Firestorm's Phototools "New preset" buttons (World.EnvPreset)
             menu::separator(ui, p);
@@ -2995,6 +3017,23 @@ pub fn top_bars(
                     }
                     steady_label(ui, "ping", islands::ping_text(st.ping_ms), p.muted, egui::Sense::hover())
                         .on_hover_text(aurora_i18n::tr!("ui-bars-region-latency"));
+                    if st.system_island.weather
+                        && let Some(w) = &st.weather
+                    {
+                        let weather = steady_label(ui, "weather", w.text.clone(), p.muted, egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(w.tip.clone());
+                        if weather.clicked() {
+                            action = BarAction::AuroraWeather;
+                        }
+                        // its switch, as the islands' clock menu has it
+                        menu::context_menu(&weather, p, |ui| {
+                            let s = st.system_island;
+                            if menu::check(ui, p, "umbrella-filled", aurora_i18n::tr!("ui-bars-show-weather"), true, true) {
+                                action = BarAction::SystemIsland(crate::settings::SystemIsland { weather: !s.weather, ..s });
+                            }
+                        });
+                    }
                     // a left click switches SLT and local time
                     let island = st.system_island;
                     let clock = steady_label(ui, "clock", clock::text(island), p.muted, egui::Sense::click())

@@ -233,6 +233,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "sun-moon",
 
     "swimming",
+    "temperature-fahrenheit",
     "terminal-2",
     "text-size",
     "timeline",

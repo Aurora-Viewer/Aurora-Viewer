@@ -53,6 +53,7 @@ pub const COMMANDS: &[Command] = commands![
     "bar_status", "user-filled", "toolbar-block-status", true;
     "bar_balance", "coin-filled", "toolbar-block-balance", true;
     "bar_clock", "clock-filled", "toolbar-block-clock", true;
+    "bar_weather", "umbrella-filled", "toolbar-block-weather", true;
     "bar_ping", "antenna-bars-5", "toolbar-block-ping", true;
     "bar_fps", "gauge-filled", "toolbar-block-fps", true;
     "bar_network", "arrows-down-up", "toolbar-block-network", true;
