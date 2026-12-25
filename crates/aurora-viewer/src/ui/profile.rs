@@ -250,8 +250,9 @@ struct Window {
     asked: HashSet<Uuid>,
     /// "Delete…" waiting for a yes.
     confirm_delete: bool,
-    /// Rights we grant this friend, being edited (LLFloaterProfilePermissions).
-    rights_edit: Option<i32>,
+    /// Rights we grant this friend, being edited (LLFloaterProfilePermissions):
+    /// what the friend had when the boxes were filled, and the boxes.
+    rights_edit: Option<(i32, i32)>,
     /// Height under "Info" in the "Second Life" tab (previous frame).
     bottom_h: f32,
     /// Our own profile edited in place (the Aurora window).
@@ -1012,13 +1013,15 @@ impl ProfileUi {
             if shown.is_some() && !own {
                 give_drop(ctx, p, &win_id, &name, w.id, &mut actions);
             }
-            if let Some(edited) = w.rights_edit {
-                // (closes when they are no longer a friend, as fillRightsData)
-                w.rights_edit = world
-                    .social
-                    .friends
-                    .get(&w.id)
-                    .and_then(|friend| rights_dialog(ctx, p, w.id, &name, friend.rights_given, edited, &mut actions));
+            if let Some((filled, edited)) = w.rights_edit {
+                // fillRightsData: the boxes are filled again when the rights
+                // change elsewhere, and the window closes when they are no
+                // longer a friend
+                w.rights_edit = world.social.friends.get(&w.id).and_then(|friend| {
+                    let given = friend.rights_given;
+                    let edited = if given == filled { edited } else { given };
+                    rights_dialog(ctx, p, w.id, &name, given, edited, &mut actions).map(|edited| (given, edited))
+                });
             }
             photo_window(ctx, p, world, pics, images, w);
             close_or_confirm(w, open);
@@ -1547,7 +1550,7 @@ fn second_life_tab(
                 aurora_i18n::tr!("ui-profile-modify-delete-or-take-my-objects"),
             );
             if clicked {
-                w.rights_edit = Some(f.rights_given);
+                w.rights_edit = Some((f.rights_given, f.rights_given));
             }
         }
     });
