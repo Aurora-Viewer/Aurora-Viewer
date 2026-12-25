@@ -6727,6 +6727,7 @@ ui-pay-missing = Il vous manque { $amount }
 ui-pay-missing-help = Achetez-les, puis payez.
 ui-pay-buy-currency = Acheter des L$
 ui-pay-failed = Le paiement n'est pas passé.
+ui-pay-unanswered = Pas encore de réponse du serveur. Le paiement de { $amount } a peut-être été effectué : vérifiez votre solde avant de payer à nouveau.
 ui-pay-confirm = Payer { $amount } à { $name } ?
 ui-pay-confirm-help = Confirmation demandée au-delà de { $amount } (Préférences).
 ui-pay-sent = { $amount } envoyés à { $name }

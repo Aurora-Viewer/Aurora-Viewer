@@ -6617,6 +6617,7 @@ ui-pay-missing = { $amount }不足
 ui-pay-missing-help = 購入してから支払ってください。
 ui-pay-buy-currency = L$ の購入
 ui-pay-failed = 支払いが完了しませんでした。
+ui-pay-unanswered = サーバーからまだ応答がありません。{ $amount } の支払いは完了している可能性があります。もう一度支払う前に残高を確認してください。
 ui-pay-confirm = { $name }に{ $amount }を支払いますか？
 ui-pay-confirm-help = { $amount }を超える場合に確認します（初期設定）。
 ui-pay-sent = { $name }に{ $amount }を送信しました
