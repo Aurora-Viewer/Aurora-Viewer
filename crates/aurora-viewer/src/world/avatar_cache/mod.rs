@@ -95,7 +95,14 @@ const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 
 enum Job {
     Read(Uuid, PathBuf),
-    Write(PathBuf, Vec<u8>),
+    Write(Uuid, PathBuf, Vec<u8>),
+}
+
+/// What the thread did.
+enum Done {
+    Read(Uuid, Option<KeptAvatar>),
+    /// A set written, or refused by the disk.
+    Written(Uuid, bool),
 }
 
 /// The store files, read and written by a thread of their own.
@@ -103,41 +110,36 @@ struct Io {
     dir: PathBuf,
     jobs: Sender<Job>,
     // (behind a lock: the world is shared with the frame's worker threads)
-    read: std::sync::Mutex<Receiver<(Uuid, Option<KeptAvatar>)>>,
+    done: std::sync::Mutex<Receiver<Done>>,
 }
 
 impl Io {
     fn start(dir: PathBuf) -> Option<Io> {
         let (jobs, todo) = std::sync::mpsc::channel::<Job>();
-        let (done, read) = std::sync::mpsc::channel();
+        let (done, results) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("aurora-avatar-cache".into()).spawn(move || {
             for job in todo {
-                match job {
-                    Job::Read(avatar, path) => {
-                        let set = crate::cache::read_touch(&path).ok().and_then(|d| file::decode(&d));
-                        if done.send((avatar, set)).is_err() {
-                            return;
-                        }
-                    }
-                    Job::Write(path, bytes) => {
-                        if let Some(parent) = path.parent()
-                            && let Err(e) = std::fs::create_dir_all(parent)
-                        {
-                            log::warn!("avatar cache: cannot create its folder: {e}");
-                            continue;
-                        }
-                        if let Err(e) = crate::cache::write(&path, &bytes) {
+                let result = match job {
+                    Job::Read(avatar, path) => Done::Read(avatar, crate::cache::read_touch(&path).ok().and_then(|d| file::decode(&d))),
+                    Job::Write(avatar, path, bytes) => {
+                        let folder = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+                        let written = folder.and_then(|()| crate::cache::write(&path, &bytes));
+                        if let Err(e) = &written {
                             log::warn!("avatar cache: cannot write a file: {e}");
                         }
+                        Done::Written(avatar, written.is_ok())
                     }
-                }
+                };
+                // (nobody listens any more once the viewer closes: the writes
+                // left are still made)
+                let _ = done.send(result);
             }
         });
         match spawned {
             Ok(_) => Some(Io {
                 dir,
                 jobs,
-                read: std::sync::Mutex::new(read),
+                done: std::sync::Mutex::new(results),
             }),
             Err(e) => {
                 log::warn!("avatar cache: cannot start its thread: {e}");
@@ -182,8 +184,11 @@ pub struct AvatarCache {
     /// Our animations in the region's last AvatarAnimation.
     region_motions: HashSet<Uuid>,
     /// What was last written for each avatar ([`capture::signature`]), and
-    /// when.
-    saved: HashMap<Uuid, (u64, Instant)>,
+    /// when: no signature when the disk refused it, so that it is written
+    /// again.
+    saved: HashMap<Uuid, (Option<u64>, Instant)>,
+    /// The avatars whose set is on its way to the disk: the only copy.
+    writing: HashSet<Uuid>,
     next_local: u32,
     last_capture: Option<Instant>,
     /// Counts for the log line at the end of a login's restore.
@@ -369,12 +374,24 @@ impl World {
     fn read_worn_sets(&mut self, now: Instant) {
         let cache = &mut self.avatar_cache;
         if let Some(io) = &cache.io
-            && let Ok(read) = io.read.lock()
+            && let Ok(done) = io.done.lock()
         {
             let today = unix_now();
-            while let Ok((avatar, set)) = read.try_recv() {
-                let set = set.filter(|s| fresh(s.saved_at, today)).map(Arc::new);
-                cache.sets.insert(avatar, set);
+            while let Ok(result) = done.try_recv() {
+                match result {
+                    // (one captured since it was asked is newer)
+                    Done::Read(avatar, set) => {
+                        if let Some(waiting @ None) = cache.sets.get_mut(&avatar) {
+                            *waiting = set.filter(|s| fresh(s.saved_at, today)).map(Arc::new);
+                        }
+                    }
+                    Done::Written(avatar, written) => {
+                        cache.writing.remove(&avatar);
+                        if !written && let Some((signature, _)) = cache.saved.get_mut(&avatar) {
+                            *signature = None;
+                        }
+                    }
+                }
             }
         }
         let avatars = self.avatar_cache_avatars();
@@ -383,9 +400,10 @@ impl World {
         let cache = &mut self.avatar_cache;
         // an avatar gone is seen for the first time again when it comes back
         cache.first_seen.retain(|id, _| present.contains(id));
-        // and its set is read again (the files are written and read in order)
+        // and its set is read again, once it is on the disk
         if cache.io.is_some() {
-            cache.sets.retain(|id, _| *id == me || present.contains(id));
+            let writing = &cache.writing;
+            cache.sets.retain(|id, _| *id == me || present.contains(id) || writing.contains(id));
         }
         for (_, id, _) in avatars {
             cache.first_seen.entry(id).or_insert(now);
@@ -736,14 +754,15 @@ impl World {
                 continue;
             }
             let signature = capture::signature(self, idx);
-            if self.avatar_cache.saved.get(&id).is_some_and(|(s, _)| *s == signature) {
+            if self.avatar_cache.saved.get(&id).is_some_and(|(s, _)| *s == Some(signature)) {
                 continue;
             }
             let set = capture::capture(self, idx, today);
             let bytes = file::encode(&set);
             let Some(io) = &self.avatar_cache.io else { return };
-            if io.jobs.send(Job::Write(io.path(&id), bytes)).is_ok() {
-                self.avatar_cache.saved.insert(id, (signature, now));
+            if io.jobs.send(Job::Write(id, io.path(&id), bytes)).is_ok() {
+                self.avatar_cache.saved.insert(id, (Some(signature), now));
+                self.avatar_cache.writing.insert(id);
                 // what a return to this avatar later in the session draws
                 self.avatar_cache.sets.insert(id, Some(Arc::new(set)));
                 written += 1;

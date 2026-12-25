@@ -33,7 +33,13 @@ impl App {
             .map_or(Uuid::nil(), |a| a.selected);
         let swim_ready = self.ao_catalog.swimming_ready(selected);
         let prefs = self.settings.movements.entry(self.world.agent_id).or_default();
-        let enabled = if walking { !prefs.water_walk } else { !prefs.swimming };
+        // (swimming as the button shows it: saved on but not lit while its
+        // animations load)
+        let enabled = if walking {
+            !prefs.water_walk
+        } else {
+            !(prefs.swimming && swim_ready)
+        };
         prefs.set_water_mode(walking, enabled, swim_ready);
         self.toolbar_ui.water_walk_active = prefs.water_walk;
         self.toolbar_ui.movement_active = prefs.swimming && swim_ready;
@@ -240,7 +246,7 @@ impl App {
         let swim_ready = self.ao_catalog.swimming_ready(selected);
         let prefs = self.settings.movements.entry(self.world.agent_id).or_default();
         prefs.sanitize();
-        let disable_swimming = prefs.swimming && !swim_ready && self.ao_catalog.settled();
+        let disable_swimming = prefs.swimming && !swim_ready && self.ao_catalog.settled(selected);
         if disable_swimming {
             prefs.swimming = false;
         }

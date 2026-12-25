@@ -830,15 +830,18 @@ impl Notifications {
         });
         if self.list.len() > MAX {
             // the oldest that needs no answer goes, then the oldest question
-            // of a script, never the one just added: an offer, an alert are
-            // not lost to objects that ask without end
-            let older = &self.list[..MAX];
+            // of a script: an offer, an alert are not lost to objects that
+            // ask without end. Nothing but offers left, news that need no
+            // answer (a friend online, a message, the complexity notice) go
+            // themselves, and only another offer takes the oldest one's place
+            let (older, new) = self.list.split_at(MAX);
+            let news = |n: &Notification| !n.interactive() || matches!(n.data, Data::Complexity { .. });
             let script = |n: &Notification| matches!(n.data, Data::Dialog { .. } | Data::TextBox { .. } | Data::Url { .. });
             let i = older
                 .iter()
-                .position(|n| !n.interactive())
+                .position(news)
                 .or_else(|| older.iter().position(script))
-                .unwrap_or(0);
+                .unwrap_or(if new.iter().all(news) { MAX } else { 0 });
             self.list.remove(i);
         }
         self.next
@@ -1447,6 +1450,31 @@ mod tests {
         // the next one that needs no answer goes before any question
         let menu = n.push(Kind::Url, "Menu", "", Data::Url("https://example.com".into()));
         assert!(held(&n, offer) && held(&n, menu) && !held(&n, alert));
+    }
+
+    /// A list full of offers: news that need no answer never take the place
+    /// of one, only another offer does.
+    #[test]
+    fn news_never_cost_a_waiting_offer() {
+        let mut n = Notifications::default();
+        let offer = |n: &mut Notifications, i: u128| {
+            let from = Uuid::from_u128(i);
+            n.push(Kind::Friendship, "Jane Doe", "", Data::RlvaQuery { from, exceptions: false })
+        };
+        let first = offer(&mut n, 1);
+        for i in 2..=MAX as u128 {
+            offer(&mut n, i);
+        }
+        let who = Uuid::from_u128(500);
+        n.push_presence(who, "Jane Doe is online", true);
+        n.push_message(who, who, "Jane Doe", "Hello", false);
+        n.replace_complexity(Some(("Complexity".into(), String::new())), 10);
+        assert_eq!(n.list.len(), MAX);
+        assert_eq!(n.list[0].id, first);
+        assert!(n.list.iter().all(|e| matches!(e.data, Data::RlvaQuery { .. })));
+        let last = offer(&mut n, 200);
+        assert_eq!(n.list.len(), MAX);
+        assert!(n.list[0].id != first && n.list[MAX - 1].id == last);
     }
 
     #[test]

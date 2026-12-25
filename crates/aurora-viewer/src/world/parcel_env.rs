@@ -121,11 +121,44 @@ pub fn read(bytes: &[u8]) -> Vec<Entry> {
     out
 }
 
+/// The file's entries for the parcels `saved` holds none for.
+fn add_missing(saved: &mut Vec<Entry>, loaded: Vec<Entry>) {
+    for entry in loaded {
+        if !saved.iter().any(|e| e.place.same_id(&entry.place)) {
+            saved.push(entry);
+        }
+    }
+}
+
+/// The list to write. Not `whole`: made before the file's entries came, which
+/// it then lacks.
+struct Write {
+    entries: Vec<Entry>,
+    whole: bool,
+}
+
+/// How long until a file that could not be read is tried again.
+const READ_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The account's file on the disk, none when there is none. A damaged one is
+/// copied aside first, on the disk, as the next save replaces it.
+fn read_file(path: &std::path::Path) -> std::io::Result<Vec<Entry>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    if serde_json::from_slice::<Vec<serde::de::IgnoredAny>>(&bytes).is_err() {
+        crate::atomic_file::write(&crate::tolerant::backup_path(path), &bytes)?;
+    }
+    Ok(read(&bytes))
+}
+
 /// The account's file, read and written by a thread of its own
 /// (`favorites.rs`).
 struct Storage {
     loaded: Receiver<Vec<Entry>>,
-    writer: Option<Sender<Vec<Entry>>>,
+    writer: Option<Sender<Write>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -143,6 +176,8 @@ impl Drop for Storage {
 #[derive(Default)]
 pub struct Saves {
     entries: Vec<Entry>,
+    /// The file's entries came.
+    whole: bool,
     storage: Option<Storage>,
 }
 
@@ -150,34 +185,52 @@ impl Saves {
     /// The account's file, read off the frame thread.
     pub fn load(path: PathBuf) -> Self {
         let (loaded_tx, loaded) = mpsc::unbounded();
-        let (writer, writes) = mpsc::unbounded::<Vec<Entry>>();
+        let (writer, writes) = mpsc::unbounded::<Write>();
         let worker = std::thread::Builder::new()
             .name("aurora-parcel-environments".into())
             .spawn(move || {
-                let entries = match std::fs::read(&path) {
-                    Ok(bytes) => {
-                        // a damaged file is kept aside: the next save replaces it
-                        if serde_json::from_slice::<Vec<serde::de::IgnoredAny>>(&bytes).is_err() {
-                            crate::tolerant::backup(&path);
-                        }
-                        read(&bytes)
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                    // the file is there: what it holds is not replaced by this
-                    // session's list
-                    Err(error) => {
-                        log::warn!("Cannot read the parcels' saved environments, none saved in this session: {error}");
+                // a file that is there but cannot be read, or not kept aside
+                // when damaged, is not replaced: it is tried again, and the
+                // saves made meanwhile are put in it then
+                let mut waiting: Option<Write> = None;
+                let (mut told, mut closing) = (false, false);
+                let entries = loop {
+                    let error = match read_file(&path) {
+                        Ok(entries) => break entries,
+                        Err(error) => error,
+                    };
+                    if closing {
+                        log::warn!("Cannot read the parcels' saved environments, this session's are not saved: {error}");
                         return;
                     }
+                    if !std::mem::replace(&mut told, true) {
+                        log::warn!("Cannot read the parcels' saved environments, tried again: {error}");
+                    }
+                    match writes.recv_timeout(READ_AGAIN) {
+                        Ok(latest) => waiting = Some(latest),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => closing = true,
+                    }
                 };
-                let _ = loaded_tx.send(entries);
-                crate::save_retry::write_latest("parcels' saved environments", &writes, |entries| {
+                let file = entries.clone();
+                let write = |asked: &Write| {
+                    let mut all = asked.entries.clone();
+                    if !asked.whole {
+                        add_missing(&mut all, file.clone());
+                    }
                     if let Some(parent) = path.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
-                    let bytes = serde_json::to_vec(entries).map_err(std::io::Error::other)?;
+                    let bytes = serde_json::to_vec(&all).map_err(std::io::Error::other)?;
                     crate::atomic_file::write(&path, &bytes)
-                });
+                };
+                if let Some(asked) = waiting
+                    && let Err(error) = write(&asked)
+                {
+                    log::warn!("Cannot save the parcels' environments: {error}");
+                }
+                let _ = loaded_tx.send(entries);
+                crate::save_retry::write_latest("parcels' saved environments", &writes, write);
             });
         match worker {
             Ok(worker) => Saves {
@@ -214,16 +267,12 @@ impl Saves {
     }
 
     /// The file's entries once read: a save made before they came stays, and
-    /// the file is written again with both (that save's own write held only
-    /// it).
+    /// the file is written again with both.
     pub fn poll(&mut self) {
         if let Some(loaded) = self.storage.as_ref().and_then(|s| s.loaded.try_recv().ok()) {
             let saved_before = !self.entries.is_empty();
-            for entry in loaded {
-                if !self.entries.iter().any(|e| e.place.same_id(&entry.place)) {
-                    self.entries.push(entry);
-                }
-            }
+            self.whole = true;
+            add_missing(&mut self.entries, loaded);
             if saved_before {
                 self.changed();
             }
@@ -253,7 +302,10 @@ impl Saves {
 
     fn changed(&mut self) {
         if let Some(writer) = self.storage.as_ref().and_then(|s| s.writer.as_ref()) {
-            let _ = writer.send(self.entries.clone());
+            let _ = writer.send(Write {
+                entries: self.entries.clone(),
+                whole: self.whole,
+            });
         }
     }
 }
@@ -855,7 +907,23 @@ mod tests {
             assert_eq!(saves.entries(), [entry(place(3), 2)], "kept for the session");
             drop(saves);
             assert!(std::fs::read(&path).is_err(), "not written over");
+            // readable again before the end: this session's save joins it
+            let mut saves = Saves::load(path.clone());
+            saves.store(entry(place(3), 2));
+            let file = dir.join("back.json");
+            std::fs::write(&file, serde_json::to_vec(&[entry(place(4), 5)]).unwrap()).unwrap();
+            std::fs::rename(&file, &path).unwrap();
+            drop(saves);
+            assert_eq!(read(&std::fs::read(&path).unwrap()), [entry(place(3), 2), entry(place(4), 5)]);
         }
+        // damaged, and its copy refused (a folder in its place): not replaced
+        let path = dir.join("damaged.json");
+        std::fs::write(&path, "[{").unwrap();
+        std::fs::create_dir(crate::tolerant::backup_path(&path)).unwrap();
+        let mut saves = Saves::load(path.clone());
+        saves.store(entry(place(3), 2));
+        drop(saves);
+        assert_eq!(std::fs::read(&path).unwrap(), b"[{");
         let _ = std::fs::remove_dir_all(dir);
     }
 

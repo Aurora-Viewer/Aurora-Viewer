@@ -38,7 +38,8 @@ enum Done {
     Thumb(u64, Pixels),
     Copied(u64, Result<PathBuf, String>),
     /// The quick view's picture of a photo.
-    Full(u64, Result<Pixels, String>),
+    /// With the opening it was read for (`ReelState::opening`).
+    Full(u64, u64, Result<Pixels, String>),
     /// A photo read back to be sent again, fitted to its destination.
     Held(u64, Destination, (u32, u32), Result<Pixels, String>),
     /// Its files sent to the Recycle Bin.
@@ -55,6 +56,9 @@ pub(super) struct ReelState {
     /// Photos whose file could not be read, not asked again while the quick
     /// view is open.
     unread: HashSet<u64>,
+    /// Counts the quick view's openings: a read that failed for an earlier
+    /// one is asked again.
+    opening: u64,
     pub quick: QuickView,
     /// The session's copies, opened with the first one.
     folder: Option<reel::Folder>,
@@ -96,6 +100,7 @@ impl Default for ReelState {
             full: HashMap::new(),
             loading: HashSet::new(),
             unread: HashSet::new(),
+            opening: 0,
             quick: QuickView::default(),
             folder: None,
             tx,
@@ -260,7 +265,6 @@ impl ReelState {
         let shown = self.quick.open.filter(|_| !self.reel.is_empty());
         let Some(cursor) = shown.and_then(|id| self.reel.index_of(id)) else {
             self.full.clear();
-            self.unread.clear();
             return;
         };
         let photos = self.reel.photos();
@@ -276,7 +280,25 @@ impl ReelState {
                 continue;
             };
             self.loading.insert(id);
-            spawn(&self.tx, move || Done::Full(id, reel::load(&file, Some(side))));
+            let opening = self.opening;
+            spawn(&self.tx, move || Done::Full(id, opening, reel::load(&file, Some(side))));
+        }
+    }
+
+    /// The quick view on this photo. Opened anew, it tries again the photos
+    /// that could not be read.
+    fn show_quick(&mut self, id: u64) {
+        if !self.quick.is_open() {
+            self.unread.clear();
+            self.opening += 1;
+        }
+        self.quick.open = Some(id);
+    }
+
+    /// A photo not read back, for the quick view's `opening`.
+    fn read_failed(&mut self, id: u64, opening: u64) {
+        if opening == self.opening {
+            self.unread.insert(id);
         }
     }
 }
@@ -309,7 +331,7 @@ impl App {
                     log::warn!("photo reel: copy of photo {id} not written: {e}");
                     r.reel.copy_failed(id);
                 }
-                Done::Full(id, result) => {
+                Done::Full(id, opening, result) => {
                     r.loading.remove(&id);
                     match result {
                         Ok((w, h, px)) if r.reel.get(id).is_some() => {
@@ -322,7 +344,7 @@ impl App {
                         Ok(_) => {}
                         Err(e) => {
                             log::warn!("photo reel: photo {id} not read back: {e}");
-                            r.unread.insert(id);
+                            r.read_failed(id, opening);
                         }
                     }
                 }
@@ -422,7 +444,7 @@ impl App {
         let Some(id) = r.view(&[], &|_| String::new()).photos.first().map(|p| p.id) else {
             return;
         };
-        r.quick.open = Some(id);
+        r.show_quick(id);
         r.in_photo_mode = self.panels.snapshot;
     }
 
@@ -440,7 +462,7 @@ impl App {
     pub(super) fn photo_reel_action(&mut self, a: ReelAction, renderer: &Renderer) {
         match a {
             ReelAction::Show(id) => {
-                self.snapshots.reel.quick.open = Some(id);
+                self.snapshots.reel.show_quick(id);
                 self.snapshots.reel.in_photo_mode = self.panels.snapshot;
             }
             ReelAction::Close => {
@@ -792,5 +814,26 @@ impl App {
         r.loading.clear();
         // (dropped: its folder is deleted)
         r.folder = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_photo_not_read_is_tried_again_at_the_next_opening() {
+        let mut r = ReelState::default();
+        r.show_quick(1);
+        let first = r.opening;
+        r.read_failed(1, first);
+        r.show_quick(2);
+        assert!(r.unread.contains(&1), "the same opening: not asked at each frame");
+        r.quick.close();
+        r.show_quick(1);
+        assert!(r.unread.is_empty());
+        // the first opening's read ends late
+        r.read_failed(1, first);
+        assert!(r.unread.is_empty());
     }
 }

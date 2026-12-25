@@ -1589,14 +1589,23 @@ fn swimming_requires_all_eight_resolved_lists_in_the_selected_aurora_set() {
     inv.items.remove(&original);
     let mut waiting = inventory::Catalog::default();
     waiting.refresh(&mut inv);
-    assert!(!waiting.swimming_ready(set.id) && !waiting.settled());
+    assert!(!waiting.swimming_ready(set.id) && !waiting.settled(set.id));
+    // another set selected, with no swimming: nothing to wait for
+    let other = Set::new("Another".into());
+    waiting.sets.push(other.clone());
+    assert!(!waiting.swimming_ready(other.id) && waiting.settled(other.id));
+    // the server says it is gone: known, and not ready
+    inv.items_missing(vec![original]);
+    let mut gone = inventory::Catalog::default();
+    gone.refresh(&mut inv);
+    assert!(!gone.swimming_ready(set.id) && gone.settled(set.id));
     let empty = Set::new("No swimming".into());
     let id = empty.id;
     catalog.sets.push(empty);
     assert!(!catalog.swimming_ready(id), "another complete set cannot unlock this selection");
-    assert!(catalog.settled());
+    assert!(catalog.settled(id));
     catalog.loading = true;
-    assert!(!catalog.swimming_ready(set.id) && !catalog.settled());
+    assert!(!catalog.swimming_ready(set.id) && !catalog.settled(set.id));
     catalog.loading = false;
     catalog.failed = true;
     assert!(!catalog.swimming_ready(set.id));
