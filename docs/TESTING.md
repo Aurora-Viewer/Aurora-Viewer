@@ -17559,7 +17559,12 @@ What the inventory must show with these scenarios:
   demo run keeps it only in a folder of its own, `AURORA_DEMO_CRASH_DIR`). A
   loss after the session's first gets a row of its own, **GPU pass at a later
   loss** (`loss 2: …`): the first later loss whose markers say where the card
-  stopped, else the newest.
+  stopped, else the newest. A session closed normally after a loss it
+  recovered from has no report: its pass is kept (`gpu-pass-kept` in the crash
+  folder) and every report of the next seven days has it in a row **GPU pass
+  in another session** (close the viewer, then start it again with
+  `AURORA_DEMO_CRASH=panic` and the same `AURORA_DEMO_CRASH_DIR`; on Linux the
+  report comes at the start after that one).
   The loss of a device that recorded by itself turns them off again, for the
   session and the next starts (`GPU pass markers: off again, this loss was
   recorded with them`): markers that made a driver lose the card would

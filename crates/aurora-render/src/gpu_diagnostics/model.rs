@@ -77,6 +77,13 @@ pub(super) enum MarkerStatus {
     Unreadable,
 }
 
+impl MarkerStatus {
+    /// The markers said where the GPU stopped.
+    fn read(self) -> bool {
+        matches!(self, Self::InPass | Self::BetweenFrames)
+    }
+}
+
 /// The marker statuses in the order of their numbers on disk.
 const MARKER_STATUSES: [MarkerStatus; 11] = [
     MarkerStatus::Off,
@@ -217,15 +224,15 @@ impl LaterLoss {
     }
 
     /// The markers said where the GPU stopped.
-    fn read(&self) -> bool {
-        matches!(self.markers, MarkerStatus::InPass | MarkerStatus::BetweenFrames)
+    pub fn pass_read(&self) -> bool {
+        self.markers.read()
     }
 
     /// Whether `self` takes the place of `held`, the later loss on record:
     /// the first one whose markers said where the GPU stopped stays (a
     /// loss soon after it runs with the safe graphics), until then the newest.
     pub(super) fn replaces(&self, held: Option<&Self>) -> bool {
-        held.is_none_or(|held| !held.read() && (self.read() || self.number >= held.number))
+        held.is_none_or(|held| !held.pass_read() && (self.pass_read() || self.number >= held.number))
     }
 
     /// The crash report's "GPU pass at a later loss" row.
@@ -337,6 +344,11 @@ impl Report {
     /// The markers' row, `None` when they were not asked for.
     pub fn pass_text(&self) -> Option<String> {
         pass_text(self.markers, self.pass)
+    }
+
+    /// The markers said where the GPU stopped.
+    pub fn pass_read(&self) -> bool {
+        self.markers.read()
     }
 
     /// [`Report::pass_text`] where the session's own lines say the card

@@ -311,6 +311,13 @@ What each part tells the one who fixes it:
   runs with the safe graphics), else the newest. The number counts every loss
   since the viewer started; the GPU work row's counts only losses less than
   five minutes apart.
+- **GPU pass in another session**: the pass of a loss that had no report of
+  its own, as the viewer recovered from it and was then closed normally: `3
+  days before this report, loss 2: the ray-traced passes [ray-traced]`. It is
+  in every report of the seven days after that loss, whatever ended the
+  session of the report: that loss, and not this crash, is what it speaks of.
+  The crash triage does not group by it. Kept as a time and numbers in the
+  crash folder (`gpu-pass-kept`), the newest one alone.
 - **Photo**, **Photo cost** and **Photo video memory (MB)**: the photo under
   way (or waiting for the paused 3D drawing) when the card was lost or the
   session ended, or one that ended less than 2 minutes before. What it was for (to disk, freeze frame, inventory, profile,

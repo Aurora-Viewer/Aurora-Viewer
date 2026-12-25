@@ -18,6 +18,7 @@
 
 pub mod github;
 mod gpu_lost_lately;
+mod gpu_pass_kept;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(target_os = "macos", test))]
@@ -1228,7 +1229,7 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
             // it, or a system shutdown), and no watcher removed it: none
             // outlives the viewer on Linux, and on Windows it could not
             // start. Nobody else will ever clean it.
-            let _ = std::fs::remove_dir_all(&dir);
+            gpu_pass_kept::remove_session(&dir);
             continue;
         }
         // At most one recovery attempt per session, even if the dialog itself
@@ -2014,6 +2015,27 @@ mod tests {
             std::fs::write(dir.join(marker), []).unwrap();
         }
         dir
+    }
+
+    /// The viewer recovered from a loss recorded with its pass, then was
+    /// closed normally: no report, and its folder goes. The next report
+    /// names the pass.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn the_pass_of_a_session_without_a_report_is_in_the_next_one() {
+        let root = scratch_root();
+        let quiet = test_session(&root, std::process::id(), 1, &["normal"]);
+        std::fs::write(quiet.join("gpu-recoveries.txt"), "1 1000 same\n2 1000 safe\n").unwrap();
+        std::fs::write(quiet.join(GPU_FAULT), "f1 1 1 3 0 0 0 1\n").unwrap();
+        std::fs::write(quiet.join(GPU_FAULT_LATER), "l1 2 8 6\n").unwrap();
+        recover_in(&root, |dir| panic!("{} is not to be reported", dir.display()));
+        assert!(!quiet.exists());
+        let next = test_session(&root, std::process::id(), 1, &["failed"]);
+        let body = summary::build(&load(&next).unwrap(), &next).body;
+        assert!(body.contains("loss 2: the ray-traced passes [ray-traced] |"), "{body}");
+        // not as a loss of its own: the crash triage groups by those rows
+        assert!(!body.contains("GPU pass at"), "{body}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A test viewer's quiet end and another viewer's recovery started at

@@ -3,8 +3,9 @@
 //! GPU loss that Vulkan confirmed, for the rest of the session and for the
 //! next starts (aurora-viewer's crash/gpu_lost_lately.rs remembers it), so
 //! that a repeat loss can name its pass. That loss turns them off again,
-//! for the session and the next starts: it has its row, and markers that
-//! made a driver lose the device must not do so for ever. The next loss
+//! for the session and the next starts: its pass is on record (kept for the
+//! next reports where the session needs none, crash/gpu_pass_kept.rs), and
+//! markers that made a driver lose the device must not do so for ever. The next loss
 //! without them turns them on again. A session with no loss before it
 //! records nothing.
 //!

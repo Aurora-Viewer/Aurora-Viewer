@@ -342,6 +342,10 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if let Some(later) = aurora_render::gpu_diagnostics::LaterLoss::decode_public(&text(super::GPU_FAULT_LATER)) {
         rows.push(("GPU pass at a later loss", later.text()));
     }
+    // of a session closed normally after its loss, which had no report
+    if let Some(pass) = super::gpu_pass_kept::row(dir, super::unix_now()) {
+        rows.push(("GPU pass in another session", pass));
+    }
     let has_gpu_trouble = dir.join("gpu-lost.txt").exists()
         || dir.join("gpu-stall.txt").exists()
         || !stall.is_empty()

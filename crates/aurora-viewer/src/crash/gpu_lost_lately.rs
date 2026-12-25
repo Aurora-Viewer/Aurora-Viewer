@@ -2,7 +2,8 @@
 //! next starts: for some days after it they write the GPU pass markers
 //! (aurora-render's gpu_diagnostics/after_loss.rs), so that a repeat loss
 //! can name the pass it stopped in. That loss removes the time again. Every
-//! viewer of the PC reads and writes the same file, which holds only a time.
+//! viewer of this user but a demo run reads and writes the same file, which
+//! holds only a time.
 use crate::sys_probe::SystemMemory;
 use aurora_render::gpu_diagnostics::Remember;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ const FILE: &str = "gpu-lost-at";
 /// How long after a loss the starts record. The markers cost a little every
 /// frame, so not for ever; a time and not a number of starts, which several
 /// viewers opened together would use up at once.
-const KEPT_S: u64 = 7 * 24 * 60 * 60;
+pub(super) const KEPT_S: u64 = 7 * 24 * 60 * 60;
 
 /// The memory the PC must have free for the markers to turn themselves on:
 /// they take up to a quarter of a gigabyte, and a scene still to load takes
