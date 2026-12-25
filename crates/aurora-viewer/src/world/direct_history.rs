@@ -249,7 +249,7 @@ impl Env for WorldEnv<'_> {
 /// stamps a live message's capture and recording with, so that it lands
 /// in the service row's window whatever the computer's clock says (#4233:
 /// 133 s behind, every message shown again from the service).
-fn grid_now() -> u32 {
+pub(super) fn grid_now() -> u32 {
     unix_secs(crate::ui::bars::clock::grid_time(SystemTime::now()))
 }
 
