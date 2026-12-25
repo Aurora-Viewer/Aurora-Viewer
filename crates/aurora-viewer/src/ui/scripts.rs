@@ -1056,20 +1056,20 @@ impl Editors {
                     host.header(ui, p);
                 }
                 // here: a group detached into a window of the system has a
-                // keyboard focus of its own. Not while something else is
-                // being typed in: a failed save brings its tab forward at
-                // any time
+                // keyboard focus of its own. Not while something is being
+                // typed in outside the group: a failed save brings its tab
+                // forward at any time. A field of the tab left (its text, its
+                // search) goes with it
                 if focus_host {
                     let source = egui::Id::unique((&id, "source_text"));
-                    let free = ui.memory(|memory| memory.focused()).is_none_or(|id| hidden_texts.contains(&id));
+                    // the text shown: the preprocessed one is a field of its own
+                    let shown = view::visible_id(source, e.tools.processed);
+                    let free = ui
+                        .memory(|memory| memory.focused())
+                        .is_none_or(|id| id == shown || hidden_texts.contains(&id))
+                        || focus::typing_in(ui.ctx(), |owner| owner == source || hidden_texts.contains(&owner));
                     if free {
-                        // the text shown: the preprocessed one is a field of its own
-                        let shown = view::visible_id(source, e.tools.processed);
                         ui.memory_mut(|memory| memory.request_focus(shown));
-                    }
-                    // Ctrl+F too, also while a field of the group's windows
-                    // has the keyboard (the search of a tab in the back)
-                    if free || !focus::typing_elsewhere(ui.ctx(), |owner| owner == source || hidden_texts.contains(&owner)) {
                         focus::activate(ui.ctx(), source);
                     }
                 }
@@ -1536,10 +1536,10 @@ mod tests {
     }
 
     /// Typed in the search of the tab shown, in its own window or in the bar,
-    /// Ctrl+F follows each tab a failure brings forward: a refused save, then
-    /// a preprocessing that stops.
+    /// the keyboard and Ctrl+F follow each tab a failure brings forward: a
+    /// refused save, then a preprocessing that stops.
     #[test]
-    fn a_failure_while_searching_moves_ctrl_f_to_the_tab_it_shows() {
+    fn a_failure_while_searching_moves_the_keyboard_and_ctrl_f_to_its_tab() {
         for search_inline in [false, true] {
             let ctx = egui::Context::default();
             let mut settings = settings::ScriptSettings {
@@ -1557,6 +1557,10 @@ mod tests {
             }
             editors.group_inventory(&targets.map(|target| target.item));
             settle(&ctx, &mut editors);
+            // wide enough for the search bar
+            let group = editors.tab_hosts.view(targets[2].item).unwrap().window_id();
+            super::super::widgets::place_floater(&ctx, &group, egui::pos2(100.0, 100.0), Vec2::new(1000.0, 650.0));
+            settle(&ctx, &mut editors);
             click_label_settings(&ctx, &mut editors, &mut settings, "Script 2");
             let mut run = |editors: &mut Editors, events: Vec<egui::Event>| {
                 frame_settings(&ctx, editors, &mut settings, events).textures_delta.clear();
@@ -1565,10 +1569,13 @@ mod tests {
                 }
             };
             let find = || vec![key(egui::Key::F, egui::Modifiers::COMMAND)];
+            let query = egui::Id::unique(dialogs::Search::WINDOW).with("query");
             let searching = |editors: &Editors, target: ScriptTarget| {
-                let text = ctx.memory(|memory| memory.focused());
-                editors.panels.search.owns(source_id(target)) && text.is_some_and(|id| targets.iter().all(|t| id != source_id(*t)))
+                editors.panels.search.owns(source_id(target))
+                    && ctx.memory(|memory| memory.has_focus(query))
+                    && (ctx.read_response(query).unwrap().layer_id.id == egui::Id::unique(&group)) == search_inline
             };
+            let writing = |target: ScriptTarget| ctx.memory(|memory| memory.has_focus(source_id(target)));
             run(&mut editors, vec![]);
             run(&mut editors, find());
             assert!(searching(&editors, targets[2]), "inline: {search_inline}");
@@ -1580,6 +1587,7 @@ mod tests {
             editors.saved(request, targets[0], &Err("offline".into()));
             run(&mut editors, vec![]);
             assert!(editors.tab_hosts.view(targets[0].item).unwrap().active());
+            assert!(writing(targets[0]), "refused save, inline: {search_inline}");
             run(&mut editors, find());
             assert!(searching(&editors, targets[0]), "refused save, inline: {search_inline}");
 
@@ -1594,6 +1602,7 @@ mod tests {
             assert!(editors.documents[1].compile_failed);
             run(&mut editors, vec![]);
             assert!(editors.tab_hosts.view(targets[1].item).unwrap().active());
+            assert!(writing(targets[1]), "preprocessing, inline: {search_inline}");
             run(&mut editors, find());
             assert!(searching(&editors, targets[1]), "preprocessing, inline: {search_inline}");
         }
