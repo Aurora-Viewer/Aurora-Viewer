@@ -3867,6 +3867,7 @@ build-ui-tools-create-ctrl-4 = Create prims (Ctrl+4)
 ui-places-create-folder = New folder…
 ui-inventory-context-create-folder-from-selection = New folder from selection…
 ui-places-create-pick = Create pick
+ui-profile-new-pick-not-started = Could not start the new pick. Check your picks in your profile, then try again.
 ui-profile-create-place = Create place
 ui-contacts-create-a-new-contact-set-named = Create a new contact set named
 ui-places-create-landmark = Create landmark

@@ -1008,6 +1008,33 @@ mod tests {
         assert!(world.place_details.pick.is_none());
     }
 
+    /// A parcel that never answers ends in one notice, and its late answer
+    /// starts nothing.
+    #[test]
+    fn a_landmark_pick_gives_up_without_its_parcel() {
+        use crate::world::place_details::PICK_TIMEOUT;
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let (now, parcel) = (std::time::Instant::now(), Uuid::from_u128(71));
+        let source = Source::Landmark {
+            item: Uuid::from_u128(1),
+            asset: Uuid::from_u128(2),
+        };
+        world
+            .place_details
+            .ask_pick(source, "My beach".into(), String::new(), &world.map, &mut world.landmarks, now);
+        world.place_details.pick.as_mut().unwrap().place.stage = Stage::Info(parcel);
+        let almost = now + PICK_TIMEOUT - std::time::Duration::from_secs(1);
+        world.place_details.update(&world.map, &mut world.landmarks, almost);
+        assert!(landmark_pick(&mut world).is_none(), "still waiting");
+        world.place_details.update(&world.map, &mut world.landmarks, now + PICK_TIMEOUT);
+        assert_eq!(
+            landmark_pick(&mut world),
+            Some(Err(error_text(PlaceError::LandmarkUnavailable, true)))
+        );
+        world.profiles.parcels.insert(parcel, ParcelSummary::default());
+        assert!(landmark_pick(&mut world).is_none(), "too late");
+    }
+
     #[test]
     fn maturity_from_flags() {
         assert_eq!(maturity(0), aurora_i18n::tr!("common-general"));

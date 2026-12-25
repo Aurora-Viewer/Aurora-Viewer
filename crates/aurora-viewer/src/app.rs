@@ -24752,6 +24752,17 @@ impl App {
                 if let Some((scope, id)) = ui::profile::take_open_request_in(&ctx) {
                     self.profile_ui.open_in(&mut self.world, scope, id);
                 }
+                // "Create pick" is only lit once our picks are known: asked once,
+                // when a window that has it opens (idle_startup asks at login,
+                // LLAgentPicksInfo::requestNumberOfPicks)
+                if self.panels.places || !self.world.place_details.windows.is_empty() {
+                    self.world.want_profile(self.world.agent_id);
+                    // and "Add to Favorites Bar" once Favorites is read
+                    let favorites = crate::world::favorites::FOLDER_FAVORITES;
+                    if let Some(f) = crate::world::appearance::system_folder(&self.world.inventory, favorites) {
+                        self.world.inventory.request(f);
+                    }
+                }
                 // "Create pick" of a place, or of a landmark whose parcel answered
                 match ui::place_details::landmark_pick(&mut self.world) {
                     Some(Ok(pick)) => ui::profile::request_new_pick(&ctx, pick),
@@ -24922,6 +24933,9 @@ impl App {
                         ui::profile::ProfileAction::Im(id) => a.ctx_action = Some(ui::context::CtxAction::Im(id)),
                         ui::profile::ProfileAction::OfferTeleport(id) => a.offer_tp.push(id),
                         ui::profile::ProfileAction::ToggleBlock(id) => a.ctx_action = Some(ui::context::CtxAction::ToggleBlock(id)),
+                        ui::profile::ProfileAction::Notice(text) => {
+                            self.apply_inventory_action(ui::inventory::InvAction::Notice(text.to_owned()))
+                        }
                         ui::profile::ProfileAction::DisplayName => self.display_name_ui.open(&self.egui_ctx),
                         ui::profile::ProfileAction::ModifyRights { friend, rights, grant } => {
                             self.contacts_ui.ask_modify_rights(friend, rights, grant)

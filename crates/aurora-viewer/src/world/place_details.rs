@@ -45,6 +45,10 @@ use uuid::Uuid;
 /// needs an end to the wait.
 pub const REGION_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// "Create pick" of a landmark gives up after this long without its parcel: a
+/// lost answer must not open our profile much later.
+pub const PICK_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// What a profile is about (the "key" of LLPanelPlaces::onOpen).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
@@ -172,6 +176,7 @@ pub struct PickRequest {
     pub place: Place,
     pub name: String,
     pub desc: String,
+    asked: Instant,
 }
 
 #[derive(Debug, Default)]
@@ -216,7 +221,12 @@ impl PlaceDetails {
     pub fn ask_pick(&mut self, source: Source, name: String, desc: String, map: &WorldMap, landmarks: &mut Landmarks, now: Instant) {
         let mut place = self.new_place(source);
         Self::start(&mut place, map, landmarks, now, &mut self.out);
-        self.pick = Some(PickRequest { place, name, desc });
+        self.pick = Some(PickRequest {
+            place,
+            name,
+            desc,
+            asked: now,
+        });
     }
 
     fn new_place(&mut self, source: Source) -> Place {
@@ -321,7 +331,8 @@ impl PlaceDetails {
     }
 
     /// Regions and landmarks resolved since the last frame start their parcel
-    /// request; unanswered names give up after REGION_TIMEOUT.
+    /// request; unanswered names give up after
+    /// REGION_TIMEOUT, a landmark's pick after PICK_TIMEOUT.
     pub fn update(&mut self, map: &WorldMap, landmarks: &mut Landmarks, now: Instant) {
         let mut out = std::mem::take(&mut self.out);
         for place in self.all() {
@@ -335,6 +346,12 @@ impl PlaceDetails {
                 (Stage::Landmark, Source::Landmark { asset, .. }) => Self::resolve_landmark(place, asset, landmarks, &mut out),
                 _ => {}
             }
+        }
+        if let Some(pick) = &mut self.pick
+            && !matches!(pick.place.stage, Stage::Failed(_))
+            && now.saturating_duration_since(pick.asked) >= PICK_TIMEOUT
+        {
+            pick.place.stage = Stage::Failed(PlaceError::LandmarkUnavailable);
         }
         self.out = out;
     }

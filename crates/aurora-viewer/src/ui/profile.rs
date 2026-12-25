@@ -132,16 +132,17 @@ pub fn take_new_pick_request(ctx: &egui::Context) -> Option<NewPick> {
     ctx.data_mut(|d| d.remove_temp(egui::Id::unique("aurora_new_pick")))
 }
 
-/// "Create pick" can be used: not at the limit of the account
-/// (LLAgentPicksInfo::isPickLimitReached, indra/newview/llagentpicksinfo.cpp),
-/// as far as our picks are known, nor under RLVa's @showloc, which also turns
-/// New off on the Picks tab (LLPanelProfilePicks::canAddNewPick, FIRE-15556).
+/// "Create pick" can be used: our picks are known and below the limit of the
+/// account (LLAgentPicksInfo::isPickLimitReached,
+/// indra/newview/llagentpicksinfo.cpp, which counts as full until the server
+/// answered), and not under RLVa's @showloc, which also turns New off on the
+/// Picks tab (LLPanelProfilePicks::canAddNewPick, FIRE-15556).
 pub fn can_create_pick(world: &World) -> bool {
     !world.rlva.has("showloc")
         && world
             .profiles
             .get(&world.agent_id)
-            .is_none_or(|pr| pr.picks.len() < picks_limit(world))
+            .is_some_and(|pr| pr.picks.len() < picks_limit(world))
 }
 
 pub enum ProfileAction {
@@ -158,6 +159,8 @@ pub enum ProfileAction {
     Net(NetCommand),
     /// Our display name (the button next to our name).
     DisplayName,
+    /// Tell the user.
+    Notice(&'static str),
     /// The right to modify our objects, granted or revoked once confirmed
     /// (the rights bar of the Aurora window).
     ModifyRights {
@@ -333,8 +336,8 @@ struct Window {
     /// Demo captures: the classic Picks tab clicks New once it shows.
     demo_new_pick: bool,
     /// A pick asked from a place: it starts once our picks are known and no
-    /// other one is left unsaved.
-    new_pick: Option<NewPick>,
+    /// other one is left unsaved. With when it was asked.
+    new_pick: Option<(NewPick, std::time::Instant)>,
     /// The pick this window last sent, and when: its confirmation is waited
     /// for `PICK_CONFIRM_WAIT` before the notice says it is not confirmed.
     pick_saved_at: Option<(Uuid, std::time::Instant)>,
@@ -355,6 +358,10 @@ pub(super) const PICK_DESC_MAX_BYTES: usize = 1023;
 /// or two). `PickInfoUpdate` has no reply of its own: this is a timeout, not
 /// a refusal the simulator reports.
 const PICK_CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A pick asked from a place waits this long for the profile being reloaded,
+/// then starts on what is known of our picks: a failed request never answers.
+const PROFILE_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Cuts `text` to `max` bytes on a character boundary. True when something
 /// was cut. The editors limit at insertion ([`ByteLimited`]); this is the
@@ -476,21 +483,23 @@ impl Window {
     }
 
     /// LLPanelProfilePicks::createPick once the tab can take it: the pick
-    /// opens for editing, and only its Save sends it.
-    fn start_asked_pick(&mut self, world: &World, classic: bool) {
-        if self.new_pick.is_none() || self.id != world.agent_id {
-            return;
-        }
+    /// opens for editing, and only its Save sends it. False when it could not
+    /// start: the limit or @showloc came meanwhile, or our profile never did.
+    fn start_asked_pick(&mut self, world: &World, classic: bool, now: std::time::Instant) -> bool {
+        let Some(asked) = self.new_pick.as_ref().map(|(_, at)| *at).filter(|_| self.id == world.agent_id) else {
+            return true;
+        };
         if !self.open {
             self.new_pick = None;
-            return;
+            return true;
         }
         let unsaved = self.pick_edit.as_ref().is_some_and(|(edit, base)| edit != base);
-        if unsaved || world.profiles.awaiting(&self.id) || world.profiles.get(&self.id).is_none() {
-            return;
+        let coming = world.profiles.awaiting(&self.id) || world.profiles.get(&self.id).is_none();
+        if unsaved || coming && now.saturating_duration_since(asked) < PROFILE_ANSWER_WAIT {
+            return true;
         }
-        let Some(pick) = self.new_pick.take().filter(|_| can_create_pick(world)) else {
-            return;
+        let Some((pick, _)) = self.new_pick.take().filter(|_| can_create_pick(world)) else {
+            return false;
         };
         let location = location_text(
             &[aurora_i18n::tr!("ui-profile-updated-after-saving"), &pick.parcel_name, &pick.region],
@@ -862,7 +871,7 @@ impl ProfileUi {
         self.open(world, me);
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == me) {
             w.tab = TAB_PICKS;
-            w.new_pick = Some(pick);
+            w.new_pick = Some((pick, std::time::Instant::now()));
         }
     }
 
@@ -985,7 +994,9 @@ impl ProfileUi {
             {
                 w.follow_pick(info);
             }
-            w.start_asked_pick(world, classic);
+            if !w.start_asked_pick(world, classic, std::time::Instant::now()) {
+                actions.push(ProfileAction::Notice(aurora_i18n::tr!("ui-profile-new-pick-not-started")));
+            }
             if !classic {
                 let profile = world.profiles.get(&w.id);
                 if let Some(pr) = profile {
@@ -3083,7 +3094,7 @@ mod tests {
             let w = &mut ui.windows[0];
             assert!(w.id == me && w.open && w.tab == TAB_PICKS);
             // our picks are not known yet: the limit cannot be checked
-            w.start_asked_pick(&world, classic);
+            assert!(w.start_asked_pick(&world, classic, std::time::Instant::now()));
             assert!(w.pick_edit.is_none());
             world.profiles.merge_picks(me, vec![(Uuid::from_u128(1), "Beach".into())]);
             for id in world.profiles.take_requests() {
@@ -3094,7 +3105,7 @@ mod tests {
                 });
             }
             let w = &mut ui.windows[0];
-            w.start_asked_pick(&world, classic);
+            assert!(w.start_asked_pick(&world, classic, std::time::Instant::now()));
             let (edit, base) = w.pick_edit.clone().expect("the draft");
             assert!(edit.id.is_nil() && edit != base);
             assert_eq!(w.pick_sel, Some(Uuid::nil()));
@@ -3119,6 +3130,7 @@ mod tests {
         let me = Uuid::from_u128(4685);
         world.agent_id = me;
         let picks = |n: u128| (1..=n).map(|i| (Uuid::from_u128(i), format!("Pick {i}"))).collect::<Vec<_>>();
+        assert!(!can_create_pick(&world), "our picks are not known");
         world.profiles.merge_picks(me, picks(9));
         let mut w = Window::new(me);
         // another pick being written is kept, the new one comes after it
@@ -3127,24 +3139,25 @@ mod tests {
             ..Default::default()
         };
         w.pick_edit = Some((unsaved, PickEdit::default()));
-        w.new_pick = Some(place_pick());
-        w.start_asked_pick(&world, false);
+        let now = std::time::Instant::now();
+        w.new_pick = Some((place_pick(), now));
+        assert!(w.start_asked_pick(&world, false, now));
         assert_eq!(w.pick_edit.as_ref().unwrap().0.name, "Unsaved");
         w.pick_edit = None;
-        w.start_asked_pick(&world, false);
+        assert!(w.start_asked_pick(&world, false, now));
         assert_eq!(w.pick_edit.take().unwrap().0.name, "Lighthouse");
         // the account's limit (10 without a login answer)
         assert!(can_create_pick(&world));
         world.profiles.merge_picks(me, picks(10));
         assert!(!can_create_pick(&world));
-        w.new_pick = Some(place_pick());
-        w.start_asked_pick(&world, false);
+        w.new_pick = Some((place_pick(), now));
+        assert!(!w.start_asked_pick(&world, false, now), "it says so");
         assert!(w.pick_edit.is_none() && w.new_pick.is_none());
         world.profiles.merge_picks(me, picks(1));
         // closed before it started: nothing waits for the next opening
-        w.new_pick = Some(place_pick());
+        w.new_pick = Some((place_pick(), now));
         w.open = false;
-        w.start_asked_pick(&world, false);
+        assert!(w.start_asked_pick(&world, false, now));
         assert!(w.new_pick.is_none());
         // RLVa @showloc, on then off
         world.rlva.configure(true);

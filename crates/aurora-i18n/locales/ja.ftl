@@ -3790,6 +3790,7 @@ build-ui-tools-create-ctrl-4 = 作成（Ctrl＋4）
 ui-places-create-folder = フォルダを作成
 ui-inventory-context-create-folder-from-selection = 選択したアイテムからフォルダを作成
 ui-places-create-pick = ピックを作成
+ui-profile-new-pick-not-started = 新しいピックを作成できませんでした。プロフィールでピックを確認してから、もう一度お試しください。
 ui-profile-create-place = 場所を作成
 ui-contacts-create-a-new-contact-set-named = 新しいコンタクトセットの名前：
 ui-places-create-landmark = ランドマークを作成

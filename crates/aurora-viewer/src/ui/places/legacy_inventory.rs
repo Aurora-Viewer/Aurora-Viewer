@@ -24,7 +24,7 @@
 
 use super::{FOLDER_FAVORITES, FOLDER_LANDMARKS, Sel, TAB_FAVORITES, TAB_LANDMARKS, system_folder};
 use crate::ui::inventory::{self, Facts, InvAction, InventoryPreferences, InventoryUi};
-use crate::world::inventory::{Inventory, actions as rules};
+use crate::world::inventory::{FetchState, Inventory, actions as rules};
 use uuid::Uuid;
 
 pub struct Env<'a> {
@@ -182,11 +182,12 @@ impl Request {
 /// The copy "Add to Favorites Bar" asks for, if it may be made. Stricter than
 /// LLPanelPlaces::onOverflowMenuItemClicked, which always copies: a landmark
 /// already in Favorites is not copied there again, nor a no-copy one, which
-/// the server would refuse.
+/// the server would refuse. Off until the content of Favorites is known.
 fn favorite_copy(inv: &Inventory, id: Uuid) -> Option<aurora_net::inventory::operations::Mutation> {
     let to = system_folder(inv, FOLDER_FAVORITES).filter(|to| rules::destination(inv, *to))?;
     let asset = crate::world::landmarks::inventory_item(inv, id)?.asset_id;
-    let known = inv.folders.get(&to)?.items.iter().any(|item| {
+    let favorites = inv.folders.get(&to).filter(|f| f.state == FetchState::Fetched)?;
+    let known = favorites.items.iter().any(|item| {
         *item == id || !asset.is_nil() && crate::world::landmarks::inventory_item(inv, *item).is_some_and(|it| it.asset_id == asset)
     });
     if known || rules::under(inv, id, to) {

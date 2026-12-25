@@ -3873,6 +3873,7 @@ build-ui-tools-create-ctrl-4 = Créer (Ctrl+4)
 ui-places-create-folder = Créer un dossier
 ui-inventory-context-create-folder-from-selection = Créer un dossier à partir de la sélection
 ui-places-create-pick = Créer un favori de profil
+ui-profile-new-pick-not-started = Impossible de commencer le nouveau favori de profil. Vérifiez vos favoris dans votre profil, puis réessayez.
 ui-profile-create-place = Créer un lieu
 ui-contacts-create-a-new-contact-set-named = Créer un nouveau groupe de contacts avec le nom :
 ui-places-create-landmark = Créer un repère

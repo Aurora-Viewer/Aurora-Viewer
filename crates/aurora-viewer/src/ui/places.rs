@@ -3203,6 +3203,10 @@ mod tests {
         };
         assert!(favorite(&inv, 100));
         assert!(favorite(&inv, 500));
+        // nothing before Favorites is read: it may hold the landmark already
+        inv.folders.get_mut(&id(30)).unwrap().state = FetchState::Unknown;
+        assert!(!favorite(&inv, 500));
+        inv.folders.get_mut(&id(30)).unwrap().state = FetchState::Fetched;
         // not a second time: the favourite itself, or another copy of it
         assert!(!favorite(&inv, 400));
         inv.items.get_mut(&id(500)).unwrap().asset_id = inv.items[&id(400)].asset_id;
