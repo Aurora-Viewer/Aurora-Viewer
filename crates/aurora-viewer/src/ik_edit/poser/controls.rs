@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Firestorm sources (indra/):
 //   [Firestorm] llmath/m3math.cpp, llui/llbutton.cpp, llui/lllineeditor.cpp,
-//   llui/llspinctrl.cpp
+//   llui/llscrolllistctrl.cpp, llui/llslider.cpp, llui/llspinctrl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
@@ -477,12 +477,16 @@ impl Editor {
         (self.poser.subject, self.selected, self.poser.transform, self.poser.delta)
     }
     /// Apply the number typed in an X / Y / Z field once its field is left,
-    /// as one undo step of its own; Escape gives it up. Before anything of
-    /// the frame acts: a press elsewhere takes the keyboard first, as
-    /// Firestorm's LLButton::handleMouseDown (llui/llbutton.cpp) does, so that the
-    /// number goes to the joint, the transform and the person it was typed
-    /// for, not to those the click then picks. `frame` becomes the new pose's,
-    /// which a handle grabbed by that press starts from.
+    /// as one undo step of its own (Firestorm's LLSpinCtrl::onEditorCommit,
+    /// llui/llspinctrl.cpp); Escape gives it up. Before anything of the frame
+    /// acts: a press elsewhere takes the keyboard first, so that the number
+    /// goes to the joint, the transform and the person it was typed for, not
+    /// to those the click then picks. In Firestorm the joint list, the buttons
+    /// and the sliders do so, each in its handleMouseDown (LLScrollListCtrl,
+    /// llui/llscrolllistctrl.cpp; LLButton, llui/llbutton.cpp; LLSlider,
+    /// llui/llslider.cpp); here every press outside the field does. `frame`
+    /// becomes the new pose's, which a handle grabbed by that press starts
+    /// from.
     pub(super) fn settle_typed(&mut self, ctx: &egui::Context, rig: &Rig, frame: &mut Frame) {
         // Tab leaves one field and enters the next in the same frame
         for axis in 0..3 {
@@ -888,10 +892,11 @@ impl Editor {
         });
     }
 }
-/// Whether two turns are one but for the rounding of a pose: closer than a
-/// tenth of the least number the Rotation fields take (0.01°). Their dot
-/// product cannot tell: at 1 - 1e-6 a joint back at rest passed for one
-/// turned by up to 0.16°, and its field still showed that after a reset.
+/// Whether two turns are one but for the rounding of a pose: no part of the
+/// quaternions further apart than 8e-6, a turn of about 0.001° to 0.002° by
+/// its axis. The Rotation fields show 0.01°. Their dot product cannot tell: at
+/// 1 - 1e-6 a joint back at rest passed for one turned by up to 0.16°, and its
+/// field still showed that after a reset.
 fn same_turn(a: Quat, b: Quat) -> bool {
     a.abs_diff_eq(if a.dot(b) < 0.0 { -b } else { b }, 8e-6)
 }
