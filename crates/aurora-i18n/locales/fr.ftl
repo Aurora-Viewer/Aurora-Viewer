@@ -16107,6 +16107,13 @@ ui-options-auto-replace-new-list = Nouvelle liste
 ui-options-auto-replace-new-list-hint = Nom d'une nouvelle liste
 ui-options-auto-replace-import = Importer une liste…
 ui-options-auto-replace-defaults = Listes par défaut
+ui-options-auto-replace-delete-title = Supprimer la liste « { $name } » ?
+ui-options-auto-replace-delete-text = { $count ->
+    [one] Son mot-clé est supprimé avec elle.
+   *[other] Ses { $count } mots-clés sont supprimés avec elle.
+    } Cette action est irréversible.
+ui-options-auto-replace-defaults-title = Rétablir les listes par défaut ?
+ui-options-auto-replace-defaults-text = Elles remplacent toutes les listes présentes, avec les mots-clés que vous avez ajoutés ou modifiés. Exportez d’abord les listes à garder.
 ui-options-auto-replace-imported = Liste { $name } importée
 ui-options-auto-replace-exported = Enregistrée dans { $path }
 ui-options-auto-replace-no-list = Aucune liste

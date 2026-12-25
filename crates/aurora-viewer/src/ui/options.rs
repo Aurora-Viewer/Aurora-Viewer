@@ -2403,6 +2403,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     cache_move_modal(ctx, p, st, *open);
     remove_parcel_environments_modal(ctx, p, st, &mut r, *open);
     pages::proxy::frame(ctx, p, s, st, *open);
+    pages::spelling::frame(ctx, p, st, *open);
     clear_conversation_log_modal(ctx, p, st, &mut r, *open);
     reset_modal(ctx, p, st, *open);
     chat_import_modal(ctx, p, st, &mut r, *open);

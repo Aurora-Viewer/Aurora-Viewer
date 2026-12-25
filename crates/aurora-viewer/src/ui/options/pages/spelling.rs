@@ -24,8 +24,10 @@
 //! The lists are not settings: they are saved in their own file as soon
 //! as they change (the Legacy "Save Changes" button is not needed), and
 //! the page's reset leaves them alone; "Default lists" brings back the
-//! bundled ones.
+//! bundled ones. Without that button there is no Cancel either, so both
+//! that and the deletion of a list ask first (`frame`).
 
+use super::super::OptionsUi;
 use super::super::cx::{Cx, Nothing, field};
 use crate::autoreplace::List;
 use crate::theme::Palette;
@@ -45,9 +47,76 @@ pub struct SpellingPage {
     /// The keyword clicked in the table, replaced by the one saved
     /// (onSaveEntry removes mPreviousKeyword).
     editing: Option<String>,
+    /// The name of the list `editing` and the two fields belong to.
+    shown: String,
+    /// A question waiting for its answer (`frame`).
+    ask: Option<Ask>,
     /// The last import / export: (it failed, what to say).
     message: Option<(bool, String)>,
     dialog: Option<mpsc::Receiver<Dialog>>,
+}
+
+/// What is lost for good once it is done, so asked first.
+#[derive(Clone, PartialEq)]
+enum Ask {
+    /// The list of that name.
+    Delete(String),
+    /// Every list, for the bundled ones.
+    Defaults,
+}
+
+impl SpellingPage {
+    /// The keywords of the list `name` are shown: another list's keyword is
+    /// no longer the one being changed
+    /// (LLFloaterAutoReplaceSettings::updateReplacementsList, which calls
+    /// disableReplacementEntry).
+    fn follow_list(&mut self, name: &str) {
+        if self.shown != name {
+            name.clone_into(&mut self.shown);
+            self.clear_entry();
+        }
+    }
+
+    fn clear_entry(&mut self) {
+        self.editing = None;
+        self.keyword.clear();
+        self.replacement.clear();
+    }
+
+    /// `list` with the fields' keyword: in the place of the one clicked
+    /// (`replaces`, onSaveEntry), or beside it (onAddEntry, which clears
+    /// mPreviousKeyword).
+    fn with_entry(&mut self, list: &List, replaces: bool) -> List {
+        let mut changed = list.clone();
+        if let Some(previous) = self.editing.take().filter(|_| replaces) {
+            changed.replacements.remove(&previous);
+        }
+        changed
+            .replacements
+            .insert(self.keyword.trim().to_owned(), self.replacement.trim().to_owned());
+        self.clear_entry();
+        changed
+    }
+
+    /// The lists once `ask` is answered yes; the list chosen stays chosen.
+    fn answered(&mut self, ask: &Ask, mut lists: Vec<List>) -> Vec<List> {
+        match ask {
+            Ask::Delete(name) => {
+                if let Some(i) = lists.iter().position(|list| list.name == *name) {
+                    lists.remove(i);
+                    if self.list > i {
+                        self.list -= 1;
+                    }
+                }
+                lists
+            }
+            Ask::Defaults => {
+                self.list = 0;
+                self.clear_entry();
+                crate::autoreplace::defaults().as_ref().clone()
+            }
+        }
+    }
 }
 
 enum Dialog {
@@ -347,10 +416,13 @@ fn lists(ui: &mut egui::Ui, p: &Palette, st: &mut SpellingPage) {
                     st.list
                 };
             }
+            // onDeleteList: asked first unless it is empty
             Some((i, Move::Delete)) => {
-                edited.get_or_insert_with(|| current.as_ref().clone()).remove(i);
-                if st.list > i {
-                    st.list -= 1;
+                let ask = Ask::Delete(current[i].name.clone());
+                if current[i].replacements.is_empty() {
+                    edited = Some(st.answered(&ask, current.as_ref().clone()));
+                } else {
+                    st.ask = Some(ask);
                 }
             }
             Some((i, Move::Export)) => {
@@ -431,14 +503,61 @@ fn lists(ui: &mut egui::Ui, p: &Palette, st: &mut SpellingPage) {
                 )
                 .clicked()
             {
-                edited = Some(crate::autoreplace::defaults().as_ref().clone());
-                st.list = 0;
+                st.ask = Some(Ask::Defaults);
             }
         });
         message(ui, p, st);
     });
     if let Some(lists) = edited {
         crate::autoreplace::set_lists(lists);
+    }
+}
+
+/// Each frame of the window: the question before lists go for good.
+pub fn frame(ctx: &egui::Context, p: &Palette, options: &mut OptionsUi, open: bool) {
+    use aurora_i18n::tr;
+    let st = &mut options.spelling_page;
+    let Some(ask) = st.ask.take().filter(|_| open) else {
+        return;
+    };
+    let current = crate::autoreplace::lists();
+    let (title, text, icon, button) = match &ask {
+        Ask::Delete(name) => {
+            let Some(list) = current.iter().find(|list| list.name == *name) else {
+                return;
+            };
+            (
+                tr!("ui-options-auto-replace-delete-title", name = name.clone()),
+                tr!("ui-options-auto-replace-delete-text", count = list.replacements.len()),
+                "trash-filled",
+                tr!("common-delete"),
+            )
+        }
+        Ask::Defaults => (
+            tr!("ui-options-auto-replace-defaults-title").to_owned(),
+            tr!("ui-options-auto-replace-defaults-text").to_owned(),
+            "arrow-back-up",
+            tr!("ui-options-auto-replace-defaults"),
+        ),
+    };
+    let (mut yes, mut no) = (false, false);
+    let modal = widgets::Modal::new(egui::Id::unique("options_autoreplace_ask")).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.label(RichText::new(title).size(15.0).strong().color(p.ink));
+        ui.add_space(6.0);
+        widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let size = Vec2::new(0.0, 26.0);
+            yes = widgets::action_button(ui, p, icon, button, ActionKind::Danger, size).clicked();
+            no = widgets::action_button(ui, p, "x", tr!("common-cancel"), ActionKind::Flat, size).clicked();
+        });
+    });
+    if yes {
+        let lists = st.answered(&ask, current.as_ref().clone());
+        crate::autoreplace::set_lists(lists);
+    } else if !no && !modal.should_close() {
+        st.ask = Some(ask);
     }
 }
 
@@ -460,6 +579,7 @@ fn keywords(ui: &mut egui::Ui, p: &Palette, st: &mut SpellingPage) {
         ui.label(RichText::new(tr!("ui-options-auto-replace-no-list")).size(12.0).color(p.muted));
         return;
     };
+    st.follow_list(&list.name);
     let mut edited: Option<List> = None;
     ui.vertical(|ui| {
         crate::ui::widgets::search_text_edit(ui, p, &mut st.filter, |edit| {
@@ -489,6 +609,9 @@ fn keywords(ui: &mut egui::Ui, p: &Palette, st: &mut SpellingPage) {
                                 let mut changed = list.clone();
                                 changed.replacements.remove(*keyword);
                                 edited = Some(changed);
+                                if st.editing.as_ref() == Some(*keyword) {
+                                    st.clear_entry();
+                                }
                             }
                             let row = ui.add(
                                 egui::Label::new(RichText::new(format!("{keyword}  →  {replacement}")).size(12.5).color(p.ink))
@@ -521,20 +644,21 @@ fn keywords(ui: &mut egui::Ui, p: &Palette, st: &mut SpellingPage) {
             let keyword = st.keyword.trim().to_owned();
             let valid = crate::autoreplace::valid_keyword(&keyword) && !st.replacement.trim().is_empty();
             let known = list.replacements.contains_key(&keyword);
-            let label = if known {
-                tr!("ui-options-auto-replace-save-keyword")
-            } else {
-                tr!("ui-options-auto-replace-add-keyword")
-            };
-            if widgets::action_button_if(ui, p, "circle-plus-filled", label, ActionKind::Flat, Vec2::new(0.0, 26.0), valid).clicked() {
-                let mut changed = list.clone();
-                if let Some(previous) = st.editing.take() {
-                    changed.replacements.remove(&previous);
+            let size = Vec2::new(0.0, 26.0);
+            // a keyword clicked is saved in its place, as onSaveEntry does,
+            // whatever it is renamed to; Add, beside it, leaves it there
+            let editing = st.editing.is_some();
+            if editing || known {
+                let label = tr!("ui-options-auto-replace-save-keyword");
+                if widgets::action_button_if(ui, p, "device-floppy-filled", label, ActionKind::Flat, size, valid).clicked() {
+                    edited = Some(st.with_entry(list, true));
                 }
-                changed.replacements.insert(keyword, st.replacement.trim().to_owned());
-                edited = Some(changed);
-                st.keyword.clear();
-                st.replacement.clear();
+            }
+            if !known {
+                let label = tr!("ui-options-auto-replace-add-keyword");
+                if widgets::action_button_if(ui, p, "circle-plus-filled", label, ActionKind::Flat, size, valid).clicked() {
+                    edited = Some(st.with_entry(list, false));
+                }
             }
         });
     });
@@ -544,5 +668,64 @@ fn keywords(ui: &mut egui::Ui, p: &Palette, st: &mut SpellingPage) {
             *slot = list;
         }
         crate::autoreplace::set_lists(lists);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(name: &str, words: &[(&str, &str)]) -> List {
+        List {
+            name: name.into(),
+            replacements: words.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
+        }
+    }
+
+    fn typed(st: &mut SpellingPage, keyword: &str, replacement: &str) {
+        (st.keyword, st.replacement) = (keyword.into(), replacement.into());
+    }
+
+    #[test]
+    fn adding_a_keyword_keeps_the_one_clicked_before() {
+        let words = list("Mine", &[("teh", "the")]);
+        let mut st = SpellingPage::default();
+        st.follow_list("Mine");
+        // clicked to look at it, then another one typed and added
+        st.editing = Some("teh".into());
+        typed(&mut st, "adn", " and ");
+        assert_eq!(st.with_entry(&words, false), list("Mine", &[("adn", "and"), ("teh", "the")]));
+        assert!(st.editing.is_none() && st.keyword.is_empty() && st.replacement.is_empty());
+        // saved in its place: renamed
+        st.editing = Some("teh".into());
+        typed(&mut st, "hte", "the");
+        assert_eq!(st.with_entry(&words, true), list("Mine", &[("hte", "the")]));
+    }
+
+    #[test]
+    fn another_list_shown_forgets_the_keyword_clicked() {
+        let mut st = SpellingPage::default();
+        st.follow_list("Mine");
+        st.editing = Some("teh".into());
+        typed(&mut st, "teh", "the");
+        st.follow_list("Mine");
+        assert!(st.editing.is_some(), "the same list, moved or changed");
+        st.follow_list("Other");
+        assert!(st.editing.is_none() && st.keyword.is_empty());
+    }
+
+    #[test]
+    fn a_deleted_list_leaves_the_chosen_one_chosen() {
+        let lists = || vec![list("A", &[]), list("B", &[]), list("C", &[])];
+        let mut st = SpellingPage {
+            list: 2,
+            ..Default::default()
+        };
+        let left = st.answered(&Ask::Delete("A".into()), lists());
+        assert_eq!((left.len(), left[st.list].name.as_str()), (2, "C"));
+        let left = st.answered(&Ask::Delete("gone".into()), lists());
+        assert_eq!((left.len(), st.list), (3, 1));
+        assert_eq!(st.answered(&Ask::Defaults, lists()), *crate::autoreplace::defaults().as_ref());
+        assert_eq!(st.list, 0);
     }
 }

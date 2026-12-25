@@ -16093,6 +16093,13 @@ ui-options-auto-replace-new-list = New list
 ui-options-auto-replace-new-list-hint = Name of a new list
 ui-options-auto-replace-import = Import a list…
 ui-options-auto-replace-defaults = Default lists
+ui-options-auto-replace-delete-title = Delete the list “{ $name }”?
+ui-options-auto-replace-delete-text = { $count ->
+    [one] Its keyword is deleted with it.
+   *[other] Its { $count } keywords are deleted with it.
+    } This cannot be undone.
+ui-options-auto-replace-defaults-title = Bring back the default lists?
+ui-options-auto-replace-defaults-text = They replace every list here, with the keywords you added or changed. Export the lists you want to keep first.
 ui-options-auto-replace-imported = List { $name } imported
 ui-options-auto-replace-exported = List exported to { $path }
 ui-options-auto-replace-no-list = No list
