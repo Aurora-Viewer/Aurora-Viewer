@@ -706,6 +706,7 @@ rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|four[:panel]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel` |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
@@ -1080,6 +1081,22 @@ over it and the distance under it,
 the zone kept sharp on the scale and the beep's moment; the hunt is
 between frames 702 and 722. The other scenarios below keep the photo
 panel for the run.
+`AURORA_DEMO_PLACED_LIGHTS`, with one of the `viewfinder` scenarios: at
+frame 605, studio lights around our avatar's head: `bulb` a front light on the
+camera's right, `spot` a round beam from higher up (its shadow behind the
+avatar, also with the projectors' shadows off in Preferences), `angled` the same
+spot pointed 20° down and 25° to its right of the head, `four` a spot, a
+weak warm bulb, a cool spot behind and a violet bulb; the log gives `studio
+lights demo: <n> placed` and `projector shadow maps active: <n>`.
+With `AURORA_DEMO_SUN` behind the avatar, the front lit against the sun is what
+they are for. `:panel` opens their page of the light panel, with the bulbs and the move
+handles over the scene; add `shoot` to the viewfinder's words: the saved photo
+has the lights and neither the bulbs nor the handles. With
+`AURORA_DEMO_CAMERA_PRESETS=save-apply` (a place) or `save-object`, the presets
+keep the lights: taken away at frame 650, they come back with the preset, and
+the `studio lights demo: frame` lines of 605 and 700 give the same places. At
+780 they are aimed at the subject: with `viewfinder-point-focus`, the point in
+focus instead of the head (the last place of each light in the line).
 `open` shows the photo window at frame 600;
 `full` the full-frame view, `full-4x5` (or `full-16x9`, `full-9x16`…) with
 those proportions, to see the mask and the guide; `save:<W>x<H>[:png|jpg|bmp][:<folder>]`
@@ -4488,6 +4505,11 @@ the toolbar. `guides` adds green ticks at the reference baselines, computed
 from the attachment projection and the Legacy Viewer's padding/draw offset
 independently of font layout. Check that the bottoms of non-descending
 letters sit on the ticks; test different UI text sizes and fonts.
+For #6233, compare llSetText strings `Text`, `          Text` and
+`Text          ` on a HUD. Leading spaces move the visible text right,
+trailing spaces move it left, and equal padding on both sides keeps it
+centered at normal HUD zoom. Repeat at different UI scales and HUD zoom
+levels. World floating text follows the same layout rule.
 `world` instead adds a purple cube with three centered text rows near the
 default demo start. Last-baseline placement is shared, and interline spacing
 follows the selected font's ascent plus descent minus one, without line gap.
@@ -14686,27 +14708,58 @@ line per avatar, nearest first, and one per object that came. An avatar
 that completes after 10 s has a line too. J2 writes the report at once.
 
 **`AURORA_WORN_COMPLETE=0`** — the avatars left without what they wear are
-not completed, to compare (`app/worn_complete.rs`). Otherwise, once avatars
-within the draw distance, in view or not, have missed as many listed objects
-for 10 s (25 s when others are still arriving), their region alone is asked
-for everything, until none is missing and their prims have stopped coming for
-5 s, or until the region has sent fewer than 30 new objects in 15 s (45 s
-before its first ones, 5 minutes at most); the next request waits 30 s, and
-what did not come is asked for again three times at most, 30 s later twice,
-then 4 minutes. Meanwhile an avatar of which less than three quarters has come
-stays a cloud or the rez effect's grid, past the 60 s limit, until given up
-after three requests. The log says it in lines opening with `avatars without what they wear`. "Reload
-avatar" on someone else makes the same request for at least 20 s.
+not completed, to compare (`app/worn_complete.rs`). Otherwise the avatars
+within the draw distance, in view or not, are compared once a second with
+what the region lists for them. A region sends the nearest avatars first,
+from where the camera is when it starts, and in a crowd it stops before the
+farthest; in its usual mode it also passes over most of those out of the
+camera's view, however near. Asked again from the same place, it sends the
+same ones. Each region is followed apart from its neighbours. Nothing is asked
+of one while it sends: it has done once what it sends, known already or not,
+counted over 10 s, has been for 5 s under half of its best since its mode last
+changed, or under 30 objects, and less than one in twenty of the missing
+objects came in 10 s (one that never looks done is asked after 90 s in which
+no more than that came). Then that region alone is asked for everything once:
+
+- an avatar has missed as many objects for 10 s (25 s when others are still
+  arriving);
+- the camera is 3 m or more from where it was when the region last started
+  sending, and has stayed within 1 m for 3 s;
+- the avatar is nearer than half of those dressed (it was passed over behind
+  the camera), or the camera is a third closer to it, and 5 m at least, than
+  when the region last started sending, or when the avatar came (30 m away
+  then, 20 m or less now). Where the avatars wear fewer than 12,000 prims in
+  all (the region did not stop short), one request is made without moving;
+- no such request to that region started or ended within 10 m of there in the
+  last 5 minutes (closing Area Search or the 360° photo does not count, nor
+  does a request made without moving, once the camera has moved). Away from
+  those spots, there is no other wait.
+
+The request lasts until none is missing and their prims have stopped coming
+for 5 s, or until the region has done (not before 45 s when nothing new came).
+It also ends when its avatars are gone, when nothing new came for 90 s, and
+after 5 minutes at most. What did not come to an avatar the sending went as
+far as is asked for again three times at most; a request the region never
+answered is made again the same way. Meanwhile an avatar of which less
+than three quarters has come stays a cloud or the rez effect's grid, past the
+60 s limit, until three requests failed for it or 5 minutes have passed. The
+log says it in lines opening with `avatars without what they wear`: `left to
+it` when some have waited long enough but the regions still send, `asked for
+once the camera has moved near them` when they have done and nobody left out
+is near enough, or the camera has not moved (each once until the mode changes), then the request and its end.
+"Reload avatar" on someone else makes the same request, at once, for at least
+20 s.
 
 With the logo or hidden mode, point the camera at a waiting avatar.
-The same 10 s and 25 s thresholds apply regardless of the camera or
-display mode. The wait starts after the loading screen clears.
+The same thresholds apply regardless of the camera or display mode. The
+wait starts after the loading screen clears.
 
 **`AURORA_DEMO_WORN_COMPLETE=1`**: Violet Wolf's list names its two objects
 and three that come 3 s after they are asked for. Expected in the log, after
-10 s: `1 within the draw distance, 3 objects missing, everything asked of 1
-region(s)`, then, 8 s later or so, `request over, 1 avatars, … 0 objects
-still missing, looked at in <x> ms at most` (the longest of the looks made
+10 s: `1 within the draw distance, 3 objects missing, 0 closer than at the
+last sending, 0 m from where it started, everything asked of 1 region(s)`,
+then, 8 s later or so, `request over, 1 avatars, … 0 objects still missing,
+looked at in <x> ms at most` (the longest of the looks made
 once a second while it lasted). With a number (`=40000`), as many prims are
 added high above: what the looks take in a region of that many, with
 `AURORA_DEMO_CROWD` for the avatars.

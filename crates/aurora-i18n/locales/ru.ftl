@@ -6556,7 +6556,6 @@ camera-preset-lens-tip = Фокусное расстояние, диафрагм
 camera-preset-looks = Фильтры
 camera-preset-looks-tip = Фотофильтры и их настройки
 camera-preset-light = Освещение
-camera-preset-light-tip = Выбранная окружающая среда (небо, вода, суточный цикл, личное освещение) и время суток
 camera-preset-save = Сохранить профиль
 camera-preset-replace = Заменить профиль
 camera-preset-delete = Удалить профиль

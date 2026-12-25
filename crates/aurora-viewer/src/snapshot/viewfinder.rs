@@ -705,6 +705,13 @@ pub fn face_focus(camera: glam::Vec3, head: glam::Vec3, forward: glam::Vec3, eye
     outside.lerp(cornea, t * t * (3.0 - 2.0 * t))
 }
 
+/// What a position in the metres of the region whose corner is at `from`
+/// moves by to stay in place in those of the one at `to`.
+pub fn origin_shift(from: (u32, u32), to: (u32, u32)) -> glam::Vec3 {
+    let along = |from: u32, to: u32| (f64::from(from) - f64::from(to)) as f32;
+    glam::Vec3::new(along(from.0, to.0), along(from.1, to.1), 0.0)
+}
+
 /// What the focus holds: an avatar's face, or a point of the world.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Subject {

@@ -36,6 +36,7 @@ pub mod look_thumbs;
 pub mod looks;
 pub mod lut_packs;
 pub mod luts;
+pub mod placed_lights;
 pub mod portrait;
 pub mod profile;
 pub mod quality;
