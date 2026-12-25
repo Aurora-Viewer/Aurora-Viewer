@@ -4489,17 +4489,19 @@ impl World {
                 {
                     // Full object updates retain exact height above the
                     // coarse protocol's 1,020 m ceiling. A seated avatar's
-                    // position is relative to the seat: resolve it as
-                    // LLAvatarTracker::getGlobalPos does (Second Life viewer,
-                    // indra/newview/llcallingcard.cpp), and keep the coarse
-                    // one while the seat is not loaded (issue #7221).
+                    // position is relative to the seat: go through it, as
+                    // LLViewerObject::getPositionGlobal does for
+                    // LLAvatarTracker::getGlobalPos (Second Life viewer,
+                    // indra/newview/llviewerobject.cpp, llcallingcard.cpp),
+                    // and keep the coarse one while the seat is not loaded
+                    // (issue #7221) or is in another region.
                     let pos = self
                         .objects
                         .index_of_uuid(&a.id)
                         .and_then(|i| self.objects.get(i))
-                        .filter(|o| o.key.region == handle)
                         .and_then(|o| radar::region_position(self, o))
-                        .unwrap_or(*pos);
+                        .filter(|(region, _)| *region == handle)
+                        .map_or(*pos, |(_, exact)| exact);
                     let (ox, oy) = aurora_net::handle_to_origin(handle);
                     self.map
                         .agent_found(a.id, ox as f64 + pos.x as f64, oy as f64 + pos.y as f64, Some(pos.z));

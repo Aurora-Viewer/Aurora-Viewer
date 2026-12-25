@@ -1755,6 +1755,41 @@ mod tests {
         assert!((z - 2500.5).abs() < 0.01, "the exact height, above the coarse ceiling: {z}");
     }
 
+    /// A vehicle that crosses to another region is sent by the new one before
+    /// its riders, who keep their old key until then: the place is in the
+    /// vehicle's region, never in the one the rider's key still names.
+    #[test]
+    fn a_rider_whose_vehicle_crossed_first_is_in_the_vehicles_region() {
+        let (mut w, id, left) = followed_friend_next_door();
+        let entered = aurora_net::origin_to_handle(256_256, 256_256);
+        let vehicle = |local_id: u32, x: f32| {
+            let mut v = crate::demo::action_avatar(false);
+            v.local_id = local_id;
+            v.full_id = Uuid::from_u128(970);
+            v.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+            v.position = glam::Vec3::new(x, 100.0, 30.0);
+            v.rotation = glam::Quat::IDENTITY;
+            v
+        };
+        let mut rider = crate::demo::action_avatar(false);
+        rider.full_id = id;
+        rider.parent_id = 970;
+        rider.position = glam::Vec3::new(1.0, 0.0, 0.5);
+        w.objects.upsert_at(left, vehicle(970, 254.0), Some(Instant::now()), Instant::now());
+        w.objects.upsert_at(left, rider, Some(Instant::now()), Instant::now());
+        w.objects.upsert_at(entered, vehicle(50, 2.0), Some(Instant::now()), Instant::now());
+
+        // the radar and the map teleports: 3 m into the region entered
+        assert_eq!(w.avatar_map_position(id), Some(glam::Vec3::new(259.0, 356.0, 30.5)));
+        // the region entered names the friend: the exact place, in it
+        let coarse = glam::Vec3::new(4.0, 100.0, 28.0);
+        assert_eq!(tracked_after_coarse(&mut w, id, entered, coarse), (256_259.0, 256_356.0, 30.5));
+        // a late word of the region left: its own coarse place, never the
+        // place in the region entered counted from the wrong corner
+        let coarse = glam::Vec3::new(255.0, 100.0, 28.0);
+        assert_eq!(tracked_after_coarse(&mut w, id, left, coarse), (256_255.0, 256_356.0, 28.0));
+    }
+
     #[test]
     fn a_followed_friend_who_stands_keeps_the_exact_place_after_a_coarse_update() {
         for height in [25.5, 2048.0] {

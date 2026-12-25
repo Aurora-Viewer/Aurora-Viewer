@@ -16,6 +16,9 @@
 //   newview/llworld.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerobject.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -487,20 +490,27 @@ fn region_gap(me: glam::Vec2, main: glam::Vec2, offset: glam::Vec2, size: glam::
 
 /// Resolve the complete parent chain, as LLWorld::getAvatars excludes orphaned
 /// avatars. A seat-relative position is never a usable region position.
-/// In render space; `region_position` gives it in the object's region.
+/// In render space; `region_position` gives the region and the place in it.
 pub(crate) fn native_position(world: &World, object: &super::objects::Object) -> Option<Vec3> {
-    Some(world.region_offset(object.key.region)? + region_position(world, object)?)
+    let (region, position) = region_position(world, object)?;
+    Some(world.region_offset(region)? + position)
 }
 
-/// `native_position` in the coordinates of the object's own region.
-pub(crate) fn region_position<'a>(world: &'a World, mut object: &'a super::objects::Object) -> Option<Vec3> {
+/// Where an object is: the region of the root it hangs from, and the place in
+/// that region. After a crossing the new region sends the vehicle before its
+/// riders, whose key names the old region until then
+/// (`ObjectStore::rekey`): the root's region is the one the place is in.
+/// Port of LLViewerObject::getPositionRegion (Second Life viewer,
+/// indra/newview/llviewerobject.cpp, originally LGPL 2.1), without a place
+/// for an orphan.
+pub(crate) fn region_position<'a>(world: &'a World, mut object: &'a super::objects::Object) -> Option<(RegionHandle, Vec3)> {
     let mut position = object.position;
     for _ in 0..64 {
         if !position.is_finite() {
             return None;
         }
         if object.parent_id == 0 {
-            return Some(position);
+            return Some((object.key.region, position));
         }
         object = world.objects.parent_of(object).and_then(|i| world.objects.get(i))?;
         position = object.position + object.rotation * position;
