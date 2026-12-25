@@ -14602,6 +14602,7 @@ impl Backend {
             let (window, unbound) = self.install(*film, window);
             self.aside = Some(Box::new(window));
             if unbound {
+                self.shrink_targets();
                 return false;
             }
             // each film frame starts afresh, as in new targets
@@ -14686,6 +14687,15 @@ impl Backend {
         (before, self.memory_refused(refused))
     }
 
+    /// The targets just put in place, which the video memory refused to
+    /// bind, give way to 1x1 ones: made again beside them
+    /// (`rebuild_targets`), a set more would be asked of a full memory.
+    fn shrink_targets(&mut self) {
+        let device = self.device.clone();
+        let refuse = crate::gpu_alloc::targets_refused();
+        let _ = crate::gpu_alloc::scoped(&device, || self.make_targets_now(refuse, Some((1, 1))));
+    }
+
     /// The window's targets, set aside for the film frame just drawn, take
     /// their place again, and the film's (of `film_size`) go aside for its
     /// next one. False when they are to be made again: none were set aside,
@@ -14706,6 +14716,11 @@ impl Backend {
         let whole = !refused && !self.targets_shrunk;
         let (film, unbound) = self.install(*window, film_size);
         if unbound {
+            // (no frame of the window is in the targets made next, and the
+            // last camera is the film's: its motion blur would follow it)
+            self.prev_view_proj = None;
+            self.prev_motion_view = None;
+            self.shrink_targets();
             return false;
         }
         self.prev_view_proj = view_proj;
@@ -23991,8 +24006,10 @@ impl Backend {
                 &self.device,
                 wgpu::PollType::Wait {
                     submission_index: Some(index),
-                    // (a GPU that hangs: the frame goes on, as without the wait)
-                    timeout: Some(Duration::from_secs(2)),
+                    // (none, as for a photo's pixels: gone on without it, one
+                    // sub-frame more would wait on the GPU. One that hangs is
+                    // the main thread's to tell, `Renderer::stalled_for`)
+                    timeout: None,
                 },
             );
         }
