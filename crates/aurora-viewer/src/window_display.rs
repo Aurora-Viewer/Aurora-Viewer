@@ -17,6 +17,10 @@ const TITLE_WIDTH: i64 = 96;
 const TITLE_HEIGHT: i64 = 40;
 const REACHABLE_WIDTH: i64 = 40;
 const REACHABLE_HEIGHT: i64 = 10;
+/// The least a system's title bar adds above a window's content, in logical
+/// points. Less than `DECORATION_HEIGHT`: a window dragged from the top to the
+/// bottom of the screen has to fit it.
+const TITLE_BAR_LEAST: f64 = 28.0;
 
 /// The monitor's name, or `None` when the system has none.
 ///
@@ -304,16 +308,16 @@ pub(crate) fn restore_placement(
 }
 
 /// The size to open at instead of `saved` (both logical), when the saved one
-/// covers the screen and does not fit it: 80 % of the screen. That is a size
-/// from a larger screen, or a maximized one an early version recorded. A size
-/// that fits is the user's own and is kept, however close to the whole screen
-/// (#7265). A window wider or higher than the screen in one direction only,
-/// stretched over two screens for example, is kept too.
+/// covers the screen without fitting it, as a size from a larger screen does:
+/// 80 % of the screen. A size that fits, title bar included, is the user's own
+/// and is kept, however close to the whole screen (#7265). One that passes the screen in one
+/// direction only is kept while the other stays short of the whole screen: a
+/// window stretched over two screens, under 90 % of their height.
 pub(crate) fn size_for_smaller_screen(saved: (u32, u32), screen: (u32, u32), scale: f64) -> Option<(u32, u32)> {
     let (width, height) = (f64::from(saved.0), f64::from(saved.1));
     let (screen_width, screen_height) = (f64::from(screen.0) / scale, f64::from(screen.1) / scale);
     let covers = width >= screen_width * 0.95 && height >= screen_height * 0.9;
-    let fits = width <= screen_width && height <= screen_height;
+    let fits = width <= screen_width && height + TITLE_BAR_LEAST <= screen_height;
     (covers && !fits).then_some(((screen_width * 0.8) as u32, (screen_height * 0.8) as u32))
 }
 
@@ -524,10 +528,11 @@ mod tests {
         // (#7265: these opened at 80 % of the screen)
         assert_eq!(size_for_smaller_screen((3732, 2054), (3840, 2160), 1.0), None);
         assert_eq!(size_for_smaller_screen((1900, 1000), (1920, 1080), 1.0), None);
-        assert_eq!(size_for_smaller_screen((1920, 1080), (1920, 1080), 1.0), None);
+        // from edge to edge, by hand
+        assert_eq!(size_for_smaller_screen((1920, 1049), (1920, 1080), 1.0), None);
         // scaled screens: the saved size is logical, the screen's is not
         assert_eq!(size_for_smaller_screen((2500, 1380), (3840, 2160), 1.5), None);
-        assert_eq!(size_for_smaller_screen((2194, 1234), (3840, 2160), 1.75), None);
+        assert_eq!(size_for_smaller_screen((2194, 1190), (3840, 2160), 1.75), None);
     }
 
     #[test]
@@ -539,7 +544,15 @@ mod tests {
     }
 
     #[test]
-    fn a_window_stretched_over_two_screens_is_kept() {
+    fn a_size_that_leaves_no_room_for_the_title_bar_opens_at_80_percent() {
+        // the default size, on a screen of that size
+        assert_eq!(size_for_smaller_screen((1600, 900), (1600, 900), 1.0), Some((1280, 720)));
+        assert_eq!(size_for_smaller_screen((1600, 900), (3200, 1800), 2.0), Some((1280, 720)));
+        assert_eq!(size_for_smaller_screen((1920, 1060), (1920, 1080), 1.0), Some((1536, 864)));
+    }
+
+    #[test]
+    fn a_window_stretched_over_two_screens_is_kept_under_90_percent_of_their_height() {
         assert_eq!(size_for_smaller_screen((3800, 900), (1920, 1080), 1.0), None);
         assert_eq!(size_for_smaller_screen((1200, 2000), (1920, 1080), 1.0), None);
     }
