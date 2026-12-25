@@ -24,6 +24,8 @@
 //! (`updateServer(false)`); the order lives only in the account's file, so
 //! Aurora sends nothing.
 
+pub mod incoming;
+
 use super::inventory::Inventory;
 use crossbeam_channel::{self as mpsc, Receiver, Sender};
 use std::collections::HashMap;
@@ -70,6 +72,9 @@ pub struct Favorites {
     /// Waiting for the next new favourite (an add was asked).
     expecting: bool,
     known: std::collections::HashSet<Uuid>,
+    /// Copies of dropped landmarks on their way, by request, and the
+    /// favourite each goes before (None: the end); see `incoming`.
+    landing: HashMap<Uuid, Option<Uuid>>,
 }
 
 impl Favorites {
@@ -236,13 +241,13 @@ mod tests {
     use crate::world::inventory::{FetchState, Folder};
     use aurora_net::inventory::{InvFolder, InvItem};
 
-    fn id(n: u128) -> Uuid {
+    pub(super) fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
     }
 
     /// A Favorites folder with landmarks `(n, name, created)`, a sub-folder
     /// with one more and a notecard that is no favourite.
-    fn inventory(marks: &[(u128, &str, i64)]) -> Inventory {
+    pub(super) fn inventory(marks: &[(u128, &str, i64)]) -> Inventory {
         let mut inv = Inventory::default();
         let folder = |n: u128, parent: u128, kind: i32, children: Vec<Uuid>, items: Vec<Uuid>| Folder {
             info: InvFolder {

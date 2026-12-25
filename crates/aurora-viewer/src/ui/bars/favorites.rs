@@ -18,8 +18,10 @@
 //! (F2) or the dock's Favorites button and its grid (F3). The three draw the
 //! same list (`world/favorites.rs`: the Favorites folder in its order) and
 //! act the same: a click teleports through the landmark, a drag changes the
-//! order, a right click offers Firestorm's favourites menu
-//! (menu_favorites.xml, LLFavoritesBarCtrl::doToSelected). Firestorm shows
+//! order, a landmark dropped from Places or the inventory is copied there
+//! (LLFavoritesBarCtrl::handleDragAndDrop, `world/favorites/incoming.rs`), a
+//! right click offers Firestorm's favourites menu (menu_favorites.xml,
+//! LLFavoritesBarCtrl::doToSelected). Firestorm shows
 //! its favourites as one bar of buttons under the navigation bar
 //! (LLFavoritesBarCtrl); the menu and the grid are Aurora's.
 
@@ -30,6 +32,7 @@ use crate::theme::Palette;
 use crate::ui::icons::Icons;
 use crate::ui::menu;
 use crate::ui::places::drag::{self, PlaceDrag as Dragged};
+use crate::world::favorites::incoming::{Incoming, Step};
 use egui::{Color32, FontId, Id, Pos2, Rect, Sense, Vec2};
 use glam::DVec3;
 use uuid::Uuid;
@@ -63,6 +66,8 @@ pub struct View {
     pub folded: bool,
     /// The Favorites folder is not read yet.
     pub loading: bool,
+    /// What is dragged now, if the favourites could take it.
+    pub incoming: Incoming,
 }
 
 /// What a click in the favourites asks for.
@@ -75,6 +80,8 @@ pub enum FavAction {
     Edit(Uuid),
     /// The favourite dropped before the one at this rank.
     Move(Uuid, usize),
+    /// Landmarks dropped before the favourite at this rank.
+    Add(Vec<Step>, usize),
     /// "Add this place to favourites" (the star's own action).
     AddHere,
     /// Places › Favorites.
@@ -316,16 +323,30 @@ const ROW_GAP: f32 = 1.0;
 const MENU_ROWS: usize = 8;
 const THUMB: Vec2 = Vec2::new(40.0, 28.0);
 
-/// The rank a favourite dragged over `rects` (in order) would take, from
-/// the pointer's coordinate along the list (`y`, or `x` for the row).
-pub fn drop_rank(rects: &[Rect], at: f32, vertical: bool) -> usize {
-    let mid = |r: &Rect| if vertical { r.center().y } else { r.center().x };
-    rects.iter().position(|r| at < mid(r)).unwrap_or(rects.len())
+/// How the favourites follow each other: the menu's rows, the row's pills,
+/// the grid's tiles line by line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    Down,
+    Across,
+    Grid,
 }
 
-/// The drop marker before the rank `rank` of `rects`.
-fn paint_drop(ui: &egui::Ui, p: &Palette, rects: &[Rect], rank: usize, vertical: bool) {
-    let Some(first) = rects.first() else { return };
+/// The rank a favourite dragged over `rects` (in order) would take with the
+/// pointer at `at`.
+pub fn drop_rank(rects: &[Rect], at: Pos2, flow: Flow) -> usize {
+    let after = |r: &Rect| match flow {
+        Flow::Down => at.y < r.center().y,
+        Flow::Across => at.x < r.center().x,
+        // past the line's last tile: before the first of the next line
+        Flow::Grid => at.y < r.top() || at.y <= r.bottom() && at.x < r.center().x,
+    };
+    rects.iter().position(after).unwrap_or(rects.len())
+}
+
+/// The drop marker before the rank `rank` of `rects`, or at the start of
+/// `zone` when it has no favourite yet.
+fn paint_drop(ui: &egui::Ui, p: &Palette, zone: Rect, rects: &[Rect], rank: usize, flow: Flow) {
     // over everything, on the screen: through the scale of the bar or the
     // menu the rows are in (`bar_scale`)
     let painter = ui
@@ -333,45 +354,124 @@ fn paint_drop(ui: &egui::Ui, p: &Palette, rects: &[Rect], rank: usize, vertical:
         .layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("bars_favorites_drop")));
     let to = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
     let stroke = egui::Stroke::new(2.0 * to.scaling, p.violet_light);
-    if vertical {
+    let last = rects.last().copied();
+    if flow == Flow::Down {
+        let row = rects.first().copied().unwrap_or(zone);
         let y = rects
             .get(rank)
-            .map_or_else(|| rects[rects.len() - 1].bottom() + 1.0, |r| r.top() - 1.0);
-        painter.line_segment(
-            [to * Pos2::new(first.left() + 4.0, y), to * Pos2::new(first.right() - 4.0, y)],
-            stroke,
-        );
+            .map(|r| r.top() - 1.0)
+            .or_else(|| last.map(|r| r.bottom() + 1.0))
+            .unwrap_or(zone.top() + 2.0);
+        painter.line_segment([to * Pos2::new(row.left() + 4.0, y), to * Pos2::new(row.right() - 4.0, y)], stroke);
     } else {
         let x = rects
             .get(rank)
-            .map_or_else(|| rects[rects.len() - 1].right() + 1.0, |r| r.left() - 1.0);
-        let r = rects[rank.min(rects.len() - 1)];
-        painter.line_segment(
-            [to * Pos2::new(x, r.center().y - 11.0), to * Pos2::new(x, r.center().y + 11.0)],
-            stroke,
-        );
+            .map(|r| r.left() - 1.0)
+            .or_else(|| last.map(|r| r.right() + 1.0))
+            .unwrap_or(zone.left() + 4.0);
+        let y = rects.get(rank).copied().or(last).unwrap_or(zone).center().y;
+        painter.line_segment([to * Pos2::new(x, y - 11.0), to * Pos2::new(x, y + 11.0)], stroke);
     }
 }
 
-/// While a favourite is dragged over `zone`: the marker, and its new rank
-/// once dropped.
-fn drop_on(ui: &egui::Ui, p: &Palette, zone: Rect, rects: &[(usize, Rect)], vertical: bool) -> Option<FavAction> {
-    let dragged = egui::DragAndDrop::payload::<Dragged>(ui.ctx())?.favorite?;
+/// What is dragged, as the favourites see it.
+enum Cargo<'a> {
+    /// One of them, to change its place.
+    Favorite(Uuid),
+    /// Landmarks of Places or of the inventory.
+    Landmarks(&'a [Step]),
+    Refused,
+}
+
+impl<'a> Cargo<'a> {
+    fn of(ctx: &egui::Context, view: &'a View) -> Option<Self> {
+        if let Some(favorite) = egui::DragAndDrop::payload::<Dragged>(ctx).and_then(|d| d.favorite) {
+            return Some(Self::Favorite(favorite));
+        }
+        // (`View::incoming` was read before the bars were drawn: a drop
+        // taken since then is over)
+        if !egui::DragAndDrop::has_any_payload(ctx) {
+            return None;
+        }
+        match &view.incoming {
+            Incoming::Nothing => None,
+            Incoming::Refused => Some(Self::Refused),
+            Incoming::Landmarks(steps) => Some(Self::Landmarks(steps)),
+        }
+    }
+}
+
+/// The cursor over the favourites, which keep the drop: no bar makes a
+/// button of the landmark.
+fn landing(ctx: &egui::Context) {
+    crate::ui::toolbar::ToolbarUi::keep_drop(ctx);
+    crate::ui::inventory::drag::feedback(ctx, egui::CursorIcon::Copy);
+}
+
+fn released(ctx: &egui::Context) -> bool {
+    let released = ctx.input(|i| i.pointer.any_released());
+    if released {
+        egui::DragAndDrop::clear_payload(ctx);
+    }
+    released
+}
+
+/// While a favourite or a landmark is dragged over `zone`: the marker, and
+/// its rank once dropped.
+fn drop_on(ui: &egui::Ui, p: &Palette, view: &View, zone: Rect, rects: &[(usize, Rect)], flow: Flow) -> Option<FavAction> {
+    let cargo = Cargo::of(ui.ctx(), view)?;
     // in the rows' own points: a bar's, or its menu's
     let pointer = crate::ui::bar_scale::pointer_in(ui.ctx(), ui.layer_id())?;
     if !ui.rect_contains_pointer(zone) {
         return None;
     }
+    if matches!(cargo, Cargo::Refused) {
+        crate::ui::inventory::drag::feedback(ui.ctx(), egui::CursorIcon::NotAllowed);
+        released(ui.ctx());
+        return None;
+    }
     let only: Vec<Rect> = rects.iter().map(|(_, r)| *r).collect();
-    let local = drop_rank(&only, if vertical { pointer.y } else { pointer.x }, vertical);
-    paint_drop(ui, p, &only, local, vertical);
+    let local = drop_rank(&only, pointer, flow);
+    paint_drop(ui, p, zone, &only, local, flow);
     // the rank in the whole list (a filter may hide some)
     let rank = rects.get(local).map_or_else(|| rects.last().map_or(0, |(i, _)| i + 1), |(i, _)| *i);
-    if ui.input(|i| i.pointer.any_released()) {
-        egui::DragAndDrop::clear_payload(ui.ctx());
-        return Some(FavAction::Move(dragged, rank));
+    match cargo {
+        Cargo::Favorite(favorite) => released(ui.ctx()).then_some(FavAction::Move(favorite, rank)),
+        Cargo::Landmarks(steps) => {
+            landing(ui.ctx());
+            released(ui.ctx()).then(|| FavAction::Add(steps.to_vec(), rank))
+        }
+        Cargo::Refused => None,
     }
-    None
+}
+
+/// A landmark let go on what stands for the favourites while they are not
+/// on screen (the closed menu's button, the folded row's tab): it goes last.
+fn drop_last(ui: &egui::Ui, view: &View, rect: Rect) -> Option<FavAction> {
+    let Some(Cargo::Landmarks(steps)) = Cargo::of(ui.ctx(), view) else {
+        return None;
+    };
+    if !ui.rect_contains_pointer(rect) {
+        return None;
+    }
+    landing(ui.ctx());
+    released(ui.ctx()).then(|| FavAction::Add(steps.to_vec(), view.list.len()))
+}
+
+/// A favourite or a landmark held over the button of a menu of favourites
+/// opens it, to drop it at its place there, as the reference viewers' "More"
+/// does (LLFavoritesBarCtrl::handleDragAndDrop: showDropDownMenu).
+pub(super) fn open_held(ui: &egui::Ui, view: &View, button: &egui::Response) {
+    let carrying = matches!(Cargo::of(ui.ctx(), view), Some(Cargo::Favorite(_) | Cargo::Landmarks(_)));
+    if crate::ui::inventory::drag::navigation::held_over(ui, button.rect, button.id, carrying) {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(button));
+    }
+}
+
+/// Whether something the favourites answer for is dragged: they do not
+/// light up under the pointer then.
+fn dragging(ctx: &egui::Context, view: &View) -> bool {
+    egui::DragAndDrop::has_payload_of_type::<Dragged>(ctx) || Cargo::of(ctx, view).is_some()
 }
 
 /// One row of the menu: the thumbnail, the name and the region, the
@@ -488,6 +588,9 @@ pub fn menu_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out
     if view.list.is_empty() && !view.loading {
         ui.set_width(380.0 - 12.0);
         empty(ui, p, icons, view.here, out);
+        if let Some(a) = drop_on(ui, p, view, ui.min_rect(), &[], Flow::Down) {
+            *out = Some(a);
+        }
     } else {
         ui.set_width(390.0 - 12.0);
         header(ui, p, icons, view.list.len());
@@ -501,7 +604,7 @@ pub fn menu_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out
         ui.add_space(6.0);
         let rows = filtered(view, &filter);
         let height = (rows.len().clamp(1, MENU_ROWS)) as f32 * (ROW_H + ROW_GAP);
-        let dragging = egui::DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx());
+        let dragging = dragging(ui.ctx(), view);
         let mut rects = Vec::with_capacity(rows.len());
         let shown = crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("bars_favorites_list")
@@ -524,7 +627,7 @@ pub fn menu_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out
             });
         // the drop is only meaningful on the whole list
         if filter.trim().is_empty()
-            && let Some(a) = drop_on(ui, p, shown.inner_rect, &rects, true)
+            && let Some(a) = drop_on(ui, p, view, shown.inner_rect, &rects, Flow::Down)
         {
             *out = Some(a);
         }
@@ -560,7 +663,8 @@ pub fn place_button(ui: &mut egui::Ui, p: &Palette, icons: &Icons, rect: Rect, v
     let caret = Rect::from_center_size(Pos2::new(icon.right() + 6.0 + CARET / 2.0, rect.center().y), Vec2::splat(CARET));
     paint_icon(ui, icons, "chevron-down", caret, CARET, ink);
     super::islands::demo_open(ui.ctx(), &resp, super::demo::Open::Favorites);
-    let mut out = None;
+    let mut out = drop_last(ui, view, rect);
+    open_held(ui, view, &resp);
     menu::dropdown_placed(
         &resp,
         p,
@@ -632,6 +736,9 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
             if resp.on_hover_text(aurora_i18n::tr!("favorites-row-unfold")).clicked() {
                 out = Some(FavAction::Fold(false));
             }
+            if let Some(a) = drop_last(ui, view, rect) {
+                out = Some(a);
+            }
         });
         return (rect, out.map(BarAction::from));
     }
@@ -658,6 +765,8 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
             out = Some(FavAction::Fold(true));
         }
         let mut x = rect.left() + PAD;
+        let end = fold.left() - GAP;
+        let zone = Rect::from_min_max(rect.min, Pos2::new(end, rect.bottom()));
         if view.list.is_empty() {
             let hint = ui.painter().layout_no_wrap(
                 aurora_i18n::tr!("favorites-row-empty").to_owned(),
@@ -667,6 +776,9 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
             let icon = Rect::from_center_size(Pos2::new(x + 6.0 + 7.5, cy), Vec2::splat(15.0));
             paint_icon(ui, icons, "bookmarks-filled", icon, 15.0, p.muted_dim);
             crate::ui::widgets::paint_ink_left(ui.painter(), hint, Pos2::new(icon.right() + 6.0, cy), p.muted_dim);
+            if let Some(a) = drop_on(ui, p, view, zone, &[], Flow::Across) {
+                out = Some(a);
+            }
             return;
         }
         // as many pills as fit before the "more" slot and the fold button
@@ -681,7 +793,6 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
                     .x
                 + 6.0
         };
-        let end = fold.left() - GAP;
         let widths: Vec<f32> = view.list.iter().map(|f| pill_width(ui, f)).collect();
         let total: f32 = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
         let fits = if x + total <= end {
@@ -699,7 +810,7 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
             }
             n
         };
-        let dragging = egui::DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx());
+        let dragging = dragging(ui.ctx(), view);
         let mut rects = Vec::with_capacity(fits);
         for (i, fav) in view.list.iter().take(fits).enumerate() {
             let pill = Rect::from_min_size(Pos2::new(x, cy - PILL_H / 2.0), Vec2::new(widths[i], PILL_H));
@@ -757,6 +868,7 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
                 ink,
             );
             crate::ui::widgets::paint_ink_left(ui.painter(), t, Pos2::new(icon.right() + 6.0, cy), ink);
+            open_held(ui, view, &resp);
             menu::dropdown_placed(
                 &resp,
                 p,
@@ -765,8 +877,7 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
                 |ui| menu_body(ui, p, icons, view, &mut out),
             );
         }
-        let zone = Rect::from_min_max(rect.min, Pos2::new(end, rect.bottom()));
-        if let Some(a) = drop_on(ui, p, zone, &rects, false) {
+        if let Some(a) = drop_on(ui, p, view, zone, &rects, Flow::Across) {
             out = Some(a);
         }
     });
@@ -800,12 +911,15 @@ pub fn grid_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out
     if view.list.is_empty() && !view.loading {
         ui.set_width(380.0 - 12.0);
         empty(ui, p, icons, view.here, out);
+        if let Some(a) = drop_on(ui, p, view, ui.min_rect(), &[], Flow::Down) {
+            *out = Some(a);
+        }
     } else {
         ui.set_width(530.0 - 12.0);
         header(ui, p, icons, view.list.len());
         let lines = view.list.len().div_ceil(COLS).max(1);
         let height = lines.min(4) as f32 * (TILE.y + 4.0);
-        let dragging = egui::DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx());
+        let dragging = dragging(ui.ctx(), view);
         let mut rects = Vec::with_capacity(view.list.len());
         let shown = crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("bars_favorites_grid")
@@ -857,7 +971,7 @@ pub fn grid_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out
                 }
             });
         demo_target(ui.ctx(), "tile", &rects);
-        if let Some(a) = drop_on(ui, p, shown.inner_rect, &rects, false) {
+        if let Some(a) = drop_on(ui, p, view, shown.inner_rect, &rects, Flow::Grid) {
             *out = Some(a);
         }
     }
@@ -900,7 +1014,11 @@ fn demo_target(ctx: &egui::Context, kind: &'static str, rects: &[(usize, Rect)])
     if !super::demo::get().on {
         return;
     }
-    let k = if kind == "row" { 1 } else { 5 };
+    let k = match kind {
+        "row" if super::demo::get().favorite_drop => 2,
+        "row" => 1,
+        _ => 5,
+    };
     if let Some((_, r)) = rects.iter().find(|(i, _)| *i == k) {
         ctx.data_mut(|d| d.insert_temp(Id::unique(("bars_favorites_demo_target", kind)), *r));
     }
@@ -924,6 +1042,9 @@ pub fn demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
             .data(|d| d.get_temp::<Rect>(Id::unique(("bars_favorites_demo_target", kind))))
             .map(|r| vec![egui::Event::PointerMoved(r.center())])
             .unwrap_or_default();
+    }
+    if demo.favorite_drop {
+        return demo_drop(ctx, frame);
     }
     if !demo.row_drag || !(650..=700).contains(&frame) {
         return Vec::new();
@@ -952,6 +1073,44 @@ pub fn demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     }
 }
 
+/// `AURORA_DEMO_BARS=favdrop`: the demo's first landmark, carried as an
+/// inventory drag without a press, dropped before the third favourite.
+fn demo_drop(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
+    if !(700..=780).contains(&frame) {
+        return Vec::new();
+    }
+    if frame == 700 {
+        crate::ui::inventory::drag::demo_carry(ctx, vec![crate::demo::place::landmark_ids(0).0]);
+    }
+    let on_screen = |id: Id| {
+        ctx.read_response(id)
+            .map(|r| crate::ui::bar_scale::layer_rect_on_screen(ctx, r.layer_id, r.rect))
+            .filter(|r| r.is_positive())
+    };
+    let third = crate::demo::place::bar_favorite_item(2);
+    let target = on_screen(Id::unique(("bars_favorites_pill", third)))
+        .map(|r| Pos2::new(r.left() + 4.0, r.center().y))
+        .or_else(|| {
+            ctx.data(|d| d.get_temp::<Rect>(Id::unique(("bars_favorites_demo_target", "row"))))
+                .map(|r| Pos2::new(r.center().x, r.top() + 4.0))
+        })
+        .or_else(|| on_screen(Id::unique("bars_place_favorites")).map(|r| r.center()));
+    let pos = match target {
+        Some(target) if frame >= 720 => target,
+        _ => ctx.content_rect().center(),
+    };
+    let mut events = vec![egui::Event::PointerMoved(pos)];
+    if frame == 780 {
+        events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+    }
+    events
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -973,10 +1132,237 @@ mod tests {
         let rects: Vec<Rect> = (0..3)
             .map(|i| Rect::from_min_size(Pos2::new(0.0, i as f32 * 41.0), Vec2::new(100.0, 40.0)))
             .collect();
-        assert_eq!(drop_rank(&rects, 5.0, true), 0);
-        assert_eq!(drop_rank(&rects, 25.0, true), 1);
-        assert_eq!(drop_rank(&rects, 70.0, true), 2);
-        assert_eq!(drop_rank(&rects, 200.0, true), 3);
+        let at = |y: f32| Pos2::new(0.0, y);
+        assert_eq!(drop_rank(&rects, at(5.0), Flow::Down), 0);
+        assert_eq!(drop_rank(&rects, at(25.0), Flow::Down), 1);
+        assert_eq!(drop_rank(&rects, at(70.0), Flow::Down), 2);
+        assert_eq!(drop_rank(&rects, at(200.0), Flow::Down), 3);
+    }
+
+    #[test]
+    fn a_drop_on_the_grid_lands_in_the_line_under_the_pointer() {
+        // two lines of three tiles, then one
+        let rects: Vec<Rect> = (0..7)
+            .map(|i| Rect::from_min_size(Pos2::new((i % 3) as f32 * 50.0, (i / 3) as f32 * 50.0), Vec2::splat(46.0)))
+            .collect();
+        for (at, rank) in [
+            ((5.0, 20.0), 0),
+            ((60.0, 20.0), 1),
+            ((145.0, 20.0), 3),
+            ((5.0, 70.0), 3),
+            ((60.0, 70.0), 4),
+            ((5.0, 48.0), 3),
+            ((5.0, 120.0), 6),
+            ((60.0, 120.0), 7),
+        ] {
+            assert_eq!(drop_rank(&rects, Pos2::new(at.0, at.1), Flow::Grid), rank, "{at:?}");
+        }
+    }
+
+    /// The favourites as one of the bars' three ways draws them.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Shape {
+        Menu,
+        Row,
+        Tab,
+        Button,
+        Grid,
+    }
+
+    const UNDER: Rect = Rect::from_min_max(Pos2::new(20.0, 20.0), Pos2::new(1000.0, 50.0));
+
+    struct Bench {
+        ctx: egui::Context,
+        p: Palette,
+        icons: Icons,
+        view: View,
+        shape: Shape,
+        time: f64,
+    }
+
+    impl Bench {
+        fn new(shape: Shape, favorites: u128, incoming: Incoming) -> Self {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let p = theme.palette();
+            let icons = Icons::load(&ctx, None);
+            let view = View {
+                list: (0..favorites)
+                    .map(|n| Favorite {
+                        item: Uuid::from_u128(n + 1),
+                        asset: Uuid::from_u128(n + 101),
+                        name: format!("Favourite {n}"),
+                        region: String::new(),
+                        rating: "",
+                        global: None,
+                        slurl: None,
+                        thumbnail: None,
+                    })
+                    .collect(),
+                folded: shape == Shape::Tab,
+                incoming,
+                ..Default::default()
+            };
+            let mut bench = Self {
+                ctx,
+                p,
+                icons,
+                view,
+                shape,
+                time: 0.0,
+            };
+            for _ in 0..4 {
+                bench.frame(vec![]);
+            }
+            bench
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Option<FavAction> {
+            self.time += 0.1;
+            let (p, icons, view, shape) = (&self.p, &self.icons, &self.view, self.shape);
+            let mut out = None;
+            let mut output = self.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                    time: Some(self.time),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    let ctx = root.ctx().clone();
+                    let bar = |action: Option<BarAction>| match action {
+                        Some(BarAction::Favorite(a)) => Some(a),
+                        _ => None,
+                    };
+                    match shape {
+                        Shape::Row | Shape::Tab => out = bar(row(&ctx, p, icons, view, UNDER).1),
+                        _ => {
+                            egui::Area::new(Id::unique("favorites_drop_test"))
+                                .fixed_pos(Pos2::new(20.0, 60.0))
+                                .show(&ctx, |ui| match shape {
+                                    Shape::Menu => menu_body(ui, p, icons, view, &mut out),
+                                    Shape::Grid => grid_body(ui, p, icons, view, &mut out),
+                                    _ => {
+                                        let rect = Rect::from_min_size(Pos2::new(20.0, 60.0), Vec2::new(40.0, 26.0));
+                                        out = bar(place_button(ui, p, icons, rect, view));
+                                    }
+                                });
+                        }
+                    }
+                },
+            );
+            // no renderer takes the font atlas here (debug builds assert it)
+            output.textures_delta.clear();
+            out
+        }
+
+        fn hold(&mut self, at: Pos2) -> Option<FavAction> {
+            crate::ui::inventory::drag::demo_carry(&self.ctx, vec![Uuid::from_u128(900)]);
+            self.frame(vec![egui::Event::PointerMoved(at)])
+        }
+
+        /// The landmark carried over `at`, and let go there.
+        fn drop_at(&mut self, at: Pos2) -> Option<FavAction> {
+            assert_eq!(self.hold(at), None, "nothing before the release");
+            self.frame(vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }])
+        }
+
+        fn rank_at(&mut self, at: Pos2) -> Option<usize> {
+            self.drop_at(at).map(|a| match a {
+                FavAction::Add(steps, rank) => {
+                    assert_eq!(steps, landmark_steps());
+                    rank
+                }
+                other => panic!("{other:?}"),
+            })
+        }
+    }
+
+    fn landmark_steps() -> Vec<Step> {
+        vec![Step::Copy(Uuid::from_u128(900))]
+    }
+
+    fn a_landmark() -> Incoming {
+        Incoming::Landmarks(landmark_steps())
+    }
+
+    #[test]
+    fn a_landmark_dropped_on_the_favourites_is_added_where_it_lands() {
+        // the menu's rows, from top to bottom
+        let mut menu = Bench::new(Shape::Menu, 3, a_landmark());
+        let mut ranks: Vec<usize> = (60..320)
+            .step_by(8)
+            .filter_map(|y| menu.rank_at(Pos2::new(200.0, y as f32)))
+            .collect();
+        ranks.dedup();
+        assert_eq!(ranks, [0, 1, 2, 3]);
+        // the row's pills, from left to right
+        let mut row = Bench::new(Shape::Row, 3, a_landmark());
+        let y = row_bounds(UNDER, false).center().y;
+        let mut ranks: Vec<usize> = (24..900).step_by(16).filter_map(|x| row.rank_at(Pos2::new(x as f32, y))).collect();
+        ranks.dedup();
+        assert_eq!(ranks, [0, 1, 2, 3]);
+        // the grid's second line
+        let mut grid = Bench::new(Shape::Grid, 6, a_landmark());
+        let tile = |bench: &Bench, n: u128| {
+            let response = bench.ctx.read_response(Id::unique(("bars_favorites_tile", Uuid::from_u128(n + 1))));
+            response.expect("tile").rect
+        };
+        let fifth = tile(&grid, 4);
+        assert_eq!(grid.rank_at(fifth.left_center() + Vec2::new(8.0, 0.0)), Some(4));
+        assert_eq!(grid.rank_at(fifth.right_center() - Vec2::new(8.0, 0.0)), Some(5));
+    }
+
+    #[test]
+    fn a_landmark_dropped_on_no_favourite_yet_is_the_first() {
+        let y = row_bounds(UNDER, false).center().y;
+        for (shape, at) in [
+            (Shape::Menu, Pos2::new(200.0, 120.0)),
+            (Shape::Grid, Pos2::new(200.0, 120.0)),
+            (Shape::Row, Pos2::new(300.0, y)),
+        ] {
+            assert_eq!(Bench::new(shape, 0, a_landmark()).rank_at(at), Some(0), "{shape:?}");
+        }
+    }
+
+    #[test]
+    fn a_landmark_dropped_on_the_closed_favourites_goes_last() {
+        let tab = row_bounds(UNDER, true).center();
+        for (shape, at) in [(Shape::Button, Pos2::new(40.0, 73.0)), (Shape::Tab, tab)] {
+            assert_eq!(Bench::new(shape, 3, a_landmark()).rank_at(at), Some(3), "{shape:?}");
+        }
+    }
+
+    #[test]
+    fn a_landmark_held_over_the_button_opens_its_menu() {
+        let over = Pos2::new(40.0, 73.0);
+        for (incoming, opens) in [(a_landmark(), true), (Incoming::Refused, false), (Incoming::Nothing, false)] {
+            let mut bench = Bench::new(Shape::Button, 3, incoming);
+            bench.hold(over);
+            assert!(!egui::Popup::is_any_open(&bench.ctx), "not as soon as it is there");
+            for _ in 0..12 {
+                bench.hold(over);
+            }
+            assert_eq!(egui::Popup::is_any_open(&bench.ctx), opens);
+        }
+    }
+
+    #[test]
+    fn what_the_favourites_refuse_is_let_go_there_without_effect() {
+        let y = row_bounds(UNDER, false).center().y;
+        for (shape, at) in [(Shape::Menu, Pos2::new(200.0, 180.0)), (Shape::Row, Pos2::new(300.0, y))] {
+            let mut bench = Bench::new(shape, 3, Incoming::Refused);
+            assert_eq!(bench.drop_at(at), None, "{shape:?}");
+        }
+        // a drag the favourites have nothing to do with stays whole
+        let mut bench = Bench::new(Shape::Row, 3, Incoming::Nothing);
+        assert_eq!(bench.drop_at(Pos2::new(300.0, y)), None);
     }
 
     #[test]

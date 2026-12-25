@@ -2311,6 +2311,10 @@ impl World {
         if std::env::var_os("AURORA_DEMO").is_some() && inventory::demo::big().is_some_and(|big| big.fetch) {
             return None;
         }
+        // Nor do the bars' favourites: an earlier run had others, or none.
+        if std::env::var_os("AURORA_DEMO").is_some() && crate::ui::bars::demo::get().favorites.is_some() {
+            return None;
+        }
         let dir = self.cache_dir.as_ref()?;
         (!self.agent_id.is_nil()).then(|| crate::cache::path(dir, "inventory", &self.agent_id, "inv"))
     }

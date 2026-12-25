@@ -28,9 +28,15 @@ const TAB_DELAY: f64 = 0.2;
 /// and for as long as it stays there: the caller opens that tab. `id` names
 /// the tab.
 pub(crate) fn tab_held_over(ui: &egui::Ui, rect: egui::Rect, id: egui::Id) -> bool {
+    held_over(ui, rect, id, active(ui.ctx()))
+}
+
+/// [`tab_held_over`] for another cargo than the inventory's: `carrying`
+/// says one the caller takes is dragged (the favourites' menus).
+pub(crate) fn held_over(ui: &egui::Ui, rect: egui::Rect, id: egui::Id, carrying: bool) -> bool {
     let ctx = ui.ctx();
     let key = id.with("drag-open");
-    if !active(ctx) || !ui.rect_contains_pointer(rect) {
+    if !carrying || !ui.rect_contains_pointer(rect) {
         ctx.data_mut(|d| d.remove_temp::<f64>(key));
         return false;
     }

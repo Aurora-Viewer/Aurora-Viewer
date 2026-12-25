@@ -4552,6 +4552,7 @@ fn toolbar_row_dyn(
         }
         if b.command == "favorites" {
             islands::demo_open(ui.ctx(), &response, demo::Open::Favorites);
+            favorites::open_held(ui, row.favorites, &response);
             let mut fav = None;
             let open = menu::dropdown_placed(
                 &response,
