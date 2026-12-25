@@ -16262,8 +16262,7 @@ impl App {
             // MediaFirstClickInteract reads the owner of a media object
             // before the click: LLSelectMgr::setHoverObject asks its
             // properties as the pointer comes on it
-            if !free_pointer
-                && let Some(idx) = hovered
+            if let Some(idx) = hovered
                 && self.settings.media.first_click_interact
                 && self.media.has_media(&self.world, idx)
                 && let Some((root, _)) = crate::interaction::root(&self.world, idx)
