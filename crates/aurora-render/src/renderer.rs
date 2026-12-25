@@ -19602,7 +19602,7 @@ impl Backend {
                     hiz,
                 );
             }
-            let pre2_ts = if !snow_depth_runs {
+            let pre2_ts = if !(snow_in_prepass && self.targets.snow_mask.is_some()) {
                 ts_span(&self.timer, None, Some(MARK_DEPTH_END))
             } else {
                 None
