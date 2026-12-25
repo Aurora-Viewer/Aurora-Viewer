@@ -94,9 +94,11 @@ fn demo_vr_closed() -> Option<u64> {
 /// (`xr_frame::runtime_leaving`), one call to an in-process queue each time.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 const XR_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
-/// How long a snapshot's DLSS set aside waits for the next film frame
-/// once the window's targets are back (`Backend::dlss_aside`): a film
-/// export asks for it again within a frame or two.
+/// How long a snapshot's DLSS set aside waits for the next snapshot once
+/// the window's targets are back (`Backend::dlss_aside`), and how soon after
+/// the last capture one counts as following it (`Backend::capture_ended`,
+/// `Backend::snapshot_rr_off`). A film whose targets are kept
+/// (`Backend::aside`) keeps its DLSS with them.
 const DLSS_ASIDE: std::time::Duration = std::time::Duration::from_secs(2);
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// A frame this slow on this thread (`Backend::last_frame_ms`) means the
@@ -3740,11 +3742,11 @@ pub(crate) struct Backend {
     dlss_drew: Option<crate::DlssDrawing>,
     /// A DLSS set aside by a remake of the targets, with when: the
     /// window's while a snapshot draws, the snapshot's once it is over.
-    /// A film's export swaps the window's targets and a frame's at every
-    /// frame: each keeps its feature for the next swap (`make_taa`)
-    /// instead of making both again (~35 ms each). A snapshot's left
-    /// unused goes after `DLSS_ASIDE`, and any goes when the targets are
-    /// refused.
+    /// Each keeps its feature for the next remake (`make_taa`) instead of
+    /// making both again (~35 ms each). The kept targets of a film's render
+    /// and of the window beside it do not come here: each set has its DLSS
+    /// in its own `Taa` (`TargetSet`). A snapshot's left unused goes after
+    /// `DLSS_ASIDE`, and any goes when the targets are refused.
     dlss_aside: Option<(crate::dlss::Dlss, Instant)>,
     /// DLSS frame generation's images while it runs (`fg_on`, dlss_fg.rs)
     fg: Option<crate::dlss_fg::FrameGen>,
@@ -13099,8 +13101,8 @@ impl Backend {
     /// set aside (`dlss_aside`); the one that fits the new targets is
     /// kept. Also returns the bytes of the DLSS kept (0 when none), and
     /// the DLSS to set aside now: the window's while a snapshot draws, a
-    /// snapshot's once back at the window (the next film frame's); any
-    /// other is let go.
+    /// snapshot's once back at the window (for the next one); any other is
+    /// let go.
     fn make_taa(&self, old: Option<crate::dlss::Dlss>, aside: Option<crate::dlss::Dlss>) -> (Taa, u64, Option<crate::dlss::Dlss>) {
         let device = &self.device;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -14573,7 +14575,10 @@ impl Backend {
     /// A film frame begins at the size in `config`: the window's targets go
     /// aside (`aside`) and the film's take their place. True when they are
     /// ready to draw into, those of its last frame; else they are still to
-    /// be made (`rebuild_targets`), the window's staying aside meanwhile.
+    /// be made (`rebuild_targets`). The window's stay aside meanwhile, but
+    /// where they are not worth keeping, or the memory refused even the small
+    /// ones that would stand in for them: the film's then replace them, and
+    /// they are made again after this frame, as after a photo's.
     ///
     /// Two sets for as long as the render lasts, each made once. One set less
     /// would mean the window's made again for each of its frames, while the
@@ -21903,7 +21908,7 @@ impl Backend {
                     )
                 });
                 // a snapshot's DLSS set aside and not asked for again:
-                // no film frame follows, and it holds its feature and
+                // no snapshot follows, and it holds its feature and
                 // textures at the photo's size
                 if self.snapshot_window.is_none() && self.dlss_aside.as_ref().is_some_and(|(_, at)| at.elapsed() > DLSS_ASIDE) {
                     self.dlss_aside = None;
@@ -23977,7 +23982,7 @@ impl Backend {
     }
 
     /// Before a sub-frame of the Director's shutter is drawn: wait until the
-    /// GPU is through all but the last ones sent. They would pile up, each
+    /// GPU is through all but the last one sent. They would pile up, each
     /// with the memory of its frame, where the GPU is slower than the two
     /// threads.
     fn wait_for_sub_frames(&mut self) {
@@ -24034,7 +24039,7 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 mod tests {
     use super::*;
 
-    /// #7154: a film's targets serve its next frame unless new ones would
+    /// #7203: a film's targets serve its next frame unless new ones would
     /// draw it otherwise.
     #[test]
     fn a_films_targets_are_kept_only_while_new_ones_would_draw_the_same() {
