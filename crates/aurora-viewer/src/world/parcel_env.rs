@@ -155,12 +155,19 @@ impl Saves {
             .name("aurora-parcel-environments".into())
             .spawn(move || {
                 let entries = match std::fs::read(&path) {
-                    Ok(bytes) => read(&bytes),
-                    Err(error) => {
-                        if error.kind() != std::io::ErrorKind::NotFound {
-                            log::warn!("Cannot read the parcels' saved environments: {error}");
+                    Ok(bytes) => {
+                        // a damaged file is kept aside: the next save replaces it
+                        if serde_json::from_slice::<Vec<serde::de::IgnoredAny>>(&bytes).is_err() {
+                            crate::tolerant::backup(&path);
                         }
-                        Vec::new()
+                        read(&bytes)
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    // the file is there: what it holds is not replaced by this
+                    // session's list
+                    Err(error) => {
+                        log::warn!("Cannot read the parcels' saved environments, none saved in this session: {error}");
+                        return;
                     }
                 };
                 let _ = loaded_tx.send(entries);
@@ -821,6 +828,34 @@ mod tests {
         drop(saves);
         let written = read(&std::fs::read(&path).unwrap());
         assert_eq!(written, [entry(place(3), 4), entry(place(4), 2)], "both are in the file");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a file holds is not lost to one bad read: a damaged one is kept
+    /// aside, one that cannot be read is not written over.
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_lost() {
+        let dir = std::env::temp_dir().join(format!("aurora-parcel-env-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(file_name("agni"));
+        std::fs::write(&path, "[{\"place\"").unwrap();
+        let mut saves = Saves::load(path.clone());
+        saves.store(entry(place(3), 2));
+        drop(saves);
+        assert_eq!(read(&std::fs::read(&path).unwrap()), [entry(place(3), 2)]);
+        assert_eq!(std::fs::read(crate::tolerant::backup_path(&path)).unwrap(), b"[{\"place\"");
+        #[cfg(unix)]
+        {
+            // (a link to itself: neither missing nor readable)
+            let path = dir.join("loop.json");
+            std::os::unix::fs::symlink(&path, &path).unwrap();
+            let mut saves = Saves::load(path.clone());
+            saves.store(entry(place(3), 2));
+            saves.poll();
+            assert_eq!(saves.entries(), [entry(place(3), 2)], "kept for the session");
+            drop(saves);
+            assert!(std::fs::read(&path).is_err(), "not written over");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

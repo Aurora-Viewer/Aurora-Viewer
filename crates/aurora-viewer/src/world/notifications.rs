@@ -829,12 +829,17 @@ impl Notifications {
             maturity: 0,
         });
         if self.list.len() > MAX {
-            // drop the oldest that needs no answer
-            if let Some(i) = self.list.iter().position(|n| !n.interactive()) {
-                self.list.remove(i);
-            } else {
-                self.list.remove(0);
-            }
+            // the oldest that needs no answer goes, then the oldest question
+            // of a script, never the one just added: an offer, an alert are
+            // not lost to objects that ask without end
+            let older = &self.list[..MAX];
+            let script = |n: &Notification| matches!(n.data, Data::Dialog { .. } | Data::TextBox { .. } | Data::Url { .. });
+            let i = older
+                .iter()
+                .position(|n| !n.interactive())
+                .or_else(|| older.iter().position(script))
+                .unwrap_or(0);
+            self.list.remove(i);
         }
         self.next
     }
@@ -1415,6 +1420,33 @@ mod tests {
             matches!(&cmds[..], [NetCommand::ScriptDialogReply { channel: -42, index: 1, label, .. }] if label == aurora_i18n::tr!("common-no"))
         );
         assert!(n.list.is_empty());
+    }
+
+    /// Objects that ask without end take each other's place, not that of an
+    /// offer nor of the alert that just came.
+    #[test]
+    fn a_flood_of_script_menus_never_costs_an_offer_or_an_alert() {
+        let mut n = Notifications::default();
+        let offer = n.push(
+            Kind::Friendship,
+            "Jane Doe",
+            "",
+            Data::RlvaQuery {
+                from: Uuid::from_u128(1),
+                exceptions: false,
+            },
+        );
+        let menus: Vec<u64> = (0..MAX + 20)
+            .map(|i| n.push(Kind::Url, format!("Menu {i}"), "", Data::Url("https://example.com".into())))
+            .collect();
+        let alert = n.push(Kind::Alert, "Region restart", "", Data::None);
+        let held = |n: &Notifications, id: u64| n.list.iter().any(|e| e.id == id);
+        assert_eq!(n.list.len(), MAX);
+        assert!(held(&n, offer) && held(&n, alert));
+        assert!(!held(&n, menus[0]) && held(&n, menus[MAX + 19]), "the oldest menus went");
+        // the next one that needs no answer goes before any question
+        let menu = n.push(Kind::Url, "Menu", "", Data::Url("https://example.com".into()));
+        assert!(held(&n, offer) && held(&n, menu) && !held(&n, alert));
     }
 
     #[test]

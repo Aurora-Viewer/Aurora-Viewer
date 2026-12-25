@@ -240,7 +240,7 @@ impl App {
         let swim_ready = self.ao_catalog.swimming_ready(selected);
         let prefs = self.settings.movements.entry(self.world.agent_id).or_default();
         prefs.sanitize();
-        let disable_swimming = prefs.swimming && !swim_ready && !self.ao_catalog.loading && !self.ao_catalog.failed;
+        let disable_swimming = prefs.swimming && !swim_ready && self.ao_catalog.settled();
         if disable_swimming {
             prefs.swimming = false;
         }

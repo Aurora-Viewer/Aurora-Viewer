@@ -379,9 +379,14 @@ impl World {
         }
         let avatars = self.avatar_cache_avatars();
         let present: HashSet<Uuid> = avatars.iter().map(|a| a.1).collect();
+        let me = self.agent_id;
         let cache = &mut self.avatar_cache;
         // an avatar gone is seen for the first time again when it comes back
         cache.first_seen.retain(|id, _| present.contains(id));
+        // and its set is read again (the files are written and read in order)
+        if cache.io.is_some() {
+            cache.sets.retain(|id, _| *id == me || present.contains(id));
+        }
         for (_, id, _) in avatars {
             cache.first_seen.entry(id).or_insert(now);
             if !cache.sets.contains_key(&id)

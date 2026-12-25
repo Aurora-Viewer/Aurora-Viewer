@@ -4566,6 +4566,11 @@ impl App {
         self.previews.clear();
         self.teleport_moment.session_ended();
         self.power_saving.session_ended();
+        self.attention.session_ended();
+        // a microphone left on is not live in the next session unasked
+        self.mic_on = false;
+        self.mic_was = false;
+        self.mic_button_held = false;
         // the next session's network starts with the neighbours allowed
         self.neighbours_refused = false;
         // the transcripts shown belong to the account that leaves
@@ -12914,8 +12919,15 @@ impl App {
             self.capture_360.shift(shift);
             self.director.d.track.shift(shift);
             self.director.extra.shift(shift);
-            if let Some(session) = &mut self.studio_photo_session {
-                session.camera.shift(shift);
+            // and the views given back later (as at a teleport's arrival)
+            let saved = [
+                self.shape_camera.as_mut(),
+                self.vr_camera.as_mut(),
+                self.outfit_portrait.as_mut().map(|s| &mut s.camera),
+                self.studio_photo_session.as_mut().map(|s| &mut s.camera),
+            ];
+            for camera in saved.into_iter().flatten() {
+                camera.shift(shift);
             }
             if let Some(ap) = &mut self.autopilot {
                 ap.shift(shift);

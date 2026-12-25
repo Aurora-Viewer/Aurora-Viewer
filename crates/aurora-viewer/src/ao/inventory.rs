@@ -376,6 +376,11 @@ impl Catalog {
     pub fn swimming_ready(&self, selected: Uuid) -> bool {
         self.source == Source::Native && !self.loading && !self.failed && self.selected(selected).is_some_and(|set| set.swimming_ready())
     }
+    /// All that the sets hold is known: `swimming_ready` is not false only for
+    /// folders or originals still on their way.
+    pub fn settled(&self) -> bool {
+        !self.loading && !self.failed && self.missing.is_empty()
+    }
     pub fn invalidate(&mut self) {
         self.generation = None;
     }

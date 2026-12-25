@@ -52,6 +52,9 @@ pub(super) struct ReelState {
     /// its neighbours, read ahead.
     pub full: HashMap<u64, egui::TextureHandle>,
     loading: HashSet<u64>,
+    /// Photos whose file could not be read, not asked again while the quick
+    /// view is open.
+    unread: HashSet<u64>,
     pub quick: QuickView,
     /// The session's copies, opened with the first one.
     folder: Option<reel::Folder>,
@@ -92,6 +95,7 @@ impl Default for ReelState {
             thumbs: HashMap::new(),
             full: HashMap::new(),
             loading: HashSet::new(),
+            unread: HashSet::new(),
             quick: QuickView::default(),
             folder: None,
             tx,
@@ -256,6 +260,7 @@ impl ReelState {
         let shown = self.quick.open.filter(|_| !self.reel.is_empty());
         let Some(cursor) = shown.and_then(|id| self.reel.index_of(id)) else {
             self.full.clear();
+            self.unread.clear();
             return;
         };
         let photos = self.reel.photos();
@@ -264,7 +269,7 @@ impl ReelState {
             .collect();
         self.full.retain(|id, _| wanted.contains(id));
         for id in wanted {
-            if self.full.contains_key(&id) || self.loading.contains(&id) {
+            if self.full.contains_key(&id) || self.loading.contains(&id) || self.unread.contains(&id) {
                 continue;
             }
             let Some(file) = self.reel.get(id).and_then(|p| p.file.clone()) else {
@@ -315,7 +320,10 @@ impl App {
                             r.full.insert(id, tex);
                         }
                         Ok(_) => {}
-                        Err(e) => log::warn!("photo reel: photo {id} not read back: {e}"),
+                        Err(e) => {
+                            log::warn!("photo reel: photo {id} not read back: {e}");
+                            r.unread.insert(id);
+                        }
                     }
                 }
                 Done::Held(id, destination, window, result) => {
