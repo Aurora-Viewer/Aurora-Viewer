@@ -713,7 +713,7 @@ rate.
 | `AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel][:open][:menu][:replace][:folded][:favorites][:tab=…][:search=…][:set=…]` | The photo's looks stacked (Legacy, Aurora, a LUT or a creator's LUT), the last one's strength and settings, the before / after line, the filter panel and its cards' states |
 | `AURORA_DEMO_WORLD_LOOK=<look>[+<look>…][:window]` | The world filters switched on with those looks, on the whole 3D view outside the photo mode, and their window (see Details) |
 | `AURORA_DEMO_CONTROLS=camera\|roll\|movement\|compact\|compact-move\|compact-close\|compact-move-back\|movement-compact\|classic\|classic-compact\|views\|classic-views\|position\|classic-position\|free\|free-compact` | The Controls window open on a tab, the Legacy Viewer's two windows, a view saved and given back, the camera position window, or driving the photo window's free camera |
-| `AURORA_DEMO_CAMERA_PRESETS=save\|apply\|object\|pick[-…]` | The viewfinder's camera presets: saved on the avatar, a place and an object, applied, or the object chosen in the scene |
+| `AURORA_DEMO_CAMERA_PRESETS=save\|apply\|object\|avatar\|pick[-…]` | The viewfinder's camera presets: saved on the avatar, a place and an object, applied, or the object chosen in the scene |
 
 `AURORA_DEMO_RENDER_TEXTURE`: with demo mode and `AURORA_CAPTURE`, the capture
 frame draws the full world into a caller-owned GPU texture instead of acquiring
@@ -1033,7 +1033,9 @@ says), with the depth of field on at f/1.8 in AF-S on the Avatar area;
 words joined by `-` add to it: `essential` or `hidden` the display level,
 `menu`, `help`, `drawer` or `light` (the dock's light panel) a panel open, `mf` or `afc` the focus mode
 (`mf` focused by hand at 3.3 m, the sharp edges outlined by the focus
-peaking), `point` the Point area, `sharp` the aperture ring on All sharp (the
+peaking), `aperture` the lens ring on the aperture (thirds of a stop from
+f/0.5 to f/128, then All sharp; with `drawer`, the drawer scrolled to the
+depth of field), `point` the Point area, `sharp` the aperture ring on All sharp (the
 window's depth of field off), `prefsdof` Preferences › Graphics › Depth of
 field on at f/1 and 100 mm (with `sharp`, the view stays sharp: the
 Preferences' blur never comes back under the photo mode), `pad` the camera pad shown, `timer` the
@@ -1144,8 +1146,12 @@ message filled in, and sends the photo at `AURORA_DEMO_SNAPSHOT_FRAME`: the
 JPEG is encoded (log `photo: postcard of <n> bytes`), nothing leaves the PC
 and the window says "Email sent!"; `postcard-fail` answers as a server
 refusing a photo too big.
-`dof` opens the window with its depth of field on (f/1.4, focused by hand
-at 3.3 m, the own avatar), `full-dof` the full-frame view with the aperture
+`dof[:<f-number>[:<largest blur>[:<quality>]]]` opens the window with its
+depth of field on (f/1.4 by default, focused by hand at 3.3 m, the own
+avatar; the largest blur in pixels and the quality are Preferences' unless
+given: compare `dof:0.7:10` with `dof:0.7:48`, the same aperture, the
+background far more blurred in the second), its settings scrolled to the
+depth of field, `full-dof` the full-frame view with the aperture
 in its strip: the view, the preview and the photos are blurred, while
 Preferences › Graphics › Depth of field stays off. `prefs-dof` turns
 Preferences › Graphics › Depth of field on (f/1, 100 mm) and leaves the window's own off
@@ -1360,7 +1366,14 @@ every part); the log gives `camera preset saved: …` with the parts kept and
 the camera's position. `apply` turns the camera away at 620 and applies
 "Plaza" at 660: the log gives the camera at 700 at the position it was saved
 at, and a capture from frame 720 shows the first view again (capture at 640
-for the view turned away). `object` applies "Bench" instead. `pick` chooses
+for the view turned away). `object` applies "Bench" instead. `save-avatar`
+moves the camera to the avatar's side at 605, where "Close up" is then saved,
+resets it at 620 and applies "Close up" at 660. With
+`AURORA_DEMO_CAMERA=sit-stay` or `scripted-sit-stay` (a seat with a camera
+of its own, #6937), the log gives the seat's camera at 655 and the saved
+position at 700. By hand on that seat: the preset stays while you drive or
+turn, the Front, Side and Rear buttons show their view the same way, and
+Escape gives the seat's camera back. `pick` chooses
 the anchor object in the scene: the panel on Object, the pointer at the
 middle of the window, 70 % down, from 630 and a click there at 640 (the log
 gives `camera preset: anchor object <id>`); capture at 636 for the choosing
