@@ -11528,6 +11528,7 @@ people-recent-minutes = { $count }分
 people-recent-hours = { $count }時間
 people-recent-last-interaction = 最後のやり取り：{ $date } { $time }（{ $zone }）
 people-recent-empty = まだ誰もいません：話した住人がここに表示されます。
+people-recent-sort-recent = 新しい順に並べ替え
 people-blocked-all = 全て
 people-blocked-voice = ボイス
 people-blocked-text = テキスト

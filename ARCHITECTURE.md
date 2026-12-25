@@ -4673,7 +4673,8 @@ matching name, as `LLScrollListCtrl::handleUnicodeCharHere`). Resident row
 interaction IDs include the UUID, so their right-click popups retain their target and
 position across sorting and roster updates, like the More buttons. `world/recent.rs` holds the
 residents met lately (LLRecentPeople; capped at 1,000 and persisted by `world/social_history.rs`), `demo_people.rs` their offline scenario; `ui/people.rs`
-the window, its tabs, and the simple Friends, Groups and Blocked lists of Firestorm's look.
+the window, its tabs, and the simple Friends, Groups and Blocked lists of Firestorm's look (its
+Recent list is `recent::legacy_tab`).
 `ui/widgets/drag_autoscroll.rs` scrolls a text field while a mouse selection
 is held past the edge of its view, as LLScrollContainer::autoScroll does for
 every LLTextEditor: the script editor calls `drag_autoscroll` with its own

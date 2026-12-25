@@ -16,7 +16,8 @@
 //! `visuals`: their symbols after the names, #1104), `groups` (the demo's three groups, the
 //! first one pinned and its sheet open, the market's chat blocked), `sets`
 //! (Family, Clubbing and Shop, a nickname and a non-friend, a row under the
-//! pointer), `recent` (four residents met lately) and `blocked` (a resident
+//! pointer), `recent` (four residents met lately; `recent-legacy`: the same
+//! in Firestorm's look) and `blocked` (a resident
 //! blocked in full, one for voice and text, an object for its sounds;
 //! `blocked-empty`: nobody blocked, the server's "emptymutelist" answer).
 
@@ -63,6 +64,7 @@ pub fn mode() -> Option<Mode> {
             "recent" | "récent" | "recent-save" | "recent-restore" => Some(Mode::Recent),
             "blocked" | "bloqué" | "blocked-empty" => Some(Mode::Blocked),
             name if name.starts_with("sets-") => Some(Mode::Sets),
+            "recent-legacy" => Some(Mode::Recent),
             _ => Some(Mode::Rows),
         }
     })
@@ -140,6 +142,14 @@ fn contacts_mode() -> bool {
     )
 }
 
+/// `recent-legacy`: the Recent tab in Firestorm's look.
+fn recent_legacy() -> bool {
+    static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LEGACY.get_or_init(|| {
+        std::env::var("AURORA_DEMO_PEOPLE").is_ok_and(|v| v.split(':').next().is_some_and(|mode| mode.trim() == "recent-legacy"))
+    })
+}
+
 /// The tab People opens on (ui::people::TAB_*).
 pub fn tab() -> u8 {
     use crate::ui::people::{TAB_BLOCKED, TAB_FRIENDS, TAB_GROUPS, TAB_NEARBY, TAB_RECENT, TAB_SETS};
@@ -162,6 +172,8 @@ pub fn window_size() -> Option<(f32, f32)> {
         Mode::Sheet | Mode::Friends => Some((860.0, 600.0)),
         Mode::Groups => Some((860.0, 500.0)),
         Mode::Sets => Some((560.0, 640.0)),
+        // the Legacy look keeps its default size
+        Mode::Recent if recent_legacy() => None,
         Mode::Recent | Mode::Blocked => Some((420.0, 300.0)),
         _ => None,
     }
@@ -399,6 +411,10 @@ fn every_badge(state: &mut State) {
 
 /// `legacy`: Firestorm's table for this run, whatever the preference says.
 pub fn legacy() -> bool {
+    if recent_legacy() {
+        // `recent-legacy`: its Recent tab
+        return true;
+    }
     // AURORA_DEMO_RADAR_MARKS=legacy shows its marks in the same table
     mode() == Some(Mode::Legacy) || crate::ui::avatar_marks::demo_legacy()
 }

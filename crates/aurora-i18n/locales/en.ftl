@@ -11685,6 +11685,7 @@ people-recent-hours = { $count ->
     }
 people-recent-last-interaction = Last interaction: { $date } at { $time } { $zone }
 people-recent-empty = No recent interactions yet. Residents you talk with will appear here.
+people-recent-sort-recent = Sort by most recent
 people-blocked-all = Everything
 people-blocked-voice = Voice
 people-blocked-text = Text

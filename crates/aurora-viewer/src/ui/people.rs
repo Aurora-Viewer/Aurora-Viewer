@@ -76,6 +76,7 @@ mod sets;
 mod sheet;
 pub(crate) mod type_ahead;
 pub use radar::{RadarData, RadarSettings, age_days, radar_name};
+pub use recent::RecentSettings;
 
 /// The tabs (`Panels::people_tab`), in Aurora's order: Near you, Friends,
 /// Groups, Contact sets, Recent, Blocked. The numbers of the first five are
@@ -282,7 +283,8 @@ fn keep_row_menu(st: &mut PeopleUi, id: Uuid, open: bool) {
     }
 }
 
-/// Options of the friends tab (menu_people_friends_view.xml).
+/// Options of the friends tab (menu_people_friends_view.xml), and those of
+/// the Legacy look's Recent tab.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FriendsSettings {
@@ -296,6 +298,8 @@ pub struct FriendsSettings {
     /// and the Groups pills alike: the list takes the whole pane, as in a
     /// pane too narrow for both.
     pub sheet_collapsed: bool,
+    /// The Recent tab of the Legacy look.
+    pub recent: RecentSettings,
 }
 
 impl Default for FriendsSettings {
@@ -308,6 +312,7 @@ impl Default for FriendsSettings {
             pictures: true,
             permissions: true,
             sheet_collapsed: false,
+            recent: RecentSettings::default(),
         }
     }
 }
@@ -591,13 +596,14 @@ pub fn people_window(
             (aurora_i18n::tr!("ui-people-near-you"), true),
             (aurora_i18n::tr!("common-friends"), true),
             (aurora_i18n::tr!("common-groups"), true),
-            (aurora_i18n::tr!("common-recent"), false),
+            (aurora_i18n::tr!("common-recent"), true),
             (aurora_i18n::tr!("common-blocked"), true),
         ];
         widgets::tabs(ui, p, &mut tab, &labels);
         panels.people_tab = tab as u8;
         ui.add_space(4.0);
         match panels.people_tab {
+            TAB_RECENT => recent::legacy_tab(ui, p, world, st, radar.pics, &mut friends.recent, &mut actions),
             0 => {
                 // the radar lays out its own filter, beside its buttons
                 let mut blocked = false;
