@@ -893,7 +893,7 @@ fn health_card(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, v: &View, world
     });
     ui.add_space(6.0);
     card_title(ui, p, "info-circle-filled", aurora_i18n::tr!("ui-land-overview-info"), None);
-    region_facts(ui, p, v, world);
+    region_facts(ui, p, v, world, false);
     kv(ui, p, aurora_i18n::tr!("ui-land-mod-experiences"), |ui| {
         let text = match &world.estate.experiences {
             None => loading.to_owned(),
@@ -911,7 +911,9 @@ fn health_card(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, v: &View, world
 /// What the region is (LLPanelRegionGeneralInfo's facts): its type, its
 /// estate ID, its grid position and its server version. The overview's
 /// information card and the classic window's Region tab show the same lines.
-pub(super) fn region_facts(ui: &mut egui::Ui, p: &Palette, v: &View, world: &World) {
+/// `plain_id` writes the ID as the reference viewers do, without the
+/// thousands' separators of the card.
+pub(super) fn region_facts(ui: &mut egui::Ui, p: &Palette, v: &View, world: &World, plain_id: bool) {
     let details = world.estate.region.as_ref();
     kv(ui, p, aurora_i18n::tr!("region-type"), |ui| {
         let product = if v.product.is_empty() {
@@ -927,7 +929,13 @@ pub(super) fn region_facts(ui: &mut egui::Ui, p: &Palette, v: &View, world: &Wor
             p,
             details.map_or_else(
                 || aurora_i18n::tr!("common-loading").to_owned(),
-                |d| aurora_i18n::integer(i64::from(d.estate_id)),
+                |d| {
+                    if plain_id {
+                        d.estate_id.to_string()
+                    } else {
+                        aurora_i18n::integer(i64::from(d.estate_id))
+                    }
+                },
             ),
         );
     });
@@ -941,26 +949,18 @@ pub(super) fn region_facts(ui: &mut egui::Ui, p: &Palette, v: &View, world: &Wor
     });
 }
 
-/// The estate's owner (LLPanelEstateInfo's `estate_owner`): a click opens
-/// their profile, as the classic window's Estate tab shows it.
+/// The estate's owner (LLPanelEstateInfo's `estate_owner`), for the classic
+/// window's Estate tab: loading until the estate names them, never the
+/// region's owner meanwhile. A click opens their profile, as everywhere in
+/// Aurora, where the reference viewers' link opens the small inspector.
 pub(super) fn owner_fact(ui: &mut egui::Ui, p: &Palette, v: &View, world: &mut World) {
     kv(ui, p, role_name(Role::Owner), |ui| {
-        if v.owner.is_nil() {
-            value(ui, p, aurora_i18n::tr!("common-loading"));
-            return;
-        }
-        // Roster: Firestorm's agent link has no @shownames test (setOwnerName)
-        let name = sheet::names(world, &v.owner).0;
-        let r = ui
-            .add(
-                egui::Label::new(RichText::new(name).size(12.5).color(p.ink))
-                    .truncate()
-                    .sense(Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(aurora_i18n::tr!("common-view-profile"));
-        if r.clicked() {
-            crate::ui::profile::request_open_in(ui.ctx(), crate::world::names::NameScope::Roster, v.owner);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        match super::estate_owner(world, v.handle) {
+            Some(owner) => crate::ui::land::agent_link(ui, p, world, owner),
+            None => {
+                value(ui, p, aurora_i18n::tr!("common-loading"));
+            }
         }
     });
 }
