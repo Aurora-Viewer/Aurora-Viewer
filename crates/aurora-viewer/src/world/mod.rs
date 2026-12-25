@@ -7098,11 +7098,6 @@ impl World {
             self.inventory_offer_answered(id, outcome);
         }
         if let Some(accepted) = friend_accepted {
-            // accepted through the resident's newer entry: the history
-            // shows the one clicked as answered, not as ignored
-            if id != clicked {
-                self.notifications.note(clicked, notification_history::Outcome::Answered);
-            }
             self.friend_offer_answered(id, accepted);
         }
         if let Some((object, task)) = kept {

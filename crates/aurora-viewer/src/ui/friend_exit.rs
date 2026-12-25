@@ -50,6 +50,12 @@ impl FriendExit {
         action != Action::Cancel && waiting > 0 && !pass
     }
 
+    /// Whether `holds` would hold this exit, without using up the pass
+    /// given by "Quit anyway" / "Log out anyway".
+    pub fn would_hold(&self, action: Action, waiting: usize) -> bool {
+        action != Action::Cancel && waiting > 0 && !self.pass
+    }
+
     pub fn hold(&mut self, held: Held) {
         self.held = Some(held);
     }
@@ -182,7 +188,11 @@ mod tests {
         assert!(!f.holds(Action::Cancel, 2));
         assert!(f.holds(Action::Logout, 1));
         f.let_through();
+        // asking does not use up the pass; holding does
+        assert!(!f.would_hold(Action::Quit, 1));
+        assert!(!f.would_hold(Action::Quit, 1));
         assert!(!f.holds(Action::Quit, 1));
+        assert!(f.would_hold(Action::Quit, 1));
         assert!(f.holds(Action::Quit, 1));
     }
 

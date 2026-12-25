@@ -371,6 +371,17 @@ impl World {
                     v.answer = Answer::Accepted;
                 }
             }
+            // and the history shows each of their entries as answered
+            let entries: Vec<u64> = self
+                .notifications
+                .list
+                .iter()
+                .filter(|n| matches!(n.data, Data::Friend { from: f, .. } if f == from))
+                .map(|n| n.id)
+                .collect();
+            for id in entries {
+                self.notifications.note(id, super::notification_history::Outcome::Answered);
+            }
         }
         self.notifications
             .list
@@ -1033,13 +1044,15 @@ mod tests {
     }
 
     /// Three offers from one resident, the middle one accepted: every card
-    /// reads "Accepted", whichever was clicked.
+    /// reads "Accepted", whichever was clicked, and every entry shows as
+    /// answered in the history.
     #[test]
     fn every_card_of_a_resident_accepted_reads_accepted() {
         let mut w = world();
         offer(&mut w, 0x10);
         offer(&mut w, 0x20);
         offer(&mut w, 0x30);
+        w.record_notification_history();
         let ids: Vec<u64> = w.friend_offers.list.iter().map(|v| v.id).collect();
         let out = w.answer_friend_offer(ids[1], true);
         assert!(
@@ -1049,6 +1062,14 @@ mod tests {
         for id in ids {
             assert_eq!(w.friend_offers.get(id).expect("card").answer, Answer::Accepted);
         }
+        // the history shows all three as answered, none as ignored
+        let gone = w.notifications.take_departures();
+        assert_eq!(gone.len(), 3, "{gone:?}");
+        assert!(
+            gone.iter()
+                .all(|e| e.outcome == super::super::notification_history::Outcome::Answered),
+            "{gone:?}"
+        );
     }
 
     /// Declining the older card refuses only that offer: the newer one
