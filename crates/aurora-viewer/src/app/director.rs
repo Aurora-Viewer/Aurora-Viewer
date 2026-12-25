@@ -1406,6 +1406,7 @@ mod tests {
         };
         state.library.ui.montages = vec!["Film".into()];
         state.library.stale = false;
+        state.library.ui.busy = true;
         state
             .d
             .add_key(crate::camera::track::Pose::from_view(Vec3::ZERO, Vec3::X, Vec3::Z, 1.0));
@@ -1415,6 +1416,7 @@ mod tests {
         assert!(!answers(), "a file read for the account that left answers no one");
         assert!(state.tracks.is_none() && state.library.ui.montages.is_empty());
         assert!(state.library.stale, "listed again for the next account");
+        assert!(!state.library.ui.busy, "its answer will not come");
         assert_eq!(state.d.track.len(), 1);
     }
 }

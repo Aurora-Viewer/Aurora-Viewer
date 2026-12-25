@@ -73,9 +73,10 @@ struct Refresh {
 #[derive(Debug, Clone)]
 pub struct Thumbs<T> {
     pictures: HashMap<PoseKey, T>,
-    order: VecDeque<PoseKey>,
+    /// The views of the pictures, the oldest first.
+    order: VecDeque<Pose>,
     /// Tags asked of the renderer, and the view each is for.
-    pending: HashMap<u64, PoseKey>,
+    pending: HashMap<u64, Pose>,
     next_tag: u64,
     refresh: Option<Refresh>,
 }
@@ -94,18 +95,20 @@ impl<T> Default for Thumbs<T> {
 
 impl<T: Clone> Thumbs<T> {
     /// The places are measured from another corner (`Track::shift`): each
-    /// picture goes with its view.
+    /// picture goes with its view, whose key is made again from the place
+    /// moved as the track's, so that both round alike.
     pub fn shift(&mut self, delta: glam::Vec3) {
-        let by = [delta.x, delta.y, delta.z].map(|d| (f64::from(d) * 1e3).round() as i64);
-        let moved = |mut key: PoseKey| {
-            for (at, by) in key.0.iter_mut().zip(by) {
-                *at = at.saturating_add(by);
+        let mut pictures = HashMap::with_capacity(self.pictures.len());
+        for pose in &mut self.order {
+            let picture = self.pictures.remove(&PoseKey::of(pose));
+            pose.position += delta;
+            if let Some(picture) = picture {
+                pictures.insert(PoseKey::of(pose), picture);
             }
-            key
-        };
-        self.pictures = self.pictures.drain().map(|(key, picture)| (moved(key), picture)).collect();
-        for key in self.order.iter_mut().chain(self.pending.values_mut()) {
-            *key = moved(*key);
+        }
+        self.pictures = pictures;
+        for pose in self.pending.values_mut() {
+            pose.position += delta;
         }
         if let Some(refresh) = &mut self.refresh {
             refresh.pose.position += delta;
@@ -123,22 +126,22 @@ impl<T: Clone> Thumbs<T> {
         {
             self.pending.remove(&oldest);
         }
-        self.pending.insert(tag, PoseKey::of(pose));
+        self.pending.insert(tag, *pose);
         tag
     }
 
     /// The picture tagged `tag` came: kept for its keyframe. False for a
     /// tag that is not asked (another caller's, or forgotten).
     pub fn arrived(&mut self, tag: u64, picture: T) -> bool {
-        let Some(key) = self.pending.remove(&tag) else {
+        let Some(pose) = self.pending.remove(&tag) else {
             return false;
         };
-        if self.pictures.insert(key, picture).is_none() {
-            self.order.push_back(key);
+        if self.pictures.insert(PoseKey::of(&pose), picture).is_none() {
+            self.order.push_back(pose);
         }
         while self.order.len() > KEPT {
             if let Some(old) = self.order.pop_front() {
-                self.pictures.remove(&old);
+                self.pictures.remove(&PoseKey::of(&old));
             }
         }
         true
@@ -148,7 +151,7 @@ impl<T: Clone> Thumbs<T> {
         let key = PoseKey::of(pose);
         match self.pictures.get(&key) {
             Some(picture) => Slot::Picture(picture.clone()),
-            None if self.pending.values().any(|k| *k == key) => Slot::Waiting,
+            None if self.pending.values().any(|pose| PoseKey::of(pose) == key) => Slot::Waiting,
             None => Slot::Missing,
         }
     }
@@ -357,5 +360,11 @@ mod tests {
         // one still on its way too
         assert!(thumbs.arrived(second, 2));
         assert_eq!(thumbs.slot(&at(-235.75)), Slot::Picture(2));
+        // a far teleport, where a place is no longer kept to the millimetre
+        let far = Vec3::new(-300_032.0, 70_144.0, 0.0);
+        let mut moved = at(-245.5);
+        moved.position += far;
+        thumbs.shift(far);
+        assert_eq!(thumbs.slot(&moved), Slot::Picture(1));
     }
 }

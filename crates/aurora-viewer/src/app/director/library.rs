@@ -87,6 +87,7 @@ impl DirectorLibrary {
         // what a thread still reads of the account's files answers no one
         (self.tx, self.rx) = std::sync::mpsc::channel();
         self.listing = false;
+        self.ui.busy = false;
         self.ui.infos.clear();
         self.ui.firsts.clear();
         self.ui.montages.clear();
@@ -676,18 +677,23 @@ impl App {
             changed |= self.director.library.thumbs.arrived(picture.tag, texture);
         }
         if changed {
-            let by_view = self
-                .director
-                .library
-                .thumbs
-                .pictures()
-                .map(|(key, texture)| {
-                    let [w, h] = texture.size();
-                    (*key, (texture.id(), egui::vec2(w as f32, h as f32)))
-                })
-                .collect();
-            director_ruler::publish(&self.egui_ctx, Arc::new(Pictures { by_view }));
+            self.director_publish_thumbnails();
         }
+    }
+
+    /// The thumbnails kept, by view, for the timeline and the library.
+    pub(in crate::app) fn director_publish_thumbnails(&self) {
+        let by_view = self
+            .director
+            .library
+            .thumbs
+            .pictures()
+            .map(|(key, texture)| {
+                let [w, h] = texture.size();
+                (*key, (texture.id(), egui::vec2(w as f32, h as f32)))
+            })
+            .collect();
+        director_ruler::publish(&self.egui_ctx, Arc::new(Pictures { by_view }));
     }
 
     /// AURORA_DEMO_DIRECTOR=montage: the demo's track and the same track
