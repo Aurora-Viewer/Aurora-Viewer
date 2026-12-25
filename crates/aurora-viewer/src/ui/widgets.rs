@@ -3507,6 +3507,16 @@ pub fn bring_floater_front(ctx: &egui::Context, id: &str) {
     }
 }
 
+/// Bring `id`'s window instance `instance` to the front, expanding it when
+/// minimized (the tray's Restore): dropped when that window has closed and
+/// its id now belongs to another.
+pub fn bring_floater_front_of(ctx: &egui::Context, id: &str, instance: u64) {
+    if tray::instance_of(ctx, id) != Some(instance) {
+        return;
+    }
+    bring_floater_front(ctx, id);
+}
+
 /// The floater `id` inside comes to the front: now, and again when it is
 /// drawn. A button in a window outside the viewer's runs in that window's
 /// pass, where `move_to_top` orders that window's layers, not the viewer's.
@@ -3639,15 +3649,6 @@ pub fn expand_floater(ctx: &egui::Context, id: &str) {
         d.remove_temp::<bool>(egui::Id::unique(id).with(QUIET));
     });
     to_front(ctx, id);
-}
-
-/// Expand `id`'s window instance `instance` (the tray's entry): dropped
-/// when that window has closed and its id now belongs to another.
-pub fn expand_floater_of(ctx: &egui::Context, id: &str, instance: u64) {
-    if tray::instance_of(ctx, id) != Some(instance) {
-        return;
-    }
-    expand_floater(ctx, id);
 }
 
 /// Will the floater `id` change its minimized state at its next frame for a

@@ -720,15 +720,30 @@ pub(super) fn tray_island(
                 crate::ui::widgets::tray::click(&ctx, &entry.id, entry.instance);
             }
             crate::ui::menu::context_menu(&resp, p, |ui| {
-                if entry.minimized {
-                    if crate::ui::menu::item(ui, p, "square", aurora_i18n::tr!("common-expand")) {
-                        crate::ui::widgets::expand_floater_of(&ctx, &entry.id, entry.instance);
-                    }
-                } else if crate::ui::menu::item(ui, p, "minus", aurora_i18n::tr!("window-tray-minimize")) {
+                // the dock's rules, one window instance at a time: Restore
+                // brings the window front and expands it when minimized,
+                // Minimize reduces it, Close follows the window's own cross,
+                // Close others takes the other closable windows of the tray
+                let frontmost = front.as_deref() == Some(entry.id.as_str());
+                let restore = entry.minimized || !frontmost;
+                if crate::ui::menu::item_if(ui, p, "restore", aurora_i18n::tr!("window-tray-restore"), restore) {
+                    crate::ui::widgets::bring_floater_front_of(&ctx, &entry.id, entry.instance);
+                }
+                if crate::ui::menu::item_if(ui, p, "minus", aurora_i18n::tr!("window-tray-minimize"), !entry.minimized) {
                     crate::ui::widgets::minimize_floater_of(&ctx, &entry.id, entry.instance);
                 }
                 if entry.closable && crate::ui::menu::item(ui, p, "x", aurora_i18n::tr!("common-close")) {
                     crate::ui::widgets::close_floater_of(&ctx, &entry.id, entry.instance);
+                }
+                let others: Vec<&crate::ui::widgets::tray::Entry> = entries
+                    .iter()
+                    .copied()
+                    .filter(|other| other.id != entry.id && other.closable)
+                    .collect();
+                if crate::ui::menu::item_if(ui, p, "circle-x", aurora_i18n::tr!("window-tray-close-others"), !others.is_empty()) {
+                    for other in others {
+                        crate::ui::widgets::close_floater_of(&ctx, &other.id, other.instance);
+                    }
                 }
             });
         };
@@ -1692,6 +1707,160 @@ mod tests {
         frame(release(center(0)), &mut open_a, &mut open_b);
         frame(vec![], &mut open_a, &mut open_b);
         assert!(!crate::ui::widgets::floater_minimized(&ctx, "tray_a"), "restored on the release");
+    }
+
+    /// The chicklet's right-click menu: Restore brings a covered or minimized
+    /// window front, Minimize reduces it, Close follows the window's own
+    /// cross, and Close others closes the other closable tray windows only,
+    /// each action dropped once its window instance has changed.
+    #[test]
+    fn tray_context_menu_restores_minimizes_closes_and_closes_others() {
+        use crate::ui::widgets::{Floater, tray};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut open_a = true;
+        let mut open_b = true;
+        let mut open_c = true;
+        let geo = Geometry {
+            chat: Rect::NOTHING,
+            dock: Rect::NOTHING,
+            thumbs: Rect::NOTHING,
+            tray: Rect::from_min_size(Pos2::new(600.0, 500.0), Vec2::new(PAD * 2.0 + 3.0 * 34.0 + 2.0 * GAP, 42.0)),
+            button: 34.0,
+            height: 42.0,
+            widths: Vec::new(),
+        };
+        let center = |i: usize| {
+            let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
+            Pos2::new(inner.left() + i as f32 * (34.0 + GAP) + 17.0, inner.top() + 17.0)
+        };
+        let frame = |events: Vec<egui::Event>, open_a: &mut bool, open_b: &mut bool, open_c: &mut bool| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let make = |id: &str, title: &str, closable: bool| tray::Entry {
+                        id: id.into(),
+                        title: title.into(),
+                        minimized: crate::ui::widgets::floater_minimized(ui.ctx(), id),
+                        compact: false,
+                        headless: false,
+                        closable,
+                        attention: false,
+                        badge: false,
+                        instance: tray::instance_of(ui.ctx(), id).unwrap_or(0),
+                    };
+                    let entry_a = make("tray_a", "Tray A", true);
+                    let entry_b = make("tray_b", "Tray B", true);
+                    let entry_c = make("tray_c", "Tray C", false);
+                    let entries: Vec<&tray::Entry> = vec![&entry_a, &entry_b, &entry_c];
+                    tray::publish(
+                        ui.ctx(),
+                        ["tray_a", "tray_b", "tray_c"].into_iter().map(egui::Id::unique).collect(),
+                        false,
+                    );
+                    tray_island(ui, &p, &icons, &geo, &entries, false);
+                    Floater::new("tray_a", "Tray A", Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_a, |_| {});
+                    Floater::new("tray_b", "Tray B", Pos2::new(300.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_b, |_| {});
+                    Floater::new("tray_c", "Tray C", Pos2::new(300.0, 200.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_c, |_| {});
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let pointer = |pos: Pos2, button: egui::PointerButton, pressed: bool| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        };
+        let label = |out: &egui::FullOutput, text: &str| {
+            out.shapes.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            })
+        };
+        // settle: the three windows record their instances, C drawn last
+        for _ in 0..3 {
+            frame(vec![], &mut open_a, &mut open_b, &mut open_c);
+        }
+        let right_click = |at: Pos2, open_a: &mut bool, open_b: &mut bool, open_c: &mut bool| {
+            frame(pointer(at, egui::PointerButton::Secondary, true), open_a, open_b, open_c);
+            frame(pointer(at, egui::PointerButton::Secondary, false), open_a, open_b, open_c);
+            frame(vec![], open_a, open_b, open_c)
+        };
+        let click_label = |out: &egui::FullOutput, text: &str, open_a: &mut bool, open_b: &mut bool, open_c: &mut bool| {
+            let at = label(out, text).unwrap_or_else(|| panic!("missing menu row {text}"));
+            frame(pointer(at, egui::PointerButton::Primary, true), open_a, open_b, open_c);
+            frame(pointer(at, egui::PointerButton::Primary, false), open_a, open_b, open_c);
+            for _ in 0..2 {
+                frame(vec![], open_a, open_b, open_c);
+            }
+        };
+        // covered A: Restore brings it to the front
+        let out = right_click(center(0), &mut open_a, &mut open_b, &mut open_c);
+        click_label(&out, aurora_i18n::tr!("window-tray-restore"), &mut open_a, &mut open_b, &mut open_c);
+        assert_eq!(
+            tray::front_floater(&ctx).as_deref(),
+            Some("tray_a"),
+            "Restore raised the covered window"
+        );
+        // front A: Minimize reduces it into the tray
+        let out = right_click(center(0), &mut open_a, &mut open_b, &mut open_c);
+        click_label(
+            &out,
+            aurora_i18n::tr!("window-tray-minimize"),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        assert!(
+            crate::ui::widgets::floater_minimized(&ctx, "tray_a"),
+            "Minimize reduced the front window"
+        );
+        // minimized A: Restore expands it and brings it front
+        let out = right_click(center(0), &mut open_a, &mut open_b, &mut open_c);
+        click_label(&out, aurora_i18n::tr!("window-tray-restore"), &mut open_a, &mut open_b, &mut open_c);
+        assert!(
+            !crate::ui::widgets::floater_minimized(&ctx, "tray_a"),
+            "Restore expanded the minimized window"
+        );
+        assert_eq!(tray::front_floater(&ctx).as_deref(), Some("tray_a"));
+        // Close others on B closes A, never the non-closable C nor B itself
+        let out = right_click(center(1), &mut open_a, &mut open_b, &mut open_c);
+        click_label(
+            &out,
+            aurora_i18n::tr!("window-tray-close-others"),
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        assert!(!open_a, "Close others closed the other closable window");
+        assert!(open_b, "Close others kept the window it was asked on");
+        assert!(open_c, "Close others kept the window without a close cross");
+        // Close on B closes B
+        let out = right_click(center(1), &mut open_a, &mut open_b, &mut open_c);
+        click_label(&out, aurora_i18n::tr!("common-close"), &mut open_a, &mut open_b, &mut open_c);
+        assert!(!open_b, "Close closed the window");
+        // C has no close cross: its menu offers Close others but no Close
+        let out = right_click(center(2), &mut open_a, &mut open_b, &mut open_c);
+        assert!(
+            label(&out, aurora_i18n::tr!("window-tray-close-others")).is_some(),
+            "Close others is still offered"
+        );
+        assert!(
+            label(&out, aurora_i18n::tr!("common-close")).is_none(),
+            "no Close without a close cross"
+        );
     }
 
     /// Suppression follows painting: a tray clipped to not one slot paints

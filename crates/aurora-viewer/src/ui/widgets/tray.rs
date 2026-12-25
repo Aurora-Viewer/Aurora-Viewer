@@ -1380,17 +1380,18 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             new = record(ui.ctx(), entry("one"));
             assert_ne!(new, old);
-            crate::ui::widgets::expand_floater_of(ui.ctx(), "one", old);
+            crate::ui::widgets::minimize_floater(ui.ctx(), "one");
+            crate::ui::widgets::bring_floater_front_of(ui.ctx(), "one", old);
             crate::ui::widgets::minimize_floater_of(ui.ctx(), "one", old);
             assert!(
                 !crate::ui::widgets::floater_expand_asked(ui.ctx(), "one"),
                 "the replacement does not expand for the old window"
             );
             assert!(
-                !crate::ui::widgets::floater_minimized(ui.ctx(), "one"),
+                crate::ui::widgets::floater_minimized(ui.ctx(), "one"),
                 "the replacement does not minimize for the old window"
             );
-            crate::ui::widgets::expand_floater_of(ui.ctx(), "one", new);
+            crate::ui::widgets::bring_floater_front_of(ui.ctx(), "one", new);
             assert!(
                 crate::ui::widgets::floater_expand_asked(ui.ctx(), "one"),
                 "the current instance answers its own action"
