@@ -158,6 +158,8 @@ fn modules() -> Vec<Module> {
         "object.wgsl",
         "env.wgsl",
         "debris.wgsl",
+        "gift_wrap.wgsl",
+        "gift_light.wgsl",
         "selection_wire.wgsl",
     ];
     let far_files_survey: &[&str] = &["common.wgsl", "water_spectrum.wgsl", "object.wgsl", "env.wgsl", "far_survey.wgsl"];
@@ -243,6 +245,11 @@ fn modules() -> Vec<Module> {
         // the interface's and the selection's
         plain!("ui_blur.wgsl"),
         plain!("ui_kept.wgsl"),
+        plain!("ui_moment.wgsl"),
+        plain!("ui_soft.wgsl"),
+        module("ui pulse", &["gift_wrap.wgsl", "ui_pulse.wgsl"], |_| {
+            crate::ui_pulse::SOURCE.to_owned()
+        }),
         plain!("labels.wgsl"),
         plain!("selection.wgsl"),
         plain!("prim_outlines.wgsl"),
