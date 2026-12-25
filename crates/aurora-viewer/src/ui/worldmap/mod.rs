@@ -14,6 +14,8 @@
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, friends sorted and named
 //     by the display name settings, double-click teleport option)
+//     and by PanteraPolnocy (FS:PP, the test of those friend names)
+//     and by Kitty Barnett (RLVa:KB, @showloc, @tplm and @tploc checks)
 //   [Second Life viewer] newview/skins/default/xui/en/floater_world_map.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -1401,7 +1403,7 @@ impl WorldMapUi {
             p.ink,
         );
         // grid_coords_chk of the Second Life viewer's and Alchemy's map
-        // window; Firestorm has it in its Preferences
+        // window (floater_world_map.xml); Firestorm has it in its Preferences
         legend_check(
             ui,
             p,
@@ -1434,6 +1436,7 @@ impl WorldMapUi {
         )
         .on_hover_text(aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport-help"));
         // FSWorldMapDoubleclickTeleport, in Firestorm's Preferences
+        // (indra/newview/llworldmapview.cpp, handleDoubleClick)
         super::widgets::checkbox(
             ui,
             p,
@@ -1442,7 +1445,8 @@ impl WorldMapUi {
         );
     }
 
-    /// Me and Home, above the side panel's scrolled list: always in view.
+    /// Me and Home, above the side panel's scrolled list: always in view. A
+    /// visible difference: the reference viewers have them in their legend.
     fn side_buttons(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, actions: &mut Vec<WorldMapAction>) {
         ui.horizontal(|ui| {
             if widgets::flat_button(ui, p, aurora_i18n::tr!("common-me"))
@@ -1452,6 +1456,7 @@ impl WorldMapUi {
                 self.center_on_me(world);
             }
             // LLFloaterWorldMap's Go Home button: greyed under RLVa @tplm + @tploc
+            // (indra/newview/llfloaterworldmap.cpp)
             let home = ui
                 .add_enabled_ui(world.rlva_home_button_enabled(), |ui| {
                     widgets::flat_button(ui, p, aurora_i18n::tr!("common-home"))
@@ -1466,6 +1471,11 @@ impl WorldMapUi {
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui, p: &Palette, world: &mut World, cam: &MapCamera, opts: &mut MapSettings) {
+        // a friend followed from elsewhere (Show on map) takes the landmark's
+        // place, as LLTracker holds one target: Teleport went to the landmark
+        if world.map.avatar.is_some() {
+            self.landmark = None;
+        }
         let title = |t: &str| RichText::new(t).size(12.0).strong().color(p.violet_light);
         let heading = |ui: &mut egui::Ui, t: &str| {
             ui.add_space(4.0);
@@ -1607,10 +1617,10 @@ impl WorldMapUi {
         }
 
         ui.add_space(4.0);
-        // last, where the reference viewers have it first: set once and left
-        // alone, it no longer pushes the search down. It folds away, open at
-        // first: they fold their map's whole side panel, never the legend
-        // alone
+        // a visible difference, on purpose: last, where the reference viewers
+        // have it first. Set once and left alone, it no longer pushes the
+        // search down. It folds away, open at first: they fold their map's
+        // whole side panel, never the legend alone
         let legend = title(aurora_i18n::tr!("ui-worldmap-legend"));
         let folded = self.demo_legend_folded;
         widgets::collapsing_flush(ui, p, ("worldmap-legend", folded), legend, !folded, |ui| {
@@ -1618,14 +1628,14 @@ impl WorldMapUi {
         });
     }
 
-    /// The "friend combo" (LLFloaterWorldMap::onAvatarComboCommit): picking
-    /// a friend follows them and centres the map on them, again when they
+    /// The "friend combo" (LLFloaterWorldMap::onAvatarComboCommit, Firestorm,
+    /// indra/newview/llfloaterworldmap.cpp): picking a friend follows them and centres the map on them, again when they
     /// were followed already.
     fn friend_picker(&mut self, ui: &mut egui::Ui, p: &Palette, world: &mut World) {
         let followed = world.map.avatar.as_ref().map(|a| a.id);
         let current = followed.map_or_else(
             || aurora_i18n::tr!("ui-worldmap-online-friends").to_owned(),
-            |id| world.social.name_in(NameScope::Roster, &id),
+            |id| mappable_friend_name(world, &id),
         );
         let mut picked = None;
         egui::ComboBox::from_id_salt("worldmap-friends")
@@ -1639,16 +1649,23 @@ impl WorldMapUi {
                     ui.label(RichText::new(aurora_i18n::tr!("ui-worldmap-no-friends-on-map")).color(p.muted));
                 }
                 for (id, name) in friends {
-                    if ui.selectable_label(followed == Some(id), name).clicked() {
+                    // by friend: the rows move when one comes online
+                    let row = ui.push_id(id, |ui| ui.selectable_label(followed == Some(id), name)).inner;
+                    if row.clicked() {
                         picked = Some(id);
                     }
                 }
             });
-        // asks the right again: it can go while the list is open
+        // the right to see them on the map is asked there too
         if let Some(id) = picked
             && world.locate_avatar(id, false)
         {
             self.landmark = None;
+            // a region search still without an answer would select its
+            // region when it comes, and take the map off the friend
+            if self.selected.is_none() {
+                world.map.search = None;
+            }
         }
     }
 
@@ -2109,19 +2126,33 @@ fn item_tooltip_of(it: &aurora_net::MapItem, kind: ItemKind) -> String {
 }
 
 /// The online friends who let us see them on the map, by name
-/// (LLFloaterWorldMap::buildAvatarIDList and LLCollectMappableBuddies). Their
-/// names come from the cache as the friends list's do, with no `@shownames`
-/// test, as there.
+/// (LLFloaterWorldMap::buildAvatarIDList, indra/newview/llfloaterworldmap.cpp,
+/// and LLCollectMappableBuddies, indra/newview/llcallingcard.cpp). Firestorm's
+/// version: the Second Life viewer and Alchemy leave the list unsorted, with
+/// the display names alone. Their names come from the cache as the friends
+/// list's do, with no `@shownames` test, as there.
 fn mappable_friends(world: &World) -> Vec<(Uuid, String)> {
     let social = &world.social;
     let mut friends: Vec<(Uuid, String)> = social
         .friends
         .iter()
         .filter(|f| social.can_map_friend(f.id))
-        .map(|f| (f.id, social.name_in(NameScope::Roster, &f.id)))
+        .map(|f| (f.id, mappable_friend_name(world, &f.id)))
         .collect();
     friends.sort_by_cached_key(|f| crate::natural_order::key(&f.1));
     friends
+}
+
+/// A friend's name in that list (LLCollectMappableBuddies): the complete
+/// name with the usernames on (NameTagShowUsernames), the display name alone
+/// without them.
+fn mappable_friend_name(world: &World, id: &Uuid) -> String {
+    let social = &world.social;
+    if social.avatar_names.options.show_usernames {
+        social.name_in(NameScope::Roster, id)
+    } else {
+        social.display_name_in(NameScope::Roster, id)
+    }
 }
 
 fn legend_check(ui: &mut egui::Ui, p: &Palette, on: &mut bool, label: &str, icon: Option<&str>, col: Color32) {
@@ -2732,7 +2763,7 @@ mod size_tests {
         }
     }
 
-    /// Three friends: Zoe and Anna let us see them on the map, Mia is
+    /// Four friends: Zoe and Anna let us see them on the map, Mia is
     /// online and does not, Otto does and is offline.
     fn befriend(world: &mut World) -> [Uuid; 4] {
         let friends = [
@@ -2771,6 +2802,32 @@ mod size_tests {
         assert_eq!(mappable_friends(&map.world), shared);
     }
 
+    /// LLCollectMappableBuddies: the complete name with the usernames on
+    /// (NameTagShowUsernames), else the display name alone.
+    #[test]
+    fn the_friend_picker_names_follow_the_username_setting() {
+        let mut map = Map::new(&Arc::new(AvatarLibrary::load()));
+        let [zoe, ..] = befriend(&mut map.world);
+        let names = &mut map.world.social.avatar_names;
+        let zoe_name = aurora_net::AvatarNameData {
+            id: zoe,
+            username: "zoe.shares".into(),
+            display_name: "Zed".into(),
+            legacy_first: "Zoe".into(),
+            legacy_last: "Shares".into(),
+            ..Default::default()
+        };
+        names.on_display_names(&[zoe_name], &[], None);
+        names.options.use_display_names = true;
+        names.options.legacy_format = true;
+        names.options.show_usernames = true;
+        assert_eq!(mappable_friend_name(&map.world, &zoe), "Zed (Zoe Shares)");
+        map.world.social.avatar_names.options.show_usernames = false;
+        assert_eq!(mappable_friend_name(&map.world, &zoe), "Zed");
+        map.world.social.avatar_names.options.use_display_names = false;
+        assert_eq!(mappable_friend_name(&map.world, &zoe), "Zoe Shares");
+    }
+
     /// The side panel's list follows the friend picked in place of the
     /// landmark, centres the map again on one already followed, and leaves
     /// the friend who took the right back while it was open.
@@ -2780,12 +2837,15 @@ mod size_tests {
         let mut side = SidePanel::new(&library, 1.0, 1.0, vec2(1040.0, 1000.0));
         let [zoe, anna, ..] = befriend(&mut side.map.world);
         side.map.ui.landmark = Some((Uuid::from_u128(9), Uuid::from_u128(10), "A landmark".into()));
+        // a region search whose answer has not come
+        side.map.world.map.search_region("Slow Region");
         side.settle();
         let hint = aurora_i18n::tr!("ui-worldmap-online-friends");
         side.click_text(hint);
         side.click_text("Zoe Shares");
         assert_eq!(side.map.world.map.avatar.as_ref().map(|a| a.id), Some(zoe));
         assert!(side.map.ui.landmark.is_none(), "the friend takes the landmark's place");
+        assert!(side.map.world.map.search.is_none(), "the late answer no longer takes the map");
 
         side.settle();
         side.map.world.map.focus_track = false;
@@ -2800,6 +2860,21 @@ mod size_tests {
         assert!(shown.iter().all(|t| t.source != "Anna Shares"), "{anna}: gone from the open list");
         assert!(!side.map.world.locate_avatar(anna, false));
         assert_eq!(side.map.world.map.avatar.as_ref().map(|a| a.id), Some(zoe));
+    }
+
+    /// Show on map on a friend, from outside the panel, takes the landmark's
+    /// place too: the footer's Teleport goes to the friend, not to it.
+    #[test]
+    fn a_friend_followed_from_elsewhere_drops_the_side_panels_landmark() {
+        let library = Arc::new(AvatarLibrary::load());
+        let mut side = SidePanel::new(&library, 1.0, 1.0, vec2(1040.0, 1000.0));
+        let [zoe, ..] = befriend(&mut side.map.world);
+        side.map.ui.landmark = Some((Uuid::from_u128(9), Uuid::from_u128(10), "A landmark".into()));
+        side.settle();
+        assert!(side.map.ui.landmark.is_some());
+        assert!(side.map.world.locate_avatar(zoe, false));
+        side.settle();
+        assert!(side.map.ui.landmark.is_none());
     }
 
     /// The side panel's two switches change the settings of the full-frame

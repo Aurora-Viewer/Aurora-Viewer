@@ -12666,7 +12666,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   turns on "Keep the place after a teleport" without touching the setting,
   `grid-coords` the regions' grid coordinates; `legacy,friend,grid-coords`
   shows the side panel with Nova in its friend list and the coordinates,
-  `legacy,legend-folded` the same panel with its legend folded;
+  `legacy,legend-folded` that side panel with its legend folded;
   `scale:<px>` opens the map at that many pixels per region (1 to 4096),
   the setting (`maps.world_scale`) untouched and not saved.
   With `show-on-map`, `scale:1024` and `AURORA_DEMO_TP="40,40,25"` it shows the map after
