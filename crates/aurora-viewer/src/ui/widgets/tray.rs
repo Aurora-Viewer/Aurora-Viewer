@@ -201,11 +201,16 @@ pub fn keep_all_open(ctx: &Context) {
         let Some(mut snap) = d.remove_temp::<Snapshot>(snap_id) else {
             return;
         };
-        if snap.frame != frame {
+        if snap.frame == frame {
+            // a hidden mode that drew its own floaters this frame (photo
+            // mode): those are not the dock's list, restore the list from
+            // the frame before so the first resumed frame shows it
+            snap.current = snap.previous.clone();
+        } else {
             // frames with no floaters drawn still complete: advance the
             // snapshot so the last recorded list stays the current one on
-            // the first frame the interface returns (no empty frame gap)
-            snap.previous = snap.current.clone();
+            // the first frame the interface returns (no empty frame gap);
+            // previous is left alone, it may hold the dock's full list
             snap.frame = frame;
         }
         for life in Arc::make_mut(&mut snap.open).values_mut() {
@@ -1304,6 +1309,41 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(again, instance, "a window not drawn keeps its instance");
         assert!(preview(&ctx, "one", instance).is_some(), "a window not drawn keeps its thumbnail");
+    }
+
+    /// A photo-mode frame records only its own floaters; holding open
+    /// after it must not replace the dock's list with those.
+    #[test]
+    fn holding_open_windows_after_a_photo_frame_keeps_the_dock_list() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            record(ui.ctx(), entry("one"));
+        });
+        out.textures_delta.clear();
+        // photo mode: only the photo floater records, then keep_all_open
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            record(ui.ctx(), entry("photo"));
+            keep_all_open(ui.ctx());
+        });
+        out.textures_delta.clear();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                keep_all_open(ui.ctx());
+            });
+            out.textures_delta.clear();
+        }
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let listed = entries(ui.ctx());
+            assert!(
+                listed.iter().any(|e| e.id == "one"),
+                "the orphan stays in the dock's list after a held photo frame"
+            );
+            assert!(
+                !listed.iter().any(|e| e.id == "photo"),
+                "the photo-mode floater is not the dock's list"
+            );
+        });
+        out.textures_delta.clear();
     }
 
     /// A tray expand or minimize for one window instance never reaches a
