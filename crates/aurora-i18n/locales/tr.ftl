@@ -3197,7 +3197,6 @@ ui-options-script-errors-to-channel = Bunları bir sohbet kanalında da söyle
 ui-options-script-errors-to-channel-hint = Her komut dosyası hatası, onu dinleyen bir komut dosyası için aşağıdaki kanalda da "Object: error" biçiminde söylenir. Saniyede en fazla birkaç tane.
 ui-options-script-errors-channel-hint = Negatifler dahil herhangi bir kanal. 0 genel sohbettir: yakınınızdaki herkes bunları duyar.
 ui-options-compact-automated-chat = Bir kişiden gelmeyen iletileri sıkıştır
-ui-options-compact-automated-chat-hint = Nesnelerin ve komut dosyalarının söyledikleri ile görüntüleyicinin bildirimleri, türlerinin simgesiyle küçük tek bir satır kaplar; yalnızca kişilerin iletileri tam boyutunu korur. Bunlar artık okunmamış sayılmaz ve sizi uyarmaz (anahtar sözcük sesi, yanıp sönme, sistem bildirimi): bunu yalnızca kişilerin iletileri yapar.
 ui-options-compact-im-system-lines = Sohbetlerin sistem satırlarını da sıkıştır
 ui-options-compact-im-system-lines-hint = Bir sohbette görüntüleyicinin satırları (başlayan veya biten bir arama, gönderilen bir otomatik yanıt) simgeleriyle aynı küçük satırı kaplar.
 ui-options-blocked-chat = Engellenen sakinlerin sohbeti
@@ -3646,16 +3645,7 @@ ui-options-toast-friends-seconds-hint = Legacy Viewer'ın bildirimlerinin, çevr
 ui-options-toast-friends-seconds-aurora = Legacy Viewer'ın bildirimleri için (Tercihler › Aurora › Bildirimler): Aurora'nın bildirim merkezi kendi zamanlamasını korur
 ui-options-toast-gap = Bildirimler arası boşluk
 ui-options-toast-gap-hint = Üst üste dizilen iki bildirim ve bildirim kartı arasındaki boşluk
-ui-options-friend-request-prompt = Ekranın ortasında arkadaşlık teklifleri
-ui-options-friend-request-prompt-hint = Bildirim yerine sakinin resmini içeren büyük bir kart; “Daha Sonra” teklifi zilin altında bırakır
-ui-friend-prompt-wants = arkadaşınız olmak istiyor
-ui-friend-prompt-note = Birbirinizin çevrimiçi durumunu görebileceksiniz.
 ui-friend-prompt-later = Daha Sonra
-ui-friend-prompt-later-hint = Teklifi zilin altında saklayın ve daha sonra yanıtlayın
-ui-friend-prompt-more = { $count ->
-    [one] Bir arkadaşlık teklifi daha bekliyor
-   *[other] { $count } arkadaşlık teklifi daha bekliyor
-    }
 ui-options-region-message-prompt = Ekranın ortasında bölge iletileri
 ui-options-region-message-prompt-hint = Bildirim yerine Tamam ile kapattığınız bir kart; ileti yine de yakındaki sohbete yazılır
 ui-region-message-prompt-sent = bölgeye bir ileti gönderdi
@@ -3992,7 +3982,6 @@ demo-aurora-viewer-developer = Aurora Viewer geliştiricisi.
 common-water = Su
 world-inventory-preview-water-haze-density-refraction-wave-scale-normal-texture = { "Su\u000A\u000APus yoğunluğu: " }{ $value0 }{ "\u000AKırılma: " }{ $value1 }{ "\u000ADalga ölçeği: " }{ $value2 }{ "\u000ANormal doku: " }{ $value3 }
 demo-env-turquoise-water = Turkuaz su
-ui-notifications-clear-notifications-that-are-not-awaiting-a-response = Yanıt beklemeyen bildirimleri temizle
 common-clear = Temizle
 ui-places-clear-teleport-history = Işınlanma Geçmişini Temizle
 ui-places-history-time-zone = Zaman dilimi
@@ -4843,7 +4832,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Bir nesn
 ui-profile-this-user-has-no-picks = Bu sakinin favorisi yok
 ui-profile-this-user-has-no-classified-listings = Bu sakinin ilanı yok
 ui-inventory-controls-library = Kütüphane
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = Kamera çizme mesafesinin ötesine, yerin altına ve nesnelere daha yakına gidebilir
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Bölge içinde ışınlandıktan sonra kamera avatarınızın arkasına döner. Kapalıyken olduğu yerde kalır.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = Kamera avatarınızı bir gecikmeyle izler: daha yüksek değerler onu daha yumuşak ve yavaş hareket ettirir (varsayılan 1, 0 = yok)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = Kamera, odaklandığı nesne hareket ettikçe onu izler
@@ -6408,7 +6396,6 @@ camera-preset-lens-tip = Odak uzaklığı, diyafram ve odak, pozlama, eğim
 camera-preset-looks = Filtreler
 camera-preset-looks-tip = Fotoğrafın filtreleri ve ayarları
 camera-preset-light = Işık
-camera-preset-light-tip = Seçtiğiniz ortam (gökyüzü, su, gün döngüsü, kişisel aydınlatma) ve günün saati
 camera-preset-save = Ön ayarı kaydet
 camera-preset-replace = Ön ayarın yerine yaz
 camera-preset-delete = Ön ayarı sil
@@ -6649,11 +6636,6 @@ appearance-xml-export-failed = Görünüm dosyası kaydedilemedi.
 appearance-xml-export-refused = Dışa aktarmak için bu öğe üzerinde değiştirme hakkı gerekir.
 appearance-xml-export-mine = Görünüm XML'imi dışa aktar…
 appearance-xml-saved = Görünüm kaydedildi: { $file }.
-appearance-xml-left-out =
-    { $count ->
-        [one] Giyilen 1 öğe dışarıda bırakıldı: dışa aktarmak için üzerinde değiştirme hakkı gerekir.
-       *[other] Giyilen { $count } öğe dışarıda bırakıldı: dışa aktarmak için üzerlerinde değiştirme hakkı gerekir.
-    }
 common-unmute = Sesi Aç
 ui-options-restore-default-shortcuts = Varsayılan kısayolları geri yükle
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Bir sonraki oturum açışta yerel ortamı (seçilen gökyüzü, su ve gün döngüsü) geri yükle
@@ -7518,7 +7500,6 @@ login-photo-quality-off = Geçen sefer “Fotoğraf kalitesi” tüm grafik ayar
 login-photo-quality-off-ok = Tamam
 login-photo-quality-off-back-on = Yeniden aç
 login-camera-limits-title = Kamera sınırları yeniden açık
-login-camera-limits = Legacy Viewer'daki gibi kamera yeniden çizme mesafesi içinde kalır ve duvarların ve nesnelerin önünde durur. Bunu yeniden kapatmak için: Tercihler › Kamera › Davranış, “Kısıtsız kamera” ve “Kamera çarpışmalarını kapat”.
 login-camera-limits-ok = Tamam
 login-camera-limits-preferences = Kamera tercihleri
 common-teleport-2 = Işınla
@@ -7875,7 +7856,6 @@ photo-section-resolution = Çözünürlük
 photo-section-destination = Hedef
 photo-section-in-image = Görüntüde
 photo-section-camera = Kamera
-photo-section-file = Dosya ve klasör
 photo-aspect-window = Pencere
 photo-resolution-window = Pencere
 photo-resolution-custom = Özel
@@ -8352,7 +8332,6 @@ photo-vf-help-adjust = Gözünüzü ayırmadan ayarlayın
 photo-vf-help-wheel = Tekerlek
 photo-vf-help-wheel-text = Kameranın yakınlaştırması, vizörün dışındaki gibi (tek başına Ctrl veya Shift kamera yüksekliklerini korur)
 photo-vf-help-alt-shift-wheel = Alt + Shift + tekerlek
-photo-vf-help-alt-shift-wheel-text = Diyafram (f/1.4 ile f/22 arası)
 photo-vf-help-alt-wheel = Alt + tekerlek
 photo-vf-help-alt-wheel-text = Alt çubuğun altı çizili değeri (başta odak uzaklığı). Bir değere tıklamak altını çizer, üzerinde sürüklemek veya tekerleği çevirmek onu değiştirir; mesafe elle odağa geçer
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + tekerlek
