@@ -159,19 +159,18 @@ impl App {
         gc.keyboard_flags = 0;
         gc.actions = None;
         let due = gc.engine.compute(&self.settings.game_control, &frame);
-        if gc.capturing {
-            return;
-        }
+        let capturing = gc.capturing;
         let in_world = self.in_world();
         // (the deadline waits while the region does not take it: the first
         // frame where it does sends at once)
-        if due && in_world && self.world.game_control_enabled() {
+        if due && !capturing && in_world && self.world.game_control_enabled() {
             let packet = self.game_control.engine.packet(now);
             self.send(NetCommand::GameControlData(packet));
         }
         let s = &self.settings.game_control;
         let gc = &mut self.game_control;
-        let drives = !self.settings.gamepad.enabled && gc.engine.enabled() && in_world && mode != Mode::None && s.mode_enabled(mode);
+        let drives =
+            !self.settings.gamepad.enabled && gc.engine.enabled() && in_world && !capturing && mode != Mode::None && s.mode_enabled(mode);
         // the microphone it opened is not left on once no controller can close
         // it, and the button or key held to talk closes it as it is let go of
         // (LLVoiceClient::inputUserControlState)
@@ -185,8 +184,7 @@ impl App {
         if !drives {
             // unplugged, or its battery gone, with a button held: the window
             // and the simulator still have to hear of the release
-            self.game_control_clicks(0);
-            self.game_control_set_run(false);
+            self.game_control_let_go();
             return;
         }
         let a = actions::agent_actions(&gc.engine, &mut gc.run);
@@ -346,7 +344,8 @@ impl App {
         if misc & actions::TOGGLE_SPEAK != 0 {
             // LLVoiceClient::toggleUserPTTState
             if self.settings.audio.mic_hold {
-                self.game_control.speaking = !self.game_control.speaking;
+                // (never opened where speaking is denied, as `toggle_mic`)
+                self.game_control.speaking = !self.game_control.speaking && self.speak_denied().is_none();
             } else {
                 self.toggle_mic();
             }
@@ -526,12 +525,19 @@ impl App {
         }
     }
 
-    /// Step 10: the stick's run, sent like a run toggle.
+    /// Nothing is held on a controller any more: its mouse buttons are
+    /// released and its run ends.
+    pub(super) fn game_control_let_go(&mut self) {
+        self.game_control.run = Default::default();
+        self.game_control_clicks(0);
+        self.game_control_set_run(false);
+    }
+
+    /// Step 10: the stick's run, sent like a run toggle. A stick back at its
+    /// centre ends it, also at once from full deflection (or its controller
+    /// gone, another one still there).
     fn game_control_run(&mut self, a: &actions::AgentActions) {
-        if !a.analog_movement {
-            return;
-        }
-        self.game_control_set_run(a.running && !self.world.rlva.has("temprun"));
+        self.game_control_set_run(a.analog_movement && a.running && !self.world.rlva.has("temprun"));
     }
 
     fn game_control_set_run(&mut self, running: bool) {
