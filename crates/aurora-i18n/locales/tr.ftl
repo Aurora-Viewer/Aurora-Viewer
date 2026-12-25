@@ -5584,7 +5584,6 @@ demo-nova-example = Nova Example
 ui-options-cloud-bar = Bulut + çubuk
 ui-options-particle-cloud-until-the-avatar-and-its-attachments-load = Avatar ve aksesuarları yüklenene kadar parçacık bulutu (Legacy Viewer'daki gibi) ya da yüklendikçe gösterme; adın altında ilerleme çubuğu
 ui-environment-clouds = Bulutlar
-common-numpad = Numpad
 build-ui-tools-link-number = { "Bağlantı numarası: " }{ $n }
 ui-inventory-properties-anyone = Herkes:
 common-object = Nesne

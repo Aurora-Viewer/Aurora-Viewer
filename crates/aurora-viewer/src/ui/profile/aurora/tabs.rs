@@ -83,7 +83,7 @@ fn maturity_of(parcel: Option<&ParcelSummary>) -> Option<&'static str> {
 
 /// LLPanelProfileClassified::isValidName: a name, starting with a letter
 /// from A to Z or a digit (isalnum of its first byte).
-pub(super) fn classified_name_error(name: &str) -> Option<&'static str> {
+pub(in crate::ui::profile) fn classified_name_error(name: &str) -> Option<&'static str> {
     // LLPanelProfileClassified::isValidName checks only the first byte on
     // Save. The field prevalidates new insertions separately; received
     // Unicode elsewhere in an existing title must not block other edits.
@@ -902,7 +902,7 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
     if let Some(mut publish) = w.publish.take() {
         let name = w.classified_edit.as_ref().map(|(e, _)| e.name.clone()).unwrap_or_default();
         match publish_strip(ui, p, &mut publish, &name) {
-            Some(true) => match publish_price(&publish.price) {
+            Some(true) => match publishable(&name, world.balance).and_then(|()| publish_price(&publish.price)) {
                 Ok(price) => {
                     if let Some((e, _)) = w.classified_edit.take() {
                         let c = classified_of(&ClassifiedEdit { price, ..e });
@@ -933,12 +933,35 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
             )
             .clicked()
             {
-                w.classified_edit = Some((new_classified(world), ClassifiedEdit::default()));
-                w.classified_sel = Some(Uuid::nil());
-                w.confirm_delete = false;
+                edit_classified(w, (new_classified(world), ClassifiedEdit::default()));
             }
         });
     }
+}
+
+/// LLPanelProfileClassified::onSaveClick's checks of a new classified, on
+/// every way to its price: a valid name, and the balance for the lowest price.
+fn publishable(name: &str, balance: Option<i32>) -> Result<(), String> {
+    if let Some(error) = classified_name_error(name) {
+        return Err(error.to_owned());
+    }
+    if balance.unwrap_or(0) < MINIMUM_PRICE_FOR_LISTING {
+        return Err(aurora_i18n::tr!("ui-profile-aurora-classified-no-funds").to_owned());
+    }
+    Ok(())
+}
+
+/// Another classified to edit, `edit` and what it was: refused while the one
+/// open has unsaved changes, which is shown instead.
+fn edit_classified(w: &mut Window, edit: (ClassifiedEdit, ClassifiedEdit)) {
+    let unsaved = w.classified_edit.as_ref().filter(|(e, base)| e != base).map(|(e, _)| e.id);
+    if let Some(open) = unsaved.filter(|open| *open != edit.0.id) {
+        w.classified_sel = Some(open);
+        return;
+    }
+    w.classified_sel = Some(edit.0.id);
+    w.classified_edit = Some(edit);
+    w.confirm_delete = false;
 }
 
 /// The strip that asks the price of a new classified (floater_price_for_listing.xml).
@@ -1223,8 +1246,7 @@ fn classified_more(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, c: &Classif
         if own {
             if widgets::action_button(ui, p, "pencil-filled", aurora_i18n::tr!("common-edit"), ActionKind::Flat, size).clicked() {
                 let e = edit_of(c);
-                w.classified_edit = Some((e.clone(), e));
-                w.confirm_delete = false;
+                edit_classified(w, (e.clone(), e));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::action_button(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), ActionKind::Danger, size).clicked() {
@@ -1484,7 +1506,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
     if !creating && let Some(c) = world.profiles.classifieds.get(&e.id) {
         stats(ui, env, c);
     }
-    let name_error = classified_name_error(&e.name).filter(|_| !e.name.is_empty() || creating);
+    let name_error = classified_name_error(&e.name);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         let size = Vec2::new(0.0, 28.0);
@@ -1528,7 +1550,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
             });
         }
     });
-    if let (true, Some(err)) = (publish_asked || !creating && !e.name.is_empty(), name_error) {
+    if let (true, Some(err)) = (publish_asked || !creating, name_error) {
         ui.label(RichText::new(err).size(11.5).color(p.danger));
     }
     if publish_asked && name_error.is_none() {
@@ -1890,6 +1912,7 @@ pub(in super::super) fn notes(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::profile::{CloseChoice, save_all};
 
     #[test]
     fn a_classified_name_like_the_legacy_viewer() {
@@ -1935,6 +1958,57 @@ mod tests {
         );
         assert_eq!(place_line("", "Sablière", pos, &map), "Sablière (140, 120, 25)");
         assert_eq!(place_line("", "Sablière", DVec3::ZERO, &map), "Sablière");
+    }
+
+    /// A new classified is asked its price with the window open, and an
+    /// invalid name is saved by no button.
+    #[test]
+    fn saving_a_classified_waits_for_its_price_and_a_name() {
+        let own = Uuid::from_u128(1);
+        let named = |id, name: &str| ClassifiedEdit {
+            id,
+            name: name.into(),
+            ..Default::default()
+        };
+        let mut w = Window::new(own);
+        let mut actions = Vec::new();
+        w.classified_edit = Some((named(Uuid::nil(), "Hats"), ClassifiedEdit::default()));
+        w.answer_close(CloseChoice::Save, &mut actions);
+        assert!(w.open && actions.is_empty());
+        assert!(w.publish.as_ref().is_some_and(|publish| publish.error.is_none()));
+        w.classified_edit = Some((named(Uuid::nil(), ""), named(Uuid::nil(), "x")));
+        assert!(!save_all(&mut w, &mut actions));
+        assert!(w.publish.as_ref().is_some_and(|publish| publish.error.is_some()));
+        // one already published
+        let id = Uuid::from_u128(5);
+        w.publish = None;
+        w.classified_edit = Some((named(id, ""), named(id, "Hats")));
+        assert!(!save_all(&mut w, &mut actions) && actions.is_empty() && w.publish.is_none());
+        w.classified_edit = Some((named(id, "Caps"), named(id, "Hats")));
+        assert!(save_all(&mut w, &mut actions));
+        assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::ClassifiedUpdate(c))] if c.name == "Caps"));
+
+        assert!(publishable("Hats", Some(MINIMUM_PRICE_FOR_LISTING)).is_ok());
+        assert!(publishable("", Some(5000)).is_err());
+        assert!(publishable("Hats", Some(0)).is_err() && publishable("Hats", None).is_err());
+    }
+
+    #[test]
+    fn editing_another_classified_keeps_the_unsaved_one() {
+        let [first, second] = [5, 6].map(Uuid::from_u128);
+        let named = |id, name: &str| ClassifiedEdit {
+            id,
+            name: name.into(),
+            ..Default::default()
+        };
+        let mut w = Window::new(Uuid::from_u128(1));
+        w.classified_edit = Some((named(first, "Caps"), named(first, "Hats")));
+        edit_classified(&mut w, (named(second, "Shoes"), named(second, "Shoes")));
+        assert!(w.classified_edit.as_ref().is_some_and(|(e, _)| e.name == "Caps"));
+        assert_eq!(w.classified_sel, Some(first), "the unsaved one is shown");
+        w.classified_edit = Some((named(first, "Hats"), named(first, "Hats")));
+        edit_classified(&mut w, (named(second, "Shoes"), named(second, "Shoes")));
+        assert!(w.classified_edit.as_ref().is_some_and(|(e, _)| e.id == second));
     }
 
     #[test]

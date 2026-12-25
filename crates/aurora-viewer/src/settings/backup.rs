@@ -150,6 +150,17 @@ impl Backup {
                 }
             }
         }
+        if let Some(shots) = value.as_mut().and_then(|v| v.get_mut("camera_shots")).and_then(Value::as_array_mut) {
+            for shot in shots.iter_mut().filter_map(Value::as_object_mut) {
+                // a camera preset's own environment holds the asset ids of the
+                // settings applied, whatever their rights: they stay out of a
+                // file made to be moved or shared. Without its light, the
+                // preset leaves the light shown as it is
+                if shot.get("light").is_some_and(|light| light["environment"].is_string()) {
+                    shot.remove("light");
+                }
+            }
+        }
         Backup {
             format: FORMAT.into(),
             version: VERSION,
@@ -633,6 +644,29 @@ mod tests {
         let settings = serde_json::to_string(&Settings::default().to_saved()).unwrap();
         assert!(!settings.contains("parcel_environments"), "a settings key");
         let _ = std::fs::remove_dir_all(from);
+    }
+
+    #[test]
+    fn a_camera_presets_environment_stays_out_of_backups() {
+        let asset = Uuid::from_u128(0x5E7_A55E7);
+        let shot = |environment: Option<String>| crate::camera::CameraShot {
+            light: Some(crate::camera::presets::Light {
+                environment,
+                time_of_day: 2,
+            }),
+            ..crate::camera::CameraShot::at_avatar("Window seat".into(), [0.0; 3], [0.0; 3])
+        };
+        let settings = Settings {
+            camera_shots: vec![shot(Some(format!("{{'sky_id':u{asset}}}"))), shot(None)],
+            ..Default::default()
+        };
+        let backup = Backup::new(&settings, None);
+        let text = String::from_utf8(backup.to_bytes().unwrap()).unwrap();
+        assert!(!text.contains(&asset.to_string()), "an asset id written in the backup");
+        let back = backup.settings(&Settings::default()).expect("settings");
+        assert_eq!(back.camera_shots.len(), 2, "the presets themselves are kept");
+        assert_eq!(back.camera_shots[0].light, None);
+        assert_eq!(back.camera_shots[1].light, settings.camera_shots[1].light);
     }
 
     #[test]

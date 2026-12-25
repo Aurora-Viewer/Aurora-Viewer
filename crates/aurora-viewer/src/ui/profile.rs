@@ -1227,10 +1227,20 @@ fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
     if let Some((e, base)) = &mut w.classified_edit
         && e != base
     {
+        // LLPanelProfileClassified::onSaveClick checks the name first
+        // (isValidName): not saved, the form stays open and says why
+        let name_error = aurora::tabs::classified_name_error(&e.name);
         if e.id.is_nil() {
-            // a new classified is paid: its price is asked first
-            // (LLPanelProfileClassified::onSaveClick)
-            w.publish.get_or_insert_with(Publish::default);
+            // a new classified is paid: its price is asked first, and the
+            // window stays open on that question
+            let publish = w.publish.get_or_insert_with(Publish::default);
+            publish.error = name_error.map(str::to_owned);
+            w.classified_sel = Some(Uuid::nil());
+            w.tab = TAB_CLASSIFIEDS;
+            w.confirm_close = false;
+            return false;
+        } else if name_error.is_some() {
+            return false;
         } else {
             e.location = None;
             *base = e.clone();

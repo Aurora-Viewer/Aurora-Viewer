@@ -6471,7 +6471,6 @@ demo-nova-example = Nova Example
 ui-options-cloud-bar = Cloud + bar
 ui-options-particle-cloud-until-the-avatar-and-its-attachments-load = Particle cloud until the avatar and its attachments load (as in the Legacy Viewer), or show them as they load; progress bar below the name
 ui-environment-clouds = Clouds
-common-numpad = Numpad
 build-ui-tools-link-number = { "Link number: " }{ $n }
 ui-inventory-properties-anyone = Anyone:
 common-object = Object

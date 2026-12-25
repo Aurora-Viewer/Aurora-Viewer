@@ -6365,7 +6365,6 @@ demo-nova-example = Nova Example
 ui-options-cloud-bar = 雲＋バー
 ui-options-particle-cloud-until-the-avatar-and-its-attachments-load = アバターと装着アイテムの読み込んでいますはパーティクルの雲を表示（レガシービューアと同様）、または読み込みに合わせて表示し、名前の下に進行状況バーを表示
 ui-environment-clouds = 雲
-common-numpad = テンキー
 build-ui-tools-link-number = { "リンク数：" }{ $n }
 ui-inventory-properties-anyone = 全員：
 common-object = オブジェクト

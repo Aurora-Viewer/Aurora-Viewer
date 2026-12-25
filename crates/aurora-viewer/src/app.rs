@@ -29689,7 +29689,7 @@ impl ApplicationHandler for App {
                         && !self.alt_graph
                         && let winit::keyboard::Key::Character(s) = &ke.logical_key
                         && !format!("{code:?}").starts_with("Digit")
-                        && !format!("{code:?}").starts_with(aurora_i18n::tr!("common-numpad"))
+                        && !format!("{code:?}").starts_with(crate::keybinds::NUMPAD)
                     {
                         crate::keybinds::learn(code, s);
                     }
