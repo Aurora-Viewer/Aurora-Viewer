@@ -544,7 +544,8 @@ impl GeometryArena {
     /// The card has no room for the textures at their size on screen. The
     /// pressure does not always tell: it follows their adaptive limit, which is
     /// off on a card of 3 GB as on a large one, and a crowd fills that card too.
-    /// The memory that comes in place then holds back as from pressure 1 on.
+    /// Nor does it for a window behind, which gives its memory back. The memory
+    /// that comes in place then holds back as from pressure 1 on.
     pub fn set_short(&mut self, short: bool) {
         if let Some(in_place) = &mut self.in_place {
             in_place.set_short(short);

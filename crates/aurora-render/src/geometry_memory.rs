@@ -784,12 +784,14 @@ struct Work {
     settle: bool,
     /// The driver refused that: it is asked again with the next order.
     refused: bool,
+    /// As it refused to take back what is in `back`.
+    kept: bool,
     end: bool,
 }
 
 impl Work {
     fn add(&mut self, order: Order) {
-        self.refused = false;
+        (self.refused, self.kept) = (false, false);
         match order {
             Order::Give(run, parts) => self.give.push((run, parts)),
             Order::Back(run) => self.back.push(run),
@@ -799,10 +801,22 @@ impl Work {
         }
     }
 
+    /// What goes back, unless the driver has just refused to take it.
+    fn leaving(&mut self) -> Option<Vec<Run>> {
+        (!self.kept && !self.back.is_empty()).then(|| std::mem::take(&mut self.back))
+    }
+
+    /// The driver refused to take these back: they stay as they are until the
+    /// next order.
+    fn keep(&mut self, runs: Vec<Run>) {
+        (self.back, self.kept) = (runs, true);
+    }
+
     /// Nothing, before another order comes.
     fn none(&self) -> bool {
+        let back = !self.back.is_empty() && !self.kept;
         let settle = self.settle && !self.refused;
-        self.give.is_empty() && self.back.is_empty() && self.squeeze.is_empty() && !settle && !self.end
+        self.give.is_empty() && !back && self.squeeze.is_empty() && !settle && !self.end
     }
 }
 
@@ -876,8 +890,11 @@ impl Binder {
         if !work.give.is_empty() {
             return self.give(held, std::mem::take(&mut work.give), answers);
         }
-        if !work.back.is_empty() {
-            return self.back(held, &std::mem::take(&mut work.back), answers);
+        if let Some(runs) = work.leaving() {
+            if !self.back(held, &runs, answers)? {
+                work.keep(runs);
+            }
+            return Ok(());
         }
         if work.settle && !work.refused {
             if let Some(run) = work.squeezed.pop() {
@@ -960,15 +977,15 @@ impl Binder {
         Ok(())
     }
 
-    fn back(&self, held: &Held, runs: &[Run], answers: &Sender<Answer>) -> Result<(), Lost> {
+    /// False when the driver refuses: nothing has changed.
+    fn back(&self, held: &Held, runs: &[Run], answers: &Sender<Answer>) -> Result<bool, Lost> {
         let mut binds = Binds::default();
         clear(&mut binds, held.spare, runs.iter().flat_map(|run| run.parts()));
         let bound = match self.bind(held, &held.buffers, &binds)? {
             Ok(took) => took,
             Err(why) => {
-                // (their memory goes with the buffers then)
                 log::warn!("geometry memory: {} blocks not given back: {why}", runs.len());
-                return Ok(());
+                return Ok(false);
             }
         };
         let began = Instant::now();
@@ -987,7 +1004,7 @@ impl Binder {
         }
         drop(open);
         slow("blocks given back", runs.len(), bound, bound + began.elapsed());
-        Ok(())
+        Ok(true)
     }
 
     /// Memory of its size behind this run in the set `other`. False when there
@@ -1250,6 +1267,30 @@ mod tests {
             })
             .collect();
         assert_eq!(back, BLOCKS);
+    }
+
+    /// A driver that refuses to take a block back is asked again, not without
+    /// end: the thread rests until the next order. What it refuses does not
+    /// hold up the rest.
+    #[test]
+    fn what_the_driver_does_not_take_back_goes_with_the_next_order() {
+        let mut work = Work::default();
+        work.add(Order::Back(BLOCKS[0]));
+        assert!(!work.none());
+        let runs = work.leaving().unwrap();
+        assert!(work.none(), "it is being given back");
+        work.keep(runs);
+        assert!(work.none() && work.leaving().is_none(), "refused: not again at once");
+        work.add(Order::Back(BLOCKS[1]));
+        assert!(!work.none());
+        assert_eq!(work.leaving().unwrap(), BLOCKS, "both, with the next order");
+        work.keep(BLOCKS.to_vec());
+        work.add(Order::Settle);
+        let runs = work.leaving().unwrap();
+        work.keep(runs);
+        assert!(!work.none(), "what settles does not wait for them");
+        work.settle = false;
+        assert!(work.none());
     }
 
     #[test]
