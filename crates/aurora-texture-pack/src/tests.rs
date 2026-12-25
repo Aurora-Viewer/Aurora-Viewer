@@ -285,9 +285,9 @@ impl Bench {
 
     /// Writes what waits, and does all there is to do.
     fn work(&mut self) {
-        self.pack.queue().hurry = true;
+        self.pack.queue().hurry += 1;
         self.writer.work(&self.pack, false);
-        self.pack.queue().hurry = false;
+        self.pack.queue().hurry -= 1;
     }
 
     /// What the writer would do next at this time.

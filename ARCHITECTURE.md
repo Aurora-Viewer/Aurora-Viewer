@@ -2617,8 +2617,10 @@ what other programs wrote in the same folder: one at a time writes in a
 segment. A chunk is sealed with its place, its texture and its length, and an
 index entry is written after the bytes it tells of: after a crash, on a full
 disk or a damaged one, a record comes back right or not at all. The caller
-gives the sealing and the priority of the thread (`Options::started`). The
-format of the files is in the documentation of `index.rs`.
+gives the sealing, and is told when the thread has read the index
+(`Options::started`); the pack sees to the priority of that thread itself
+(`priority.rs`). The format of the files is in the documentation of
+`index.rs`.
 
 ### Experimental VR render output
 

@@ -5,7 +5,7 @@
 //! magic, 8 bytes
 //! blocks one after the other, only ever added:
 //!   kind u32 | len u32 | tag 16 | body, len bytes
-//!     kind 1, a run: salt 16 | time u64 (ms since 1970). In clear: the tag
+//!     kind 1, a run: salt 16 | time u64 (µs since 1970). In clear: the tag
 //!             closes nothing but is bound to them, so that it tells the
 //!             installation's own segments from others
 //!     kind 2, entries, sealed under the key of the run above

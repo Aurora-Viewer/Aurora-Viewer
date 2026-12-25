@@ -7,7 +7,7 @@
 //! finer version, which is written alone.
 
 use crate::index::{self, Entry, Item, LONGEST, PARTS, Record};
-use crate::pack::Inner;
+use crate::pack::{Inner, clock};
 use crate::priority::{Quick, hasten};
 use crate::replaced::Replaced;
 use crate::segment::{Sheet, Source};
@@ -84,6 +84,8 @@ pub struct Waiting {
     order: u64,
     len: usize,
     since: Instant,
+    /// When it was made, by the PC's clock, which goes on while the PC sleeps.
+    pub made: u64,
     /// Of an old record, whose stamp it bears, and which answers until this is
     /// written.
     pub copy: bool,
@@ -174,8 +176,9 @@ pub struct Queue {
     pub looked: Option<(Instant, Duration)>,
     clear: bool,
     tidy: bool,
-    /// Write everything now, whatever is going on.
-    pub hurry: bool,
+    /// How many threads wait for everything to be written, now and whatever is
+    /// going on.
+    pub hurry: usize,
     /// Stop when there is nothing left, or at this time.
     pub end: Option<Instant>,
     /// The writer is at a step that whoever waits for it waits for too.
@@ -347,9 +350,14 @@ impl Queue {
         for word in pack.inbox.words() {
             // (else the next time: some thread reads there, and may be stopped)
             let Some(mut table) = pack.table_mut_now() else { return };
-            for record in pack.inbox.take(word, &mut table) {
-                self.enter(pack, &mut table, record, gone);
-            }
+            self.take_word(pack, &mut table, word, gone);
+        }
+    }
+
+    /// The same for those of a word of the inbox, by who has the table.
+    pub fn take_word(&mut self, pack: &Inner, table: &mut Table, word: usize, gone: &mut Vec<Waiting>) {
+        for record in pack.inbox.take(word, table) {
+            self.enter(pack, table, record, gone);
         }
     }
 
@@ -367,7 +375,11 @@ impl Queue {
         }
         // (it may have been forgotten since it was made)
         if table.is_best(&id, &record.sheet, 0) {
-            gone.extend(worse.and_then(|order| self.leave(pack, order)));
+            if let Some(worse) = worse.and_then(|order| self.leave(pack, order)) {
+                // (one that was made later is still there, among those beaten)
+                table.remove(&worse.sheet, 0, Item::Record(worse.entry()));
+                gone.push(worse);
+            }
             self.insert(record);
         } else {
             count_off(pack, [&record]);
@@ -405,7 +417,7 @@ impl Queue {
 
     /// Whether somebody waits for all this to be written.
     pub fn is_hurried(&self) -> bool {
-        self.hurry || self.end.is_some()
+        self.hurry > 0 || self.end.is_some()
     }
 
     /// Decides what comes next.
@@ -549,6 +561,7 @@ fn made(pack: &Inner, new: &New, bytes: Bytes, old: Option<u64>) -> Option<Waiti
         order,
         len,
         since: Instant::now(),
+        made: clock(),
         copy: old.is_some(),
         file: None,
     })
@@ -628,10 +641,9 @@ pub fn copy(pack: &Inner, new: &New, bytes: Bytes, stamp: u64) -> bool {
 pub fn forget(pack: &Inner, id: Id, until: Option<u64>) {
     // (from both locks to the waking of the writer: once up, once down)
     let quick = Quick::this();
-    let mut queue = pack.queue();
+    let (mut queue, mut table) = pack.both();
     // (else it wakes by itself, or sees this when it has done what it is doing)
-    let wake = queue.marked.is_none() || queue.hurry;
-    let mut table = pack.table_mut();
+    let wake = queue.marked.is_none() || queue.hurry > 0;
     // (with the queue in hand: it comes before `Inner::catch_up`, or after)
     let stamp = until.unwrap_or_else(|| pack.stamp());
     let waits = in_memory(&table, &id).filter(|&order| order <= stamp);

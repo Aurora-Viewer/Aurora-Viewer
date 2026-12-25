@@ -2,9 +2,11 @@
 //! it.
 
 use super::*;
-use crate::pack::clock;
+use crate::disk::full;
+use crate::pack::STOPPED;
 use crate::writer::SETTLED;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Condvar, mpsc};
 use std::time::Instant;
 
 /// So long after the present moment, whatever the PC did meanwhile.
@@ -106,39 +108,48 @@ fn a_read_keeps_the_writer_away() {
     assert!(!quiet(at(1000)));
 }
 
+/// Seals nothing as long as it is told to: a disk that hangs in the middle of a write.
+struct Hanging(Arc<(Mutex<bool>, Condvar)>);
+
+impl Hanging {
+    fn new() -> Hanging {
+        Hanging(Arc::new((Mutex::new(true), Condvar::new())))
+    }
+
+    fn goes_on(&self) {
+        *self.0.0.lock().unwrap() = false;
+        self.0.1.notify_all();
+    }
+}
+
+impl Seal for Hanging {
+    fn salt(&self) -> Option<[u8; 16]> {
+        let (hangs, told) = &*self.0;
+        drop(told.wait_while(hangs.lock().unwrap(), |hangs| *hangs).unwrap());
+        Toy(KEY).salt()
+    }
+
+    fn key(&self, salt: &[u8; 16]) -> Option<Box<dyn Key>> {
+        Toy(KEY).key(salt)
+    }
+}
+
 /// The disk hangs in the middle of a write: whoever gives a record or asks for
 /// one goes on, until so much waits that no more is taken.
 #[test]
 fn nobody_waits_for_a_disk_that_hangs() {
-    use std::sync::{Condvar, mpsc};
-
-    /// Seals nothing as long as it is told to.
-    struct Hanging(Arc<(Mutex<bool>, Condvar)>);
-
-    impl Seal for Hanging {
-        fn salt(&self) -> Option<[u8; 16]> {
-            let (hangs, told) = &*self.0;
-            drop(told.wait_while(hangs.lock().unwrap(), |hangs| *hangs).unwrap());
-            Toy(KEY).salt()
-        }
-
-        fn key(&self, salt: &[u8; 16]) -> Option<Box<dyn Key>> {
-            Toy(KEY).key(salt)
-        }
-    }
-
     let folder = Folder::new("hangs");
-    let gate = Arc::new((Mutex::new(true), Condvar::new()));
+    let disk = Hanging::new();
     let options = Options {
         waiting: 4 * BLOCK,
         ..options()
     };
-    let mut slow = Inner::new(folder.path(), Arc::new(Hanging(gate.clone())), &options);
+    let mut slow = Inner::new(folder.path(), Arc::new(Hanging(disk.0.clone())), &options);
     slow.sizes = SMALL;
     slow.silence.patience = LONG;
     let pack = Pack::start(slow).unwrap();
     assert!(pack.wait(LONG));
-    pack.inner.queue().hurry = true;
+    pack.inner.queue().hurry = 1;
     let all: Vec<Texture> = (0..60).map(|n| Texture::new(n, 1, &[50_000])).collect();
     let (done, taken) = mpsc::channel();
     std::thread::scope(|scope| {
@@ -148,14 +159,40 @@ fn nobody_waits_for_a_disk_that_hangs() {
             done.send((taken, there)).unwrap();
         });
         let answer = taken.recv_timeout(LONG);
-        *gate.0.lock().unwrap() = false;
-        gate.1.notify_all();
+        disk.goes_on();
         let (taken, there) = answer.expect("it waited for the disk");
         assert!(taken[..40].iter().all(|&taken| taken) && !taken[59]);
         assert_eq!(taken, there);
     });
     assert!(pack.flush(LONG));
     assert!(all[..40].iter().all(|t| t.check(pack.find(&t.id))));
+}
+
+/// The viewer is closed meanwhile: it ends all the same.
+#[test]
+fn the_exit_does_not_wait_for_a_disk_that_hangs() {
+    let folder = Folder::new("exit-hangs");
+    let disk = Hanging::new();
+    let mut slow = inner(folder.path(), &options(), KEY);
+    slow.seal = Arc::new(Hanging(disk.0.clone()));
+    let pack = Pack::start(slow).unwrap();
+    assert!(pack.wait(LONG));
+    pack.inner.queue().hurry = 1;
+    assert!(Texture::new(1, 1, &[1000]).put(&pack.inner));
+    let begin = Instant::now();
+    while !pack.inner.queue().working && begin.elapsed() < LONG {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (done, closed) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            pack.close(Duration::ZERO);
+            done.send(()).unwrap();
+        });
+        let answer = closed.recv_timeout(LONG);
+        disk.goes_on();
+        answer.expect("it waited for the disk");
+    });
 }
 
 /// A thread is stopped with the queue or the table in hand: whoever gives a
@@ -166,7 +203,7 @@ fn nobody_waits_for_a_thread_that_is_stopped() {
     let mut b = Bench::open(folder.path(), &options());
     // what another thread does meanwhile, all of it or nothing
     let elsewhere = |b: &Bench, t: &Texture| {
-        let (pack, t, (done, given)) = (b.shared(), t.clone(), std::sync::mpsc::channel());
+        let (pack, t, (done, given)) = (b.shared(), t.clone(), mpsc::channel());
         std::thread::spawn(move || {
             let given = pack.wants(&t.id, t.grade) && t.put(&pack.inner);
             let found = match pack.ask(&t.id) {
@@ -184,7 +221,7 @@ fn nobody_waits_for_a_thread_that_is_stopped() {
     // it was reading: so do the others, and the writer takes in the records later
     let table = b.pack.table();
     assert_eq!(elsewhere(&b, &second), Ok((true, true)));
-    let (done, step) = std::sync::mpsc::channel();
+    let (done, step) = mpsc::channel();
     std::thread::scope(|scope| {
         scope.spawn(|| done.send(b.step(Instant::now())));
         let step = step.recv_timeout(LONG);
@@ -193,7 +230,7 @@ fn nobody_waits_for_a_thread_that_is_stopped() {
     });
     // nor does whoever waits to change the table keep a frame from reading it
     let table = b.pack.table();
-    let (begins, begun) = std::sync::mpsc::channel();
+    let (begins, begun) = mpsc::channel();
     std::thread::scope(|scope| {
         let changes = scope.spawn(|| {
             begins.send(()).unwrap();
@@ -295,8 +332,9 @@ fn what_has_waited_for_minutes_is_not_written() {
     let [old, new] = [1, 2].map(|n| Texture::new(n, 1, &[100, 5000]));
     let give = |b: &Bench, age: u64| {
         assert!(old.put(&b.pack));
-        let given = b.pack.inbox.take(0, &mut b.pack.table_mut()).pop().unwrap();
-        assert!(b.pack.inbox.push(given.given_at(clock() - age)));
+        let mut given = b.pack.inbox.take(0, &mut b.pack.table_mut()).pop().unwrap();
+        given.made -= age;
+        assert!(b.pack.inbox.push(given));
     };
     give(&b, SETTLED);
     assert!(b.has(&old) && new.put(&b.pack));
@@ -305,9 +343,117 @@ fn what_has_waited_for_minutes_is_not_written() {
     assert_eq!((stats.written, stats.lost, stats.waiting), (1, 1, 0));
     assert!(b.find(&old).is_none() && b.has(&new));
     // some seconds are what they all wait for
-    give(&b, 30_000);
+    give(&b, 30_000_000);
     b.work();
     assert!(b.pack.stats().written == 2 && b.has(&old));
+    // the index was long to read, and tells of a clock that was ahead: that
+    // gives another stamp to what waited, not another age
+    b.pack.set_ahead(LONG);
+    b.forget(&old);
+    b.work();
+    drop(b);
+    let mut b = Bench {
+        pack: Arc::new(inner(folder.path(), &options(), KEY)),
+        writer: Writer::default(),
+    };
+    give(&b, SETTLED);
+    b.writer.load(&b.pack);
+    b.work();
+    assert_eq!((b.pack.stats().written, b.pack.stats().lost), (0, 1));
+    assert!(b.find(&old).is_none() && b.has(&new));
+}
+
+/// The PC sleeps once the writer has looked how long a record has waited, before it
+/// is on the disk: after minutes of it, another viewer may have forgotten the texture,
+/// and nothing may say so any more. The same for the copy of an old one. (A copy that
+/// still waited is simply not made.)
+#[test]
+fn what_a_stop_brings_minutes_too_late_goes_again() {
+    /// The PC stops for so long at the next key that is made: a viewer makes one at
+    /// its first write.
+    struct Stops(Arc<AtomicU64>);
+    impl Seal for Stops {
+        fn salt(&self) -> Option<[u8; 16]> {
+            Toy(KEY).salt()
+        }
+        fn key(&self, salt: &[u8; 16]) -> Option<Box<dyn Key>> {
+            STOPPED.set(STOPPED.get() + self.0.swap(0, Relaxed));
+            Toy(KEY).key(salt)
+        }
+    }
+    let [new, old] = [1, 2].map(|n| Texture::new(n, 1, &[100, 5000]));
+    for (time, stays) in [(SETTLED / 2, true), (SETTLED, false)] {
+        let (folder, stop) = (Folder::new("too-late"), Arc::new(AtomicU64::new(0)));
+        let open = || {
+            let mut pack = inner(folder.path(), &options(), KEY);
+            pack.seal = Arc::new(Stops(stop.clone()));
+            let pack = Arc::new(pack);
+            let mut writer = Writer::default();
+            writer.load(&pack);
+            Bench { pack, writer }
+        };
+        let mut b = open();
+        assert!(old.put(&b.pack));
+        b.work();
+        drop(b);
+        for t in [&new, &old] {
+            let mut b = open();
+            match b.find(t) {
+                Some(found) => assert!(b.pack.queue().renew(&found.sheet, found.at)),
+                None => assert!(t.put(&b.pack)),
+            }
+            stop.store(time, Relaxed);
+            b.work();
+            assert_eq!((b.pack.stats().written, stop.load(Relaxed)), (1, 0));
+            assert_eq!(b.find(t).is_some(), stays);
+            drop(b);
+            assert_eq!(open().find(t).is_some(), stays);
+        }
+    }
+    // a copy that waited meanwhile is not made, and what it was made of stays
+    let folder = Folder::new("too-late");
+    let mut b = Bench::open(folder.path(), &options());
+    assert!(old.put(&b.pack));
+    b.work();
+    let found = b.find(&old).unwrap();
+    b.writer.act(&b.pack, queue::Step::Renew(found.sheet.clone(), found.at));
+    assert!(b.pack.stats().waiting != 0);
+    STOPPED.set(STOPPED.get() + 100 * SETTLED);
+    b.work();
+    let stats = b.pack.stats();
+    assert_eq!((stats.waiting, stats.written, stats.copied, stats.lost), (0, 1, 0, 0));
+    assert!(b.has(&old) && Bench::open(folder.path(), &options()).has(&old));
+    STOPPED.set(0);
+}
+
+/// The disk refuses a record, or it has waited for minutes: what the disk has of the
+/// same texture answers again, a coarser version of this viewer or one as good that
+/// another viewer wrote meanwhile.
+#[test]
+fn what_the_disk_has_answers_again_when_a_record_is_lost() {
+    let folder = Folder::new("answers-again");
+    let t = |n: u64, grade: u32| Texture::new(n, grade, &[100, 5000]);
+    let [mut a, mut b] = [(); 2].map(|_| Bench::open(folder.path(), &options()));
+    for (turn, is_late) in [(0, false), (10, true)] {
+        assert!(t(turn, 1).put(&b.pack));
+        b.work();
+        assert!(t(turn + 1, 1).put(&a.pack));
+        a.work();
+        assert!(t(turn, 2).put(&b.pack) && t(turn + 1, 1).put(&b.pack));
+        if is_late {
+            for mut given in b.pack.inbox.take(0, &mut b.pack.table_mut()) {
+                given.made -= SETTLED;
+                assert!(b.pack.inbox.push(given));
+            }
+        } else {
+            full::after(Some(0));
+        }
+        b.look();
+        full::after(None);
+        b.pack.leave_alone(Duration::ZERO);
+        assert_eq!((b.pack.stats().lost, b.pack.stats().waiting), (2 + turn / 5, 0));
+        assert!(b.has(&t(turn, 1)) && b.has(&t(turn + 1, 1)));
+    }
 }
 
 /// Everything is removed: from that moment on nothing of it is found, wherever
@@ -402,7 +548,7 @@ fn what_is_being_written_is_always_there() {
     let folder = Folder::new("always");
     let pack = Pack::start(inner(folder.path(), &options(), KEY)).unwrap();
     assert!(pack.wait(LONG));
-    pack.inner.queue().hurry = true;
+    pack.inner.queue().hurry = 1;
     let (begin, over) = (Instant::now(), AtomicBool::new(false));
     let give = |mut n: u64| {
         let last = n + 100;
@@ -515,6 +661,78 @@ fn memory_kept_for_later_is_given_back() {
         b.pack.give_back(pages::Pages::new(1 << 20));
     }
     assert_eq!(b.pack.kept_for_reads(), 1 + 31);
+}
+
+/// Two threads wait for the writer: the one that gives up first does not take the
+/// hurry away from the other.
+#[test]
+fn two_threads_wait_for_the_writer() {
+    let folder = Folder::new("two-wait");
+    let mut b = Bench::open(folder.path(), &options());
+    assert!(Texture::new(1, 1, &[1000]).put(&b.pack));
+    let pack = b.shared();
+    std::thread::scope(|scope| {
+        let one = scope.spawn(|| pack.flush(LONG));
+        while !b.pack.queue().is_hurried() {
+            std::thread::yield_now();
+        }
+        assert!(!pack.flush(Duration::ZERO));
+        let is_hurried = b.pack.queue().is_hurried();
+        b.work();
+        assert!(one.join().unwrap() && is_hurried);
+    });
+}
+
+/// Whoever forgets a texture, or all of them, waits for the threads that look in the
+/// table: nobody else waits for them meanwhile.
+#[test]
+fn a_flush_keeps_its_time_while_textures_are_forgotten() {
+    let folder = Folder::new("keeps-time");
+    for all in [false, true] {
+        let b = Bench::open(folder.path(), &options());
+        let [one, two] = [(); 2].map(|_| b.shared());
+        let table = b.pack.table();
+        std::thread::scope(|scope| {
+            scope.spawn(move || if all { one.clear() } else { one.forget(&[0; 16]) });
+            std::thread::sleep(Duration::from_millis(50));
+            let (done, told) = mpsc::channel();
+            scope.spawn(move || done.send(two.flush(Duration::ZERO)));
+            let is_back = told.recv_timeout(LONG).is_ok();
+            drop(table);
+            assert!(is_back, "{all}");
+        });
+    }
+}
+
+/// The system ends the thread of a pack only once the reads that it gave up are over,
+/// which may take as long as the disk wants: the exit does not wait for that.
+#[test]
+fn the_exit_does_not_wait_for_the_end_of_the_thread() {
+    /// Whether the thread may end.
+    static MAY: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+    /// What a thread has to wait for once it has done all that it was made for.
+    struct Under;
+
+    impl Drop for Under {
+        fn drop(&mut self) {
+            drop(MAY.1.wait_timeout_while(MAY.0.lock().unwrap(), LONG, |may| !*may).unwrap());
+        }
+    }
+
+    thread_local!(static WAY: Under = const { Under });
+    let folder = Folder::new("ends");
+    let options = Options {
+        started: Some(|| WAY.with(|_| {})),
+        ..options()
+    };
+    let pack = Pack::start(inner(folder.path(), &options, KEY)).unwrap();
+    assert!(pack.wait(LONG));
+    let begin = Instant::now();
+    pack.close(LONG);
+    assert!(begin.elapsed() < LONG);
+    *MAY.0.lock().unwrap() = true;
+    MAY.1.notify_all();
 }
 
 /// Each thing asked for is done once `flush` is back: written, a smaller

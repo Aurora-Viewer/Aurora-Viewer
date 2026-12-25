@@ -131,7 +131,7 @@ fn what_the_disk_does_not_say_is_told() {
     std::fs::remove_file(&path).unwrap();
     pack.inner.leave_alone(Duration::ZERO);
     assert!(pack.flush(LONG));
-    pack.close(LONG);
+    pack.close(Duration::MAX);
     assert_eq!(Bench::open(&path, &options()).writer.marks(), 1);
 }
 

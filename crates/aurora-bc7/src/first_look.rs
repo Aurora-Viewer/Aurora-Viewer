@@ -95,7 +95,7 @@ struct Group<W> {
 ///
 /// # Safety
 ///
-/// The instructions of `W`; 4 rows of 128 bytes at each of the first `groups` of `from`, room for 128 at each of `out`.
+/// The instructions of `W`; 4 rows of 128 bytes at each of the first `groups` of `from`, room for 128 at each of as many of `out`.
 #[inline(always)]
 pub(crate) unsafe fn look<W: Wide, const ALPHA: bool>(
     from: &[*const u8; GROUPS],

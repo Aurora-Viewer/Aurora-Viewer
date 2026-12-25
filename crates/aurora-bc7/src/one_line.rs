@@ -121,7 +121,7 @@ struct Group<W> {
 ///
 /// # Safety
 ///
-/// The instructions of `W`; 4 rows of 16 bytes at each of `blocks`, room for 16 at each of `out`.
+/// The instructions of `W`; 4 rows of 16 bytes at each of the first `8 * groups` of `blocks`, room for 16 at each of as many of `out`.
 #[inline(always)]
 pub(crate) unsafe fn fit<W: Wide, const ALPHA: bool>(
     blocks: &[*const u8; BATCH],

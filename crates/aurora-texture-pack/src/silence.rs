@@ -10,8 +10,9 @@
 //! never do, of a bad place that the drive tries again and again: so one more is
 //! let through from time to time, and is a sign as good.
 //!
-//! Windows alone lets a thread leave a read that it has begun: on the other
-//! systems it is waited for, and there is never a silence.
+//! Windows alone lets a thread leave a read that it has begun, and not in a folder
+//! that it compresses or encrypts: there and on the other systems it is waited
+//! for, and there is never a silence.
 
 use crate::disk::Adrift;
 use crate::locks;
@@ -95,8 +96,10 @@ impl Silence {
             }
             Err(None) => Err(Missed::Damaged),
             Err(Some(left)) => {
-                locks::mutex(&self.adrift).push(left);
+                // (in this order: it may be over by now, and whoever sees that takes
+                // the pause back)
                 self.again.store(self.next(), Relaxed);
+                locks::mutex(&self.adrift).push(left);
                 Err(Missed::Silence)
             }
         }

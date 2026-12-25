@@ -129,8 +129,6 @@ pub struct Inner {
     pub kept: AtomicBool,
     /// The last stamp given.
     stamp: AtomicU64,
-    /// When it was opened, by the clock that gives the stamps.
-    opened: u64,
     /// Known once the index is read: up to which stamp those that were given
     /// before are to be given again ([`Inner::catch_up`]); 0: none.
     early: OnceLock<u64>,
@@ -148,9 +146,20 @@ pub struct Inner {
     pub counts: Counts,
 }
 
-/// Milliseconds since 1970.
+/// Microseconds since 1970: records do not come faster than that. (By the
+/// millisecond, the last of a thousand given at once would be a second ahead of what
+/// another viewer forgets after it.)
 pub fn clock() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
+    #[cfg(test)]
+    let now = now + STOPPED.get();
+    now
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For how long the PC was stopped, as far as this thread can tell (µs).
+    pub static STOPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl Inner {
@@ -175,7 +184,6 @@ impl Inner {
             silence: Silence::default(),
             kept: false.into(),
             stamp: 0.into(),
-            opened: clock(),
             early: OnceLock::new(),
             start: Instant::now(),
             reading: 0.into(),
@@ -218,6 +226,19 @@ impl Inner {
         let table = locks::table_mut_now(&self.table);
         self.held.store(table.is_none(), Relaxed);
         table
+    }
+
+    /// The queue, and the table to change it: whoever waits for the queue does not
+    /// wait for the threads that look in the table.
+    pub fn both(&self) -> (Held<MutexGuard<'_, Queue>>, Held<RwLockWriteGuard<'_, Table>>) {
+        loop {
+            let queue = self.queue();
+            if let Some(table) = self.table_mut_now() {
+                return (queue, table);
+            }
+            drop(queue);
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     pub fn queue_now(&self) -> Option<Held<MutexGuard<'_, Queue>>> {
@@ -389,16 +410,27 @@ impl Inner {
 
     /// The index is read, and what was given or forgotten meanwhile came after all
     /// that it tells of. The stamps do not say so if the PC's clock was set back
-    /// since the last run: then they are given again.
+    /// since the last run, which left some that are still to come: then they are
+    /// given again.
+    ///
+    /// (Those that lie between the opening and this moment are of another viewer,
+    /// which writes meanwhile by the same clock: they say what came first, and what
+    /// it forgets stays so.)
     fn catch_up(&self, known: &[Known]) {
         let last = known.iter().flat_map(|k| &k.sheets).map(|sheet| sheet.stamp).max();
-        let is_behind = last.is_some_and(|last| last >= self.opened);
-        let mut queue = self.queue();
+        let is_behind = last.is_some_and(|last| last > clock());
+        // (their memory goes once no lock is held)
+        let mut gone = Vec::new();
+        let (mut queue, mut table) = self.both();
         // (those that come from now on are later than the last one)
         let early = if is_behind { self.stamp.load(Relaxed) } else { 0 };
         let _ = self.early.set(early);
         if is_behind {
-            queue.forget_again(self, &mut self.table_mut());
+            queue.forget_again(self, &mut table);
+            // (now: nobody finds in between that they are over)
+            for word in self.inbox.words() {
+                queue.take_word(self, &mut table, word, &mut gone);
+            }
         }
     }
 
@@ -531,10 +563,16 @@ impl Inner {
         self.read.store(0, Relaxed);
     }
 
-    /// As if the PC's clock were so many milliseconds ahead.
+    /// As if the PC's clock were so far ahead.
     #[cfg(test)]
-    pub fn set_ahead(&self, time: u64) {
-        self.stamp.fetch_max(clock() + time, Relaxed);
+    pub fn set_ahead(&self, time: Duration) {
+        self.stamp.fetch_max(clock() + time.as_micros() as u64, Relaxed);
+    }
+
+    /// As if it were opened so much later: its index is not late until then.
+    #[cfg(test)]
+    pub fn opened_later(&mut self, time: Duration) {
+        self.start += time;
     }
 
     /// As if it had been opened long ago.

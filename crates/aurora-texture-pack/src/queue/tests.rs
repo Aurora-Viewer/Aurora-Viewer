@@ -165,7 +165,7 @@ fn a_write_tells_of_so_much_at_most() {
     let pack = Inner::new(&std::env::temp_dir(), Arc::new(Toy(KEY)), &options());
     let id = |n: usize| (n as u128).to_le_bytes();
     let (mut queue, mut table) = (pack.queue(), pack.table_mut());
-    queue.hurry = true;
+    queue.hurry = 1;
     for n in 0..RECORDS + 1 {
         let new = New {
             id: id(n),
@@ -237,4 +237,30 @@ fn too_many_files_wait_for_no_quiet_moment() {
         removed += 1;
     }
     assert_eq!((removed, pack.queue().replaced.len()), (2, LEFT));
+}
+
+/// The finer version of a texture is made first and taken in last: the coarser one,
+/// which was made later, leaves the memory all the same.
+#[test]
+fn a_coarser_one_that_is_beaten_leaves_the_memory() {
+    let pack = Inner::new(&std::env::temp_dir(), Arc::new(Toy(KEY)), &options());
+    let given = |grade: u32| {
+        let new = New {
+            id: [1; 16],
+            kind: 0,
+            grade,
+            meta: &[],
+            sizes: &[1000],
+        };
+        pack.counts.waiting.fetch_add(1000, Relaxed);
+        made(&pack, &new, Box::new(vec![0; 1000]), None).expect("it is right")
+    };
+    let [finer, coarser] = [2, 1].map(given);
+    let memory = Arc::downgrade(&coarser.sheet);
+    let (mut queue, mut table, mut gone) = (pack.queue(), pack.table_mut(), Vec::new());
+    for record in [coarser, finer] {
+        queue.enter(&pack, &mut table, record, &mut gone);
+    }
+    drop(gone);
+    assert_eq!((pack.counts.waiting.load(Relaxed), memory.strong_count()), (1000, 0));
 }

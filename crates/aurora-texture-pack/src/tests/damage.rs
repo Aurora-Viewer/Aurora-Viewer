@@ -393,7 +393,8 @@ fn an_index_that_cannot_be_read_stops_nobody() {
     locked.lock().unwrap();
     mine.put(&b.pack);
     b.work();
-    assert!(b.has(&mine) && b.find(&theirs).is_none());
+    // (on the other systems this holds back a writer, not a reader)
+    assert!(b.has(&mine) && (!cfg!(windows) || b.find(&theirs).is_none()));
     drop(locked);
     b.look();
     assert!(b.has(&first) && b.has(&theirs));
@@ -480,4 +481,90 @@ fn a_read_that_is_not_whole_fails() {
             assert_eq!((read, within), (right, right), "at {at}");
         }
     }
+}
+
+/// The data of a segment whose index is gone: nobody can read them, nor count them.
+/// They leave at the next start, and nothing else does.
+#[test]
+fn data_without_an_index_leave() {
+    let folder = Folder::new("orphans");
+    let [gone, there] = [1, 2].map(|n| Texture::new(n, 1, &[100, 5000]));
+    let mut two = [(); 2].map(|_| Bench::open(folder.path(), &options()));
+    for (b, t) in two.iter_mut().zip([&gone, &there]) {
+        b.look();
+        assert!(t.put(&b.pack));
+        b.work();
+    }
+    drop(two);
+    let path = |name, kind| segment::file(folder.path(), name, kind);
+    let [first, second] = segments(&folder)[..] else {
+        panic!("two viewers, two segments")
+    };
+    std::fs::remove_file(path(first, "index")).unwrap();
+    let others = ["notes.data", "0123456789abcdef.txt"].map(|name| folder.path().join(name));
+    others.iter().for_each(|other| std::fs::write(other, "?").unwrap());
+    let b = Bench::open(folder.path(), &options());
+    assert!(!path(first, "data").exists() && path(second, "data").exists());
+    assert!(others.iter().all(|other| other.exists()) && b.has(&there) && b.find(&gone).is_none());
+}
+
+/// A viewer that looks at the folder finds an index without its data, which are being
+/// made: when it comes to remove it, they may be there, whole and closed.
+#[test]
+fn half_a_segment_that_is_whole_by_now_stays() {
+    let folder = Folder::new("half");
+    let t = Texture::new(1, 1, &[100, 5000]);
+    let mut b = Bench::open(folder.path(), &options());
+    assert!(t.put(&b.pack));
+    b.work();
+    drop(b);
+    let pack = inner(folder.path(), &options(), KEY);
+    let name = segments(&folder)[0];
+    assert!(Writer::remove_half(&pack, name).is_err());
+    assert!(Bench::open(folder.path(), &options()).has(&t));
+    std::fs::remove_file(segment::file(folder.path(), name, "data")).unwrap();
+    assert!(Writer::remove_half(&pack, name).is_ok() && segments(&folder).is_empty());
+}
+
+/// Some program reads the data of the newest segment, and lets nobody write there
+/// meanwhile: what comes goes to another one.
+#[cfg(windows)]
+#[test]
+fn data_that_nobody_may_write_in_cost_nothing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = Folder::new("read-only");
+    let all: Vec<Texture> = (0..10).map(|n| Texture::new(n, 1, &[100, 5000])).collect();
+    let mut b = Bench::open(folder.path(), &options());
+    assert!(all[0].put(&b.pack));
+    b.work();
+    drop(b);
+    let data = segment::file(folder.path(), segments(&folder)[0], "data");
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(data).unwrap();
+    let mut b = Bench::open(folder.path(), &options());
+    assert!(all[1..].iter().all(|t| t.put(&b.pack)));
+    b.work();
+    assert_eq!((b.pack.stats().written, b.pack.stats().lost), (9, 0));
+    drop(held);
+    assert!(all.iter().all(|t| b.has(t)) && segments(&folder).len() == 2);
+}
+
+/// Another program holds the data of a segment while everything is removed: nothing is
+/// found there any more, and the next start removes the file.
+#[cfg(windows)]
+#[test]
+fn what_is_held_when_all_is_cleared_leaves_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = Folder::new("held-cleared");
+    let mut b = Bench::open(folder.path(), &options());
+    assert!(Texture::new(1, 1, &[5000]).put(&b.pack));
+    b.work();
+    let data = segment::file(folder.path(), segments(&folder)[0], "data");
+    // (it shares the reading and the writing, not the removal)
+    let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(&data).unwrap();
+    b.shared().clear();
+    b.look();
+    assert!(b.pack.stats().textures == 0 && data.exists());
+    drop((b, held));
+    let b = Bench::open(folder.path(), &options());
+    assert!(b.pack.stats().textures == 0 && !data.exists());
 }

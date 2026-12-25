@@ -112,6 +112,75 @@ fn what_another_viewer_forgot_is_not_written() {
     }
 }
 
+/// Another viewer forgets textures while this one starts. What was made before is
+/// over, whether the index says so or a later look, and what was made after stays:
+/// both go by the same clock.
+#[test]
+fn what_another_viewer_forgets_while_the_index_is_read_stays_forgotten() {
+    let folder = Folder::new("forgotten-meanwhile");
+    let [before, later, after] = [1, 2, 3].map(|n| Texture::new(n, 1, &[100, 5000]));
+    let mut b = Bench::open(folder.path(), &options());
+    let mut a = Bench {
+        pack: Arc::new(inner(folder.path(), &options(), KEY)),
+        writer: Writer::default(),
+    };
+    assert!(before.put(&a.pack) && later.put(&a.pack));
+    b.forget(&before);
+    b.forget(&after);
+    b.work();
+    assert!(after.put(&a.pack));
+    // this one is not written yet when the index is read
+    b.forget(&later);
+    a.writer.load(&a.pack);
+    a.work();
+    let here = |a: &Bench| [&before, &later, &after].map(|t| a.find(t).is_some());
+    assert_eq!(here(&a), [false, true, true]);
+    b.work();
+    a.look();
+    assert_eq!(here(&a), [false, false, true]);
+    assert_eq!(here(&Bench::open(folder.path(), &options())), [false, false, true]);
+}
+
+/// A viewer gives a thousand records at once, and another one, which has not looked
+/// since, forgets the last of them: that comes after.
+#[test]
+fn many_records_at_once_are_not_ahead_of_the_clock() {
+    let folder = Folder::new("at-once");
+    let [mut a, mut b] = [(); 2].map(|_| Bench::open(folder.path(), &options()));
+    let all: Vec<Texture> = (0..1000).map(|n| Texture::new(n, 1, &[100])).collect();
+    assert!(all.iter().all(|t| t.put(&b.pack)));
+    a.forget(&all[999]);
+    a.work();
+    b.work();
+    b.look();
+    a.look();
+    for b in [&a, &b, &Bench::open(folder.path(), &options())] {
+        assert!(b.find(&all[999]).is_none() && b.has(&all[998]));
+    }
+}
+
+/// Another viewer has removed everything since this one looked: what is forgotten then
+/// is not said in a file that is gone.
+#[test]
+fn what_is_forgotten_after_all_was_removed_is_said() {
+    let folder = Folder::new("gone-since");
+    let [mine, t] = [1, 2].map(|n| Texture::new(n, 1, &[100, 5000]));
+    let mut b = Bench::open(folder.path(), &options());
+    assert!(mine.put(&b.pack));
+    b.work();
+    let mut a = Bench::open(folder.path(), &options());
+    a.shared().clear();
+    a.work();
+    assert!(t.put(&a.pack));
+    a.work();
+    b.forget(&t);
+    b.work();
+    a.look();
+    assert!(a.find(&t).is_none());
+    drop((a, b));
+    assert!(Bench::open(folder.path(), &options()).find(&t).is_none());
+}
+
 /// What a pack takes on the disk is known as soon as its index is.
 #[test]
 fn the_index_says_how_much_there_is() {
@@ -162,7 +231,10 @@ fn nothing_is_absent_before_the_index_is_read() {
     t.put(&b.pack);
     b.work();
     drop(b);
-    let pack = Arc::new(inner(folder.path(), &options(), KEY));
+    // (this thread may be stopped for longer than an index may take)
+    let mut pack = inner(folder.path(), &options(), KEY);
+    pack.opened_later(LONG);
+    let pack = Arc::new(pack);
     let ask = || {
         let letter = |answer: Answer| match answer {
             Answer::Unknown => 'u',
@@ -223,7 +295,7 @@ fn a_clock_set_back_does_not_undo_what_comes_before_the_index() {
     let folder = Folder::new("set-back");
     let t = |n: u64, grade: u32| Texture::new(n, grade, &[100, 5000]);
     let mut b = Bench::open(folder.path(), &options());
-    b.pack.set_ahead(365 * 86_400_000);
+    b.pack.set_ahead(Duration::from_secs(365 * 86_400));
     assert!((1..=5).all(|n| t(n, 3).put(&b.pack)));
     b.work();
     b.forget(&t(1, 3));
@@ -244,9 +316,11 @@ fn a_clock_set_back_does_not_undo_what_comes_before_the_index() {
     assert!(t(5, 4).put(&b.pack));
     b.writer.load(&b.pack);
     b.forget(&t(5, 4));
-    b.work();
     let left = |b: &Bench| (1..=5).map(|n| b.find(&t(n, 0)).map(|found| found.grade())).collect::<Vec<_>>();
     let right = [Some(1), None, Some(1), None, None];
+    // (at once: nothing was taken in since)
+    assert_eq!(left(&b), right);
+    b.work();
     assert_eq!(left(&b), right);
     assert!(b.has(&t(1, 1)) && b.has(&t(3, 1)) && b.pack.stats().waiting == 0);
     drop(b);

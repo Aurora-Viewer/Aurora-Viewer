@@ -67,6 +67,8 @@ pub(crate) fn encode_some<const MOST: usize>(processor: Processor, parts: &mut [
     bands.sort_unstable_by_key(|band| (band.looked.is_none(), band.columns() * band.rows(), band.level));
     // SAFETY: `as_band` has checked the lengths.
     let is_kept = unsafe { processor.encode(keep_alpha, bands, &mut keep.queues, &mut tally) };
+    // (now, for their memory: the next call may be long in coming)
+    keep.queues.clear();
     for (part, off) in parts.iter_mut().zip(tally.off) {
         part.off = off;
     }

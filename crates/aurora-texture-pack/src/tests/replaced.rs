@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::disk::full;
-use crate::replaced::Replaced;
+use crate::replaced::{Folders, Replaced};
 use std::time::SystemTime;
 
 /// A file of its own, as a viewer of before left it.
@@ -136,6 +136,11 @@ fn a_file_written_again_since_its_record_was_given_stays() {
     drop(writes);
     work(&mut b);
     assert!(again.exists() && !other.exists() && b.pack.stats().replaced == 0);
+    // nobody can tell when the PC's clock was set back in between
+    let mut before = Replaced::new([0; 16], again.clone());
+    before.given += Duration::from_secs(3600);
+    Folders::default().remove(&before);
+    assert!(again.exists());
     // it goes once the pack has that too
     assert!(give(&b, &Texture::new(1, 2, &[200]), &again));
     work(&mut b);
@@ -160,6 +165,24 @@ fn files_stay_when_the_pack_is_cleared() {
     // disk after that
     let written = Replaced::new(Texture::new(1, 1, &[]).id, old.clone());
     b.pack.queue().replace(&b.pack, [written].into_iter());
+    work(&mut b);
+    assert!(old.exists() && b.pack.stats().replaced == 0);
+}
+
+/// Another viewer removes everything, and this one has not looked since.
+#[test]
+fn a_file_stays_when_another_viewer_removed_its_record() {
+    let folder = Folder::new("cleared-by-another");
+    let mut b = Bench::open(folder.path(), &options());
+    let old = file(&folder, "old");
+    b.shared().busy(true);
+    assert!(give(&b, &Texture::new(1, 1, &[100]), &old));
+    b.work();
+    assert!((b.pack.stats().written, b.pack.stats().replaced) == (1, 1));
+    let mut a = Bench::open(folder.path(), &options());
+    a.shared().clear();
+    a.work();
+    b.shared().busy(false);
     work(&mut b);
     assert!(old.exists() && b.pack.stats().replaced == 0);
 }

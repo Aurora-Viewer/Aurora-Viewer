@@ -100,7 +100,8 @@ pub use level::Level;
 pub use parts::{Part, encode_parts};
 
 /// The memory that an encoder works in, some 40 KB, one for each thread: for the caller to put where it has room for that, and to
-/// use again from call to call. It holds nothing else: what a call gives never depends on the ones before.
+/// use again from call to call. Between two calls it has 200 KB more at the most, during one 24 bytes a block. It holds nothing
+/// else: what a call gives never depends on the ones before.
 pub struct Keep {
     queues: encode::Queues,
 }

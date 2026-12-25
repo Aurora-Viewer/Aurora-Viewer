@@ -123,7 +123,7 @@ fn the_writer_is_quick_when_it_is_waited_for() {
     assert!(looks());
     write(4);
     assert_eq!(next(&look), [0], "nobody waits any more");
-    pack.inner.queue().hurry = true;
+    pack.inner.queue().hurry = 1;
     assert!(looks());
     write(5);
     assert_eq!(next(&look), [1], "it sees by itself that somebody waits");

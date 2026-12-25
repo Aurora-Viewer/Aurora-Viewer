@@ -1,6 +1,6 @@
 //! Linux and macOS: the standard library alone, through the system's cache.
 
-use super::Way;
+use super::{Disk, Way};
 use crate::pages::Pages;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -13,8 +13,12 @@ pub fn open(options: OpenOptions, path: &Path, way: Way, _direct: bool) -> io::R
     let file = options.open(path)?;
     if matches!(way, Way::Alone | Way::New) {
         // (`flock`: it holds back those who ask for it, not the readers, and
-        // goes with the file, closed or its process dead)
+        // goes with the last copy of the file, closed or its process dead)
         if file.try_lock().is_err() {
+            // (where files cannot be held, nobody could remove this one later)
+            if way == Way::New {
+                let _ = std::fs::remove_file(path);
+            }
             return Err(io::ErrorKind::ResourceBusy.into());
         }
         // removed by another viewer between the two calls, it is no longer the
@@ -24,6 +28,14 @@ pub fn open(options: OpenOptions, path: &Path, way: Way, _direct: bool) -> io::R
         }
     }
     Ok(file)
+}
+
+/// What this viewer leaves can be taken at once: a process that it is starting has a
+/// copy of each open file until its own program begins.
+impl Drop for Disk {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 pub fn read(file: &File, at: u64, out: &mut [u8], _pieces: usize) -> io::Result<()> {
@@ -54,5 +66,22 @@ pub enum Adrift {}
 impl Adrift {
     pub fn is_over(&self) -> bool {
         match *self {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::Folder;
+
+    #[test]
+    fn a_copy_does_not_hold_what_is_closed() {
+        let folder = Folder::new("copy");
+        let path = folder.path().join("file");
+        let held = Disk::open(&path, Way::New, false).unwrap();
+        let _copy = held.0.try_clone().unwrap();
+        assert!(Disk::open(&path, Way::Alone, false).is_err());
+        drop(held);
+        assert!(Disk::open(&path, Way::Alone, false).is_ok());
     }
 }

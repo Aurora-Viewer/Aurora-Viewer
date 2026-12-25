@@ -30,7 +30,7 @@ pub struct Replaced {
     pub id: Id,
     pub file: PathBuf,
     /// When the record was given.
-    given: SystemTime,
+    pub given: SystemTime,
 }
 
 impl Replaced {
@@ -41,12 +41,13 @@ impl Replaced {
     }
 
     /// Whether the record has all that is in the file: nobody has written there
-    /// since. (No, when the disk does not say: then the file stays. The time that a
-    /// write leaves may be some 15 ms late: what comes that soon after its record
-    /// goes with the file, and is made or downloaded again.)
+    /// since. (No, when the disk does not say, or when the PC's clock was set back in
+    /// between: then the file stays. The time that a write leaves may be some 15 ms
+    /// late: what comes that soon after its record goes with the file, and is made or
+    /// downloaded again.)
     fn has_all(&self) -> bool {
         let written = self.file.metadata().and_then(|about| about.modified());
-        written.is_ok_and(|at| at <= self.given)
+        self.given <= SystemTime::now() && written.is_ok_and(|at| at <= self.given)
     }
 }
 

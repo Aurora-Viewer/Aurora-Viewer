@@ -77,22 +77,31 @@ thread_local! {
 }
 
 impl Calls {
+    fn new(events: [*mut c_void; CALLS]) -> Rc<Calls> {
+        let each = events.map(|event| {
+            UnsafeCell::new(Overlapped {
+                internal: 0,
+                internal_high: 0,
+                offset: 0,
+                offset_high: 0,
+                event,
+            })
+        });
+        Rc::new(Calls { each, events })
+    }
+
     /// Those of this thread, which have to be kept again once they are over.
     fn mine() -> Rc<Calls> {
         KEPT.take().unwrap_or_else(|| {
             // SAFETY: neither a name nor a security descriptor is given to read.
-            let events = std::array::from_fn(|_| unsafe { CreateEventW(null(), 1, 0, null()) });
-            let each = events.map(|event| {
-                UnsafeCell::new(Overlapped {
-                    internal: 0,
-                    internal_high: 0,
-                    offset: 0,
-                    offset_high: 0,
-                    event,
-                })
-            });
-            Rc::new(Calls { each, events })
+            Calls::new(std::array::from_fn(|_| unsafe { CreateEventW(null(), 1, 0, null()) }))
         })
+    }
+
+    /// For the next read or write of this thread; unless the system had no event to
+    /// give, which may be over by then.
+    fn keep(self: Rc<Calls>) {
+        KEPT.set(Some(self).filter(|calls| calls.events.iter().all(|event| !event.is_null())));
     }
 
     /// Starts one call a piece with `start` (handle, place in the buffer, length),
@@ -170,7 +179,7 @@ impl Calls {
         let calls = Calls::mine();
         let (asked, started) = calls.start(file, at, len, pieces, start);
         let ended = calls.end(file, &asked, None).expect("it waits without a limit");
-        KEPT.set(Some(calls));
+        calls.keep();
         started.and(ended)
     }
 }
@@ -206,7 +215,8 @@ pub fn write(file: &File, at: u64, data: &[u8]) -> io::Result<()> {
 /// (The start of a call does not wait for the disk, not even when the data go
 /// through the system's cache and are not there yet: it takes 12 to 30
 /// microseconds of the 110 to 700 that a read takes, on a 990 PRO, December
-/// 2026.)
+/// 2026. In a folder that NTFS compresses or encrypts it is the whole read, and
+/// no thread can leave it.)
 pub fn read_within(
     file: &Arc<File>,
     at: u64,
@@ -215,7 +225,6 @@ pub fn read_within(
     pieces: usize,
     time: Duration,
 ) -> Result<Pages, Option<Adrift>> {
-    let until = Instant::now() + time;
     let to = pages[..len].as_mut_ptr();
     let calls = Calls::mine();
     let (asked, started) = calls.start(file, at, len, pieces, |handle, from, n, call| {
@@ -224,6 +233,9 @@ pub fn read_within(
         // into `Adrift` otherwise.
         unsafe { ReadFile(handle, to.add(from), n, null_mut(), call) }
     });
+    // (from now on: a thread that had no processor until here has not waited for
+    // the disk)
+    let until = Instant::now() + time;
     let Some(ended) = calls.end(file, &asked, Some(until)) else {
         let file = file.clone();
         return Err(Some(Adrift(Some(Left {
@@ -233,7 +245,7 @@ pub fn read_within(
             _pages: pages,
         }))));
     };
-    KEPT.set(Some(calls));
+    calls.keep();
     started.and(ended).map(|()| pages).map_err(|_| None)
 }
 
@@ -264,6 +276,32 @@ impl Drop for Adrift {
         if !self.is_over() {
             // (the program ends, or as good: the system has it for as long as it wants)
             std::mem::forget(self.0.take());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disk::{Disk, Way};
+    use crate::tests::Folder;
+
+    /// The system had no event to give, once: the thread asks for others.
+    #[test]
+    fn a_thread_that_had_no_events_reads_again() {
+        let folder = Folder::new("events");
+        let path = folder.path().join("file");
+        std::fs::write(&path, [7; 100]).unwrap();
+        let disk = Disk::open(&path, Way::Write, false).unwrap();
+        for way in 0..3 {
+            KEPT.set(Some(Calls::new([null_mut(); CALLS])));
+            let mut read = [0; 100];
+            let works = [(); 2].map(|_| match way {
+                0 => disk.read(0, &mut read, 1).is_ok(),
+                1 => disk.write(0, &[7; 100]).is_ok(),
+                _ => disk.read_within(0, Pages::new(100), 100, 1, crate::tests::LONG).is_ok(),
+            });
+            assert_eq!(works, [false, true], "{way}");
         }
     }
 }

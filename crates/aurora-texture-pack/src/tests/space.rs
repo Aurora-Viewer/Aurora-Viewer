@@ -173,6 +173,21 @@ fn no_index_grows_without_end() {
     assert!(all.iter().all(|t| b.has(t)));
 }
 
+/// The oldest segment has room for a small record, those after it have none. What is
+/// written last does not go there: it would leave before them.
+#[test]
+fn what_is_written_last_does_not_leave_first() {
+    let folder = Folder::new("last");
+    let mut b = Bench::open(folder.path(), &budget(4 * MB));
+    let sizes = [vec![62_000; 11], vec![900_000; 3], vec![200_000, 900_000]].concat();
+    let all: Vec<Texture> = (0..).zip(sizes).map(|(n, size)| Texture::new(n, 1, &[size])).collect();
+    for t in &all {
+        assert!(t.put(&b.pack));
+        b.work();
+    }
+    assert!(b.has(&all[14]) && b.has(&all[15]) && b.find(&all[0]).is_none());
+}
+
 /// A viewer that has not looked at the folder for a while counts a segment that
 /// another one has removed since: it does not remove one more for it.
 #[test]
@@ -193,6 +208,98 @@ fn room_made_by_another_viewer_counts() {
     assert_eq!((before.len(), &before[1..]), (4, &after[..3]), "the oldest one left");
     write(&mut a, 64..66);
     assert_eq!(segments(&folder), after);
+}
+
+/// What another viewer writes counts in the budget too, as soon as this one begins a
+/// segment.
+#[test]
+fn what_another_viewer_writes_counts() {
+    let folder = Folder::new("counts");
+    let options = budget(4 * MB);
+    let mut two = [(); 2].map(|_| Bench::open(folder.path(), &options));
+    let size = |name: u64| std::fs::metadata(segment::file(folder.path(), name, "data")).unwrap().len();
+    for n in 0..200 {
+        let b = &mut two[(n / 16 % 2) as usize];
+        assert!(Texture::new(n, 1, &[65_536]).put(&b.pack));
+        b.work();
+        let all: u64 = segments(&folder).into_iter().map(size).sum();
+        assert!(all <= 4 * MB + SEGMENT, "{all} after {n}");
+    }
+}
+
+/// Two viewers make room at the same moment: what one removes, the other does not
+/// make up for with newer segments.
+#[test]
+fn viewers_that_make_room_at_once_remove_no_more_than_one_would() {
+    let folder = Folder::new("both");
+    let mut two = [(); 2].map(|_| Bench::open(folder.path(), &budget(64 * MB)));
+    // (each segment is four open files here, and macOS lets a program have 256)
+    for n in 0..20 * 16 {
+        assert!(Texture::new(n, 1, &[65_536]).put(&two[0].pack));
+        two[0].work();
+    }
+    two[1].look();
+    assert_eq!(segments(&folder).len(), 20);
+    let both = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for b in &mut two {
+            scope.spawn(|| {
+                both.wait();
+                b.shared().set_budget(10 * MB);
+                b.work();
+            });
+        }
+    });
+    // (one more at most, which the other was removing at that very moment)
+    let left = segments(&folder).len();
+    assert!((8..=10).contains(&left), "{left}");
+}
+
+/// The disk is full at the moment when an old segment has to leave, and what it says
+/// is forgotten cannot be said elsewhere: what is written later can be read.
+#[test]
+fn nothing_goes_behind_what_was_refused() {
+    let folder = Folder::new("behind");
+    let options = budget(64 * MB);
+    let make = |n: u64| Texture::new(n, 1, &[62_000]);
+    let mut b = Bench::open(folder.path(), &options);
+    assert!(make(1).put(&b.pack));
+    b.work();
+    b.forget(&make(1));
+    b.work();
+    for n in 2..100 {
+        assert!(make(n).put(&b.pack));
+        b.work();
+    }
+    full::after(Some(0));
+    b.shared().set_budget(3 * MB);
+    b.work();
+    full::after(None);
+    assert!((1000..1010).all(|n| make(n).put(&b.pack)));
+    b.forget(&make(99));
+    b.work();
+    drop(b);
+    let b = Bench::open(folder.path(), &options);
+    assert!((1000..1010).all(|n| b.has(&make(n))), "lost");
+    assert!(b.find(&make(99)).is_none(), "back");
+}
+
+/// A pack that is closed while the copy of an old record waits gives its memory
+/// back.
+#[test]
+fn a_copy_that_waits_does_not_keep_the_pack() {
+    let folder = Folder::new("copy-waits");
+    let mut b = Bench::open(folder.path(), &options());
+    let t = Texture::new(1, 1, &[62_000]);
+    assert!(t.put(&b.pack));
+    b.work();
+    let found = b.find(&t).unwrap();
+    b.writer.act(&b.pack, queue::Step::Renew(found.sheet.clone(), found.at));
+    drop(found);
+    assert_eq!(b.pack.stats().waiting, 62_000);
+    let pack = Arc::downgrade(&b.pack);
+    drop(b);
+    assert_eq!(pack.strong_count(), 0);
 }
 
 /// The record is in a segment that another viewer wrote, younger than the one
@@ -271,6 +378,8 @@ fn what_is_said_again_when_a_segment_leaves() {
     let [here, elsewhere, nowhere] = [1, 2, 3].map(|n| Texture::new(n, 1, &[100, 5000]));
     here.put(&a.pack);
     a.work();
+    // (else both names may be of the same millisecond, in any order)
+    b.look();
     elsewhere.put(&b.pack);
     b.work();
     a.look();
@@ -304,6 +413,7 @@ fn what_two_segments_say_alike_is_said_again_once() {
     let mut two = [(); 2].map(|_| Bench::open(folder.path(), &options()));
     let (t, stamp) = (Texture::new(1, 1, &[100]), clock());
     for b in &mut two {
+        b.look();
         queue::forget(&b.pack, t.id, Some(stamp));
         b.work();
     }
@@ -313,10 +423,43 @@ fn what_two_segments_say_alike_is_said_again_once() {
     let again = |b: &Bench, name: u64| b.writer.still_needed(name, 0).len();
     let other = Bench::open(folder.path(), &options());
     assert_eq!((again(&other, first), again(&other, second)), (0, 1));
-    // nobody else removes the one that a viewer writes in
+    // nor does a viewer count on the older one because it writes there: it may leave
+    // it, and another one may remove it
     let [a, _] = &mut two;
     a.look();
-    assert_eq!(again(a, second), 0);
+    assert_eq!(again(a, second), 1);
+}
+
+/// Three viewers, each in its segment, and the last one has the record of a texture
+/// that the second one forgets. The first one removes that second segment, and says
+/// the same again: not in its own, which is older. The third one, which has not
+/// looked since, removes that one next, and believes that the second still says it.
+#[test]
+fn what_is_said_again_goes_to_a_newer_segment() {
+    let folder = Folder::new("newer");
+    let t = Texture::new(3, 1, &[100, 5000]);
+    let start = |t: &Texture| {
+        let mut b = Bench::open(folder.path(), &options());
+        assert!(t.put(&b.pack));
+        b.work();
+        b
+    };
+    let [mut first, mut second] = [1, 2].map(|n| start(&Texture::new(n, 1, &[100, 5000])));
+    let mut third = start(&t);
+    let [oldest, middle, _] = segments(&folder)[..] else {
+        panic!("three viewers, three segments")
+    };
+    second.look();
+    second.forget(&t);
+    second.work();
+    drop(second);
+    third.look();
+    first.look();
+    first.writer.remove(&first.pack, middle).unwrap();
+    drop(first);
+    third.writer.remove(&third.pack, oldest).unwrap();
+    drop(third);
+    assert!(Bench::open(folder.path(), &options()).find(&t).is_none());
 }
 
 /// What a segment says is forgotten is written elsewhere before it leaves, and takes
@@ -343,13 +486,14 @@ fn what_is_said_again_counts_in_the_budget() {
 }
 
 /// Another viewer wrote in a segment just before it closed: who removes that segment
-/// reads it once more.
+/// reads it once more, and leaves it there as long as it cannot.
 #[test]
 fn what_was_said_just_before_a_segment_leaves_is_said_again() {
     let folder = Folder::new("just-before");
     let mut two = [(); 2].map(|_| Bench::open(folder.path(), &options()));
     let all = [1, 2].map(|n| Texture::new(n, 1, &[100, 5000]));
     for (b, t) in two.iter_mut().zip(&all) {
+        b.look();
         assert!(t.put(&b.pack));
         b.work();
     }
@@ -360,10 +504,48 @@ fn what_was_said_just_before_a_segment_leaves_is_said_again() {
     a.work();
     drop(a);
     assert!(b.has(&all[1]), "it has not looked since");
+    // (some other program has the file for a moment)
+    let held = std::fs::File::open(segment::file(folder.path(), first, "index")).unwrap();
+    held.lock().unwrap();
+    assert!(b.writer.remove(&b.pack, first).is_err() && segments(&folder).contains(&first));
+    drop(held);
     b.writer.remove(&b.pack, first).unwrap();
     assert!(b.find(&all[1]).is_none() && !segments(&folder).contains(&first));
     drop(b);
     assert!(Bench::open(folder.path(), &options()).find(&all[1]).is_none());
+}
+
+/// Some program has a segment for itself while an older one leaves, which says that a
+/// texture was forgotten long ago: the record may be in the one that nobody can read.
+#[cfg(windows)]
+#[test]
+fn what_cannot_be_read_may_have_what_was_forgotten() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = Folder::new("not-read");
+    let [other, t] = [1, 2].map(|n| Texture::new(n, 1, &[100, 5000]));
+    let mut a = Bench::open(folder.path(), &options());
+    assert!(other.put(&a.pack));
+    a.work();
+    let mut b = Bench::open(folder.path(), &options());
+    let long_ago = clock() - 2 * crate::writer::SETTLED;
+    assert!(t.put(&b.pack));
+    let given = b.pack.inbox.take(0, &mut b.pack.table_mut()).pop().unwrap();
+    assert!(b.pack.inbox.push(given.given_at(long_ago)));
+    b.work();
+    a.look();
+    assert!(a.has(&t));
+    queue::forget(&a.pack, t.id, Some(long_ago));
+    a.work();
+    drop((a, b));
+    let [first, second] = segments(&folder)[..] else {
+        panic!("two viewers, two segments")
+    };
+    let index = segment::file(folder.path(), second, "index");
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(index).unwrap();
+    let mut b = Bench::open(folder.path(), &options());
+    b.writer.remove(&b.pack, first).unwrap();
+    drop((b, held));
+    assert!(Bench::open(folder.path(), &options()).find(&t).is_none());
 }
 
 /// However small the budget, the segments that somebody writes in stay.

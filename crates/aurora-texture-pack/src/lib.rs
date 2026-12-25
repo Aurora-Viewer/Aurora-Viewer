@@ -262,9 +262,13 @@ impl Pack {
     }
 
     /// Every record of this texture made until now is over, those that wait to
-    /// be written included: here at once, for the other viewers and for good once
-    /// the disk says so, some seconds later ([`Pack::flush`] tells). Not in a frame:
-    /// this waits for the threads that look in the table.
+    /// be written included: here at once, for the other viewers and the next start
+    /// once that is written, some seconds later ([`Pack::flush`] tells). If the power
+    /// goes, the system may not have put on the drive yet what was written last: then
+    /// an older record answers again. (So does one that another viewer has just
+    /// written, if the PC's clock was set back while both run: their stamps no longer
+    /// tell which came first.) Not in a frame: this waits for the threads that look in
+    /// the table.
     pub fn forget(&self, id: &Id) {
         queue::forget(&self.inner, *id, None);
     }
@@ -284,10 +288,11 @@ impl Pack {
         self.inner.busy.store(busy, Relaxed);
     }
 
-    /// Removes every texture.
+    /// Removes every texture that is there. (What another viewer writes once it has
+    /// looked at the folder again stays, and so does a segment of which some other
+    /// program holds both files at that moment.)
     pub fn clear(&self) {
-        let mut queue = self.inner.queue();
-        let mut table = self.inner.table_mut();
+        let (mut queue, mut table) = self.inner.both();
         table.clear();
         let waited = queue.clear(&self.inner, &mut table);
         drop(table);
@@ -298,16 +303,17 @@ impl Pack {
 
     /// Writes what waits, now; false when `within` was not enough, or when the disk
     /// refused to keep what was forgotten: it is asked again later. (The records that
-    /// it refused are lost, [`Stats::lost`].)
+    /// it refused are lost, [`Stats::lost`].) True: the system has it all, and puts it
+    /// on the drive by itself.
     pub fn flush(&self, within: Duration) -> bool {
         let mut queue = self.inner.queue();
-        queue.hurry = true;
+        queue.hurry += 1;
         if let Some(writer) = &self.writer {
             queue.raise(writer);
         }
         self.inner.wake();
         let (mut queue, done) = queue.wait_while(&self.inner.idle, within, |queue| !queue.is_empty(&self.inner));
-        queue.hurry = false;
+        queue.hurry -= 1;
         done && queue.has_said_all()
     }
 
@@ -332,27 +338,27 @@ impl Pack {
 
     /// Writes what waits for `within` at most, and stops: this comes back a
     /// second later at most, even from a disk that no longer answers. What is
-    /// left will be decoded again one day, that is all.
+    /// left is lost: a record will be made again one day, and a texture that was
+    /// forgotten may be found again. ([`Pack::flush`] tells whether there is any.)
     pub fn close(mut self, within: Duration) {
         self.stop(within);
     }
 
     fn stop(&mut self, within: Duration) {
         let Some(writer) = self.writer.take() else { return };
-        let end = Instant::now() + within;
+        // (a century, for whoever says "for ever": no `Instant` can tell that)
+        let end = Instant::now() + within.min(Duration::from_secs(100 * 365 * 86_400));
         let mut queue = self.inner.queue();
         queue.end = Some(end);
         queue.raise(&writer);
         drop(queue);
         self.inner.wake();
-        // left to itself after that, the thread stops at its next step
-        while !writer.is_finished() {
-            if Instant::now() > end + GRACE {
-                return;
-            }
+        // left to itself after that, the thread stops at its next step. (It is not
+        // joined: all that it had is closed by then, but the system ends a thread
+        // only once the reads that it gave up are over.)
+        while !writer.is_finished() && Instant::now() <= end + GRACE {
             std::thread::sleep(Duration::from_millis(1));
         }
-        let _ = writer.join();
     }
 }
 

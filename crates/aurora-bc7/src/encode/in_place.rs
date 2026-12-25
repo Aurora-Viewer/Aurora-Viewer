@@ -142,13 +142,14 @@ impl<W: Kernels> Run<'_, W> {
     /// of the list, or to a queue.
     #[inline(never)]
     pub(super) unsafe fn first_look<const ALPHA: bool, const STRIP: bool>(&mut self, band: &Band) {
+        // (field by field: `list.eights` points into another one, the strip)
         let Queues {
-            in_place,
-            strip,
-            aside,
-            seen,
+            ref mut in_place,
+            ref strip,
+            ref mut aside,
+            ref mut seen,
             ..
-        } = &mut *self.queues;
+        } = *self.queues;
         let list = &mut in_place[usize::from(STRIP)];
         let count = std::mem::take(&mut list.new_ones);
         if count == 0 {
@@ -261,7 +262,11 @@ impl<W: Kernels> Run<'_, W> {
     #[inline(never)]
     pub(super) unsafe fn one_line<const ALPHA: bool, const STRIP: bool>(&mut self, band: &Band) {
         static OPAQUE: [u32; BATCH] = [255; BATCH];
-        let Queues { in_place, found, .. } = &mut *self.queues;
+        let Queues {
+            ref mut in_place,
+            ref mut found,
+            ..
+        } = *self.queues;
         let list = &mut in_place[usize::from(STRIP)];
         let count = list.len.min(BATCH);
         if count == 0 {
@@ -269,8 +274,9 @@ impl<W: Kernels> Run<'_, W> {
         }
         // the lanes without a block read the last one, and write aside
         let mut aside = [0u8; 16];
+        let aside = aside.as_mut_ptr();
         for lane in count..count.next_multiple_of(LANES) {
-            (list.from[lane], list.alpha[lane], list.to[lane]) = (list.from[count - 1], list.alpha[count - 1], aside.as_mut_ptr());
+            (list.from[lane], list.alpha[lane], list.to[lane]) = (list.from[count - 1], list.alpha[count - 1], aside);
         }
         let ([from, _], [to, _], [alpha, _]) = (
             list.from.as_chunks::<BATCH>().0,

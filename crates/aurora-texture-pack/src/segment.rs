@@ -32,16 +32,35 @@ pub fn names(folder: &Path) -> io::Result<Vec<u64>> {
 /// The same with the size of each index file, as the folder tells it: behind
 /// the truth for a file that is being written.
 pub fn list(folder: &Path) -> io::Result<Vec<(u64, u64)>> {
-    let segment = |entry: io::Result<std::fs::DirEntry>| {
-        let entry = entry.ok()?;
-        let name = entry.file_name().into_string().ok()?;
-        let hex = name.strip_suffix(".index").filter(|hex| hex.len() == 16)?;
-        let name = u64::from_str_radix(hex, 16).ok()?;
-        Some((name, entry.metadata().map_or(0, |about| about.len())))
-    };
-    let mut all: Vec<(u64, u64)> = std::fs::read_dir(folder)?.filter_map(segment).collect();
+    let size = |entry: std::fs::DirEntry| entry.metadata().map_or(0, |about| about.len());
+    let mut all: Vec<(u64, u64)> = files(folder, ".index")?.map(|(name, entry)| (name, size(entry))).collect();
     all.sort_unstable();
     Ok(all)
+}
+
+/// The files of a kind, each with the name of its segment.
+fn files(folder: &Path, kind: &str) -> io::Result<impl Iterator<Item = (u64, std::fs::DirEntry)>> {
+    let segment = move |entry: io::Result<std::fs::DirEntry>| {
+        let entry = entry.ok()?;
+        let name = entry.file_name().into_string().ok()?;
+        let hex = name.strip_suffix(kind).filter(|hex| hex.len() == 16)?;
+        Some((u64::from_str_radix(hex, 16).ok()?, entry))
+    };
+    Ok(std::fs::read_dir(folder)?.filter_map(segment))
+}
+
+/// Removes the data that have no index: some program held them while everything was
+/// removed, or a viewer was about to write there. Nobody could read them any more,
+/// nor count what they take.
+pub fn remove_orphans(folder: &Path) {
+    let Ok(known) = names(folder) else { return };
+    for (name, _) in files(folder, ".data").into_iter().flatten() {
+        // (an index is made before its data and removed after them; this one may be
+        // younger than the list)
+        if known.binary_search(&name).is_err() && matches!(file(folder, name, "index").try_exists(), Ok(false)) {
+            let _ = std::fs::remove_file(file(folder, name, "data"));
+        }
+    }
 }
 
 /// The name for a segment made at `time` (ms since 1970, 44 bits), after `last`:

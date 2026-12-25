@@ -137,18 +137,8 @@ impl Queues {
         }
     }
 
-    /// The queue `with_alpha_again`, or `opaque_again`.
-    #[inline(always)]
-    pub(super) fn again<const ALPHA: bool>(&mut self) -> &mut Queue {
-        if ALPHA {
-            &mut self.with_alpha_again
-        } else {
-            &mut self.opaque_again
-        }
-    }
-
-    /// Forgets what a call that was cut short has left.
-    pub(super) fn clear(&mut self) {
+    /// Forgets what a call has left, one that was cut short too, and gives the memory of the lists back.
+    pub(crate) fn clear(&mut self) {
         self.strip.len = 0;
         for queue in [
             &mut self.one_colour,
@@ -170,6 +160,10 @@ impl Queues {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        Keep, encode_into,
+        tests::pictures::{Dice, image},
+    };
 
     /// A call that is cut short leaves blocks everywhere, at addresses that nobody has any more.
     #[test]
@@ -205,5 +199,17 @@ mod tests {
         ];
         assert_eq!(of_queues, [0; 5]);
         assert_eq!((queues.strip.len, queues.in_doubt.len(), queues.later.len()), (0, 0, 0));
+    }
+
+    /// Noise, which puts most of its blocks in the lists: that memory is not kept until the next call.
+    #[test]
+    fn the_lists_are_short_between_two_calls() {
+        let mut dice = Dice(5);
+        let texels = image(512, 256, |_, _| std::array::from_fn(|_| (128 + dice.around(12)) as u8));
+        let (mut keep, mut blocks) = (Keep::default(), vec![0; 512 * 256]);
+        assert!(encode_into(&[(512, 256, &texels)], true, &mut blocks, &mut keep));
+        for list in [&keep.queues.in_doubt, &keep.queues.later] {
+            assert!(list.is_empty() && list.capacity() <= 1 << 12, "{}", list.capacity());
+        }
     }
 }

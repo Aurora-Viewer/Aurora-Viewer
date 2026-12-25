@@ -272,7 +272,12 @@ impl<W: Kernels> Run<'_, W> {
     /// refused.
     #[inline(always)]
     unsafe fn again<const ALPHA: bool>(&mut self) {
-        let queue = self.queues.again::<ALPHA>();
+        // (this queue alone, here and below: the caller still reads blocks of another)
+        let queue = if ALPHA {
+            &mut self.queues.with_alpha_again
+        } else {
+            &mut self.queues.opaque_again
+        };
         let count = std::mem::take(&mut queue.len);
         if count == 0 {
             return;
@@ -301,8 +306,12 @@ impl<W: Kernels> Run<'_, W> {
                 }
             };
             for (i, at) in these.enumerate() {
-                let level = self.queues.again::<ALPHA>().blocks[at].level;
-                self.tally.settle(level, off >> i & 1 == 1);
+                let queue = if ALPHA {
+                    &self.queues.with_alpha_again
+                } else {
+                    &self.queues.opaque_again
+                };
+                self.tally.settle(queue.blocks[at].level, off >> i & 1 == 1);
             }
         }
     }

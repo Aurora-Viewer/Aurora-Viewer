@@ -103,7 +103,7 @@ pub(crate) unsafe fn ramps_of_14<W: Wide>(alphas: &[W; 4], colour: &[W; 3], aske
 ///
 /// # Safety
 ///
-/// The instructions of `W`; 64 bytes at each of `blocks`, room for 16 at each of `out`.
+/// The instructions of `W`; 64 bytes at each of `blocks`, room for 16 at each of `out`; `count` is 1 at least.
 #[inline(always)]
 pub(crate) unsafe fn fit<W: Wide>(blocks: &[*const u8; BATCH], out: &[*mut u8; BATCH], count: usize) {
     let count = count.min(BATCH);

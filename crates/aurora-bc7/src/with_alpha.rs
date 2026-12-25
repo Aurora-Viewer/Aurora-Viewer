@@ -355,6 +355,10 @@ macro_rules! two_lines {
 }
 
 /// The codes of the forms with this channel apart, from the number of the way to have it so.
+///
+/// # Safety
+///
+/// The instructions of `W`.
 #[inline(always)]
 unsafe fn codes_apart<W: Wide>(channel: usize, form: W) -> W {
     // SAFETY: by contract.
