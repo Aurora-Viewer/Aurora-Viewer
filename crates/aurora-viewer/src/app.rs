@@ -20114,8 +20114,15 @@ impl App {
             FavAction::Move(item, rank) => self.world.favorites.rearrange(&self.world.inventory, item, rank),
             // LLFavoritesBarCtrl::handleNewFavoriteDragAndDrop
             FavAction::Add(steps, rank) => {
-                for (request, copy) in self.world.favorites.drop_in(&self.world.inventory, &steps, rank) {
-                    self.send(NetCommand::CopyInventoryItem { request, copy });
+                // asked again: the answer kept for the drag may be older than
+                // a lock
+                let folder = crate::world::appearance::system_folder(&self.world.inventory, crate::world::favorites::FOLDER_FAVORITES);
+                let now =
+                    crate::world::favorites::incoming::Incoming::Landmarks(steps).unless(|item| self.favorite_copy_locked(item, folder));
+                if let crate::world::favorites::incoming::Incoming::Landmarks(steps) = now {
+                    for (request, copy) in self.world.favorites.drop_in(&self.world.inventory, &steps, rank) {
+                        self.send(NetCommand::CopyInventoryItem { request, copy });
+                    }
                 }
             }
             FavAction::AddHere => self.landmark_star(ui::bars::StarAction::AddFavorite),
@@ -20316,17 +20323,22 @@ impl App {
         ui::inventory::drag::give_ids(&self.egui_ctx).filter(|_| !ui::inventory::drag::right_drag(&self.egui_ctx))
     }
 
-    /// What dropping `cargo` on the favourites (`ids`) would do. RLVa's
-    /// folder locks hold for the copies as they do for the inventory's
+    /// Whether RLVa's folder locks refuse the copy of `item` into Favorites
+    /// (`folder`), as they do the inventory's copies
     /// (`World::rlva_inventory_move_allowed`).
+    fn favorite_copy_locked(&self, item: uuid::Uuid, folder: Option<uuid::Uuid>) -> bool {
+        !folder.is_some_and(|f| self.world.rlva_inventory_move_allowed(item, f, uuid::Uuid::nil()))
+    }
+
+    /// What dropping `cargo` on the favourites (`ids`) would do.
     fn favorites_incoming(
         &self,
         ids: &[uuid::Uuid],
         cargo: &[uuid::Uuid],
         folder: Option<uuid::Uuid>,
     ) -> crate::world::favorites::incoming::Incoming {
-        let allowed = |item| folder.is_some_and(|f| self.world.rlva_inventory_move_allowed(item, f, uuid::Uuid::nil()));
-        crate::world::favorites::incoming::incoming(&self.world.inventory, ids, cargo).unless(|item| !allowed(item))
+        crate::world::favorites::incoming::incoming(&self.world.inventory, ids, cargo)
+            .unless(|item| self.favorite_copy_locked(item, folder))
     }
 
     /// The answer to the copy of a landmark dropped on the favourites

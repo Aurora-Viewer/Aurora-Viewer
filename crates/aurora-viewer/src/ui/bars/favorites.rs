@@ -481,6 +481,11 @@ fn open_held(ui: &egui::Ui, view: &View, button: &egui::Response) {
     }
 }
 
+/// Whether what is dragged is a landmark the favourites would take.
+pub(super) fn takes(ctx: &egui::Context, view: &View) -> bool {
+    matches!(Cargo::of(ctx, view), Some(Cargo::Landmarks(_)))
+}
+
 /// The text typed in the menu's filter.
 fn filter_id() -> Id {
     Id::unique("bars_favorites_filter")
@@ -1061,6 +1066,9 @@ fn demo_target(ctx: &egui::Context, kind: &'static str, rects: &[(usize, Rect)])
 /// frame 650 and held after the fourth (the mockup's reorder state).
 pub fn demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     let demo = super::demo::get();
+    if demo.favorite_drop {
+        return demo_drop(ctx, frame);
+    }
     // the mockup's hovered row of the menu or tile of the grid
     if demo.open == Some(super::demo::Open::Favorites)
         && demo.favorites == Some(super::demo::Favorites::Twelve)
@@ -1075,9 +1083,6 @@ pub fn demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
             .data(|d| d.get_temp::<Rect>(Id::unique(("bars_favorites_demo_target", kind))))
             .map(|r| vec![egui::Event::PointerMoved(r.center())])
             .unwrap_or_default();
-    }
-    if demo.favorite_drop {
-        return demo_drop(ctx, frame);
     }
     if !demo.row_drag || !(650..=700).contains(&frame) {
         return Vec::new();

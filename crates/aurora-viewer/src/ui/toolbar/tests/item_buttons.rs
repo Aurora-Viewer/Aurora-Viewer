@@ -108,6 +108,35 @@ fn an_item_dragged_from_the_inventory_lands_on_a_bar_as_a_button() {
     }
 }
 
+/// The bars are unlocked, and would make a button of the landmark.
+#[test]
+fn a_landmark_dropped_on_the_favorites_button_is_a_favorite() {
+    use crate::world::favorites::incoming::{Incoming, Step};
+    for islands in [false, true] {
+        let mut bench = Bench {
+            islands,
+            ..Default::default()
+        };
+        bench.settings.buttons = Some(vec![button("inventory"), button("favorites")]);
+        bench.favorites.incoming = Incoming::Landmarks(vec![Step::Copy(item())]);
+        bench.frame(vec![]);
+        bench.frame(vec![]);
+        let target = bench.pos("favorites");
+        crate::ui::inventory::drag::demo_carry(&bench.ctx, vec![item()]);
+        for _ in 0..4 {
+            bench.state.carry_item(&bench.ctx, Some((item(), item_button())), false);
+            bench.frame(vec![egui::Event::PointerMoved(target)]);
+        }
+        assert!(ToolbarUi::dragging(&bench.ctx), "islands {islands}");
+        bench.pointer(target, false, false);
+        assert!(
+            matches!(&bench.action, bars::BarAction::Favorite(bars::favorites::FavAction::Add(steps, 0)) if *steps == [Step::Copy(item())]),
+            "islands {islands}"
+        );
+        assert_eq!(bench.saves, 0, "islands {islands}: no button is made");
+    }
+}
+
 #[test]
 fn locked_bars_leave_an_inventory_drag_alone() {
     let mut bench = Bench::default();

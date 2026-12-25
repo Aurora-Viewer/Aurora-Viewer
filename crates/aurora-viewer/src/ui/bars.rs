@@ -4312,7 +4312,9 @@ fn toolbar_row_dyn(
             rects.push(rect);
             continue;
         }
-        if super::toolbar::ToolbarUi::intercepting(ui.ctx()) {
+        // (unlocked, the bar makes a button of a landmark, but not on Favorites)
+        let favorite = b.command == "favorites" && !row.editing && favorites::takes(ui.ctx(), row.favorites);
+        if !favorite && super::toolbar::ToolbarUi::intercepting(ui.ctx()) {
             let response = super::toolbar::edit_mode::cell(ui, p, icons, toolbar, b, row.bar, row.style, row.locked, look(b));
             reveal(ui, &b.command, response.rect);
             rects.push(response.rect);
