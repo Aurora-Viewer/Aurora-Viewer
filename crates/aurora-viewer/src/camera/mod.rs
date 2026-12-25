@@ -853,9 +853,12 @@ impl Camera {
     /// The place shown is one the shoulder view gave: what is taken from
     /// there and stays there (the 360° capture) is held to RLVa's distance
     /// limits as that view is, on its way out to the eyes or to the third
-    /// person too. (A glide that has just ended is where it was going.)
+    /// person too. (A glide that has just ended is where it was going.) A
+    /// free camera, the flycam or the Director's track shows its own place,
+    /// also while a script's follow camera waits where the shoulder left it.
     pub fn placed_by_shoulder(&self) -> bool {
-        self.at_or_leaving_shoulder() && !self.first_person_view() || self.shoulder_to_third && !self.first_person_view()
+        let own_view = self.track.is_some() || self.flycam.is_some() || self.free.is_some();
+        !own_view && !self.first_person_view() && (self.at_or_leaving_shoulder() || self.shoulder_to_third)
     }
 
     /// RLVa holds the camera nearer to the avatar than the shoulder view
@@ -3332,8 +3335,10 @@ impl Camera {
                 || lag > SMOOTHING_ARRIVED
                 || self.mode == CameraMode::Follow
                     && world.scripted_camera.active().is_some_and(|params| {
-                        let left = self.follow.left(params, self.avatar.follow_root, self.follow_rotation(agent));
-                        f64::from(left) > SMOOTHING_ARRIVED
+                        let rotation = self.follow_rotation(agent);
+                        !self
+                            .follow
+                            .rests(params, self.avatar.follow_root, rotation, dt, SMOOTHING_ARRIVED as f32)
                     }));
 
         self.current_fov_zoom += (self.fov_zoom - self.current_fov_zoom) * interpolant(FOV_ZOOM_HALF_LIFE, dt);
@@ -8800,6 +8805,22 @@ mod tests {
         assert!(camera.mode == CameraMode::ThirdPerson && camera.placed_by_shoulder());
         settle(&mut camera, &mut world, &s);
         assert!(!camera.placed_by_shoulder());
+
+        // a free camera over it shows its own place; the follow camera's is
+        // still the shoulder's on the return
+        let (mut world, mut camera, _) = out(&[(21, 1.0)]);
+        camera.free = Some(FreeCamera::from_view(camera.position + Vec3::Z * 5.0, camera.target));
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(
+            camera.mode == CameraMode::Follow && !camera.placed_by_shoulder(),
+            "the free camera's own view"
+        );
+        camera.free = None;
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(
+            camera.mode == CameraMode::Follow && camera.placed_by_shoulder(),
+            "back to the script's camera"
+        );
 
         // a free camera on the way to the third person
         let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
