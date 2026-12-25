@@ -11,6 +11,7 @@
 //   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @setgroup greying)
 //   [Firestorm] newview/skins/default/xui/en/panel_group_general.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -284,12 +285,13 @@ fn profile_title_choices(titles: &[aurora_net::groups::GroupTitle]) -> impl Iter
 /// profile), like the Second Life viewer: Firestorm's heading and order put
 /// the listing and the notices first. The three viewers set the active group
 /// with an Activate button for the members, greyed for the active group
-/// (`LLPanelGroup::onBtnActivate`). Visible differences: here it is the
-/// switch of the Aurora window, which also shows the active group and lets
-/// go of it, greyed while RLVa @setgroup holds it (their button does nothing
-/// then); and Firestorm keeps the boxes until "Apply", where each setting
-/// applies at once, as in the Aurora window. Its notices row takes
-/// Firestorm's "Receive group notices" there.
+/// (`LLPanelGroup::update`, `onBtnActivate`). Visible differences: here it is
+/// the switch of the Aurora window, which also shows the active group and
+/// lets go of it, greyed while RLVa @setgroup holds it (Firestorm's and
+/// Alchemy's button does nothing then; the Second Life viewer has no RLVa);
+/// and Firestorm keeps the boxes until "Apply", where each setting applies at
+/// once, as in the Aurora window. Its notices row takes Firestorm's "Receive
+/// group notices" there.
 pub(super) fn me(ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>, classic: bool) {
     let p = c.p;
     let Some(m) = v.member else { return };
@@ -307,7 +309,7 @@ pub(super) fn me(ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<Gro
         };
         let active = |ui: &mut egui::Ui, actions: &mut Vec<GroupAction>| {
             setting_row(ui, p, "star-filled", aurora_i18n::tr!("ui-group-profile-active"), |ui| {
-                // LLGroupActions::activate returns under @setgroup
+                // Firestorm's LLGroupActions::activate returns under @setgroup
                 if classic && !c.world.rlva_can_change_group() {
                     ui.disable();
                 }

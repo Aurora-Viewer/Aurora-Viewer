@@ -1,9 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
+//   [Firestorm] newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llagent.cpp, newview/llagent.h, newview/llfloatergroupinvite.cpp,
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llfloatergroupinvite.cpp,
 //   newview/llfloatergroupinvite.h, newview/llgroupactions.cpp,
 //   newview/llgroupactions.h, newview/llgroupmgr.cpp, newview/llgroupmgr.h,
 //   newview/llpanelgroup.cpp, newview/llpanelgroup.h,
@@ -14,6 +15,10 @@
 //   newview/llpanelgrouproles.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/panel_group_info_sidetray.xml,
+//   newview/skins/default/xui/en/panel_group_roles.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -716,7 +721,10 @@ impl GroupWindow {
                 let open = self.tab == Tab::Members;
                 scroll_here(ui, open);
                 widgets::collapsing(ui, c.p, "group_profile_classic_members", title, open, |ui| {
-                    members::show(self, &mut part(ui, fit), c, env, v, actions);
+                    // a guest reads the list too, as in the Aurora window,
+                    // where the three viewers hide it (LLPanelGroup::setGroupID)
+                    let height = members::classic_height(v, ui.available_width(), fit);
+                    members::show(self, &mut part(ui, height), c, env, v, actions);
                 });
                 if administration::visible(v) {
                     let title = aurora_i18n::tr!("ui-group-admin-tab");

@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Second Life viewer] newview/llpanelgroup.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llgroupactions.cpp, newview/llpanelgrouproles.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @setgroup greying, @startim
+//     checks)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Tests of the classic window's parts shared with the Aurora look: the
 //! member list everyone gets, Call, Leave, and the active group's switch.
 
@@ -48,11 +64,10 @@ impl Shown {
     }
 }
 
-/// The classic window at a size, frame after frame.
+/// The classic window in its frame at a size, frame after frame.
 struct Window {
     ctx: egui::Context,
     st: GroupProfileUi,
-    size: Vec2,
     time: f64,
 }
 
@@ -60,12 +75,25 @@ impl Window {
     fn new(world: &mut World, size: Vec2) -> Window {
         let ctx = egui::Context::default();
         crate::theme::Theme::default().apply(&ctx, 1.0);
-        Window {
-            ctx,
-            st: opened(world),
-            size,
-            time: 0.0,
+        let mut st = opened(world);
+        widgets::place_floater(&ctx, &win(&mut st).win_id, Pos2::new(40.0, 40.0), size);
+        Window { ctx, st, time: 0.0 }
+    }
+
+    /// The window as it shows after its first frames.
+    fn settled(world: &mut World, size: Vec2) -> (Window, Shown) {
+        let mut w = Window::new(world, size);
+        for _ in 0..5 {
+            w.frame(world, Vec::new());
         }
+        let shown = w.frame(world, Vec::new());
+        (w, shown)
+    }
+
+    /// Where the window is on the screen.
+    fn rect(&mut self) -> Rect {
+        let id = egui::Id::unique(win(&mut self.st).win_id.as_str());
+        self.ctx.memory(|m| m.area_rect(id)).expect("the window is shown")
     }
 
     /// The window with its members section unfolded and scrolled to.
@@ -82,7 +110,7 @@ impl Window {
     fn frame(&mut self, world: &World, events: Vec<Event>) -> Shown {
         self.time += 1.0 / 60.0;
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -109,8 +137,7 @@ impl Window {
                 wanted_images: &mut wanted,
                 want_groups: &mut groups,
             };
-            let view = view::View::of(world, DEMO_GROUP1);
-            win(st).classic(ui, &mut c, &env, &view, &mut shown.actions);
+            shown.actions = st.show(ui.ctx(), &mut c, &env);
         });
         output.textures_delta.clear();
         for s in &output.shapes {
@@ -146,9 +173,12 @@ fn collect(shape: &Shape, clip: Rect, out: &mut Shown) {
     }
 }
 
-/// The default size of the window, and its smallest width.
-const DEFAULT: Vec2 = Vec2::new(430.0, 900.0);
-const NARROW: Vec2 = Vec2::new(320.0, 900.0);
+/// The size the window opens at, its smallest width, and one tall enough to
+/// show the whole general pane.
+const DEFAULT: Vec2 = Vec2::new(430.0, 640.0);
+const NARROW: Vec2 = Vec2::new(320.0, 640.0);
+const TALL: Vec2 = Vec2::new(430.0, 960.0);
+const SCREEN: Vec2 = Vec2::new(1280.0, 1100.0);
 
 fn setgroup(world: &mut World) {
     world.rlva_configure(true);
@@ -185,12 +215,43 @@ fn everyone_gets_the_full_member_list() {
     }
 }
 
+/// An ordinary member's list has the window's height, as it had before: the
+/// cards about a member come after it.
+#[test]
+fn the_members_list_has_the_height_of_the_window() {
+    let mut world = world(true, MEMBER);
+    let data = world.group_data.groups.get_mut(&DEMO_GROUP1).expect("the group's data");
+    data.members = (0..40)
+        .map(|i| aurora_net::groups::GroupMember {
+            id: Uuid::from_u128(0x9000 + i),
+            contribution: 0,
+            powers: 0,
+            title: format!("Rank {i:02}"),
+            last_seen: aurora_net::groups::LastSeen::Date(2026, 10, 20),
+            is_owner: false,
+        })
+        .map(|m| (m.id, m))
+        .collect();
+    for size in [DEFAULT, NARROW] {
+        let (_, shown) = Window::members(&mut world, size);
+        let rows = shown
+            .texts
+            .iter()
+            .filter(|(t, rect, clip)| t.starts_with("Rank ") && clip.contains_rect(*rect))
+            .count();
+        assert!(rows >= 10, "{size:?}: {rows} rows in view");
+    }
+}
+
 /// At its smallest width, nothing of the list or of the buttons is cut and
 /// the headings stay apart.
 #[test]
 fn the_classic_window_holds_at_its_smallest_width() {
     let mut world = world(true, MEMBER);
-    let (_, shown) = Window::members(&mut world, NARROW);
+    let (mut w, shown) = Window::members(&mut world, NARROW);
+    // no wider than asked, but for the outline it has at any size
+    let outline = Window::members(&mut world, DEFAULT).0.rect().width() - DEFAULT.x;
+    assert_eq!(w.rect().width(), NARROW.x + outline, "the body does not widen the window");
     for key in ["common-all", "ui-group-profile-online-filter", "ui-group-profile-by-role"] {
         shown.at(key);
     }
@@ -206,11 +267,9 @@ fn the_classic_window_holds_at_its_smallest_width() {
         member.right() < title.left() && title.right() < status.left(),
         "{member:?} {title:?} {status:?}"
     );
-    assert!(status.right() <= NARROW.x, "{status:?}");
+    assert!(status.right() <= w.rect().right(), "{status:?}");
 
-    let mut w = Window::new(&mut world, NARROW);
-    w.frame(&world, Vec::new());
-    let shown = w.frame(&world, Vec::new());
+    let (_, shown) = Window::settled(&mut world, NARROW);
     for key in [
         "search-refresh",
         "search-group-chat",
@@ -221,22 +280,19 @@ fn the_classic_window_holds_at_its_smallest_width() {
     }
 }
 
-/// `LLPanelGroup::update`: Call and Leave are the members', Join the others'.
+/// Call and Leave are the members' (`LLPanelGroup::setGroupID`, `update`),
+/// Join the others'.
 #[test]
 fn a_member_calls_and_leaves_from_the_classic_window() {
     let mut guest = self::world(false, 0);
-    let mut w = Window::new(&mut guest, DEFAULT);
-    w.frame(&guest, Vec::new());
-    let shown = w.frame(&guest, Vec::new());
+    let (_, shown) = Window::settled(&mut guest, TALL);
     shown.at("search-group-join");
     for key in ["ui-group-profile-call", "ui-group-profile-leave", "ui-group-profile-active"] {
         assert!(!shown.has(key), "{key} is for members");
     }
 
     let mut world = self::world(true, MEMBER);
-    let mut w = Window::new(&mut world, DEFAULT);
-    w.frame(&world, Vec::new());
-    let shown = w.frame(&world, Vec::new());
+    let (mut w, shown) = Window::settled(&mut world, TALL);
     assert!(!shown.has("search-group-join"), "no join for a member");
     let call = shown.at("ui-group-profile-call").center();
     let leave = shown.at("ui-group-profile-leave").center();
@@ -280,9 +336,8 @@ fn startim_refuses_the_group_call() {
 #[test]
 fn the_classic_window_shows_and_sets_the_active_group() {
     let mut world = world(true, MEMBER);
-    let mut w = Window::new(&mut world, DEFAULT);
-    w.frame(&world, Vec::new());
-    let switch = w.frame(&world, Vec::new()).switch("ui-group-profile-active");
+    let (mut w, shown) = Window::settled(&mut world, TALL);
+    let switch = shown.switch("ui-group-profile-active");
     let activated = |shown: Shown| {
         shown.actions.into_iter().find_map(|a| match a {
             GroupAction::Activate(id) => Some(id),
@@ -312,7 +367,7 @@ fn the_search_pane_has_no_call_and_no_leave() {
     let (mut names, mut wanted, mut groups) = (HashSet::new(), HashSet::new(), HashSet::new());
     let mut shown = Shown::default();
     let input = egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, DEFAULT)),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, TALL)),
         ..Default::default()
     };
     let mut output = ctx.run_ui(input, |ui| {

@@ -5,10 +5,13 @@
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/lleventnotifier.cpp, newview/lleventnotifier.h,
 //   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgrouplist.cpp, newview/llgrouplist.h,
 //   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h,
 //   newview/llslurl.cpp, newview/llslurl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @setgroup greying, @startim
+//     checks)
 //   [Second Life viewer] newview/llpanelgroup.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -435,8 +438,9 @@ enum GroupButton {
 
 /// A group: the details of the groups tab, and the body of the group
 /// profile window (`standalone`), which the last button opens from the tab.
-/// The window has LLPanelGroup's buttons for a member (`LLPanelGroup::
-/// update`): Call, and Leave where the others have Join.
+/// The window has LLPanelGroup's buttons for a member: Call
+/// (`LLPanelGroup::setGroupID` shows it, `onChange` greys it), and Leave
+/// where the others have Join (`LLPanelGroup::update`).
 pub(super) fn group(ui: &mut egui::Ui, c: &mut Ctx, id: Uuid, row_name: &str, standalone: bool, actions: &mut Vec<SearchAction>) {
     let (p, world) = (c.p, c.world);
     let data = world.search.groups.get(&id);
@@ -461,8 +465,10 @@ pub(super) fn group(ui: &mut egui::Ui, c: &mut Ctx, id: Uuid, row_name: &str, st
                 .enabled_or(world.calls.voice_enabled, aurora_i18n::tr!("ui-call-voice-off")),
         );
         // LLGroupActions::leave, confirmed by the shared dialog; the active
-        // group is not left while RLVa @setgroup holds it. The references'
-        // button does nothing then; it is greyed here, like their lists' menu.
+        // group is not left while RLVa @setgroup holds it. Firestorm's and
+        // Alchemy's button does nothing then (the Second Life viewer has no
+        // RLVa); it is greyed here, like the menu of their group list
+        // (LLGroupList::onContextMenuItemEnable).
         add(
             GroupButton::Leave,
             Btn::new("door-exit", aurora_i18n::tr!("ui-group-profile-leave"))
