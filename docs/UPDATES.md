@@ -2,7 +2,8 @@
 
 The viewer queries the public releases in the background and shows the login
 screen immediately. Its button stays disabled during the initial check
-(eight seconds at most), then if the update is required. The check itself
+(eight seconds at most, counted again when the channel is changed
+meanwhile), then if the update is required. The check itself
 may take up to a minute on a slow link ([#4168](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/4168)):
 past the eight seconds the login is free, and a required update it finds
 later still disables the button; once in world, its answer comes as the

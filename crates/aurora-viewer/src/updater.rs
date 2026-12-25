@@ -184,6 +184,9 @@ pub struct Updater {
     prepared: Option<Workspace>,
     /// The number of the last check started (`Event::Checked`).
     generation: u64,
+    /// The check a change of channel gave up for that one: a required update
+    /// it tells of a moment later counts as one read just before.
+    replaced: Option<u64>,
     /// That check is a periodic one, still running.
     quiet_check: bool,
     /// The download running or prepared was started by a periodic check:
@@ -290,6 +293,7 @@ impl Updater {
             cancel: Cancel::default(),
             prepared: None,
             generation: 0,
+            replaced: None,
             quiet_check: false,
             quiet_download: false,
             last_check: None,
@@ -430,7 +434,8 @@ impl Updater {
     /// `Event::Required`. (A periodic check's answer is a notice in world:
     /// it waits for the end of the check.)
     fn require(&mut self, release: Release, generation: u64, settings: &mut Settings) {
-        if generation == self.generation && !self.quiet_check && matches!(self.state, State::Checking | State::Rollback) {
+        let current = generation == self.generation || self.replaced == Some(generation);
+        if current && !self.quiet_check && matches!(self.state, State::Checking | State::Rollback) {
             self.release = Some(release);
             self.follow_grace(settings);
         }
@@ -451,8 +456,10 @@ impl Updater {
         if channel != self.channel && matches!(self.state, State::Checking) {
             self.follow_channel(channel);
             let (manual, open, closed) = (self.manual, self.open, self.closed);
+            let left = self.generation;
             self.state = State::Idle;
             self.check(runtime, manual);
+            self.replaced = Some(left);
             self.open = open;
             self.closed = closed;
         }
@@ -569,6 +576,7 @@ impl Updater {
 
     fn spawn_check(&mut self, runtime: &tokio::runtime::Handle) {
         self.generation += 1;
+        self.replaced = None;
         let generation = self.generation;
         let source = self.source.clone();
         let channel = self.channel;
@@ -1329,6 +1337,39 @@ mod tests {
         checked(&updater, Err(Failure::Network));
         updater.poll(&mut settings, &mut info, rt.handle());
         assert!(updater.required() && updater.blocks_login());
+    }
+
+    /// The same when the check given up tells of it only after the change;
+    /// once the new channel has answered, that answer decides.
+    #[test]
+    fn a_required_update_told_after_a_channel_change_counts_until_the_new_answer() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for answered in [false, true] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.enabled = true;
+            updater.state = State::Idle;
+            updater.check(rt.handle(), false);
+            let left = updater.generation;
+            let mut settings = Settings {
+                update_channel: Channel::Beta,
+                ..Settings::default()
+            };
+            let mut info = LoginInfo::preview_release("0.2.0");
+            updater.poll(&mut settings, &mut info, rt.handle());
+            if answered {
+                checked(&updater, Ok(None));
+                updater.poll(&mut settings, &mut info, rt.handle());
+            }
+            let release = release("v0.3.0", true);
+            updater.tx.send(Event::Required { release, generation: left }).expect("event");
+            updater.poll(&mut settings, &mut info, rt.handle());
+            assert_eq!(updater.required(), !answered);
+            if !answered {
+                checked(&updater, Err(Failure::Network));
+                updater.poll(&mut settings, &mut info, rt.handle());
+                assert!(updater.required() && updater.blocks_login());
+            }
+        }
     }
 
     /// A notice still waiting for the world goes once the window of a check
