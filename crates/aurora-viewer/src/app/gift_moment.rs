@@ -21,6 +21,27 @@ const LIGHT_RADIUS: f32 = 11.0;
 const LIGHT: f32 = 1.8;
 
 /// The way to the camera from `at`, along the ground.
+/// Whether who the wave leaves is in sight, asked again after a tenth of a
+/// second only: the search goes through every object of the region, 0.4 ms
+/// with 30,000 of them.
+#[derive(Default)]
+pub(super) struct Sight(std::cell::Cell<Option<(std::time::Instant, bool)>>);
+
+impl Sight {
+    fn ask(&self, now: std::time::Instant, see: impl FnOnce() -> bool) -> bool {
+        if let Some((_, seen)) = self
+            .0
+            .get()
+            .filter(|(at, _)| now.duration_since(*at) < crate::scene::hover::REFRESH)
+        {
+            return seen;
+        }
+        let seen = see();
+        self.0.set(Some((now, seen)));
+        seen
+    }
+}
+
 fn way_to(eye: Vec3, at: Vec3) -> Vec3 {
     (eye - at).with_z(0.0).normalize_or(Vec3::X)
 }
@@ -254,9 +275,10 @@ impl App {
                 light.chest + side,
                 light.chest - side,
             ];
+            let now = std::time::Instant::now();
             light.in_sight = self
-                .scene
-                .in_sight(&self.world, self.camera.position, &body, std::time::Instant::now());
+                .gift_sight
+                .ask(now, || self.scene.in_sight(&self.world, self.camera.position, &body, now));
         }
         lights
     }
@@ -383,5 +405,20 @@ impl App {
             // "Decline this gift?"
             self.gift_moment.press(Press::Decline);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sight_is_kept_a_tenth_of_a_second() {
+        let (sight, start) = (Sight::default(), std::time::Instant::now());
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        assert!(!sight.ask(at(0), || false));
+        assert!(!sight.ask(at(99), || unreachable!("kept")));
+        assert!(sight.ask(at(100), || true));
+        assert!(sight.ask(at(150), || unreachable!("kept")));
     }
 }
