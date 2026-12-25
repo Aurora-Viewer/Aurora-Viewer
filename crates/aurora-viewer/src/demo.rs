@@ -3302,6 +3302,38 @@ pub fn minimap_mark_event(center: Vec3) -> NetEvent {
     }
 }
 
+/// AURORA_DEMO_MAP=friend-sits: the followed friend loaded and seated on a
+/// prim, where the demo's FindAgent has them, then the simulator's coarse
+/// update. The map must keep them there, not at the region's corner (#7221).
+pub fn map_seated_friend_events() -> Vec<NetEvent> {
+    let place = Vec3::new(20.0, 240.0, floor_at(20.0, 240.0) + 0.25);
+    let seat = prim(
+        29_217,
+        place,
+        Quat::IDENTITY,
+        Vec3::new(1.0, 1.0, 0.5),
+        shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0),
+        te([0.91, 0.93, 0.98, 1.0], 0, false, 0.0),
+        ExtraParams::default(),
+        "",
+    );
+    let mut avatar = action_avatar(true);
+    avatar.local_id = 29_218;
+    avatar.full_id = DEMO_FRIEND;
+    avatar.parent_id = seat.local_id;
+    avatar.name_values = "FirstName STRING RW SV Nova\nLastName STRING RW SV Example".into();
+    vec![
+        NetEvent::ObjectUpdates {
+            handle: HANDLE,
+            objects: vec![seat, avatar],
+        },
+        NetEvent::CoarseLocations {
+            handle: HANDLE,
+            positions: vec![(DEMO_FRIEND, place)],
+        },
+    ]
+}
+
 /// How far above and below us the residents of `mini,marks` stand: past the
 /// maps' 7 m and the camera's own height over the avatar.
 const MINIMAP_MARK_HEIGHT: f32 = 14.0;

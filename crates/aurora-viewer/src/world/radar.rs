@@ -487,14 +487,20 @@ fn region_gap(me: glam::Vec2, main: glam::Vec2, offset: glam::Vec2, size: glam::
 
 /// Resolve the complete parent chain, as LLWorld::getAvatars excludes orphaned
 /// avatars. A seat-relative position is never a usable region position.
-pub(crate) fn native_position<'a>(world: &'a World, mut object: &'a super::objects::Object) -> Option<Vec3> {
+/// In render space; `region_position` gives it in the object's region.
+pub(crate) fn native_position(world: &World, object: &super::objects::Object) -> Option<Vec3> {
+    Some(world.region_offset(object.key.region)? + region_position(world, object)?)
+}
+
+/// `native_position` in the coordinates of the object's own region.
+pub(crate) fn region_position<'a>(world: &'a World, mut object: &'a super::objects::Object) -> Option<Vec3> {
     let mut position = object.position;
     for _ in 0..64 {
         if !position.is_finite() {
             return None;
         }
         if object.parent_id == 0 {
-            return Some(world.region_offset(object.key.region)? + position);
+            return Some(position);
         }
         object = world.objects.parent_of(object).and_then(|i| world.objects.get(i))?;
         position = object.position + object.rotation * position;

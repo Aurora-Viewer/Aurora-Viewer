@@ -1707,6 +1707,67 @@ mod tests {
         }
     }
 
+    /// A friend followed on the map, around us in a region that is not ours:
+    /// the world, the friend and that region.
+    fn followed_friend_next_door() -> (super::super::World, Uuid, aurora_net::RegionHandle) {
+        let (mut w, id) = remote_friend();
+        w.main_region = Some(aurora_net::origin_to_handle(256_000, 256_000));
+        let handle = aurora_net::origin_to_handle(256_000, 256_256);
+        assert!(w.locate_avatar(id, false));
+        (w, id, handle)
+    }
+
+    /// The tracked point after a coarse update that has the friend at `at`.
+    fn tracked_after_coarse(w: &mut super::super::World, id: Uuid, handle: aurora_net::RegionHandle, at: glam::Vec3) -> (f64, f64, f32) {
+        w.apply(aurora_net::NetEvent::CoarseLocations {
+            handle,
+            positions: vec![(id, at)],
+        });
+        let t = w.map.track.as_ref().expect("the friend is on the map");
+        (t.x, t.y, t.z)
+    }
+
+    /// Issue #7221: a seated avatar's position is relative to the seat. Used
+    /// as a place in the region, it took the marker to the region's corner.
+    #[test]
+    fn a_followed_friend_who_sits_stays_at_the_seat_after_a_coarse_update() {
+        let (mut w, id, handle) = followed_friend_next_door();
+        let mut seat = crate::demo::action_avatar(false);
+        seat.local_id = 970;
+        seat.full_id = Uuid::from_u128(970);
+        seat.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        seat.position = glam::Vec3::new(200.0, 180.0, 2500.0);
+        seat.rotation = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let mut avatar = crate::demo::action_avatar(false);
+        avatar.full_id = id;
+        avatar.parent_id = seat.local_id;
+        avatar.position = glam::Vec3::new(2.0, -1.0, 0.5);
+        let coarse = glam::Vec3::new(201.0, 182.0, 1020.0);
+
+        // the seat is not loaded: only the coarse position is a place
+        w.objects.upsert_at(handle, avatar, Some(Instant::now()), Instant::now());
+        assert_eq!(tracked_after_coarse(&mut w, id, handle, coarse), (256_201.0, 256_438.0, 1020.0));
+
+        // the seat is there: the exact place, through its rotation
+        w.objects.upsert_at(handle, seat, Some(Instant::now()), Instant::now());
+        let (x, y, z) = tracked_after_coarse(&mut w, id, handle, coarse);
+        assert!((x - 256_201.0).abs() < 0.01 && (y - 256_438.0).abs() < 0.01, "at the seat: {x} {y}");
+        assert!((z - 2500.5).abs() < 0.01, "the exact height, above the coarse ceiling: {z}");
+    }
+
+    #[test]
+    fn a_followed_friend_who_stands_keeps_the_exact_place_after_a_coarse_update() {
+        for height in [25.5, 2048.0] {
+            let (mut w, id, handle) = followed_friend_next_door();
+            let mut avatar = crate::demo::action_avatar(false);
+            avatar.full_id = id;
+            avatar.position = glam::Vec3::new(12.5, 10.25, height);
+            w.objects.upsert_at(handle, avatar, Some(Instant::now()), Instant::now());
+            let coarse = glam::Vec3::new(12.0, 10.0, f32::min(height, 1020.0));
+            assert_eq!(tracked_after_coarse(&mut w, id, handle, coarse), (256_012.5, 256_266.25, height));
+        }
+    }
+
     #[test]
     fn mapped_friend_uses_target_altitude_and_updates_from_coarse_locations() {
         let (mut w, id) = remote_friend();

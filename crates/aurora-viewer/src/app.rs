@@ -17470,6 +17470,18 @@ impl App {
         {
             self.toggle_ui_feature();
         }
+        // AURORA_DEMO_MAP=…,friend-sits: from frame 700 the friend followed is
+        // loaded on a seat and the simulator's coarse updates name them
+        // (#7221); again now and then, as FindAgent's own answers move the mark
+        if self.demo
+            && self.frame_count >= 700
+            && self.frame_count.is_multiple_of(20)
+            && std::env::var("AURORA_DEMO_MAP").is_ok_and(|s| s.split(',').any(|w| w.trim() == "friend-sits"))
+        {
+            for event in crate::demo::map_seated_friend_events() {
+                self.world.apply(event);
+            }
+        }
         // AURORA_DEMO_MAP=…,switch: the map's layout flips at frame 700 with
         // the map open, as Preferences › Aurora › World map does (#2669)
         if self.demo
@@ -26985,6 +26997,7 @@ impl ApplicationHandler for App {
                 // words separated by commas: search:<text> (the search with its
                 // suggestions), drawer:<landmarks|history|friends>, landmarks
                 // (212 of them, the drawer open), friend (Nova followed),
+                // friend-sits (the same, on a seat from frame 700),
                 // legacy (the side panel layout, the setting untouched),
                 // show-on-map (a place in the region north, shown as Places
                 // does: the map opens on it), show-link (the same place from
@@ -27003,7 +27016,7 @@ impl ApplicationHandler for App {
                         let zoom = word.strip_prefix("globe-zoom:").and_then(|z| z.parse::<f32>().ok());
                         self.worldmap_ui
                             .demo_globe(&self.egui_ctx, &mut self.map_tiles, word == "globe-terminator", zoom);
-                    } else if word == "friend" {
+                    } else if matches!(word, "friend" | "friend-sits") {
                         self.world.map.track_avatar(crate::demo::DEMO_FRIEND, "Nova ♪");
                     } else if word == "legacy" {
                         self.worldmap_ui.demo_style = Some(crate::settings::WorldMapStyle::Legacy);
