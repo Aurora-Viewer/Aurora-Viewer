@@ -760,6 +760,10 @@ struct Sampler {
     /// Each core's (idle, total) ticks at the previous sample.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     cores: Vec<(u64, u64)>,
+    /// Readings injected by tests: (threads, process, unread, enumeration
+    /// complete, sample time), taken instead of the real system while set.
+    #[cfg(test)]
+    readings: std::collections::VecDeque<(Vec<ThreadTime>, u64, Vec<u32>, bool, Instant)>,
 }
 
 impl Sampler {
@@ -799,7 +803,19 @@ impl Sampler {
     fn sample(&mut self, main: u32, children: &[u32]) -> Option<CpuSnapshot> {
         let rate = aurora_render::thread_cpu::cycles_per_ms();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let (threads, process, unread, enumeration_complete) = read_threads();
+        #[cfg(test)]
+        let (threads, process, unread, enumeration_complete, now) = match self.readings.pop_front() {
+            Some((threads, process, unread, complete, now)) => (threads, process, unread, complete, now),
+            None => {
+                let (threads, process, unread, complete) = read_threads();
+                (threads, process, unread, complete, Instant::now())
+            }
+        };
+        #[cfg(not(test))]
+        let (threads, process, unread, enumeration_complete, now) = {
+            let (threads, process, unread, complete) = read_threads();
+            (threads, process, unread, complete, Instant::now())
+        };
         let (system, per_core) = self.system_and_cores();
         // each watched process with its descendants: (root, pid, time, memory)
         let trees = if children.is_empty() {
@@ -812,7 +828,6 @@ impl Sampler {
             .flat_map(|(&root, pids)| pids.iter().map(move |&pid| (root, pid)))
             .filter_map(|(root, pid)| child_times(pid).map(|(t, ws)| (root, pid, t, ws)))
             .collect();
-        let now = Instant::now();
         let out = self.at.map(|at| {
             let elapsed_ms = now.duration_since(at).as_secs_f64() * 1000.0;
             let pct = |ms: f64| (ms / elapsed_ms.max(1.0) * 100.0) as f32;
@@ -1521,6 +1536,42 @@ mod tests {
         );
         let jobs = groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
         assert_eq!(jobs.ms, 900.0, "a reused thread id starts from zero");
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_sampler_keeps_a_threads_baseline_across_a_partial_enumeration() {
+        let rate = aurora_render::thread_cpu::cycles_per_ms();
+        let t = |id, name: &str, ms: f64| ThreadTime {
+            id,
+            name: name.to_string(),
+            cycles: (ms * rate) as u64,
+        };
+        let main = 1;
+        let t0 = Instant::now();
+        let step = Duration::from_secs(1);
+        let mut sampler = Sampler::default();
+        // first reading: only the baseline
+        sampler
+            .readings
+            .push_back((vec![t(1, "", 0.0), t(2, "aurora-jobs-0", 1000.0)], 0, vec![], true, t0));
+        assert!(sampler.sample(main, &[]).is_none());
+        // the listing fails part-way and omits thread 2
+        sampler.readings.push_back((vec![t(1, "", 1000.0)], 1500, vec![], false, t0 + step));
+        let partial = sampler.sample(main, &[]).expect("second sample");
+        assert!(partial.groups.iter().all(|g| g.group != "aurora-jobs"));
+        // thread 2 returns with 1000 ms more work over its 2 s span: 50% of
+        // one core, not its lifetime 2000 ms counted as one interval
+        sampler.readings.push_back((
+            vec![t(1, "", 2000.0), t(2, "aurora-jobs-0", 2000.0)],
+            3000,
+            vec![],
+            true,
+            t0 + 2 * step,
+        ));
+        let recovered = sampler.sample(main, &[]).expect("third sample");
+        let jobs = recovered.groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
+        assert!((jobs.percent - 50.0).abs() < 0.5, "{}", jobs.percent);
     }
 
     #[test]
