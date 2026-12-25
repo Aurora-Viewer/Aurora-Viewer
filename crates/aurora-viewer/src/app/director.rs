@@ -94,6 +94,9 @@ pub(super) struct DirectorState {
     /// Where what the view looks at now is this frame (`Director::current_aim`),
     /// smoothed; `None` when it looks at nothing or it is not in sight.
     aim: Option<Vec3>,
+    /// The corner of the region the track's positions are relative to
+    /// (`follow_region`).
+    origin: Option<(u32, u32)>,
     /// Where each target the lock and the keyframes look at is this frame,
     /// smoothed (`director::follow`), each on its own; the ones in sight.
     pub(super) aims: HashMap<Aim, Vec3>,
@@ -148,6 +151,42 @@ pub(super) struct DirectorState {
 }
 
 impl DirectorState {
+    /// Each frame in a world: the main region's corner is where positions
+    /// are measured from. When it changed, by a border crossing, a teleport
+    /// or another login, the track, its steps to undo and the montage move
+    /// the other way: the path stays where it was laid in the world, and
+    /// that is the place a save writes (`Track::to_file`).
+    pub(super) fn follow_region(&mut self, origin: Option<(u32, u32)>) {
+        let Some(new) = origin else { return };
+        let Some(old) = self.origin.replace(new).filter(|old| *old != new) else {
+            return;
+        };
+        let delta = Vec3::new(
+            (f64::from(old.0) - f64::from(new.0)) as f32,
+            (f64::from(old.1) - f64::from(new.1)) as f32,
+            0.0,
+        );
+        self.d.track.shift(delta);
+        self.history.shift(delta);
+        if let Some(player) = &mut self.library.player {
+            player.shift(delta);
+        }
+        for point in self.aim.iter_mut().chain(self.aims.values_mut()) {
+            *point += delta;
+        }
+        // the first views it lists are places too
+        self.library.stale = true;
+    }
+
+    /// A logout: the saved tracks and montages listed are the account's
+    /// that leaves. The track being edited stays: it may not be saved.
+    pub(super) fn session_ended(&mut self) {
+        self.tracks = None;
+        self.filing = None;
+        self.filed = None;
+        self.library.forget_lists();
+    }
+
     /// A teleport arrival levelled the camera (`Camera::on_teleport_arrival`):
     /// the roll the window gives back when it closes is level too, or
     /// closing it would tilt the arrived view again.
@@ -1295,5 +1334,78 @@ mod tests {
         state.before = Some((1.0, 0.4));
         state.level_roll_on_close();
         assert_eq!(state.before, Some((1.0, 0.0)));
+    }
+
+    /// The path stays in its place in the world through a teleport or a
+    /// border crossing, and so do its steps to undo.
+    #[test]
+    fn the_track_stays_in_the_region_it_was_laid_in() {
+        use crate::camera::track::Pose;
+
+        let key = |x: f32| Pose::from_view(Vec3::new(x, 0.0, 20.0), Vec3::X, Vec3::Z, 1.0);
+        let (here, there) = ((256_000, 256_000), (258_048, 255_744));
+        let mut state = DirectorState::default();
+        state.follow_region(Some(here));
+        for x in [0.0, 10.0] {
+            state.history.observe(&state.d, true);
+            state.d.add_key(key(x));
+        }
+        state.history.observe(&state.d, true);
+        let saved = state.d.track.to_file(here);
+        // no region between two sessions moves nothing
+        state.follow_region(None);
+        state.follow_region(Some(there));
+        assert_eq!(state.d.track.keys()[1].pose.position, Vec3::new(-2038.0, 256.0, 20.0));
+        assert_eq!(state.d.track.to_file(there), saved, "saved from there, the path is still here");
+        // the move is no step of its own, and the step before it is moved too
+        state.history.observe(&state.d, true);
+        assert!(state.history.undo(&mut state.d));
+        assert_eq!(state.d.track.len(), 1);
+        assert_eq!(state.d.track.keys()[0].pose.position, Vec3::new(-2048.0, 256.0, 20.0));
+        assert!(state.history.redo(&mut state.d));
+        state.follow_region(Some(here));
+        assert_eq!(state.d.track.to_file(here), saved);
+    }
+
+    /// A montage ended in another region gives the edited track back where
+    /// it was laid.
+    #[test]
+    fn a_montage_follows_the_region_with_the_track_it_kept() {
+        use crate::camera::track::{Pose, Track};
+        use crate::director_montage::MontagePlayer;
+
+        let track = |x: f32| {
+            let mut track = Track::default();
+            for i in 0..2 {
+                track.append(Pose::from_view(Vec3::new(x + i as f32, 0.0, 20.0), Vec3::X, Vec3::Z, 1.0));
+            }
+            track
+        };
+        let mut state = DirectorState::default();
+        state.follow_region(Some((256_000, 256_000)));
+        state.d.track = track(100.0);
+        state.library.player = MontagePlayer::start(&mut state.d, vec![("A".into(), track(0.0)), ("B".into(), track(20.0))]);
+        state.follow_region(Some((256_256, 256_000)));
+        assert_eq!(state.d.track, track(-256.0));
+        let player = state.library.player.take().expect("a montage");
+        player.finish(&mut state.d);
+        assert_eq!(state.d.track, track(-156.0));
+    }
+
+    #[test]
+    fn a_logout_forgets_the_accounts_lists_but_keeps_the_track() {
+        let mut state = DirectorState {
+            tracks: Some(vec!["Beach".into()]),
+            ..Default::default()
+        };
+        state.library.ui.montages = vec!["Film".into()];
+        state.library.stale = false;
+        state
+            .d
+            .add_key(crate::camera::track::Pose::from_view(Vec3::ZERO, Vec3::X, Vec3::Z, 1.0));
+        state.session_ended();
+        assert!(state.tracks.is_none() && state.library.ui.montages.is_empty());
+        assert!(state.library.stale, "listed again for the next account");
+        assert_eq!(state.d.track.len(), 1);
     }
 }

@@ -80,6 +80,23 @@ impl Default for DirectorLibrary {
     }
 }
 
+impl DirectorLibrary {
+    /// What is listed belongs to an account that leaves: read again for the
+    /// next one. Its montage goes too, as its shots are saved tracks.
+    pub(super) fn forget_lists(&mut self) {
+        self.ui.infos.clear();
+        self.ui.firsts.clear();
+        self.ui.montages.clear();
+        self.ui.shots.clear();
+        self.ui.montage_name.clear();
+        self.ui.adding = None;
+        self.ui.renaming = None;
+        self.ui.deleting = None;
+        self.ui.note = None;
+        self.stale = true;
+    }
+}
+
 /// A file of at most `max` bytes, read; `TooLarge` past it (checked before
 /// it is read, and again on what was read).
 fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>, Result<Refused, std::io::Error>> {

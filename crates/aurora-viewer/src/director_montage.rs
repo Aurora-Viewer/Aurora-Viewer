@@ -73,6 +73,16 @@ impl MontagePlayer {
         })
     }
 
+    /// The region positions are relative to changed (`Track::shift`): the
+    /// shots still to play and the track being edited move like the one in
+    /// the Director's place.
+    pub fn shift(&mut self, delta: glam::Vec3) {
+        for (_, track) in &mut self.shots {
+            track.shift(delta);
+        }
+        self.kept.track.shift(delta);
+    }
+
     /// The shot playing: its place among those that play, and its name.
     pub fn current(&self) -> (usize, &str) {
         (self.current, self.shots[self.current].0.as_str())

@@ -4343,6 +4343,7 @@ impl App {
 
     fn back_to_login(&mut self, error: Option<String>) {
         self.vf_end_session();
+        self.director.session_ended();
         self.attention.title.set_account(None);
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
@@ -12880,7 +12881,6 @@ impl App {
         if shift != Vec3::ZERO {
             self.camera.shift(shift);
             self.capture_360.shift(shift);
-            self.director.d.track.shift(shift);
             self.director.extra.shift(shift);
             if let Some(session) = &mut self.studio_photo_session {
                 session.camera.shift(shift);
@@ -12894,6 +12894,8 @@ impl App {
                 gfx.renderer.shift_world(shift);
             }
         }
+        // (a teleport too, which moves nothing above)
+        self.director.follow_region(self.world.main_origin());
         self.world.poll_inventory_cache();
         let receipts = std::mem::take(&mut self.world.received_items.receipts);
         let deliveries = self.inventory_ui.update_received(&mut self.world.inventory, receipts);
