@@ -1386,12 +1386,13 @@ fn the_field_scrolls_the_transcript_and_a_draft_keeps_home() {
             }
             h.open(conversation);
             h.settle();
-            // where the newest line is painted, if it is
+            // where the line before the newest is painted, if it is: the newest
+            // one is also in the conversation list's preview
             let newest = |h: &H| {
                 h.texts
                     .iter()
                     .rev()
-                    .find(|t| t.source == "paging line 80")
+                    .find(|t| t.source == "paging line 79")
                     .map_or(f32::INFINITY, |t| t.rect.top())
             };
             let end = newest(&h);
