@@ -4,9 +4,6 @@ mod storage;
 
 pub(crate) use storage::{STORE_ENTRY, Scope};
 
-pub(crate) fn flush(limit: std::time::Duration) {
-    storage::flush(limit);
-}
 use storage::{List, Outcome, Revision};
 
 use super::{
@@ -201,6 +198,38 @@ impl History {
         let destination = scope.clone();
         let work = storage::write_background(ctx, move || task(&destination));
         self.writes.push((scope, target, work));
+    }
+
+    /// Whether a clear is queued or running: at exit it outranks ordinary
+    /// appends, because the user explicitly asked for those revisions to
+    /// be gone (see `finish_writes`).
+    pub(super) fn has_pending_clear(&self) -> bool {
+        self.writes.iter().any(|(_, target, _)| target.is_none())
+    }
+
+    /// The exit drain: wait for the writer queue, then collect every
+    /// queued write's outcome — shutdown runs no later `poll`, so a
+    /// failure here would otherwise pass unnoticed. True only when the
+    /// queue drained and nothing failed.
+    pub(super) fn finish_writes(&mut self, limit: Duration) -> bool {
+        let drained = storage::flush(limit);
+        let mut failed = 0;
+        self.writes.retain(|(_, _, rx)| match rx.try_recv() {
+            Ok(Ok(())) => false,
+            Ok(Err(_)) => {
+                failed += 1;
+                false
+            }
+            Err(TryRecvError::Empty) => true,
+            Err(_) => {
+                failed += 1;
+                false
+            }
+        });
+        if failed > 0 {
+            log::warn!("script history: {failed} queued write(s) failed at exit");
+        }
+        drained && failed == 0
     }
 
     fn poll(&mut self, ctx: &Context) {

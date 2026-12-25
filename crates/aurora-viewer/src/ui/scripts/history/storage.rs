@@ -493,19 +493,22 @@ pub(super) fn write_background(
     rx
 }
 
-pub(super) fn flush(limit: Duration) {
-    let Some(worker) = write_worker() else { return };
+/// Wait until every queued write has run (the sentinel rides the same
+/// queue behind them): true when the queue drained within the limit.
+pub(super) fn flush(limit: Duration) -> bool {
+    let Some(worker) = write_worker() else { return true };
     let (tx, rx) = crossbeam_channel::bounded(1);
     let started = Instant::now();
-    if worker
+    let drained = worker
         .send(Box::new(move || {
             let _ = tx.send(());
         }))
-        .is_err()
-        || rx.recv_timeout(limit.saturating_sub(started.elapsed())).is_err()
-    {
+        .is_ok()
+        && rx.recv_timeout(limit.saturating_sub(started.elapsed())).is_ok();
+    if !drained {
         log::warn!("script history: still writing at exit");
     }
+    drained
 }
 pub(super) fn background<T: Send + 'static>(
     ctx: &egui::Context,

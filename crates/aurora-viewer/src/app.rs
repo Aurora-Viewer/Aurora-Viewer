@@ -8803,7 +8803,14 @@ impl App {
         self.script_editors.back_up_before_exit();
         self.editor_sync.stop();
         crate::ui::scripts::backup::flush(Duration::from_secs(2));
-        crate::ui::scripts::flush_history(Duration::from_secs(5));
+        // A confirmed clear still queued outranks ordinary appends at
+        // exit: drain it with a generous bound rather than abandon it.
+        let history_limit = if self.script_editors.history_clear_pending() {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(5)
+        };
+        self.script_editors.flush_history_before_exit(history_limit);
         // the conversation log as it is now (LLConversationLog::cache), then
         // the last lines of the conversations reach their files
         self.world.chat_log.settle(Duration::from_secs(2));

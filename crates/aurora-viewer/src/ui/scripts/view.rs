@@ -1136,6 +1136,7 @@ mod tests {
                     compile: aurora_net::scripts::CompileTarget::Mono,
                     experience: None,
                     running: false,
+                    clear_epoch: None,
                 });
             }
             assert!(e.running.is_none());
