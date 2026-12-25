@@ -713,7 +713,7 @@ rate.
 | `AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel][:open][:menu][:replace][:folded][:favorites][:tab=…][:search=…][:set=…]` | The photo's looks stacked (Legacy, Aurora, a LUT or a creator's LUT), the last one's strength and settings, the before / after line, the filter panel and its cards' states |
 | `AURORA_DEMO_WORLD_LOOK=<look>[+<look>…][:window]` | The world filters switched on with those looks, on the whole 3D view outside the photo mode, and their window (see Details) |
 | `AURORA_DEMO_CONTROLS=camera\|roll\|movement\|compact\|compact-move\|compact-close\|compact-move-back\|movement-compact\|classic\|classic-compact\|views\|classic-views\|position\|classic-position\|free\|free-compact` | The Controls window open on a tab, the Legacy Viewer's two windows, a view saved and given back, the camera position window, or driving the photo window's free camera |
-| `AURORA_DEMO_CAMERA_PRESETS=save\|apply\|object\|pick[-…]` | The viewfinder's camera presets: saved on the avatar, a place and an object, applied, or the object chosen in the scene |
+| `AURORA_DEMO_CAMERA_PRESETS=save\|apply\|object\|avatar\|pick[-…]` | The viewfinder's camera presets: saved on the avatar, a place and an object, applied, or the object chosen in the scene |
 
 `AURORA_DEMO_RENDER_TEXTURE`: with demo mode and `AURORA_CAPTURE`, the capture
 frame draws the full world into a caller-owned GPU texture instead of acquiring
@@ -1366,7 +1366,14 @@ every part); the log gives `camera preset saved: …` with the parts kept and
 the camera's position. `apply` turns the camera away at 620 and applies
 "Plaza" at 660: the log gives the camera at 700 at the position it was saved
 at, and a capture from frame 720 shows the first view again (capture at 640
-for the view turned away). `object` applies "Bench" instead. `pick` chooses
+for the view turned away). `object` applies "Bench" instead. `save-avatar`
+moves the camera to the avatar's side at 605, where "Close up" is then saved,
+resets it at 620 and applies "Close up" at 660. With
+`AURORA_DEMO_CAMERA=sit-stay` or `scripted-sit-stay` (a seat with a camera
+of its own, #6937), the log gives the seat's camera at 655 and the saved
+position at 700. By hand on that seat: the preset stays while you drive or
+turn, the Front, Side and Rear buttons show their view the same way, and
+Escape gives the seat's camera back. `pick` chooses
 the anchor object in the scene: the panel on Object, the pointer at the
 middle of the window, 70 % down, from 630 and a click there at 640 (the log
 gives `camera preset: anchor object <id>`); capture at 636 for the choosing
