@@ -152,6 +152,108 @@ fn translate_arrow_bounds(cam: &Cam, f: &Frame, len: f32) -> Option<egui::Rect> 
     Some(bounds.expand(10.0 * f.size))
 }
 
+fn vr_arrow_length(dist: f32, size: f32) -> f32 {
+    (dist * 0.14 * size).clamp(0.20, 4.0)
+}
+
+fn vr_ring_radius(dist: f32, size: f32) -> f32 {
+    (dist * 0.16 * size).clamp(0.22, 4.5)
+}
+
+fn vr_scale_cube_half(dist: f32, size: f32) -> f32 {
+    (dist * 0.018 * size).clamp(0.022, 0.28)
+}
+
+/// Closest point between ray `(o, d)` (`d` unit) and segment `(a, b)`.
+/// Returns `(ray_t, seg_u, distance)` when the hit is in front of the ray (`ray_t > 0.05`).
+fn ray_segment_closest(o: Vec3, d: Vec3, a: Vec3, b: Vec3) -> Option<(f32, f32, f32)> {
+    let ab = b - a;
+    let ab_len2 = ab.length_squared();
+    if ab_len2 < 1e-10 {
+        let t = (a - o).dot(d);
+        return (t > 0.05).then(|| (t, 0.0, (o + d * t).distance(a)));
+    }
+    let ao = a - o;
+    let b_dot = d.dot(ab);
+    let denom = ab_len2 - b_dot * b_dot;
+    let mut u = if denom.abs() > 1e-8 {
+        (ao.dot(d) * b_dot - ao.dot(ab)) / denom
+    } else {
+        0.0
+    };
+    u = u.clamp(0.0, 1.0);
+    let seg_p = a + ab * u;
+    let t = (seg_p - o).dot(d);
+    if t <= 0.05 {
+        return None;
+    }
+    Some((t, u, (o + d * t).distance(seg_p)))
+}
+
+/// Signed parameter along `(line_p, line_dir)` (`line_dir` unit) closest to ray `(o, d)`.
+fn ray_line_closest_t(o: Vec3, d: Vec3, line_p: Vec3, line_dir: Vec3) -> Option<f32> {
+    let u = line_dir.try_normalize()?;
+    let w = line_p - o;
+    let b = d.dot(u);
+    let denom = 1.0 - b * b;
+    if denom.abs() < 1e-6 {
+        return None;
+    }
+    let t = (w.dot(d) * b - w.dot(u)) / denom;
+    t.is_finite().then_some(t)
+}
+
+fn push_vr_tri(verts: &mut Vec<aurora_render::VrWorldVert>, a: Vec3, b: Vec3, c: Vec3, color: [f32; 4]) {
+    verts.push(aurora_render::VrWorldVert { pos: a.to_array(), color });
+    verts.push(aurora_render::VrWorldVert { pos: b.to_array(), color });
+    verts.push(aurora_render::VrWorldVert { pos: c.to_array(), color });
+}
+
+fn push_vr_line(verts: &mut Vec<aurora_render::VrWorldVert>, eye: Vec3, a: Vec3, b: Vec3, half_w: f32, color: [f32; 4]) {
+    let Some(dir) = (b - a).try_normalize() else {
+        return;
+    };
+    let to_eye = (eye - (a + b) * 0.5).normalize_or(Vec3::Z);
+    let side = dir.cross(to_eye).try_normalize().unwrap_or_else(|| dir.any_orthonormal_vector()) * half_w;
+    push_vr_tri(verts, a - side, a + side, b + side, color);
+    push_vr_tri(verts, a - side, b + side, b - side, color);
+}
+
+fn push_vr_cone(verts: &mut Vec<aurora_render::VrWorldVert>, base: Vec3, dir: Vec3, r: f32, h: f32, color: [f32; 4]) {
+    const SIDES: usize = 12;
+    let d = dir.normalize_or(Vec3::X);
+    let u = d.any_orthonormal_vector();
+    let v = d.cross(u);
+    let apex = base + d * h;
+    for i in 0..SIDES {
+        let a0 = i as f32 / SIDES as f32 * std::f32::consts::TAU;
+        let a1 = (i + 1) as f32 / SIDES as f32 * std::f32::consts::TAU;
+        let p0 = base + (u * a0.cos() + v * a0.sin()) * r;
+        let p1 = base + (u * a1.cos() + v * a1.sin()) * r;
+        push_vr_tri(verts, p0, p1, apex, color);
+        push_vr_tri(verts, p1, p0, base, color);
+    }
+}
+
+fn push_vr_cube(verts: &mut Vec<aurora_render::VrWorldVert>, center: Vec3, rot: Quat, half: Vec3, color: [f32; 4]) {
+    let c = |x: f32, y: f32, z: f32| center + rot * (half * Vec3::new(x, y, z));
+    for axis in 0..3 {
+        for s in [-1.0f32, 1.0] {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let corner = |a: f32, b: f32| {
+                let mut p = Vec3::ZERO;
+                p[axis] = s;
+                p[u] = a;
+                p[v] = b;
+                c(p.x, p.y, p.z)
+            };
+            let (p0, p1, p2, p3) = (corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0));
+            push_vr_tri(verts, p0, p1, p2, color);
+            push_vr_tri(verts, p0, p2, p3, color);
+        }
+    }
+}
+
 /// Shared painted/picked plane quads, in interface points. A 3D offset
 /// alone cannot prevent a projected overlap with another axis. Push the
 /// whole quad outside the arrows' screen envelope, retaining its planar
@@ -747,6 +849,692 @@ impl Manip {
         if d.te_due {
             self.te_dirty.extend(d.textures.iter().map(|t| t.idx));
         }
+    }
+
+    // ---- VR 3D world-space gizmo picking, dragging & stereo mesh generation
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn vr_pick_ray(
+        &self,
+        world: &World,
+        s: &BuildSettings,
+        sel: &[ObjKey],
+        linked: bool,
+        mode: EditMode,
+        eye: Vec3,
+        ray: (Vec3, Vec3),
+        now: Instant,
+    ) -> Option<(Part, f32)> {
+        if !mode.is_manip() || !can_transform_selection(world, sel, linked, mode) {
+            return None;
+        }
+        let dir = ray.1.try_normalize()?;
+        let o = ray.0;
+        let f = frame(world, s, sel, linked, now, self.grid_ref.as_ref())?;
+        if s.select_limit().is_some_and(|max| f.pivot.distance(eye) > max + 64.0) {
+            return None;
+        }
+        let dist_eye = f.pivot.distance(eye).max(0.5);
+        let g = f.grid.rotation;
+        match mode {
+            EditMode::Move => {
+                let len = vr_arrow_length(dist_eye, f.size);
+                let hit_r = (len * 0.11).max(0.04);
+                let mut best: Option<(f32, f32, Part)> = None;
+                for i in 0..3 {
+                    let a = g * unit(i);
+                    let s0 = f.pivot + a * (len * 0.14);
+                    let s1 = f.pivot + a * (len * 1.12);
+                    if let Some((t, _, d)) = ray_segment_closest(o, dir, s0, s1)
+                        && d <= hit_r
+                        && best.is_none_or(|(bd, bt, _)| (d, t) < (bd, bt))
+                    {
+                        best = Some((d, t, Part::Arrow(i)));
+                    }
+                }
+                if let Some((_, t, part)) = best {
+                    return Some((part, t));
+                }
+                let signs = (g.inverse() * (eye - f.pivot)).signum();
+                let mut best_plane: Option<(f32, Part)> = None;
+                for i in 0..3 {
+                    let n = g * unit(i);
+                    if let Some(hit) = ray_plane(o, dir, f.pivot, n) {
+                        let t = (hit - o).dot(dir);
+                        if t <= 0.05 {
+                            continue;
+                        }
+                        let (u, v) = ((i + 1) % 3, (i + 2) % 3);
+                        let rel = g.inverse() * (hit - f.pivot);
+                        let su = if signs[u] == 0.0 { 1.0 } else { signs[u] };
+                        let sv = if signs[v] == 0.0 { 1.0 } else { signs[v] };
+                        let lo = len * 0.22;
+                        let hi = len * 0.50;
+                        let pu = rel[u] * su;
+                        let pv = rel[v] * sv;
+                        if (lo..=hi).contains(&pu) && (lo..=hi).contains(&pv) && best_plane.is_none_or(|(bt, _)| t < bt) {
+                            best_plane = Some((t, Part::Plane(i)));
+                        }
+                    }
+                }
+                best_plane.map(|(t, p)| (p, t))
+            }
+            EditMode::Rotate => {
+                let r = vr_ring_radius(dist_eye, f.size);
+                let hit_r = (r * 0.11).max(0.045);
+                let mut best: Option<(f32, f32, Part)> = None;
+                const N: usize = 48;
+                for i in 0..3 {
+                    let a = g * unit(i);
+                    let u = a.any_orthonormal_vector();
+                    let v = a.cross(u);
+                    for k in 0..N {
+                        let t0 = k as f32 / N as f32 * std::f32::consts::TAU;
+                        let t1 = (k + 1) as f32 / N as f32 * std::f32::consts::TAU;
+                        let q0 = f.pivot + (u * t0.cos() + v * t0.sin()) * r;
+                        let q1 = f.pivot + (u * t1.cos() + v * t1.sin()) * r;
+                        if let Some((t, _, d)) = ray_segment_closest(o, dir, q0, q1)
+                            && d <= hit_r
+                            && best.is_none_or(|(bd, bt, _)| (d, t) < (bd, bt))
+                        {
+                            best = Some((d, t, Part::Ring(i)));
+                        }
+                    }
+                }
+                best.map(|(_, t, p)| (p, t))
+            }
+            EditMode::Stretch => {
+                let cube_half = vr_scale_cube_half(dist_eye, f.size);
+                let hit_r = (cube_half * 2.2).max(0.055);
+                let b = &f.bounds;
+                let mut best: Option<(f32, f32, Part)> = None;
+                let mut consider = |part: Part| {
+                    let p = handle_pos(b, part);
+                    let t = (p - o).dot(dir);
+                    if t <= 0.05 {
+                        return;
+                    }
+                    let d = (o + dir * t).distance(p);
+                    if d <= hit_r && best.is_none_or(|(bd, bt, _)| (d, t) < (bd, bt)) {
+                        best = Some((d, t, part));
+                    }
+                };
+                for c in 0..8u8 {
+                    consider(Part::Corner(c));
+                }
+                if f.prims == 1 {
+                    for i in 0..3 {
+                        consider(Part::Face(i, true));
+                        consider(Part::Face(i, false));
+                    }
+                }
+                best.map(|(_, t, p)| (p, t))
+            }
+            EditMode::Face | EditMode::Align => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn vr_try_grab_ray(
+        &mut self,
+        world: &mut World,
+        s: &BuildSettings,
+        cam: &Cam,
+        sel: &[ObjKey],
+        linked: bool,
+        mode: EditMode,
+        eye: Vec3,
+        ray: (Vec3, Vec3),
+        now: Instant,
+    ) -> bool {
+        let Some(dir) = ray.1.try_normalize() else {
+            return false;
+        };
+        let o = ray.0;
+        let Some((part, _)) = self.vr_pick_ray(world, s, sel, linked, mode, eye, (o, dir), now) else {
+            return false;
+        };
+        let Some(f) = frame(world, s, sel, linked, now, self.grid_ref.as_ref()) else {
+            return false;
+        };
+        let movers = save_movers(world, sel, linked, mode, now);
+        if movers.is_empty() {
+            return false;
+        }
+        let textures = if mode == EditMode::Stretch {
+            save_textures(world, &movers)
+        } else {
+            Vec::new()
+        };
+        let dist_eye = f.pivot.distance(eye).max(0.5);
+        let mut d = Drag {
+            part,
+            mode,
+            movers,
+            bounds: f.bounds,
+            pivot: f.pivot,
+            grid: f.grid,
+            start_cursor: (0.0, 0.0),
+            camera: *cam,
+            edge_pan: Default::default(),
+            edge_pan_blocked: true,
+            started: true,
+            linked,
+            copy_refused: None,
+            limits: world.prim_limits(),
+            axis: Vec3::X,
+            normal: Vec3::Z,
+            start_hit_offset: Vec3::ZERO,
+            snap_axis: Vec3::Y,
+            snap_offset: 0.0,
+            in_snap: false,
+            delta: Vec3::ZERO,
+            moving: super::highlighted_of(world, sel, linked).into_iter().map(|(i, _)| i).collect(),
+            snap_targets: None,
+            snap_guides: Vec::new(),
+            snap_box: None,
+            radius: vr_ring_radius(dist_eye, f.size),
+            down_vec: Vec3::X,
+            edge_on: false,
+            rotation: Quat::IDENTITY,
+            obj_axis: Vec3::X,
+            factor: Vec3::ONE,
+            anchor: f.pivot,
+            last_send: None,
+            changed: false,
+            textures,
+            stretch_textures: s.scale_stretch_textures,
+            te_due: false,
+            scale_line: None,
+        };
+        let g = f.grid.rotation;
+        match part {
+            Part::Arrow(i) => {
+                d.axis = g * unit(i);
+                let to_eye = eye - f.pivot;
+                d.normal = d
+                    .axis
+                    .cross(to_eye)
+                    .cross(d.axis)
+                    .try_normalize()
+                    .unwrap_or_else(|| d.axis.any_orthonormal_vector());
+                let Some(h) = ray_plane(o - f.pivot, dir, Vec3::ZERO, d.normal) else {
+                    return false;
+                };
+                d.start_hit_offset = h;
+            }
+            Part::Plane(i) => {
+                d.normal = g * unit(i);
+                let Some(h) = ray_plane(o - f.pivot, dir, Vec3::ZERO, d.normal) else {
+                    return false;
+                };
+                d.start_hit_offset = h;
+            }
+            Part::Ring(i) => {
+                d.axis = g * unit(i);
+                if let Some(q) = ray_plane(o, dir, f.pivot, d.axis) {
+                    d.edge_on = false;
+                    let v = (q - f.pivot).try_normalize().unwrap_or_else(|| d.axis.any_orthonormal_vector());
+                    d.down_vec = (v - d.axis * v.dot(d.axis)).normalize_or(d.axis.any_orthonormal_vector());
+                } else {
+                    // Edge-on ring: project controller ray onto a view-facing plane through the pivot.
+                    d.edge_on = true;
+                    let view_n = (eye - f.pivot).try_normalize().unwrap_or(-dir);
+                    d.normal = (view_n - d.axis * view_n.dot(d.axis))
+                        .try_normalize()
+                        .unwrap_or_else(|| d.axis.any_orthonormal_vector());
+                    let Some(h) = ray_plane(o - f.pivot, dir, Vec3::ZERO, d.normal) else {
+                        return false;
+                    };
+                    d.start_hit_offset = h;
+                }
+            }
+            Part::Corner(c) => {
+                let b = &f.bounds;
+                let handle = handle_pos(b, Part::Corner(c));
+                let opposite = b.center + b.rotation * (b.half * -corner_signs(c));
+                d.anchor = if s.scale_uniform { b.center } else { opposite };
+                let offset = handle - d.anchor;
+                let sdir = offset.normalize_or(Vec3::X);
+                d.start_hit_offset = offset;
+                d.snap_offset = ray_line_closest_t(o, dir, d.anchor, sdir).unwrap_or(offset.length()).max(0.01);
+            }
+            Part::Face(i, pos) => {
+                let b = &f.bounds;
+                let sgn = if pos { 1.0 } else { -1.0 };
+                let handle = handle_pos(b, Part::Face(i, pos));
+                d.anchor = if s.scale_uniform {
+                    b.center
+                } else {
+                    b.center - b.rotation * unit(i) * b.half[i] * sgn
+                };
+                let offset = handle - d.anchor;
+                let sdir = offset.normalize_or(b.rotation * unit(i) * sgn);
+                d.start_hit_offset = offset;
+                d.snap_offset = ray_line_closest_t(o, dir, d.anchor, sdir).unwrap_or(offset.length()).max(0.01);
+            }
+            Part::Free | Part::Roll => return false,
+        }
+        self.drag = Some(d);
+        self.hover = Some(part);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn vr_update_ray(
+        &mut self,
+        world: &mut World,
+        scene: Option<&Scene>,
+        s: &BuildSettings,
+        cam: &Cam,
+        sel: &[ObjKey],
+        linked: bool,
+        mode: EditMode,
+        eye: Vec3,
+        ray: (Vec3, Vec3),
+        over_ui: bool,
+        now: Instant,
+        out: &mut Vec<BuildCmd>,
+    ) -> Option<f32> {
+        let dir = ray.1.try_normalize()?;
+        let o = ray.0;
+        if let Some(mut d) = self.drag.take() {
+            if !d.movers.iter().all(|m| super::can_transform(world, m.idx, d.linked, d.mode)) {
+                self.hover = None;
+                return None;
+            }
+            let mut lock_point = d.pivot + d.delta;
+            match d.part {
+                Part::Arrow(i) => {
+                    if let Some(hit) = ray_plane(o - d.pivot, dir, Vec3::ZERO, d.normal) {
+                        let rel = hit - d.start_hit_offset;
+                        if s.drag_limit().is_none_or(|max| rel.length() <= max) {
+                            let mut mag = rel.dot(d.axis);
+                            d.in_snap = false;
+                            let prev = d.delta;
+                            let axis = d.axis;
+                            if let Some(delta) =
+                                snap_to_objects(&mut d, world, scene, s, cam, Constraint::Axis(axis), prev, axis * mag, now)
+                            {
+                                mag = delta.dot(axis);
+                            } else if s.snap && d.grid.scale[i] > 1e-4 {
+                                let step = d.grid.scale[i];
+                                let coord = (d.pivot - d.grid.origin).dot(d.axis) + mag;
+                                mag = round_to(coord, step) - (d.pivot - d.grid.origin).dot(d.axis);
+                                d.in_snap = true;
+                            }
+                            d.delta = d.axis * mag;
+                            d.changed = true;
+                        }
+                    }
+                    lock_point = d.pivot + d.delta;
+                }
+                Part::Plane(i) => {
+                    if let Some(hit) = ray_plane(o - d.pivot, dir, Vec3::ZERO, d.normal) {
+                        let mut rel = hit - d.start_hit_offset;
+                        if s.drag_limit().is_none_or(|max| rel.length() <= max) {
+                            d.in_snap = false;
+                            let prev = d.delta;
+                            let normal = d.normal;
+                            if let Some(delta) = snap_to_objects(&mut d, world, scene, s, cam, Constraint::Plane(normal), prev, rel, now) {
+                                rel = delta;
+                            } else if s.snap {
+                                let gi = d.grid.rotation.inverse();
+                                let mut local = gi * (d.pivot + rel - d.grid.origin);
+                                for k in 0..3 {
+                                    if k != i && d.grid.scale[k] > 1e-4 {
+                                        local[k] = round_to(local[k], d.grid.scale[k]);
+                                    }
+                                }
+                                rel = d.grid.rotation * local + d.grid.origin - d.pivot;
+                                d.in_snap = true;
+                            }
+                            d.delta = rel;
+                            d.changed = true;
+                        }
+                    }
+                    lock_point = d.pivot + d.delta;
+                }
+                Part::Ring(_) => {
+                    let a = d.axis;
+                    if d.edge_on {
+                        if let Some(hit) = ray_plane(o - d.pivot, dir, Vec3::ZERO, d.normal) {
+                            let tangent = a.cross(d.normal).normalize_or_zero();
+                            if tangent.length_squared() > 0.5 {
+                                let along = (hit - d.start_hit_offset).dot(tangent);
+                                let mut ang = along / d.radius.max(0.05);
+                                let step = s.rotation_step.max(0.01).to_radians();
+                                if s.snap {
+                                    ang = (ang / step).round() * step;
+                                }
+                                d.rotation = Quat::from_axis_angle(a, ang);
+                                d.changed = true;
+                            }
+                        }
+                    } else if let Some(q) = ray_plane(o, dir, d.pivot, a).or_else(|| ray_plane(o, -dir, d.pivot, a)) {
+                        let v = (q - d.pivot - a * (q - d.pivot).dot(a)).normalize_or_zero();
+                        if v.length_squared() > 0.5 {
+                            let mut ang = d.down_vec.cross(v).dot(a).atan2(d.down_vec.dot(v));
+                            let step = s.rotation_step.max(0.01).to_radians();
+                            if s.snap {
+                                ang = (ang / step).round() * step;
+                            }
+                            d.rotation = Quat::from_axis_angle(a, ang);
+                            d.changed = true;
+                        }
+                    }
+                    lock_point = d.pivot;
+                }
+                Part::Corner(_) => {
+                    let sdir = d.start_hit_offset.normalize_or(Vec3::X);
+                    if let Some(t_now) = ray_line_closest_t(o, dir, d.anchor, sdir) {
+                        let raw_f = (t_now / d.snap_offset.max(0.01)).clamp(0.01, 100.0);
+                        d.in_snap = false;
+                        if d.changed || (raw_f - 1.0).abs() > 1e-3 {
+                            let mut f = raw_f;
+                            if s.snap {
+                                let unit = s.grid_resolution.max(0.001) / s.max_subdivision();
+                                let b = d.bounds;
+                                let k = if b.half.x >= b.half.y && b.half.x >= b.half.z {
+                                    0
+                                } else if b.half.y >= b.half.z {
+                                    1
+                                } else {
+                                    2
+                                };
+                                let size = 2.0 * b.half[k] * f;
+                                let snapped = round_to(size, unit).max(unit);
+                                f = snapped / (2.0 * b.half[k]).max(1e-6);
+                                d.in_snap = true;
+                            }
+                            let (mut lo, mut hi) = (0.0f32, f32::MAX);
+                            for m in &d.movers {
+                                let mn = m.scale.min_element().max(1e-6);
+                                let mx = m.scale.max_element().max(1e-6);
+                                lo = lo.max(d.limits.min / mn);
+                                hi = hi.min(d.limits.max / mx);
+                            }
+                            f = f.clamp(lo, hi.max(lo));
+                            d.factor = Vec3::splat(f);
+                            d.changed = true;
+                            lock_point = d.anchor + sdir * (d.snap_offset.max(0.01) * f).max(0.01);
+                        } else {
+                            d.factor = Vec3::ONE;
+                            lock_point = d.anchor + sdir * d.snap_offset.max(0.01);
+                        }
+                    }
+                }
+                Part::Face(i, _) => {
+                    let sdir = d.start_hit_offset.normalize_or(d.bounds.rotation * unit(i));
+                    if let Some(t_now) = ray_line_closest_t(o, dir, d.anchor, sdir) {
+                        let size = (2.0 * d.bounds.half[i]).max(1e-6);
+                        let raw_f = (t_now / d.snap_offset.max(0.01)).clamp(0.01, 100.0);
+                        d.in_snap = false;
+                        if d.changed || (raw_f - 1.0).abs() > 1e-3 {
+                            let mut new_size = size * raw_f;
+                            if s.snap {
+                                let unit = s.grid_resolution.max(0.001) / s.max_subdivision();
+                                new_size = round_to(new_size, unit).max(unit);
+                                d.in_snap = true;
+                            }
+                            new_size = d.limits.clamp(new_size);
+                            let f = new_size / size;
+                            let mut fac = Vec3::ONE;
+                            fac[i] = f;
+                            d.factor = fac;
+                            d.changed = true;
+                            lock_point = d.anchor + sdir * (d.snap_offset.max(0.01) * f).max(0.01);
+                        } else {
+                            d.factor = Vec3::ONE;
+                            lock_point = d.anchor + sdir * d.snap_offset.max(0.01);
+                        }
+                    }
+                }
+                Part::Free | Part::Roll => {}
+            }
+            if d.changed {
+                let targets: Vec<(Vec3, Quat, Vec3)> = d
+                    .movers
+                    .iter()
+                    .map(|m| match d.mode {
+                        EditMode::Move | EditMode::Face | EditMode::Align => (m.pos + d.delta, m.rot, m.scale),
+                        EditMode::Rotate => (d.pivot + d.rotation * (m.pos - d.pivot), (d.rotation * m.rot).normalize(), m.scale),
+                        EditMode::Stretch => scale_target(&d, m),
+                    })
+                    .collect();
+                let targets = if d.mode == EditMode::Move {
+                    clamp_world_moves(world, &d.movers, targets)
+                } else {
+                    targets
+                };
+                apply(world, &d, &targets);
+                if d.mode == EditMode::Stretch && adjust_textures(world, &d.textures, d.stretch_textures) {
+                    d.te_due = true;
+                }
+                if d.mode == EditMode::Stretch
+                    && !d.linked
+                    && d.last_send
+                        .is_none_or(|t| now.duration_since(t).as_secs_f32() >= SCALE_UPDATE_DELAY)
+                {
+                    d.last_send = Some(now);
+                    send_updates(world, &d, d.linked, out);
+                }
+            }
+            let dist = (lock_point - o).dot(dir);
+            self.animate(Some(d.part));
+            self.drag = Some(d);
+            return (dist.is_finite() && dist > 0.05).then_some(dist);
+        }
+
+        if over_ui {
+            self.hover = None;
+            self.animate(None);
+            return None;
+        }
+        let hit = self.vr_pick_ray(world, s, sel, linked, mode, eye, (o, dir), now);
+        self.hover = hit.map(|(p, _)| p);
+        self.animate(self.hover);
+        hit.map(|(_, t)| t)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn vr_build_overlay_verts(
+        &self,
+        world: &World,
+        s: &BuildSettings,
+        pal: &crate::theme::Palette,
+        sel: &[ObjKey],
+        linked: bool,
+        mode: EditMode,
+        eye: Vec3,
+        now: Instant,
+    ) -> Vec<aurora_render::VrWorldVert> {
+        let drag = self.drag.as_ref().filter(|d| d.started);
+        let eff_mode = drag.map_or(mode, |d| d.mode);
+        if !eff_mode.is_manip() || !can_transform_selection(world, sel, linked, eff_mode) {
+            return Vec::new();
+        }
+        let Some(mut f) = frame(world, s, sel, linked, now, self.grid_ref.as_ref()) else {
+            return Vec::new();
+        };
+        if s.select_limit().is_some_and(|max| f.pivot.distance(eye) > max + 64.0) {
+            return Vec::new();
+        }
+        if let Some(d) = drag {
+            f.grid = d.grid;
+        }
+        let active = drag.map(|d| d.part);
+        let dist_eye = f.pivot.distance(eye).max(0.5);
+        let g = f.grid.rotation;
+        let piv = f.pivot;
+        let mut verts = Vec::with_capacity(1024);
+
+        let to_rgba = |c: egui::Color32, alpha_mul: f32| -> [f32; 4] {
+            let [r, gr, b, a] = c.to_srgba_unmultiplied();
+            [
+                r as f32 / 255.0,
+                gr as f32 / 255.0,
+                b as f32 / 255.0,
+                (a as f32 / 255.0 * alpha_mul).clamp(0.0, 1.0),
+            ]
+        };
+
+        match eff_mode {
+            EditMode::Move => {
+                let len = vr_arrow_length(dist_eye, f.size);
+                let shaft_r = (len * 0.014).max(0.004);
+                let head_h = len * 0.24;
+                let head_r = (len * 0.055).max(0.016);
+                let signs = (g.inverse() * (eye - piv)).signum();
+
+                for i in 0..3 {
+                    if active.is_some() && active != Some(Part::Plane(i)) {
+                        continue;
+                    }
+                    let hl = self.hover == Some(Part::Plane(i)) || active == Some(Part::Plane(i));
+                    let (u, v) = ((i + 1) % 3, (i + 2) % 3);
+                    let su = if signs[u] == 0.0 { 1.0 } else { signs[u] };
+                    let sv = if signs[v] == 0.0 { 1.0 } else { signs[v] };
+                    let au = g * unit(u) * su;
+                    let av = g * unit(v) * sv;
+                    let lo = len * 0.22;
+                    let hi = len * 0.50;
+                    let q0 = piv + au * lo + av * lo;
+                    let q1 = piv + au * hi + av * lo;
+                    let q2 = piv + au * hi + av * hi;
+                    let q3 = piv + au * lo + av * hi;
+                    let c0 = if hl {
+                        to_rgba(pal.violet_light, 0.72)
+                    } else {
+                        to_rgba(axis_color(pal, u), 0.45)
+                    };
+                    let c1 = if hl {
+                        to_rgba(pal.violet_light, 0.72)
+                    } else {
+                        to_rgba(axis_color(pal, v), 0.45)
+                    };
+                    push_vr_tri(&mut verts, q0, q1, q2, c0);
+                    push_vr_tri(&mut verts, q0, q2, q3, c1);
+                }
+
+                for i in 0..3 {
+                    let hl = active == Some(Part::Arrow(i)) || self.hover == Some(Part::Arrow(i));
+                    if active.is_some() && !hl {
+                        continue;
+                    }
+                    let a = g * unit(i);
+                    let sc = self.arrow_scale[i].max(1.0) * if hl { 1.15 } else { 1.0 };
+                    let color = if hl {
+                        to_rgba(pal.violet_light, 0.98)
+                    } else {
+                        to_rgba(axis_color(pal, i), 0.95)
+                    };
+                    let tip_base = piv + a * (len - head_h * 0.4 * sc);
+                    push_vr_line(&mut verts, eye, piv, tip_base, shaft_r * sc, color);
+                    push_vr_cone(&mut verts, tip_base, a, head_r * sc, head_h * sc, color);
+                }
+                if active.is_none() {
+                    push_vr_cube(
+                        &mut verts,
+                        piv,
+                        g,
+                        Vec3::splat((len * 0.045).max(0.012)),
+                        to_rgba(pal.violet_light, 0.95),
+                    );
+                }
+            }
+            EditMode::Rotate => {
+                let r = vr_ring_radius(dist_eye, f.size);
+                const N: usize = 48;
+                for i in 0..3 {
+                    let hl = active == Some(Part::Ring(i)) || self.hover == Some(Part::Ring(i));
+                    if active.is_some() && !hl {
+                        continue;
+                    }
+                    let a = g * unit(i);
+                    let u = a.any_orthonormal_vector();
+                    let v = a.cross(u);
+                    let thick = (r * if hl { 0.030 } else { 0.018 }).max(0.005);
+                    let color = if hl {
+                        to_rgba(pal.violet_light, 0.98)
+                    } else {
+                        to_rgba(axis_color(pal, i), 0.90)
+                    };
+                    for k in 0..N {
+                        let t0 = k as f32 / N as f32 * std::f32::consts::TAU;
+                        let t1 = (k + 1) as f32 / N as f32 * std::f32::consts::TAU;
+                        let q0 = piv + (u * t0.cos() + v * t0.sin()) * r;
+                        let q1 = piv + (u * t1.cos() + v * t1.sin()) * r;
+                        push_vr_line(&mut verts, eye, q0, q1, thick, color);
+                    }
+                }
+            }
+            EditMode::Stretch => {
+                let b = &f.bounds;
+                let corner = |sg: Vec3| b.center + b.rotation * (b.half * sg);
+                let edge_r = (dist_eye * 0.004).max(0.003);
+                let edge_c = to_rgba(pal.violet_light, 0.72);
+                for c in 0..8u8 {
+                    for bit in [1u8, 2, 4] {
+                        if c & bit == 0 {
+                            push_vr_line(
+                                &mut verts,
+                                eye,
+                                corner(corner_signs(c)),
+                                corner(corner_signs(c | bit)),
+                                edge_r,
+                                edge_c,
+                            );
+                        }
+                    }
+                }
+                let cube_half = vr_scale_cube_half(dist_eye, f.size);
+                for c in 0..8u8 {
+                    let part = Part::Corner(c);
+                    if active.is_some() && active != Some(part) {
+                        continue;
+                    }
+                    let hl = self.hover == Some(part) || active == Some(part);
+                    let color = if hl {
+                        to_rgba(pal.violet_light, 0.98)
+                    } else {
+                        to_rgba(GRIDLINE, 0.92)
+                    };
+                    push_vr_cube(
+                        &mut verts,
+                        handle_pos(b, part),
+                        b.rotation,
+                        Vec3::splat(cube_half * if hl { 1.3 } else { 1.0 }),
+                        color,
+                    );
+                }
+                if f.prims == 1 {
+                    for i in 0..3 {
+                        for pos in [true, false] {
+                            let part = Part::Face(i, pos);
+                            if active.is_some() && active != Some(part) {
+                                continue;
+                            }
+                            let hl = self.hover == Some(part) || active == Some(part);
+                            let color = if hl {
+                                to_rgba(pal.violet_light, 0.98)
+                            } else {
+                                to_rgba(axis_color(pal, i), 0.94)
+                            };
+                            push_vr_cube(
+                                &mut verts,
+                                handle_pos(b, part),
+                                b.rotation,
+                                Vec3::splat(cube_half * if hl { 1.3 } else { 1.0 }),
+                                color,
+                            );
+                        }
+                    }
+                }
+            }
+            EditMode::Face | EditMode::Align => {}
+        }
+        verts
     }
 
     /// Prims whose texture entry the stretch changed and the simulator has
@@ -3863,5 +4651,85 @@ mod tests {
         send_updates(&world, &drag, false, &mut out);
         assert!(matches!(&out[..], [BuildCmd::Transform { handle, updates }]
             if *handle == new.region && updates.len() == 1 && updates[0].local_id == new.local_id));
+    }
+
+    #[test]
+    fn vr_ray_picks_and_drags_move_arrow_and_emits_3d_verts() {
+        let mut world = hud_world();
+        let events = crate::demo::face_selection_events(false);
+        let update = events
+            .iter()
+            .find_map(|event| match event {
+                aurora_net::NetEvent::ObjectUpdates { objects, .. } => objects.iter().find(|o| o.local_id == 99622).cloned(),
+                _ => None,
+            })
+            .expect("demo object");
+        for event in events {
+            world.apply(event);
+        }
+        let settings = BuildSettings {
+            snap: false,
+            actual_root: false,
+            ..Default::default()
+        };
+        let idx = world.objects.index_of_uuid(&update.full_id).unwrap();
+        let key = world.objects.get(idx).unwrap().key;
+        let now = Instant::now();
+        let pivot = bounds_of(&world, &[key], false, now).unwrap().center;
+        let eye = pivot + Vec3::new(0.0, -4.0, 1.0);
+        let cam = Cam::new(
+            eye,
+            pivot,
+            glam::camera::rh::proj::directx::perspective_infinite_reverse(60f32.to_radians(), 1.6, 0.01)
+                * glam::camera::rh::view::look_at_mat4(eye, pivot, Vec3::Z),
+            60f32.to_radians(),
+            1280.0,
+            800.0,
+            1.0,
+        );
+        let len = vr_arrow_length(pivot.distance(eye), settings.gizmo_scale());
+        let arrow_mid = pivot + Vec3::X * (len * 0.6);
+        let ray_dir = (arrow_mid - eye).normalize();
+        let mut manip = Manip::default();
+        let picked = manip.vr_pick_ray(&world, &settings, &[key], false, EditMode::Move, eye, (eye, ray_dir), now);
+        assert_eq!(picked.map(|(p, _)| p), Some(Part::Arrow(0)), "3D ray should hit +X arrow");
+
+        assert!(manip.vr_try_grab_ray(&mut world, &settings, &cam, &[key], false, EditMode::Move, eye, (eye, ray_dir), now));
+        let shifted_dir = (arrow_mid + Vec3::X * 0.8 - eye).normalize();
+        let mut cmds = Vec::new();
+        let lock = manip.vr_update_ray(
+            &mut world,
+            None,
+            &settings,
+            &cam,
+            &[key],
+            false,
+            EditMode::Move,
+            eye,
+            (eye, shifted_dir),
+            false,
+            now,
+            &mut cmds,
+        );
+        assert!(lock.is_some());
+        let moved = bounds_of(&world, &[key], false, now).unwrap().center;
+        assert!(
+            moved.x > pivot.x + 0.5,
+            "dragging +X arrow should move object along +X: {pivot:?} -> {moved:?}"
+        );
+
+        let verts = manip.vr_build_overlay_verts(
+            &world,
+            &settings,
+            &crate::theme::Theme::default().palette(),
+            &[key],
+            false,
+            EditMode::Move,
+            eye,
+            now,
+        );
+        assert!(!verts.is_empty());
+        assert_eq!(verts.len() % 3, 0);
+        assert!(verts.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
     }
 }

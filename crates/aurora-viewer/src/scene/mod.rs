@@ -146,6 +146,7 @@ mod sync_slow;
 pub mod thunder;
 mod tree_detail;
 pub mod tumbleweeds;
+pub mod vr_ik;
 mod world_overlays;
 pub use sync_plan::LodInfo;
 pub mod sync_sets;
@@ -1153,6 +1154,14 @@ pub struct Scene {
     /// Every skeleton holds its pose: the photo mode's frozen world.
     pub pause_all_skeletons: bool,
     pub ik_edit: ik::EditRequest,
+    /// Live local VR headset and controller IK targets for our own avatar.
+    pub vr_ik: Option<vr_ik::VrWorldTargets>,
+    /// Our own avatar-local head-alignment body offset for VR Sync.
+    pub own_vr_body_offset: Option<Vec3>,
+    /// Our own VR IK targets in skeleton-local space (computed each pose update for VR Sync).
+    pub own_vr_ik_local: Option<vr_ik::VrLocalTargets>,
+    /// Live remote VR IK targets received from other Aurora users in the same VR Sync Room.
+    pub vr_ik_remote: HashMap<Uuid, vr_ik::VrLocalTargets>,
     /// The animation editor's requests on other avatars than ours: Person B
     /// of its couple mode.
     pub ik_edit_others: HashMap<Uuid, ik::EditRequest>,
@@ -2448,6 +2457,10 @@ impl Scene {
             paused_skeletons: HashSet::new(),
             pause_all_skeletons: false,
             ik_edit: ik::EditRequest::default(),
+            vr_ik: None,
+            own_vr_body_offset: None,
+            own_vr_ik_local: None,
+            vr_ik_remote: HashMap::new(),
             ik_edit_others: HashMap::new(),
             poser: HashMap::new(),
             synchronize_animations: false,
@@ -3901,9 +3914,26 @@ impl Scene {
         Self::object_transform_raw(world, idx, now, 0, None).map(|(p, _, _)| p)
     }
 
+    /// World (render-space) transform of an object without the local VR
+    /// first-person head-alignment shift.
+    pub fn object_transform_without_vr(world: &World, idx: usize, now: Instant) -> Option<Xf> {
+        Self::object_transform_in_mode(world, idx, now, 0, None, false)
+    }
+
     /// `object_transform`, taking the parents' transforms from `cache` when
     /// they were placed this frame (same `now`, so the same result).
     fn object_transform_in(world: &World, idx: usize, now: Instant, depth: u32, cache: Option<&XfCache>) -> Option<Xf> {
+        Self::object_transform_in_mode(world, idx, now, depth, cache, true)
+    }
+
+    fn object_transform_in_mode(
+        world: &World,
+        idx: usize,
+        now: Instant,
+        depth: u32,
+        cache: Option<&XfCache>,
+        include_vr_shift: bool,
+    ) -> Option<Xf> {
         let (p, r, hud) = Self::object_transform_raw(world, idx, now, depth, cache)?;
         let o = world.objects.get(idx)?;
         let dz = if o.is_avatar() {
@@ -3923,6 +3953,15 @@ impl Scene {
         } else {
             Vec3::Z * dz
         };
+        let vr_shift = if include_vr_shift && o.is_avatar() {
+            if o.full_id == world.agent_id {
+                world.vr_visual_shift
+            } else {
+                world.vr_remote_shifts.get(&o.full_id).copied().unwrap_or(Vec3::ZERO)
+            }
+        } else {
+            Vec3::ZERO
+        };
         // a floating root rides the wind's sea, its linkset and who sits on
         // it with it (water_ride.rs)
         if o.parent_id == 0
@@ -3933,7 +3972,7 @@ impl Scene {
             let (p, r) = crate::movement::water_ride::place(p, r, heave, tilt, pivot);
             return Some((p, r, hud));
         }
-        Some((p + offset, r, hud))
+        Some((p + offset + vr_shift, r, hud))
     }
 
     fn object_transform_raw(world: &World, idx: usize, now: Instant, depth: u32, cache: Option<&XfCache>) -> Option<Xf> {
@@ -8101,6 +8140,17 @@ impl Scene {
             } else {
                 self.ik_edit_others.get(&owner).cloned().unwrap_or_default()
             };
+            motions.vr_ik = if owner == world.agent_id {
+                let local = self.vr_ik.and_then(|t| {
+                    let mut l = model.and_then(|m| t.to_local(m))?;
+                    l.body_offset = self.own_vr_body_offset;
+                    Some(l)
+                });
+                self.own_vr_ik_local = local;
+                local
+            } else {
+                self.vr_ik_remote.get(&owner).copied()
+            };
             motions.ground = self.grounding_frame(world, idx, now);
             motions.legacy_ground = self.legacy_grounding_frame(world, idx, now);
             motions.aurora_feet = self.ground_avatar_feet;
@@ -8171,6 +8221,7 @@ impl Scene {
                 && motions.poser.is_none()
                 && !self.portals.planes.contains_key(&idx)
                 && owner != world.agent_id
+                && !self.vr_ik_remote.contains_key(&owner)
                 && !self.watched.contains(&owner)
                 && world.avatar_poses.contains_key(&owner)
                 && let Some(a) = self.far_avatars.get(&idx)
@@ -8471,6 +8522,13 @@ impl Scene {
         Some(self.motions.get(id)?.camera_eye_pos()? - world.avatar_lib.pelvis)
     }
 
+    /// Same as `eyes_offset`, but sampled before live VR head/chest IK so
+    /// seated VR First Person cameras never feed headset rotation back into
+    /// camera translation.
+    pub fn eyes_offset_untracked(&self, world: &World, id: &Uuid) -> Option<Vec3> {
+        Some(self.motions.get(id)?.camera_eye_pos_untracked()? - world.avatar_lib.pelvis)
+    }
+
     /// The animated point between the eyes relative to the avatar root,
     /// before its world transform: the standing mouselook eye of "Attach the
     /// camera between the eyes" (`FrameInput::eye_midpoint`).
@@ -8482,6 +8540,15 @@ impl Scene {
     /// `eyes_offset`).
     pub fn head_offset(&self, world: &World, id: &Uuid) -> Option<Vec3> {
         Some(self.motions.get(id)?.head_pos()? - world.avatar_lib.pelvis)
+    }
+
+    /// Last-posed local eye point relative to our avatar root for aligning the
+    /// rendered body with the live VR headset.
+    pub fn vr_eye_local(&self, world: &World) -> Vec3 {
+        self.eyes_midpoint_offset(world, &world.agent_id)
+            .or_else(|| self.head_offset(world, &world.agent_id))
+            .filter(|v| v.is_finite())
+            .unwrap_or(Vec3::new(0.12, 0.0, 0.7))
     }
 
     /// A posed skeleton joint's displacement from the avatar's own shaped

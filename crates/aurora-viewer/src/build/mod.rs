@@ -3289,8 +3289,10 @@ impl BuildTool {
 
     // ---- per frame
 
-    /// Mouse, drags and land brush, once per frame (before the UI).
-    pub fn update(&mut self, world: &mut World, s: &BuildSettings, scene: Option<&Scene>, cursor: (f32, f32), over_ui: bool, mods: Mods) {
+    /// Per-frame maintenance shared by desktop and VR drags: region-origin
+    /// tracking, object rekeys (region crossings), permissions/link steps, and
+    /// reference-grid updates, without running the desktop mouse manip solver.
+    pub fn update_maintenance(&mut self, world: &mut World, s: &BuildSettings) -> (Instant, f32, bool) {
         let now = Instant::now();
         let dt = self
             .last_frame
@@ -3313,7 +3315,7 @@ impl BuildTool {
         if !self.open || self.replacement_active() {
             self.settle_copies(world, s);
             self.sync_hud_zoom(world);
-            return;
+            return (now, dt, false);
         }
         self.prune(world, s, now);
         self.pick_up_created(world, s);
@@ -3326,6 +3328,15 @@ impl BuildTool {
         } else {
             bounds_of(world, &self.grid_objects, false, now)
         };
+        (now, dt, true)
+    }
+
+    /// Mouse, drags and land brush, once per frame (before the UI).
+    pub fn update(&mut self, world: &mut World, s: &BuildSettings, scene: Option<&Scene>, cursor: (f32, f32), over_ui: bool, mods: Mods) {
+        let (now, dt, active) = self.update_maintenance(world, s);
+        if !active {
+            return;
+        }
         match self.tool {
             Tool::Edit => {
                 let mode = self.effective_mode(mods);
@@ -4113,6 +4124,114 @@ impl BuildTool {
                 (idx, mask)
             })
             .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn vr_update_ray(
+        &mut self,
+        world: &mut World,
+        scene: &Scene,
+        s: &BuildSettings,
+        ray: (Vec3, Vec3),
+        eye: Vec3,
+        over_ui: bool,
+        mods: Mods,
+    ) -> Option<f32> {
+        if !self.open || self.tool != Tool::Edit || self.replacement_active() {
+            return None;
+        }
+        let mode = self.effective_mode(mods);
+        if !mode.is_manip() && self.manip.drag.is_none() {
+            return None;
+        }
+        // Keep region-origin and rekeyed object keys up to date before solving
+        // the VR drag even if `update_maintenance` was skipped by a caller.
+        self.follow_frame(world.main_origin());
+        let rekeys = world.take_rekeyed();
+        self.follow_rekeyed(world, &rekeys);
+        let now = Instant::now();
+        let mut cmds = Vec::new();
+        let hit = self.manip.vr_update_ray(
+            world,
+            Some(scene),
+            s,
+            &self.cam,
+            &self.selection,
+            self.selection_linked,
+            mode,
+            eye,
+            ray,
+            over_ui,
+            now,
+            &mut cmds,
+        );
+        for c in cmds {
+            self.send(c);
+        }
+        for idx in self.manip.take_te_dirty() {
+            self.send_te(world, idx);
+            self.send_stretch_materials(world, Some(scene), idx, s.scale_stretch_textures);
+        }
+        hit
+    }
+
+    pub fn vr_try_grab_ray(&mut self, world: &mut World, s: &BuildSettings, ray: (Vec3, Vec3), eye: Vec3, mods: Mods) -> bool {
+        if !self.open || self.tool != Tool::Edit || self.replacement_active() || self.place.active {
+            return false;
+        }
+        let mode = self.effective_mode(mods);
+        if !mode.is_manip() {
+            return false;
+        }
+        self.manip.vr_try_grab_ray(
+            world,
+            s,
+            &self.cam,
+            &self.selection,
+            self.selection_linked,
+            mode,
+            eye,
+            ray,
+            Instant::now(),
+        )
+    }
+
+    pub fn vr_release(&mut self, world: &mut World, scene: &Scene, s: &BuildSettings) {
+        if self.manip.drag.is_none() {
+            return;
+        }
+        let mut cmds = Vec::new();
+        self.manip.release(world, s, self.selection_linked, &mut cmds);
+        for c in cmds {
+            self.send(c);
+        }
+        for idx in self.manip.take_te_dirty() {
+            self.send_te(world, idx);
+            self.send_stretch_materials(world, Some(scene), idx, s.scale_stretch_textures);
+        }
+    }
+
+    pub fn vr_overlay_verts(
+        &self,
+        world: &World,
+        s: &BuildSettings,
+        pal: &crate::theme::Palette,
+        eye: Vec3,
+        mods: Mods,
+    ) -> Vec<aurora_render::VrWorldVert> {
+        if !self.open || self.tool != Tool::Edit || self.replacement_active() || self.ui.color_picker.pipette {
+            return Vec::new();
+        }
+        self.manip.vr_build_overlay_verts(
+            world,
+            s,
+            pal,
+            &self.selection,
+            self.selection_linked,
+            self.effective_mode(mods),
+            eye,
+            Instant::now(),
+        )
     }
 
     pub fn draw_world_guides(&self, ctx: &egui::Context, pal: &crate::theme::Palette, world: &World, s: &BuildSettings, mods: Mods) {

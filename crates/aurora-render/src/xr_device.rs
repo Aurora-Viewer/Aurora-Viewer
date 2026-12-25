@@ -22,9 +22,104 @@ pub(crate) struct Graphics {
 fn entry() -> Result<xr::Entry> {
     #[cfg(feature = "xr-static-loader")]
     return Ok(xr::Entry::linked(&())?);
-    // SAFETY: openxr's checked loading of the system loader library.
     #[cfg(not(feature = "xr-static-loader"))]
-    return Ok(unsafe { xr::Entry::load(&())? });
+    {
+        // Honor an explicitly configured OpenXR loader before the system loader,
+        // matching xr_metal.rs on macOS.
+        #[cfg(windows)]
+        if let Some(env_loader) = std::env::var_os("AURORA_OPENXR_LOADER")
+            && !env_loader.is_empty()
+        {
+            let path = std::path::PathBuf::from(env_loader);
+            // SAFETY: Explicitly configured OpenXR loader; the caller installs it.
+            let entry = unsafe { xr::Entry::load_from(&path, &())? };
+            log::info!("Loaded OpenXR loader from {}", path.display());
+            return Ok(entry);
+        }
+
+        // 1. Standard system OpenXR loader.
+        // SAFETY: openxr's checked loading of the system loader library.
+        if let Ok(entry) = unsafe { xr::Entry::load(&()) } {
+            return Ok(entry);
+        }
+
+        #[cfg(windows)]
+        {
+            for candidate in windows_loader_candidates() {
+                if !candidate.exists() {
+                    continue;
+                }
+                // SAFETY: openxr's checked loading of a candidate OpenXR loader library.
+                match unsafe { xr::Entry::load_from(&candidate, &()) } {
+                    Ok(entry) => {
+                        log::info!("Loaded OpenXR loader from {}", candidate.display());
+                        return Ok(entry);
+                    }
+                    Err(err) => {
+                        log::debug!("Candidate OpenXR loader {} failed: {err}", candidate.display());
+                    }
+                }
+            }
+            // SAFETY: openxr's checked loading of the system loader library.
+            Ok(unsafe { xr::Entry::load(&())? })
+        }
+
+        #[cfg(not(windows))]
+        {
+            // SAFETY: openxr's checked loading of the system loader library.
+            Ok(unsafe { xr::Entry::load(&())? })
+        }
+    }
+}
+
+#[cfg(all(windows, not(feature = "xr-static-loader")))]
+fn windows_loader_candidates() -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let mut paths = Vec::new();
+    let push_unique = |list: &mut Vec<PathBuf>, p: PathBuf| {
+        if !list.contains(&p) {
+            list.push(p);
+        }
+    };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        push_unique(&mut paths, dir.join("openxr_loader.dll"));
+    }
+    if let Some(rt_json) = std::env::var_os("XR_RUNTIME_JSON")
+        && !rt_json.is_empty()
+        && let Some(parent) = PathBuf::from(rt_json).parent()
+    {
+        push_unique(&mut paths, parent.join("bin").join("win64").join("openxr_loader.dll"));
+        push_unique(&mut paths, parent.join("openxr_loader.dll"));
+    }
+    for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(base) = std::env::var_os(var)
+            && !base.is_empty()
+        {
+            push_unique(
+                &mut paths,
+                PathBuf::from(&base).join("Steam/steamapps/common/SteamVR/bin/win64/openxr_loader.dll"),
+            );
+            push_unique(
+                &mut paths,
+                PathBuf::from(base).join("Oculus/Support/oculus-runtime/openxr_loader.dll"),
+            );
+        }
+    }
+    push_unique(
+        &mut paths,
+        PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\SteamVR\bin\win64\openxr_loader.dll"),
+    );
+    push_unique(
+        &mut paths,
+        PathBuf::from(r"C:\Program Files\Steam\steamapps\common\SteamVR\bin\win64\openxr_loader.dll"),
+    );
+    push_unique(
+        &mut paths,
+        PathBuf::from(r"C:\Program Files\Oculus\Support\oculus-runtime\openxr_loader.dll"),
+    );
+    paths
 }
 
 /// Whether the active OpenXR runtime has a headset now (instance and
@@ -76,18 +171,56 @@ impl Graphics {
         }
         let mut extensions = xr::ExtensionSet::default();
         extensions.khr_vulkan_enable2 = true;
-        let xr = entry.create_instance(
-            &xr::ApplicationInfo {
-                application_name: "Aurora Vulkan interoperability",
-                application_version: 0,
-                engine_name: "Aurora experiment",
-                engine_version: 0,
-                api_version: xr::Version::new(1, 0, 0),
-            },
-            &extensions,
-            &[],
-            &(),
-        )?;
+        if available.meta_touch_controller_plus {
+            extensions.meta_touch_controller_plus = true;
+        }
+        if available.fb_touch_controller_pro {
+            extensions.fb_touch_controller_pro = true;
+        }
+        if available.khr_generic_controller {
+            extensions.khr_generic_controller = true;
+        }
+        if available.ext_hand_tracking {
+            extensions.ext_hand_tracking = true;
+        }
+        let frame_ext = b"XR_VALVE_frame_controller_interaction";
+        let frame_ext_nul = b"XR_VALVE_frame_controller_interaction\0";
+        if let Some(ext) = available
+            .other
+            .iter()
+            .find(|ext| ext.as_slice() == frame_ext || ext.as_slice() == frame_ext_nul)
+        {
+            extensions.other.push(ext.clone());
+        }
+        log::info!(
+            "OpenXR controller extensions: touch_plus={}, touch_pro={}, generic={}, hand_tracking={}, frame={}",
+            extensions.meta_touch_controller_plus,
+            extensions.fb_touch_controller_pro,
+            extensions.khr_generic_controller,
+            extensions.ext_hand_tracking,
+            !extensions.other.is_empty(),
+        );
+        let app_info = xr::ApplicationInfo {
+            application_name: "Aurora Vulkan interoperability",
+            application_version: 0,
+            engine_name: "Aurora experiment",
+            engine_version: 0,
+            api_version: xr::Version::new(1, 0, 0),
+        };
+        let has_optional_ctrl_exts = extensions.meta_touch_controller_plus
+            || extensions.fb_touch_controller_pro
+            || extensions.khr_generic_controller
+            || extensions.ext_hand_tracking
+            || !extensions.other.is_empty();
+        let xr = match entry.create_instance(&app_info, &extensions, &[], &()) {
+            Ok(inst) => inst,
+            Err(_) if has_optional_ctrl_exts => {
+                let mut minimal = xr::ExtensionSet::default();
+                minimal.khr_vulkan_enable2 = true;
+                entry.create_instance(&app_info, &minimal, &[], &())?
+            }
+            Err(e) => return Err(e.into()),
+        };
         // Only for the log: a runtime that cannot say its name still works.
         match xr.properties() {
             Ok(properties) => log::info!("OpenXR runtime loaded: {}", runtime_class(&properties.runtime_name)),
@@ -409,6 +542,24 @@ mod tests {
             ("Vendor private runtime", "other OpenXR runtime"),
         ] {
             assert_eq!(super::runtime_class(name), expected);
+        }
+    }
+
+    #[cfg(all(windows, not(feature = "xr-static-loader")))]
+    #[test]
+    fn windows_loader_candidates_include_exe_dir_and_steamvr() {
+        let candidates = super::windows_loader_candidates();
+        assert!(!candidates.is_empty());
+        assert!(
+            candidates
+                .iter()
+                .any(|p| p.file_name().and_then(|n| n.to_str()) == Some("openxr_loader.dll")),
+            "expected openxr_loader.dll in candidates: {candidates:?}"
+        );
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            assert!(candidates.contains(&dir.join("openxr_loader.dll")));
         }
     }
 }

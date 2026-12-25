@@ -618,6 +618,13 @@ fn login_portrait_is_full(width: u32, height: u32, target_w: u32, target_h: u32)
     width >= target_w && height >= target_h
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VrPressOwner {
+    Ui,
+    Hud,
+    World,
+}
+
 pub struct App {
     settings: Settings,
     disk_cache: crate::cache::DiskCache,
@@ -727,6 +734,24 @@ pub struct App {
     /// `--vr`: enter VR once the world has shown for a moment.
     vr_at_start: bool,
     vr_world_since: Option<Instant>,
+    vr_ui_prev_primary: bool,
+    vr_ui_prev_secondary: bool,
+    vr_ui_primary_canceled: bool,
+    vr_ui_secondary_canceled: bool,
+    vr_ui_last_uv: Option<[f32; 2]>,
+    vr_ui_last_seq: u64,
+    vr_ui_move_stick: [f32; 2],
+    vr_ui_turn_stick: f32,
+    vr_turn: VrTurnState,
+    vr_ui_menu_hit: bool,
+    vr_world_primary_down: bool,
+    vr_world_secondary_down: bool,
+    vr_hud_primary_down: bool,
+    vr_hud_secondary_down: bool,
+    vr_primary_owner: Option<VrPressOwner>,
+    vr_secondary_owner: Option<VrPressOwner>,
+    vr_keyboard: crate::ui::vr_keyboard::VrKeyboard,
+    vr_sync: crate::vr_sync::VrSync,
     input: MoveInput,
     joystick: joystick::State,
     /// Game Controls: GameControlData and the controller's local control.
@@ -2541,6 +2566,24 @@ impl App {
             vr_runtime_gone: false,
             vr_start_crashed: false,
             vr_at_start: crate::cli::get().vr,
+            vr_ui_prev_primary: false,
+            vr_ui_prev_secondary: false,
+            vr_ui_primary_canceled: false,
+            vr_ui_secondary_canceled: false,
+            vr_ui_last_uv: None,
+            vr_ui_last_seq: 0,
+            vr_ui_move_stick: [0.0; 2],
+            vr_ui_turn_stick: 0.0,
+            vr_turn: VrTurnState::default(),
+            vr_ui_menu_hit: false,
+            vr_world_primary_down: false,
+            vr_world_secondary_down: false,
+            vr_hud_primary_down: false,
+            vr_hud_secondary_down: false,
+            vr_primary_owner: None,
+            vr_secondary_owner: None,
+            vr_keyboard: crate::ui::vr_keyboard::VrKeyboard::default(),
+            vr_sync: crate::vr_sync::VrSync::default(),
             vr_world_since: None,
             input: MoveInput::default(),
             joystick: Default::default(),
@@ -7280,6 +7323,15 @@ impl App {
 
     /// Where our avatar looks this frame (LLAgentCamera::updateLookAt and
     /// setFocusGlobal), and the ViewerEffect sent when it changes.
+    pub(super) fn vr_avatar_tracking_active(&self) -> bool {
+        self.vr_camera.is_some()
+            && self.vr_focused
+            && self.settings.camera.vr.track_avatar
+            && !self.joystick.active
+            && self.vr_mode != Some(crate::camera::VrView::Flycam)
+            && self.camera.free().is_none()
+    }
+
     fn update_look_at(&mut self, width: f32, height: f32) {
         use crate::world::lookat;
         let now = Instant::now();
@@ -7350,7 +7402,12 @@ impl App {
         let (cx, cy) = self.cursor_pos;
         let still = (cx - self.look_cursor.0).abs() < 0.5 && (cy - self.look_cursor.1).abs() < 0.5;
         self.look_cursor = (cx, cy);
-        let (kind, object, offset) = if still && !turning {
+        let (kind, object, offset) = if self.vr_avatar_tracking_active()
+            && let Some(pose) = self.vr_head_pose.filter(|p| p.matches(self.world.main_region, self.vr_revision))
+        {
+            let gaze = (pose.world_rotation * Vec3::X).normalize_or(self.world.agent.forward()) * 2.0;
+            (lookat::MOUSELOOK, Some(me), gaze.as_dvec3())
+        } else if still && !turning {
             let v = self.world.agent.velocity;
             let ahead = if v.length_squared() > 4.0 {
                 v
@@ -11111,6 +11168,13 @@ impl App {
             }
             return;
         }
+        if !key.repeat
+            && code == KeyCode::F2
+            && let Some(gfx) = &self.gfx
+        {
+            gfx.renderer.toggle_vr_ui();
+            return;
+        }
         if !self.in_world() || !self.vr_focused || self.exit_prompt.open {
             return;
         }
@@ -11249,6 +11313,15 @@ impl App {
         ) {
             i.vr_lateral_keys(self.settings.camera.vr.mouse_look);
         }
+        let vr_move = if self.vr_focused && self.in_world() {
+            self.vr_ui_move_stick
+        } else {
+            [0.0, 0.0]
+        };
+        let vr_free_cam = self.vr_camera.is_some() && (self.joystick.active || self.camera.free().is_some());
+        if !vr_free_cam {
+            apply_vr_move_stick(&mut i, vr_move);
+        }
         let now = Instant::now();
         let turn_held = |since: &mut Option<Instant>, input: &MoveInput| {
             if input.turn_left || input.turn_right {
@@ -11362,8 +11435,8 @@ impl App {
         i.nudge_lr = since(&mut self.lr_since, i.strafe_left || i.strafe_right);
         // Native joystick translation uses moveAt/moveLeft, without the
         // keyboard's initial nudge (LLViewerJoystick::agentPush/Slide).
-        i.nudge_fb &= self.joystick.motion.axes[0] == 0.0;
-        i.nudge_lr &= self.joystick.motion.axes[1] == 0.0;
+        i.nudge_fb &= self.joystick.motion.axes[0] == 0.0 && vr_move[1].abs() <= VR_MOVE_STICK_DEADZONE;
+        i.nudge_lr &= self.joystick.motion.axes[1] == 0.0 && vr_move[0].abs() <= VR_MOVE_STICK_DEADZONE;
         if i.up {
             self.world.agent.record_jump_input(now);
         }
@@ -13264,6 +13337,19 @@ impl App {
             return;
         };
         self.options_ui.vr_default_resolution = gfx.renderer.vr_default_resolution();
+        let own_sync_pose = if self.in_world() && self.vr_avatar_tracking_active() {
+            self.scene.own_vr_ik_local
+        } else {
+            None
+        };
+        self.scene.vr_ik_remote = self.vr_sync.tick(
+            dt,
+            self.world.agent_id,
+            self.world.main_region,
+            own_sync_pose,
+            &self.settings.camera.vr,
+        );
+        self.options_ui.vr_sync_status = self.vr_sync.status();
         if let Some(pose) = gfx.renderer.vr_head_pose() {
             if self.vr_reference_generation.is_some_and(|previous| previous != pose.generation) {
                 self.vr_rebase_reference(false);
@@ -13273,6 +13359,27 @@ impl App {
         }
         let pose = self.vr_head_pose.filter(|p| p.fresh() && p.origin == self.world.main_region);
         self.vr_focused = gfx.renderer.vr_focused() && pose.is_some();
+        if self.vr_focused && gfx.renderer.vr_engaged() {
+            let vr_ui = gfx.renderer.vr_ui_input();
+            self.vr_ui_move_stick = vr_ui.move_stick;
+            self.vr_ui_turn_stick = vr_ui.turn_stick;
+            self.vr_ui_menu_hit = vr_ui.ui_visible && vr_ui.pointer_uv.is_some();
+            if self.in_world() {
+                self.vr_turn.update(
+                    self.vr_ui_turn_stick,
+                    dt,
+                    self.settings.camera.vr.snap_turn,
+                    self.settings.camera.vr.snap_turn_angle,
+                );
+            } else {
+                self.vr_turn.reset();
+            }
+        } else {
+            self.vr_ui_move_stick = [0.0; 2];
+            self.vr_ui_turn_stick = 0.0;
+            self.vr_turn.reset();
+            self.vr_ui_menu_hit = false;
+        }
         if let Some(pose) = pose {
             self.vr_head_rotation = pose.rotation;
         } else {
@@ -13766,10 +13873,20 @@ impl App {
         // blended faces: our avatar's hair seen from the front)
         self.second_camera_frame(now, dt);
         cull.second = self.second_camera_planes();
-        // The experimental XR worker can look in any direction after these
-        // CPU lists are prepared; per-eye GPU culling still uses the real frusta.
-        if gfx.renderer.vr_engaged() || (self.demo && std::env::var_os("AURORA_DEMO_XR_WORLD").is_some()) {
+        // Use a wide conservative frustum around the tracked headset pose so CPU
+        // lists drop geometry far behind the viewer without popping on head turns
+        // (shadow and reflection casters are distance-tested independently).
+        if self.demo && std::env::var_os("AURORA_DEMO_XR_WORLD").is_some() {
             cull.planes = [glam::Vec4::W; 6];
+        } else if gfx.renderer.vr_engaged() {
+            if let Some(pose) = self
+                .vr_head_pose
+                .filter(|p| p.fresh() && p.origin == self.world.main_region && p.world_rotation.length_squared() > 0.5)
+            {
+                cull.planes = vr_wide_cull_planes(pose.position, pose.world_rotation);
+            } else {
+                cull.planes = [glam::Vec4::W; 6];
+            }
         }
         // debug: frozen culling view (move around to see what it drops)
         if self.settings.debug.freeze_culling {
@@ -13992,6 +14109,64 @@ impl App {
                 log::info!("demo animation edit: {} frozen skeletons", self.scene.paused_skeletons.len());
             }
             // poses first: attachments follow their bone in the same frame
+            let vr_pose = if self.vr_avatar_tracking_active() {
+                self.vr_head_pose
+                    .filter(|p| p.fresh() && p.matches(self.world.main_region, self.vr_revision))
+            } else {
+                None
+            };
+            let mut vr_walk_delta = glam::Vec3::ZERO;
+            let (vr_shift, own_local_shift) = if let Some(pose) = vr_pose
+                && self.in_world()
+                && !self.world.teleporting
+                && self.world.movement_complete
+                && self.vr_mode == Some(crate::camera::VrView::FirstPerson)
+                && self.camera.mouselook()
+                && let Some(own_idx) = self.world.objects.index_of_uuid(&self.world.agent_id)
+                && let Some((base_pos, base_rot, _)) = crate::scene::Scene::object_transform_without_vr(&self.world, own_idx, world_frame)
+            {
+                let delta = self.camera.vr_first_person_rig_position() - pose.rig_position;
+                if !self.world.agent.is_sitting() && late_camera_frame.is_none() && delta.is_finite() && delta.length_squared() < 0.16 {
+                    vr_walk_delta = delta;
+                }
+                let head_world = pose.position + vr_walk_delta;
+                let eye_local = self.scene.vr_eye_local(&self.world);
+                let shift = crate::scene::vr_ik::visual_head_shift(head_world, base_pos, base_rot, eye_local);
+                let local_shift = if base_rot.is_finite() && base_rot.length_squared() > 1e-6 {
+                    Some(crate::scene::vr_ik::clamp_visual_shift(base_rot.normalize().inverse() * shift))
+                } else {
+                    None
+                };
+                (shift, local_shift)
+            } else {
+                (glam::Vec3::ZERO, vr_pose.map(|_| glam::Vec3::ZERO))
+            };
+            self.world.vr_visual_shift = vr_shift;
+            self.scene.own_vr_body_offset = own_local_shift;
+            self.world.vr_remote_shifts.clear();
+            for (peer_id, targets) in &self.scene.vr_ik_remote {
+                if let Some(local_shift) = targets.body_offset
+                    && let Some(peer_idx) = self.world.objects.index_of_uuid(peer_id)
+                    && let Some((_, base_rot, _)) = crate::scene::Scene::object_transform_without_vr(&self.world, peer_idx, world_frame)
+                    && base_rot.is_finite()
+                    && base_rot.length_squared() > 1e-6
+                {
+                    let world_shift = crate::scene::vr_ik::clamp_visual_shift(base_rot.normalize() * local_shift);
+                    if world_shift.length_squared() > 1e-8 {
+                        self.world.vr_remote_shifts.insert(*peer_id, world_shift);
+                    }
+                }
+            }
+            self.scene.vr_ik = vr_pose.map(|pose| crate::scene::vr_ik::VrWorldTargets {
+                head_rotation: Some(pose.world_rotation),
+                hands: pose.hands.map(|h| {
+                    h.map(|h| crate::scene::vr_ik::VrHandWorld {
+                        position: h.position + vr_walk_delta,
+                        rotation: h.rotation,
+                        fingers: h.fingers,
+                    })
+                }),
+            });
             self.scene.textures.set_scene_priority(self.settings.prioritize_world_textures);
             // Most demo residents have no appearance to wait for.
             static DEMO_CLOUD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -14113,14 +14288,18 @@ impl App {
                 ctrl: self.ctrl,
                 alt: self.alt,
             };
-            self.build.update(
-                &mut self.world,
-                &self.settings.build,
-                Some(&self.scene),
-                self.cursor_pos,
-                over_ui,
-                mods,
-            );
+            if self.vr_camera.is_some() && self.build.manip.drag.is_some() && self.vr_world_primary_down {
+                self.build.update_maintenance(&mut self.world, &self.settings.build);
+            } else {
+                self.build.update(
+                    &mut self.world,
+                    &self.settings.build,
+                    Some(&self.scene),
+                    self.cursor_pos,
+                    over_ui,
+                    mods,
+                );
+            }
             self.build.refresh_link_geometry(&self.world, &self.scene);
             // (nor while the Director's track plays or it films: the world alone)
             // (nor with the UI not drawn, Ctrl+Alt+F1: render_ui_3d's
@@ -14208,7 +14387,11 @@ impl App {
             let camera_changed = late_camera_frame.is_some() || panned;
             if let Some(mut frame) = late_camera_frame {
                 let camera_settings = late_camera_settings.unwrap_or_else(|| self.settings.camera.clone());
-                frame.eye_offset = self.scene.eyes_offset(&self.world, &self.world.agent_id);
+                frame.eye_offset = if self.vr_mode == Some(crate::camera::VrView::FirstPerson) {
+                    self.scene.eyes_offset_untracked(&self.world, &self.world.agent_id)
+                } else {
+                    self.scene.eyes_offset(&self.world, &self.world.agent_id)
+                };
                 frame.eye_midpoint = self.scene.eyes_midpoint_offset(&self.world, &self.world.agent_id);
                 frame.follow_joint_offset = camera_settings
                     .third_person_follow_joint
@@ -14454,9 +14637,13 @@ impl App {
                 let overlays = self.settings.world_overlays;
                 self.scene
                     .update_land_overlays(&mut gfx.renderer, &self.world, overlays, &self.palette);
-                self.scene.set_first_person(
-                    (self.camera.first_person_view() && studio_view.is_none()).then_some(self.settings.camera.show_avatar_in_mouselook),
-                );
+                let show_avatar_first_person = if self.vr_camera.is_some() {
+                    self.settings.camera.vr.show_body
+                } else {
+                    self.settings.camera.show_avatar_in_mouselook
+                };
+                self.scene
+                    .set_first_person((self.camera.first_person_view() && studio_view.is_none()).then_some(show_avatar_first_person));
                 self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
                 // (the frame's water clock, as FrameParams::time below)
                 self.scene.water_clock = if self.demo {
@@ -15555,6 +15742,555 @@ impl App {
         ui::fonts::preview::release_unused(&self.egui_ctx);
         let tearoff_release = self.outside_frame_start(event_loop, &gfx.window, &mut gfx.renderer);
         let mut raw = gfx.egui_state.take_egui_input(&gfx.window);
+        if gfx.renderer.vr_engaged() {
+            let vr_ui = gfx.renderer.vr_ui_input();
+            let scale = gfx.window.scale_factor() as f32;
+            let native_rect = raw.screen_rect.unwrap_or_else(|| {
+                let sz = gfx.window.inner_size();
+                egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2((sz.width as f32 / scale).max(1.0), (sz.height as f32 / scale).max(1.0)),
+                )
+            });
+            let (cmin, cmax) =
+                aurora_render::vr_cylinder_rect([native_rect.left(), native_rect.top()], [native_rect.right(), native_rect.bottom()]);
+            let canvas_rect = egui::Rect::from_min_max(egui::pos2(cmin[0], cmin[1]), egui::pos2(cmax[0], cmax[1]));
+            let uv_to_pos = |uv: [f32; 2]| {
+                egui::pos2(
+                    canvas_rect.left() + uv[0] * canvas_rect.width(),
+                    canvas_rect.top() + uv[1] * canvas_rect.height(),
+                )
+            };
+            let release_held = |events: &mut Vec<egui::Event>, pos: Option<egui::Pos2>, p1: &mut bool, p2: &mut bool| {
+                let release_at = pos.unwrap_or_else(|| native_rect.center());
+                if *p1 {
+                    events.push(egui::Event::PointerButton {
+                        pos: release_at,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    *p1 = false;
+                }
+                if *p2 {
+                    events.push(egui::Event::PointerButton {
+                        pos: release_at,
+                        button: egui::PointerButton::Secondary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    *p2 = false;
+                }
+            };
+            let vr_pos = vr_ui.pointer_uv.map(uv_to_pos);
+            let over_ui =
+                vr_pos.is_some_and(|pos| self.ik_editor.manipulator_owns_pointer() || ui::widgets::pointer_over_ui(&self.egui_ctx, pos));
+            let ui_owns = vr_ui.grab_active || (vr_ui.ui_visible && vr_pos.is_some() && (over_ui || self.context_menu.is_some()));
+            let vr_hud_px = vr_pos.and_then(|pos| {
+                if !native_rect.contains(pos) {
+                    return None;
+                }
+                let sz = gfx.window.inner_size();
+                let u = (pos.x - native_rect.left()) / native_rect.width().max(1.0);
+                let v = (pos.y - native_rect.top()) / native_rect.height().max(1.0);
+                Some((u * sz.width as f32, v * sz.height as f32))
+            });
+            let (vr_hud_click_hit, vr_hud_menu_hit) = if vr_ui.ui_visible && !over_ui && self.in_world() && self.huds_shown() {
+                let click = vr_hud_px.and_then(|px| self.scene.hud_click_pick(&self.world, px));
+                let menu = vr_hud_px.and_then(|px| self.scene.hud_menu_pick(&self.world, px, self.build.open));
+                (click, menu)
+            } else {
+                (None, None)
+            };
+            let over_hud = vr_hud_click_hit.is_some() || vr_hud_menu_hit.is_some();
+            let screen_owns = ui_owns || over_hud;
+            let vr_eye = self.vr_head_pose.map_or(self.camera.position, |p| p.position);
+            let vr_ray_opt = vr_ui
+                .world_ray_origin
+                .zip(vr_ui.world_ray_dir)
+                .map(|(ro, rd)| (Vec3::from_array(ro), Vec3::from_array(rd)));
+            let vr_mods = self.build_mouse_mods();
+            let vr_gizmo_dist = if self.build.open && self.in_world() {
+                let d = vr_ray_opt.and_then(|ray| {
+                    self.build.vr_update_ray(
+                        &mut self.world,
+                        &self.scene,
+                        &self.settings.build,
+                        ray,
+                        vr_eye,
+                        screen_owns,
+                        vr_mods,
+                    )
+                });
+                self.flush_build();
+                gfx.renderer.set_vr_world_overlay(self.build.vr_overlay_verts(
+                    &self.world,
+                    &self.settings.build,
+                    &self.palette,
+                    vr_eye,
+                    vr_mods,
+                ));
+                d
+            } else {
+                gfx.renderer.set_vr_world_overlay(Vec::new());
+                None
+            };
+            if let Some(gizmo_dist) = vr_gizmo_dist {
+                gfx.renderer.set_vr_world_target(aurora_render::VrWorldTarget {
+                    ui_owns_pointer: false,
+                    hit_distance: Some(gizmo_dist),
+                    interactive: true,
+                });
+            } else if !screen_owns
+                && self.in_world()
+                && let Some(ray) = vr_ray_opt
+            {
+                let edit_face =
+                    self.build.open && self.build.tool == crate::build::Tool::Edit && self.build.edit_mode == crate::build::EditMode::Face;
+                let (hover_hit, hover_idx) = self.scene.vr_world_pick(
+                    &self.world,
+                    ray,
+                    false,
+                    self.build.open,
+                    edit_face,
+                    self.settings.build.select_probes,
+                    self.settings.draw_distance.min(64.0),
+                );
+                let hit_distance = hover_hit.and_then(|p| {
+                    let d = (p - ray.0).dot(ray.1.normalize_or_zero());
+                    (d.is_finite() && d > 0.05).then_some(d)
+                });
+                let interactive = (self.build.open && hover_idx.is_some())
+                    || hover_idx.is_some_and(|idx| {
+                        crate::interaction::target(&self.world, idx, &self.interactions.props)
+                            .is_some_and(|t| t.action != crate::interaction::Action::Disabled)
+                    });
+                gfx.renderer.set_vr_world_target(aurora_render::VrWorldTarget {
+                    ui_owns_pointer: false,
+                    hit_distance,
+                    interactive,
+                });
+            } else {
+                gfx.renderer.set_vr_world_target(aurora_render::VrWorldTarget {
+                    ui_owns_pointer: screen_owns,
+                    hit_distance: None,
+                    interactive: false,
+                });
+            }
+            let phys_primary = vr_ui.primary_down || vr_ui.world_primary_down;
+            if !phys_primary {
+                self.vr_primary_owner = None;
+                self.vr_ui_primary_canceled = false;
+            } else if self.vr_primary_owner.is_none() {
+                self.vr_primary_owner = Some(if ui_owns {
+                    VrPressOwner::Ui
+                } else if over_hud {
+                    VrPressOwner::Hud
+                } else {
+                    VrPressOwner::World
+                });
+            }
+            let phys_secondary = vr_ui.secondary_down || vr_ui.world_secondary_down;
+            if !phys_secondary {
+                self.vr_secondary_owner = None;
+                self.vr_ui_secondary_canceled = false;
+            } else if self.vr_secondary_owner.is_none() {
+                self.vr_secondary_owner = Some(if ui_owns {
+                    VrPressOwner::Ui
+                } else if over_hud {
+                    VrPressOwner::Hud
+                } else {
+                    VrPressOwner::World
+                });
+            }
+            let allow_ui_primary = ui_owns
+                && self.vr_primary_owner.is_none_or(|o| o == VrPressOwner::Ui)
+                && !self.vr_world_primary_down
+                && !self.vr_hud_primary_down;
+            let allow_ui_secondary = ui_owns
+                && self.vr_secondary_owner.is_none_or(|o| o == VrPressOwner::Ui)
+                && !self.vr_world_secondary_down
+                && !self.vr_hud_secondary_down;
+
+            if vr_ui.ui_visible {
+                raw.focused = true;
+                raw.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(true);
+                let ray_active = vr_ui.pointer_uv.is_some() || self.vr_ui_prev_primary || self.vr_ui_prev_secondary;
+                raw.events.retain(|ev| match ev {
+                    egui::Event::WindowFocused(false) | egui::Event::PointerGone => false,
+                    egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } if ray_active => false,
+                    _ => true,
+                });
+                self.vr_keyboard.observe_external_events(&raw.events);
+                let kb_suppressed = self.vr_keyboard.process_dual_hand_input(
+                    &self.egui_ctx,
+                    canvas_rect,
+                    vr_ui.hand_uvs,
+                    vr_ui.hand_primary_down,
+                    vr_ui.hand_press_seq,
+                    vr_ui.hand_press_uv,
+                    vr_ui.active_hand,
+                );
+                self.vr_keyboard.drain_into(&self.egui_ctx, &mut raw.events);
+                if let Some(uv) = vr_ui.pointer_uv {
+                    let pos = uv_to_pos(uv);
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                    let ui_primary = allow_ui_primary && !kb_suppressed && !self.vr_ui_primary_canceled && vr_ui.primary_down;
+                    let ui_secondary = allow_ui_secondary && !self.vr_ui_secondary_canceled && vr_ui.secondary_down;
+                    if ui_primary != self.vr_ui_prev_primary {
+                        if ui_primary {
+                            self.vr_keyboard.invalidate_word_buffer();
+                        }
+                        raw.events.push(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: ui_primary,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                        self.vr_ui_prev_primary = ui_primary;
+                    }
+                    if ui_secondary != self.vr_ui_prev_secondary {
+                        raw.events.push(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Secondary,
+                            pressed: ui_secondary,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                        self.vr_ui_prev_secondary = ui_secondary;
+                    }
+                    if vr_ui.seq != self.vr_ui_last_seq && (vr_ui.scroll_delta[0].abs() > 0.01 || vr_ui.scroll_delta[1].abs() > 0.01) {
+                        raw.events.push(egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Line,
+                            delta: egui::vec2(vr_ui.scroll_delta[0] * 1.5, vr_ui.scroll_delta[1] * 1.5),
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Unknown,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    }
+                    self.vr_ui_last_uv = Some(uv);
+                    self.vr_ui_last_seq = vr_ui.seq;
+                } else {
+                    if self.vr_ui_prev_primary && vr_ui.primary_down {
+                        self.vr_ui_primary_canceled = true;
+                    }
+                    if self.vr_ui_prev_secondary && vr_ui.secondary_down {
+                        self.vr_ui_secondary_canceled = true;
+                    }
+                    release_held(
+                        &mut raw.events,
+                        self.vr_ui_last_uv.map(uv_to_pos),
+                        &mut self.vr_ui_prev_primary,
+                        &mut self.vr_ui_prev_secondary,
+                    );
+                    self.vr_ui_last_uv = None;
+                }
+            } else {
+                if self.vr_ui_prev_primary && vr_ui.primary_down {
+                    self.vr_ui_primary_canceled = true;
+                }
+                if self.vr_ui_prev_secondary && vr_ui.secondary_down {
+                    self.vr_ui_secondary_canceled = true;
+                }
+                release_held(
+                    &mut raw.events,
+                    self.vr_ui_last_uv.map(uv_to_pos),
+                    &mut self.vr_ui_prev_primary,
+                    &mut self.vr_ui_prev_secondary,
+                );
+                self.vr_ui_last_uv = None;
+            }
+
+            // SL HUD attachment left click on VR screen
+            if vr_ui.primary_down
+                && !self.vr_hud_primary_down
+                && self.vr_primary_owner == Some(VrPressOwner::Hud)
+                && over_hud
+                && !ui_owns
+                && !self.vr_world_primary_down
+                && !self.vr_world_secondary_down
+                && self.in_world()
+            {
+                self.vr_hud_primary_down = true;
+                self.context_menu = None;
+                if let Some((idx, point, hud_ray)) = vr_hud_click_hit {
+                    let mods = aurora_media::Modifiers {
+                        control: false,
+                        alt: false,
+                        shift: self.shift,
+                        command: false,
+                    };
+                    let distance = (point - hud_ray.0).dot(hud_ray.1);
+                    if !self.media.on_click(
+                        &self.world,
+                        &self.scene,
+                        hud_ray,
+                        Some(distance),
+                        &self.settings.media,
+                        mods,
+                        true,
+                        Some(idx),
+                        &self.interactions.props,
+                    ) && let Some(target) = crate::interaction::target(&self.world, idx, &self.interactions.props)
+                    {
+                        self.activate_object_action(target, idx, point, Some(hud_ray));
+                    }
+                }
+            } else if !vr_ui.primary_down && self.vr_hud_primary_down {
+                self.vr_hud_primary_down = false;
+                self.media.on_release(aurora_media::Modifiers {
+                    control: false,
+                    alt: false,
+                    shift: self.shift,
+                    command: false,
+                });
+                self.release_object_hold();
+            }
+
+            // SL HUD attachment right click on VR screen
+            if vr_ui.secondary_down
+                && !self.vr_hud_secondary_down
+                && self.vr_secondary_owner == Some(VrPressOwner::Hud)
+                && !vr_ui.primary_down
+                && !self.vr_hud_primary_down
+                && over_hud
+                && !ui_owns
+                && !self.vr_world_primary_down
+                && !self.vr_world_secondary_down
+                && self.in_world()
+            {
+                self.vr_hud_secondary_down = true;
+                if let Some((idx, point, hud_ray)) = vr_hud_menu_hit
+                    && let Some(pos) = vr_pos
+                {
+                    self.open_vr_world_menu(Some(idx), point, hud_ray, pos);
+                }
+            } else if !vr_ui.secondary_down && self.vr_hud_secondary_down {
+                self.vr_hud_secondary_down = false;
+            }
+
+            // World left click (Trigger / A button)
+            if vr_ui.world_primary_down
+                && !self.vr_world_primary_down
+                && self.vr_primary_owner == Some(VrPressOwner::World)
+                && !screen_owns
+                && !self.vr_hud_primary_down
+                && !self.vr_hud_secondary_down
+                && self.in_world()
+            {
+                self.vr_world_primary_down = true;
+                self.context_menu = None;
+                if let Some(ray) = vr_ray_opt {
+                    if self.build.open
+                        && self
+                            .build
+                            .vr_try_grab_ray(&mut self.world, &self.settings.build, ray, vr_eye, vr_mods)
+                    {
+                        self.flush_build();
+                        self.left_down = true;
+                    } else {
+                        let edit_face = self.build.open
+                            && self.build.tool == crate::build::Tool::Edit
+                            && self.build.edit_mode == crate::build::EditMode::Face;
+                        let (hit, target_idx) = self.scene.vr_world_pick(
+                            &self.world,
+                            ray,
+                            true,
+                            self.build.open,
+                            edit_face,
+                            self.settings.build.select_probes,
+                            self.settings.draw_distance,
+                        );
+                        if self.build.open {
+                            let surface = target_idx.and_then(|i| match (self.build.tool, self.build.edit_mode) {
+                                (crate::build::Tool::Edit, crate::build::EditMode::Face) => {
+                                    self.scene.edit_touch_surface(&self.world, i, ray)
+                                }
+                                (crate::build::Tool::Edit | crate::build::Tool::Grab, _) => {
+                                    self.scene.left_touch_surface(&self.world, i, ray)
+                                }
+                                _ => None,
+                            });
+                            let mods = self.build_mouse_mods();
+                            let used = self.build.mouse_down(
+                                &mut self.world,
+                                &mut self.settings.build,
+                                hit,
+                                target_idx,
+                                surface,
+                                self.cursor_pos,
+                                mods,
+                            );
+                            self.flush_build();
+                            if let Some(idx) = target_idx
+                                && selection_turn::press_selects(
+                                    self.build.tool,
+                                    self.build.manip.drag.is_some(),
+                                    !self.build.selection.is_empty(),
+                                )
+                                && let Some(bounds) = self.build.bounds(&self.world, Instant::now())
+                            {
+                                self.turn_to_selection(idx, bounds.center);
+                            }
+                            if used {
+                                self.left_down = true;
+                            }
+                        } else if let (Some(point), Some(idx)) = (hit, target_idx) {
+                            let mods = aurora_media::Modifiers {
+                                control: false,
+                                alt: false,
+                                shift: self.shift,
+                                command: false,
+                            };
+                            let distance = (point - ray.0).dot(ray.1.normalize_or_zero());
+                            let handled_media = self.media.on_click(
+                                &self.world,
+                                &self.scene,
+                                ray,
+                                (distance.is_finite() && distance > 0.0).then_some(distance),
+                                &self.settings.media,
+                                mods,
+                                false,
+                                Some(idx),
+                                &self.interactions.props,
+                            );
+                            if !handled_media {
+                                if let Some(action_target) = crate::interaction::target(&self.world, idx, &self.interactions.props)
+                                    && action_target.action != crate::interaction::Action::Disabled
+                                {
+                                    if matches!(
+                                        action_target.action,
+                                        crate::interaction::Action::Buy
+                                            | crate::interaction::Action::Pay
+                                            | crate::interaction::Action::Open
+                                    ) {
+                                        gfx.renderer.show_vr_ui();
+                                    }
+                                    self.activate_object_action(action_target, idx, point, Some(ray));
+                                } else {
+                                    self.script_click_down((control::LBUTTON_DOWN, control::LBUTTON_UP));
+                                }
+                            }
+                        } else {
+                            self.script_click_down((control::LBUTTON_DOWN, control::LBUTTON_UP));
+                        }
+                    }
+                }
+            } else if !vr_ui.world_primary_down && self.vr_world_primary_down {
+                self.vr_world_primary_down = false;
+                self.media.on_release(aurora_media::Modifiers {
+                    control: false,
+                    alt: false,
+                    shift: self.shift,
+                    command: false,
+                });
+                self.release_object_hold();
+                self.script_click_up();
+                if self.build.open {
+                    self.build.vr_release(&mut self.world, &self.scene, &self.settings.build);
+                    self.flush_build();
+                    self.finish_build_release(self.mouse_release());
+                }
+            }
+
+            // World right click (Grip / Squeeze)
+            if vr_ui.world_secondary_down
+                && !self.vr_world_secondary_down
+                && self.vr_secondary_owner == Some(VrPressOwner::World)
+                && !vr_ui.world_primary_down
+                && !self.vr_world_primary_down
+                && !screen_owns
+                && !self.vr_hud_primary_down
+                && !self.vr_hud_secondary_down
+                && self.in_world()
+            {
+                self.vr_world_secondary_down = true;
+                if let (Some(ro), Some(rd)) = (vr_ui.world_ray_origin, vr_ui.world_ray_dir) {
+                    let ray = (Vec3::from_array(ro), Vec3::from_array(rd));
+                    let (hit, target_idx) = self.scene.vr_world_pick(
+                        &self.world,
+                        ray,
+                        false,
+                        self.build.open,
+                        false,
+                        self.settings.build.select_probes,
+                        self.settings.draw_distance,
+                    );
+                    if let Some(point) = hit {
+                        let menu_pos = if vr_ui.ui_visible
+                            && let Some(uv) = vr_ui.pointer_uv
+                        {
+                            uv_to_pos(uv)
+                        } else {
+                            gfx.renderer.show_vr_ui();
+                            native_rect.center()
+                        };
+                        self.open_vr_world_menu(target_idx, point, ray, menu_pos);
+                    }
+                }
+            } else if !vr_ui.world_secondary_down && self.vr_world_secondary_down {
+                if self.vr_hud_primary_down {
+                    self.vr_hud_primary_down = false;
+                    self.release_object_hold();
+                }
+                self.vr_hud_secondary_down = false;
+                self.vr_world_secondary_down = false;
+            }
+        } else {
+            self.vr_primary_owner = None;
+            self.vr_secondary_owner = None;
+            if self.vr_world_primary_down {
+                self.vr_world_primary_down = false;
+                self.media.on_release(aurora_media::Modifiers {
+                    control: false,
+                    alt: false,
+                    shift: self.shift,
+                    command: false,
+                });
+                self.release_object_hold();
+                self.script_click_up();
+                if self.build.open {
+                    self.build.vr_release(&mut self.world, &self.scene, &self.settings.build);
+                    self.flush_build();
+                    self.finish_build_release(self.mouse_release());
+                }
+            }
+            if self.vr_hud_primary_down {
+                self.vr_hud_primary_down = false;
+                self.media.on_release(aurora_media::Modifiers {
+                    control: false,
+                    alt: false,
+                    shift: self.shift,
+                    command: false,
+                });
+                self.release_object_hold();
+            }
+            self.vr_hud_secondary_down = false;
+            self.vr_world_secondary_down = false;
+            gfx.renderer.set_vr_world_target(aurora_render::VrWorldTarget::default());
+            gfx.renderer.set_vr_world_overlay(Vec::new());
+            if self.vr_ui_prev_primary {
+                raw.events.push(egui::Event::PointerButton {
+                    pos: egui::Pos2::ZERO,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                self.vr_ui_prev_primary = false;
+            }
+            if self.vr_ui_prev_secondary {
+                raw.events.push(egui::Event::PointerButton {
+                    pos: egui::Pos2::ZERO,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                self.vr_ui_prev_secondary = false;
+            }
+            self.vr_ui_primary_canceled = false;
+            self.vr_ui_secondary_canceled = false;
+            self.vr_ui_last_uv = None;
+            self.vr_ui_last_seq = 0;
+        }
         if let Some(release) = tearoff_release {
             // End the old press before processing any new pointer input.
             raw.events.splice(..0, [release, egui::Event::PointerGone]);
@@ -16261,7 +16997,13 @@ impl App {
             .take()
             .and_then(|image| self.cursor_shown.cursor(event_loop, &image));
         let icon = full.platform_output.cursor_icon;
-        // no input method in a masked password field (#4383)
+        // no input method or VR keyboard word prediction in a masked password field (#4383)
+        let masked_password = full
+            .platform_output
+            .ime
+            .as_ref()
+            .is_some_and(|ime| ime.purpose == egui::IMEPurpose::Password);
+        self.vr_keyboard.set_masked_password(masked_password);
         crate::ui::password_ime::apply(&mut full.platform_output);
         gfx.egui_state
             .handle_platform_output_with_event_loop(&gfx.window, event_loop, full.platform_output);
@@ -21502,10 +22244,11 @@ impl App {
         self.dlss_update_ui(&ctx, &p);
         // mouselook begun or ended: the windows go or come back, and the
         // fields let the keyboard go (#2897)
+        let vr_ui_open = (renderer.vr_engaged() && renderer.vr_ui_visible()) || self.vr_start_in > 0;
         let mouselook = matches!(self.screen, Screen::World) && self.camera.mouselook();
         if self
             .interface
-            .follow_mouselook(&ctx, mouselook, self.settings.camera.show_interface_in_mouselook)
+            .follow_mouselook(&ctx, mouselook, self.settings.camera.show_interface_in_mouselook || vr_ui_open)
             .is_some()
         {
             self.chat_ui.let_keyboard_go();
@@ -21872,8 +22615,9 @@ impl App {
                 // no tag, mark nor guide (they are drawn before the film's frame is
                 // taken, `Capture::Scene`)
                 let filming = self.director_filming();
+                let vr_active = renderer.vr_engaged();
                 // (nor in an item's picture, #5652: inventory_thumbnail.rs)
-                let bare = held || filming || self.inventory_images.photo_pending();
+                let bare = held || filming || vr_active || self.inventory_images.photo_pending();
                 // what belongs to the world first: the HUD attachments, the bars and
                 // every window cover the name tags, the floating texts and the beacon
                 // the look-at crosshairs under the name tags (none over a held
@@ -21938,7 +22682,48 @@ impl App {
                     );
                 }
                 let tg = crate::frame_profile::step("tags_bubbles", tg);
-                self.name_tags = if bare {
+                self.name_tags = if vr_active {
+                    let vr_tags_on = renderer.vr_ui_visible()
+                        && !held
+                        && !filming
+                        && !self.inventory_images.photo_pending()
+                        && !self.interface.ui_off
+                        && self.in_world();
+                    let batch = if vr_tags_on {
+                        let eye = self.vr_head_pose.map_or(self.camera.position, |pose| pose.position);
+                        let forward = self
+                            .vr_head_pose
+                            .map_or_else(|| self.camera.forward(), |pose| pose.world_rotation * Vec3::X);
+                        let show_own = !self.camera.mouselook() && !(self.avatar_studio.active && self.avatar_studio.animation_editor);
+                        ui::vr_name_tags::build_batch(
+                            &ctx,
+                            &p,
+                            &self.world,
+                            &self.scene,
+                            eye,
+                            forward,
+                            &self.settings,
+                            show_own,
+                            avatar_tags,
+                            &mut self.name_tag_visibility,
+                            chat_bubbles.then(|| ui::chat_bubbles::Frame {
+                                chat: &self.world.bubble_chat,
+                                typing: self.settings.typing_bubbles || (self.demo && crate::demo::tags::chat_bubbles() == Some(true)),
+                                own_typing: self.chat_ui.local_typing(),
+                                opacity: self.settings.chat_bubble_opacity,
+                                now: Instant::now(),
+                            }),
+                        )
+                    } else {
+                        if held || filming || !renderer.vr_ui_visible() || self.interface.ui_off || !self.in_world() {
+                            self.name_tag_visibility.clear();
+                        }
+                        None
+                    };
+                    renderer.set_vr_name_tags(batch);
+                    Vec::new()
+                } else if bare {
+                    renderer.set_vr_name_tags(None);
                     // an item's picture lasts a frame or two: the temporary
                     // tags keep their timers, and come back as they were
                     if held || filming {
@@ -21946,6 +22731,7 @@ impl App {
                     }
                     Vec::new()
                 } else {
+                    renderer.set_vr_name_tags(None);
                     ui::hud::draw(
                         &ctx,
                         &p,
@@ -22049,7 +22835,7 @@ impl App {
                 }
                 // (nor in an item's picture: the beacons go with render_ui
                 // too, `ImageJobs::photo_pending`)
-                if !filming && !self.inventory_images.photo_pending() {
+                if !filming && !vr_active && !self.inventory_images.photo_pending() {
                     ui::sky_beacons::draw(
                         &ctx,
                         &p,
@@ -22062,7 +22848,7 @@ impl App {
                     ui::portals::labels(&ctx, &p, &self.world, projector);
                     self.director_world(&ctx, &p, projector);
                 }
-                if !bare {
+                if !bare && !vr_active {
                     self.build.draw_world_guides(
                         &ctx,
                         &p,
@@ -22345,7 +23131,7 @@ impl App {
                 let mut chrome = self.interface.bars(&ui::interface::Frame {
                     classic: classic_bars,
                     mouselook: self.camera.mouselook(),
-                    show_in_mouselook: self.settings.camera.show_interface_in_mouselook,
+                    show_in_mouselook: self.settings.camera.show_interface_in_mouselook || vr_ui_open,
                     chat_active: self.chat_ui.in_use(),
                     // AURORA_DEMO_BARS=peek: the pointer at the top edge
                     pointer: if demo_hidden == Some(true) {
@@ -22699,7 +23485,7 @@ impl App {
                     &ui::interface::Frame {
                         classic: classic_bars,
                         mouselook: self.camera.mouselook(),
-                        show_in_mouselook: self.settings.camera.show_interface_in_mouselook,
+                        show_in_mouselook: self.settings.camera.show_interface_in_mouselook || vr_ui_open,
                         chat_active: false,
                         // AURORA_DEMO_BARS=peekleft: the pointer at the left edge
                         pointer: if self.demo && ui::bars::demo::get().peek_left {
@@ -22899,11 +23685,25 @@ impl App {
                 // the islands leave room between them, above and below: the
                 // windows move over the whole screen; the Legacy Viewer's
                 // bars are full width, the windows stay between them
-                ui::layout::set_move_area(ui.ctx(), if classic_bars { area } else { ui.ctx().content_rect() });
-                let mut edges = ui::layout::Edges {
-                    left: self.settings.windows_stop_left,
-                    right: self.settings.windows_stop_right,
-                    bottom: self.settings.windows_stop_bottom,
+                let native = ui.ctx().content_rect();
+                let move_area = if self.vr_mode.is_some() {
+                    let (cmin, cmax) = aurora_render::vr_cylinder_rect([native.left(), native.top()], [native.right(), native.bottom()]);
+                    egui::Rect::from_min_max(egui::pos2(cmin[0], cmin[1]), egui::pos2(cmax[0], cmax[1]))
+                } else if classic_bars {
+                    area
+                } else {
+                    native
+                };
+                ui::layout::set_move_area(ui.ctx(), move_area);
+                ui::layout::set_anchor_area(ui.ctx(), self.vr_mode.is_some().then_some(native));
+                let mut edges = if self.vr_mode.is_some() {
+                    ui::layout::Edges::OPEN
+                } else {
+                    ui::layout::Edges {
+                        left: self.settings.windows_stop_left,
+                        right: self.settings.windows_stop_right,
+                        bottom: self.settings.windows_stop_bottom,
+                    }
                 };
                 // AURORA_DEMO_WINDOW_EDGES=<l|r|b…>: those edges let open for
                 // the run, nothing saved
@@ -22919,10 +23719,14 @@ impl App {
                 // the window outside, or slides it off the screen, for the
                 // run, nothing saved
                 let demo_tear_off = std::env::var("AURORA_DEMO_WINDOW_TEAR_OFF").ok().filter(|_| self.demo);
-                let tear_off = match demo_tear_off.as_deref() {
-                    Some("1") => true,
-                    Some("0") => false,
-                    _ => self.settings.windows_tear_off,
+                let tear_off = if self.vr_mode.is_some() {
+                    false
+                } else {
+                    match demo_tear_off.as_deref() {
+                        Some("1") => true,
+                        Some("0") => false,
+                        _ => self.settings.windows_tear_off,
+                    }
                 };
                 ui::layout::set_window_tear_off(ui.ctx(), tear_off);
                 ui::layout::frame(ui.ctx(), &p, self.settings.snap_windows);
@@ -23091,8 +23895,10 @@ impl App {
                         self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
                         crate::build::ui::shortcuts(&ctx, &mut self.build, &mut self.world, &mut self.settings.build);
                     }
-                    self.build
-                        .draw_overlay(&ctx, &self.palette, &self.world, &self.settings.build, mods);
+                    if self.vr_camera.is_none() {
+                        self.build
+                            .draw_overlay(&ctx, &self.palette, &self.world, &self.settings.build, mods);
+                    }
                     self.build
                         .draw_probe_volumes(&ctx, &self.palette, &self.world, &self.settings.build);
                     // (read before `env` borrows the media)
@@ -24322,7 +25128,7 @@ impl App {
                 let aurora = self.notifications_aurora();
                 let dnd = self.world.status.dnd;
                 let full_frame = self.photo_full_frame();
-                let toasts_hidden = self.camera.mouselook() || full_frame;
+                let toasts_hidden = (self.camera.mouselook() && !vr_ui_open) || full_frame;
                 self.world.notifications.aurora = aurora;
                 let prompt_allowed = !toasts_hidden && !dnd && self.world.notifications.started;
                 // #1404: a message to the whole region in the middle of the
@@ -25428,6 +26234,42 @@ impl App {
             }
         } else if self.oiia.playing() && ui::spinning_cat::stop(&ctx, &p) {
             self.oiia.stop();
+        }
+        if renderer.vr_engaged() && vr_ui_open {
+            let r = ctx.content_rect();
+            let vr_ui = renderer.vr_ui_input();
+            let hint_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("vr-ui-controls")));
+            let hint_pos = egui::pos2(r.center().x, r.top() + 8.0);
+            let hint_font = egui::FontId::proportional(12.0);
+            let (hint_text, bg_color, fg_color) = if vr_ui.grab_active {
+                (aurora_i18n::tr!("vr-hint-grab"), p.violet.gamma_multiply(0.88), p.on_accent)
+            } else {
+                (aurora_i18n::tr!("vr-hint-controls"), p.panel.gamma_multiply(0.82), p.ink)
+            };
+            let galley = hint_painter.layout_no_wrap(hint_text.to_owned(), hint_font, fg_color);
+            let bg_rect = egui::Rect::from_center_size(
+                hint_pos + egui::vec2(0.0, galley.size().y * 0.5 + 4.0),
+                galley.size() + egui::vec2(16.0, 6.0),
+            );
+            let corner = ctx.global_style().visuals.window_corner_radius;
+            hint_painter.rect_filled(bg_rect, corner, bg_color);
+            hint_painter.galley(egui::pos2(bg_rect.left() + 8.0, bg_rect.top() + 3.0), galley, fg_color);
+            let (cmin, cmax) = aurora_render::vr_cylinder_rect([r.left(), r.top()], [r.right(), r.bottom()]);
+            let cr = egui::Rect::from_min_max(egui::pos2(cmin[0], cmin[1]), egui::pos2(cmax[0], cmax[1]));
+            let kb_pos = egui::pos2(bg_rect.right() + 10.0, bg_rect.top());
+            self.vr_keyboard.update_auto_open(&ctx);
+            self.vr_keyboard.show_toggle_button(&ctx, &p, kb_pos);
+            self.vr_keyboard.show(&ctx, &p, r, cr);
+            if let Some([u, v]) = self.vr_ui_last_uv {
+                let pos = egui::pos2(cr.left() + u * cr.width(), cr.top() + v * cr.height());
+                let ptr_painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("vr-pointer")));
+                let pressed = self.vr_ui_prev_primary || self.vr_hud_primary_down;
+                let ring_r = if pressed { 6.5 } else { 9.0 };
+                ptr_painter.circle_stroke(pos, ring_r + 1.5, egui::Stroke::new(3.0, p.navy.gamma_multiply(0.85)));
+                ptr_painter.circle_stroke(pos, ring_r, egui::Stroke::new(2.0, p.teal));
+                let dot_color = if pressed { p.violet } else { p.on_accent };
+                ptr_painter.circle_filled(pos, 2.8, dot_color);
+            }
         }
         self.ui_parts.lap(Part::UiRest, t);
         a
@@ -29316,7 +30158,10 @@ impl ApplicationHandler for App {
             return;
         }
 
-        if self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged())
+        if self
+            .gfx
+            .as_ref()
+            .is_some_and(|g| g.renderer.vr_engaged() && !(g.renderer.vr_ui_visible() && self.egui_ctx.egui_wants_keyboard_input()))
             && let WindowEvent::KeyboardInput { event: key, .. } = &event
         {
             self.vr_keyboard_input(key, modifier_levels_before);
@@ -30174,6 +31019,128 @@ fn effective_window_state(window_focused: bool, minimized: bool, headset_present
     (window_focused || headset_presenting, minimized && !headset_presenting)
 }
 
+const VR_MOVE_STICK_DEADZONE: f32 = 0.22;
+
+fn apply_vr_move_stick(i: &mut MoveInput, stick: [f32; 2]) -> bool {
+    let mut moved = false;
+    if stick[1] > VR_MOVE_STICK_DEADZONE {
+        i.forward = true;
+        moved = true;
+    } else if stick[1] < -VR_MOVE_STICK_DEADZONE {
+        i.back = true;
+        moved = true;
+    }
+    if stick[0] < -VR_MOVE_STICK_DEADZONE {
+        i.strafe_left = true;
+        moved = true;
+    } else if stick[0] > VR_MOVE_STICK_DEADZONE {
+        i.strafe_right = true;
+        moved = true;
+    }
+    moved
+}
+
+const VR_TURN_STICK_DEADZONE: f32 = 0.20;
+const VR_SNAP_ENGAGE: f32 = 0.62;
+const VR_SNAP_RELEASE: f32 = 0.32;
+const VR_TURN_DT_MAX: f32 = 0.05;
+const VR_TURN_SMOOTH_TAU_S: f32 = 0.032;
+const VR_TURN_RELEASE_TAU_S: f32 = 0.012;
+pub(super) const VR_TURN_RATE_RAD_S: f32 = 1.9;
+
+pub(super) fn vr_turn_yaw_rate(stick_x: f32) -> f32 {
+    let mag = stick_x.abs();
+    if mag <= VR_TURN_STICK_DEADZONE {
+        return 0.0;
+    }
+    let norm = ((mag - VR_TURN_STICK_DEADZONE) / (1.0 - VR_TURN_STICK_DEADZONE)).clamp(0.0, 1.0);
+    // Positive yaw turns left (CCW), negative yaw turns right (CW).
+    -stick_x.signum() * norm * VR_TURN_RATE_RAD_S
+}
+
+/// Manages VR thumbstick turning for both smooth mode (clamped/smoothed frame
+/// delta and angular velocity to prevent jitter on lower-spec machines) and
+/// discrete comfort snap turning (flick-to-snap with hysteresis).
+#[derive(Default, Debug, Clone)]
+pub(super) struct VrTurnState {
+    smoothed_rate: f32,
+    smooth_dt: f32,
+    snap_latch: i8,
+    pending_delta: f32,
+}
+
+impl VrTurnState {
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn update(&mut self, stick_x: f32, dt: f32, snap_turn: bool, snap_angle_deg: u16) {
+        let stick = if stick_x.is_finite() { stick_x.clamp(-1.0, 1.0) } else { 0.0 };
+        if snap_turn {
+            self.smoothed_rate = 0.0;
+            self.smooth_dt = 0.0;
+            let angle_rad = (snap_angle_deg.clamp(10, 120) as f32).to_radians();
+            if stick >= VR_SNAP_ENGAGE {
+                if self.snap_latch != 1 {
+                    self.snap_latch = 1;
+                    self.pending_delta -= angle_rad;
+                }
+            } else if stick <= -VR_SNAP_ENGAGE {
+                if self.snap_latch != -1 {
+                    self.snap_latch = -1;
+                    self.pending_delta += angle_rad;
+                }
+            } else if stick.abs() <= VR_SNAP_RELEASE {
+                self.snap_latch = 0;
+            }
+            return;
+        }
+
+        self.snap_latch = 0;
+        let cdt = if dt.is_finite() { dt.clamp(0.0, VR_TURN_DT_MAX) } else { 0.0 };
+        if cdt <= 0.0 {
+            self.pending_delta = 0.0;
+            return;
+        }
+        let target = vr_turn_yaw_rate(stick);
+        // Smooth dt fluctuations so variable frame pacing produces even yaw steps.
+        self.smooth_dt = if self.smooth_dt <= 0.0 {
+            cdt
+        } else {
+            self.smooth_dt + (cdt - self.smooth_dt) * 0.25
+        };
+        let tau = if target.abs() > 0.0 {
+            VR_TURN_SMOOTH_TAU_S
+        } else {
+            VR_TURN_RELEASE_TAU_S
+        };
+        let alpha = 1.0 - (-cdt / tau).exp();
+        self.smoothed_rate += (target - self.smoothed_rate) * alpha;
+        if target == 0.0 && self.smoothed_rate.abs() < 1e-3 {
+            self.smoothed_rate = 0.0;
+            self.smooth_dt = 0.0;
+        }
+        self.pending_delta = self.smoothed_rate * self.smooth_dt;
+    }
+
+    pub(super) fn take_delta(&mut self) -> f32 {
+        std::mem::take(&mut self.pending_delta)
+    }
+}
+
+/// Wide conservative frustum around the tracked VR head pose (160° horizontal x 140° vertical)
+/// so CPU draw-list generation skips geometry far behind the viewer without popping on turns.
+fn vr_wide_cull_planes(head_pos: Vec3, head_world_rot: glam::Quat) -> [glam::Vec4; 6] {
+    let forward = (head_world_rot * Vec3::X).try_normalize().unwrap_or(Vec3::X);
+    let up = (head_world_rot * Vec3::Z).try_normalize().unwrap_or(Vec3::Z);
+    let fov_y = 140.0_f32.to_radians();
+    let fov_x = 160.0_f32.to_radians();
+    let aspect = (fov_x * 0.5).tan() / (fov_y * 0.5).tan();
+    let view = glam::camera::rh::view::look_to_mat4(head_pos, forward, up);
+    let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov_y, aspect, 0.05);
+    crate::scene::CullView::frustum_planes(proj * view)
+}
+
 fn frame_cap(
     s: &Settings,
     focused: bool,
@@ -30884,6 +31851,62 @@ mod tests {
         assert!(!super::synthetic_press(true, Released));
         assert!(!super::synthetic_press(false, Pressed));
         assert!(!super::synthetic_press(false, Released));
+    }
+
+    #[test]
+    fn apply_vr_move_stick_drives_forward_back_and_strafe() {
+        use crate::agent::MoveInput;
+        let mut idle = MoveInput::default();
+        assert!(!super::apply_vr_move_stick(&mut idle, [0.15, -0.15]));
+        assert!(!idle.forward && !idle.back && !idle.strafe_left && !idle.strafe_right);
+
+        let mut fwd_left = MoveInput::default();
+        assert!(super::apply_vr_move_stick(&mut fwd_left, [-0.8, 0.9]));
+        assert!(fwd_left.forward && !fwd_left.back && fwd_left.strafe_left && !fwd_left.strafe_right);
+
+        let mut back_right = MoveInput::default();
+        assert!(super::apply_vr_move_stick(&mut back_right, [0.6, -0.7]));
+        assert!(!back_right.forward && back_right.back && !back_right.strafe_left && back_right.strafe_right);
+    }
+
+    #[test]
+    fn vr_turn_yaw_rate_respects_deadzone_and_sign() {
+        assert_eq!(super::vr_turn_yaw_rate(0.15), 0.0);
+        assert_eq!(super::vr_turn_yaw_rate(-0.20), 0.0);
+        assert!((super::vr_turn_yaw_rate(-1.0) - super::VR_TURN_RATE_RAD_S).abs() < 1e-5);
+        assert!((super::vr_turn_yaw_rate(1.0) + super::VR_TURN_RATE_RAD_S).abs() < 1e-5);
+    }
+
+    #[test]
+    fn vr_turn_state_smooths_frame_spikes_and_snaps_with_hysteresis() {
+        // Smooth mode: a 200ms frame hitch is clamped and damped, not a giant jump.
+        let mut smooth = super::VrTurnState::default();
+        smooth.update(1.0, 0.20, false, 30);
+        let spike_turn = smooth.take_delta();
+        assert!(spike_turn < 0.0 && spike_turn.abs() < 0.08, "spike turn too large: {spike_turn}");
+        // Releasing quickly decays back to zero.
+        let mut last = 1.0;
+        for _ in 0..8 {
+            smooth.update(0.0, 0.016, false, 30);
+            last = smooth.take_delta();
+        }
+        assert!(last.abs() < 1e-3, "expected release decay near zero, got {last}");
+
+        // Snap mode: flick fires exactly once until released past hysteresis.
+        let mut snap = super::VrTurnState::default();
+        let expected = 45.0_f32.to_radians();
+        snap.update(0.85, 0.016, true, 45);
+        assert!((snap.take_delta() + expected).abs() < 1e-5);
+        // Holding past engage or hovering above release must NOT double-fire.
+        snap.update(0.85, 0.016, true, 45);
+        assert_eq!(snap.take_delta(), 0.0);
+        snap.update(0.40, 0.016, true, 45);
+        assert_eq!(snap.take_delta(), 0.0);
+        // Returning to center resets latch; flicking left snaps +45°.
+        snap.update(0.10, 0.016, true, 45);
+        assert_eq!(snap.take_delta(), 0.0);
+        snap.update(-0.80, 0.016, true, 45);
+        assert!((snap.take_delta() - expected).abs() < 1e-5);
     }
 
     /// Seated keys against the script controls and the run state, as the
@@ -31617,5 +32640,17 @@ mod tests {
         assert!(super::up_sent(true, true, true), "a flight still climbs");
         assert!(super::up_sent(true, false, false));
         assert!(!super::up_sent(false, false, true));
+    }
+
+    #[test]
+    fn vr_wide_cull_planes_keeps_front_and_sides_culls_behind() {
+        let planes = super::vr_wide_cull_planes(glam::Vec3::ZERO, glam::Quat::IDENTITY);
+        let visible = |p: glam::Vec3| planes.iter().all(|pl| pl.truncate().dot(p) + pl.w >= -0.5);
+        assert!(visible(glam::Vec3::new(10.0, 0.0, 0.0)), "directly ahead");
+        assert!(visible(glam::Vec3::new(10.0, 20.0, 0.0)), "63 deg left");
+        assert!(visible(glam::Vec3::new(10.0, -20.0, 0.0)), "63 deg right");
+        assert!(visible(glam::Vec3::new(10.0, 0.0, 12.0)), "50 deg up");
+        assert!(visible(glam::Vec3::new(10.0, 0.0, -12.0)), "50 deg down");
+        assert!(!visible(glam::Vec3::new(-10.0, 0.0, 0.0)), "directly behind");
     }
 }

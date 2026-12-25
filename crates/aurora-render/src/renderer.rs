@@ -3174,6 +3174,80 @@ struct StInit {
     scene_groups: Vec<Vec<wgpu::BindGroupLayoutEntry>>,
 }
 
+/// Process-wide unique shadow atlas generation counter so replacing a VR eye
+/// backend (e.g. `remake_refused`) never reuses a generation already adopted by
+/// the sibling eye.
+fn next_shadow_gen() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Retained 2D HUD attachment geometry, debug, and selection feedback lists
+/// rendered onto the curved VR panel after stripping them from the stereo eyes.
+struct VrHudDrawLists {
+    view: Option<crate::HudView>,
+    opaque: Vec<DrawCmd>,
+    blend: Vec<DrawCmd>,
+    debug_red: Vec<DrawCmd>,
+    debug_blue: Vec<DrawCmd>,
+    select_child: Vec<DrawCmd>,
+    select_root: Vec<DrawCmd>,
+    select_outline_child: Vec<DrawCmd>,
+    select_outline_root: Vec<DrawCmd>,
+    select_outline_prims: crate::types::OutlinePrims,
+    select_faces: Vec<DrawCmd>,
+    select_pattern: Vec<DrawCmd>,
+    selection_occlusion: bool,
+}
+
+impl VrHudDrawLists {
+    fn take_from(lists: &mut DrawLists) -> Self {
+        Self {
+            view: lists.hud_view,
+            opaque: std::mem::take(&mut lists.hud_opaque),
+            blend: std::mem::take(&mut lists.hud_blend),
+            debug_red: std::mem::take(&mut lists.hud_debug_red),
+            debug_blue: std::mem::take(&mut lists.hud_debug_blue),
+            select_child: std::mem::take(&mut lists.hud_select_child),
+            select_root: std::mem::take(&mut lists.hud_select_root),
+            select_outline_child: std::mem::take(&mut lists.hud_select_outline_child),
+            select_outline_root: std::mem::take(&mut lists.hud_select_outline_root),
+            select_outline_prims: std::mem::take(&mut lists.hud_select_outline_prims),
+            select_faces: std::mem::take(&mut lists.hud_select_faces),
+            select_pattern: std::mem::take(&mut lists.hud_select_pattern),
+            selection_occlusion: lists.selection_occlusion,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.opaque.is_empty()
+            && self.blend.is_empty()
+            && self.debug_red.is_empty()
+            && self.debug_blue.is_empty()
+            && self.select_child.is_empty()
+            && self.select_root.is_empty()
+            && self.select_outline_child.is_empty()
+            && self.select_outline_root.is_empty()
+            && self.select_outline_prims.draws.is_empty()
+            && self.select_faces.is_empty()
+            && self.select_pattern.is_empty()
+    }
+}
+
+#[derive(Clone)]
+struct SharedShadow {
+    view: wgpu::TextureView,
+    dims: (u32, u32),
+    size: u32,
+    count: u8,
+    shelter_slot: usize,
+    generation: u64,
+    cascades: [Mat4; CASCADES],
+    splits: [f32; CASCADES],
+    spot_vp: [Option<Mat4>; SPOT_SHADOWS],
+    shelter_centre: Option<Vec3>,
+}
+
 pub(crate) struct Backend {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -3221,6 +3295,8 @@ pub(crate) struct Backend {
     xr_world: Option<Box<XrWorld>>,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     xr_finished: bool,
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    xr_recreate: bool,
     /// Failed session set-ups of the current VR request, and when the next
     /// try may start (`XR_RETRIES`).
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -3437,6 +3513,9 @@ pub(crate) struct Backend {
     masks_made: u64,
     /// Shadow atlas: one tile per cascade (see `make_shadow_atlas`).
     shadow_view: wgpu::TextureView,
+    shadow_gen: u64,
+    shared_shadow_gen: Option<u64>,
+    last_shadow: Option<SharedShadow>,
     /// The shadow map of the probe being captured, its matrix for the shaders
     /// (drawn at the capture's first face, read by its six) and its group.
     probe_shadow_view: wgpu::TextureView,
@@ -3929,6 +4008,7 @@ struct XrWorld {
     grading: Option<crate::vr_mirror::HeadsetGrade>,
     session: crate::xr_frame::Session,
     runtime: openxr::Instance,
+    vr_resolution: Option<[u32; 2]>,
 }
 
 /// What the main thread's `Renderer` creates the backend from.
@@ -8033,6 +8113,8 @@ impl Backend {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             xr_finished: false,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            xr_recreate: false,
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             xr_retry: (0, None),
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             xr_polled: std::time::Instant::now(),
@@ -8142,6 +8224,9 @@ impl Backend {
             records_key: scene.records_key,
             masks_made: cull.masks().1,
             shadow_view,
+            shadow_gen: next_shadow_gen(),
+            shared_shadow_gen: None,
+            last_shadow: None,
             shadow_buffers,
             probe_shadow_view,
             probe_shadow_vp: Mat4::IDENTITY,
@@ -12725,7 +12810,7 @@ impl Backend {
         let res = asked.clamp(512, 8192).min(self.device.limits().max_texture_dimension_2d / 2);
         let max_dimension = self.device.limits().max_texture_dimension_2d;
         let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
-        let shadows_dirty = (asked > 0 && res != self.shadow_size) || count != self.shadow_count;
+        let shadows_dirty = self.shared_shadow_gen.is_none() && ((asked > 0 && res != self.shadow_size) || count != self.shadow_count);
         // (the soft shadows' mask reads the atlas)
         targets_dirty |= shadows_dirty && self.targets.soft.is_some();
         // (`AURORA_SOFT_SHADOWS=1|alt` asks for the mask whatever the setting;
@@ -12737,6 +12822,7 @@ impl Backend {
             let shelter = crate::projector_shadows::shelter_slot(res, count, max_dimension);
             let maps = crate::projector_shadows::atlas_maps(count, shelter);
             self.shadow_view = Self::make_shadow_atlas(&self.device, res, maps);
+            self.shadow_gen = next_shadow_gen();
             self.shadow_dims = crate::projector_shadows::atlas_size(res, maps);
             self.shadow_size = res;
             self.shadow_count = count;
@@ -14653,6 +14739,7 @@ impl Backend {
                         .then(|| crate::vr_mirror::HeadsetGrade::new(&self.device, session.output_template())),
                     session,
                     runtime: runtime.clone(),
+                    vr_resolution: packet.settings.vr_resolution,
                 })
             })();
             match created {
@@ -14690,6 +14777,15 @@ impl Backend {
         }
         self.shift_weather(shift);
         if !self.vr.wanted() {
+            self.xr_recreate = false;
+            world.session.request_stop();
+        } else if packet.settings.vr_resolution != world.vr_resolution {
+            log::info!(
+                "XR world: resolution setting changed ({:?} -> {:?}), recreating session",
+                world.vr_resolution,
+                packet.settings.vr_resolution
+            );
+            self.xr_recreate = true;
             world.session.request_stop();
         }
         let frame = world.session.begin(
@@ -14698,6 +14794,10 @@ impl Backend {
             packet.params.near,
             packet.params.vr_rig,
             packet.params.vr_revision,
+            self.vr.take_ui_toggle(),
+            self.vr.take_ui_recenter(),
+            self.vr.take_ui_show(),
+            self.vr.world_target(),
         );
         let focused = world.session.focused
             && frame
@@ -14715,10 +14815,11 @@ impl Backend {
             Err(e) => {
                 log::info!("XR world ended: {e}");
                 self.adopt_eye_workers(&mut world);
+                let recreate = std::mem::take(&mut self.xr_recreate);
                 if world.session.runtime_lost {
                     log::warn!("XR runtime closing: VR ends, the viewer goes on without it");
                     self.vr.lose_runtime();
-                } else {
+                } else if !(recreate && self.vr.wanted()) {
                     self.vr.finish(false);
                 }
                 self.motion_cut = true;
@@ -14729,8 +14830,10 @@ impl Backend {
         if let Some(rotation) = eyes.head_rotation {
             self.vr.set_head_pose(crate::HeadPose {
                 rotation,
+                world_rotation: eyes.head_world_rotation.unwrap_or(glam::Quat::IDENTITY),
                 position: eyes.head_position,
                 rig_position: packet.params.view.inverse().w_axis.truncate(),
+                hands: eyes.hands,
                 generation: self.vr.reference(eyes.reference_changed),
                 origin: packet.params.vr_origin,
                 revision: packet.params.vr_revision,
@@ -14739,24 +14842,32 @@ impl Backend {
             });
         }
         self.vr.set_focused(focused);
+        self.vr.set_ui_input(eyes.ui_input);
         self.vr.started();
-        // Keep the desktop egui texture atlas current, even though the headset has no UI.
-        let mirror_ui = packet.ui.take().map(|mut ui| {
-            self.ui_textures.apply(
-                &mut self.egui,
-                &self.device,
-                &self.queue,
-                &ui.textures_delta,
-                Instant::now(),
-                self.lost.get(),
-            );
-            ui.textures_delta.clear();
-            ui.retain_vr_hint();
-            let mut ui = ui.tessellate();
-            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
-            ui
-        });
-        packet.lists.strip_viewer_overlays();
+        // Keep the desktop egui texture atlas current and tessellate both the
+        // full VR menu quad UI and the desktop exit-hint overlay.
+        let (vr_ui, mirror_ui) = match packet.ui.take() {
+            Some(mut ui) => {
+                self.ui_textures.apply(
+                    &mut self.egui,
+                    &self.device,
+                    &self.queue,
+                    &ui.textures_delta,
+                    Instant::now(),
+                    self.lost.get(),
+                );
+                ui.textures_delta.clear();
+                let (mut vr_ui, mut mirror_ui) = ui.tessellate_vr();
+                self.ui_textures.skip_missing(&self.egui, &mut vr_ui.primitives);
+                self.ui_textures.skip_missing(&self.egui, &mut mirror_ui.primitives);
+                (Some(vr_ui), Some(mirror_ui))
+            }
+            None => (None, None),
+        };
+        let vr_huds = VrHudDrawLists::take_from(&mut packet.lists);
+        let vr_hud_scene = packet.scene.clone();
+        let vr_hud_params = packet.params.clone();
+        packet.lists.strip_hud_attachments();
         let mut other_lists = DrawLists::default();
         other_lists.copy_from(&packet.lists);
         let mut other = FramePacket {
@@ -14838,8 +14949,168 @@ impl Backend {
         packet.picks.clear();
         packet.drawn.clear();
         let mirror_size = desktop_size;
-        let mut first = world.backends[0].render_view(packet);
-        let _second = world.backends[1].render_view(other);
+        let mut first = world.backends[0].render_view_with_shadow(packet, None);
+        let shared_shadow = world.backends[0].last_shadow.clone();
+        let _second = world.backends[1].render_view_with_shadow(other, shared_shadow.as_ref());
+        if eyes.ui_input.ui_visible
+            && !self.lost.get()
+            && let Some(mut vr_ui) = vr_ui
+        {
+            let mut tag_quads: Vec<crate::VrNameTagQuad> = Vec::new();
+            if let Some(mut batch) = self.vr.name_tags() {
+                self.ui_textures.skip_missing(&self.egui, &mut batch.primitives);
+                if !batch.quads.is_empty() && !batch.primitives.is_empty() {
+                    let tag_tex = world.session.acquire_tag_target(batch.atlas_size);
+                    let tag_sd = egui_wgpu::ScreenDescriptor {
+                        size_in_pixels: [tag_tex.width(), tag_tex.height()],
+                        pixels_per_point: 1.0,
+                    };
+                    let mut tag_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("XR VR name tags"),
+                    });
+                    let tag_uploaded = crate::device_lost::ui_upload_guarded(&self.lost, || {
+                        self.egui
+                            .update_buffers(&self.device, &self.queue, &mut tag_encoder, &batch.primitives, &tag_sd)
+                    });
+                    if let Some(mut tag_cmds) = tag_uploaded {
+                        let tag_jobs = crate::ui_frame::paint_jobs(&batch.primitives, crate::ui_frame::meshes_uploaded(&batch.primitives));
+                        let tag_view = tag_tex.create_view(&wgpu::TextureViewDescriptor::default());
+                        {
+                            let mut pass = tag_encoder
+                                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                                    label: Some("XR VR name tags offscreen egui"),
+                                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                        view: &tag_view,
+                                        depth_slice: None,
+                                        resolve_target: None,
+                                        ops: wgpu::Operations {
+                                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                            store: wgpu::StoreOp::Store,
+                                        },
+                                    })],
+                                    ..Default::default()
+                                })
+                                .forget_lifetime();
+                            self.egui.render(&mut pass, &tag_jobs, &tag_sd);
+                        }
+                        tag_cmds.push(tag_encoder.finish());
+                        self.queue.submit(tag_cmds);
+                        tag_quads = batch.quads;
+                    }
+                }
+            }
+            let (ui_tex, panel_size) = world.session.acquire_ui_target([desktop_size.0, desktop_size.1]);
+            let target_w = panel_size[0].max(1) as f32 * crate::VR_UI_CYL_WIDTH_MULT;
+            let target_h = panel_size[1].max(1) as f32 * crate::VR_UI_CYL_HEIGHT_MULT;
+            let ui_scale = (ui_tex.width() as f32 / target_w).min(ui_tex.height() as f32 / target_h);
+            let sd = egui_wgpu::ScreenDescriptor {
+                size_in_pixels: [ui_tex.width(), ui_tex.height()],
+                pixels_per_point: vr_ui.pixels_per_point * ui_scale,
+            };
+            let vp_w = panel_size[0].max(1) as f32 * ui_scale;
+            let vp_h = panel_size[1].max(1) as f32 * ui_scale;
+            let center_vp = [
+                ((ui_tex.width() as f32 - vp_w) * 0.5).max(0.0),
+                ((ui_tex.height() as f32 - vp_h) * 0.5).max(0.0),
+                vp_w.min(ui_tex.width() as f32),
+                vp_h.min(ui_tex.height() as f32),
+            ];
+            crate::ui_world::take_end(&mut vr_ui.primitives);
+            crate::ui_blur::take_boundary(&mut vr_ui.primitives);
+            crate::ui_glass::skip(&mut vr_ui.primitives);
+            crate::label_depth::skip(&mut vr_ui.primitives);
+            crate::second_view::replace(&mut vr_ui.primitives, self.second_view_texture());
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("XR UI overlay"),
+            });
+            self.previews.render(
+                crate::preview::Shower::Viewer,
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &mut self.egui,
+                &mut vr_ui.primitives,
+                vr_ui.pixels_per_point,
+            );
+            crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut vr_ui.primitives);
+            let pad_offset = egui::vec2(
+                (panel_size[0] as f32 / vr_ui.pixels_per_point) * (crate::VR_UI_CYL_WIDTH_MULT - 1.0) * 0.5,
+                (panel_size[1] as f32 / vr_ui.pixels_per_point) * (crate::VR_UI_CYL_HEIGHT_MULT - 1.0) * 0.5,
+            );
+            for prim in &mut vr_ui.primitives {
+                prim.clip_rect = prim.clip_rect.translate(pad_offset);
+                match &mut prim.primitive {
+                    egui::epaint::Primitive::Mesh(mesh) => {
+                        for v in &mut mesh.vertices {
+                            v.pos += pad_offset;
+                        }
+                    }
+                    egui::epaint::Primitive::Callback(cb) => {
+                        cb.rect = cb.rect.translate(pad_offset);
+                    }
+                }
+            }
+            self.ui_kept.resolve(
+                &self.device,
+                &self.queue,
+                &mut vr_ui.primitives,
+                sd.size_in_pixels,
+                sd.pixels_per_point,
+            );
+            let uploaded = crate::device_lost::ui_upload_guarded(&self.lost, || {
+                self.egui
+                    .update_buffers(&self.device, &self.queue, &mut encoder, &vr_ui.primitives, &sd)
+            });
+            if let Some(mut commands) = uploaded {
+                let jobs = crate::ui_frame::paint_jobs(&vr_ui.primitives, crate::ui_frame::meshes_uploaded(&vr_ui.primitives));
+                let ui_view = ui_tex.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: 0,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                });
+                let drew_huds = world.backends[0].render_vr_huds(
+                    &mut encoder,
+                    &ui_view,
+                    ui_tex.width(),
+                    ui_tex.height(),
+                    Some(center_vp),
+                    &vr_hud_scene,
+                    &vr_hud_params,
+                    &vr_huds,
+                );
+                {
+                    let mut pass = encoder
+                        .begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("XR UI offscreen egui"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &ui_view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: if drew_huds {
+                                        wgpu::LoadOp::Load
+                                    } else {
+                                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                                    },
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            ..Default::default()
+                        })
+                        .forget_lifetime();
+                    self.egui.render(&mut pass, &jobs, &sd);
+                }
+                let world_overlay = self.vr.world_overlay();
+                world
+                    .session
+                    .encode_ui_overlay(&mut encoder, sources, &world_overlay, &tag_quads, true);
+                commands.push(encoder.finish());
+                self.queue.submit(commands);
+            }
+        } else if !self.lost.get() {
+            let world_overlay = self.vr.world_overlay();
+            world.session.render_ui_overlay(sources, &world_overlay, &[]);
+        }
         if let Some(grading) = grading.as_ref() {
             grading.encode(&self.device, &self.queue, &eyes.textures, grade);
         }
@@ -15284,6 +15555,7 @@ impl Backend {
             // (the size the settings ask for stays recorded: no frame's
             // settings make the full atlas again before the remake)
             self.shadow_view = Self::make_shadow_atlas(&device, 512, 0);
+            self.shadow_gen = next_shadow_gen();
             self.shadow_dims = crate::projector_shadows::atlas_size(512, 0);
             self.shadow_merge.atlas_changed(&device, &self.shadow_view, 512, SHADOW_FORMAT);
             let _ = self.make_targets_now(false, Some((1, 1)));
@@ -15295,17 +15567,214 @@ impl Backend {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn render_vr_huds(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        ui_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        center_viewport: Option<[f32; 4]>,
+        scene: &SceneGpu,
+        params: &FrameParams,
+        huds: &VrHudDrawLists,
+    ) -> bool {
+        let Some(view) = huds.view else {
+            return false;
+        };
+        if width == 0 || height == 0 || huds.is_empty() {
+            return false;
+        }
+        let (masks, masks_made) = self.cull.masks();
+        if scene.records_key != self.records_key || masks_made != self.masks_made {
+            self.records_bind_group = Self::make_records_bg(&self.device, &self.records_layout, scene, masks);
+            self.records_key = scene.records_key;
+            self.masks_made = masks_made;
+        }
+        let mut hud = self.frame_uniforms(params, params.view, None, &[Mat4::IDENTITY; CASCADES], &[0.0; CASCADES]);
+        hud.soft[0] = 0.0;
+        hud.view_proj = view.matrix().to_cols_array_2d();
+        hud.eye_view_proj = hud.view_proj;
+        hud.eye = [0.0; 4];
+        hud.curvature = [0.0; 4];
+        hud.tex_lod[1] = 0.0;
+        let (screen_w, screen_h) = match center_viewport {
+            Some([_, _, vw, vh]) => (vw.max(1.0), vh.max(1.0)),
+            None => (width as f32, height as f32),
+        };
+        hud.screen = [screen_w, screen_h, 1.0 / screen_w, 1.0 / screen_h];
+        self.queue.write_buffer(&self.refl_buffers[5], 0, bytemuck::bytes_of(&hud));
+        if self.hud_depth.as_ref().is_none_or(|(w, h, _)| *w != width || *h != height) {
+            let depth = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("XR VR HUD depth"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            self.hud_depth = Some((width, height, depth.create_view(&Default::default())));
+        }
+        let Some((_, _, depth)) = &self.hud_depth else {
+            return false;
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("XR VR HUD attachments"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: ui_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if let Some([vx, vy, vw, vh]) = center_viewport {
+            let max_w = (width as f32 - vx).max(1.0);
+            let max_h = (height as f32 - vy).max(1.0);
+            let cvw = vw.clamp(1.0, max_w);
+            let cvh = vh.clamp(1.0, max_h);
+            pass.set_viewport(vx, vy, cvw, cvh, 0.0, 1.0);
+            pass.set_scissor_rect(vx as u32, vy as u32, cvw as u32, cvh as u32);
+        }
+        pass.set_bind_group(0, &self.groups.refl[5], &[]);
+        pass.set_bind_group(1, &self.records_bind_group, &[]);
+        pass.set_bind_group(2, &scene.textures, &[]);
+        pass.set_vertex_buffer(0, scene.vertices.slice(..));
+        pass.set_vertex_buffer(1, scene.skin.slice(..));
+        pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint16);
+        let index_limit = (scene.indices.size() / 2).min(u64::from(u32::MAX)) as u32;
+        let draw_list = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, cmds: &[DrawCmd]| {
+            if cmds.is_empty() {
+                return;
+            }
+            pass.set_pipeline(pipe);
+            for c in cmds {
+                let mut d = DrawIndexedIndirect::from(c);
+                crate::gpu_cull::bound_cpu_draw(&mut d, index_limit, scene.record_slots);
+                if d.index_count > 0 && d.instance_count > 0 {
+                    pass.draw_indexed(
+                        d.first_index..d.first_index + d.index_count,
+                        d.base_vertex,
+                        d.first_instance..d.first_instance + d.instance_count,
+                    );
+                }
+            }
+        };
+        draw_list(&mut pass, &self.pipelines.hud_opaque, &huds.opaque);
+        draw_list(&mut pass, &self.pipelines.hud_blend, &huds.blend);
+        draw_list(&mut pass, &self.pipelines.hud_debug_red, &huds.debug_red);
+        draw_list(&mut pass, &self.pipelines.hud_debug_blue, &huds.debug_blue);
+        // Render HUD selection feedback (wireframes/outlines, selected face mask,
+        // and face crosshair pattern) onto the VR panel.
+        let [native, barycentric] = &self.pipelines.hud_select_wire;
+        let (preferred, fallback) = if huds.selection_occlusion {
+            (barycentric, native)
+        } else {
+            (native, barycentric)
+        };
+        if let Some([child_pipe, root_pipe]) = preferred.as_ref().or(fallback.as_ref()) {
+            let has_wire = !huds.select_child.is_empty()
+                || !huds.select_root.is_empty()
+                || !huds.select_outline_child.is_empty()
+                || !huds.select_outline_root.is_empty()
+                || !huds.select_outline_prims.draws.is_empty()
+                || !huds.select_faces.is_empty();
+            if has_wire {
+                if !huds.selection_occlusion {
+                    if let Some([vx, vy, vw, vh]) = center_viewport {
+                        let cvw = vw.clamp(1.0, (width as f32 - vx).max(1.0));
+                        let cvh = vh.clamp(1.0, (height as f32 - vy).max(1.0));
+                        // Reverse-Z near depth (1.0) matches `selection_viewport(..., false)`.
+                        pass.set_viewport(vx, vy, cvw, cvh, 1.0, 1.0);
+                    } else {
+                        crate::selection::selection_viewport(&mut pass, [width, height], false);
+                    }
+                }
+                draw_list(&mut pass, child_pipe, &huds.select_child);
+                draw_list(&mut pass, root_pipe, &huds.select_root);
+                draw_list(&mut pass, child_pipe, &huds.select_outline_child);
+                draw_list(&mut pass, root_pipe, &huds.select_outline_root);
+                for prim in &huds.select_outline_prims.prims {
+                    if let Some(cmds) = huds.select_outline_prims.draws.get(prim.draws.clone()) {
+                        let pipe = if prim.root { root_pipe } else { child_pipe };
+                        draw_list(&mut pass, pipe, cmds);
+                    }
+                }
+                draw_list(&mut pass, root_pipe, &huds.select_faces);
+                if !huds.selection_occlusion {
+                    if let Some([vx, vy, vw, vh]) = center_viewport {
+                        let cvw = vw.clamp(1.0, (width as f32 - vx).max(1.0));
+                        let cvh = vh.clamp(1.0, (height as f32 - vy).max(1.0));
+                        pass.set_viewport(vx, vy, cvw, cvh, 0.0, 1.0);
+                    } else {
+                        crate::selection::selection_viewport(&mut pass, [width, height], true);
+                    }
+                }
+            }
+        }
+        draw_list(&mut pass, &self.pipelines.selection_pattern, &huds.select_pattern);
+        true
+    }
+
+    fn adopt_shared_shadow(&mut self, shared: &SharedShadow) {
+        if self.shared_shadow_gen == Some(shared.generation)
+            && self.shadow_dims == shared.dims
+            && self.shadow_size == shared.size
+            && self.shadow_count == shared.count
+            && self.shelter_slot == shared.shelter_slot
+        {
+            return;
+        }
+        self.shadow_view = shared.view.clone();
+        self.shadow_dims = shared.dims;
+        self.shadow_size = shared.size;
+        self.shadow_count = shared.count;
+        self.shelter_slot = shared.shelter_slot;
+        self.shared_shadow_gen = Some(shared.generation);
+        self.shelter_drawn = None;
+        if self.targets.soft.is_some() {
+            self.make_targets_now(false, None);
+        } else {
+            self.rebuild_bind_groups();
+        }
+    }
+
     fn render_view(&mut self, packet: FramePacket) -> FrameResult {
+        self.render_view_with_shadow(packet, None)
+    }
+
+    fn render_view_with_shadow(&mut self, packet: FramePacket, shared_shadow: Option<&SharedShadow>) -> FrameResult {
         // (timed here, not in `render`: the second camera's and the VR
         // eyes' backends call this directly, and their `last_frame_ms` is
         // what `frame_slow` reads for their own builds)
         let started = std::time::Instant::now();
-        let result = self.render_view_inner(packet);
+        let result = self.render_view_inner(packet, shared_shadow);
         self.last_frame_ms = started.elapsed().as_secs_f32() * 1000.0;
         result
     }
 
-    fn render_view_inner(&mut self, packet: FramePacket) -> FrameResult {
+    fn render_view_inner(&mut self, packet: FramePacket, shared_shadow: Option<&SharedShadow>) -> FrameResult {
+        self.last_shadow = None;
+        let use_shared_shadow = shared_shadow.is_some();
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
         // (the remake makes a whole renderer on this thread, pipelines
@@ -15313,6 +15782,9 @@ impl Backend {
         // camera's first one does, #6856)
         if self.remake && self.oom.targets_due(Instant::now()) && !self.frame_slow() {
             self.remake_refused(&packet.scene, packet.settings);
+        }
+        if let Some(shared) = shared_shadow {
+            self.adopt_shared_shadow(shared);
         }
         self.prepare_aurora(&packet.params);
         let FramePacket {
@@ -16269,7 +16741,12 @@ impl Backend {
         let textures = f.tex_anim_at.map_or(effects, |at| self.anim_clock.now(at));
         self.anim_now = [effects[0], effects[1], textures[0], textures[1]];
         self.shadow_path = crate::shadow_cull::current_path();
-        let (cascades, splits) = self.cascade_matrices(f);
+        let (cascades, splits) = if let Some(shared) = shared_shadow {
+            self.shelter_centre = shared.shelter_centre;
+            (shared.cascades, shared.splits)
+        } else {
+            self.cascade_matrices(f)
+        };
         let unjittered_vp = f.proj * f.view;
         let jittered;
         // where the scene's depth has a pixel of the image, in pixels (y down)
@@ -16428,7 +16905,9 @@ impl Backend {
             }
         }
         let extent = self.water_effects.rain_wet_size as f32 / RAIN_WET_TEXELS_PER_M;
-        self.follow_shelter(f.camera_pos);
+        if shared_shadow.is_none() {
+            self.follow_shelter(f.camera_pos);
+        }
         self.rain_wet.snow = self.rain_wet.snow.max(f.rain_look.snow_lying.clamp(0.0, 1.0));
         self.rain_wet.keeps = !f.rain_look.fall_melts || f.rain_look.sand > 0.0;
         if !f.scene_paused {
@@ -17296,15 +17775,22 @@ impl Backend {
         let shadow_sides = self.shadow_path & crate::shadow_cull::path::SIDES != 0;
         // projector shadow maps of the frame (none without shadows)
         let shelter_map = self.rain_shelter_map(f);
-        let spot_vp: [Option<Mat4>; SPOT_SHADOWS] =
-            spot_shadow_views(f, self.shadow_count as usize, shelter_map, self.traced_projectors()).map(|v| v.map(|(_, m)| m));
+        let spot_vp: [Option<Mat4>; SPOT_SHADOWS] = if let Some(shared) = shared_shadow {
+            shared.spot_vp
+        } else {
+            spot_shadow_views(f, self.shadow_count as usize, shelter_map, self.traced_projectors()).map(|v| v.map(|(_, m)| m))
+        };
         for (i, m) in cascades.iter().copied().map(Some).chain(spot_vp).enumerate() {
+            let is_shelter = shelter_map.is_some_and(|(k, _)| i == CASCADES + k);
+            if use_shared_shadow && !is_shelter {
+                continue;
+            }
             let Some(m) = m else { continue };
             let u = ShadowU {
                 vp: m.to_cols_array_2d(),
                 anim_clock: self.anim_now,
                 kind: [
-                    u32::from(shelter_map.is_some_and(|(k, _)| i == CASCADES + k)),
+                    u32::from(is_shelter),
                     0,
                     u32::from(shadow_sides),
                     if i < CASCADES && !shadow_texels {
@@ -17315,6 +17801,20 @@ impl Backend {
                 ],
             };
             self.queue.write_buffer(&self.shadow_buffers[i], 0, bytemuck::bytes_of(&u));
+        }
+        if !use_shared_shadow && self.external {
+            self.last_shadow = Some(SharedShadow {
+                view: self.shadow_view.clone(),
+                dims: self.shadow_dims,
+                size: self.shadow_size,
+                count: self.shadow_count,
+                shelter_slot: self.shelter_slot,
+                generation: self.shadow_gen,
+                cascades,
+                splits,
+                spot_vp,
+                shelter_centre: self.shelter_centre,
+            });
         }
         // glow passes only when some visible face glows (RenderGlow)
         // (a cut-out photo's alpha holds its coverage instead, cutout.rs)
@@ -17557,7 +18057,7 @@ impl Backend {
         // cascade, which takes their depth from that finer map
         // (shadow_merge.rs): both pairs of cascades, or none.
         let merges: [Option<crate::shadow_cull::Merge>; crate::shadow_merge::STEPS] =
-            if f.shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
+            if !use_shared_shadow && f.shadows && shadow_depth_only && shadow_path & crate::shadow_cull::path::MERGE != 0 {
                 let slope_bias = if shadow_texels { crate::shadow_cull::SLOPE_BIAS } else { 0.0 };
                 std::array::from_fn(|i| {
                     crate::shadow_cull::merge_of(&cascades, i + 1, self.shadow_size, self.shadow_merge.scratch_size(), slope_bias)
@@ -17578,7 +18078,7 @@ impl Backend {
         let mut shadow_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
         let mut shadow_alpha_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
         let mut shadow_terrain_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
-        if f.shadows {
+        if f.shadows && !use_shared_shadow {
             for (ci, m) in cascades.iter().enumerate() {
                 let casters = lists.shadow_casters.iter().map(|c| (false, c));
                 for (terrain, c) in casters.chain(lists.terrain_shadow_casters.iter().map(|c| (true, c))) {
@@ -17604,12 +18104,16 @@ impl Backend {
         let mut spot_lists: [Vec<DrawCmd>; SPOT_SHADOWS] = Default::default();
         let mut spot_terrain_lists: [Vec<DrawCmd>; SPOT_SHADOWS] = Default::default();
         for (k, vp) in spot_vp.iter().enumerate() {
+            let is_shelter = shelter_map.is_some_and(|(s, _)| s == k);
+            if use_shared_shadow && !is_shelter {
+                continue;
+            }
             let Some(vp) = vp else { continue };
             let planes = crate::gpu_cull::view_planes(*vp).map(|p| p.to_array());
             let inside = |c: &&ShadowCaster| crate::gpu_cull::sphere_in(&planes, c.center, c.radius);
             // the shelter map: what stands still, glass too (as the GPU's
             // shelter bin), not the shadows' casters
-            let casters = if shelter_map.is_some_and(|(s, _)| s == k) {
+            let casters = if is_shelter {
                 &lists.shelter_casters
             } else {
                 &lists.shadow_casters
@@ -17706,7 +18210,7 @@ impl Backend {
             let probe = capture.filter(|c| !c.sky_only);
             let mut flags = 0;
             for (on, bit) in [
-                (g.shadows && f.shadows, frame_flags::SHADOWS),
+                (g.shadows && f.shadows && !use_shared_shadow, frame_flags::SHADOWS),
                 (g.reflections || do_water_air, frame_flags::REFLECTIONS),
                 (do_water_refl, frame_flags::WATER),
                 (do_water_air, frame_flags::WATER_AIR),
@@ -18296,7 +18800,7 @@ impl Backend {
         let shelter_drawn_now = shelter && (f.shadows || shelter_only);
         // MARK_SHELTER_BEGIN / END written (once, in the Spots step)
         let mut shelter_marked = false;
-        if f.shadows || shelter_only {
+        if !use_shared_shadow && (f.shadows || shelter_only) {
             // What the atlas passes draw, in order: each cascade in its
             // tile, then the projectors' maps. One pass, unless the
             // cascades are merged: the pass then ends after the opaque

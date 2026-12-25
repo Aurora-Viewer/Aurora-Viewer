@@ -93,6 +93,7 @@ pub(crate) struct UiFrame {
 
 impl EguiFrame {
     /// Discard all interface shapes except the explicitly marked desktop hint.
+    #[cfg(test)]
     pub(crate) fn retain_vr_hint(&mut self) {
         let mut inside = false;
         self.shapes.retain(|shape| {
@@ -105,24 +106,48 @@ impl EguiFrame {
         });
     }
 
+    /// Partition shapes into `(vr_ui, mirror_hint)` in a single pass.
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos", test))]
+    pub(crate) fn tessellate_vr(mut self) -> (UiFrame, UiFrame) {
+        let mut ui_shapes = Vec::with_capacity(self.shapes.len());
+        let mut hint_shapes = Vec::new();
+        let mut inside_hint = false;
+        for shape in self.shapes {
+            if let Some(begin) = hint_marker(&shape) {
+                inside_hint = begin;
+            } else if inside_hint {
+                hint_shapes.push(shape);
+            } else {
+                ui_shapes.push(shape);
+            }
+        }
+        let ui_frame = tessellate_with(&mut self.tessellator, self.pixels_per_point, ui_shapes);
+        let hint_frame = tessellate_with(&mut self.tessellator, self.pixels_per_point, hint_shapes);
+        (ui_frame, hint_frame)
+    }
+
     /// Same result as `egui::Context::tessellate` on the frame's shapes.
     pub(crate) fn tessellate(self) -> UiFrame {
         let EguiFrame {
             shapes, mut tessellator, ..
         } = self;
         let shapes: Vec<_> = shapes.into_iter().filter(|shape| hint_marker(shape).is_none()).collect();
-        let shape_count = shapes.len();
-        let primitives = tessellator.tessellate_shapes(shapes);
-        let vertices = primitives.iter().map(|p| match &p.primitive {
-            Primitive::Mesh(mesh) => mesh.vertices.len(),
-            Primitive::Callback(_) => 0,
-        });
-        UiFrame {
-            vertices: vertices.sum(),
-            primitives,
-            pixels_per_point: self.pixels_per_point,
-            shapes: shape_count,
-        }
+        tessellate_with(&mut tessellator, self.pixels_per_point, shapes)
+    }
+}
+
+fn tessellate_with(tessellator: &mut Tessellator, pixels_per_point: f32, shapes: Vec<ClippedShape>) -> UiFrame {
+    let shape_count = shapes.len();
+    let primitives = tessellator.tessellate_shapes(shapes);
+    let vertices = primitives.iter().map(|p| match &p.primitive {
+        Primitive::Mesh(mesh) => mesh.vertices.len(),
+        Primitive::Callback(_) => 0,
+    });
+    UiFrame {
+        vertices: vertices.sum(),
+        primitives,
+        pixels_per_point,
+        shapes: shape_count,
     }
 }
 
@@ -207,6 +232,38 @@ mod tests {
         };
         assert_eq!(text.galley.job.text, "Esc to desktop");
         assert!(frame.tessellate().vertices > 0);
+    }
+
+    #[test]
+    fn tessellate_vr_separates_ui_and_mirror_hint() {
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            painter.text(
+                egui::pos2(20.0, 20.0),
+                egui::Align2::LEFT_TOP,
+                "Main Menu",
+                egui::FontId::default(),
+                egui::Color32::WHITE,
+            );
+            vr_hint_marker(painter, true);
+            painter.text(
+                egui::pos2(20.0, 50.0),
+                egui::Align2::LEFT_TOP,
+                "Esc to desktop",
+                egui::FontId::default(),
+                egui::Color32::WHITE,
+            );
+            vr_hint_marker(painter, false);
+            painter.circle_filled(egui::pos2(50.0, 50.0), 4.0, egui::Color32::WHITE);
+        });
+        let mut frame = EguiHandOver::default().frame(&ctx, out.shapes, out.textures_delta, out.pixels_per_point);
+        frame.textures_delta.clear();
+        let (vr_ui, mirror_hint) = frame.tessellate_vr();
+        assert_eq!(vr_ui.shapes, 2);
+        assert_eq!(mirror_hint.shapes, 1);
+        assert!(vr_ui.vertices > 0);
+        assert!(mirror_hint.vertices > 0);
     }
 
     /// A pass with what the interface draws: text, rounded and stroked

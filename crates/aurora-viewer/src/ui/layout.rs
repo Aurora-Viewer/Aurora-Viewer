@@ -119,7 +119,7 @@ struct Written {
 /// The current layout, with the windows' anchors up to date. Cheap enough
 /// for the frame (a clone); serializing it is left to `write`.
 fn snapshot(ctx: &egui::Context) -> (u64, egui::Memory) {
-    let room = move_area(ctx);
+    let room = anchor_area(ctx);
     windows(ctx, |w| w.refresh_anchors(room));
     (next_generation(), ctx.memory(|m| m.clone()))
 }
@@ -189,7 +189,7 @@ impl Autosave {
 
     /// Call it after each egui pass.
     pub fn after_pass(&mut self, ctx: &egui::Context, now: Instant) {
-        let room = move_area(ctx);
+        let room = anchor_area(ctx);
         let released = ctx.input(|i| i.pointer.any_released()) && (ctx.is_pointer_over_egui() || ctx.egui_is_using_pointer());
         let resized = self.room.is_some_and(|r| r != room);
         self.room = Some(room);
@@ -355,6 +355,26 @@ pub(crate) fn work_area(ctx: &egui::Context) -> Rect {
 
 fn move_area_id() -> Id {
     Id::unique("layout_move_area")
+}
+
+fn anchor_area_id() -> Id {
+    Id::unique("layout_anchor_area")
+}
+
+/// Optional rect used for window anchoring/re-anchoring instead of `move_area`.
+/// In VR, `move_area` is the full curved cylinder while `anchor_area` stays the
+/// center desktop rect so saved and newly opened windows appear in front of you.
+pub(crate) fn set_anchor_area(ctx: &egui::Context, area: Option<Rect>) {
+    ctx.data_mut(|d| {
+        d.insert_temp(anchor_area_id(), area);
+    });
+}
+
+/// Where window anchors are measured against (`set_anchor_area`), defaulting to `move_area`.
+pub(crate) fn anchor_area(ctx: &egui::Context) -> Rect {
+    ctx.data(|d| d.get_temp::<Option<Rect>>(anchor_area_id()))
+        .flatten()
+        .unwrap_or_else(|| move_area(ctx))
 }
 
 /// Where the windows can be moved this frame: with the islands the whole
@@ -861,7 +881,7 @@ pub(crate) fn block_on_screen(ctx: &egui::Context, id: Id) {
 /// The slot of window `id` (the id given to `egui::Window::id`).
 pub(crate) fn slot(ctx: &egui::Context, id: Id) -> Slot {
     let screen = ctx.content_rect();
-    let room = move_area(ctx);
+    let room = anchor_area(ctx);
     let sized = egui::AreaState::load(ctx, id).is_some_and(|s| s.size.is_some());
     let key = id.value();
     let (pos, limits, preserve_anchor) = windows(ctx, |w| {
@@ -913,7 +933,7 @@ impl Slot {
     /// The window was shown at `rect`; `minimized`: reduced to its title.
     pub(crate) fn shown(self, ctx: &egui::Context, rect: Rect, minimized: bool) {
         let screen = ctx.content_rect();
-        let room = move_area(ctx);
+        let room = anchor_area(ctx);
         let partial_outside = partial_outside(ctx, self.id);
         windows(ctx, |w| {
             let key = self.id.value();
@@ -1012,8 +1032,16 @@ pub(crate) fn frame(ctx: &egui::Context, p: &Palette, snap_enabled: bool) {
         alt: ctx.input(|i| i.modifiers.alt),
         time: ctx.input(|i| i.time),
     };
-    let (area, room, edges, pixels_per_point) = (work_area(ctx), move_area(ctx), window_edges(ctx), ctx.pixels_per_point());
-    let overlay = windows(ctx, |w| w.drive(area, room, edges, pixels_per_point, pointer, snap_enabled));
+    let (area, room, anchor_room, edges, pixels_per_point) = (
+        work_area(ctx),
+        move_area(ctx),
+        anchor_area(ctx),
+        window_edges(ctx),
+        ctx.pixels_per_point(),
+    );
+    let overlay = windows(ctx, |w| {
+        w.drive(area, room, anchor_room, edges, pixels_per_point, pointer, snap_enabled)
+    });
     if let Some(overlay) = overlay {
         snap::overlay::paint(ctx, p, &overlay);
     }

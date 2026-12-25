@@ -988,6 +988,24 @@ impl DrawLists {
         self.hud_select_outline_prims.clear();
     }
 
+    /// Remove 2D screen-space HUD attachments (drawn on the VR UI panel instead)
+    /// while preserving in-world object highlights, selection outlines, face
+    /// masks, creation previews, physics shapes, and land overlays for stereo eyes.
+    pub(crate) fn strip_hud_attachments(&mut self) {
+        self.hud_view = None;
+        self.hud_opaque.clear();
+        self.hud_blend.clear();
+        self.hud_debug_red.clear();
+        self.hud_debug_blue.clear();
+        self.hud_select_root.clear();
+        self.hud_select_child.clear();
+        self.hud_select_outline_root.clear();
+        self.hud_select_outline_child.clear();
+        self.hud_select_outline_prims.clear();
+        self.hud_select_faces.clear();
+        self.hud_select_pattern.clear();
+    }
+
     /// Remove viewer dressing while retaining geometry, particles and required vision restrictions.
     pub(crate) fn strip_viewer_overlays(&mut self) {
         self.hud_view = None;
@@ -3917,6 +3935,40 @@ mod tests {
             packet.creation_preview.is_empty(),
             "A reused packet must not retain a hidden creation hologram"
         );
+    }
+
+    #[test]
+    fn strip_hud_attachments_preserves_world_highlights() {
+        let mut lists = DrawLists {
+            hud_view: Some(HudView::new([1600, 900], 0.5, -1.0, 2.0)),
+            ..Default::default()
+        };
+        lists.hud_opaque.push(cmd(1));
+        lists.hud_select_root.push(cmd(2));
+        lists.hud_select_outline_root.push(cmd(3));
+        lists.hud_select_faces.push(cmd(4));
+        lists.hud_select_pattern.push(cmd(5));
+        lists.select_root.push(cmd(10));
+        lists.select_outline_root.push(cmd(11));
+        lists.select_faces.push(cmd(12));
+        lists.select_pattern.push(cmd(13));
+        lists.creation_preview.push(cmd(14));
+        lists.selection_occlusion = true;
+
+        lists.strip_hud_attachments();
+
+        assert!(lists.hud_view.is_none());
+        assert!(lists.hud_opaque.is_empty());
+        assert!(lists.hud_select_root.is_empty());
+        assert!(lists.hud_select_outline_root.is_empty());
+        assert!(lists.hud_select_faces.is_empty());
+        assert!(lists.hud_select_pattern.is_empty());
+        assert_eq!(lists.select_root[0].record, 10);
+        assert_eq!(lists.select_outline_root[0].record, 11);
+        assert_eq!(lists.select_faces[0].record, 12);
+        assert_eq!(lists.select_pattern[0].record, 13);
+        assert_eq!(lists.creation_preview[0].record, 14);
+        assert!(lists.selection_occlusion);
     }
 
     /// `DrawRecord` must match the WGSL struct (std430: 4 × 4 floats for the

@@ -922,9 +922,20 @@ impl AgentState {
     }
 
     pub fn controls(&self, input: &MoveInput, cam: &crate::camera::Camera, far: f32) -> AgentControls {
-        let at = cam.forward();
-        let left = cam.view_up().cross(at).normalize_or(Vec3::Y);
-        let cam_up = at.cross(left).normalize_or(Vec3::Z);
+        let (at, left, cam_up) = if cam.mouselook()
+            && let Some(vr_rot) = cam.vr_head_world_rotation()
+        {
+            (
+                (vr_rot * Vec3::X).normalize_or(Vec3::X),
+                (vr_rot * Vec3::Y).normalize_or(Vec3::Y),
+                (vr_rot * Vec3::Z).normalize_or(Vec3::Z),
+            )
+        } else {
+            let at = cam.forward();
+            let left = cam.view_up().cross(at).normalize_or(Vec3::Y);
+            let cam_up = at.cross(left).normalize_or(Vec3::Z);
+            (at, left, cam_up)
+        };
         // The Legacy Viewer sends the pitched frame rotation in mouselook; the drawn body stays yaw-only.
         let body_rotation = if cam.mouselook() && !self.is_sitting() {
             Quat::from_rotation_z(self.yaw) * Quat::from_rotation_y(-self.pitch)

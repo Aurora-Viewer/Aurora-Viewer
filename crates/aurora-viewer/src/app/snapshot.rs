@@ -3751,7 +3751,7 @@ LUT_3D_SIZE {n}
         let stick = (self.controls_free.0 + pad.fly).clamp(-full, full);
         let look = (self.controls_free.1 + pad.look).clamp(-full, full);
         let axis = |pos: bool, neg: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
-        let m = FreeMove {
+        let mut m = FreeMove {
             forward: axis(i.forward, i.back) + stick.y,
             // the turn keys slide: the free camera turns with the mouse
             left: axis(i.turn_left || i.strafe_left, i.turn_right || i.strafe_right) - stick.x,
@@ -3759,10 +3759,45 @@ LUT_3D_SIZE {n}
             fast: self.shift,
             slow: self.ctrl,
         };
+        if self.vr_camera.is_some() && self.vr_focused {
+            const DEADZONE: f32 = 0.15;
+            let vr_fwd = if self.vr_ui_move_stick[1].abs() > DEADZONE {
+                self.vr_ui_move_stick[1]
+            } else {
+                0.0
+            };
+            let vr_left = if self.vr_ui_move_stick[0].abs() > DEADZONE {
+                -self.vr_ui_move_stick[0]
+            } else {
+                0.0
+            };
+            let rotated = crate::joystick::flycam::vr_axes(
+                [
+                    (m.forward + vr_fwd).clamp(-1.0, 1.0),
+                    (m.left + vr_left).clamp(-1.0, 1.0),
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+                self.vr_head_rotation,
+            );
+            m.forward = rotated[0];
+            m.left = rotated[1];
+            m.up = (m.up + rotated[2]).clamp(-1.0, 1.0);
+            cam.turn(self.vr_turn.take_delta(), 0.0);
+        }
         cam.turn(-look.x * free::LOOK_RATE * dt, look.y * free::LOOK_RATE * dt);
         let flight = self.snapshots.ui.free;
         if !m.is_still() {
-            let delta = cam.step(m, flight.speed, dt);
+            let delta = if self.vr_focused && self.vr_camera.is_some() {
+                let mut level_cam = cam;
+                level_cam.pitch = 0.0;
+                level_cam.step(m, flight.speed, dt)
+            } else {
+                cam.step(m, flight.speed, dt)
+            };
             cam.position += if flight.no_collisions {
                 delta
             } else {

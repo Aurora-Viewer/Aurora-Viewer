@@ -839,6 +839,16 @@ fn animated_body_dz(rig: &Rig, base: &SkeletonBase, delta: &[Vec3]) -> f32 {
 pub struct Controller {
     pub(super) poser: Option<(Arc<crate::ik_edit::poser::SubjectPose>, Mat4)>,
     pub(super) ik: super::ik::Pose,
+    pub(super) vr_ik: Option<super::vr_ik::VrLocalTargets>,
+    /// Last VR IK targets applied before `hold_pose` (Freeze World) so paused
+    /// avatars keep their frozen VR pose instead of following live headset movement.
+    vr_ik_held: Option<super::vr_ik::VrLocalTargets>,
+    /// Left system eye captured before VR head/chest IK so the seated First
+    /// Person VR camera never chases its own headset rotation.
+    pub(super) pre_vr_eye_pos: Option<Vec3>,
+    /// Pre-VR chest rotation captured before `vr_ik::apply` so procedural head
+    /// motion does not feed the previous frame's headset correction back in.
+    pre_vr_chest: Option<(Quat, Vec3)>,
     /// LLControlAvatar disables default head / eye motions.
     pub control: bool,
     pub(super) ground: Option<grounding::Frame>,
@@ -1551,6 +1561,11 @@ impl Controller {
         camera_eye(self.posed.eye_l.map(|e| e.1), self.posed.head)
     }
 
+    /// Skeleton-space eye point before live VR head/chest IK was applied.
+    pub fn camera_eye_pos_untracked(&self) -> Option<Vec3> {
+        self.pre_vr_eye_pos.or_else(|| self.camera_eye_pos())
+    }
+
     /// The live morph weights of the last frame: the expressions and hand
     /// poses, as differences from the weights baked into the shape.
     pub fn live_morphs(&self) -> &[(i32, f32)] {
@@ -1597,7 +1612,7 @@ impl Controller {
             // over the animations, the reach is the body's as the
             // animation poses it (the chest), not the root's: a stand that
             // turns the body would otherwise leave the head twisted round
-            let chest_rot = p.chest.map(|c| c.0).filter(|_| self.look_over_animations);
+            let chest_rot = self.pre_vr_chest.or(p.chest).map(|c| c.0).filter(|_| self.look_over_animations);
             let head_local = match chest_rot {
                 Some(chest) => {
                     let rel = chest.inverse() * target;
@@ -2542,6 +2557,40 @@ impl Controller {
         });
         let bent = self.preview_bend.apply(rig, rotations);
         let rotations = bent.as_deref().unwrap_or(rotations);
+        if !hold_pose {
+            self.vr_ik_held = self.vr_ik;
+        }
+        let vr_targets = (!self.ik.edit.active && self.poser.is_none())
+            .then_some(if hold_pose { self.vr_ik_held.as_ref() } else { self.vr_ik.as_ref() })
+            .flatten();
+        if vr_targets.is_some() {
+            let base_world = rig.world_with(rotations, pelvis, positions, scale);
+            self.pre_vr_chest = lj.chest.and_then(|j| {
+                let m = base_world.get(j)?;
+                let (_, r, t) = m.to_scale_rotation_translation();
+                Some((r.normalize(), t))
+            });
+            if self.sitting {
+                let eye_l = lj.eye_l.and_then(|j| base_world.get(j).map(|m| m.w_axis.truncate()));
+                let head = lj.head.and_then(|j| {
+                    let m = base_world.get(j)?;
+                    let (_, r, t) = m.to_scale_rotation_translation();
+                    Some((r.normalize(), t))
+                });
+                self.pre_vr_eye_pos = camera_eye(eye_l, head);
+            } else {
+                self.pre_vr_eye_pos = None;
+            }
+        } else {
+            self.pre_vr_chest = None;
+            self.pre_vr_eye_pos = None;
+        }
+        let vr_rotations = vr_targets.map(|targets| {
+            let mut out = rotations.to_vec();
+            super::vr_ik::apply(rig, &mut out, positions, pelvis, scale, targets);
+            out
+        });
+        let rotations = vr_rotations.as_deref().unwrap_or(rotations);
         // Procedural motion needs the full skeleton even when the caller
         // requests only a prefix. A normal frame already has room for it.
         let mut full = Vec::new();

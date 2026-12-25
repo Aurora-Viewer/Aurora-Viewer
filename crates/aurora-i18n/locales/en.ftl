@@ -17560,6 +17560,69 @@ vr-resolution = VR resolution per eye
 vr-resolution-help = The automatic choice shows the headset’s suggested dimensions, limited to 1600 per side and runtime/device limits. Restart the viewer to apply changes.
 vr-resolution-unavailable = Headset unavailable
 vr-custom = Custom
+vr-show-body = Show avatar body in first person
+vr-show-body-help = Render your torso, arms, hands, legs, and clothing in VR first person while hiding your head and facial attachments.
+vr-track-avatar = Track headset and controllers
+vr-track-avatar-help = Drive your avatar head, neck, arms, and hands from your VR headset and controllers, and share head gaze and pointing with nearby players.
+vr-snap-turn = Comfort snap turning
+vr-snap-turn-help = Turn in crisp fixed increments with the right thumbstick instead of continuous rotation. Reduces motion discomfort and prevents turning jitter on lower-spec machines.
+vr-snap-turn-angle = Snap turn angle
+vr-snap-turn-angle-help = Angle turned per right-thumbstick flick when comfort snap turning is enabled.
+vr-sync-room-title = VR Sync Room
+vr-sync-mode = Sync mode
+vr-sync-mode-help = Host a direct UDP/TCP room inside Aurora or join a friend’s room (UDP with automatic TCP fallback) to share full head and both-hand VR tracking between Aurora users.
+vr-sync-mode-off = Off
+vr-sync-mode-host = Host Room
+vr-sync-mode-join = Join Room
+vr-sync-port = Port (UDP / TCP)
+vr-sync-port-help = Port used when hosting or joining a room (default: 25565; uses UDP with automatic TCP fallback).
+vr-sync-host = Host address
+vr-sync-host-help = Friend’s IP address or hostname when joining a hosted room (optional :port overrides Port).
+vr-sync-host-hint = 192.168.1.50 or host:25565
+vr-sync-room = Room code
+vr-sync-room-help = Optional shared code to group peers into the same room. Traffic is sent unencrypted, so this code does not protect pose privacy.
+vr-sync-room-hint = Optional shared room code
+vr-sync-status = Status
+vr-sync-status-help = Current VR Sync Room connection state.
+vr-keyboard-title = Keyboard
+vr-keyboard-hide = Hide Keyboard
+vr-keyboard-drag-hint = Keyboard · Drag to move
+vr-keyboard-suggestions-hint = Suggestions appear as you type
+vr-keyboard-key-bksp = Bksp
+vr-keyboard-key-tab = Tab
+vr-keyboard-key-caps = Caps
+vr-keyboard-key-enter = Enter
+vr-keyboard-key-shift = Shift
+vr-keyboard-key-esc = Esc
+vr-keyboard-key-space = Space
+vr-keyboard-key-clear = Clear
+vr-keyboard-key-close = Close
+vr-hint-grab = Menu Grabbed · Stick Up/Down: Further/Closer · Move Hand: Position · Trigger: Drop
+vr-hint-controls = VR · Trigger: Left Click · Grip: Right Click · Left Stick: Move · Right Stick: Turn/Scroll · B/Y: Toggle UI · X: Recenter
+vr-sync-status-starting = Starting host on port { $port }…
+vr-sync-status-connecting = Connecting to { $host }…
+vr-sync-status-bind-failed = Failed to bind UDP port { $port }: { $err }
+vr-sync-status-hosting = Hosting { $proto } on { $addr } ({ $count ->
+    [one] { $count } peer
+   *[other] { $count } peers
+    })
+vr-sync-status-hosting-mismatch = Hosting { $proto } on { $addr } (0 peers — room code mismatch!)
+vr-sync-status-waiting = Waiting for host at { $addr }…
+vr-sync-status-waiting-sent = Waiting for host at { $addr } (sent { $count })…
+vr-sync-status-waiting-err = Waiting for { $addr } — { $err }
+vr-sync-status-socket-failed = Failed to open UDP socket: { $err }
+vr-sync-status-wrong-room = Wrong room code for { $addr } — match Host’s Room code
+vr-sync-status-connected = Connected ({ $proto }) to { $addr } ({ $count ->
+    [one] { $count } VR peer
+   *[other] { $count } VR peers
+    })
+vr-sync-status-send-error = Send error to { $addr }: { $err }
+vr-sync-err-tcp-refused = TCP refused (host not running or port forward points to wrong PC)
+vr-sync-err-tcp-timeout = UDP & TCP timed out (check host Windows Firewall, router forward, or CGNAT)
+vr-sync-err-tcp-other = TCP error: { $err }
+vr-sync-err-enter-host = Enter a host IP or address
+vr-sync-err-resolve = Could not resolve “{ $host }”: { $err }
+vr-sync-err-no-addr = No address found for “{ $host }”
 
 joystick-linux-layout = Linux button layout
 

@@ -341,7 +341,7 @@ fn the_minimized_bar_leaves_the_size_buttons_out() {
         .action("file-export", "Export", &mut export);
     let listed = |minimized, compact, outside| -> Vec<usize> {
         floater
-            .menu_window(minimized, compact, outside)
+            .menu_window(minimized, compact, outside, false)
             .actions
             .iter()
             .map(|a| a.0)

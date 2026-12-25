@@ -1014,7 +1014,8 @@ impl Modal {
     /// `show` for every dialog: one copy, not one per body
     /// (`widgets::dyn_body`).
     fn show_dyn(self, ctx: &egui::Context, body: &mut dyn FnMut(&mut egui::Ui)) -> egui::ModalResponse<()> {
-        let of_viewer = self.1.is_some() || self.0.backdrop_color == Color32::TRANSPARENT;
+        let vr_active = ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("vr-active")).unwrap_or(false));
+        let of_viewer = vr_active || self.1.is_some() || self.0.backdrop_color == Color32::TRANSPARENT;
         let window = if of_viewer {
             None
         } else {

@@ -59,6 +59,8 @@ log = "0.4.34"
 # already in the tree)
 png = "0.18.1"
 md5 = "0.8.1"
+# IPv6-only dual-stack socket binding for VR Sync host listeners; already locked in workspace, MIT OR Apache-2.0.
+socket2 = "0.6.5"
 memmap2 = "0.9.11"
 # The LiveMesh thumbnails reduce a heavy object (already in the workspace,
 # through aurora-assets)

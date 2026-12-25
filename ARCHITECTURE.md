@@ -2665,6 +2665,16 @@ gravity-aligned so a headset resting tilted cannot introduce a persistent horizo
 offset when worn. Late runtime attachment and production disconnect recovery
 remain in progress.
 
+Viewer-side VR features build on `vr_control.rs` and `xr_frame.rs`: `scene/vr_ik.rs`
+solves local-space head, neck, spine, two-bone arm, hand, and finger-curl IK from
+tracked headset and controller poses (retained while Freeze World pauses animation
+in `scene/anim.rs`); `ui/vr_keyboard.rs` renders a floating, aspect-locked
+dual-controller on-screen keyboard with lightweight prefix word prediction
+(`vr_keyboard_words.txt`); `ui/vr_name_tags.rs` packs nearby in-view resident name
+tags into an offscreen egui atlas for stereo world-space billboards when the VR HUD
+is visible; and `vr_sync.rs` runs an optional background UDP/TCP room worker for
+sharing tracked VR poses between connected Aurora users.
+
 ## `aurora-viewer` in detail
 
 Inventory local-file thumbnails prepare whole-image square scaling
