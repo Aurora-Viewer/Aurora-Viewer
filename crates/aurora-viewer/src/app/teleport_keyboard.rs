@@ -103,11 +103,14 @@ fn lets_go(ctx: &egui::Context, moment: Moment, typing: bool) -> bool {
 }
 
 /// The focused widget lets the keyboard go, and no inventory list takes it
-/// back. Returns whether the keyboard is the world's.
-pub(crate) fn release(ctx: &egui::Context, inventory: &mut InventoryUi, moment: Moment, typing: bool) -> bool {
+/// back, in the left pane or the right one (`panes`). Returns whether the
+/// keyboard is the world's.
+pub(crate) fn release(ctx: &egui::Context, panes: [&mut InventoryUi; 2], moment: Moment, typing: bool) -> bool {
     let free = lets_go(ctx, moment, typing);
     if free {
-        inventory.release_world_drag_focus(ctx);
+        for pane in panes {
+            pane.release_world_drag_focus(ctx);
+        }
     }
     free
 }
@@ -141,7 +144,8 @@ impl App {
             self.egui_ctx.memory(|m| m.focused()).map(Target::Field)
         };
         let typing = self.teleport_typing.in_progress(target, Instant::now());
-        if !release(&self.egui_ctx, &mut self.inventory_ui, moment, typing) {
+        let panes = [&mut self.inventory_ui, &mut self.dual_inventory_ui];
+        if !release(&self.egui_ctx, panes, moment, typing) {
             return;
         }
         if moment == Moment::Leaving {
@@ -162,6 +166,12 @@ impl App {
 mod tests {
     use super::*;
     use egui::{Context, Id, RawInput};
+
+    /// No inventory list on screen.
+    fn release_with_no_list(ctx: &Context, moment: Moment, typing: bool) -> bool {
+        let panes = [&mut InventoryUi::default(), &mut InventoryUi::dual_pane()];
+        release(ctx, panes, moment, typing)
+    }
 
     /// One frame with a button and a field. `focus` takes the keyboard: the
     /// field with its id, the button with any other.
@@ -191,7 +201,7 @@ mod tests {
             frame(&ctx, false, Some(focus));
         }
         assert!(ctx.egui_wants_keyboard_input());
-        release(&ctx, &mut InventoryUi::default(), moment, false);
+        release_with_no_list(&ctx, moment, false);
         !ctx.egui_wants_keyboard_input()
     }
 
@@ -239,7 +249,7 @@ mod tests {
         assert!(!typing.in_progress(target, now), "a field only clicked is not being typed in");
         typing.events(&ctx, std::slice::from_ref(&letter), now);
         assert!(typing.in_progress(target, now));
-        assert!(!release(&ctx, &mut InventoryUi::default(), Moment::Leaving, true));
+        assert!(!release_with_no_list(&ctx, Moment::Leaving, true));
         assert!(ctx.egui_wants_keyboard_input(), "F would fly in the middle of the sentence");
         // the row clicked after the search field was typed in
         assert!(!typing.in_progress(Some(Target::Field(Id::unique("row"))), now));
