@@ -1595,6 +1595,12 @@ impl RtTuning {
         softness_named(std::env::var("AURORA_RT_SUN_SOFTNESS").ok()?.as_str())
     }
 
+    /// `AURORA_GI=0` (docs/TESTING.md): the launch leaves the probes out
+    /// whatever Preferences say.
+    pub fn probes_off_from_env() -> bool {
+        std::env::var("AURORA_GI").is_ok_and(|v| v.trim() == "0")
+    }
+
     /// `AURORA_RT_SKY_SHUT=0|1` (docs/TESTING.md): whether the sky's
     /// ambient is shut out of closed places for this launch, in place of
     /// Preferences'.

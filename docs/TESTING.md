@@ -18322,9 +18322,9 @@ What the inventory must show with these scenarios:
   without the traced indirect light and off alike (the kept ambient is
   not bounced), 0.011 on; `1`, the room with its doorway, 0.322, 0.342
   and 0.237. The viewer reads the setting with the probes alone: without
-  them (`AURORA_GI=0`) `AURORA_RT_SKY_SHUT=1` is the light before this
-  setting, the closed room at 0.558 where the sky's ambient bounced from
-  wall to wall, for 0.244 with `0`. **`AURORA_RT_SUN_SOFTNESS=<0 to 4>`** sets the traced sun's softness
+  them (off in Preferences, or `AURORA_GI=0`) the closed room reads 0.244
+  with `0` and `1` alike. Before this setting it read 0.558 without the
+  probes, the sky's ambient bounced from wall to wall. **`AURORA_RT_SUN_SOFTNESS=<0 to 4>`** sets the traced sun's softness
   for the launch without writing the shared settings (types.rs
   `sun_softness_from_env`; 1 is the real sun's, a tester's 2.95 throws
   wide soft shadows). **`AURORA_RT_SUN_MORE=<0 to 3072>`** sets how many

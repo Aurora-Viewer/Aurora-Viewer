@@ -5217,10 +5217,13 @@ impl Settings {
             lamp_softness: self.rt_lamp_softness.clamp(0.0, RT_SOFTNESS_MAX),
             projectors: self.projector_shadows,
             probes: self.rt_gi_probes,
-            // (the probes' alone: without them the hits know nothing of
+            // (the probes' alone: without them, off in Preferences or left
+            // out of the launch by AURORA_GI=0, the hits know nothing of
             // what stands over a face, and a choice saved with them on would
             // light a closed room with the sky's ambient bounce after bounce)
-            sky_shut: self.rt_gi_probes && aurora_render::RtTuning::sky_shut_from_env().unwrap_or(self.rt_gi_sky_shut),
+            sky_shut: self.rt_gi_probes
+                && !aurora_render::RtTuning::probes_off_from_env()
+                && aurora_render::RtTuning::sky_shut_from_env().unwrap_or(self.rt_gi_sky_shut),
             ..aurora_render::RtTuning::default()
         };
         let gi = aurora_render::RtTuning::gi_quality_from_env().unwrap_or(usize::from(level));
@@ -6098,8 +6101,10 @@ mod tests {
     #[test]
     fn the_skys_ambient_stays_indoors_by_default_and_a_saved_choice_reaches_the_renderer() {
         use super::Settings;
-        // (AURORA_RT_SKY_SHUT sets it for a launch, a test's included)
-        let asked = |saved: bool| aurora_render::RtTuning::sky_shut_from_env().unwrap_or(saved);
+        // (AURORA_RT_SKY_SHUT sets it for a launch, a test's included, and
+        // AURORA_GI=0 leaves the probes out of one)
+        let asked =
+            |saved: bool| !aurora_render::RtTuning::probes_off_from_env() && aurora_render::RtTuning::sky_shut_from_env().unwrap_or(saved);
         assert!(!Settings::default().rt_gi_sky_shut);
         assert_eq!(Settings::default().render_settings().rt_tuning.sky_shut, asked(false));
         // preferences saved before the setting existed
