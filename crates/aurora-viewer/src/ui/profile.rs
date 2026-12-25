@@ -1045,7 +1045,7 @@ impl ProfileUi {
             if let Some(rights) = w.rights_edit {
                 rights_dialog(ctx, p, w, &name, rights, &mut actions);
             }
-            classifieds::price_dialog(ctx, p, w, &mut actions);
+            classifieds::price_dialog(ctx, p, world, w, &mut actions);
             photo_window(ctx, p, world, pics, images, w);
             close_or_confirm(w, open);
             if !w.open {
@@ -1273,7 +1273,7 @@ fn close_or_confirm(w: &mut Window, open: bool) {
 }
 
 fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
-    if !w.save_pick(actions) {
+    if !w.save_pick(actions) || classifieds::title_refused(w) {
         return false;
     }
     for (edit, key) in [

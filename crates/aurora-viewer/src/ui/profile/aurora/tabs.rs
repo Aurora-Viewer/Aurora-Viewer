@@ -832,7 +832,7 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
         match publish_strip(ui, p, &mut publish, &name) {
             Some(true) => {
                 w.publish = Some(publish);
-                publish_new(w, env.actions);
+                publish_new(world, w, env.actions);
             }
             Some(false) => {}
             None => w.publish = Some(publish),
@@ -1388,7 +1388,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
     if !creating && let Some(c) = world.profiles.classifieds.get(&e.id) {
         stats(ui, env, c);
     }
-    let title_error = name_error(&e.name).filter(|_| !e.name.is_empty() || creating);
+    let title_error = name_error(&e.name);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         let size = Vec2::new(0.0, 28.0);
@@ -1432,7 +1432,10 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
             });
         }
     });
-    if let (true, Some(err)) = (publish_asked || !creating && !e.name.is_empty(), title_error) {
+    if title_error.is_none() {
+        w.classified_error = None;
+    }
+    if let (true, Some(err)) = (publish_asked || !creating || w.classified_error.is_some(), title_error) {
         ui.label(RichText::new(err).size(11.5).color(p.danger));
     }
     if publish_asked && title_error.is_none() {
@@ -1448,6 +1451,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
     }
     if cancel {
         w.classified_edit = None;
+        w.classified_error = None;
         w.publish = None;
         w.classified_sel = None;
     }

@@ -28,7 +28,9 @@
 //! one edit, so another classified is edited once this one is saved,
 //! published or dropped. Its listing fee of OpenSim grids is not read.
 
-use super::{ByteLimited, ClassifiedEdit, PictureSlot, ProfileAction, Publish, TabCtx, Window, classified_of, fit_utf8, new_pick};
+use super::{
+    ByteLimited, ClassifiedEdit, PictureSlot, ProfileAction, Publish, TAB_CLASSIFIEDS, TabCtx, Window, classified_of, fit_utf8, new_pick,
+};
 use crate::theme::Palette;
 use crate::ui::widgets::{self, flat_button};
 use crate::world::World;
@@ -148,11 +150,17 @@ pub(super) fn set_here(world: &World, e: &mut ClassifiedEdit) {
 }
 
 /// "Publish" at the price asked: the new classified is sent with it, or the
-/// reason it is refused stays with the price.
-pub(super) fn publish_new(w: &mut Window, actions: &mut Vec<ProfileAction>) {
+/// reason it is refused stays with the price. Refused under @showloc, stricter
+/// than the reference viewers, which only grey New: the restriction can come
+/// while the form is open, and a new classified shows where we are.
+pub(super) fn publish_new(world: &World, w: &mut Window, actions: &mut Vec<ProfileAction>) {
     let Some(publish) = &mut w.publish else {
         return;
     };
+    if world.rlva.has("showloc") {
+        publish.error = Some(aurora_i18n::tr!("rlva-blocked").to_owned());
+        return;
+    }
     match publish_price(&publish.price) {
         Ok(price) => {
             w.publish = None;
@@ -164,6 +172,23 @@ pub(super) fn publish_new(w: &mut Window, actions: &mut Vec<ProfileAction>) {
         }
         Err(e) => publish.error = Some(e),
     }
+}
+
+/// The title of the classified changed is refused (isValidName): nothing is
+/// saved with the window, whose Classifieds tab opens on the form and says why.
+pub(super) fn title_refused(w: &mut Window) -> bool {
+    let Some((e, base)) = &w.classified_edit else {
+        return false;
+    };
+    let Some(error) = name_error(&e.name).filter(|_| e != base) else {
+        return false;
+    };
+    w.classified_error = Some(error);
+    w.classified_sel = Some(e.id);
+    w.tab = TAB_CLASSIFIEDS;
+    // (the closing question would hide it)
+    w.confirm_close = false;
+    true
 }
 
 /// The changes to a published classified, sent (sendUpdate). A new one goes
@@ -449,7 +474,7 @@ fn fields(
                 ui.selectable_value(&mut e.mature, false, general);
             });
     });
-    widgets::checkbox(ui, p, &mut e.auto_renew, aurora_i18n::tr!("ui-profile-aurora-renew-weekly"));
+    widgets::switch_labeled(ui, p, &mut e.auto_renew, aurora_i18n::tr!("ui-profile-aurora-renew-weekly"));
     if *e != before {
         w.classified_error = None;
     }
@@ -498,7 +523,7 @@ fn save_clicked(w: &mut Window, balance: Option<i32>, actions: &mut Vec<ProfileA
 
 /// LLPublishClassifiedFloater (floater_publish_classified.xml): the price of
 /// a new classified, before it is published.
-pub(super) fn price_dialog(ctx: &egui::Context, p: &Palette, w: &mut Window, actions: &mut Vec<ProfileAction>) {
+pub(super) fn price_dialog(ctx: &egui::Context, p: &Palette, world: &World, w: &mut Window, actions: &mut Vec<ProfileAction>) {
     if !unpublished(w) {
         w.publish = None;
     }
@@ -551,7 +576,7 @@ pub(super) fn price_dialog(ctx: &egui::Context, p: &Palette, w: &mut Window, act
         });
     });
     if confirmed {
-        publish_new(w, actions);
+        publish_new(world, w, actions);
         if w.publish.is_none() {
             // (the closing question was about it)
             w.confirm_close = false;
@@ -623,6 +648,7 @@ mod tests {
 
     #[test]
     fn a_new_classified_is_sent_only_at_a_price_that_pays_the_fee() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let mut w = Window::new(Uuid::from_u128(1));
         let mut actions = Vec::new();
         let draft = ClassifiedEdit {
@@ -636,18 +662,28 @@ mod tests {
             price: "49".into(),
             ..Default::default()
         });
-        publish_new(&mut w, &mut actions);
+        publish_new(&world, &mut w, &mut actions);
         assert!(actions.is_empty() && unpublished(&w));
         assert!(
             w.publish.as_ref().is_some_and(|p| p.error.is_some()),
             "the reason stays with the price"
         );
         w.publish.as_mut().unwrap().price = "120".into();
-        publish_new(&mut w, &mut actions);
+        // the restriction came with the form open
+        world.rlva.configure(true);
+        world.rlva_console_input("@showloc=n");
+        publish_new(&world, &mut w, &mut actions);
+        assert!(actions.is_empty() && unpublished(&w), "it would show where we are");
+        assert_eq!(
+            w.publish.as_ref().and_then(|p| p.error.as_deref()),
+            Some(aurora_i18n::tr!("rlva-blocked"))
+        );
+        world.rlva_console_input("@showloc=y");
+        publish_new(&world, &mut w, &mut actions);
         assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::ClassifiedUpdate(c))]
                 if c.price == 120 && c.name == "Workshop" && w.classified_sel == Some(c.id)));
         assert!(w.publish.is_none() && w.classified_edit.is_none());
-        publish_new(&mut w, &mut actions);
+        publish_new(&world, &mut w, &mut actions);
         assert_eq!(actions.len(), 1, "paid once");
     }
 }

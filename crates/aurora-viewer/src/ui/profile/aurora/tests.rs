@@ -1348,6 +1348,42 @@ fn closing_over_an_unpublished_classic_classified_says_it_is_lost() {
     assert!(f.profiles.windows.is_empty(), "nothing else is unsaved");
 }
 
+/// Saving with the window follows the rule of the form's Save: a title that
+/// is refused is not sent, whatever the tab, and the form says why.
+#[test]
+fn a_classified_without_a_title_is_not_saved_on_closing() {
+    use aurora_net::NetCommand;
+    let blank = aurora_i18n::tr!("ui-profile-aurora-classified-blank-name");
+    for classic in [true, false] {
+        let (mut f, id) = classic_classifieds();
+        f.classic = classic;
+        let base = super::super::classifieds::edit_of(&f.world.profiles.classifieds[&id]);
+        let w = &mut f.profiles.windows[0];
+        w.classified_edit = Some((
+            super::super::ClassifiedEdit {
+                name: String::new(),
+                ..base.clone()
+            },
+            base,
+        ));
+        w.editing = true;
+        w.tab = TAB_SL;
+        w.confirm_close = true;
+        let mut actions = Vec::new();
+        w.answer_close(super::super::CloseChoice::Save, &mut actions);
+        assert!(actions.is_empty(), "classic {classic}: {} sent", actions.len());
+        assert!(w.open && !w.confirm_close && has_unsaved(w) && w.tab == TAB_CLASSIFIEDS);
+        assert!(text_at(&classified_frame(&mut f), blank).is_some(), "classic {classic}: said");
+
+        let w = &mut f.profiles.windows[0];
+        w.classified_edit.as_mut().expect("the form").0.name = "Studio".into();
+        w.answer_close(super::super::CloseChoice::Save, &mut actions);
+        assert!(!w.open);
+        assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::ClassifiedUpdate(c))]
+            if c.id == id && c.name == "Studio"));
+    }
+}
+
 /// A price field emptied stays empty: its 50 written back would join the
 /// digits typed next, and the fee is not given back.
 #[test]
