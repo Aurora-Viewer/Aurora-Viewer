@@ -11,9 +11,11 @@
 //! lost device. So they never turn themselves on while the PC is short of
 //! memory ([`set_room_check`]). Vulkan does not confirm such a loss: it
 //! never turns the markers on, and on a device where they had turned
-//! themselves on it turns them off for good.
+//! themselves on it turns them off for good. Vulkan's word on it takes some
+//! two seconds, and the recovery may open the next device sooner: until it
+//! is in, they stay off ([`in_doubt`]).
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 /// What the losses so far say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,16 +77,38 @@ pub fn set_room_check(room: fn() -> bool) {
     let _ = ROOM.set(room);
 }
 
-/// A real loss was checked with Vulkan. Called on the reader thread alone.
+/// The losses, on devices that recorded by themselves, that Vulkan has not
+/// been asked about yet.
+static IN_DOUBT: AtomicU32 = AtomicU32::new(0);
+
+/// A device that recorded by itself is lost, a real loss: [`checked`]
+/// follows, or never does where the reader is stuck, and the markers stay
+/// off. From wgpu's loss callback: it only counts.
+pub(super) fn in_doubt() {
+    IN_DOUBT.fetch_add(1, Ordering::AcqRel);
+}
+
+/// A real loss was checked with Vulkan. Called on the reader thread alone,
+/// after [`in_doubt`] where the device recorded by itself.
 pub(super) fn checked(confirmed: bool, by_itself: bool) -> Option<Remember> {
     let (state, remember) = State::load().after(confirmed, by_itself);
     STATE.store(state as u8, Ordering::Release);
+    if by_itself {
+        // after the state, which the next device goes by from here on
+        IN_DOUBT.fetch_sub(1, Ordering::AcqRel);
+    }
     remember
 }
 
 /// Whether the next device is asked for the markers, and whether by itself.
 pub(super) fn asked() -> (bool, bool) {
+    // before the state: `checked` writes it first
+    let in_doubt = IN_DOUBT.load(Ordering::Acquire) > 0;
     asked_of(std::env::var("AURORA_GPU_MARKERS").ok().as_deref(), State::load(), || {
+        if in_doubt {
+            log::info!("GPU pass markers: not turned on, Vulkan has not confirmed the last GPU loss yet");
+            return false;
+        }
         let room = ROOM.get().is_none_or(|room| room());
         if !room {
             log::info!("GPU pass markers: not turned on after a GPU loss, the PC is short of memory");

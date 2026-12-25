@@ -17562,15 +17562,17 @@ What the inventory must show with these scenarios:
   Vulkan losing it (wgpu says so when memory runs out, which the markers'
   extra command pools can bring about) turns nothing on, and turns them off
   again, for the session and the next starts, where they had turned themselves
-  on. They do not turn themselves on for a device opened while the PC has less
+  on; a device opened before Vulkan was asked, up to two seconds after such a
+  loss, has none either. They do not turn themselves on for a device opened while the PC has less
   than 4 GB of memory free (they take up to a quarter of a gigabyte; the log
   says `not turned on after a GPU loss, the PC is short of memory`). `=0`
   never writes them, not even after a loss: for a measurement on a PC that
-  lost its card lately. To see it: `AURORA_DEMO_GPU_HANG=600,600` with
-  `AURORA_GPU_RECOVERY=1`. The log says at each start `GPU pass markers: on;
-  no loss` (`(turned on after a GPU loss)` behind it when they were not asked
-  for), `asked for; the driver does not offer them` or `asked for; this device
-  opened without them`, and after a loss `GPU pass at the first loss: …` or
+  lost its card lately. To see it: `AURORA_DEMO=1` with
+  `AURORA_DEMO_GPU_HANG=600,600` and `AURORA_GPU_RECOVERY=1`. The log says at
+  each start `GPU pass markers: on; no loss`, `asked for; the driver does not
+  offer them` or `asked for; this device opened without them`, each with
+  `(turned on after a GPU loss)` behind it when the variable did not ask, and
+  after a loss `GPU pass at the first loss: …` or
   `GPU pass at loss 2: …`. A device that does not open with the markers opens
   without them and the fault report, the log saying why, before anything else
   is given up. Not covered: frame generation's present queue, the second

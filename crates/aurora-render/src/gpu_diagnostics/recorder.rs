@@ -182,6 +182,9 @@ impl Recorder {
         if self.lost.swap(true, Ordering::Relaxed) {
             return;
         }
+        if confirmed && self.by_itself {
+            after_loss::in_doubt();
+        }
         let number = LOSSES.fetch_add(1, Ordering::Relaxed) + 1;
         let report = self.at_start.at_loss(confirmed);
         let first = FIRST_LOSS.set(Mutex::new(report.clone())).is_ok();
@@ -189,12 +192,17 @@ impl Recorder {
             keep_later(LATER_LOSS.try_lock().ok(), number, &report);
         }
         if let Some(reader) = reader() {
-            let _ = reader.try_send(Job {
+            let job = Job {
                 recorder: self.clone(),
                 confirmed,
                 report,
                 later: (!first).then_some(number),
-            });
+            };
+            if let Err(refused) = reader.try_send(job) {
+                // the reader is stuck: the job may be the device's last
+                // holder, which must not go in the device's own callback
+                std::mem::forget(refused);
+            }
         }
     }
 }
@@ -261,6 +269,10 @@ fn keep_later(held: Option<std::sync::MutexGuard<'_, Option<LaterLoss>>>, number
     }
 }
 
+/// The losses that can wait for the reader: more than the recovery lets a
+/// session have in a few minutes (the third closes the viewer).
+const JOBS: usize = 4;
+
 /// The thread that reads the report, made with the first device. It is
 /// never joined: a driver stuck in the read leaves the report pending, and
 /// keeps only that device alive.
@@ -268,7 +280,7 @@ fn reader() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
     static READER: OnceLock<Option<std::sync::mpsc::SyncSender<Job>>> = OnceLock::new();
     READER
         .get_or_init(|| {
-            let (send, receive) = std::sync::mpsc::sync_channel::<Job>(1);
+            let (send, receive) = std::sync::mpsc::sync_channel::<Job>(JOBS);
             std::thread::Builder::new()
                 .name("gpu-fault-report".into())
                 .spawn(move || {
@@ -375,10 +387,20 @@ mod tests {
         })
     }
 
-    /// The only test that loses a recorder's device: the counts are the
-    /// process's.
+    /// The only test that loses a recorder's device: the counts, the
+    /// reader and what the losses say are the process's.
     #[test]
     fn a_later_device_s_loss_is_taken_once_and_beside_the_first() {
+        // the reader waits in the sink, at the second loss, until told to go on
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (note, noted) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        set_loss_sink(move |loss| match loss {
+            LossNote::Later => {
+                let _ = wait.lock().unwrap().recv();
+            }
+            LossNote::Remember(what) => note.send(what).unwrap(),
+        });
         let (first, second) = (recorder(), recorder());
         first.lost(false);
         first.lost(true);
@@ -391,5 +413,20 @@ mod tests {
             later_loss().map(|later| later.text()).as_deref(),
             Some("loss 2: not read: the loss was simulated")
         );
+
+        // a device recording by itself is lost, and the next one opens
+        // before Vulkan was asked: not recording
+        after_loss::after_earlier_loss();
+        assert_eq!(after_loss::asked(), (true, true));
+        recorder().lost(true);
+        assert_eq!(after_loss::asked(), (false, false));
+        // more losses than the reader has room for are let go without a wait
+        for _ in 0..2 * JOBS {
+            recorder().lost(false);
+        }
+        // the reader goes on: Vulkan had not lost it (there is none here)
+        drop(go);
+        assert_eq!(noted.recv_timeout(std::time::Duration::from_secs(20)), Ok(Remember::Nothing));
+        assert_eq!(after_loss::asked(), (false, false));
     }
 }
