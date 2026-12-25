@@ -6761,7 +6761,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GROUND_FEET=0` or `1` | Aurora's foot placement for this launch, instead of the setting |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
-| `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark` or `board` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
+| `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark`, `board` or `projector` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
@@ -18513,6 +18513,20 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_TOD=0` and `AURORA_DEMO_SKY=1.08,0.8,0.1` (a dim sky
   without a probe ambiance) they light the wall, the ceiling and the floor
   beside them, as the neons do.
+  `projector`: walled up, the neons plain, and a white projector by the
+  south wall turned to the red one, the room's only light. Under a sky
+  that lights nothing (`AURORA_DEMO_TOD=0
+  AURORA_DEMO_SKY=1,0.8,0.0001,2,0`), with `AURORA_RT_SHADOWS=1
+  AURORA_RT_GI=1` at frame 4000 the floor, the ball, the far wall and our
+  avatar take the red the lit wall bounces, with `AURORA_RT_SKY_SHUT=0` as
+  with `1` (the picture's mean luminance 0.268 and 0.218, against 0.196
+  with `AURORA_RT_GI=0`; before rt_light.wgsl `projector_light`, 0.196
+  with `AURORA_RT_SKY_SHUT=0`, the wall bouncing nothing where the pass
+  lights its hits itself, and 0.169 with `1`, the part of the wall the
+  view does not show bouncing nothing). With `AURORA_RT_SKY_SHUT=0` the
+  room is lighter than with `1`: a face keeps the ambient of the room's
+  reflection probe, which already holds the lit wall
+  (`AURORA_PROBE_LEVEL=0` leaves it out: 0.236).
   The bounced light along a crease: with
   `AURORA_DEMO_CAMERA=close,1010,600,40` and a capture at frame 4000, the
   edge of the pale box seen close, its top lit and its side not: the light

@@ -19,7 +19,9 @@
 //! walled up and the neons plain, no light at all: the traced light must
 //! leave the room black (no light the bounces make up); `board`: walled up,
 //! the strip and the tube fullbright white faces in the neons' place, which
-//! light the walls around them as the neons do.
+//! light the walls around them as the neons do; `projector`: walled up, the
+//! neons plain, and a white projector on the red wall, the room's only
+//! light: the floor, the ball and the walls take the red it bounces.
 //!
 //! AURORA_DEMO_GLITTER=1 adds, in any of them, what sparkled under the
 //! ray-traced reflections in a resident's dark room: four polished panels
@@ -45,7 +47,7 @@ pub const NEON: [Uuid; 2] = [
     Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0061),
 ];
 /// Local ids taken by `objects` (the open room takes one less).
-pub const COUNT: u32 = 19;
+pub const COUNT: u32 = 20;
 /// The grain panels of AURORA_DEMO_GLITTER: a metal at a roughness of 0.05,
 /// 0.12 and 0.3 (rt_reflect.wgsl: the mirror ray, the fade between the two
 /// and the glossy rays), then a dark non-metal at 0.05.
@@ -100,6 +102,9 @@ pub enum Variant {
     Dark,
     /// `board`: the doorway walled up, the neons fullbright white faces.
     Board,
+    /// `projector`: the doorway walled up, the neons plain, a projector on
+    /// the red wall.
+    Projector,
 }
 
 impl Variant {
@@ -109,6 +114,7 @@ impl Variant {
             "closed" => Some(Self::Closed),
             "dark" => Some(Self::Dark),
             "board" => Some(Self::Board),
+            "projector" => Some(Self::Projector),
             _ => None,
         }
     }
@@ -532,7 +538,7 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
     // (`dark`: plain dark faces, sending nothing; `board`: fullbright white)
     let neon = |id, pos, scale, shape, mat| {
         let board = variant == Variant::Board;
-        let lit = variant != Variant::Dark && !board;
+        let lit = !matches!(variant, Variant::Dark | Variant::Projector) && !board;
         prim(
             id,
             pos,
@@ -587,6 +593,33 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
             ExtraParams::default(),
             "",
         ));
+        id += 1;
+    }
+    // `projector`: a small dark prim by the south wall, its beam (the
+    // prim's -Z) turned to the red wall, plain white, sharp, no ambiance
+    if variant == Variant::Projector {
+        objects.push(prim(
+            id,
+            at(0.0, -hw + 1.2, 1.8),
+            Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            Vec3::splat(0.2),
+            boxp,
+            te([0.05, 0.05, 0.05, 1.0], 0, false, 0.0),
+            ExtraParams {
+                light: Some(aurora_prim::extra::LightParams {
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    radius: 10.0,
+                    cutoff: 0.0,
+                    falloff: 0.5,
+                }),
+                light_image: Some(aurora_prim::extra::LightImageParams {
+                    texture: aurora_prim::te::BLANK_TEXTURE,
+                    params: Vec3::new(1.0, 0.0, 0.0),
+                }),
+                ..Default::default()
+            },
+            "",
+        ));
     }
     objects
 }
@@ -597,15 +630,24 @@ mod tests {
 
     #[test]
     fn neon_room_starts_inside_facing_the_strip() {
-        for variant in [Variant::Open, Variant::Closed, Variant::Dark, Variant::Board] {
+        for variant in [Variant::Open, Variant::Closed, Variant::Dark, Variant::Board, Variant::Projector] {
             let objects = objects_of(1, variant);
-            // the walled-up doorway takes the last id
-            assert_eq!(objects.len() as u32, COUNT - u32::from(variant == Variant::Open));
+            // the walled-up doorway then the projector take the last ids
+            let fewer = u32::from(variant == Variant::Open) + u32::from(variant != Variant::Projector);
+            assert_eq!(objects.len() as u32, COUNT - fewer);
+            // one light, the projector's, turned to the red wall
+            let lights: Vec<_> = objects.iter().filter(|o| o.extra.light.is_some()).collect();
+            assert_eq!(lights.len(), usize::from(variant == Variant::Projector));
+            for light in lights {
+                assert!(light.extra.light_image.is_some());
+                assert!((light.rotation * Vec3::NEG_Z).dot(Vec3::Y) > 0.99);
+            }
             // the local ids follow one another from `first`
             assert!(objects.iter().enumerate().all(|(k, o)| o.local_id == 1 + k as u32));
             // the neons send light but in the dark room
             let emissive = objects.iter().filter(|o| !o.extra.render_materials.is_empty()).count();
-            assert_eq!(emissive, if matches!(variant, Variant::Dark | Variant::Board) { 0 } else { 2 });
+            let plain = matches!(variant, Variant::Dark | Variant::Board | Variant::Projector);
+            assert_eq!(emissive, if plain { 0 } else { 2 });
             // `board`: the same two faces fullbright, sending their own colour
             let fullbright = objects
                 .iter()

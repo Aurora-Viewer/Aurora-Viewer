@@ -3697,6 +3697,12 @@ struct TracedLightU {
     /// point light.
     beam: [[f32; 4]; 4],
     apex: [f32; 4],
+    /// A projector's direction and the depth of its frustum, then its
+    /// image's texture slot, its ambiance and its focus: what a hit of the
+    /// indirect light or of a reflection is lit by (rt_light.wgsl
+    /// `projector_light`); zero for a point light.
+    aim: [f32; 4],
+    image: [f32; 4],
 }
 
 /// The most lights of the frame's list (the frame uniform's).
@@ -8217,6 +8223,8 @@ fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, 
                 ],
                 beam: l.projector.map_or([[0.0; 4]; 4], |p| p.matrix.to_cols_array_2d()),
                 apex: l.projector.map_or([0.0; 4], |p| p.origin.extend(0.0).to_array()),
+                aim: l.projector.map_or([0.0; 4], |p| p.direction.extend(p.range).to_array()),
+                image: l.projector.map_or([0.0; 4], |p| [p.texture as f32, p.ambiance, p.focus, 0.0]),
             }
         })
         .collect()
@@ -13739,6 +13747,11 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(listed[0].source[1], 1.0);
         assert_eq!(listed[0].beam, beam.matrix.to_cols_array_2d());
         assert_eq!(listed[0].apex, beam.origin.extend(0.0).to_array());
+        // and what a hit is lit by: its direction and depth, its image, its
+        // ambiance and its focus, as the view's projector has them
+        // (renderer.rs `ProjectorU`: `dir`, `tex`, `params.y`, `origin.w`)
+        assert_eq!(listed[0].aim, beam.direction.extend(beam.range).to_array());
+        assert_eq!(listed[0].image, [beam.texture as f32, beam.ambiance, beam.focus, 0.0]);
         // a point below the apex, along the beam, is inside its frustum
         let below = beam.origin + beam.direction * (beam.near + 1.0);
         let tc = beam.matrix * below.extend(1.0);
@@ -13747,9 +13760,29 @@ fn rule(v: vec4<f32>) -> f32 {{
             tc.z >= 0.0 && uv.cmpgt(glam::Vec2::ZERO).all() && uv.cmplt(glam::Vec2::ONE).all(),
             "{tc}"
         );
+        // the hits take that light through the image, shadowed from the
+        // apex (rt_light.wgsl): a wall a projector lights bounces it
+        let light_src = RT_LIGHT.replace("\r\n", "\n");
+        let lamp = crate::blend_tests::shader_function(&light_src, "lamp_light", &[]);
+        assert!(lamp.contains("return projector_light(lt, p, n, pbr);"), "{lamp}");
+        let ray = crate::blend_tests::shader_function(&light_src, "lamp_ray", &[]);
+        assert!(
+            ray.contains("select(lt.pos_radius.xyz, lt.apex.xyz, lt.source.y > 0.5) - start;"),
+            "{ray}"
+        );
+        let lit = crate::blend_tests::shader_function(&light_src, "projector_light", &[]);
+        for part in [
+            "let tc = lt.beam * vec4<f32>(p, 1.0);",
+            "let nl = dot(n, normalize(lt.apex.xyz - p));",
+            "return beam * nl / 3.25;",
+            "return (beam + amb * amb_da) * nl / PI;",
+        ] {
+            assert!(lit.contains(part), "{part}: {lit}");
+        }
         // a point light: none of them
         assert_eq!(listed[1].source[1], 0.0);
         assert_eq!((listed[1].beam, listed[1].apex), ([[0.0; 4]; 4], [0.0; 4]));
+        assert_eq!((listed[1].aim, listed[1].image), ([0.0; 4], [0.0; 4]));
         // projector shadows off: listed in its place, never drawn
         let off = crate::RtTuning {
             projectors: false,

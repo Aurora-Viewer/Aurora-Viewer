@@ -1,19 +1,22 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/app_settings/shaders/class1/deferred/deferredUtil.glsl
+//   [Firestorm] newview/app_settings/shaders/class1/deferred/deferredUtil.glsl
 //     Copyright (C) 2007, Linden Research, Inc.
 //     Copyright (c) 2018 Sascha Willems
 //     originally LGPL 2.1 only, with parts under the MIT licence
-//   newview/app_settings/shaders/class3/deferred/multiPointLightF.glsl
+//   [Firestorm] newview/app_settings/shaders/class3/deferred/multiPointLightF.glsl
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl,
+//   [Firestorm] newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl,
 //   newview/app_settings/shaders/class3/deferred/hazeF.glsl,
 //   newview/llvowlsky.cpp,
 //   newview/app_settings/shaders/class1/deferred/skyV.glsl,
 //   newview/app_settings/shaders/class3/deferred/softenLightF.glsl,
 //   newview/app_settings/shaders/class1/environment/srgbF.glsl
 //     Copyright (C) 2005-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/app_settings/shaders/class3/deferred/spotLightF.glsl
+//     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -96,6 +99,11 @@ struct Light {
     // point light.
     beam: mat4x4<f32>,
     apex: vec4<f32>,
+    // A projector's direction (xyz) and the depth of its frustum (w), then
+    // its image's texture slot (x), its ambiance (y) and the distance past
+    // which the image blurs (z): what a hit is lit by (`projector_light`).
+    aim: vec4<f32>,
+    image: vec4<f32>,
 };
 
 // The point lights at a hit.
@@ -230,14 +238,85 @@ fn unblocked(origin: vec3<f32>, dir: vec3<f32>, reach: f32, posed: bool) -> bool
     return rayQueryGetCommittedIntersection(&rp).kind == RAY_QUERY_INTERSECTION_NONE;
 }
 
-// The diffuse light point light `i` gives a face at `p` turned to `n`,
+// A projector's image at `tc` of its frustum and at `lod`, linear, kept
+// inside the image (common.wgsl `projector_sample`).
+fn projector_image(slot: u32, tc: vec2<f32>, lod: f32) -> vec4<f32> {
+    let loc = tex_loc.values[slot];
+    let size = vec2<f32>(textureDimensions(tex_pages[texture_page_index(loc)]));
+    let half_texel = 0.5 * exp2(ceil(lod)) / size;
+    let uv = clamp(vec2<f32>(tc.x, 1.0 - tc.y), half_texel, vec2<f32>(1.0) - half_texel);
+    let c = sample_tex_level(slot, uv, lod);
+    return vec4<f32>(srgb_to_linear(c.rgb), c.a);
+}
+
+// The diffuse light the projector `lt` gives a face at `p` turned to `n`,
+// unshadowed, before its base colour, as the view's pixels take it
+// (common.wgsl `projector_at`, `projector_diffuse`, `projector_ambiance`,
+// then `pbr_local_light` and `ll_diffuse_light`): its image through its
+// frustum, blurred past its focus, the reach from the light's centre and
+// the direction from its apex; its ambiance with the beam on a PBR face,
+// on the faces turned from it on a legacy one. Without it a wall a
+// projector lights sent none of that light on once a hit was lit here and
+// no longer copied from the screen (rt_gi.wgsl `kept`).
+fn projector_light(lt: Light, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32> {
+    let to_l = lt.pos_radius.xyz - p;
+    let dist = length(to_l);
+    let radius = lt.pos_radius.w;
+    if (dist >= radius) {
+        return vec3<f32>(0.0);
+    }
+    let tc = lt.beam * vec4<f32>(p, 1.0);
+    if (tc.z < 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let uv = tc.xy / tc.w;
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) {
+        return vec3<f32>(0.0);
+    }
+    let f = max(lt.color_falloff.w, 0.0);
+    let x = 1.0 - clamp((dist / radius + f) / (1.0 + f), 0.0, 1.0);
+    let atten = 2.0 * x * x;
+    let nl = dot(n, normalize(lt.apex.xyz - p));
+    let ambiance = lt.image.y;
+    if (atten <= 0.0 || (nl <= 0.0 && (pbr || ambiance <= 0.0))) {
+        return vec3<f32>(0.0);
+    }
+    let slot = u32(lt.image.x);
+    let last = f32(textureNumLevels(tex_pages[texture_page_index(tex_loc.values[slot])])) - 1.0;
+    var amb = vec3<f32>(0.0);
+    if (ambiance > 0.0) {
+        // the image's mean colour, fading from the middle of the frustum
+        let mean = projector_image(slot, vec2<f32>(0.5), last);
+        let off = uv - vec2<f32>(0.5);
+        amb = lt.color_falloff.rgb * mean.rgb * mean.a * clamp((0.25 - dot(off, off)) / 0.25, 0.0, 1.0);
+    }
+    if (nl <= 0.0) {
+        // spotLightF: the ambiance lights a legacy face turned away
+        return amb * min(2.0 * ambiance * atten, 1.0) * -nl / 3.25;
+    }
+    let blur = clamp((-dot(to_l, lt.aim.xyz) - lt.image.z) / max(lt.aim.w, 1e-4), 0.0, 1.0);
+    var c = projector_image(slot, uv, blur * last);
+    let dist_edge = vec2<f32>(0.5) - abs(uv - vec2<f32>(0.5));
+    let edge = 0.25 * min(2.0 * blur, 1.0);
+    if (edge > 0.0) {
+        c *= clamp(min(dist_edge.x, dist_edge.y) / edge, 0.0, 1.0);
+    }
+    let beam = lt.color_falloff.rgb * c.rgb * c.a * atten;
+    if (!pbr) {
+        return beam * nl / 3.25;
+    }
+    let amb_da = min(((nl * 0.5 + 0.5) + 1.0 + (nl * nl * 0.5 + 0.5)) * ambiance * atten, 1.0);
+    return (beam + amb * amb_da) * nl / PI;
+}
+
+// The diffuse light light `i` gives a face at `p` turned to `n`,
 // unshadowed, before its base colour: common.wgsl's, over pi on a PBR face
-// (`shade_pbr`) and over 3.25 on a legacy one (`ll_local_diffuse`). None
-// from a projector, which lights its frustum through its texture.
+// (`shade_pbr`) and over 3.25 on a legacy one (`ll_local_diffuse`). A
+// projector's through its image (`projector_light`).
 fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32> {
     let lt = lights[i];
     if (lt.source.y > 0.5) {
-        return vec3<f32>(0.0);
+        return projector_light(lt, p, n, pbr);
     }
     let to_l = lt.pos_radius.xyz - p;
     let dist = length(to_l);
@@ -255,7 +334,8 @@ fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32> {
     return lt.color_falloff.rgb * (2.0 * x * x * nl / select(3.25, PI, pbr));
 }
 
-// The ray from `start` to point light `i`: xyz its direction, w how far it
+// The ray from `start` to light `i` (a point light's centre, a projector's
+// apex, as rt_lights.wgsl `light_aim`): xyz its direction, w how far it
 // goes, up to the bounds of the light's own prim; w 0 from inside them. A
 // hit of the indirect light or of a reflection stops there, where the
 // view's own pixels trace on to the light past every face but its prim's
@@ -263,7 +343,7 @@ fn lamp_light(i: u32, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> vec3<f32> {
 // light hardly shows.
 fn lamp_ray(i: u32, start: vec3<f32>) -> vec4<f32> {
     let lt = lights[i];
-    let to_l = lt.pos_radius.xyz - start;
+    let to_l = select(lt.pos_radius.xyz, lt.apex.xyz, lt.source.y > 0.5) - start;
     let dist = length(to_l);
     return vec4<f32>(to_l / max(dist, 1e-6), max(dist - max(lt.source.x, 0.05), 0.0));
 }
