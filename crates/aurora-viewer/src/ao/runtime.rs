@@ -104,6 +104,10 @@ pub struct Runtime {
     choices: HashMap<Uuid, Uuid>,
     choices_changed: bool,
     active: Vec<PlayingAnimation>,
+    /// What the set gave for the state itself when `active` was last chosen:
+    /// without the typing and Always animations, and the stock motions the AO
+    /// adds.
+    selection: Vec<Uuid>,
     owned: HashMap<Uuid, Instant>,
     completed: HashSet<Uuid>,
     run_transition: Option<Instant>,
@@ -183,6 +187,7 @@ impl Default for Runtime {
             choices: HashMap::new(),
             choices_changed: false,
             active: Vec::new(),
+            selection: Vec::new(),
             owned: HashMap::new(),
             completed: HashSet::new(),
             run_transition: None,
@@ -806,7 +811,12 @@ impl Runtime {
             && !self.active.is_empty()
             && !desired.is_empty()
             && (previous_state == self.current || (water_loop(previous_state) && water_loop(self.current)))
-            && desired.iter().any(|id| !ready(id));
+            && desired.iter().any(|id| !ready(id))
+            // Only a selection that plays is worth keeping. One that is still
+            // loading itself leaves the stock motion on until it is there, an
+            // Aurora choice: Firestorm and Alchemy never start the stock motion
+            // of a state they override (LLVOAvatar::startMotion).
+            && self.active.iter().any(|a| self.selection.contains(&a.id) && ready(&a.id));
         // Each change of state gets its own LOADING_HOLD: two water
         // transitions in a row do not share one.
         let fresh = previous_state != self.current;
@@ -819,6 +829,9 @@ impl Runtime {
             // Keep the last complete selection while a cycle/continuous swim
             // replacement downloads. Network and local selection change together.
             desired = self.active.iter().map(|a| a.id).collect();
+        } else {
+            let state = remap.iter().filter(|(base, _)| *base != State::Typing);
+            self.selection = state.flat_map(|(_, assets)| assets).copied().collect();
         }
         let manual_seat = frame.on_object || (frame.anchor_hold.is_none() && frame.raw.iter().any(|a| a.id == State::GroundSit.motion()));
         let protect = frame.anchor_hold.is_some() || (running && !manual_seat && frame.swim_hold.is_none());

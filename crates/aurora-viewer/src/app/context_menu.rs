@@ -49,6 +49,8 @@ pub(super) struct UrlConfirm {
     /// (`link_trust::LinkGate::AskSystemBrowser`): asked every time, so it
     /// has no "Do not warn me again" box.
     pub(super) launch: bool,
+    /// The other site the link's text names (`CtxAction::OpenNamedLink`).
+    pub(super) says: Option<String>,
 }
 
 impl App {
@@ -79,7 +81,12 @@ impl App {
     /// checked (the link warning) and routed (`route_web_link`). `entry`
     /// None reads it from the URL: a Marketplace page or an ordinary link.
     pub(super) fn open_web_link(&mut self, url: String, requested_entry: Option<crate::link_trust::BrowserEntryPoint>) {
-        self.gate_web_link(url, requested_entry, false);
+        self.gate_web_link(url, requested_entry, false, None);
+    }
+
+    /// A web link whose text names another site, `says`.
+    fn open_named_link(&mut self, url: String, says: String) {
+        self.gate_web_link(url, None, false, Some(says));
     }
 
     /// A link a built-in browser's page opened in a new window after a press
@@ -93,12 +100,19 @@ impl App {
             return;
         }
         let entry = external.then_some(crate::link_trust::BrowserEntryPoint::ExplicitExternal);
-        self.gate_web_link(url, entry, true);
+        self.gate_web_link(url, entry, true, None);
     }
 
     /// `open_web_link`, and for a page's new window (`new_window`) the
     /// question before the system browser (`link_trust::link_gate`).
-    fn gate_web_link(&mut self, url: String, requested_entry: Option<crate::link_trust::BrowserEntryPoint>, new_window: bool) {
+    /// `says`: the other site the link's text names, asked first then.
+    fn gate_web_link(
+        &mut self,
+        url: String,
+        requested_entry: Option<crate::link_trust::BrowserEntryPoint>,
+        new_window: bool,
+        says: Option<String>,
+    ) {
         use crate::link_trust::LinkGate;
 
         if let Some(scheme) = crate::link_trust::refused_scheme(&url) {
@@ -113,9 +127,13 @@ impl App {
             crate::link_trust::BrowserEntryPoint::Link
         });
         let system = new_window && crate::link_trust::should_use_system_browser(&url, self.settings.browser_behavior, entry);
-        let gate = crate::link_trust::link_gate(crate::link_trust::classify(&url), self.settings.warn_external_links, system);
+        // a script's page asks with the warning off too, unless the user
+        // trusts its site
+        let warn = self.settings.warn_external_links || crate::link_preview::leads_to_script(&url);
+        let gate = crate::link_trust::link_gate(crate::link_trust::classify(&url), warn, system);
         let (danger, launch) = match gate {
-            LinkGate::Open => return self.route_web_link(url, entry),
+            LinkGate::Open if says.is_none() => return self.route_web_link(url, entry),
+            LinkGate::Open => (None, false),
             LinkGate::Warn(danger) => (danger, false),
             LinkGate::AskSystemBrowser(danger) => (danger, true),
         };
@@ -125,6 +143,7 @@ impl App {
             danger,
             entry,
             launch,
+            says,
         });
     }
 
@@ -203,6 +222,7 @@ impl App {
             .filter(|_| point.is_finite() && point.distance(self.world.agent.position) <= 1.5)
             .and_then(|idx| self.world.objects.get(linkset_root(&self.world, idx)))
             .map(|root| root.key);
+        self.object_menu.near_take_surface = object.and_then(|idx| crate::build::TakeNearSurface::capture(&self.world, idx, point, now));
         Some((object, point))
     }
 
@@ -719,7 +739,8 @@ impl App {
         let (commands, requests, properties) = self.object_profile.take_output();
         if !commands.is_empty() {
             self.interactions.on_properties(&properties);
-            self.build.on_properties(&self.world, properties);
+            self.build
+                .on_properties(&self.world, properties, self.object_menu.take_property_ids());
         }
         for command in commands {
             self.send(command);
@@ -1085,12 +1106,7 @@ impl App {
             CtxAction::ReloadAvatar(id) => self.reload_avatar(id),
             CtxAction::Take(id) | CtxAction::TakeCopy(id) => {
                 let copy = matches!(act, CtxAction::TakeCopy(_));
-                if let Some(idx) = self.world.objects.index_of_uuid(&id)
-                    && self.build.select_for_action(&mut self.world, &self.settings.build, idx)
-                {
-                    self.build.take(&mut self.world, copy);
-                    self.release_action_selection();
-                }
+                self.take_object(id, copy, false);
             }
             CtxAction::Delete(id) => {
                 if let Some(source) = self.blender_live.source_for_object(id) {
@@ -1144,7 +1160,7 @@ impl App {
                 self.flush_build();
             }
             CtxAction::Link(id) => self.menu_link(id),
-            CtxAction::TakeSeparate { id, copy } => self.take_separate(id, copy),
+            CtxAction::TakeSeparate { id, copy } => self.take_object(id, copy, true),
             CtxAction::Return(id) => self.ask_return(id),
             CtxAction::Wear { id, point, add } => self.wear_object(id, point, add),
             CtxAction::Scripts { id, action } => self.ask_scripts(id, action),
@@ -1254,7 +1270,9 @@ impl App {
                 self.teleport_to_location(region, pos);
             }
             CtxAction::AppLink(link) => self.run_app_link(link),
+            CtxAction::PageChat { channel, text } => self.ask_page_chat(channel, &text),
             CtxAction::OpenUrl(url) => self.open_web_link(url, None),
+            CtxAction::OpenNamedLink { url, says } => self.open_named_link(url, says),
             CtxAction::OpenUrlExternal(url) => self.open_web_link(url, Some(crate::link_trust::BrowserEntryPoint::ExplicitExternal)),
             CtxAction::OpenNewWindowUrl { url, external } => self.open_new_window_link(url, external),
             CtxAction::TeleportToPlaceConfirmed(region, pos) => {

@@ -516,7 +516,7 @@ fn legacy_normal(n: glam::Vec3, angle: f32, scale_u: f32) -> glam::Vec3 {
     (t * mapped.x + scale_u * n.cross(t) * mapped.y + n * mapped.z).normalize()
 }
 
-fn wgsl_function<'a>(source: &'a str, name: &str) -> &'a str {
+pub(crate) fn wgsl_function<'a>(source: &'a str, name: &str) -> &'a str {
     let start = source.find(&format!("fn {name}(")).expect("production WGSL function");
     let mut depth = 0;
     for (i, ch) in source[start..].char_indices() {
