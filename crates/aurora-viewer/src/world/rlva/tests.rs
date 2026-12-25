@@ -117,7 +117,7 @@ fn rlva_vendor_payments_follow_buy_while_resident_payments_follow_pay() {
 }
 
 #[test]
-fn rlva_only_an_actual_remove_locked_hud_prevents_hiding_huds_and_using_wireframe() {
+fn rlva_only_an_actual_remove_locked_hud_stays_on_screen_and_prevents_wireframe() {
     let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     for event in crate::demo::events() {
         world.apply(event);
@@ -4591,6 +4591,45 @@ fn rlva_fartouch_keeps_far_objects_out_of_the_build_selection() {
     );
     command(&mut world.rlva, B, "@fartouch:0.01=y");
     assert!(world.rlva_within_fartouch(other) && crate::build::selectable(&world, other));
+}
+
+/// The HUDs that stay when the HUDs are hidden: those the user cannot take
+/// off, and no other attachment, however it is locked.
+#[test]
+fn rlva_locked_huds_are_the_only_ones_to_stay() {
+    let (mut world, _, _) = build_escape_world();
+    let (top, bottom) = (worn_attachment(&mut world, 9107, 33), worn_attachment(&mut world, 9108, 37));
+    let chest = worn_attachment(&mut world, 9109, 1);
+    let index = |world: &crate::world::World, item: Uuid| {
+        let worn = |o: &crate::world::objects::Object| o.attachment_item_id() == Some(item);
+        world.objects.iter().find(|(_, o)| worn(o)).expect("worn").0
+    };
+    let locked = |world: &crate::world::World| {
+        let huds = world.rlva_locked_huds();
+        assert_eq!(world.rlva_has_locked_hud(), !huds.is_empty());
+        [top, bottom, chest].map(|item| world.hud_among(index(world, item), &huds))
+    };
+    assert_eq!(locked(&world), [false; 3], "nothing is locked");
+    command(&mut world.rlva, A, "@remattach:chest=n");
+    assert_eq!(locked(&world), [false; 3], "a body attachment is no HUD");
+    command(&mut world.rlva, A, &format!("@remattach:{}=n", inventory::POINTS[33]));
+    assert_eq!(locked(&world), [true, false, false]);
+    // the HUD's own @detach=n
+    let id = world.objects.get(index(&world, bottom)).unwrap().full_id;
+    command(&mut world.rlva, id, "@detach=n");
+    assert_eq!(locked(&world), [true, true, false]);
+    command(&mut world.rlva, A, "@clear");
+    assert_eq!(locked(&world), [false, true, false]);
+    // every point
+    command(&mut world.rlva, A, "@remattach=n");
+    assert_eq!(locked(&world), [true, true, false]);
+    world.kept_huds = Some(world.rlva_locked_huds());
+    assert!(!world.hud_put_away(index(&world, top)));
+    world.kept_huds = Some(Vec::new());
+    assert!(world.hud_put_away(index(&world, top)));
+    assert!(!world.hud_put_away(index(&world, chest)), "only a HUD can be put away");
+    world.rlva_configure(false);
+    assert_eq!(locked(&world), [false; 3], "RLVa off locks nothing");
 }
 
 /// render_hud_attachments (llviewerdisplay.cpp): while a HUD is locked the

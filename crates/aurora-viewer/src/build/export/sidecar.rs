@@ -35,6 +35,10 @@ pub(crate) fn plan(model: &Path, format: Format, files: &mut TextureFiles) -> io
     {
         return Err(io::Error::other("the model cannot use an image or material filename"));
     }
+    // A glTF file holds its images: their names stay as they are.
+    if format == Format::Gltf {
+        return Ok(None);
+    }
     let mut reserved = files.names.values().map(|name| name.to_lowercase()).collect();
     for name in files.names.values_mut() {
         *name = available(model, name, &files.extension, &mut reserved);

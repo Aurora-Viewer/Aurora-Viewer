@@ -2813,6 +2813,9 @@ pub struct FrameParams {
     pub fog: Option<FogLook>,
     /// Aurora Weather's debris (debris.rs); None: none, at no cost.
     pub debris: Option<DebrisLook>,
+    /// The light of gifts around who receives them (gift_light.rs), the
+    /// latest first; empty: none, at no cost.
+    pub gift_lights: Vec<crate::gift_light::GiftLight>,
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,
@@ -3099,8 +3102,8 @@ pub struct RenderStats {
     /// The window's image is kept, not presented: the compositor has not
     /// shown the last frame it was given (present_gate.rs, Wayland).
     pub unshown: bool,
-    /// Presentation mode the swapchain is configured with (present.rs);
-    /// None until the backend has answered a frame.
+    /// Presentation mode of the swapchain the window is shown by (present.rs
+    /// `presented`); None until the backend has answered a frame.
     pub present_mode: Option<wgpu::PresentMode>,
     /// The settings the frame was drawn with: the MSAA samples and SSR of
     /// the previous ones while the pipelines for new ones compile (#1746).

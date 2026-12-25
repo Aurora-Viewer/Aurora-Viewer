@@ -212,7 +212,9 @@ impl Selection {
 /// it waits for (and asked for: the mesh's highest level of detail, the
 /// sculpt map's pixels). The position and rotation are the drawn ones
 /// (getRenderPosition, getRenderRotation), the scale the network's.
-pub fn input(world: &World, scene: &mut Scene, selected: &Selection, now: Instant) -> Result<PrimInput, Waiting> {
+/// `rigging`: the file holds the skin weights (glTF), so a rigged mesh waits
+/// for its skin block too; Collada and OBJ take the geometry without it.
+pub fn input(world: &World, scene: &mut Scene, selected: &Selection, rigging: bool, now: Instant) -> Result<PrimInput, Waiting> {
     let idx = world.objects.index_of(&selected.key).ok_or(Waiting::Properties)?;
     let o = world.objects.get(idx).ok_or(Waiting::Properties)?;
     let volume = selected.volume;
@@ -229,6 +231,9 @@ pub fn input(world: &World, scene: &mut Scene, selected: &Selection, now: Instan
             }
             let best = view.header.actual_lod(3).and_then(|l| view.header.lods[l]);
             if !best.is_some_and(|range| view.bytes.holds(range)) {
+                return Err(Waiting::Mesh);
+            }
+            if rigging && view.header.skin.is_some() && view.skin.is_none() && !view.skin_bad {
                 return Err(Waiting::Mesh);
             }
             Geometry::Mesh(view)
@@ -294,15 +299,22 @@ fn generate(input: PrimInput) -> std::io::Result<SourcePrim> {
                     uvs: f.uvs,
                     indices: f.indices.into_iter().map(u32::from).collect(),
                     te: te(i),
+                    joints: f.joints,
+                    weights: f.weights,
                 })
                 .collect()
         }
+    };
+    let skin = match &input.geometry {
+        Geometry::Mesh(view) => view.skin.clone(),
+        _ => None,
     };
     Ok(SourcePrim {
         position: input.position,
         rotation: input.rotation,
         scale: input.scale,
         faces,
+        skin,
     })
 }
 
@@ -316,6 +328,7 @@ fn volume_faces(mesh: aurora_prim::VolumeMesh, te: &dyn Fn(usize) -> TextureFace
             uvs: f.uvs,
             indices: f.indices.into_iter().map(u32::from).collect(),
             te: te(i),
+            ..Default::default()
         })
         .collect()
 }
@@ -393,10 +406,20 @@ fn a_mesh_waits_for_its_header_and_checks_the_creator_again_when_gathered() {
     assert!(super::rights::prim(&sl, &check(&scene, &sl).unwrap()));
     let selected = Selection::new(prim, None, Some(me));
     let now = Instant::now();
-    assert!(input(&world, &mut scene, &selected, now).is_ok());
+    assert!(input(&world, &mut scene, &selected, false, now).is_ok());
     install(&mut scene, Uuid::new_v4());
-    assert!(matches!(input(&world, &mut scene, &selected, now), Err(Waiting::Mesh)));
-    assert!(input(&world, &mut scene, &Selection::new(prim, None, None), now).is_ok());
+    assert!(matches!(input(&world, &mut scene, &selected, false, now), Err(Waiting::Mesh)));
+    let any = Selection::new(prim, None, None);
+    assert!(input(&world, &mut scene, &any, false, now).is_ok());
+
+    // A rigged mesh whose skin block is not held: only a file with the
+    // rigging (glTF) waits for it.
+    assert!(input(&world, &mut scene, &any, true, now).is_ok(), "not rigged");
+    let mut header = scene.meshes.view(&id).unwrap().header;
+    header.skin = Some((0, 1));
+    scene.meshes.insert_local(id, Arc::new(vec![0]), header, None);
+    assert!(input(&world, &mut scene, &any, false, now).is_ok());
+    assert!(matches!(input(&world, &mut scene, &any, true, now), Err(Waiting::Mesh)));
 }
 
 #[test]
@@ -418,7 +441,7 @@ fn an_unreadable_mesh_or_spilled_sculpt_fails_only_its_own_input() {
     storage.truncate_spill();
 
     // Both the parallel and the dedicated disk path must preserve the order.
-    let mut prim = || input(&world, &mut scene, &selected, Instant::now()).unwrap();
+    let mut prim = || input(&world, &mut scene, &selected, false, Instant::now()).unwrap();
     for geometry in [mesh, Geometry::Uploaded(selected.volume, map)] {
         let first = prim();
         let broken = PrimInput { geometry, ..prim() };
@@ -445,7 +468,7 @@ fn a_face_changed_after_verification_keeps_its_checked_texture_and_parameters() 
     live.color = [0.5; 4];
     assert_ne!(checked[0].texture, live.texture);
 
-    let gathered = input(&world, &mut scene, &selected, Instant::now()).unwrap();
+    let gathered = input(&world, &mut scene, &selected, false, Instant::now()).unwrap();
     assert_eq!(gathered.faces, checked);
     let exported = generate(gathered).unwrap();
     assert_eq!(exported.faces[0].te, checked[0]);
@@ -462,7 +485,7 @@ fn hollowing_or_filling_a_verified_box_keeps_its_shape_and_face_entries_together
 
         prim.volume.profile.hollow = after;
         assert_ne!(aurora_prim::volume::num_faces(&prim.volume), count);
-        let gathered = input(&world, &mut scene, &selected, Instant::now()).unwrap();
+        let gathered = input(&world, &mut scene, &selected, false, Instant::now()).unwrap();
         let exported = generate(gathered).unwrap();
         assert_eq!(exported.faces.len(), count);
         assert!(exported.faces.iter().map(|face| &face.te).eq(selected.faces()));
@@ -478,7 +501,7 @@ fn a_face_arriving_after_verification_cannot_supply_a_new_texture() {
     assert!(selected.faces().next().is_none());
     prim.te = Some(live);
 
-    let gathered = input(&world, &mut scene, &selected, Instant::now()).unwrap();
+    let gathered = input(&world, &mut scene, &selected, false, Instant::now()).unwrap();
     assert_eq!(generate(gathered).unwrap().faces[0].te, TextureFace::default());
 }
 
@@ -522,7 +545,7 @@ fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
         None,
     ));
     let now = Instant::now();
-    let gathered = input(&world, &mut scene, &selected, now).unwrap();
+    let gathered = input(&world, &mut scene, &selected, false, now).unwrap();
     assert!(matches!(&gathered.geometry, Geometry::Uploaded(_, pixels) if Arc::ptr_eq(pixels, &checked)));
     assert!(matches!(generate_all(vec![gathered]).as_slice(), [Ok(_)]));
 
@@ -530,5 +553,5 @@ fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
         texture: Uuid::from_u128(18),
         ..map
     });
-    assert!(matches!(input(&world, &mut scene, &selected, now), Err(Waiting::Properties)));
+    assert!(matches!(input(&world, &mut scene, &selected, false, now), Err(Waiting::Properties)));
 }

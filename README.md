@@ -322,8 +322,9 @@ are planned or in progress: they are not in the viewer yet.
   green with a double beep.
 - **Lens rings**: focal length, aperture and exposure on rings you drag, or
   on the mouse wheel; Enter is a two-stage shutter.
-- **Real depth of field**, on by default, with focus peaking in manual focus
-  to see exactly what is sharp.
+- **Real depth of field**, on by default, from f/0.5 to f/128 by thirds of a
+  stop, with its largest blur and quality to set, and focus peaking in manual
+  focus to see exactly what is sharp.
 - **Light under control**: a live luminance histogram, exposure lock (AE-L),
   and a level to keep the horizon straight, or tilt it.
 - **A camera that goes where you want**: orbit, free or first person from an
@@ -534,8 +535,8 @@ are planned or in progress: they are not in the viewer yet.
 - **Windows that get out of the way**: double-click a window's title to
   collapse it into a movable bar, then restore it with its size and content.
   Hold Alt while dragging to attach windows together; Alt+Shift+U hides or
-  restores the interface, Alt+Shift+H the HUDs, and the bars hide
-  automatically in mouselook.
+  restores the interface, Alt+Shift+H or Alt+Shift+C the HUDs, and the bars
+  hide automatically in mouselook.
 - **Ready for your keyboard**: movement keys adapt to the keyboard layout on
   first launch (WASD or ZQSD), and letter shortcuts use the key that carries
   their letter (M is M on AZERTY too). The Legacy Viewer's menu shortcuts
@@ -946,8 +947,9 @@ Inventory uploads use the grid's upload charge; the profile destination
 offers a caption and an optional location.
 
 **Photo quality** temporarily raises graphics settings and uses 8× MSAA
-for the capture. The window also offers depth of field, exposure, time of
-day, cloud pause and worn-light controls. Closing it restores your ordinary
+for the capture. The window also offers depth of field (aperture, largest
+blur, quality, focus), exposure, time of day, cloud pause and worn-light
+controls. Closing it restores your ordinary
 graphics and lighting settings.
 
 **Filters and effects**: the dock's three-circle button (or the **Filters**
@@ -1339,8 +1341,11 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `--uninstall` | Removes what Aurora registered on this computer, prints it and the folders left, then exits, with no window |
 | `--safe` | Starts on the safe graphics (the Potato level); your graphics settings are kept aside and the login screen offers them back |
 
-- `--title`: the build profile ends the title (Dev, Release, Debug); the log
-  file is `aurora-<text>.log` (`aurora-demo-<text>.log` in demo mode).
+- `--title`: adds a custom title and names the log file
+  `aurora-<text>.log` (`aurora-demo-<text>.log` in demo mode).
+  After login, the main window shows the build profile next to the version,
+  then the custom title and the authenticated account. Returning to the login
+  screen removes the account name.
 - `--fps-limit`: applies an extra limit to this process, including captures
   and online sessions; a lower user preference remains effective.
 - `--safe`: for graphics that leave the window black or close the viewer at

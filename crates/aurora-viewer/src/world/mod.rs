@@ -122,6 +122,9 @@
 //   [Second Life viewer] newview/llvoavatarself.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] llmessage/llregionflags.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Firestorm] newview/llviewerdisplayname.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -183,6 +186,7 @@ pub mod fit_poses;
 pub mod flying_at_exit;
 pub mod footprints;
 mod friend_join;
+mod friend_offers;
 pub mod friend_rights;
 pub mod friends_only;
 pub mod group_ban_all;
@@ -409,7 +413,8 @@ pub enum ChatKind {
     ObjectIm,
     /// Ours, with the volume of a nearby line (Normal elsewhere).
     Own(ChatType),
-    /// The card of a teleport offer or request (`teleport_invites.rs`),
+    /// The card of a teleport offer or request (`teleport_invites.rs`) or of
+    /// an offer of friendship (`friend_offers.rs`),
     /// by its invitation: never written to the transcript.
     Invite(u64),
     /// The card of a resident's inventory offer (`inventory_offers.rs`), by
@@ -1055,6 +1060,10 @@ pub struct World {
     /// Library container until the simulator applies its new look, and the
     /// HUD pass leaves it out (`concealed`, `Scene::build_huds`).
     pub concealed_attachment: Uuid,
+    /// The HUDs that stay on screen, by the id of their root, while the
+    /// others are hidden (Show HUDs off: the ones RLVa locks); None while
+    /// every HUD shows. Set at each frame, read through `hud_put_away`.
+    pub kept_huds: Option<Vec<Uuid>>,
     /// Local dressing-room visibility; independent of photo choices.
     pub avatar_studio: bool,
     /// Avatar Studio's display-only hover height (metres) that our avatar's
@@ -1508,6 +1517,7 @@ impl World {
             parcel_env: Default::default(),
             photo_isolation: Default::default(),
             concealed_attachment: Uuid::nil(),
+            kept_huds: None,
             avatar_studio: false,
             avatar_studio_lift: 0.0,
             couple_hover: 0.0,
@@ -2180,6 +2190,47 @@ impl World {
 
     pub fn main(&self) -> Option<&Region> {
         self.main_region.and_then(|h| self.regions.get(&h))
+    }
+
+    /// LLViewerRegion::canManageEstate (Second Life viewer,
+    /// indra/newview/llviewerregion.cpp): a god, an estate manager of the
+    /// region or its owner.
+    pub fn can_manage_estate(&self, h: RegionHandle) -> bool {
+        self.god_level > 0
+            || self
+                .regions
+                .get(&h)
+                .and_then(|r| r.info.as_ref())
+                .is_some_and(|i| i.is_estate_manager || i.owner == self.agent_id)
+    }
+
+    /// Whether a teleport to coordinates in that region lands where asked:
+    /// its REGION_FLAGS_ALLOW_DIRECT_TELEPORT (Second Life viewer,
+    /// indra/llmessage/llregionflags.h), or an estate manager's override.
+    /// A region whose handshake has not come yet is left to the simulator.
+    ///
+    /// Only Second Life's flags are trusted: OpenSim's statistics message
+    /// rebuilds them without this one (`EstateManagementModule.
+    /// GetRegionFlags`), replacing the handshake's true value every few
+    /// seconds. Elsewhere the simulator decides, as the reference viewers
+    /// always let it.
+    pub fn allows_direct_teleport(&self, h: RegionHandle, second_life: bool) -> bool {
+        if !second_life {
+            return true;
+        }
+        let flags = self.regions.get(&h).and_then(|r| r.info.as_ref()).map(|i| i.region_flags);
+        Self::direct_teleport_allowed(flags, self.can_manage_estate(h))
+    }
+
+    fn direct_teleport_allowed(region_flags: Option<u32>, manages_estate: bool) -> bool {
+        manages_estate || region_flags.is_none_or(|f| f & aurora_net::region_flags::ALLOW_DIRECT_TELEPORT != 0)
+    }
+
+    /// The handle of the known region holding the global point under
+    /// `origin` plus `pos`, else `origin` itself: a large region's interior
+    /// 256 m tiles are not regions of their own.
+    pub fn containing_region(&self, origin: RegionHandle, pos: Vec3) -> RegionHandle {
+        self.region_at_offset(origin, pos).map_or(origin, |(r, _)| r.handle)
     }
 
     /// Cached inventory can precede arrival and the login seed's services.
@@ -6306,19 +6357,7 @@ impl World {
             d::GODLIKE_LURE_USER => self.on_godlike_lure(im, &from),
             d::LURE_ACCEPTED => self.on_teleport_offer_answered(im, true),
             d::LURE_DECLINED => self.on_teleport_offer_answered(im, false),
-            d::FRIENDSHIP_OFFERED => {
-                self.ui_sounds.push(UiSound::FriendshipOffer);
-                n.push(
-                    Kind::Friendship,
-                    aurora_i18n::tr!("world-mod-offers-you-friendship", from = from.to_string()),
-                    im.message.clone(),
-                    Data::Friend {
-                        from: im.from_agent_id,
-                        tx: im.session_id,
-                        offline: im.offline,
-                    },
-                );
-            }
+            d::FRIENDSHIP_OFFERED => self.on_friendship_offer(im, &from),
             d::TASK_INVENTORY_OFFERED => {
                 if self.on_task_inventory_offer(im, &from) {
                     return true;
@@ -6435,6 +6474,10 @@ impl World {
                     String::new(),
                     Data::None,
                 );
+                // (not for one accepted while we were away)
+                if !im.offline {
+                    self.note_given(im.from_agent_id, true);
+                }
             }
             d::INVENTORY_ACCEPTED | d::INVENTORY_DECLINED => {
                 let verb = if im.dialog == d::INVENTORY_ACCEPTED {
@@ -6522,6 +6565,10 @@ impl World {
             if !linked {
                 self.notifications.link_name(last, im.from_name.clone(), target);
             }
+        }
+        // (not for one accepted while we were away)
+        if last != before && im.dialog == d::INVENTORY_ACCEPTED && !im.offline {
+            self.note_given(im.from_agent_id, true);
         }
         let notice = if told && last != before {
             self.notice_of(last, attention::Open::Notifications)
@@ -6945,8 +6992,7 @@ impl World {
             && let Some(notifications::Data::Friend { from, .. }) =
                 self.notifications.list.iter().find(|n| n.id == id).map(|n| n.data.clone())
         {
-            self.social.form_friendship(from);
-            self.status.hide_from_new_friend(&mut self.social, &mut self.groups.out, from);
+            self.befriend(from);
         }
         let inv = &self.inventory;
         let folder_of = |t: i32| {
@@ -6991,12 +7037,14 @@ impl World {
             .iter()
             .find(|n| n.id == id && matches!(n.data, notifications::Data::Inventory { task: false, .. }))
             .map(|n| notifications::outcome_of(n, &r));
+        let accept = matches!(r, notifications::Response::Accept);
         let mut out = self.notifications.respond(
             id,
             r,
             |t| folders.iter().find(|(ft, _)| *ft == t).map(|(_, f)| *f).unwrap_or(root),
             calling,
         );
+        self.friendship_answered(id, accept);
         self.rlva_shared_offer_answer(id, &mut out.0);
         self.received_items.answer(id, &mut out.0);
         if let Some((asset_type, object)) = discard {
@@ -7462,6 +7510,10 @@ impl World {
         let aurora_net::NetCommand::OfferTeleport { to, message: body } = sent else {
             return offer;
         };
+        // (a light to the first ones only: they leave one after the other)
+        for id in to.iter().take(3) {
+            self.note_given(*id, false);
+        }
         for id in to {
             let context = self.direct_outgoing_context(id);
             self.teleport_offer_sent(id);
@@ -12292,5 +12344,70 @@ mod region_size_order_tests {
         assert_eq!(edges.east[256], Some(5.0));
         assert!(world.regions[&here].dirty_chunks.contains(&56));
         assert!(world.regions[&here].dirty_chunks.contains(&63));
+    }
+}
+
+#[cfg(test)]
+mod direct_teleport_tests {
+    use super::*;
+
+    /// REGION_FLAGS_ALLOW_DIRECT_TELEPORT of the destination, with the
+    /// estate manager's override of LLViewerRegion::canManageEstate.
+    #[test]
+    fn direct_teleport_needs_the_region_flag_unless_we_manage_its_estate() {
+        let allow = aurora_net::region_flags::ALLOW_DIRECT_TELEPORT;
+        assert!(World::direct_teleport_allowed(Some(allow), false));
+        assert!(!World::direct_teleport_allowed(Some(0), false));
+        assert!(World::direct_teleport_allowed(Some(0), true));
+        assert!(
+            World::direct_teleport_allowed(None, false),
+            "no handshake yet: the simulator decides"
+        );
+    }
+
+    #[test]
+    fn an_interior_slot_of_a_large_region_resolves_to_that_region() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let region = aurora_net::origin_to_handle(1000, 1000);
+        world.ensure_region(region, (512, 512));
+        let interior = aurora_net::origin_to_handle(1256, 1256);
+        assert_eq!(world.containing_region(interior, Vec3::new(10.0, 10.0, 20.0)), region);
+        let outside = aurora_net::origin_to_handle(2000, 2000);
+        assert_eq!(world.containing_region(outside, Vec3::new(10.0, 10.0, 20.0)), outside);
+    }
+
+    /// OpenSim's statistics message carries flags built by
+    /// EstateManagementModule.GetRegionFlags, which leaves
+    /// AllowDirectTeleport out: it replaces the handshake's true value, and
+    /// must not hold our recovery there.
+    #[test]
+    fn opensims_stats_flags_do_not_hold_direct_teleport() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut info = crate::demo::events()
+            .into_iter()
+            .find_map(|e| match e {
+                NetEvent::RegionHandshake(info) => Some((*info).clone()),
+                _ => None,
+            })
+            .expect("demo handshake");
+        let handle = info.handle;
+        info.region_flags |= aurora_net::region_flags::ALLOW_DIRECT_TELEPORT;
+        world.main_region = Some(handle);
+        world.ensure_region(handle, (256, 256));
+        world.apply(NetEvent::RegionHandshake(Arc::new(info)));
+        assert!(world.allows_direct_teleport(handle, true));
+        world.apply(NetEvent::RegionFlags {
+            handle,
+            flags: 0,
+            max_tasks: 15_000,
+        });
+        assert!(
+            !world.allows_direct_teleport(handle, true),
+            "Second Life reads the statistics flags"
+        );
+        assert!(
+            world.allows_direct_teleport(handle, false),
+            "OpenSim's statistics message leaves the flag out: the simulator decides"
+        );
     }
 }

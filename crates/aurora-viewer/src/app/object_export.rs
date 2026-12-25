@@ -20,10 +20,11 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! Object › Save as › Collada / OBJ on the app's side: the window opened on
-//! the menu's selection, the rights read again as properties, shapes and
-//! texture comments arrive, then Save as: the file dialog, the shapes
-//! gathered and the file written on a worker, the textures beside it.
+//! Object › Save as › Collada / OBJ / glTF on the app's side: the window
+//! opened on the menu's selection, the rights read again as properties,
+//! shapes and texture comments arrive, then Save as: the file dialog, the
+//! shapes gathered and the file written on a worker, the textures beside it
+//! (or inside it, for glTF).
 //! Port of ColladaExportFloater (indra/newview/daeexport.cpp, Latif Khalifa
 //! and Cinder Biscuits, LGPL 2.1); the rules are in `build/export/`.
 
@@ -31,8 +32,8 @@ use super::App;
 use crate::build::export::gather::{self, PrimInput, UploadedSculpt, Waiting};
 use crate::build::export::rights::{self, Context};
 use crate::build::export::storage::{Storage, Stored};
-use crate::build::export::textures::{TexturePermit, TextureSaver};
-use crate::build::export::{Format, Settings, TextureFiles, collada, model, obj, sidecar};
+use crate::build::export::textures::{Saved, TexturePermit, TextureSaver};
+use crate::build::export::{Format, ImageFormat, Settings, TextureFiles, collada, gltf, model, obj, sidecar};
 use crate::build::ui::export::{Action, Progress, Summary};
 use crate::scene::jobs::Jobs;
 use crate::scene::textures::{EXPORT_TRANSFERS, PreviewSource, TextureStreamer};
@@ -262,13 +263,13 @@ enum Stage {
     Writing {
         path: PathBuf,
         reply: Receiver<WriterEvent>,
-        saved: Sender<HashSet<Uuid>>,
+        saved: Sender<Saved>,
     },
     Textures {
         path: PathBuf,
         reply: Receiver<WriterEvent>,
         saver: Box<TextureSaver>,
-        saved: Sender<HashSet<Uuid>>,
+        saved: Sender<Saved>,
     },
 }
 
@@ -292,7 +293,7 @@ impl ModelWriter {
         mut self,
         target: &Path,
         generated: impl IntoIterator<Item = (Uuid, std::io::Result<model::SourcePrim>)>,
-        save: impl FnOnce(TextureSaver) -> Result<HashSet<Uuid>, String>,
+        save: impl FnOnce(TextureSaver) -> Result<Saved, String>,
     ) -> Result<Missing, String> {
         let mut prims = Vec::new();
         for (object, result) in generated {
@@ -318,18 +319,29 @@ impl ModelWriter {
             }
         }
         drop(prims);
-        let format = self.settings.texture_format;
+        let glb = self.settings.format == Format::Gltf;
+        // a glTF file holds its textures, always as PNG
+        let format = if glb { ImageFormat::Png } else { self.settings.texture_format };
         let mut files = TextureFiles::new(self.files.into_iter().filter(|(id, _)| used.contains(id)), format);
         let material = sidecar::plan(target, self.settings.format, &mut files).map_err(|e| e.to_string())?;
+        let mut embedded = HashMap::new();
         if !files.names.is_empty() {
             // A stale file at this path cannot stand in for a failed decode.
             // Keep the exact assigned names, including any collision suffixes.
             self.missing.textures.extend(files.names.keys().copied());
-            let written = save(TextureSaver::new(&files, target, format, self.permits))?;
-            files.names.retain(|id, _| written.contains(id));
+            let saver = if glb {
+                TextureSaver::embed(&files, self.permits)
+            } else {
+                TextureSaver::new(&files, target, format, self.permits)
+            };
+            let saved = save(saver)?;
+            files.names.retain(|id, _| saved.written.contains(id));
+            embedded = saved.embedded;
         }
         self.missing.writing(&files, self.settings.textures);
         let result = match material {
+            None if glb => gltf::write_glb(&model, &files, &embedded, &self.settings, &self.header.tool)
+                .and_then(|bytes| crate::atomic_file::write(target, &bytes)),
             None => {
                 let text = collada::write(&model, &files, &self.settings, &self.header);
                 crate::atomic_file::write(target, text.as_bytes())
@@ -962,6 +974,7 @@ impl App {
                 aurora_i18n::tr!("object-export-collada"),
             ),
             Format::Obj => (aurora_i18n::tr!("object-export-obj-files"), aurora_i18n::tr!("object-export-obj")),
+            Format::Gltf => (aurora_i18n::tr!("object-export-gltf-files"), aurora_i18n::tr!("object-export-gltf")),
         };
         let (filter, title) = (filter.to_owned(), title.to_owned());
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -1023,11 +1036,12 @@ impl App {
                 }
             }
             Stage::Gathering { path, since, mut inputs } => {
+                let rigging = self.settings.build.export.format == Format::Gltf;
                 for selected in &self.object_export_job.allowed {
                     if inputs.contains_key(&selected.key) {
                         continue;
                     }
-                    if let Ok(input) = gather::input(&self.world, &mut self.scene, selected, now) {
+                    if let Ok(input) = gather::input(&self.world, &mut self.scene, selected, rigging, now) {
                         inputs.insert(selected.key, input);
                     }
                 }
@@ -1065,7 +1079,7 @@ impl App {
             } => {
                 saver.poll(ctx, &mut self.scene, now);
                 if saver.left() == 0 {
-                    let _ = saved.try_send(saver.written);
+                    let _ = saved.try_send(saver.finish());
                     self.object_export.progress = Some(Progress::Writing);
                     Stage::Writing { path, reply, saved }
                 } else {
@@ -1079,8 +1093,8 @@ impl App {
         };
     }
 
-    /// DAESaver::saveDAE and its OBJ sibling, on a worker: the shapes made
-    /// at their highest detail, the model, the file(s).
+    /// DAESaver::saveDAE and its OBJ and glTF siblings, on a worker: the
+    /// shapes made at their highest detail, the model, the file(s).
     fn object_export_write(&mut self, ctx: &egui::Context, path: PathBuf, mut inputs: HashMap<ObjKey, PrimInput>) -> Stage {
         let settings: Settings = self.settings.build.export.clone();
         // the file's prims in the selection's order, the first root first
@@ -1177,7 +1191,7 @@ impl App {
 }
 
 impl App {
-    /// AURORA_DEMO_OBJECT_EXPORT: the garden lamp before us, then the window
+    /// AURORA_DEMO_OBJECT_EXPORT (collada, obj or gltf): the garden lamp before us, then the window
     /// on it; with
     /// AURORA_DEMO_OBJECT_EXPORT_FILE, Save as to that file without the
     /// dialog.
@@ -1209,7 +1223,11 @@ impl App {
                 log::info!("demo object export: lamp at {at:?}");
             }
             700 => {
-                let format = if mode == "obj" { Format::Obj } else { Format::Collada };
+                let format = match mode {
+                    "obj" => Format::Obj,
+                    "gltf" => Format::Gltf,
+                    _ => Format::Collada,
+                };
                 self.open_object_export(root, format);
             }
             900 => {
@@ -1287,9 +1305,64 @@ mod tests {
                         texture,
                         ..Default::default()
                     },
+                    joints: Vec::new(),
+                    weights: Vec::new(),
                 })
                 .collect(),
+            skin: None,
         }
+    }
+
+    #[test]
+    fn a_gltf_file_holds_its_checked_textures_and_writes_nothing_beside_it() {
+        use crate::scene::{Scene, avatar::AvatarLibrary};
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let me = Uuid::new_v4();
+        let dir = std::env::temp_dir().join(format!("aurora-export-gltf-{me}"));
+        std::fs::create_dir(&dir).unwrap();
+        let mut scene = Scene::new(dir.clone(), Arc::new(AvatarLibrary::load()));
+        let out = dir.join("out");
+        std::fs::create_dir(&out).unwrap();
+        // the name of an image already there is not changed: none is written
+        std::fs::write(out.join("wood.png"), "previous image").unwrap();
+        let ids = [Uuid::from_u128(1), Uuid::from_u128(2)];
+        let mut writer = model_writer(Format::Gltf);
+        writer.settings.texture_format = ImageFormat::Tga;
+        let storage = Storage::default();
+        for (id, name) in [(ids[0], "torn"), (ids[1], "wood")] {
+            let mut data = texture(me, 52);
+            if id == ids[0] {
+                data.truncate(data.len() - 2);
+            }
+            writer.files.push((id, name.into()));
+            writer
+                .permits
+                .insert(id, TexturePermit::Upload(storage.store(Arc::new(data)).unwrap()));
+        }
+        writer.missing = Missing::offered(&[], &writer.files);
+        let path = out.join("model.glb");
+        let missing = writer
+            .write(&path, [(Uuid::new_v4(), Ok(textured_prim(&ids)))], |mut saver| {
+                for _ in 0..2 {
+                    saver.poll(&egui::Context::default(), &mut scene, Instant::now());
+                }
+                assert_eq!(saver.left(), 0);
+                Ok(saver.finish())
+            })
+            .unwrap();
+        assert_eq!(missing.textures, HashSet::from([ids[0]]));
+        let bytes = std::fs::read(&path).unwrap();
+        let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+        let images = doc["images"].as_array().unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(
+            (images[0]["name"].as_str(), images[0]["mimeType"].as_str()),
+            (Some("wood"), Some("image/png"))
+        );
+        assert_eq!(std::fs::read_to_string(out.join("wood.png")).unwrap(), "previous image");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1337,7 +1410,7 @@ mod tests {
                         assert_eq!(saver.left(), 0);
                         assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous model");
                         assert_eq!(saver.written, HashSet::from([ids[1]]));
-                        Ok(saver.written)
+                        Ok(saver.finish())
                     })
                     .unwrap();
                 assert_eq!(missing.shapes, HashSet::from([lost]));
@@ -1390,7 +1463,7 @@ mod tests {
                         for _ in 0..2 {
                             saver.poll(&ctx, &mut scene, Instant::now());
                         }
-                        Ok(saver.written)
+                        Ok(saver.finish())
                     })
                     .unwrap();
                 assert_eq!(missing.textures, HashSet::from([lost]));
@@ -1458,7 +1531,7 @@ mod tests {
                         saver.poll(&ctx, &mut scene, Instant::now());
                     }
                     assert_eq!(saver.written, HashSet::from([id]));
-                    Ok(saver.written)
+                    Ok(saver.finish())
                 });
                 assert_eq!(result.is_err(), fail);
                 assert_eq!(std::fs::read_to_string(dir.join("wood.png")).unwrap(), "original image");
