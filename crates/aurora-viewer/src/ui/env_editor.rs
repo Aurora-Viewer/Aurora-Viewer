@@ -148,15 +148,24 @@ impl EnvEditorUi {
     /// the editor follows it, clean unless they changed since they were sent.
     pub fn saved(&mut self, item: Uuid, name: &str, rights: Rights) {
         // what was changed since is still to be saved, the name included
+        // (one still being typed too: the box gives it to the settings when left)
         let sent = self.sent.take();
-        self.dirty = sent.is_some() && sent != self.doc;
-        let renamed = sent.is_some_and(|sent| self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name()));
-        if !renamed && let Some(doc) = &mut self.doc {
-            doc.set_name(name);
+        let renamed = sent
+            .as_ref()
+            .is_some_and(|sent| self.name != sent.name() || self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name()));
+        self.dirty = renamed || sent.is_some() && sent != self.doc;
+        if !renamed {
+            if let Some(doc) = &mut self.doc {
+                doc.set_name(name);
+            }
+            self.name = name.to_owned();
         }
-        self.name = name.to_owned();
         self.item = Some(item);
-        self.rights = rights;
+        // settings that may not be transferred never become so by a save (a
+        // no-transfer texture or source;
+        // LLFloaterEditEnvironmentBase::loadInventoryItem takes it as can_trans)
+        let transfer = rights.transfer && self.rights.transfer;
+        self.rights = Rights { transfer, ..rights };
         self.message = Some((aurora_i18n::tr!("ui-env-editor-saved").into(), false));
     }
 
@@ -1219,12 +1228,34 @@ mod tests {
             }
             if renamed && let Some(doc) = &mut ui.doc {
                 doc.set_name("Noon");
+                ui.name = "Noon".into();
             }
             ui.saving = None;
             ui.saved(item, "Dawn copy", Rights::FREE);
             assert_eq!((ui.item, ui.dirty), (Some(item), changed), "renamed: {renamed}");
             let name = ui.doc.as_ref().map(SettingsDoc::name);
             assert_eq!(name, Some(if renamed { "Noon" } else { "Dawn copy" }));
+            assert_eq!(ui.name, if renamed { "Noon" } else { "Dawn copy" }, "the box follows");
         }
+    }
+
+    /// A name still being typed when the answer comes stays in its box, and
+    /// what may not be transferred stays so.
+    #[test]
+    fn a_name_being_typed_and_the_transfer_limit_outlive_a_save() {
+        let [item, request] = [1, 2].map(Uuid::from_u128);
+        let mut ui = EnvEditorUi::default();
+        let source = Rights {
+            transfer: false,
+            ..Rights::FREE
+        };
+        ui.start(sky("Dawn"), Some(item), source);
+        ui.save_sent(request);
+        ui.name = "Noo".into();
+        ui.saving = None;
+        ui.saved(item, "Dawn", Rights::FREE);
+        assert!(ui.dirty);
+        assert_eq!(ui.name, "Noo");
+        assert_eq!(ui.rights, source);
     }
 }

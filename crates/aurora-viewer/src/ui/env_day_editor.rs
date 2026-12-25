@@ -313,14 +313,22 @@ impl DayEditorUi {
     pub fn saved(&mut self, item: Uuid, name: &str, rights: Rights) {
         // what was changed since is still to be saved, the name included
         let sent = self.sent.take();
-        self.dirty = sent.is_some() && sent != self.doc;
-        let renamed = sent.is_some_and(|sent| self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name()));
-        if !renamed && let Some(doc) = &mut self.doc {
-            doc.set_name(name);
+        let renamed = sent
+            .as_ref()
+            .is_some_and(|sent| self.name != sent.name() || self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name()));
+        self.dirty = renamed || sent.is_some() && sent != self.doc;
+        if !renamed {
+            if let Some(doc) = &mut self.doc {
+                doc.set_name(name);
+            }
+            self.name = name.to_owned();
         }
-        self.name = name.to_owned();
         self.item = Some(item);
-        self.rights = rights;
+        // settings that may not be transferred never become so by a save (a
+        // no-transfer frame or track taken since;
+        // LLFloaterEditEnvironmentBase::loadInventoryItem takes it as can_trans)
+        let transfer = rights.transfer && self.rights.transfer;
+        self.rights = Rights { transfer, ..rights };
         self.message = Some((aurora_i18n::tr!("ui-env-editor-saved").into(), false));
     }
 
@@ -1249,6 +1257,19 @@ mod save_tests {
             ui.saving = None;
             ui.saved(a, "Dawn", Rights::FREE);
             assert_eq!(ui.dirty, changed);
+            assert_eq!(ui.rights, Rights::FREE);
         }
+        // renamed since, and a no-transfer track accepted since
+        ui.start(day("Dawn"), Some(a), Rights::FREE);
+        ui.save_sent(request);
+        if let Some(doc) = &mut ui.doc {
+            doc.set_name("Noon");
+        }
+        ui.name = "Noon".into();
+        ui.accept_no_trans(NoTransLoad::Track(day("Dusk")), &mut Vec::new());
+        ui.saving = None;
+        ui.saved(a, "Dawn", Rights::FREE);
+        assert!(ui.dirty && !ui.rights.transfer);
+        assert_eq!((ui.name.as_str(), ui.doc.as_ref().map(DayDoc::name)), ("Noon", Some("Noon")));
     }
 }
