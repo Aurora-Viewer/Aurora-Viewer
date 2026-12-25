@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/lllandmarkactions.cpp, newview/lllandmarkactions.h,
+//   [Firestorm] newview/lllandmarkactions.cpp, newview/lllandmarkactions.h,
 //   newview/llpanellandmarkinfo.cpp, newview/llpanellandmarkinfo.h,
+//   newview/llpanellandmarks.cpp,
 //   newview/llpanelplaceinfo.cpp, newview/llpanelplaceinfo.h,
 //   newview/llpanelplaceprofile.cpp, newview/llpanelplaceprofile.h,
 //   newview/llpanelplaces.cpp, newview/llpanelplaces.h, newview/llslurl.cpp,
@@ -38,6 +39,10 @@
 //!
 //! Network state: `world/place_details.rs`.
 
+use super::places::legacy_inventory::{
+    Action as InventoryAction, Command as InventoryCommand, Env as InventoryEnv, Request as InventoryRequest, Target as InventoryTarget,
+};
+use super::profile::{self, NewPick};
 use super::widgets::{self, Floater};
 use crate::theme::Palette;
 use crate::world::World;
@@ -69,6 +74,8 @@ pub enum PlaceAction {
     },
     /// onShowOnMapButtonClicked: trackLocation, world map centered on it.
     ShowOnMap(DVec3),
+    /// "Delete" and "Add to Favorites Bar" of a landmark.
+    Inventory(InventoryRequest),
     Close(u64),
 }
 
@@ -264,21 +271,91 @@ pub fn teleport_action(place: &Place, world: &World) -> Option<PlaceAction> {
 
 /// The overflow menu of a profile: menu_place.xml for a place link or a
 /// history entry ("Create landmark" only for the agent's own parcel,
-/// STORM-411), menu_landmark.xml for a landmark.
-pub fn overflow_menu(ui: &mut egui::Ui, p: &Palette, world: &World, place: &Place) {
+/// STORM-411), menu_landmark.xml for a landmark. `inventory`: what a
+/// landmark's own commands need, None where no landmark is shown (Search).
+/// The landmark command chosen is returned for the caller to run.
+pub fn overflow_menu(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    world: &World,
+    place: &Place,
+    inventory: Option<&InventoryEnv>,
+) -> Option<InventoryRequest> {
+    let mut chosen = None;
     let slurl = slurl_of(place, world);
     if super::menu::item_if(ui, p, "link-filled", aurora_i18n::tr!("common-copy-slurl"), slurl.is_some())
         && let Some(s) = slurl
     {
         ui.ctx().copy_text(s);
     }
-    if matches!(place.source, Source::Landmark { .. }) {
-        super::menu::todo(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"));
-        super::menu::todo(ui, p, "star-filled", aurora_i18n::tr!("common-create-favorite"));
-        super::menu::todo(ui, p, "pin-filled", aurora_i18n::tr!("ui-place-details-add-to-favorites-bar"));
-    } else {
-        super::menu::todo(ui, p, "star-filled", aurora_i18n::tr!("common-create-favorite"));
+    let landmark = match place.source {
+        Source::Landmark { item, .. } => Some(item),
+        _ => None,
+    };
+    let mut command = |ui: &mut egui::Ui, icon, label, command, action| {
+        let Some(item) = landmark else { return };
+        let enabled = inventory.is_some_and(|env| env.enabled(&world.inventory, InventoryTarget::landmark(item), command));
+        if super::menu::item_if(ui, p, icon, label, enabled) {
+            chosen = Some(InventoryRequest::landmark(item, action));
+        }
+    };
+    command(
+        ui,
+        "trash-filled",
+        aurora_i18n::tr!("common-delete"),
+        InventoryCommand::Delete,
+        InventoryAction::Delete,
+    );
+    // LLPanelPlaceInfo::createPick: the profile's own texts and picture, so
+    // only once the parcel answered
+    let pick = place.global.and_then(|pos| match shown(place, world) {
+        Shown::Parcel(d) => Some(NewPick::of_parcel(d, pos)),
+        _ => None,
+    });
+    if create_pick_row(ui, p, world, pick.is_some())
+        && let Some(pick) = pick
+    {
+        profile::request_new_pick(ui.ctx(), pick);
     }
+    command(
+        ui,
+        "pin-filled",
+        aurora_i18n::tr!("ui-place-details-add-to-favorites-bar"),
+        InventoryCommand::AddFavorite,
+        InventoryAction::AddFavorite,
+    );
+    chosen
+}
+
+/// "Create pick" of a place, off at the account's limit ("can_create_pick",
+/// LLPanelPlaces::onOverflowMenuItemEnable).
+pub fn create_pick_row(ui: &mut egui::Ui, p: &Palette, world: &World, known: bool) -> bool {
+    super::menu::item_if(
+        ui,
+        p,
+        "star-filled",
+        aurora_i18n::tr!("ui-places-create-pick"),
+        known && profile::can_create_pick(world),
+    )
+}
+
+/// The pick asked from a landmark's menu, once its parcel answered
+/// (LLLandmarksPanel::doProcessParcelInfo, indra/newview/llpanellandmarks.cpp),
+/// or why it cannot be made (Firestorm says nothing then).
+pub fn landmark_pick(world: &mut World) -> Option<Result<NewPick, &'static str>> {
+    let ask = world.place_details.pick.as_ref()?;
+    let answer = match shown(&ask.place, world) {
+        Shown::Loading => return None,
+        Shown::Failed(e) => Err(error_text(e, true)),
+        Shown::Parcel(d) => {
+            let mut pick = NewPick::of_parcel(d, ask.place.global.unwrap_or(d.global));
+            pick.name.clone_from(&ask.name);
+            pick.desc.clone_from(&ask.desc);
+            Ok(pick)
+        }
+    };
+    world.place_details.pick = None;
+    Some(answer)
 }
 
 impl PlaceDetailsUi {
@@ -289,7 +366,7 @@ impl PlaceDetailsUi {
 
     /// `aurora`: Aurora's Places look (`!Settings::classic_places`), which
     /// gives the bottom bar Aurora's buttons.
-    pub fn show(&mut self, ctx: &egui::Context, c: &mut Ctx, aurora: bool) -> Vec<PlaceAction> {
+    pub fn show(&mut self, ctx: &egui::Context, c: &mut Ctx, aurora: bool, inventory: Option<&InventoryEnv>) -> Vec<PlaceAction> {
         let mut actions = Vec::new();
         let screen = ctx.content_rect();
         let (p, world) = (c.p, c.world);
@@ -313,7 +390,7 @@ impl PlaceDetailsUi {
                         .layout(egui::Layout::bottom_up(egui::Align::Min)),
                 );
                 let ui = &mut child;
-                window_buttons(ui, p, world, place, aurora, &mut actions);
+                window_buttons(ui, p, world, place, aurora, inventory, &mut actions);
                 ui.add_space(6.0);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     crate::ui::scroll_area::ScrollArea::vertical()
@@ -333,7 +410,15 @@ impl PlaceDetailsUi {
 /// Bottom bar of floater_fs_placedetails.xml (updateVerbs: "Teleport" and
 /// "Map" enabled with a position; "Edit" for a landmark) and the
 /// overflow menu.
-fn window_buttons(ui: &mut egui::Ui, p: &Palette, world: &World, place: &Place, aurora: bool, actions: &mut Vec<PlaceAction>) {
+fn window_buttons(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    world: &World,
+    place: &Place,
+    aurora: bool,
+    inventory: Option<&InventoryEnv>,
+    actions: &mut Vec<PlaceAction>,
+) {
     let global = place.global;
     let look = |legacy_width| ButtonLook::of(aurora, legacy_width);
     ui.horizontal(|ui| {
@@ -381,7 +466,16 @@ fn window_buttons(ui: &mut egui::Ui, p: &Palette, world: &World, place: &Place, 
             p,
             "menu-2-filled",
             aurora_i18n::tr!("ui-place-details-show-more-options"),
-            |ui| overflow_menu(ui, p, world, place),
+            |ui| {
+                if let Some(request) = overflow_menu(ui, p, world, place, inventory) {
+                    let close = request.is_delete();
+                    actions.push(PlaceAction::Inventory(request));
+                    // "delete": the profile goes with its landmark
+                    if close {
+                        actions.push(PlaceAction::Close(place.serial));
+                    }
+                }
+            },
         );
     });
 }
@@ -834,7 +928,7 @@ mod tests {
                 ]
                 .map(|(label, icon)| widgets::action_button_fit(ui, icon, label))
                 .to_vec();
-                window_buttons(ui, &p, &world, &place, aurora, &mut Vec::new());
+                window_buttons(ui, &p, &world, &place, aurora, None, &mut Vec::new());
             });
             output.textures_delta.clear();
             let rects: Vec<egui::Rect> = ctx.viewport(|v| {
@@ -859,6 +953,55 @@ mod tests {
         let fitted: Vec<Vec2> = fits.iter().map(|&w| Vec2::new(w, 26.0)).collect();
         assert_eq!(sizes, fitted);
         assert_eq!(aurora[1].min.x - aurora[0].max.x, 6.0);
+    }
+
+    /// A landmark's "Create pick" takes the landmark's own name and
+    /// description, and the parcel and picture its request brings back.
+    #[test]
+    fn a_landmark_pick_waits_for_its_parcel() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        assert!(landmark_pick(&mut world).is_none());
+        let ask = |world: &mut World| {
+            let source = Source::Landmark {
+                item: Uuid::from_u128(1),
+                asset: Uuid::from_u128(2),
+            };
+            world.place_details.ask_pick(
+                source,
+                "My beach".into(),
+                "Sand".into(),
+                &world.map,
+                &mut world.landmarks,
+                std::time::Instant::now(),
+            );
+        };
+        ask(&mut world);
+        assert!(landmark_pick(&mut world).is_none(), "the landmark is not loaded");
+        let parcel = Uuid::from_u128(71);
+        let place = &mut world.place_details.pick.as_mut().unwrap().place;
+        place.global = Some(DVec3::new(256_010.0, 256_020.0, 30.0));
+        place.stage = Stage::Info(parcel);
+        assert!(landmark_pick(&mut world).is_none(), "the parcel did not answer");
+        let summary = ParcelSummary {
+            id: parcel,
+            name: "Lighthouse".into(),
+            desc: "By the sea".into(),
+            ..Default::default()
+        };
+        world.profiles.parcels.insert(parcel, summary.clone());
+        let pick = landmark_pick(&mut world).expect("answered").expect("a parcel");
+        let mut expected = NewPick::of_parcel(&summary, DVec3::new(256_010.0, 256_020.0, 30.0));
+        expected.name = "My beach".into();
+        expected.desc = "Sand".into();
+        assert_eq!(pick, expected);
+        assert!(landmark_pick(&mut world).is_none(), "started once");
+        ask(&mut world);
+        world.place_details.pick.as_mut().unwrap().place.stage = Stage::Failed(PlaceError::LandmarkUnavailable);
+        assert_eq!(
+            landmark_pick(&mut world),
+            Some(Err(error_text(PlaceError::LandmarkUnavailable, true)))
+        );
+        assert!(world.place_details.pick.is_none());
     }
 
     #[test]

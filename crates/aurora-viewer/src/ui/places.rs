@@ -120,6 +120,11 @@ pub enum PlacesAction {
     /// "Add landmark" (LLLandmarksPanel::onAddAction "add_landmark"): the
     /// Create Landmark window, saving in the selected folder if any.
     CreateLandmark(Option<Uuid>),
+    /// "Create pick" of a landmark (item, asset): its parcel is asked first.
+    CreatePick {
+        item: Uuid,
+        asset: Uuid,
+    },
     /// An inventory change (a star, a folder, notes, a name,
     /// a deletion), sent as the inventory window sends its own.
     Edit(aurora_net::inventory::operations::Mutation),
@@ -501,7 +506,7 @@ impl PlacesUi {
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
                 child.set_clip_rect(body.intersect(ui.clip_rect()));
-                self.aurora_body(&mut child, c, env, &mut actions);
+                self.aurora_body(&mut child, c, env, legacy, &mut actions);
                 ui.allocate_rect(body, Sense::hover());
             });
             return actions;
@@ -531,7 +536,7 @@ impl PlacesUi {
                     legacy_inventory::release_focus(ctx);
                     self.legacy_rename = None;
                     self.legacy_new_folder = None;
-                    self.profile_view(ui, c, &place, false, &mut actions);
+                    self.profile_view(ui, c, &place, false, legacy, &mut actions);
                 }
                 None => self.list_view(ui, c, by_date, &mut actions, legacy),
             }
@@ -1228,15 +1233,41 @@ impl PlacesUi {
         {
             actions.push(PlacesAction::ShowOnMap(g));
         }
-        super::menu::todo(ui, p, "share", aurora_i18n::tr!("common-share"));
+        if super::menu::item_if(
+            ui,
+            p,
+            "share",
+            aurora_i18n::tr!("common-share"),
+            self.inventory_enabled(&world.inventory, legacy, InventoryCommand::Share),
+        ) {
+            self.inventory_action(InventoryAction::Share, actions);
+        }
         if super::menu::item(ui, p, "info-circle-filled", aurora_i18n::tr!("ui-places-more-information")) {
             actions.push(landmark_profile(&it));
         }
-        let in_favorites = system_folder(&world.inventory, FOLDER_FAVORITES).is_some_and(|f| it.parent == f);
-        if in_favorites {
-            super::menu::todo(ui, p, "map-pin-filled", aurora_i18n::tr!("ui-places-move-to-landmarks"));
+        // the row itself, not what a link points to: the link is what moves
+        let in_favorites = match self.selected {
+            Some(Sel::Item(row)) => system_folder(&world.inventory, FOLDER_FAVORITES)
+                .is_some_and(|f| crate::world::inventory::actions::under(&world.inventory, row, f)),
+            _ => false,
+        };
+        let (icon, label, command, action) = if in_favorites {
+            (
+                "map-pin-filled",
+                aurora_i18n::tr!("ui-places-move-to-landmarks"),
+                InventoryCommand::MoveToLandmarks,
+                InventoryAction::MoveToLandmarks,
+            )
         } else {
-            super::menu::todo(ui, p, "star-filled", aurora_i18n::tr!("ui-places-move-to-favorites"));
+            (
+                "star-filled",
+                aurora_i18n::tr!("ui-places-move-to-favorites"),
+                InventoryCommand::MoveToFavorites,
+                InventoryAction::MoveToFavorites,
+            )
+        };
+        if super::menu::item_if(ui, p, icon, label, self.inventory_enabled(&world.inventory, legacy, command)) {
+            self.inventory_action(action, actions);
         }
         super::menu::separator(ui, p);
         // "add_landmark" on a landmark: no destination folder
@@ -1299,7 +1330,13 @@ impl PlacesUi {
         super::menu::separator(ui, p);
         self.expand_collapse_sort(ui, p, world, by_date, actions);
         super::menu::separator(ui, p);
-        super::menu::todo(ui, p, "star-filled", aurora_i18n::tr!("common-create-favorite"));
+        // LLLandmarksPanel::isActionEnabled ("create_pick")
+        if place_details::create_pick_row(ui, p, world, true) {
+            actions.push(PlacesAction::CreatePick {
+                item: it.id,
+                asset: it.asset_id,
+            });
+        }
     }
 
     /// menu_places_gear_folder.xml.
@@ -1648,6 +1685,7 @@ impl PlacesUi {
         c: &mut Ctx,
         place: &crate::world::place_details::Place,
         aurora: bool,
+        inventory: Option<&InventoryEnv>,
         actions: &mut Vec<PlacesAction>,
     ) {
         let p = c.p;
@@ -1706,7 +1744,13 @@ impl PlacesUi {
                     actions.push(PlacesAction::ShowOnMap(g));
                 }
                 widgets::icon_menu(ui, p, "caret-up-filled", aurora_i18n::tr!("ui-places-show-more-options"), |ui| {
-                    place_details::overflow_menu(ui, p, world, place);
+                    if let Some(request) = place_details::overflow_menu(ui, p, world, place, inventory) {
+                        let close = request.is_delete();
+                        actions.push(PlacesAction::Inventory(request));
+                        if close {
+                            actions.push(PlacesAction::CloseProfile);
+                        }
+                    }
                 });
             });
         });
@@ -2966,6 +3010,223 @@ mod tests {
         restriction(&mut world, "@detachthis:Other=y");
         assert_legacy_inventory_permission(&world, selected, InventoryCommand::Cut, None, true);
         assert_legacy_inventory_permission(&world, selected, InventoryCommand::Delete, None, true);
+    }
+
+    /// The rows of the landmark menu and of a landmark's profile: allowed,
+    /// then what running them gives (nothing when refused).
+    fn run_landmark_command(
+        inv: &Inventory,
+        prefs: &crate::ui::inventory::InventoryPreferences,
+        facts: &crate::ui::inventory::Facts,
+        target: InventoryTarget,
+        action: InventoryAction,
+    ) -> (bool, Vec<crate::ui::inventory::InvAction>, crate::ui::inventory::InventoryUi) {
+        let command = match action {
+            InventoryAction::Share => InventoryCommand::Share,
+            InventoryAction::MoveToLandmarks => InventoryCommand::MoveToLandmarks,
+            InventoryAction::MoveToFavorites => InventoryCommand::MoveToFavorites,
+            InventoryAction::AddFavorite => InventoryCommand::AddFavorite,
+            InventoryAction::Delete => InventoryCommand::Delete,
+            _ => unreachable!("not a command of these menus"),
+        };
+        let mut state = crate::ui::inventory::InventoryUi::default();
+        let enabled = InventoryEnv {
+            state: &state,
+            prefs,
+            facts: &|| facts,
+        }
+        .enabled(inv, target, command);
+        let ctx = egui::Context::default();
+        let actions = legacy_inventory::execute(&ctx, inv, &mut state, prefs, facts, InventoryRequest { target, action });
+        if !enabled {
+            assert!(actions.is_empty(), "{command:?} is off and must change nothing");
+            assert!(state.share_items.is_empty());
+        }
+        (enabled, actions, state)
+    }
+
+    #[test]
+    fn legacy_share_needs_a_transferable_landmark_and_someone_to_give_to() {
+        use crate::ui::inventory::{Facts, InventoryPreferences};
+        use crate::world::inventory::actions::{COPY, FULL, MODIFY, TRANSFER};
+        let id = Uuid::from_u128;
+        let prefs = InventoryPreferences::default();
+        let share = |inv: &Inventory, facts: &Facts, n| {
+            let target = InventoryTarget::landmark(id(n));
+            let (enabled, actions, state) = run_landmark_command(inv, &prefs, facts, target, InventoryAction::Share);
+            // nothing is given before the picker and its confirmation
+            assert!(actions.is_empty());
+            assert_eq!(state.share_items, if enabled { vec![id(n)] } else { Vec::new() });
+            enabled
+        };
+        let facts = Facts::default();
+        let mut inv = legacy_inventory_fixture();
+        assert!(share(&inv, &facts, 100));
+        // a link has nothing to give
+        assert!(!share(&inv, &facts, 300));
+        let masked = |inv: &mut Inventory, mask| inv.items.get_mut(&id(100)).unwrap().owner_mask = mask;
+        for (mask, allowed) in [
+            (FULL, true),
+            (TRANSFER, true),
+            (MODIFY | TRANSFER, true),
+            (COPY | TRANSFER, true),
+            (COPY | MODIFY, false),
+            (0, false),
+        ] {
+            masked(&mut inv, mask);
+            assert_eq!(share(&inv, &facts, 100), allowed, "{mask:x}");
+        }
+        masked(&mut inv, FULL);
+        // the group's and someone else's: only what everyone may do
+        inv.items.get_mut(&id(100)).unwrap().group_owned = true;
+        assert!(!share(&inv, &facts, 100));
+        inv.items.get_mut(&id(100)).unwrap().group_owned = false;
+        inv.items.get_mut(&id(100)).unwrap().owner = id(77);
+        assert!(!share(&inv, &facts, 100));
+        inv.items.get_mut(&id(100)).unwrap().owner = inv.owner;
+        // the Library's, the Trash's
+        inv.folders.get_mut(&id(10)).unwrap().library = true;
+        assert!(!share(&inv, &facts, 100));
+        inv.folders.get_mut(&id(10)).unwrap().library = false;
+        inv.items.get_mut(&id(100)).unwrap().parent = id(40);
+        assert!(!share(&inv, &facts, 100));
+        inv.items.get_mut(&id(100)).unwrap().parent = id(10);
+        // RLVa @share, off, on, then with a resident excepted
+        let mut world = legacy_inventory_world();
+        let blocked = |world: &World| {
+            let light = Facts::permissions_only(world, false);
+            assert_eq!(light.share_blocked, Facts::from_world(world, false).share_blocked);
+            assert_eq!(share(&world.inventory, &light, 100), !light.share_blocked);
+            light.share_blocked
+        };
+        let restriction = |world: &mut World, message: &str| {
+            assert!(world.rlva.receive(&aurora_net::ChatMessage {
+                from_name: "RLVa fixture".into(),
+                source_id: id(900),
+                owner_id: world.agent_id,
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: message.into(),
+            }));
+        };
+        world.rlva.configure(true);
+        assert!(!blocked(&world));
+        restriction(&mut world, "@share=n");
+        assert!(blocked(&world));
+        restriction(&mut world, &format!("@share:{}=add", id(77)));
+        assert!(!blocked(&world));
+        restriction(&mut world, &format!("@share:{}=rem", id(77)));
+        assert!(blocked(&world));
+        restriction(&mut world, "@share=y");
+        assert!(!blocked(&world));
+    }
+
+    #[test]
+    fn legacy_landmarks_move_between_favorites_and_landmarks() {
+        use crate::ui::inventory::{Facts, InvAction, InventoryPreferences};
+        use aurora_net::inventory::operations::Operation;
+        let id = Uuid::from_u128;
+        let mut inv = legacy_inventory_fixture();
+        let facts = Facts::default();
+        let mut prefs = InventoryPreferences::default();
+        let row = |tab, n| InventoryTarget::new(tab, Some(Sel::Item(id(n)))).unwrap();
+        let moved = |inv: &Inventory, prefs: &InventoryPreferences, target, action, to: u128| {
+            let (enabled, actions, _) = run_landmark_command(inv, prefs, &facts, target, action);
+            if enabled {
+                let entry = target.id(inv).unwrap();
+                assert!(matches!(actions.as_slice(), [InvAction::Edit(change)] if change.move_only()
+                    && matches!(change.operations.as_slice(), [Operation::Patch { id: moved, body, .. }]
+                        if *moved == entry && body["parent_id"].as_uuid() == id(to))));
+            }
+            enabled
+        };
+        let to_favorites = |inv: &Inventory, prefs: &InventoryPreferences, n| {
+            moved(inv, prefs, row(TAB_LANDMARKS, n), InventoryAction::MoveToFavorites, 30)
+        };
+        assert!(to_favorites(&inv, &prefs, 100));
+        // the link itself moves, not its original
+        assert!(to_favorites(&inv, &prefs, 300));
+        assert!(moved(&inv, &prefs, row(TAB_FAVORITES, 400), InventoryAction::MoveToLandmarks, 10));
+        // already there
+        assert!(!moved(&inv, &prefs, row(TAB_LANDMARKS, 100), InventoryAction::MoveToLandmarks, 10));
+        // no right is asked of a move, a no-copy landmark included
+        inv.items.get_mut(&id(100)).unwrap().owner_mask = 0;
+        assert!(to_favorites(&inv, &prefs, 100));
+        // a locked entry stays, a locked folder only holds itself
+        prefs.protected.insert(id(20));
+        assert!(to_favorites(&inv, &prefs, 200));
+        prefs.protected.insert(id(200));
+        assert!(!to_favorites(&inv, &prefs, 200));
+        // the Library's landmarks stay in the Library
+        inv.folders.get_mut(&id(10)).unwrap().library = true;
+        assert!(!to_favorites(&inv, &prefs, 100));
+        inv.folders.get_mut(&id(10)).unwrap().library = false;
+        // no Favorites folder yet
+        inv.folders.remove(&id(30));
+        assert!(!to_favorites(&inv, &prefs, 100));
+    }
+
+    #[test]
+    fn a_landmark_profile_deletes_and_adds_to_favorites() {
+        use crate::ui::inventory::{Facts, InvAction, InventoryPreferences};
+        use crate::world::inventory::actions::{COPY, FULL, TRANSFER};
+        let id = Uuid::from_u128;
+        let mut inv = legacy_inventory_fixture();
+        let facts = Facts::default();
+        let prefs = InventoryPreferences {
+            confirm_delete: false,
+            ..Default::default()
+        };
+        let run = |inv: &Inventory, n, action| run_landmark_command(inv, &prefs, &facts, InventoryTarget::landmark(id(n)), action);
+        // anywhere in the inventory, to the Trash
+        for n in [100, 400, 500] {
+            let (enabled, actions, _) = run(&inv, n, InventoryAction::Delete);
+            assert!(enabled);
+            assert!(matches!(actions.as_slice(), [InvAction::Delete(request)] if request.change.move_only()));
+        }
+        let favorite = |inv: &Inventory, n| {
+            let (enabled, actions, _) = run(inv, n, InventoryAction::AddFavorite);
+            if enabled {
+                assert!(matches!(actions.as_slice(), [InvAction::Edit(change)]
+                    if change.operations.is_empty() && change.copies.len() == 1
+                        && change.copies[0].item == id(n) && change.copies[0].parent == id(30)
+                        && change.copies[0].owner == inv.items[&id(n)].owner));
+            }
+            enabled
+        };
+        assert!(favorite(&inv, 100));
+        assert!(favorite(&inv, 500));
+        // not a second time: the favourite itself, or another copy of it
+        assert!(!favorite(&inv, 400));
+        inv.items.get_mut(&id(500)).unwrap().asset_id = inv.items[&id(400)].asset_id;
+        assert!(!favorite(&inv, 500));
+        // a copy needs the right to copy, and nothing else
+        for (mask, allowed) in [(COPY, true), (TRANSFER, false), (0, false), (FULL, true)] {
+            inv.items.get_mut(&id(100)).unwrap().owner_mask = mask;
+            assert_eq!(favorite(&inv, 100), allowed, "{mask:x}");
+        }
+        inv.items.get_mut(&id(100)).unwrap().group_owned = true;
+        assert!(!favorite(&inv, 100));
+        inv.items.get_mut(&id(100)).unwrap().group_owned = false;
+        // the Library's can be copied, never deleted, moved or shared
+        inv.folders.get_mut(&id(10)).unwrap().library = true;
+        let library = inv.items.get_mut(&id(100)).unwrap();
+        library.owner = id(77);
+        library.owner_mask = 0;
+        library.everyone_mask = COPY;
+        assert!(favorite(&inv, 100));
+        assert!(!run(&inv, 100, InventoryAction::Delete).0);
+        assert!(!run(&inv, 100, InventoryAction::MoveToFavorites).0);
+        inv.folders.get_mut(&id(10)).unwrap().library = false;
+        // nothing comes back out of the Trash this way
+        let trashed = inv.items.get_mut(&id(100)).unwrap();
+        trashed.owner = id(2);
+        trashed.owner_mask = FULL;
+        trashed.parent = id(40);
+        assert!(!favorite(&inv, 100));
+        assert!(!run(&inv, 100, InventoryAction::Delete).0);
     }
 
     #[test]

@@ -404,6 +404,9 @@ pub struct Facts {
     /// RLVa @tplm (or @unsit while seated): a landmark's Teleport is greyed
     /// (LLLandmarksPanel "teleport", LLPanelPlaces' Teleport button).
     pub landmark_blocked: bool,
+    /// RLVa @share leaves nobody to give to: Places greys "Share"
+    /// (RlvActions::canGiveInventory).
+    pub share_blocked: bool,
     /// On an OpenSim grid (`World::home_grid`): "Restore to last position"
     /// keeps no-copy items there.
     pub opensim: bool,
@@ -456,6 +459,7 @@ impl Facts {
             rlva: world.rlva_wear_locks(),
             // (LLLandmarksPanel::isActionEnabled: @tplm only)
             landmark_blocked: !world.rlva_landmark_button_enabled(),
+            share_blocked: !world.rlva.can_give_inventory(),
             opensim: world.home_grid.is_some(),
         }
     }
@@ -1417,6 +1421,15 @@ impl InventoryUi {
     /// or race an inventory mutation already in flight.
     pub(crate) fn external_edit_ready(&self) -> bool {
         self.pending.is_none() && self.pending_delete.is_none() && self.detach_delete.is_none() && self.dialog.is_none()
+    }
+
+    /// The resident picker of "Share", then the give confirmation. Both show
+    /// with the window closed (LLAvatarActions::shareWithAvatars, allow_multiple
+    /// true).
+    pub(crate) fn open_share(&mut self, items: Vec<Uuid>) {
+        self.share_items = items;
+        self.share_in_session = None;
+        self.share_picker.open(&format!("inventory_share_{}", self.ui_id), true);
     }
 
     /// A dialog of this pane that stays on screen with the window closed.

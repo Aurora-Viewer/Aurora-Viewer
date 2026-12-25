@@ -3361,7 +3361,6 @@ ui-contacts-create = Oluştur
 build-ui-tools-create-ctrl-4 = Oluştur (Ctrl+4)
 ui-places-create-folder = Klasör Oluştur
 ui-inventory-context-create-folder-from-selection = Seçimden klasör oluştur
-common-create-favorite = Favori Oluştur
 ui-profile-create-place = Yer oluştur
 ui-contacts-create-a-new-contact-set-named = Şu adla yeni bir kişi seti oluşturun:
 ui-places-create-landmark = Yer İmi Oluştur

@@ -1,12 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llavataractions.cpp, newview/llavataractions.h,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llagentpicksinfo.cpp, newview/llavataractions.cpp,
+//   newview/llavataractions.h,
 //   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
 //   llmessage/llcachename.cpp, llmessage/llcachename.h, llui/llfloater.cpp,
 //   llui/llfloater.h, newview/llfloaterprofile.cpp,
 //   newview/llfloaterprofile.h, newview/llfloaterprofiletexture.cpp,
 //   newview/llfloaterprofiletexture.h, newview/llfloaterworldmap.cpp,
-//   newview/llfloaterworldmap.h, newview/llpanelprofile.cpp,
+//   newview/llfloaterworldmap.h, newview/llpanelplaceinfo.cpp,
+//   newview/llpanelprofile.cpp,
 //   newview/llpanelprofile.h, newview/llpanelprofileclassifieds.cpp,
 //   newview/llpanelprofilepicks.cpp, newview/llpanelprofilepicks.h,
 //   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
@@ -14,15 +16,16 @@
 //   llmessage/lltemplatemessagebuilder.cpp
 //     Copyright (C) 2009-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
-//     PanteraPolnocy (FS:PP, contact sets in profiles)
-//   newview/skins/default/xui/en/panel_profile_pick.xml
+//     with changes by Nicky Dasmijn (FS:ND, text paste truncation),
+//     PanteraPolnocy (FS:PP, contact sets in profiles) and Ansariel Hiller
+//     (FS:Ansariel, no new pick under @showloc)
+//   [Firestorm] newview/skins/default/xui/en/panel_profile_pick.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/rlvhandler.cpp
+//   [Firestorm] newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -59,7 +62,7 @@ use crate::world::names::NameScope;
 use crate::world::profiles::{self, Online};
 use aurora_llsd::{Llsd, llsd_map};
 use aurora_net::profile::location_text;
-use aurora_net::{AvatarProfile, NetCommand, PickInfo};
+use aurora_net::{AvatarProfile, NetCommand, ParcelSummary, PickInfo};
 use egui::{Color32, RichText, Vec2};
 use glam::DVec3;
 use std::collections::{HashMap, HashSet};
@@ -87,6 +90,57 @@ pub fn take_open_request(ctx: &egui::Context) -> Option<Uuid> {
 pub fn take_open_request_in(ctx: &egui::Context) -> Option<(NameScope, Uuid)> {
     ctx.data_mut(|d| d.remove_temp::<(bool, Uuid)>(egui::Id::unique("aurora_open_profile")))
         .map(|(roster, id)| (if roster { NameScope::Roster } else { NameScope::World }, id))
+}
+
+/// A pick to start from a place other than ours (LLPickData as
+/// LLPanelPlaceInfo::createPick fills it, indra/newview/llpanelplaceinfo.cpp).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewPick {
+    pub name: String,
+    pub desc: String,
+    parcel: Uuid,
+    parcel_name: String,
+    region: String,
+    snapshot: Uuid,
+    pos: DVec3,
+}
+
+impl NewPick {
+    /// The parcel's name (the region's when it has none), description and
+    /// snapshot, at `pos`.
+    pub fn of_parcel(d: &ParcelSummary, pos: DVec3) -> Self {
+        Self {
+            name: if d.name.is_empty() { &d.sim_name } else { &d.name }.clone(),
+            desc: d.desc.clone(),
+            parcel: d.id,
+            parcel_name: d.name.clone(),
+            region: d.sim_name.clone(),
+            snapshot: d.snapshot,
+            pos,
+        }
+    }
+}
+
+/// Ask for our profile on its Picks tab with this pick started, unsaved
+/// ("Create pick" of the places); the app reads it once per frame.
+pub fn request_new_pick(ctx: &egui::Context, pick: NewPick) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("aurora_new_pick"), pick));
+}
+
+pub fn take_new_pick_request(ctx: &egui::Context) -> Option<NewPick> {
+    ctx.data_mut(|d| d.remove_temp(egui::Id::unique("aurora_new_pick")))
+}
+
+/// "Create pick" can be used: not at the limit of the account
+/// (LLAgentPicksInfo::isPickLimitReached, indra/newview/llagentpicksinfo.cpp),
+/// as far as our picks are known, nor under RLVa's @showloc, which also turns
+/// New off on the Picks tab (LLPanelProfilePicks::canAddNewPick, FIRE-15556).
+pub fn can_create_pick(world: &World) -> bool {
+    !world.rlva.has("showloc")
+        && world
+            .profiles
+            .get(&world.agent_id)
+            .is_none_or(|pr| pr.picks.len() < picks_limit(world))
 }
 
 pub enum ProfileAction {
@@ -277,6 +331,9 @@ struct Window {
     demo_photo: Option<(PictureSlot, bool)>,
     /// Demo captures: the classic Picks tab clicks New once it shows.
     demo_new_pick: bool,
+    /// A pick asked from a place: it starts once our picks are known and no
+    /// other one is left unsaved.
+    new_pick: Option<NewPick>,
     /// The pick this window last sent, and when: its confirmation is waited
     /// for `PICK_CONFIRM_WAIT` before the notice says it is not confirmed.
     pick_saved_at: Option<(Uuid, std::time::Instant)>,
@@ -412,8 +469,50 @@ impl Window {
             demo_classified: None,
             demo_photo: None,
             demo_new_pick: false,
+            new_pick: None,
             pick_saved_at: None,
         }
+    }
+
+    /// LLPanelProfilePicks::createPick once the tab can take it: the pick
+    /// opens for editing, and only its Save sends it.
+    fn start_asked_pick(&mut self, world: &World, classic: bool) {
+        if self.new_pick.is_none() || self.id != world.agent_id {
+            return;
+        }
+        if !self.open {
+            self.new_pick = None;
+            return;
+        }
+        let unsaved = self.pick_edit.as_ref().is_some_and(|(edit, base)| edit != base);
+        if unsaved || world.profiles.awaiting(&self.id) || world.profiles.get(&self.id).is_none() {
+            return;
+        }
+        let Some(pick) = self.new_pick.take().filter(|_| can_create_pick(world)) else {
+            return;
+        };
+        let location = location_text(
+            &[aurora_i18n::tr!("ui-profile-updated-after-saving"), &pick.parcel_name, &pick.region],
+            pick.pos,
+        );
+        let (mut name, mut desc) = (pick.name, pick.desc);
+        fit_pick_text(&mut name, &mut desc);
+        // Aurora's window edits in place; the classic one always does
+        self.editing |= !classic;
+        self.pick_edit = Some((
+            PickEdit {
+                id: Uuid::nil(),
+                parcel: pick.parcel,
+                name,
+                desc,
+                snapshot: pick.snapshot,
+                pos: pick.pos,
+                location: Some(location),
+            },
+            PickEdit::default(),
+        ));
+        self.pick_sel = Some(Uuid::nil());
+        self.confirm_delete = false;
     }
 
     /// A new pick or an explicit relocation asks the simulator for the parcel
@@ -755,6 +854,17 @@ impl ProfileUi {
         }
     }
 
+    /// LLFloaterProfile::createPick: our profile on its Picks tab, with a new
+    /// pick of that place to complete and save.
+    pub fn create_pick(&mut self, world: &mut World, pick: NewPick) {
+        let me = world.agent_id;
+        self.open(world, me);
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == me) {
+            w.tab = TAB_PICKS;
+            w.new_pick = Some(pick);
+        }
+    }
+
     /// Our profile on its main tab, raised, where the picture just applied
     /// shows. No reload, unlike `open`: its answer could carry the picture
     /// from before the save, which the Legacy Viewer only asks again once
@@ -874,6 +984,7 @@ impl ProfileUi {
             {
                 w.follow_pick(info);
             }
+            w.start_asked_pick(world, classic);
             if !classic {
                 let profile = world.profiles.get(&w.id);
                 if let Some(pr) = profile {
@@ -2942,6 +3053,121 @@ mod tests {
         assert!(!w.demo_new_pick, "New was clicked");
         assert_eq!(w.pick_sel, Some(Uuid::nil()));
         assert!(w.pick_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil()), "the draft is kept");
+    }
+
+    fn place_pick() -> NewPick {
+        NewPick::of_parcel(
+            &ParcelSummary {
+                id: Uuid::from_u128(71),
+                name: "Lighthouse".into(),
+                desc: "By the sea".into(),
+                sim_name: "Aurora Demo".into(),
+                snapshot: Uuid::from_u128(72),
+                ..Default::default()
+            },
+            DVec3::new(256_010.0, 256_020.0, 30.0),
+        )
+    }
+
+    /// "Create pick" of a place: our profile opens on its Picks tab with the
+    /// place filled in, and nothing is sent before Save.
+    #[test]
+    fn a_pick_asked_from_a_place_starts_unsaved_on_the_picks_tab() {
+        for classic in [false, true] {
+            let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            let me = Uuid::from_u128(4685);
+            world.agent_id = me;
+            let mut ui = ProfileUi::default();
+            ui.create_pick(&mut world, place_pick());
+            let w = &mut ui.windows[0];
+            assert!(w.id == me && w.open && w.tab == TAB_PICKS);
+            // our picks are not known yet: the limit cannot be checked
+            w.start_asked_pick(&world, classic);
+            assert!(w.pick_edit.is_none());
+            world.profiles.merge_picks(me, vec![(Uuid::from_u128(1), "Beach".into())]);
+            for id in world.profiles.take_requests() {
+                world.profiles.insert(AvatarProfile {
+                    id,
+                    picks: vec![(Uuid::from_u128(1), "Beach".into())],
+                    ..Default::default()
+                });
+            }
+            let w = &mut ui.windows[0];
+            w.start_asked_pick(&world, classic);
+            let (edit, base) = w.pick_edit.clone().expect("the draft");
+            assert!(edit.id.is_nil() && edit != base);
+            assert_eq!(w.pick_sel, Some(Uuid::nil()));
+            assert_eq!(w.editing, !classic);
+            assert_eq!((edit.name.as_str(), edit.desc.as_str()), ("Lighthouse", "By the sea"));
+            assert_eq!((edit.parcel, edit.snapshot), (Uuid::from_u128(71), Uuid::from_u128(72)));
+            assert_eq!(edit.pos, DVec3::new(256_010.0, 256_020.0, 30.0));
+            assert!(edit.location.is_some_and(|text| text.contains("Lighthouse, Aurora Demo")));
+            // Save sends that parcel, not a nil one the simulator would
+            // replace by the agent's
+            let mut actions = Vec::new();
+            assert!(w.save_pick(&mut actions));
+            assert!(
+                matches!(&actions[0], ProfileAction::Net(NetCommand::PickUpdate(pick)) if pick.parcel == Uuid::from_u128(71) && !pick.id.is_nil())
+            );
+        }
+    }
+
+    #[test]
+    fn a_pick_asked_from_a_place_waits_for_unsaved_work_and_stops_at_the_limit() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let me = Uuid::from_u128(4685);
+        world.agent_id = me;
+        let picks = |n: u128| (1..=n).map(|i| (Uuid::from_u128(i), format!("Pick {i}"))).collect::<Vec<_>>();
+        world.profiles.merge_picks(me, picks(9));
+        let mut w = Window::new(me);
+        // another pick being written is kept, the new one comes after it
+        let unsaved = PickEdit {
+            name: "Unsaved".into(),
+            ..Default::default()
+        };
+        w.pick_edit = Some((unsaved, PickEdit::default()));
+        w.new_pick = Some(place_pick());
+        w.start_asked_pick(&world, false);
+        assert_eq!(w.pick_edit.as_ref().unwrap().0.name, "Unsaved");
+        w.pick_edit = None;
+        w.start_asked_pick(&world, false);
+        assert_eq!(w.pick_edit.take().unwrap().0.name, "Lighthouse");
+        // the account's limit (10 without a login answer)
+        assert!(can_create_pick(&world));
+        world.profiles.merge_picks(me, picks(10));
+        assert!(!can_create_pick(&world));
+        w.new_pick = Some(place_pick());
+        w.start_asked_pick(&world, false);
+        assert!(w.pick_edit.is_none() && w.new_pick.is_none());
+        world.profiles.merge_picks(me, picks(1));
+        // closed before it started: nothing waits for the next opening
+        w.new_pick = Some(place_pick());
+        w.open = false;
+        w.start_asked_pick(&world, false);
+        assert!(w.new_pick.is_none());
+        // RLVa @showloc, on then off
+        world.rlva.configure(true);
+        let mut say = |message: &str| {
+            assert!(world.rlva.receive(&aurora_net::ChatMessage {
+                from_name: "RLVa fixture".into(),
+                source_id: Uuid::from_u128(900),
+                owner_id: me,
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: message.into(),
+            }));
+            can_create_pick(&world)
+        };
+        assert!(!say("@showloc=n"));
+        assert!(say("@showloc=y"));
+        // a parcel without a name takes the region's
+        let nameless = ParcelSummary {
+            sim_name: "Aurora Demo".into(),
+            ..Default::default()
+        };
+        assert_eq!(NewPick::of_parcel(&nameless, DVec3::ZERO).name, "Aurora Demo");
     }
 
     #[test]

@@ -1,13 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llui/llfloaterreg.cpp, llui/llfloaterreg.h, newview/llpanelplaceinfo.cpp,
-//   newview/llpanelplaceinfo.h, newview/llpanelplaces.cpp,
-//   newview/llpanelplaces.h, newview/llremoteparcelrequest.cpp,
+// Firestorm sources (indra/):
+//   [Firestorm] llui/llfloaterreg.cpp, llui/llfloaterreg.h, newview/llpanelplaceinfo.cpp,
+//   newview/llpanelplaceinfo.h, newview/llpanellandmarks.cpp,
+//   newview/llpanelplaces.cpp, newview/llpanelplaces.h,
+//   newview/llremoteparcelrequest.cpp,
 //   newview/llurldispatcher.cpp, newview/llworldmapmessage.cpp,
 //   newview/llworldmapmessage.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+//   [Firestorm] newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -163,12 +164,24 @@ fn region_pos_of(global: DVec3) -> Vec3 {
     )
 }
 
+/// "Create pick" of a landmark waiting for its parcel
+/// (LLLandmarksPanel::doCreatePick, mCreatePickItemId): the landmark's own
+/// name and description go with it.
+#[derive(Debug)]
+pub struct PickRequest {
+    pub place: Place,
+    pub name: String,
+    pub desc: String,
+}
+
 #[derive(Debug, Default)]
 pub struct PlaceDetails {
     /// Standalone windows (FSFloaterPlaceDetails, one per place).
     pub windows: Vec<Place>,
     /// The profile shown in the Places window, if any.
     pub panel: Option<Place>,
+    /// The landmark a pick is being made from, if any.
+    pub pick: Option<PickRequest>,
     next_serial: u64,
     out: Vec<NetCommand>,
 }
@@ -198,6 +211,14 @@ impl PlaceDetails {
         self.panel = Some(place);
     }
 
+    /// "create_pick" of LLLandmarksPanel: the parcel a landmark is in. A
+    /// second one takes the place of the first.
+    pub fn ask_pick(&mut self, source: Source, name: String, desc: String, map: &WorldMap, landmarks: &mut Landmarks, now: Instant) {
+        let mut place = self.new_place(source);
+        Self::start(&mut place, map, landmarks, now, &mut self.out);
+        self.pick = Some(PickRequest { place, name, desc });
+    }
+
     fn new_place(&mut self, source: Source) -> Place {
         self.next_serial += 1;
         Place {
@@ -219,7 +240,10 @@ impl PlaceDetails {
     }
 
     fn all(&mut self) -> impl Iterator<Item = &mut Place> {
-        self.windows.iter_mut().chain(self.panel.iter_mut())
+        self.windows
+            .iter_mut()
+            .chain(self.panel.iter_mut())
+            .chain(self.pick.iter_mut().map(|pick| &mut pick.place))
     }
 
     /// resetLocation, then what each source needs first.

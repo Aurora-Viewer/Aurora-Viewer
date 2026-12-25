@@ -354,7 +354,10 @@ fn place(ui: &mut egui::Ui, c: &mut Ctx, parcel: Uuid, tab: Tab, row: Option<&Ro
         }),
         stage: Stage::Info(parcel),
     };
-    let more = |ui: &mut egui::Ui| place_details::overflow_menu(ui, p, world, &place);
+    // (no landmark here, so no command of one to run)
+    let more = |ui: &mut egui::Ui| {
+        place_details::overflow_menu(ui, p, world, &place, None);
+    };
     let buttons = [
         Btn::new("location-filled", aurora_i18n::tr!("common-teleport-3"))
             .primary()

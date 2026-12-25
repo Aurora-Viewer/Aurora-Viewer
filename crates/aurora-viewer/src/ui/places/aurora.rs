@@ -33,7 +33,7 @@
 //! landmark are edited where they are shown.
 
 use super::model::{self, Catalog, Key, Place, PlacesSort};
-use super::{Confirm, PlacesAction, PlacesUi, history_offset, history_sections, now_secs, slurl_at, system_folder};
+use super::{Confirm, InventoryEnv, PlacesAction, PlacesUi, history_offset, history_sections, now_secs, slurl_at, system_folder};
 use crate::theme::Palette;
 use crate::ui::place_card::{self, RowSize, Thumb};
 use crate::ui::place_details::{self, Ctx};
@@ -431,9 +431,16 @@ struct RowOut {
 
 impl PlacesUi {
     /// The body of Aurora's window.
-    pub(super) fn aurora_body(&mut self, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, actions: &mut Vec<PlacesAction>) {
+    pub(super) fn aurora_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        c: &mut Ctx,
+        env: &Env,
+        inventory: Option<&InventoryEnv>,
+        actions: &mut Vec<PlacesAction>,
+    ) {
         if let Some(place) = opened_landmark(self.aurora.opened, c.world.place_details.panel.as_ref()).cloned() {
-            self.opened_profile(ui, c, &place, actions);
+            self.opened_profile(ui, c, &place, inventory, actions);
             return;
         }
         self.aurora.opened = false;
@@ -524,14 +531,21 @@ impl PlacesUi {
     /// A landmark's profile opened from elsewhere, with the Legacy tabs' way
     /// back. The lists may not hold that landmark: they only read the
     /// Landmarks and Favorites folders.
-    fn opened_profile(&mut self, ui: &mut egui::Ui, c: &mut Ctx, place: &PlaceProfile, actions: &mut Vec<PlacesAction>) {
+    fn opened_profile(
+        &mut self,
+        ui: &mut egui::Ui,
+        c: &mut Ctx,
+        place: &PlaceProfile,
+        inventory: Option<&InventoryEnv>,
+        actions: &mut Vec<PlacesAction>,
+    ) {
         let mut inner = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(ui.max_rect().shrink2(Vec2::new(12.0, 10.0)))
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         let asked = actions.len();
-        self.profile_view(&mut inner, c, place, true, actions);
+        self.profile_view(&mut inner, c, place, true, inventory, actions);
         // back to the list: the preview has lost its profile, so it asks
         // again for the line it shows
         if actions[asked..].iter().any(|a| matches!(a, PlacesAction::CloseProfile)) {
@@ -2217,7 +2231,7 @@ mod tests {
                             wanted_images: &mut wanted_images,
                             want_groups: &mut groups,
                         };
-                        places.aurora_body(ui, &mut c, &env, &mut actions);
+                        places.aurora_body(ui, &mut c, &env, None, &mut actions);
                     },
                 );
                 output.textures_delta.clear();

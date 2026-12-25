@@ -3361,7 +3361,6 @@ ui-contacts-create = Opprett
 build-ui-tools-create-ctrl-4 = Opprett (Ctrl+4)
 ui-places-create-folder = Opprett mappe
 ui-inventory-context-create-folder-from-selection = Opprett mappe fra utvalget
-common-create-favorite = Opprett favoritt
 ui-profile-create-place = Opprett sted
 ui-contacts-create-a-new-contact-set-named = Opprett et nytt kontaktsett med navnet:
 ui-places-create-landmark = Opprett landemerke

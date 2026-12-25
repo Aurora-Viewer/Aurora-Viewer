@@ -1,9 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llpanellandmarks.cpp
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llavataractions.cpp, newview/llpanellandmarks.cpp,
+//   newview/llpanelplaces.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/llinventorybridge.cpp
+//     with changes by Kitty Barnett (RLVa:KB, sharing under @share)
+//   [Firestorm] newview/llinventorybridge.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -12,9 +14,13 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! Inventory commands of the Legacy Places tabs. Follows
-//! LLLandmarksPanel::canItemBeModified and onClipboardAction
-//! (indra/newview/llpanellandmarks.cpp, originally LGPL 2.1).
+//! Inventory commands of the Legacy Places tabs and of a landmark's profile.
+//! Follows LLLandmarksPanel::canItemBeModified, onClipboardAction and
+//! onCustomAction ("share", "move_to_landmarks", "move_to_favorites",
+//! indra/newview/llpanellandmarks.cpp), LLAvatarActions::shareWithAvatars
+//! (indra/newview/llavataractions.cpp) and
+//! LLPanelPlaces::onOverflowMenuItemClicked ("delete", "add_to_favbar",
+//! indra/newview/llpanelplaces.cpp), originally LGPL 2.1.
 
 use super::{FOLDER_FAVORITES, FOLDER_LANDMARKS, Sel, TAB_FAVORITES, TAB_LANDMARKS, system_folder};
 use crate::ui::inventory::{self, Facts, InvAction, InventoryPreferences, InventoryUi};
@@ -27,22 +33,42 @@ pub struct Env<'a> {
     pub facts: &'a dyn Fn() -> &'a Facts,
 }
 
+/// Where a target may be: the folder of a tab, or anywhere in the agent's
+/// inventory for the landmark a profile shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scope {
+    Tab(usize),
+    Inventory,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Target {
-    tab: usize,
+    scope: Scope,
     sel: Sel,
 }
 
 impl Target {
     pub(super) fn new(tab: usize, sel: Option<Sel>) -> Option<Self> {
-        Some(Self { tab, sel: sel? })
+        Some(Self {
+            scope: Scope::Tab(tab),
+            sel: sel?,
+        })
+    }
+
+    /// The landmark of a place profile.
+    pub(crate) fn landmark(item: Uuid) -> Self {
+        Self {
+            scope: Scope::Inventory,
+            sel: Sel::Item(item),
+        }
     }
 
     fn root(self, inv: &Inventory) -> Option<Uuid> {
-        let kind = match self.tab {
-            TAB_LANDMARKS => FOLDER_LANDMARKS,
-            TAB_FAVORITES => FOLDER_FAVORITES,
-            _ => return None,
+        let kind = match self.scope {
+            Scope::Tab(TAB_LANDMARKS) => FOLDER_LANDMARKS,
+            Scope::Tab(TAB_FAVORITES) => FOLDER_FAVORITES,
+            Scope::Tab(_) => return None,
+            Scope::Inventory => return Some(inv.root),
         };
         system_folder(inv, kind)
     }
@@ -52,7 +78,7 @@ impl Target {
     pub(super) fn id(self, inv: &Inventory) -> Option<Uuid> {
         let root = self.root(inv)?;
         let id = match self.sel {
-            Sel::Folder(id) if self.tab == TAB_LANDMARKS && inv.folders.contains_key(&id) => id,
+            Sel::Folder(id) if self.scope == Scope::Tab(TAB_LANDMARKS) && inv.folders.contains_key(&id) => id,
             Sel::Item(id) if crate::world::landmarks::inventory_item(inv, id).is_some() => id,
             _ => return None,
         };
@@ -67,15 +93,30 @@ impl Target {
             Sel::History(_) => None,
         }
     }
+
+    /// What "Add to Favorites Bar" copies: a landmark the agent has, or one
+    /// of the Library, as copy_inventory_item takes both.
+    fn favorite_source(self, inv: &Inventory) -> Option<Uuid> {
+        self.id(inv).or(match self.sel {
+            Sel::Item(id) if self.scope == Scope::Inventory && rules::library(inv, id) => {
+                crate::world::landmarks::inventory_item(inv, id).map(|_| id)
+            }
+            _ => None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Command {
+pub(crate) enum Command {
     Cut,
     Copy,
     Paste,
     Rename,
     Delete,
+    Share,
+    MoveToLandmarks,
+    MoveToFavorites,
+    AddFavorite,
 }
 
 #[derive(Debug)]
@@ -85,6 +126,13 @@ pub(crate) enum Action {
     Paste(Option<String>),
     Rename(String),
     Delete,
+    /// "share": the resident picker, then the inventory's own confirmation.
+    Share,
+    /// "move_to_landmarks" / "move_to_favorites".
+    MoveToLandmarks,
+    MoveToFavorites,
+    /// "add_to_favbar": a copy in Favorites, the landmark stays.
+    AddFavorite,
 }
 
 impl Action {
@@ -95,6 +143,10 @@ impl Action {
             Self::Paste(_) => Command::Paste,
             Self::Rename(_) => Command::Rename,
             Self::Delete => Command::Delete,
+            Self::Share => Command::Share,
+            Self::MoveToLandmarks => Command::MoveToLandmarks,
+            Self::MoveToFavorites => Command::MoveToFavorites,
+            Self::AddFavorite => Command::AddFavorite,
         }
     }
 }
@@ -105,12 +157,62 @@ pub struct Request {
     pub(super) action: Action,
 }
 
+impl Request {
+    /// An action on the landmark of a place profile.
+    pub(crate) fn landmark(item: Uuid, action: Action) -> Self {
+        Self {
+            target: Target::landmark(item),
+            action,
+        }
+    }
+
+    /// "Delete": the profile that asked closes with its landmark
+    /// (onBackButtonClicked).
+    pub(crate) fn is_delete(&self) -> bool {
+        matches!(self.action, Action::Delete)
+    }
+
+    /// A favourite comes of it: the bar marks the new one.
+    pub(crate) fn adds_favorite(&self) -> bool {
+        matches!(self.action, Action::AddFavorite | Action::MoveToFavorites)
+    }
+}
+
+/// The copy "Add to Favorites Bar" asks for, if it may be made. Stricter than
+/// LLPanelPlaces::onOverflowMenuItemClicked, which always copies: a landmark
+/// already in Favorites is not copied there again, nor a no-copy one, which
+/// the server would refuse.
+fn favorite_copy(inv: &Inventory, id: Uuid) -> Option<aurora_net::inventory::operations::Mutation> {
+    let to = system_folder(inv, FOLDER_FAVORITES).filter(|to| rules::destination(inv, *to))?;
+    let asset = crate::world::landmarks::inventory_item(inv, id)?.asset_id;
+    let known = inv.folders.get(&to)?.items.iter().any(|item| {
+        *item == id || !asset.is_nil() && crate::world::landmarks::inventory_item(inv, *item).is_some_and(|it| it.asset_id == asset)
+    });
+    if known || rules::under(inv, id, to) {
+        return None;
+    }
+    rules::copy_tree(inv, id, to).ok()
+}
+
 impl Env<'_> {
-    pub(super) fn enabled(&self, inv: &Inventory, target: Target, command: Command) -> bool {
-        let Some(id) = target.id(inv) else { return false };
+    /// change_item_parent into the Landmarks or Favorites folder, with the
+    /// locks of a cut (RLVa's folder locks included).
+    fn move_to(&self, inv: &Inventory, id: Uuid, kind: i32) -> Option<aurora_net::inventory::operations::Mutation> {
+        let to = system_folder(inv, kind).filter(|to| rules::parent(inv, id) != Some(*to))?;
+        if !rules::relocatable(inv, id, &self.prefs.protected) || !(self.facts)().rlva.removable(inv, id) {
+            return None;
+        }
+        rules::move_selection(inv, &[id], to, &self.prefs.protected, &(self.facts)().worn).ok()
+    }
+
+    pub(crate) fn enabled(&self, inv: &Inventory, target: Target, command: Command) -> bool {
         if !self.state.external_edit_ready() {
             return false;
         }
+        if command == Command::AddFavorite {
+            return target.favorite_source(inv).is_some_and(|id| favorite_copy(inv, id).is_some());
+        }
+        let Some(id) = target.id(inv) else { return false };
         match command {
             Command::Cut => rules::relocatable(inv, id, &self.prefs.protected) && (self.facts)().rlva.removable(inv, id),
             Command::Copy => inventory::clipboard_copy_allowed(inv, &[id]),
@@ -129,6 +231,15 @@ impl Env<'_> {
             }),
             Command::Rename => rules::renameable(inv, id),
             Command::Delete => rules::system(inv, 14).is_some() && inventory::delete_allowed(inv, &[id], self.prefs, (self.facts)()),
+            // LLLandmarksPanel::canItemBeModified ("share"):
+            // LLInvFVBridge::canShare. Firestorm opens nothing but a notice
+            // when RLVa's @share leaves nobody to give to
+            // (LLAvatarActions::shareWithAvatars): greyed here
+            Command::Share => !(self.facts)().share_blocked && rules::offer(inv, id, &(self.facts)().worn).is_ok(),
+            Command::MoveToLandmarks => self.move_to(inv, id, FOLDER_LANDMARKS).is_some(),
+            Command::MoveToFavorites => self.move_to(inv, id, FOLDER_FAVORITES).is_some(),
+            // (answered above: the Library's landmarks have no `id`)
+            Command::AddFavorite => false,
         }
     }
 }
@@ -150,6 +261,11 @@ pub(crate) fn execute(
         facts: &|| facts,
     };
     if !env.enabled(inv, request.target, request.action.command()) {
+        return actions;
+    }
+    if matches!(request.action, Action::AddFavorite) {
+        let copy = request.target.favorite_source(inv).and_then(|id| favorite_copy(inv, id));
+        actions.extend(copy.map(InvAction::Edit));
         return actions;
     }
     let Some(id) = request.target.id(inv) else { return actions };
@@ -196,6 +312,10 @@ pub(crate) fn execute(
                 actions.push(InvAction::Notice(state.message.clone()));
             }
         }
+        Action::Share => state.open_share(vec![id]),
+        Action::MoveToLandmarks => actions.extend(env.move_to(inv, id, FOLDER_LANDMARKS).map(InvAction::Edit)),
+        Action::MoveToFavorites => actions.extend(env.move_to(inv, id, FOLDER_FAVORITES).map(InvAction::Edit)),
+        Action::AddFavorite => {}
     }
     actions
 }

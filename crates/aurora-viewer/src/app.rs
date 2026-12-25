@@ -24752,6 +24752,15 @@ impl App {
                 if let Some((scope, id)) = ui::profile::take_open_request_in(&ctx) {
                     self.profile_ui.open_in(&mut self.world, scope, id);
                 }
+                // "Create pick" of a place, or of a landmark whose parcel answered
+                match ui::place_details::landmark_pick(&mut self.world) {
+                    Some(Ok(pick)) => ui::profile::request_new_pick(&ctx, pick),
+                    Some(Err(why)) => self.apply_inventory_action(ui::inventory::InvAction::Notice(why.to_owned())),
+                    None => {}
+                }
+                if let Some(pick) = ui::profile::take_new_pick_request(&ctx) {
+                    self.profile_ui.create_pick(&mut self.world, pick);
+                }
                 // the "Feed" tab: a browser on the grid's web profiles
                 let paths = self.media.plugins(&self.settings.media).cloned();
                 let browser =
@@ -24971,7 +24980,6 @@ impl App {
                     wanted_images: &mut self.place_images,
                     want_groups: &mut self.place_groups,
                 };
-                let window_acts = self.place_ui.show(&ctx, &mut c, !self.settings.classic_places);
                 let mut open = self.panels.places;
                 // Aurora's look orders the favourites as the bar does
                 let places_env = (!classic_places).then(|| ui::places::aurora::Env {
@@ -24982,11 +24990,13 @@ impl App {
                 let permission_facts = || {
                     legacy_facts.get_or_init(|| ui::inventory::Facts::permissions_only(&self.world, self.appearance_ui.pending.is_some()))
                 };
-                let legacy_env = (open && classic_places).then_some(ui::places::legacy_inventory::Env {
+                // the Legacy tabs, and a landmark's profile in either look
+                let legacy_env = ui::places::legacy_inventory::Env {
                     state: &self.inventory_ui,
                     prefs: &self.settings.inventory,
                     facts: &permission_facts,
-                });
+                };
+                let window_acts = self.place_ui.show(&ctx, &mut c, !self.settings.classic_places, Some(&legacy_env));
                 self.places_ui.history_zone = self.places_ui.demo_zone.unwrap_or(self.settings.tp_history_zone);
                 let places_acts = self.places_ui.show(
                     &ctx,
@@ -24995,7 +25005,7 @@ impl App {
                     self.settings.landmarks_by_date,
                     self.settings.confirm_teleports,
                     places_env.as_ref(),
-                    legacy_env.as_ref(),
+                    Some(&legacy_env),
                 );
                 self.panels.places = open;
                 for pa in window_acts {
@@ -25008,6 +25018,7 @@ impl App {
                         ui::place_details::PlaceAction::ShowOnMap(g) => {
                             self.show_on_map(g.x, g.y, g.z as f32);
                         }
+                        ui::place_details::PlaceAction::Inventory(request) => self.run_places_inventory(&ctx, request),
                         ui::place_details::PlaceAction::Close(serial) => self.world.place_details.close_window(serial),
                     }
                 }
@@ -25043,19 +25054,16 @@ impl App {
                             self.places_ui.legacy_folder_notice(reason.clone());
                             self.apply_inventory_action(ui::inventory::InvAction::Notice(reason));
                         }
-                        PlacesAction::Inventory(request) => {
-                            let facts = ui::inventory::Facts::from_world(&self.world, self.appearance_ui.pending.is_some());
-                            for action in ui::places::legacy_inventory::execute(
-                                &ctx,
-                                &self.world.inventory,
-                                &mut self.inventory_ui,
-                                &self.settings.inventory,
-                                &facts,
-                                request,
-                            ) {
-                                self.apply_inventory_action(action);
+                        PlacesAction::CreatePick { item, asset } => {
+                            let w = &mut self.world;
+                            if let Some(it) = w.inventory.items.get(&item) {
+                                let (name, desc) = (it.name.clone(), it.desc.clone());
+                                let source = crate::world::place_details::Source::Landmark { item, asset };
+                                w.place_details
+                                    .ask_pick(source, name, desc, &w.map, &mut w.landmarks, Instant::now());
                             }
                         }
+                        PlacesAction::Inventory(request) => self.run_places_inventory(&ctx, request),
                         PlacesAction::ExpectFavorite => self.world.favorites.expect_added(),
                         PlacesAction::MoveFavorite(item, rank) => self.world.favorites.rearrange(&self.world.inventory, item, rank),
                         PlacesAction::OpenWindow(source) => {

@@ -270,7 +270,6 @@ ui-options-default-colors = Default colours
 
 ui-options-customize-colors-icons-and-the-toolbar-in = Customise colours, icons and the toolbar in:
 
-common-create-favorite = Create favourite
 
 landmark-create-favorites-bar = Favourites bar
 
