@@ -3203,7 +3203,6 @@ ui-options-script-errors-to-channel = Enviarlos también a un canal de chat
 ui-options-script-errors-to-channel-hint = Cada error de script se envía también al canal de abajo, con el formato «Objeto: error», para un script que escuche en él. Como máximo unos pocos por segundo.
 ui-options-script-errors-channel-hint = Cualquier canal, incluidos los negativos. El 0 es el chat público: todos los que estén cerca de usted los oyen.
 ui-options-compact-automated-chat = Compactar los mensajes automáticos
-ui-options-compact-automated-chat-hint = Los mensajes de objetos y scripts y los avisos del visor ocupan una fila pequeña con un icono. Solo los mensajes de personas conservan su tamaño, se cuentan como no leídos y activan los avisos por palabra clave, parpadeo y notificación del sistema.
 ui-options-compact-im-system-lines = Compactar también los avisos del sistema en Conversaciones
 ui-options-compact-im-system-lines-hint = Los avisos del visor en una conversación, como el inicio o fin de una llamada o el envío de una respuesta automática, ocupan la misma fila pequeña con su icono.
 ui-options-blocked-chat = Chat de residentes bloqueados

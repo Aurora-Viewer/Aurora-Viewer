@@ -3185,7 +3185,6 @@ ui-options-script-errors-to-channel = 同時在某聊天頻道上說出
 ui-options-script-errors-to-channel-hint = 每條指令碼錯誤也會以“物件：錯誤”的形式在下方頻道上說出，供監聽的指令碼接收。每秒最多幾條。
 ui-options-script-errors-channel-hint = 任意頻道，包括負數。0 為公共聊天：附近所有人都能聽到。
 ui-options-compact-automated-chat = 緊湊顯示非個人傳送的訊息
-ui-options-compact-automated-chat-hint = 物件和指令碼所說的內容以及檢視器通知只佔一行小字並帶類別圖示；只有人的訊息保持完整大小。它們不再計為未讀，也不會提醒您（關鍵詞提示、閃爍、系統通知）：只有人的訊息才會。
 ui-options-compact-im-system-lines = 聊天中的系統訊息行也緊湊顯示
 ui-options-compact-im-system-lines-hint = 聊天中檢視器的訊息行（通話開始或結束、已傳送自動回覆）也使用同樣的小行，並帶其圖示。
 ui-options-blocked-chat = 已封鎖居民的聊天

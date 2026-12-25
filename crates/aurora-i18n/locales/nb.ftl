@@ -3197,7 +3197,6 @@ ui-options-script-errors-to-channel = Si dem også på en chattekanal
 ui-options-script-errors-to-channel-hint = Hver skriptfeil sies også på kanalen nedenfor, som «Objekt: feil», for et skript som lytter på den. Høyst noen få per sekund.
 ui-options-script-errors-channel-hint = Hvilken som helst kanal, også negative. 0 er den offentlige chatten: alle i nærheten hører dem.
 ui-options-compact-automated-chat = Vis meldinger som ikke kommer fra en person, kompakt
-ui-options-compact-automated-chat-hint = Det objekter og skript sier, og viewerens meldinger, tar én liten rad med et ikon for sin type; bare meldinger fra personer beholder full størrelse. De teller ikke lenger som uleste og varsler deg ikke (nøkkelordlyd, blinking, systemvarsel): det gjør bare meldinger fra personer.
 ui-options-compact-im-system-lines = Vis også systemlinjene i samtaler kompakt
 ui-options-compact-im-system-lines-hint = Viewerens linjer i en samtale (et anrop som startet eller ble avsluttet, et automatisk svar som ble sendt) tar den samme lille raden, med sitt ikon.
 ui-options-blocked-chat = Chat fra blokkerte beboere
