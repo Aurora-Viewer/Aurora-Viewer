@@ -234,9 +234,9 @@ pub struct Motion {
     /// How far its pose moves its points a frame besides, lately (m): a
     /// skeleton built again ([`Skeleton::pace`]).
     pub pace: f32,
-    /// The body it is part of, plus one ([`body_of`]): an avatar's or an
-    /// animated object's skeleton with all it wears, which move together.
-    /// 0 for a placed face, part of none.
+    /// The body it is part of ([`body_of`]): an avatar's or an animated
+    /// object's skeleton with all it wears, which move together, or an
+    /// object that moves, alone. 0 for a placed face, part of none.
     pub body: u32,
 }
 
@@ -294,13 +294,22 @@ impl Motion {
 /// [`Motion`] (rt_common.wgsl `MOTION_WORDS`).
 const MOTION_WORDS: usize = 14;
 
-/// The body of the skeleton keyed `key` (its palette's first entry, or for
-/// what an avatar wears unrigged the entry of its attachment point), plus
-/// one: the block of the palettes buffer that entry is in, one a skeleton
-/// (`types::PALETTE_STRIDE`). An avatar's rigged meshes and the objects it
-/// wears share it; two avatars never do.
-fn body_of(key: u32) -> u32 {
-    key / crate::types::PALETTE_STRIDE + 1
+/// The bit of the body of an object that moves alone ([`body_of`]).
+const BODY_ALONE: u32 = 1 << 31;
+
+/// The body of the instance keyed `key`, never 0. `worn`: its block of the
+/// palettes buffer (`types::PALETTE_STRIDE` entries) is a skeleton's, whose
+/// first entry keys its rigged meshes, and whose attachment points key the
+/// objects it wears unrigged: one body, the block's, plus one. Otherwise
+/// the key is the matrix of an object that moves (the viewer's
+/// `scene/anchors.rs` movers, up to 256 unrelated ones a block): a body of
+/// its own.
+fn body_of(key: u32, worn: bool) -> u32 {
+    if worn {
+        key / crate::types::PALETTE_STRIDE + 1
+    } else {
+        BODY_ALONE | key
+    }
 }
 /// How far a live morph at its full weight usually moves a vertex (m): an
 /// eyelid, a lip.
@@ -2688,6 +2697,12 @@ fn choose_rebuilds(
             out.late = Some(out.late.map_or(distance, |nearest| nearest.min(distance)));
         }
     }
+    // the blocks of the palettes that are a skeleton's (`body_of`), in order
+    let rigged: Vec<u32> = skeletons
+        .iter()
+        .filter(|(_, s)| s.first & flags::SKINNED != 0)
+        .map(|(&key, _)| key / stride as u32)
+        .collect();
     for (&key, s) in skeletons.iter_mut() {
         let rebuild = chosen.binary_search(&key).is_ok();
         let first = out.posed.len() as u32;
@@ -2701,7 +2716,7 @@ fn choose_rebuilds(
         s.anchor_was = anchor;
         let jump = if rebuild { s.jump(joints_of(key)) } else { 0.0 };
         motion.pace = motion.pace.max(s.paced(jump));
-        motion.body = body_of(key);
+        motion.body = body_of(key, rigged.binary_search(&(key / stride as u32)).is_ok());
         if rebuild {
             out.posed.extend_from_slice(&s.faces);
             s.built = true;
@@ -11453,12 +11468,28 @@ fn rule(v: vec4<f32>) -> f32 {{
         // the same palette
         let avatar = 3 * stride;
         let worn = avatar + crate::types::SKELETON_ANCHOR + 5;
-        assert_eq!(body_of(avatar), body_of(worn));
-        assert_eq!(body_of(avatar), body_of(avatar + stride - 1));
+        assert_eq!(body_of(avatar, true), body_of(worn, true));
+        assert_eq!(body_of(avatar, true), body_of(avatar + stride - 1, true));
         // the next skeleton is another body, and none is 0, a placed face's
-        assert_ne!(body_of(avatar), body_of(avatar + stride));
-        assert_ne!(body_of(0), 0);
+        assert_ne!(body_of(avatar, true), body_of(avatar + stride, true));
+        assert_ne!(body_of(0, true), 0);
         assert_eq!(Motion::default().body, 0);
+        // objects that move share a block of matrices, a matrix each, and
+        // nothing else: each is a body alone, and none a skeleton's
+        let (car, door) = (7 * stride + 208, 7 * stride + 209);
+        assert_ne!(body_of(car, false), body_of(door, false));
+        assert_ne!(body_of(car, false), body_of(car, true));
+        assert_ne!(body_of(0, false), 0);
+        // in the tracker: a rigged skeleton, an object worn on it, and an
+        // object that moves in another block, at an attachment point's place
+        let mut t = BTreeMap::new();
+        skinned(&mut t, 0);
+        let identity = glam::Mat4::IDENTITY;
+        read_placed(&mut t, crate::types::SKELETON_ANCHOR + 5, 40, identity, flags::ANCHORED);
+        read_placed(&mut t, stride + crate::types::SKELETON_ANCHOR + 5, 41, identity, flags::ANCHORED);
+        let palettes = vec![identity.to_cols_array_2d(); 2 * stride as usize];
+        let bodies: Vec<u32> = motions(&mut t, &palettes).iter().map(|m| m.1.body).collect();
+        assert_eq!(bodies, [1, 1, BODY_ALONE | (stride + crate::types::SKELETON_ANCHOR + 5)]);
     }
 
     /// A skeleton keyed 0 that did not move: nothing but its body.
@@ -11476,25 +11507,24 @@ fn rule(v: vec4<f32>) -> f32 {{
     #[test]
     fn a_lamp_s_shadow_on_the_body_that_casts_it_keeps_its_history() {
         let shader = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
-        // one body: the same, and a real one (a placed face has none)
-        assert!(shader.contains("return body != 0u && under != 0u && caster_body(under) == body;"));
-        // asked only of a shadow that moves, and never with the rule out
-        assert!(shader.contains("return by > 0.0 && caster_body(custom) != 0u && (u32(params.tuning.w) & 32u) == 0u;"));
-        // the pixel's own surface: from where its rays start, behind it
-        // only, so what stands near a wall is no part of the wall
-        assert!(shader.contains("return RayDesc(flags, 0xFFu, 0.0, BODY_REACH, origin, -flat);"));
+        // one body, what casts and what receives: no movement
+        assert!(shader.contains("return select(by, 0.0, receiver_body(origin, flat) == body);"));
+        // asked only of a shadow that moves, cast by a part of a body, and
+        // never with the rule out
+        assert!(shader.contains("if (by <= 0.0 || body == 0u || (u32(params.tuning.w) & 32u) != 0u) {\n        return by;"));
+        // the pixel's own surface: the nearest of the posed level behind
+        // where its rays start, as far as their lift may leave it, which
+        // grows with the distance
+        assert!(shader.contains("let reach = max(BODY_REACH, 2.0 * ray_lift(distance(origin, params.camera.xyz)));"));
+        assert!(shader.contains("rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, reach, origin, -flat));"));
+        // and nothing of what stands before it: a wall is no part of the
+        // body behind it
+        assert!(shader.contains("rayQueryInitialize(&rq, scene_tlas, RayDesc(before, 0xFFu, 0.0, under.t, origin, -flat));"));
         // both stretches of a lamp's ray, and nothing reads the caster's
-        // movement past it
-        let own = "on_own_body(hit.instance_custom_data, under.instance_custom_data)";
-        assert_eq!(shader.matches(own).count(), 2);
-        assert_eq!(
-            shader
-                .matches("var by = caster_shift(hit.instance_custom_data, origin + dir * hit.t);")
-                .count(),
-            2
-        );
-        assert_eq!(shader.matches("caster_shift(").count(), 2);
-        assert_eq!(shader.matches("*shift = max(*shift, by);").count(), 2);
+        // movement past the rule
+        let ruled = "*shift = max(*shift, shadow_shift(hit.instance_custom_data, origin, dir, hit.t, flat));";
+        assert_eq!(shader.matches(ruled).count(), 2);
+        assert_eq!(shader.matches("caster_shift(").count(), 1);
         // the switch's bit, apart from the other one of the same word
         assert!(shader.contains("if ((u32(params.tuning.w) & 16u) != 0u) {"));
     }

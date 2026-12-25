@@ -16820,7 +16820,7 @@ What the inventory must show with these scenarios:
   - `body`: a lamp's shadow that a body casts on itself (an avatar's
     rigged meshes and what it wears, one body: rt_shadows.rs `body_of`)
     keeps its history as a still shadow does, since what casts it and what
-    it falls on move together (rt_lights.wgsl `on_own_body`); then counted
+    it falls on move together (rt_lights.wgsl `shadow_shift`); then counted
     as one that moves by how far what casts it went, as before, whatever
     it falls on: under two lamps or more, a grain on an avatar that sways
     in an idle animation, on its skin, hair and clothes, the room around it
