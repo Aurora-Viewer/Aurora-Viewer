@@ -3203,7 +3203,6 @@ ui-options-script-errors-to-channel = Enviarlos también a un canal de chat
 ui-options-script-errors-to-channel-hint = Cada error de script se envía también al canal de abajo, con el formato «Objeto: error», para un script que escuche en él. Como máximo unos pocos por segundo.
 ui-options-script-errors-channel-hint = Cualquier canal, incluidos los negativos. El 0 es el chat público: todos los que estén cerca de usted los oyen.
 ui-options-compact-automated-chat = Compactar los mensajes automáticos
-ui-options-compact-automated-chat-hint = Los mensajes de objetos y scripts y los avisos del visor ocupan una fila pequeña con un icono. Solo los mensajes de personas conservan su tamaño, se cuentan como no leídos y activan los avisos por palabra clave, parpadeo y notificación del sistema.
 ui-options-compact-im-system-lines = Compactar también los avisos del sistema en Conversaciones
 ui-options-compact-im-system-lines-hint = Los avisos del visor en una conversación, como el inicio o fin de una llamada o el envío de una respuesta automática, ocupan la misma fila pequeña con su icono.
 ui-options-blocked-chat = Chat de residentes bloqueados
@@ -3657,17 +3656,7 @@ ui-options-toast-friends-seconds-hint = Tiempo durante el que las notificaciones
 ui-options-toast-friends-seconds-aurora = Para las notificaciones del Legacy Viewer (Preferencias › Aurora › Notificaciones): el centro de notificaciones de Aurora tiene su propia duración
 ui-options-toast-gap = Espacio entre notificaciones
 ui-options-toast-gap-hint = El espacio entre dos notificaciones apiladas y las tarjetas de notificación
-ui-options-friend-request-prompt = Ofertas de amistad en el centro de la pantalla
-ui-options-friend-request-prompt-hint = Una tarjeta grande con la imagen del residente en lugar de una notificación; «Más tarde» deja la oferta en la campana
-ui-friend-prompt-wants = quiere ser su amigo
-ui-friend-prompt-note = Podrán ver el estado en línea de cada uno.
 ui-friend-prompt-later = Más tarde
-ui-friend-prompt-later-hint = Dejar la oferta en la campana y responderla más tarde
-ui-friend-prompt-more =
-    { $count ->
-        [one] Hay otra oferta de amistad esperando
-       *[other] Hay { $count } ofertas de amistad más esperando
-    }
 ui-options-region-message-prompt = Mensajes de región en el centro de la pantalla
 ui-options-region-message-prompt-hint = Una tarjeta que se cierra con «Aceptar» en lugar de una notificación; el mensaje se sigue escribiendo en el chat local
 ui-region-message-prompt-sent = envió un mensaje a la región
@@ -4866,7 +4855,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Abrir í
 ui-profile-this-user-has-no-picks = Este usuario no tiene destacados
 ui-profile-this-user-has-no-classified-listings = Este usuario no tiene anuncios clasificados
 ui-inventory-controls-library = Biblioteca
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = La cámara puede ir más allá de la distancia de dibujo, bajo el suelo y más cerca de los objetos
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Tras un teleporte dentro de la región, la cámara vuelve detrás de su avatar. Si se desactiva, se queda donde está.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = La cámara sigue a su avatar con retardo: los valores altos la mueven de forma más suave y lenta (1 por defecto, 0 = ninguno)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = La cámara sigue al objeto enfocado cuando se mueve.
@@ -6427,7 +6415,6 @@ camera-preset-lens-tip = Distancia focal, apertura y enfoque, exposición, incli
 camera-preset-looks = Filtros
 camera-preset-looks-tip = Los filtros de la foto y su configuración
 camera-preset-light = Luz
-camera-preset-light-tip = El entorno que eligió (cielo, agua, ciclo del día, iluminación personal) y la hora del día
 camera-preset-save = Guardar la vista predefinida
 camera-preset-replace = Sustituir la vista predefinida
 camera-preset-delete = Eliminar la vista predefinida
@@ -7536,7 +7523,6 @@ login-photo-quality-off = Aurora se cerró inesperadamente la última vez mientr
 login-photo-quality-off-ok = Aceptar
 login-photo-quality-off-back-on = Volver a activar
 login-camera-limits-title = Límites de la cámara reactivados
-login-camera-limits = Como en el Legacy Viewer, la cámara vuelve a mantenerse dentro de la distancia de dibujo y se detiene ante paredes y objetos. Para volver a desactivarlo: Preferencias › Cámara › Comportamiento, «Cámara sin restricciones» y «Desactivar colisiones de la cámara».
 login-camera-limits-ok = Aceptar
 login-camera-limits-preferences = Preferencias de cámara
 common-teleport-2 = Teleportar
@@ -8372,7 +8358,6 @@ photo-vf-help-adjust = Ajustar sin apartar la vista
 photo-vf-help-wheel = Rueda
 photo-vf-help-wheel-text = El zoom de la cámara, como fuera del visor (Ctrl o Mayús solos conservan sus alturas de cámara)
 photo-vf-help-alt-shift-wheel = Alt + Mayús + rueda
-photo-vf-help-alt-shift-wheel-text = Apertura (f/1.4 a f/22)
 photo-vf-help-alt-wheel = Alt + rueda
 photo-vf-help-alt-wheel-text = El valor subrayado de la barra inferior (al principio, la distancia focal). Un clic en un valor lo subraya; arrastrarlo o usar la rueda sobre él lo cambia; la distancia pasa al enfoque manual
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + rueda
