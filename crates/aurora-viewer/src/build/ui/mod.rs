@@ -383,7 +383,7 @@ pub struct FloaterState {
     /// face's material id changes and its replacement loads (or is cleared):
     /// (material id when sent, material).
     pub legacy_pending: HashMap<(Uuid, u8), (Uuid, Option<crate::scene::legacy_mat::LegacyMaterial>)>,
-    /// The last request that sent it.
+    /// The requests that sent it, and what the region answered.
     pub(super) legacy_requests: HashMap<(Uuid, u8), material_wait::SentMaterials>,
     color_materials: material_wait::LoadedMaterials,
     /// What `take_back_preview` puts back.

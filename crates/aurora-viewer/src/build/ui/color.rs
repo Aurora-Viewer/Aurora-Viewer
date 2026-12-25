@@ -1375,6 +1375,41 @@ mod tests {
         }
     }
 
+    /// The answer to an edit names its material while a colour tried after it
+    /// waits: that material is known as the user's own, another one is not.
+    #[test]
+    fn an_answer_counts_while_a_specular_colour_is_tried_after_the_edit() {
+        for (id, own) in [(770, true), (760, false)] {
+            let (mut world, mut tool, prims, scene) = two_loaded_faces();
+            let edit = LegacyMaterial {
+                specular_exp: 90,
+                ..glossy(0)
+            };
+            tool.legacy_put(&world, vec![(prims[0], 0, Some(edit))]);
+            let tag = materials_put(&mut tool).0[0];
+            tool.color_event(&mut world, Event::Preview([1.0, 0.0, 0.0]));
+
+            let mut face = aurora_llsd::Llsd::new_map();
+            face.insert("Face", 0);
+            face.insert("ID", world.objects.get(prims[0]).unwrap().key.local_id as i32);
+            let named = Uuid::from_u128(770).as_bytes().to_vec();
+            face.insert("MaterialID", aurora_llsd::Llsd::Binary(named));
+            let zipped = crate::scene::legacy_mat::zip_llsd(&aurora_llsd::Llsd::Array(vec![face]));
+            let mut answer = aurora_llsd::Llsd::new_map();
+            answer.insert("Zipped", aurora_llsd::Llsd::Binary(zipped));
+            tool.on_cap_reply(&mut world, tag, Ok(answer));
+
+            give(&mut world, prims[0], id);
+            frame(&mut tool, &mut world, &scene);
+            tool.commit_color_edit();
+            let mut sent = materials_put(&mut tool).1;
+            sent.sort();
+            let red = [255, 0, 0];
+            let expected = if own { vec![(1, red), (90, red)] } else { Vec::new() };
+            assert_eq!(sent, expected, "material {id}");
+        }
+    }
+
     /// The new material of a colour sent just before is the user's own: the
     /// next colour does not wait for it.
     #[test]
