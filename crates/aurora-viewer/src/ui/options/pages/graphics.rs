@@ -691,6 +691,16 @@ fn frames_per_second(cx: &mut Cx) {
             tr!("ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing"),
             &field!(vsync),
         );
+        // (only where the driver has the slow path it leaves: elsewhere it
+        // would tear for nothing. Greyed with vsync, which wins)
+        cx.where_supported(cx.st.direct_present, |cx| {
+            cx.also_greyed(cx.s.vsync);
+            cx.experimental().wide().toggle(
+                tr!("ui-options-direct-present"),
+                tr!("ui-options-direct-present-tip"),
+                &field!(direct_present),
+            );
+        });
         cx.wide().toggle(
             tr!("ui-options-borderless-fullscreen"),
             tr!("ui-options-borderless-fullscreen-help"),
@@ -1495,6 +1505,26 @@ fn reflections_and_water(cx: &mut Cx) {
                 .changed()
             },
         );
+        cx.row(
+            tr!("ui-options-probe-refresh"),
+            tr!("ui-options-probe-refresh-help"),
+            &field!(probe_refresh),
+            |ui, s| {
+                ui.add(
+                    egui::Slider::new(
+                        &mut s.probe_refresh,
+                        crate::settings::PROBE_REFRESH_MIN..=crate::settings::PROBE_REFRESH_MAX,
+                    )
+                    .custom_parser(aurora_i18n::parse_number)
+                    // one unit: the settings keep every rate in range, and
+                    // egui rounds the value to the step whenever it draws
+                    .step_by(1.0)
+                    .suffix(tr!("ui-options-probe-refresh-suffix"))
+                    .trailing_fill(true),
+                )
+                .changed()
+            },
+        );
     });
     // Aurora's own water effects, experimental and off by default
     cx.group(tr!("ui-options-aurora-water"), |cx| {
@@ -2174,7 +2204,7 @@ fn depth_of_field(cx: &mut Cx) {
                 tr!("ui-options-dof-max-blur"),
                 tr!("ui-options-dof-max-blur-help"),
                 &field!(dof.max_coc),
-                |ui, s| plain_slider(ui, &mut s.dof.max_coc, 1.0..=64.0, " px", 0),
+                |ui, s| plain_slider(ui, &mut s.dof.max_coc, crate::dof::MAX_COC, " px", 0),
             );
             cx.row(
                 tr!("ui-options-dof-transition"),
@@ -2186,7 +2216,7 @@ fn depth_of_field(cx: &mut Cx) {
                 tr!("ui-options-dof-quality"),
                 tr!("ui-options-dof-quality-help"),
                 &field!(dof.quality),
-                |ui, s| plain_slider(ui, &mut s.dof.quality, 0.25..=1.0, "", 2),
+                |ui, s| plain_slider(ui, &mut s.dof.quality, crate::dof::QUALITY, "", 2),
             );
         });
     });

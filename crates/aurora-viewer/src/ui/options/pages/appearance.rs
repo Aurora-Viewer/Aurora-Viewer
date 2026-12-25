@@ -143,7 +143,8 @@ fn opacity(cx: &mut Cx) {
 }
 
 /// The accent, background and text of the interface, the rest following
-/// from them; greyed while high contrast, which has its own colours.
+/// from them, and the teal, picked apart; greyed while high contrast, which
+/// has its own colours.
 fn interface_colors(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
@@ -181,6 +182,14 @@ fn interface_colors(cx: &mut Cx) {
             shown.text,
             skin.ink,
         );
+        base_color(
+            cx,
+            tr!("ui-options-teal-color"),
+            tr!("ui-options-teal-color-help"),
+            &field!(interface_colors.teal),
+            shown.teal,
+            skin.teal,
+        );
         cx.link_as("appearance.interface_colors")
             .row(tr!("ui-options-all-interface-colors"), "", &Nothing, |ui, s| {
                 let reset = crate::ui::widgets::action_button_if(
@@ -205,6 +214,9 @@ fn interface_colors(cx: &mut Cx) {
             }
             if adjusted.accent {
                 cx.note(tr!("ui-options-interface-colors-accent-adjusted"));
+            }
+            if adjusted.teal {
+                cx.note(tr!("ui-options-interface-colors-teal-adjusted"));
             }
         }
     });

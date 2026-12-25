@@ -144,7 +144,9 @@ pub mod flags {
     /// Procedural Aurora portal surface; uses the ordinary sorted blend/glow.
     pub const PORTAL_EFFECT: u32 = 32768;
     /// Bit of flags[3], above texture animation: world and worn object
-    /// geometry, excluding HUDs and the system avatar's masked body.
+    /// geometry, excluding HUDs and the system avatar's masked body. The
+    /// shadow maps also tell a rigged mesh from that body by it
+    /// (object.wgsl `blend_casts`).
     pub const OBJECT_MASK_PICK: u32 = 1 << 30;
     /// Bit of flags[3], above the texture animation's 24 packed bits.
     /// World faces whose material permits Blend texture alpha only.
@@ -1397,6 +1399,18 @@ pub struct SnapshotSpec {
     /// the GPU and answers nothing; the main thread does not wait for it, and
     /// the faces share one set of render targets (equirect.rs).
     pub cube: Option<u8>,
+    /// The photo this frame is of, which its GPU time comes back with
+    /// ([`SnapshotTime`]); 0 where nobody asks.
+    pub id: u32,
+}
+
+/// The GPU time of a photo or capture frame (`RenderStats::gpu_snapshot`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnapshotTime {
+    /// `SnapshotSpec::id`.
+    pub id: u32,
+    pub size: (u32, u32),
+    pub ms: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2799,6 +2813,9 @@ pub struct FrameParams {
     pub fog: Option<FogLook>,
     /// Aurora Weather's debris (debris.rs); None: none, at no cost.
     pub debris: Option<DebrisLook>,
+    /// The light of gifts around who receives them (gift_light.rs), the
+    /// latest first; empty: none, at no cost.
+    pub gift_lights: Vec<crate::gift_light::GiftLight>,
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,
@@ -3085,8 +3102,8 @@ pub struct RenderStats {
     /// The window's image is kept, not presented: the compositor has not
     /// shown the last frame it was given (present_gate.rs, Wayland).
     pub unshown: bool,
-    /// Presentation mode the swapchain is configured with (present.rs);
-    /// None until the backend has answered a frame.
+    /// Presentation mode of the swapchain the window is shown by (present.rs
+    /// `presented`); None until the backend has answered a frame.
     pub present_mode: Option<wgpu::PresentMode>,
     /// The settings the frame was drawn with: the MSAA samples and SSR of
     /// the previous ones while the pipelines for new ones compile (#1746).
@@ -3097,6 +3114,10 @@ pub struct RenderStats {
     /// the same with them (`ShaderPaths::photo_waits`): what a photo waits
     /// for.
     pub photo_settings: Option<RenderSettings>,
+    /// The frame wanted the stochastic order and drew the sorted one, its
+    /// pipelines being made or waiting for others to compile first. False
+    /// again once they are there, or cannot be made.
+    pub order_pending: bool,
     /// Pipelines are being made on a worker for a change of the settings
     /// (the scene's set, the ray tracer's), and whether the driver compiles
     /// them or loads them from the viewer's cache: the interface says so.
@@ -3131,6 +3152,9 @@ pub struct RenderStats {
     /// the rounds a photo's traced passes run that the view's frame does
     /// not (the ray-traced lamps' shadows and indirect light).
     pub gpu_photo_ms: Option<f32>,
+    /// The last photo or capture frame measured, the same until the next
+    /// one: the crash report's photo rows.
+    pub gpu_snapshot: Option<SnapshotTime>,
     /// Video memory the render targets that follow the image's size take
     /// for each of its pixels, with the MSAA samples, the effects and the
     /// TAA history of the current settings: measured with wgpu's counters

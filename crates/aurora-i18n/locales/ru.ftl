@@ -3738,19 +3738,7 @@ ui-options-toast-friends-seconds-hint = Сколько времени показ
 ui-options-toast-friends-seconds-aurora = Для классических уведомлений («Настройки → Aurora → Уведомления»). Центр уведомлений Aurora использует собственное время показа.
 ui-options-toast-gap = Интервал между всплывающими уведомлениями
 ui-options-toast-gap-hint = Расстояние между соседними уведомлениями и карточками по вертикали.
-ui-options-friend-request-prompt = Предложения дружбы в центре экрана
-ui-options-friend-request-prompt-hint = Показывает большую карточку с портретом жителя. Кнопка «Позже» оставляет предложение в центре уведомлений.
-ui-friend-prompt-wants = предлагает вам дружбу
-ui-friend-prompt-note = Вы сможете видеть, в сети ли каждый из вас.
 ui-friend-prompt-later = Позже
-ui-friend-prompt-later-hint = Оставить предложение в центре уведомлений и ответить позже
-ui-friend-prompt-more =
-    { $count ->
-        [one] Ещё { $count } предложение дружбы ждёт ответа
-        [few] Ещё { $count } предложения дружбы ждут ответа
-        [many] Ещё { $count } предложений дружбы ждут ответа
-       *[other] Другие предложения дружбы: { $count }
-    }
 ui-options-region-message-prompt = Сообщения региона в центре экрана
 ui-options-region-message-prompt-hint = Показывает карточку с кнопкой «ОК». Сообщение также остаётся в общем чате.
 ui-region-message-prompt-sent = отправил сообщение региону
@@ -4971,7 +4959,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Откр
 ui-profile-this-user-has-no-picks = У жителя нет подборок
 ui-profile-this-user-has-no-classified-listings = У жителя нет объявлений
 ui-inventory-controls-library = Библиотека
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = Камеру можно перемещать за пределы дальности отрисовки, под землю и ближе к объектам
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = После телепорта в пределах региона камера возвращается за спину аватара. Если выключено, она остаётся на месте.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = Камера следует за аватаром с отставанием. Чем выше значение, тем плавнее и медленнее движение (1 по умолчанию, 0 — без отставания).
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = Камера следует за движущимся объектом, на который наведена
@@ -6569,7 +6556,6 @@ camera-preset-lens-tip = Фокусное расстояние, диафрагм
 camera-preset-looks = Фильтры
 camera-preset-looks-tip = Фотофильтры и их настройки
 camera-preset-light = Освещение
-camera-preset-light-tip = Выбранная окружающая среда (небо, вода, суточный цикл, личное освещение) и время суток
 camera-preset-save = Сохранить профиль
 camera-preset-replace = Заменить профиль
 camera-preset-delete = Удалить профиль
@@ -6819,13 +6805,6 @@ appearance-xml-export-failed = Не удалось сохранить файл �
 appearance-xml-export-refused = Для экспорта нужно право изменения предмета.
 appearance-xml-export-mine = Экспортировать мою внешность в XML…
 appearance-xml-saved = Внешность сохранена в { $file }.
-appearance-xml-left-out =
-    { $count ->
-        [one] Пропущен { $count } надетый предмет. Для экспорта нужно право изменения.
-        [few] Пропущены { $count } надетых предмета. Для экспорта нужно право изменения.
-        [many] Пропущено { $count } надетых предметов. Для экспорта нужно право изменения.
-       *[other] Пропущено надетых предметов: { $count }. Для экспорта нужно право изменения.
-    }
 common-unmute = Включить звук
 ui-options-restore-default-shortcuts = Восстановить стандартные сочетания клавиш
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Восстановить локальную среду (выбранное небо, воду и суточный цикл) при следующем входе
@@ -7700,7 +7679,6 @@ login-photo-quality-off = В прошлый раз Aurora неожиданно �
 login-photo-quality-off-ok = ОК
 login-photo-quality-off-back-on = Включить снова
 login-camera-limits-title = Ограничения камеры восстановлены
-login-camera-limits = Как в классическом вьюере, камера снова остаётся в пределах дальности прорисовки и останавливается перед стенами и объектами. Чтобы снять ограничения, откройте «Настройки → Камера → Поведение» и включите «Камера без ограничений» и «Отключить столкновения камеры».
 login-camera-limits-ok = ОК
 login-camera-limits-preferences = Настройки камеры
 common-teleport-2 = Телепортироваться
@@ -8060,7 +8038,6 @@ photo-section-resolution = Разрешение
 photo-section-destination = Куда сохранить
 photo-section-in-image = В кадре
 photo-section-camera = Камера
-photo-section-file = Файл и папка
 photo-aspect-window = По окну
 photo-resolution-window = По окну
 photo-resolution-custom = Своё
@@ -8543,7 +8520,6 @@ photo-vf-help-adjust = Настройка без отрыва от кадра
 photo-vf-help-wheel = Колёсико
 photo-vf-help-wheel-text = Масштаб камеры, как вне видоискателя. Ctrl или Shift по отдельности по-прежнему меняют высоту камеры.
 photo-vf-help-alt-shift-wheel = Alt+Shift+колёсико
-photo-vf-help-alt-shift-wheel-text = Диафрагма (от f/1,4 до f/22)
 photo-vf-help-alt-wheel = Alt+колёсико
 photo-vf-help-alt-wheel-text = Меняет подчёркнутое значение на нижней панели (сначала фокусное расстояние). Щёлкните, чтобы подчеркнуть значение. Перетащите или прокрутите колёсико над ним, чтобы изменить. Настройка расстояния включает ручной фокус.
 photo-vf-help-alt-ctrl-wheel = Alt+Ctrl+колёсико

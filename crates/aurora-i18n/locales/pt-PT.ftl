@@ -3659,17 +3659,7 @@ ui-options-toast-friends-seconds-hint = Durante quanto tempo as notificações p
 ui-options-toast-friends-seconds-aurora = Para as notificações pop-up do Legacy Viewer (Preferências › Aurora › Notificações): o centro de notificações do Aurora mantém a sua própria duração
 ui-options-toast-gap = Espaço entre notificações pop-up
 ui-options-toast-gap-hint = O espaço entre duas notificações pop-up empilhadas e os cartões de notificação
-ui-options-friend-request-prompt = Ofertas de amizade no meio do ecrã
-ui-options-friend-request-prompt-hint = Um cartão grande com a imagem do residente em vez de uma notificação pop-up; Mais tarde deixa a oferta sob o sino
-ui-friend-prompt-wants = quer ser seu amigo
-ui-friend-prompt-note = Poderão ver o estado online um do outro.
 ui-friend-prompt-later = Mais tarde
-ui-friend-prompt-later-hint = Manter a oferta sob o sino e responder mais tarde
-ui-friend-prompt-more =
-    { $count ->
-        [one] Está à espera mais uma oferta de amizade
-       *[other] Estão à espera mais { $count } ofertas de amizade
-    }
 ui-options-region-message-prompt = Mensagens de região no meio do ecrã
 ui-options-region-message-prompt-hint = Um cartão que fecha com OK em vez de uma notificação pop-up; a mensagem continua a ser escrita no chat local
 ui-region-message-prompt-sent = enviou uma mensagem à região
@@ -4868,7 +4858,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Ainda n�
 ui-profile-this-user-has-no-picks = Este utilizador não tem destaques
 ui-profile-this-user-has-no-classified-listings = Este utilizador não tem anúncios classificados
 ui-inventory-controls-library = Biblioteca
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = A câmara pode mover-se para lá da distância de visão, abaixo do solo e mais perto dos objetos
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Após um teleporte dentro da região, a câmara volta para trás do seu avatar. Desativado, fica onde está.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = A câmara segue o seu avatar com atraso: valores mais altos movem-na de forma mais suave e lenta (1 por predefinição, 0 = nenhum)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = A câmara segue o objeto em que está focada quando ele se move
@@ -6427,7 +6416,6 @@ camera-preset-lens-tip = Distância focal, abertura e foco, exposição, inclina
 camera-preset-looks = Filtros
 camera-preset-looks-tip = Os filtros da fotografia e as respetivas definições
 camera-preset-light = Luz
-camera-preset-light-tip = O ambiente que escolheu (céu, água, ciclo diurno, iluminação pessoal) e a hora do dia
 camera-preset-save = Guardar a predefinição
 camera-preset-replace = Substituir a predefinição
 camera-preset-delete = Eliminar a predefinição
@@ -6665,10 +6653,6 @@ appearance-xml-export-failed = Não foi possível guardar o ficheiro de aparênc
 appearance-xml-export-refused = A exportação requer direitos de modificação sobre este item.
 appearance-xml-export-mine = Exportar o XML da minha aparência…
 appearance-xml-saved = Aparência guardada em { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 item vestido foi deixado de fora: a exportação requer direitos de modificação sobre ele.
-   *[other] { $count } itens vestidos foram deixados de fora: a exportação requer direitos de modificação sobre eles.
-    }
 common-unmute = Reativar o som
 ui-options-restore-default-shortcuts = Restaurar os atalhos predefinidos
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Restaurar o ambiente local (céu, água e ciclo diurno selecionados) no próximo início de sessão
@@ -7532,7 +7516,6 @@ login-photo-quality-off = O Aurora fechou inesperadamente da última vez, quando
 login-photo-quality-off-ok = OK
 login-photo-quality-off-back-on = Voltar a ativar
 login-camera-limits-title = Os limites da câmara estão de novo ativos
-login-camera-limits = Como no Legacy Viewer, a câmara volta a ficar dentro da distância de visão e para diante das paredes e dos objetos. Para voltar a desativar isto: Preferências › Câmara › Comportamento, «Câmara sem restrições» e «Desativar as colisões da câmara».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Preferências da câmara
 common-teleport-2 = Teleporte
@@ -7890,7 +7873,6 @@ photo-section-resolution = Resolução
 photo-section-destination = Destino
 photo-section-in-image = Na imagem
 photo-section-camera = Câmara
-photo-section-file = Ficheiro e pasta
 photo-aspect-window = Janela
 photo-resolution-window = Janela
 photo-resolution-custom = Personalizado
@@ -8369,7 +8351,6 @@ photo-vf-help-adjust = Ajuste sem desviar o olhar
 photo-vf-help-wheel = Roda
 photo-vf-help-wheel-text = O zoom da câmara, como fora do visor (Ctrl ou Shift sozinhos mantêm as suas alturas de câmara)
 photo-vf-help-alt-shift-wheel = Alt + Shift + roda
-photo-vf-help-alt-shift-wheel-text = Abertura (f/1,4 a f/22)
 photo-vf-help-alt-wheel = Alt + roda
 photo-vf-help-alt-wheel-text = O valor sublinhado da barra inferior (de início, a distância focal). Um clique num valor sublinha-o, arrastá-lo ou usar a roda sobre ele altera-o; a distância passa para focagem manual
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + roda
