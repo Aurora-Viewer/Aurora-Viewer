@@ -579,6 +579,7 @@ fn sweep_temporary(dir: &Path, now: SystemTime) -> u64 {
         if meta.is_dir() {
             freed += sweep_temporary(&entry.path(), now);
         } else if crate::atomic_file::is_temporary(&entry.file_name())
+            && !crate::atomic_file::is_own_temporary(&entry.file_name())
             && meta
                 .modified()
                 .is_ok_and(|written| now.duration_since(written).is_ok_and(|age| age > TEMPORARY_FOR))
@@ -829,13 +830,15 @@ mod tests {
         let root = std::env::temp_dir().join(format!("aurora-sweep-{}", uuid::Uuid::new_v4()));
         let sub = root.join("a");
         std::fs::create_dir_all(&sub).unwrap();
-        let left = sub.join(format!(".aurora-1-{}.tmp", uuid::Uuid::new_v4()));
-        for path in [&left, &sub.join("texture"), &sub.join("other.tmp")] {
+        let of = |pid: u32| sub.join(format!(".aurora-{pid}-{}.tmp", uuid::Uuid::new_v4()));
+        let (left, own) = (of(1), of(std::process::id()));
+        for path in [&left, &own, &sub.join("texture"), &sub.join("other.tmp")] {
             std::fs::write(path, [1; 10]).unwrap();
         }
         let now = SystemTime::now();
         assert_eq!(sweep_temporary(&root, now), 0, "written a moment ago");
         assert_eq!(sweep_temporary(&root, now + TEMPORARY_FOR * 2), 10);
+        assert!(own.exists(), "a write of this viewer");
         assert!(!left.exists() && sub.join("texture").exists() && sub.join("other.tmp").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }

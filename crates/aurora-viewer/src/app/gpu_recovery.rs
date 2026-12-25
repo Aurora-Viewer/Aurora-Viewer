@@ -545,7 +545,10 @@ impl App {
         let kept = self.settings.window_x.zip(self.settings.window_y);
         let plan = WindowPlan {
             size: if minimized {
-                winit::dpi::LogicalSize::new(self.settings.window_width.max(800), self.settings.window_height.max(600)).into()
+                // (AURORA_WINDOW_SIZE is this run's size, never kept)
+                let (width, height) =
+                    forced_window_size().unwrap_or((self.settings.window_width.max(800), self.settings.window_height.max(600)));
+                winit::dpi::LogicalSize::new(width, height).into()
             } else {
                 old.window.inner_size().into()
             },

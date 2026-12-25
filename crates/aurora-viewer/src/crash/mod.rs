@@ -1203,7 +1203,8 @@ fn prune_shown(root: &Path, now: SystemTime) {
             let dir = entry.path();
             // (of the entry itself: a link is never followed)
             let meta = entry.metadata().ok().filter(std::fs::Metadata::is_dir)?;
-            let seen = dir.join("acknowledged").exists() || dir.join("recovery-attempted").exists();
+            // (a recovery alone is not enough: its window may have failed)
+            let seen = dir.join("acknowledged").exists();
             seen.then_some((dir, meta.modified().ok()?))
         })
         .collect();
@@ -2041,6 +2042,7 @@ mod tests {
             .map(|_| test_session(&root, std::process::id(), 1, &["failed", "acknowledged"]))
             .collect();
         let fresh = test_session(&root, std::process::id(), 1, &["failed"]);
+        let tried = test_session(&root, std::process::id(), 1, &["failed", "recovery-attempted"]);
         let left = || shown.iter().filter(|dir| dir.exists()).count();
         let now = SystemTime::now();
         prune_shown(&root, now);
@@ -2057,7 +2059,7 @@ mod tests {
         drop(locks);
         prune_shown(&root, now + KEEP_FOR * 2);
         assert_eq!(left(), KEEP_NEWEST);
-        assert!(fresh.exists(), "never shown");
+        assert!(fresh.exists() && tried.exists(), "never shown");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
