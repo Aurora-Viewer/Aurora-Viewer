@@ -184,8 +184,9 @@ pub struct PeriodSample {
     pub missing_roots: Option<usize>,
     pub sync_wait: usize,
     pub visible: usize,
-    /// The mesh files in memory, and those of them that nothing uses.
-    pub mesh_files: crate::scene::meshes::HeldBytes,
+    /// The mesh files in memory, and those of them that nothing uses, as
+    /// they were last counted.
+    pub mesh_files: Option<crate::scene::meshes::HeldBytes>,
     pub gpu: GpuMemory,
     pub process: Option<ProcessMemory>,
     /// Texture disk cache since the start: JPEG 2000 reads found, missed,
@@ -664,13 +665,16 @@ fn memory_line(s: &PeriodSample, before: &Before, secs: f32) -> String {
         ),
         None => "process -".to_string(),
     };
-    let _ = write!(
-        out,
-        " | mesh_files={} mesh_files_mb={:.0} unused_mb={:.0}",
-        s.mesh_files.meshes,
-        mb(s.mesh_files.bytes as u64),
-        mb(s.mesh_files.unused as u64)
-    );
+    let _ = match s.mesh_files {
+        Some(held) => write!(
+            out,
+            " | mesh_files={} mesh_files_mb={:.0} unused_mb={:.0}",
+            held.meshes,
+            mb(held.bytes as u64),
+            mb(held.unused as u64)
+        ),
+        None => write!(out, " | mesh_files=-"),
+    };
     let g = &s.gpu;
     match g.video {
         Some(v) => {
@@ -850,11 +854,11 @@ mod tests {
                 private: 2560 << 20,
                 page_faults: 5000,
             }),
-            mesh_files: crate::scene::meshes::HeldBytes {
+            mesh_files: Some(crate::scene::meshes::HeldBytes {
                 meshes: 4000,
                 bytes: 600 << 20,
                 unused: 200 << 20,
-            },
+            }),
             gpu: GpuMemory {
                 video: Some(aurora_render::vram::VideoMemory {
                     budget: 7000 << 20,
@@ -885,7 +889,7 @@ mod tests {
         );
         assert_eq!(
             memory_line(&PeriodSample::default(), &Before::default(), 10.0),
-            "process - | mesh_files=0 mesh_files_mb=0 unused_mb=0 | gpu budget=- | textures=0 texture_mb=0 pages=0 pages_mb=0 texture_target_mb=0 pressure=0 | geometry_mb=0 geometry_used_mb=0"
+            "process - | mesh_files=- | gpu budget=- | textures=0 texture_mb=0 pages=0 pages_mb=0 texture_target_mb=0 pressure=0 | geometry_mb=0 geometry_used_mb=0"
         );
     }
 }

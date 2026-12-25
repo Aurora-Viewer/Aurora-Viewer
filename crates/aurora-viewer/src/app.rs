@@ -19110,14 +19110,9 @@ impl App {
             skeletons_rebuilt: if in_world { st.skeletons_rebuilt } else { 0 },
         };
         let (scene, render, net) = (&self.scene, &self.last_render, &self.net);
+        let mut summed_up = false;
         self.deep_profile.end_frame(frame, || {
-            let device = renderer.device.clone();
-            // (a list of every texture and buffer: not in the frame)
-            let _ = std::thread::Builder::new().name("aurora-memory-report".into()).spawn(move || {
-                if let Some(largest) = aurora_render::vram::largest(&device, 16) {
-                    log::info!("memory largest: {largest}");
-                }
-            });
+            summed_up = true;
             let tex = &scene.textures.stats;
             let geometry_used = render.vertex_used
                 * (std::mem::size_of::<aurora_render::Vertex>() + std::mem::size_of::<aurora_render::SkinVertex>()) as u64
@@ -19129,7 +19124,7 @@ impl App {
                 missing_roots: self.worn_complete.missing_roots,
                 sync_wait: st.sync_backlog,
                 visible: st.visible_objects,
-                mesh_files: scene.meshes.held_bytes(),
+                mesh_files: scene.meshes.held_counted(),
                 gpu: crate::deep_profile::GpuMemory {
                     video: renderer.video_memory.read(&renderer.device),
                     textures: render.textures,
@@ -19147,6 +19142,15 @@ impl App {
                 http_queued: net.stats.http_queued.load(std::sync::atomic::Ordering::Relaxed),
             }
         });
+        if summed_up {
+            let device = renderer.device.clone();
+            // (a list of every texture and buffer: not in the frame)
+            let _ = std::thread::Builder::new().name("aurora-memory-report".into()).spawn(move || {
+                if let Some(largest) = aurora_render::vram::largest(&device, 16) {
+                    log::info!("memory largest: {largest}");
+                }
+            });
+        }
     }
 
     /// The rewrites a typed line takes before it is sent (AutoCloseOOC,
@@ -30191,7 +30195,9 @@ impl ApplicationHandler for App {
             // Hidden windows may receive no RedrawRequested event. Keep
             // producing frames until a real presentation makes it visible,
             // including when the render thread returns the previous frame.
+            self.between.turn("loop_calls");
             self.frame(event_loop);
+            self.between.turn("loop_end");
             if let Some(g) = &mut self.gfx
                 && !g.shown
             {

@@ -20116,6 +20116,8 @@ What the inventory must show with these scenarios:
   in three, named `xmode=old` at the end of the `perf summary` line
   (`xmode=new` for the others): read `ft=` and `off_cpu:` per mode, on a
   machine that is busy with something else (a build, another viewer).
+  `alt` moves the frame's threads alone: the workers and the voice's threads
+  keep the priority they started with, and are compared in two launches.
   Windows only: on Linux the frame's threads are not raised, and both
   modes are the same (the background jobs still run 10 nice values above
   the viewer's).
@@ -20128,8 +20130,10 @@ What the inventory must show with these scenarios:
   everywhere. `AURORA_FRAME_PRIORITY=normal` puts them below normal. Compare
   the loading time of `AURORA_DEMO_STREAM` or of an arrival, and `ft=` of
   `perf summary`, while the PC does something else as well, and listen to the
-  voice meanwhile (its threads are one step above). What nobody waits for
-  (saves, cache writes) is below normal either way.
+  voice meanwhile (its threads are one step above). The threads that only save
+  and write are below normal either way; what the workers write themselves (the
+  textures' cache, a mesh for which its own thread has no room left) is written
+  at their priority.
 - **`AURORA_FRAME_CORES=off|on|alt`**: by default, on a hybrid processor
   (performance and efficiency cores) of at least six cores, the background
   pools (`aurora-jobs-*` and pnj2k's shared pool, `aurora-j2k-*`) keep off
@@ -21084,7 +21088,8 @@ tens of thousands of objects), the threads listed by a thread of their own.
 - `memory summary` (MB): the process's `working_set`, its `peak`, its
   `private` committed memory and its page faults per second; the files of
   meshes in memory (`mesh_files`, `mesh_files_mb`, and `unused_mb`, those
-  that nothing uses any more); the GPU:
+  that nothing uses any more) as they were last counted, 2,048 meshes every
+  two seconds, `-` before the first count; the GPU:
   `budget` the system grants the process, `usage` what the driver counts,
   `allocated` its live textures and buffers (VK_EXT_memory_budget, `-`
   without it), `other` what `allocated` holds beyond the texture pages and

@@ -17,7 +17,7 @@
 //! packet, workers without a loop), so they take nothing from the others
 //! then. The workers that make textures and meshes are behind them: level with
 //! the other programs where there are only a few, below normal elsewhere, as
-//! saves and writes always are (scene/jobs.rs).
+//! the threads that only save and write always are (scene/jobs.rs).
 //!
 //! The wanted priority is global; each thread applies it to itself at its
 //! next turn ([`apply`]), so it can change while the viewer runs

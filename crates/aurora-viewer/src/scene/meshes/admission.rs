@@ -17,7 +17,8 @@ use std::cmp::Reverse;
 #[derive(Default)]
 pub(super) struct Depth {
     limit: usize,
-    /// Under way once the last frame had started its own.
+    /// Under way once the last frame had started its own, and all that has
+    /// started since.
     started: usize,
 }
 
@@ -42,6 +43,12 @@ impl Depth {
     /// The frame has started its own: so many are under way.
     pub(super) fn started(&mut self, meshes: usize) {
         self.started = meshes;
+    }
+
+    /// So many more start before the next one counts what ended: the replies
+    /// of the network, the levels that were held back.
+    pub(super) fn also_started(&mut self, meshes: usize) {
+        self.started += meshes;
     }
 }
 
@@ -180,8 +187,15 @@ mod tests {
     /// Frames of so many ms, on workers that take one ms for a mesh: how many
     /// they build in each, and how many were under way at most.
     fn arrival(depth: &mut Depth, workers: usize, ms: usize, frames: usize) -> (usize, usize) {
+        download(depth, workers, ms, frames, 0)
+    }
+
+    /// The same, where each frame first hands them so many replies.
+    fn download(depth: &mut Depth, workers: usize, ms: usize, frames: usize, replies: usize) -> (usize, usize) {
         let (mut under_way, mut built, mut most) = (depth.started, 0, 0);
         for _ in 0..frames {
+            under_way += replies;
+            depth.also_started(replies);
             under_way += depth.room(workers, under_way, under_way);
             depth.started(under_way);
             most = most.max(under_way);
@@ -212,6 +226,19 @@ mod tests {
         // a frame of a second, or a scene that places nothing: still bounded
         assert!(arrival(&mut Depth::default(), 2, 1000, 20).1 <= 256);
         assert_eq!(arrival(&mut Depth::default(), 2, 0, 20), (0, 32));
+    }
+
+    #[test]
+    fn the_replies_of_the_network_do_not_hide_what_ended() {
+        // (counted by what is left alone, 40 replies a frame kept the workers
+        // at those 40 out of the 120 they have the time for)
+        for replies in [10, 40, 100] {
+            let (built, most) = download(&mut Depth::default(), 2, 60, 40, replies);
+            assert_eq!(built, 120, "{replies} replies");
+            assert!(most <= 240, "{replies} replies: {most}");
+        }
+        // more than they can do: nothing else is added to them
+        assert_eq!(download(&mut Depth::default(), 2, 60, 2, 300), (120, 480));
     }
 
     #[test]

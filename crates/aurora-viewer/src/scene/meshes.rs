@@ -1283,6 +1283,7 @@ impl MeshStreamer {
                 (&self.tangents, &mut self.first_builds, &mut self.builds),
             );
             self.paced += self.builds - before;
+            self.admission.depth.also_started(self.builds - before);
             if started == slots {
                 break;
             }
@@ -2202,6 +2203,7 @@ impl MeshStreamer {
                         jobs: jobs.clone(),
                     });
                 self.parsing += usize::from(!extra);
+                self.admission.depth.also_started(usize::from(!extra));
                 jobs.spawn_or(
                     move || {
                         let timer = crate::deep_profile::timer();
@@ -2496,6 +2498,7 @@ impl MeshStreamer {
             e.external &= !(1 << 3);
             self.first_builds += 1;
             self.builds += 1;
+            self.admission.depth.also_started(1);
         }
         Self::attend(&mut self.todo, id, e);
         true
