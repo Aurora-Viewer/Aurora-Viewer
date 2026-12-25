@@ -906,6 +906,14 @@ pub fn panel(
     actions
 }
 
+/// The user puts the torn-off Contacts window back into Conversations:
+/// torn off again, it opens inside the viewer's window
+/// (`widgets::closed_by_user`).
+pub fn dock_back(ctx: &egui::Context, settings: &mut ContactsSettings) {
+    settings.torn_off = false;
+    widgets::closed_by_user(ctx, "contacts");
+}
+
 /// The torn-off Contacts window (floater_fs_contacts.xml, 396 × 390); its
 /// title bar button docks it back into Conversations. It shows what the
 /// docked tab shows (#961): People's friends tab in Aurora's look
@@ -1957,10 +1965,12 @@ pub(crate) fn set_label(choice: &str) -> String {
     }
 }
 
-fn sets_tab(
+/// The contact sets panel (FSPanelContactSets): the third tab of the contacts,
+/// and the last one of People in its Legacy look (`people.rs`).
+pub(super) fn sets_tab(
     ui: &mut egui::Ui,
     p: &Palette,
-    world: &mut World,
+    world: &World,
     st: &mut ContactsUi,
     settings: &ContactsSettings,
     pics: &Pics,
@@ -1998,12 +2008,18 @@ fn sets_tab(
     let rows: Vec<(Uuid, String, bool, Option<Color32>)> = members
         .iter()
         .map(|id| {
-            let color = world.contact_sets.friend_color(id, |x| social.is_friend(x)).map(color32);
+            // none for a resident whose name RLVa hides
+            // (LGGContactSets::hasFriendColorThatShouldShow)
+            let color = world
+                .rlva_can_name(*id)
+                .then(|| world.contact_sets.friend_color(id, |x| social.is_friend(x)))
+                .flatten()
+                .map(color32);
             (*id, name_of(id), online(id), color)
         })
         .collect();
     for (id, ..) in &rows {
-        world.social.want_name(*id);
+        social.avatar_names.want(id);
     }
     st.set_sel.retain(|id| members.contains(id));
     let order = members.clone();
@@ -2184,7 +2200,7 @@ fn sets_tab(
 fn set_buttons(
     ui: &mut egui::Ui,
     p: &Palette,
-    world: &mut World,
+    world: &World,
     st: &mut ContactsUi,
     choice: &str,
     set_names: &[String],
@@ -2212,8 +2228,12 @@ fn set_buttons(
         }
         for to in others {
             if menu::item(ui, p, "users-group", to) {
-                let social = &world.social;
-                world.contact_sets.move_to_set(&sel, choice, to, |id| social.is_friend(id));
+                let edit = SetEdit::Move {
+                    from: choice.to_owned(),
+                    to: to.clone(),
+                    ids: sel.clone(),
+                };
+                context::request(ui.ctx(), CtxAction::ContactSet(edit));
             }
         }
     });
@@ -2285,8 +2305,7 @@ fn set_buttons(
         aurora_i18n::tr!("ui-contacts-remove-this-resident-s-nickname"),
         has_sel && any_alias,
     ) {
-        let social = &world.social;
-        world.contact_sets.clear_pseudonym(&sel, |id| social.is_friend(id));
+        context::request(ui.ctx(), CtxAction::ContactSet(SetEdit::ClearNickname(sel.clone())));
     }
     let any_dn_removed = sel.iter().any(|id| world.contact_sets.has_display_name_removed(id));
     if side_button(
@@ -2296,8 +2315,7 @@ fn set_buttons(
         aurora_i18n::tr!("ui-contacts-remove-this-resident-s-display-name"),
         has_sel && !any_dn_removed,
     ) {
-        let social = &world.social;
-        world.contact_sets.remove_display_name(&sel, |id| social.is_friend(id));
+        context::request(ui.ctx(), CtxAction::ContactSet(SetEdit::RemoveDisplayName(sel.clone())));
     }
 }
 
