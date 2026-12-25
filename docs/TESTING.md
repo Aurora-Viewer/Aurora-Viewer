@@ -1428,6 +1428,7 @@ when unfocused") is ignored during a screenshot.
 |---|---|
 | `AURORA_DEMO_CAM="yaw,pitch,dist"` | Places the camera around the avatar |
 | `AURORA_DEMO_CAMERA=<scenario>` | Camera scenario (see Details), including `head-follow`, `pelvis-follow` and `hand-follow` |
+| `AURORA_SPEED_FOV=<degrees>` | "Widen the view with speed" (Preferences › Camera) at that strength for this launch, 0 to 25, with a log line a second (see Details) |
 | `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` | With `AURORA_DEMO_DIRECTOR`, the Director's motion blur on at that shutter angle (1 to 720), its render with a true shutter (see Details) |
 | `AURORA_DEMO_DIRECTOR=1\|play\|lock\|green\|record\|record-alpha\|orbit\|capture\|anim\|montage\|titles\|render` | The Director open on a track of four keyframes around the avatar, that track playing, the view locked on the avatar's neck, the avatar alone on a green screen, a second of the track recorded, the track replaced by an orbit shot round the avatar, a path flown by hand made keyframes, keyframes with an animation, a lens and a time of day, a montage of two shots, fades and titles played, or a second rendered as PNG images (see Details) |
 | `AURORA_DEMO_DIRECTOR_FILM=<file>` | The Director's recording writes its raw frames to that file, with no encoder (see Details) |
@@ -1476,6 +1477,17 @@ when unfocused") is ignored during a screenshot.
 
 ### Details
 
+- **`AURORA_SPEED_FOV=<degrees>`**: overrides the saved strength of
+  "Widen the view with speed" for this launch only (any mode, demo or
+  grid). Once a second the log says `speed fov: <speed> m/s, widened <x>°
+  (goal <y>°, allowed <bool>)`. Walking and running stay at 0°; flying
+  (`AURORA_DEMO_STAND_FLY=fly` with `AURORA_DEMO_KEY=up`) opens the view by
+  about three quarters of the strength on the grid (16 m/s; the demo's
+  flight, about 10 m/s, by a third), a vehicle at 25 m/s or more by all of it. `allowed` is
+  false in mouselook (unless "In mouselook too" is on), in VR, the flycam,
+  the photo window's free camera, the Director's track, build mode, the
+  mouselook zoom and while the camera is on something else than the
+  avatar.
 - **`AURORA_DEMO_AVATAR_ALIGN=nearest|full|mini`**: every turn logs
   `avatar align: bearing <before>° -> <after>°` (bearings from north,
   clockwise); the steps come after the loading fade. `nearest`: the avatar

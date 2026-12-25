@@ -13724,7 +13724,14 @@ impl App {
         } else {
             aspect
         };
-        let mut cull = CullView::new(vp, render_eye, lod_height as f32, render_fov).with_texture_camera(
+        // LODs and texture sizes from the steady angle (camera/speed_fov.rs),
+        // the projection from the widened one
+        let lod_fov = if studio_view.is_some() && self.studio_photo_session.is_none() {
+            render_fov
+        } else {
+            self.camera.steady_fov()
+        };
+        let mut cull = CullView::new(vp, render_eye, lod_height as f32, lod_fov).with_texture_camera(
             studio_view.map_or_else(|| self.camera.forward(), |v| (v.target - v.eye).normalize()),
             texture_aspect,
             camera_fast,
@@ -13782,7 +13789,7 @@ impl App {
             self.scene.body_physics = crate::scene::body_physics::Config {
                 enabled: self.settings.avatar_physics,
                 detail: self.settings.avatar_physics_detail,
-                pixel_angle: lod_height as f32 / self.camera.fov_y.max(1e-3),
+                pixel_angle: lod_height as f32 / self.camera.steady_fov().max(1e-3),
             };
             self.scene.lod_factor = self.settings.lod_factor;
             self.scene.set_pbr_enabled(&mut self.world, self.settings.pbr_enabled);
@@ -13802,7 +13809,8 @@ impl App {
             }
             // reflection lists: planar reflections and reflection probe captures
             self.scene.reflections = self.settings.water_reflections > 0 || self.settings.mirrors > 0 || in_world;
-            self.scene.fov_y = self.camera.fov_y;
+            // the steady angle: a speed's widening does not lower the LODs
+            self.scene.fov_y = self.camera.steady_fov();
             self.scene.agent_idx = self.world.objects.index_of_uuid(&self.world.agent_id);
             if self.demo
                 && let Some(alpha) = crate::demo::animesh_alpha_step(self.frame_count)
@@ -14214,9 +14222,10 @@ impl App {
                 self.net.send(NetCommand::ForceAgentUpdate);
             }
             // every change of the viewing angle goes to the simulator, as
-            // LLViewerCamera::setView (the end of a zoom's easing excepted)
-            if self.studio_photo_session.is_none() && (self.camera.fov_y - self.sent_fov).abs() > FOV_SEND_EPSILON {
-                self.sent_fov = self.camera.fov_y;
+            // LLViewerCamera::setView (the end of a zoom's easing excepted);
+            // the speed widening is the picture's alone and is not sent
+            if self.studio_photo_session.is_none() && (self.camera.steady_fov() - self.sent_fov).abs() > FOV_SEND_EPSILON {
+                self.sent_fov = self.camera.steady_fov();
                 self.net.send(NetCommand::SetFov(self.sent_fov));
             }
             if camera_changed && (studio_view.is_none() || self.studio_photo_session.is_some()) {
@@ -14234,7 +14243,9 @@ impl App {
                 // and the selection outlines off the edited object).
                 render_eye = self.camera.position;
                 render_fov = self.camera.fov_y;
-                cull = CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y).with_texture_camera(
+                // LODs and texture sizes from the steady angle (speed_fov.rs);
+                // the planes from the projection, the widening included
+                cull = CullView::new(vp, self.camera.position, lod_height as f32, self.camera.steady_fov()).with_texture_camera(
                     self.camera.forward(),
                     texture_aspect,
                     camera_fast,
@@ -14246,7 +14257,7 @@ impl App {
                 if gfx.renderer.vr_engaged() || (self.demo && std::env::var_os("AURORA_DEMO_XR_WORLD").is_some()) {
                     cull.planes = [glam::Vec4::W; 6];
                 }
-                self.scene.fov_y = self.camera.fov_y;
+                self.scene.fov_y = self.camera.steady_fov();
                 self.build.cam = crate::build::geom::Cam::for_world(
                     self.camera.position,
                     self.camera.target,

@@ -61,6 +61,7 @@ mod mouselook_zoom;
 pub mod presets;
 pub mod second;
 mod settings;
+pub(crate) mod speed_fov;
 pub mod track;
 pub mod vr;
 
@@ -603,6 +604,12 @@ pub struct Camera {
     /// see the offsets the camera is placed with and the same refusal of
     /// mouselook.
     rlva: crate::world::rlva::camera::CameraView,
+    /// "Widen the view with speed" (`speed_fov.rs`): the speed it reads and
+    /// the widening it eases.
+    speed_fov: speed_fov::SpeedFov,
+    /// What that widening added to `fov_y` this frame (radians):
+    /// `steady_fov` takes it off again.
+    speed_widen: f32,
 }
 
 /// A view imposed on the camera for a frame (`Camera::fixed_view`).
@@ -720,6 +727,8 @@ impl Default for Camera {
             boom_direction: None,
             rlva_boom: None,
             rlva: Default::default(),
+            speed_fov: Default::default(),
+            speed_widen: 0.0,
         }
     }
 }
@@ -1487,7 +1496,7 @@ impl Camera {
         let normal = normal.try_normalize().unwrap_or(-self.forward());
         // the view's own angle, as LLViewerCamera::getView (the settings' one
         // before a zoom of the view)
-        let eye = media_zoom_eye(center, rotation, size, normal, self.fov_y, aspect, self.position);
+        let eye = media_zoom_eye(center, rotation, size, normal, self.steady_fov(), aspect, self.position);
         if self.position.distance_squared(center) < eye.distance_squared(center) {
             return false;
         }
@@ -1543,7 +1552,9 @@ impl Camera {
         s: &CameraSettings,
     ) {
         self.set_focus_on_avatar(false, true, true, agent, s);
-        let angle = (self.fov_y * aspect.max(1.0)).max(0.1);
+        // (the steady angle: the speed widening closes as the camera leaves
+        // the avatar, and the object would end up framed too tight)
+        let angle = (self.steady_fov() * aspect.max(1.0)).max(0.1);
         let distance = extent.length() * 2.0 / angle.atan();
         let dir = (self.position - center).normalize_or(-self.forward());
         self.set_camera_pos_and_focus(center + dir * distance.max(0.1), center, object, s);
@@ -1729,15 +1740,13 @@ impl Camera {
         if from_mouselook {
             self.gamepad_ml_zoom.reset();
             self.fov_y = s.fov;
+            self.speed_widen = 0.0;
         }
         let up = Quat::from_axis_angle(self.forward(), self.roll) * Vec3::Z;
-        self.flycam = Some(crate::joystick::flycam::Flycam::from_view(
-            self.position,
-            self.target,
-            up,
-            self.fov_y,
-        ));
-        self.flycam_lens = Some((s.fov, self.fov_y));
+        // (the steady lens: the flycam does not keep a speed's widening)
+        let lens = self.steady_fov();
+        self.flycam = Some(crate::joystick::flycam::Flycam::from_view(self.position, self.target, up, lens));
+        self.flycam_lens = Some((s.fov, lens));
     }
 
     /// On toggle-off the normal camera takes the exact view back, still
@@ -1910,6 +1919,7 @@ impl Camera {
     /// cameras saved to be given back later (appearance editor, VR, outfit
     /// portrait, Avatar Studio) take the same arrival.
     pub fn on_teleport_arrival(&mut self, s: &CameraSettings, local: bool) -> bool {
+        self.speed_fov.restart();
         if local && !s.reset_on_teleport {
             // the eye jumps with the avatar instead of gliding across the
             // region; a flycam or free camera keeps its own view (and the
@@ -2795,6 +2805,7 @@ impl Camera {
     /// Once per frame, after the avatar moved (LLAgentCamera::updateCamera).
     pub fn update(&mut self, world: &mut World, s: &CameraSettings, f: &FrameInput) {
         self.update_moving(world, s, f);
+        self.widen_with_speed(world, s, f);
         // the imposed view, over whatever the frame did to the camera
         if let Some(fixed) = self.fixed_view {
             // (the smoothing and the avatar's walk may have moved the eye:
@@ -2807,6 +2818,69 @@ impl Camera {
             // (the roll is left alone: `view` and `up` ignore it while the
             // view is imposed, and it is the user's tilt to find afterwards)
         }
+    }
+
+    /// "Widen the view with speed" (`speed_fov.rs`, Aurora's own), over the
+    /// angle the frame gave the avatar's own view: third person, the
+    /// scripted follow camera of a vehicle, and mouselook when chosen. Never
+    /// a view of its own (VR, the flycam, the photo window's free camera,
+    /// the Director's track, an imposed view): they take their own lens at
+    /// once, as do mouselook without "In mouselook too" and the mouselook
+    /// zoom (the aim must not drift). The camera leaving the avatar or build
+    /// mode opening ease it closed instead, the camera moving anyway. RLVa's
+    /// widest angle still holds.
+    fn widen_with_speed(&mut self, world: &World, s: &CameraSettings, f: &FrameInput) {
+        self.speed_widen = 0.0;
+        let own_view =
+            self.vr_mode.is_none() && self.track.is_none() && self.flycam.is_none() && self.free.is_none() && self.fixed_view.is_none();
+        let zoomed = self.ml_zoom.angle().or_else(|| self.gamepad_ml_zoom.angle()).is_some();
+        let allowed = own_view && self.focus_on_avatar && !f.build_mode && (!self.mouselook() || (s.speed_fov_mouselook && !zoomed));
+        let seated = world.agent.is_sitting();
+        // seated, what the vehicle (its root) reports, as the vehicle
+        // instruments read it (app/vehicle_hud.rs)
+        let reported = if seated {
+            world
+                .objects
+                .index_of_uuid(&world.agent_id)
+                .and_then(|idx| world.objects.get(idx))
+                .and_then(|avatar| world.objects.parent_of(avatar))
+                .and_then(|seat| world.objects.get(world.objects.linkset_root(seat)))
+                .map(|root| root.velocity)
+        } else {
+            Some(world.agent.velocity)
+        };
+        let widen = self.speed_fov.advance(&speed_fov::Frame {
+            now: f.now,
+            dt: f.dt,
+            global: world.agent_global(),
+            reported,
+            seated,
+            degrees: s.speed_fov,
+            allowed,
+        });
+        if !own_view || (self.mouselook() && (!s.speed_fov_mouselook || zoomed)) {
+            // a lens of its own, or an aim that must not drift: back to the
+            // steady angle at once
+            self.speed_fov.reset();
+            return;
+        }
+        if widen <= 0.0 {
+            return;
+        }
+        let mut max = mouselook_zoom::max_view(f.aspect);
+        if let Some((_, high)) = world.rlva.camera_fov_limits(f.aspect) {
+            max = max.min(high);
+        }
+        let steady = self.fov_y;
+        self.fov_y = speed_fov::widened(steady, widen, max);
+        self.speed_widen = self.fov_y - steady;
+    }
+
+    /// The viewing angle without the speed widening (`speed_fov.rs`): what
+    /// the level of detail, the textures' sizes and the region (AgentFOV)
+    /// read, and the lens another camera starts from.
+    pub fn steady_fov(&self) -> f32 {
+        self.fov_y - self.speed_widen
     }
 
     /// The imposed view lifted: the camera back where its own motion left it.
