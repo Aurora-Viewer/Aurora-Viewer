@@ -1417,6 +1417,13 @@ pub struct FrameProfile {
     /// next dump, manual or at exit, writes it instead of refusing
     /// "not recording"). A new recording supersedes it.
     trace_snapshot: Option<crate::profile_trace::Recorder>,
+    /// The exit dump's shared deadline, fixed by the first call during one
+    /// exit so a second call (the quit frame, then shutdown) waits only for
+    /// what is left of it.
+    exit_deadline: Option<Instant>,
+    /// Where a default-path dump goes: tests point it at a temporary folder
+    /// so they never prune the user's own profiles; None is `traces_dir()`.
+    trace_default_dir: Option<std::path::PathBuf>,
     /// Login / network milestones observed while no recording was
     /// on (or since the last frame drained them): drained into the
     /// recorder at the next recorded frame or dump, so turning the
@@ -1720,6 +1727,8 @@ impl FrameProfile {
             trace_settled_seq: 0,
             trace_snapshot_seq: 0,
             trace_snapshot: None,
+            exit_deadline: None,
+            trace_default_dir: None,
             net_pending: std::collections::VecDeque::new(),
             net_pending_evicted: 0,
             net_seen: crate::profile_trace::NetArrivalSeen::default(),
@@ -1988,7 +1997,7 @@ impl FrameProfile {
         // suffix only when the base name is taken in the same second)
         let explicit = if default_path { None } else { self.trace_path.clone() };
         let stamp = crate::snapshot::local_stamp();
-        let dir = traces_dir();
+        let dir = self.trace_default_dir.clone().unwrap_or_else(traces_dir);
         let shown = match &explicit {
             Some(path) => path.clone(),
             None => dir.join(format!("aurora-trace-{stamp}.json.gz")),
@@ -2274,7 +2283,10 @@ impl FrameProfile {
     /// exit dump, so a pending writer and a newer active recording
     /// together cannot hold shutdown beyond it.
     fn dump_trace_on_exit_within(&mut self, wait: Duration) {
-        let deadline = Instant::now() + wait;
+        // the first exit dump call fixes the deadline: a second call in the
+        // same exit (the quit frame, then shutdown) waits only for what is
+        // left of it, never a fresh bound
+        let deadline = *self.exit_deadline.get_or_insert_with(|| Instant::now() + wait);
         // Settle finished dump results before choosing a retry, in
         // order: a manual dump that already succeeded clears an
         // older failed capture (its retry must not overwrite the
@@ -2360,6 +2372,7 @@ impl FrameProfile {
         other.net_pending_evicted = 0;
         self.net_seen = other.net_seen;
         self.trace_dumped = other.trace_dumped;
+        self.exit_deadline = other.exit_deadline.take();
         self.live = other.live;
         self.frame_began = other.frame_began.take();
         self.frame_extras = std::mem::take(&mut other.frame_extras);
@@ -4075,11 +4088,10 @@ mod tests {
         // writer releases inside the shared bound
         let dir = std::env::temp_dir().join(format!("aurora-trace-exit-side-by-side-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let profiles = traces_dir();
-        let before: std::collections::HashSet<_> = std::fs::read_dir(&profiles)
-            .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
-            .unwrap_or_default();
+        let profiles = dir.join("profiles");
+        std::fs::create_dir_all(&profiles).expect("temp profiles folder");
         let mut p = FrameProfile::new(false);
+        p.trace_default_dir = Some(profiles.clone());
         p.trace_path = Some(dir.join("trace.json"));
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         p.trace_dump_seq = 1;
@@ -4098,12 +4110,7 @@ mod tests {
             "the active capture avoids the older writer's explicit path"
         );
         let created: Vec<_> = std::fs::read_dir(&profiles)
-            .map(|rd| {
-                rd.flatten()
-                    .map(|e| e.path())
-                    .filter(|path| !before.contains(&std::ffi::OsString::from(path.file_name().expect("name"))))
-                    .collect()
-            })
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
         assert_eq!(created.len(), 1, "the active capture was written under a default name: {created:?}");
         assert!(
@@ -4114,6 +4121,27 @@ mod tests {
             let _ = std::fs::remove_file(path);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_exit_dump_call_shares_the_first_deadline() {
+        // the quit frame fixes the exit deadline; the second call in
+        // shutdown must not start a fresh bound on the same blocked writer
+        let mut p = FrameProfile::new(false);
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        p.trace_writer = Some(std::thread::spawn(move || {
+            let _ = release_rx.recv();
+            (1, Ok((1, std::path::PathBuf::from("late.json"))), None)
+        }));
+        p.exit_deadline = Some(Instant::now() - Duration::from_millis(1));
+        let started = Instant::now();
+        p.dump_trace_on_exit_within(Duration::from_secs(30));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "the shared deadline is not restarted"
+        );
+        drop(release_tx);
+        assert!(p.join_writer(None), "the released writer is joined");
     }
 
     #[test]
