@@ -29,13 +29,22 @@ const TILE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// Half pixels per tile of the near blur map (TILE in dof.wgsl).
 const TILE: u32 = 16;
 
+/// How many tiles around each one its near blur is looked for in, with a
+/// blur of `max_coc` pixels of the image at most (`fs_dilate`): those its
+/// disk reaches, and half a tile more, over which the gather smooths the map.
+fn tiles_around(max_coc: f32) -> u32 {
+    let tile = TILE as f32;
+    ((max_coc * 0.5 + tile * 0.5) / tile).ceil().max(1.0) as u32
+}
+
 /// How far, in pixels of the image, the depth of field of a pixel reads
-/// the image around it with a blur of `max_coc` pixels at most: its disk,
-/// and the near blur of its tile and the next one (the dilated map), with
-/// the taps of the setup and the composite. A photo drawn in tiles draws
-/// this much around each one.
+/// the image around it with a blur of `max_coc` pixels at most: the near
+/// blur of the tiles around its own and around the next one, half a tile
+/// away at most (the dilated map, smoothed), always farther than its disk,
+/// with the taps of the setup and the composite. A photo drawn in tiles
+/// draws this much around each one.
 pub fn tile_reach(max_coc: f32) -> u32 {
-    max_coc.max(0.0).ceil() as u32 + 2 * 2 * TILE + 2
+    (tiles_around(max_coc) + 1) * 2 * TILE + TILE + 6
 }
 
 #[repr(C)]
@@ -48,7 +57,7 @@ struct DofU {
     /// Focus peaking: colour, 1 when on.
     peak: [f32; 4],
     /// The far end of the sharp zone (m), the image's pixels for each of
-    /// the window's (`DepthOfField::pixel`), then padding.
+    /// the window's (`DepthOfField::pixel`), `tiles_around`, then padding.
     band: [f32; 4],
 }
 
@@ -267,14 +276,10 @@ impl Dof {
         cutout: bool,
     ) -> (&wgpu::BindGroup, &wgpu::TextureView) {
         let (hw, hh) = (size.0.div_ceil(2), size.1.div_ceil(2));
+        let max_coc = params.max_coc.max(0.5);
         let u = DofU {
             inv_proj: proj.inverse().to_cols_array_2d(),
-            lens: [
-                params.coc_scale,
-                params.focus,
-                params.max_coc.max(0.5),
-                params.samples.clamp(8, 128) as f32,
-            ],
+            lens: [params.coc_scale, params.focus, max_coc, params.samples.clamp(8, 128) as f32],
             sizes: [size.0 as f32, size.1 as f32, hw as f32, hh as f32],
             tiles: [
                 hw.div_ceil(TILE) as f32,
@@ -286,7 +291,12 @@ impl Dof {
                 Some([r, g, b]) => [r, g, b, 1.0],
                 None => [0.0; 4],
             },
-            band: [params.focus_far.max(params.focus), params.pixel.max(1.0), 0.0, 0.0],
+            band: [
+                params.focus_far.max(params.focus),
+                params.pixel.max(1.0),
+                tiles_around(max_coc) as f32,
+                0.0,
+            ],
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
         self.ensure_targets(device, size, hdr, post);
@@ -374,20 +384,67 @@ mod tests {
     /// The rows and columns of the view.
     const SIDE: u32 = 96;
 
+    /// A plane of a scene, light or dark, facing the camera.
+    struct Plane {
+        /// The image's column it ends at, from where the one before it does.
+        to: u32,
+        /// Its circle, in the view's pixels: positive in front of the focus.
+        circle: f32,
+        light: bool,
+    }
+
+    /// Planes side by side, from the left.
+    struct Scene<'a> {
+        /// The rows and columns of the view.
+        side: u32,
+        /// The image's pixels for each of the view's.
+        scale: u32,
+        /// The largest blur, in the view's pixels.
+        largest: f32,
+        planes: &'a [Plane],
+    }
+
     /// A plane, dark on its left half and light on its right one, out of
     /// focus by a circle of `circle` of the view's pixels (positive in front
     /// of the focus), drawn at `scale` times the view's size and reduced to
     /// it: the light along its middle row.
     fn edge(device: &wgpu::Device, queue: &wgpu::Queue, scale: u32, circle: f32) -> Vec<f32> {
         let side = SIDE * scale;
-        let near = 0.1;
-        let (focus, z) = (8.0, if circle > 0.0 { 5.0 } else { 20.0 });
+        let scene = Scene {
+            side: SIDE,
+            scale,
+            largest: 10.0,
+            planes: &[
+                Plane {
+                    to: side / 2,
+                    circle,
+                    light: false,
+                },
+                Plane {
+                    to: side,
+                    circle,
+                    light: true,
+                },
+            ],
+        };
+        drawn(device, queue, &scene)
+    }
+
+    /// The scene through the depth of field, reduced to the view's size: the
+    /// light along its middle row.
+    fn drawn(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> Vec<f32> {
+        let scale = scene.scale;
+        let side = scene.side * scale;
+        let (near, focus) = (0.1, 8.0);
+        // (no circle behind the focus is as large as this one, infinity's)
+        let infinity = 2.0 * scene.largest;
+        let plane_at = |x: u32| scene.planes.iter().find(|p| x < p.to).expect("a plane at each column");
         let view = |label, format, usage| crate::renderer::make_view(device, label, side, side, format, 1, usage);
         let read = wgpu::TextureUsages::TEXTURE_BINDING;
         let (input, input_view) = view("test scene", HDR, read | wgpu::TextureUsages::COPY_DST);
         // (half floats: 0 and 1)
         let pixels: Vec<[u16; 4]> = (0..side * side)
-            .map(|i| if i % side < side / 2 { [0; 4] } else { [0x3C00; 4] })
+            .map(|i| if plane_at(i % side).light { [0x3C00; 4] } else { [0; 4] })
             .collect();
         queue.write_texture(
             input.as_image_copy(),
@@ -404,18 +461,62 @@ mod tests {
             wgpu::TextureFormat::Depth32Float,
             read | wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
-        let mut encoder = device.create_command_encoder(&Default::default());
-        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(near / z),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
+        let plane = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                r#"
+@vertex
+fn plane(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
+}"#
+                .into(),
+            ),
+        });
+        let plane = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &plane,
+                entry_point: Some("plane"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
             }),
-            ..Default::default()
-        }));
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            // (the viewport gives a plane its columns and its depth)
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(near / focus),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&plane);
+            let mut from = 0;
+            for p in scene.planes {
+                let depth = near / focus * (1.0 + p.circle / infinity);
+                pass.set_viewport(from as f32, 0.0, (p.to - from) as f32, side as f32, depth, depth);
+                pass.draw(0..3, 0..1);
+                from = p.to;
+            }
+        }
         let float = wgpu::TextureSampleType::Float { filterable: true };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -462,10 +563,10 @@ mod tests {
             glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, near),
             (side, side),
             &DepthOfField {
-                coc_scale: circle * pixel * z / (focus - z),
+                coc_scale: infinity * pixel,
                 focus,
                 focus_far: focus,
-                max_coc: 10.0 * pixel,
+                max_coc: scene.largest * pixel,
                 pixel,
                 samples: 61,
                 debug: false,
@@ -512,7 +613,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
         });
         let row = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: u64::from(SIDE) * 4,
+            size: u64::from(scene.side) * 4,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -534,7 +635,7 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(SIDE, 1, 1);
+            pass.dispatch_workgroups(scene.side, 1, 1);
         }
         queue.submit([encoder.finish()]);
         crate::test_gpu::read(device, queue, &row)
@@ -575,5 +676,164 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             assert!(photo < 0.1, "circle {circle}, in the sharp range: {photo:.2}");
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// How much of its light a blurred plane spreads `x` times its circle past
+    /// its straight silhouette: the share of a disk beyond a line that far
+    /// from its centre.
+    fn past_the_silhouette(x: f32) -> f32 {
+        if x < 1.0 {
+            (x.acos() - x * (1.0 - x * x).sqrt()) / std::f32::consts::PI
+        } else {
+            0.0
+        }
+    }
+
+    /// The light of a foreground blurred by `circle` pixels, up to its
+    /// `silhouette` in an image of `side` pixels, against what its disks
+    /// spread behind it: what is wrong with it, if anything.
+    fn reach(device: &wgpu::Device, queue: &wgpu::Queue, side: u32, circle: f32, silhouette: u32) -> Option<String> {
+        let scene = Scene {
+            side,
+            scale: 1,
+            largest: circle,
+            planes: &[
+                Plane {
+                    to: silhouette,
+                    circle,
+                    light: true,
+                },
+                Plane {
+                    to: side,
+                    circle: 0.0,
+                    light: false,
+                },
+            ],
+        };
+        let row = drawn(device, queue, &scene);
+        let (mut short, mut long) = ((0.0, 0), (0.0, 0));
+        // (but the silhouette itself, smoothed from half resolution)
+        for x in silhouette + 4..side {
+            let past = (x - silhouette) as f32 + 0.5;
+            let missing = past_the_silhouette(past / circle) - row[x as usize];
+            if missing > short.0 {
+                short = (missing, x - silhouette);
+            }
+            if -missing > long.0 {
+                long = (-missing, x - silhouette);
+            }
+        }
+        // (the upsampling lays it a pixel or two wider)
+        (short.0 > 0.02 || long.0 > 0.03).then(|| {
+            format!(
+                "circle {circle}, silhouette at {silhouette} of {side}: {:.3} of the light missing at {} pixels, {:.3} too much at {}",
+                short.0, short.1, long.0, long.1
+            )
+        })
+    }
+
+    /// The tiles tell how far a blurred foreground reaches over what is
+    /// behind it. Each looked at its neighbours only, whatever the blur: past
+    /// a circle of 16 pixels the soft edge was cut short, and by another
+    /// length wherever the silhouette fell in its tile. 72 and 192 pixels are
+    /// a largest blur of 24 and 64 in a photo of three times the view's rows.
+    #[test]
+    fn a_blurred_foreground_reaches_as_far_as_its_circle() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let mut wrong = Vec::new();
+        for circle in [10.0, 16.0, 24.0, 30.0, 48.0, 72.0, 192.0] {
+            // on the border of two tiles, then in one
+            for silhouette in [224, 234, 244] {
+                wrong.extend(reach(&device, &queue, 448, circle, silhouette));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The map holds whole tiles, and an image rarely does: read from one side
+    /// of the image to the other, it was off by up to a tile at the right and
+    /// the bottom, where it cut the soft edge short.
+    #[test]
+    fn a_blurred_foreground_reaches_as_far_in_an_image_of_any_size() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let mut wrong = Vec::new();
+        // 418 pixels: thirteen tiles and two pixels
+        for circle in [10.0, 16.0, 48.0] {
+            for silhouette in [320, 330, 352] {
+                wrong.extend(reach(&device, &queue, 418, circle, silhouette));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// A surface a little behind the focus, its own blur a few pixels, looks
+    /// the same with a blurred foreground beside it, beyond that one's reach.
+    /// What is behind the focus was gathered as far as the foreground's blur
+    /// goes: the far background showed through the surface, in dots.
+    #[test]
+    fn a_blurred_foreground_lets_no_background_through_what_is_before_it() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let mut wrong = Vec::new();
+        for circle in [-1.5, -3.0, -6.0] {
+            let beside = |foreground: f32| {
+                let planes = [
+                    Plane {
+                        to: 128,
+                        circle: foreground,
+                        light: true,
+                    },
+                    Plane {
+                        to: 220,
+                        circle,
+                        light: true,
+                    },
+                    Plane {
+                        to: 448,
+                        circle: -40.0,
+                        light: false,
+                    },
+                ];
+                let scene = Scene {
+                    side: 448,
+                    scale: 1,
+                    largest: 60.0,
+                    planes: &planes,
+                };
+                drawn(&device, &queue, &scene)
+            };
+            let (alone, with) = (beside(circle), beside(60.0));
+            // (the foreground reaches the column 188)
+            for x in 192..448 {
+                let by = with[x] - alone[x];
+                if by.abs() > 0.02 {
+                    wrong.push(format!(
+                        "circle {circle}, column {x}: {:.3}, {:.3} without the foreground",
+                        with[x], alone[x]
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} columns\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// A photo drawn in parts has around each one all that its blur reads:
+    /// the disk, and the tiles the map tells it of, half a tile further than
+    /// they were looked for in.
+    #[test]
+    fn a_part_of_a_photo_has_around_it_what_its_blur_reads() {
+        for largest in [1.0, 10.0, 16.0, 17.0, 48.0, 192.0, 768.0] {
+            let map = (tiles_around(largest) + 1) * 2 * TILE + TILE;
+            let read = map.max(largest as u32);
+            assert!(tile_reach(largest) >= read, "{largest}: {} of {read}", tile_reach(largest));
+        }
     }
 }

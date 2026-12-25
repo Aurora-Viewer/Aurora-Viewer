@@ -43,7 +43,8 @@ struct Dof {
     // y: the image's pixels for each of the window's (1 in the window, 3
     // in a photo drawn at three times its rows). The circles too small to
     // be drawn are told in the window's pixels: told in the image's, a
-    // photo blurred what its viewfinder had shown sharp
+    // photo blurred what its viewfinder had shown sharp;
+    // z: the tiles around each one its near blur is looked for in
     band: vec4<f32>,
 };
 @group(0) @binding(5) var<uniform> dof: Dof;
@@ -149,17 +150,30 @@ fn fs_tiles(in: Out) -> @location(0) vec4<f32> {
     return vec4<f32>(m, 0.0, 0.0, 1.0);
 }
 
-// The near blur of the tile and its neighbours: how far a blurred
-// foreground reaches over what surrounds it.
+// The near blur of the tile and of those around it that reach it: how far a
+// blurred foreground reaches over what surrounds it. As many tiles away as
+// the largest blur asks (the neighbours alone cut a circle over 16 pixels
+// short), each counted only as far as its own blur goes: a small blur makes
+// no pixel gather for nothing.
 @fragment
 fn fs_dilate(in: Out) -> @location(0) vec4<f32> {
     let p = vec2<i32>(in.clip.xy);
     let size = vec2<i32>(textureDimensions(t_a));
+    let around = i32(dof.band.z);
     var m = 0.0;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let q = clamp(p + vec2<i32>(x, y), vec2<i32>(0), size - vec2<i32>(1));
-            m = max(m, textureLoad(t_a, q, 0).r);
+    for (var y = -around; y <= around; y++) {
+        for (var x = -around; x <= around; x++) {
+            let q = p + vec2<i32>(x, y);
+            if (any(q < vec2<i32>(0)) || any(q >= size)) {
+                continue;
+            }
+            let near = textureLoad(t_a, q, 0).r;
+            // the half pixels between the two tiles, less the half tile over
+            // which the gather smooths this map
+            let gap = (f32(max(abs(x), abs(y))) - 1.5) * f32(TILE);
+            if (near * 0.5 > gap) {
+                m = max(m, near);
+            }
         }
     }
     return vec4<f32>(m, 0.0, 0.0, 1.0);
@@ -175,21 +189,29 @@ struct Fields {
     @location(1) near: vec4<f32>,
 };
 
-// Half resolution: the far and near fields gathered over a disk (a Vogel
-// spiral) as large as the pixel's own far blur or the near blur around it.
+// Half resolution: the far and near fields, each gathered over a disk of
+// its own (a Vogel spiral): the far one as large as the pixel's own far
+// blur, the near one as the near blur around it. Gathered over the larger of
+// the two, the far background showed through a surface before it, wherever a
+// blurred foreground was near.
 @fragment
 fn fs_blur(in: Out) -> Fields {
     let half = dof.sizes.zw;
     let center = textureLoad(t_a, vec2<i32>(in.clip.xy), 0);
     let c0 = center.a * 0.5;
-    let tile = textureSampleLevel(t_b, samp, in.uv, 0.0).r * 0.5;
-    let radius = min(max(max(-c0, 0.0), tile), dof.lens.z * 0.5);
+    // (the map holds whole tiles, more than the image unless its size is a
+    // multiple of theirs: read at the pixel's own tile, not at its uv)
+    let tile = textureSampleLevel(t_b, samp, in.clip.xy / (dof.tiles.xy * f32(TILE)), 0.0).r * 0.5;
     let px = dof.band.y;
+    let behind = max(-c0, 0.0);
+    let before = min(tile, dof.lens.z * 0.5);
+    let gather_far = behind >= 0.5 * px;
+    let gather_near = before >= 0.5 * px;
     var o: Fields;
     // alpha of the far field: how blurred it is here (the composite leaves
     // out what is sharp, so no sharp edge spreads with the upsampling)
-    let far_a = smoothstep(0.5, 1.5, max(-c0, 0.0) / px);
-    if (radius < 0.5 * px) {
+    let far_a = smoothstep(0.5, 1.5, behind / px);
+    if (!gather_far && !gather_near) {
         o.far = vec4<f32>(center.rgb, far_a);
         o.near = vec4<f32>(0.0);
         return o;
@@ -201,28 +223,34 @@ fn fs_blur(in: Out) -> Fields {
     var near = vec3<f32>(0.0);
     var near_w = 0.0;
     var cover = 0.0;
-    let area = radius * radius / f32(n);
+    let area = before * before / f32(n);
+    let last = vec2<i32>(half) - vec2<i32>(1);
     for (var i = 0; i < n; i++) {
-        let r = radius * sqrt((f32(i) + 0.5) / f32(n));
+        let out = sqrt((f32(i) + 0.5) / f32(n));
         let a = f32(i) * GOLDEN_ANGLE + turn;
-        let off = vec2<f32>(cos(a), sin(a)) * r;
+        let dir = vec2<f32>(cos(a), sin(a)) * out;
         // whole texels: a filtered sample would blend a sharp edge's circle
         // with the background's and carry its colour into the blur
-        let q = clamp(vec2<i32>(floor(in.clip.xy + off)), vec2<i32>(0), vec2<i32>(half) - vec2<i32>(1));
-        let s = textureLoad(t_a, q, 0);
-        let sc = s.a * 0.5;
-        // a sample counts when its own disk reaches this pixel
-        let wf = clamp(max(-sc, 0.0) - r + 1.0, 0.0, 1.0);
-        far += s.rgb * wf;
-        far_w += wf;
-        let sn = max(sc, 0.0);
-        let wn = clamp(sn - r + 1.0, 0.0, 1.0);
-        // its light spread over its disk: the share that falls here (only
-        // what is really out of focus covers what is behind it)
-        let e = wn / max(sn * sn, 1.0) * smoothstep(1.0, 2.0, sn / px);
-        near += s.rgb * e;
-        near_w += e;
-        cover += e * area;
+        if (gather_far) {
+            let q = clamp(vec2<i32>(floor(in.clip.xy + dir * behind)), vec2<i32>(0), last);
+            let s = textureLoad(t_a, q, 0);
+            // a sample counts when its own disk reaches this pixel
+            let wf = clamp(max(-s.a * 0.5, 0.0) - out * behind + 1.0, 0.0, 1.0);
+            far += s.rgb * wf;
+            far_w += wf;
+        }
+        if (gather_near) {
+            let q = clamp(vec2<i32>(floor(in.clip.xy + dir * before)), vec2<i32>(0), last);
+            let s = textureLoad(t_a, q, 0);
+            let sn = max(s.a * 0.5, 0.0);
+            let wn = clamp(sn - out * before + 1.0, 0.0, 1.0);
+            // its light spread over its disk: the share that falls here (only
+            // what is really out of focus covers what is behind it)
+            let e = wn / max(sn * sn, 1.0) * smoothstep(1.0, 2.0, sn / px);
+            near += s.rgb * e;
+            near_w += e;
+            cover += e * area;
+        }
     }
     o.far = vec4<f32>(select(center.rgb, far / far_w, far_w > 0.0), far_a);
     // premultiplied: the bilinear upsampling then never darkens its edge.
