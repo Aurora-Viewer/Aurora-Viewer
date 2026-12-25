@@ -364,8 +364,32 @@ fn blocks_come_ahead_of_the_meshes_and_nobody_waits() {
 }
 
 #[test]
-fn a_mesh_that_finds_no_room_waits_for_its_block() {
+fn a_mesh_that_finds_no_room_lies_beside_those_with_bones() {
     let mut a = arena();
+    let first = a.reserve(VERTEX_BLOCK, false, 6, false).expect("the whole first block");
+    let beside = a.reserve(65_536, false, 6, false).expect("room where there is a second stream");
+    assert_ne!(beside.vertex_offset / VERTEX_BLOCK, first.vertex_offset / VERTEX_BLOCK);
+    assert_eq!(a.used_bytes(), u64::from(VERTEX_BLOCK) * 24 + 65_536 * 36 + 12 * 2);
+    // its block was asked for all the same, once, and the next one lies there
+    a.reserve(65_536, false, 6, false).expect("room there still");
+    assert_eq!(
+        (a.memory.asked.len(), a.memory.waits),
+        (1, 1),
+        "nobody waited but for the first blocks"
+    );
+    a.memory.answers();
+    let next = a.reserve(65_536, false, 6, true).expect("its block");
+    assert_ne!(next.vertex_offset / VERTEX_BLOCK, beside.vertex_offset / VERTEX_BLOCK);
+    assert_eq!((next.vertex_offset % VERTEX_BLOCK, a.memory.waits), (0, 1));
+    // one with bones needs that second stream: it waits for its own block
+    a.reserve(VERTEX_BLOCK, true, 6, false).expect("a block that comes");
+    assert_eq!(a.memory.waits, 2);
+}
+
+#[test]
+fn a_mesh_that_finds_no_room_at_all_waits_for_its_block() {
+    let mut a = arena();
+    a.without_bones(Instant::now());
     let block = a.reserve(VERTEX_BLOCK, false, 6, false).expect("the whole first block");
     let next = a.reserve(65_536, false, 6, true).expect("a block that comes");
     assert_eq!(a.memory.waits, 2);
@@ -375,7 +399,7 @@ fn a_mesh_that_finds_no_room_waits_for_its_block() {
     let asked = a.memory.asked.len();
     assert!(asked > 0);
     a.reserve(VERTEX_BLOCK, false, 6, false).expect("the block on its way");
-    assert_eq!(a.memory.given.len(), 4 + asked);
+    assert_eq!(a.memory.given.len(), 3 + asked);
 }
 
 #[test]
@@ -514,7 +538,7 @@ fn no_place_left_in_the_buffers() {
     while let Some(mesh) = a.reserve(VERTEX_BLOCK, false, 2, false) {
         meshes.push(mesh);
     }
-    // the plain block of the start, two more, then the one with bones
+    // the plain block of the start, the one with bones, then two more
     assert_eq!(meshes.len(), 4);
     assert!(a.refused(Instant::now()), "those who wait come for what is free alone");
     a.free(meshes[1]);
@@ -551,10 +575,10 @@ const EVERY_ONE: Duration = Duration::from_millis(1_001);
 /// Three blocks of small plain meshes, the last one not full, of which one of
 /// eight stays; the next squeeze after [`EVERY_ONE`].
 fn half_empty(a: &mut Arena, now: Instant) -> Vec<MeshAlloc> {
+    a.without_bones(now);
     let all: Vec<_> = (0..340).map(|_| a.reserve(4_000, false, 6, false).expect("room")).collect();
     let (stay, leave): (Vec<_>, Vec<_>) = all.into_iter().enumerate().partition(|(n, _)| n % 8 == 0);
     leave.into_iter().for_each(|(_, mesh)| a.free(mesh));
-    a.without_bones(now);
     a.squeeze = Squeeze::Rest(now + EVERY_ONE);
     a.frame(now);
     a.listen(now);
@@ -656,6 +680,7 @@ fn the_one_with_the_least_left_gets_its_memory_again() {
     let mut a = arena();
     let start = Instant::now();
     a.set_pressure(2);
+    a.without_bones(start);
     // three blocks in eighths, of which five, two and one stay
     let part = VERTEX_BLOCK / 8;
     let mut block = |stay: usize| {
@@ -664,7 +689,6 @@ fn the_one_with_the_least_left_gets_its_memory_again() {
     };
     let gone = [5, 2, 1].map(&mut block);
     gone.iter().flatten().for_each(|mesh| a.free(*mesh));
-    a.without_bones(start);
     a.squeezed_whole(start + ARRIVING + EVERY_ONE);
     let backed = |a: &Arena| [0, 1, 2].map(|n| 8 * plain(a, n).backed() / (12 * MB));
     assert_eq!(backed(&a), [5, 2, 1]);
@@ -743,6 +767,7 @@ fn what_a_frame_copies_is_bounded_and_the_emptiest_come_first() {
     let mut a = arena();
     let start = Instant::now();
     a.set_pressure(2);
+    a.without_bones(start);
     // ten blocks, of which one part of ten to nine of ten stays
     let blocks: Vec<Vec<_>> = (0..10)
         .map(|_| {
@@ -754,7 +779,6 @@ fn what_a_frame_copies_is_bounded_and_the_emptiest_come_first() {
     for (n, block) in blocks.iter().enumerate() {
         block[..1 + n % 7].iter().for_each(|mesh| a.free(*mesh));
     }
-    a.without_bones(start);
     let mut now = start + ARRIVING;
     let (mut before, mut last) = (a.held(), u64::MAX);
     for _ in 0..8 {

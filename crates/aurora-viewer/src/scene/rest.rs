@@ -149,9 +149,17 @@ mod tests {
         let start = Instant::now();
         let mut scene = left(10, 0, start);
         assert_eq!(scene.meshes_leave, Some(start + KEPT));
-        scene.textures.set_short(true);
+        // (logged out from behind, a card with room is not short)
+        scene.textures.set_short(false, true);
         scene.begin_rest(start);
-        assert_eq!(scene.meshes_leave, Some(start));
+        assert_eq!(scene.meshes_leave, Some(start + KEPT));
+        let shortages: [fn(&mut TextureStreamer); 3] = [|t| t.set_short(true, false), |t| t.set_short(true, true), |t| t.crowd_behind()];
+        for shortage in shortages {
+            scene.meshes_leave = None;
+            shortage(&mut scene.textures);
+            scene.begin_rest(start);
+            assert_eq!(scene.meshes_leave, Some(start));
+        }
     }
 
     /// The grid's answer to a logout, a moment after it was asked for, ends the
@@ -165,9 +173,9 @@ mod tests {
         // the next place is short, and its textures are gone the second time
         scene.world_frame();
         assert_eq!(scene.meshes_leave, None);
-        scene.textures.set_short(true);
+        scene.textures.set_short(true, false);
         scene.begin_rest(start);
-        scene.textures.set_short(false);
+        scene.textures.set_short(false, false);
         scene.begin_rest(start + FRAME);
         assert_eq!(scene.meshes_leave, Some(start), "a card that was short");
         // and the one after it is not

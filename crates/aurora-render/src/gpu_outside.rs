@@ -20,7 +20,10 @@
 //!   the journal of this frame, and the GPU's idle time when the GPU is not
 //!   the limit;
 //! - `copies`: from the first command to the first pass (the streamed
-//!   copies, compaction included);
+//!   copies, compaction included). The frame that goes over to the geometry's
+//!   other buffers (geometry_memory.rs) has them in `between`: they go right
+//!   after its journal, before its first command, with the copies of that
+//!   change;
 //! - `interface`: from the end of the post passes to the last command.
 
 use std::cell::Cell;

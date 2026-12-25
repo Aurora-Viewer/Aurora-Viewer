@@ -24,7 +24,11 @@
 //!
 //! The buffers are there twice, over the same memory: a block that is half
 //! empty changes its own behind those that no frame uses, and the frames then
-//! go over to them ([`GoOver`], arena/in_place/squeeze.rs).
+//! go over to them ([`GoOver`], arena/in_place/squeeze.rs). They say so to the
+//! driver where the card has a word for it (`sparseResidencyAliased`). The GTX
+//! 660 has none, and needs none: what one buffer writes, another over the same
+//! memory reads after a barrier, sparse or not (512 MB checked there, no byte
+//! wrong).
 //!
 //! With NVIDIA's own driver only for now: the others are not measured.
 //! `AURORA_GEOMETRY_IN_PLACE` = `1` tries it with any, `whole` too and as those
@@ -76,6 +80,8 @@ pub(crate) struct Binding {
     family: u32,
     /// Buffers may be used while parts of them have no memory.
     partly: bool,
+    /// Buffers may say that others lie over the same memory.
+    aliased: bool,
 }
 
 /// What `adapter` offers for it, and is asked for.
@@ -108,7 +114,11 @@ fn binding_of(adapter: &wgpu::Adapter) -> Option<Binding> {
 #[cfg(test)]
 impl Binding {
     pub fn for_tests() -> Self {
-        Binding { family: 1, partly: true }
+        Binding {
+            family: 1,
+            partly: true,
+            aliased: true,
+        }
     }
 
     /// As this card does it, or as one that wants memory everywhere does.
@@ -144,6 +154,7 @@ fn choose(features: &vk::PhysicalDeviceFeatures, space: u64, families: &[vk::Que
     Some(Binding {
         family: family as u32,
         partly: features.sparse_residency_buffer == vk::TRUE,
+        aliased: features.sparse_residency_aliased == vk::TRUE,
     })
 }
 
@@ -224,7 +235,11 @@ pub(crate) unsafe fn open_hal<'a>(
         return Err(format!("queue family {} is asked for twice", binding.family));
     }
     queues.push(one(binding.family));
-    let core = supported.get_core().sparse_binding(true).sparse_residency_buffer(binding.partly);
+    let core = supported
+        .get_core()
+        .sparse_binding(true)
+        .sparse_residency_buffer(binding.partly)
+        .sparse_residency_aliased(binding.aliased);
     let names: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
     let info = info.queue_create_infos(&queues).enabled_extension_names(&names);
     // (wgpu's features of Vulkan 1.0 come last, ours in their place)
@@ -247,10 +262,10 @@ static QUEUE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 /// Around anything that waits for the whole device (`vkDeviceWaitIdle`), which
 /// no queue may be used beside: wgpu does it each time it lets go of a
-/// swapchain (present.rs, outside.rs, renderer.rs). A driver that hangs with an
-/// order does not hold the window too: None after a while.
-pub(crate) fn paused() -> Option<parking_lot::MutexGuard<'static, ()>> {
-    QUEUE.try_lock_for(RELEASE_WAIT)
+/// swapchain (present.rs, outside.rs, renderer.rs). However long the driver
+/// takes for the order that it is given: that wait would be for this queue too.
+pub(crate) fn paused() -> parking_lot::MutexGuard<'static, ()> {
+    QUEUE.lock()
 }
 
 /// The most bytes that a buffer of this device may span, its memory coming by
@@ -640,6 +655,9 @@ fn make(device: &wgpu::Device, binding: Binding, descriptors: [&wgpu::BufferDesc
     let mut flags = vk::BufferCreateFlags::SPARSE_BINDING;
     if binding.partly {
         flags |= vk::BufferCreateFlags::SPARSE_RESIDENCY;
+    }
+    if binding.aliased {
+        flags |= vk::BufferCreateFlags::SPARSE_ALIASED;
     }
     let (mut types, mut address) = (u32::MAX, false);
     for (buffer, descriptor) in held.buffers.iter_mut().flat_map(|set| set.iter_mut().zip(descriptors)) {
@@ -1108,9 +1126,15 @@ mod tests {
         ];
         let partly = with.sparse_residency_buffer(true);
         const TB: u64 = 1 << 40;
-        assert_eq!(choose(&partly, TB, &rtx), Some(Binding { family: 1, partly: true }));
-        // a GTX 660, whose buffers need memory everywhere
-        assert_eq!(choose(&with, TB, &rtx[..2]), Some(Binding { family: 1, partly: false }));
+        let binds = |partly, aliased| Binding {
+            family: 1,
+            partly,
+            aliased,
+        };
+        assert_eq!(choose(&partly.sparse_residency_aliased(true), TB, &rtx), Some(binds(true, true)));
+        // a GTX 660, whose buffers need memory everywhere, and cannot say that
+        // two of them have the same
+        assert_eq!(choose(&with, TB, &rtx[..2]), Some(binds(false, false)));
         // one that computes rather than none
         let amd = [
             family(1, all),

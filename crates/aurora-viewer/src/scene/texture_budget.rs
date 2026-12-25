@@ -196,9 +196,10 @@ impl Default for Passing {
 impl Passing {
     /// The reading `v`, taken while the textures hold `pages` and the meshes
     /// `twice` more than they will in a moment, without that and with the least
-    /// that the last three found besides the textures.
+    /// that the last three found besides the textures. (The driver was asked a
+    /// moment ago: its figure has what they held twice then.)
     pub fn left_out(&mut self, mut v: VideoMemory, pages: u64, twice: u64) -> VideoMemory {
-        v.usage = v.usage.saturating_sub(twice);
+        v.usage = v.usage.saturating_sub(std::mem::take(&mut v.passing));
         v.allocated = v.allocated.saturating_sub(twice);
         let rest = [v.usage, v.allocated].map(|taken| taken.saturating_sub(pages));
         let least = [0, 1].map(|n| self.last.iter().fold(rest[n], |least, before| least.min(before[n])));
@@ -486,6 +487,12 @@ impl Pressure {
         self.step
     }
 
+    /// The step that the memory calls for: held at the highest behind, the one
+    /// it was at before.
+    pub fn called_for(&self) -> u8 {
+        self.held.unwrap_or(self.step)
+    }
+
     /// Held at the highest step for a window in the background.
     pub fn held(&self) -> bool {
         self.held.is_some()
@@ -624,6 +631,7 @@ mod tests {
             usage: allocated,
             allocated,
             shared_budget: 0,
+            passing: 0,
         })
     }
 
@@ -668,6 +676,7 @@ mod tests {
             usage: usage * MB,
             allocated: allocated * MB,
             shared_budget: 0,
+            passing: 0,
         };
         let mut passing = Passing::default();
         let mut taken = |usage, allocated, pages: u64| {
@@ -691,13 +700,17 @@ mod tests {
         // (pages that the driver has not counted yet)
         assert_eq!(taken(300, 200, 342), (300, 200));
         // meshes on their way to memory of their size never count twice,
-        // however long that takes
-        for twice in [0, 32, 32, 32, 32, 32, 9, 0, 0] {
-            let v = passing.left_out(read(1200 + twice, 1100 + twice), 342 * MB, twice * MB);
-            assert!(v.usage <= 1200 * MB && v.allocated <= 1100 * MB, "{twice} MB twice");
+        // however long that takes, nor for nothing: the driver's figure is of a
+        // moment ago, when others were
+        let mut passing = Passing::default();
+        for (then, now) in [(0, 32), (32, 32), (32, 32), (32, 32), (32, 9), (9, 0), (9, 0), (0, 0)] {
+            let v = VideoMemory {
+                passing: then * MB,
+                ..read(1200 + then, 1100 + now)
+            };
+            let v = passing.left_out(v, 342 * MB, now * MB);
+            assert_eq!((v.usage, v.allocated), (1200 * MB, 1100 * MB), "{then} MB twice then, {now} now");
         }
-        let v = passing.left_out(read(1200, 1100), 342 * MB, 0);
-        assert_eq!((v.usage, v.allocated), (1200 * MB, 1100 * MB));
     }
 
     #[test]
@@ -707,6 +720,7 @@ mod tests {
             usage: 1800 * MB,
             allocated: 1800 * MB,
             shared_budget: 7800 * MB,
+            passing: 0,
         };
         assert_eq!(texture_target(12 * GB, GB, Some(apu)), 3124 * MB);
 
@@ -721,6 +735,7 @@ mod tests {
             usage: 0,
             allocated: 0,
             shared_budget: 100 * MB,
+            passing: 0,
         };
         // never under the minimum, however tight the shared heap
         assert_eq!(texture_target(2 * GB, 0, Some(tight_shared)), MIN_TEXTURE_BYTES);
@@ -732,6 +747,7 @@ mod tests {
             usage: 1800 * MB,
             allocated: 1800 * MB,
             shared_budget: 7800 * MB,
+            passing: 0,
         };
         let as_before = VideoMemory {
             shared_budget: 0,
@@ -764,6 +780,7 @@ mod tests {
                 usage,
                 allocated: 4 * GB + GB / 2,
                 shared_budget: 0,
+                passing: 0,
             })
         };
         assert_eq!(texture_target(6 * GB, 3 * GB, v(5 * GB + GB / 2)), 6 * GB - GB / 2 - GB - GB);
@@ -1020,7 +1037,7 @@ mod tests {
         assert_eq!(p.update(t0, reading(1007, true, 1007)), 1);
         p.hold_max(t0 + s(1));
         assert!(p.held());
-        assert_eq!(p.step(), MAX_PRESSURE);
+        assert_eq!((p.step(), p.called_for()), (MAX_PRESSURE, 1));
         // readings change nothing while held, under the target or over it
         assert_eq!(p.update(t0 + s(20), reading(100, true, 100)), MAX_PRESSURE);
         assert_eq!(p.update(t0 + s(30), reading(2000, true, 2000)), MAX_PRESSURE);
@@ -1035,6 +1052,9 @@ mod tests {
         // releasing what is not held changes nothing
         p.release(t0 + s(50));
         assert_eq!(p.step(), 0);
+        // behind with room for all: the memory calls for nothing
+        p.hold_max(t0 + s(51));
+        assert_eq!((p.step(), p.called_for()), (MAX_PRESSURE, 0));
     }
 
     #[test]

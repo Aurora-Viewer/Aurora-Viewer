@@ -2807,6 +2807,10 @@ impl Scene {
                 self.meshes.want_variant(id, lod, alt);
                 continue;
             }
+            if retry.is_some() && self.let_go_of_refused_body(key, since) {
+                self.remove_unused_geometry(key, &mut free);
+                continue;
+            }
             if !self
                 .geoms
                 .get(&key)
@@ -3005,6 +3009,23 @@ impl Scene {
             self.geom_insert(key, GeomState::Pending);
         }
         Some(key)
+    }
+
+    /// A body part that had no room, still worn: the avatars that wait for it
+    /// let go of it, so that their next sync, in the next frame, asks for it
+    /// again (`morph_pending` stays true). They keep the part as its file has
+    /// it meanwhile. False when it is not one, or nobody waits any more.
+    fn let_go_of_refused_body(&mut self, key: GeomKey, since: u32) -> bool {
+        let waited = |e: &GeomEntry| e.refs > 0 && e.zero_since == since && matches!(e.state, GeomState::Refused);
+        if !matches!(key, GeomKey::AvatarMorph { .. }) || !self.geoms.get(&key).is_some_and(waited) {
+            return false;
+        }
+        for (idx, _) in self.list_index.with(list_index::AVATAR) {
+            if let Some(g) = self.gpu.get_mut(idx) {
+                g.morph_geoms.retain(|held| *held != key);
+            }
+        }
+        true
     }
 
     /// Put a prepared geometry in the arena: staged faces are copied by the

@@ -534,17 +534,25 @@ impl<M: Memory> InPlace<M> {
             return Some(0);
         }
         self.came[kind as usize] = Some(now);
+        let beside = |a: &mut Self| {
+            let at = (kind == Kind::Plain).then(|| a.vertices.take(Kind::Skinned, len));
+            at.flatten().map(|at| (Kind::Skinned, at))
+        };
         let mut found = self.space(kind).take(kind, len).map(|at| (kind, at));
-        if found.is_none() {
-            found = self
-                .wait_for(kind, len, now + if retryable { SHORT_WAIT } else { LONG_WAIT })
-                .map(|at| (kind, at));
-        }
-        // rather than nowhere, a mesh lies where there is a second stream too
+        // rather than wait for its block, a mesh lies where there is a second
+        // stream too; the block comes all the same, for those after it
         if found.is_none() && kind == Kind::Plain {
-            found = self.vertices.take(Kind::Skinned, len).map(|at| (Kind::Skinned, at));
+            if !self.of(kind).coming(kind, len) {
+                self.ask(kind, len, now);
+            }
+            found = beside(self);
         }
-        let (kind, at) = found?;
+        if found.is_none() {
+            let until = now + if retryable { SHORT_WAIT } else { LONG_WAIT };
+            found = self.wait_for(kind, len, until).map(|at| (kind, at));
+        }
+        // (one with a second stream may have come meanwhile)
+        let (kind, at) = found.or_else(|| beside(self))?;
         self.used[kind as usize] += u64::from(len);
         Some(at)
     }

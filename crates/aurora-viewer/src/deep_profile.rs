@@ -846,6 +846,7 @@ mod tests {
                     usage: 4000 << 20,
                     allocated: 3500 << 20,
                     shared_budget: 0,
+                    passing: 0,
                 }),
                 textures: 1200,
                 texture_bytes: 1500 << 20,

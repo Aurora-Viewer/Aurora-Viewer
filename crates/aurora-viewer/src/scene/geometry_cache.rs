@@ -933,6 +933,45 @@ mod tests {
         assert!(!scene.geoms.contains_key(&key(9)) && scene.geom_pending == 0);
     }
 
+    /// An avatar that wears its body keeps the part it waits for: the one that
+    /// had no room is asked for again all the same.
+    #[test]
+    fn a_body_refused_while_it_is_worn_comes_back() {
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        let part = |part, weights| GeomKey::AvatarMorph { part, weights };
+        let (refused, there, other) = (part(1, 72), part(2, 72), part(1, 9));
+        for key in [refused, there, other] {
+            scene.geom_insert(key, GeomState::Pending);
+        }
+        // two avatars of the same shape wait for it, a third for another
+        let worn = [vec![refused, there], vec![refused], vec![other]];
+        scene.gpu.resize_with(3, Default::default);
+        for (idx, keys) in worn.into_iter().enumerate() {
+            for &key in &keys {
+                scene.geom_ref(key);
+            }
+            let g = &mut scene.gpu[idx];
+            (g.is_avatar, g.morph_pending, g.morph_geoms) = (true, true, keys);
+            scene.list_index.set(idx, g);
+        }
+        let GeomState::Ready(uploaded) = ready(6) else { unreachable!() };
+        scene.install_uploaded_geometry(there, uploaded);
+        scene.refuse_mesh(refused, vec![], MeshSpace::default(), |_| unreachable!());
+        scene.collect_unused_geometry(|_| unreachable!());
+        assert!(scene.geoms.contains_key(&refused), "not at once");
+        scene.idle_geometry.refused[0].at -= Duration::from_secs(9);
+        scene.collect_unused_geometry(|_| unreachable!());
+        // gone, and nobody holds it: the next sync of both starts its job again,
+        // as nothing else that they hold is on its way
+        assert!(!scene.geoms.contains_key(&refused));
+        let held = |idx: usize| (scene.gpu[idx].morph_pending, scene.gpu[idx].morph_geoms.clone());
+        assert_eq!(
+            [held(0), held(1), held(2)],
+            [(true, vec![there]), (true, vec![]), (true, vec![other])]
+        );
+        assert_eq!((scene.geoms[&there].refs, scene.geoms[&other].refs, scene.geom_pending), (1, 1, 1));
+    }
+
     #[test]
     fn a_partial_level_releases_its_faces_and_an_old_retry_cannot_drop_a_replacement() {
         let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));

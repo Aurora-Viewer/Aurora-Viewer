@@ -5559,19 +5559,37 @@ impl TextureStreamer {
         self.background.paused()
     }
 
-    /// The card has no room for all that is shown.
+    /// The card has no room for all that is shown. (A window behind gives its
+    /// textures back whatever the card has: a sign of that only where it was
+    /// past the driver's budget.)
     pub(super) fn short(&self) -> bool {
-        self.pressure.step() > 0
+        self.pressure.called_for() > 0 || self.background.paused()
     }
 
+    /// The card short or not, the window in front or `behind` since then.
     #[cfg(test)]
-    pub(super) fn set_short(&mut self, short: bool) {
+    pub(super) fn set_short(&mut self, short: bool, behind: bool) {
         let now = Instant::now();
-        if short {
+        self.pressure = Pressure::new(now);
+        let (used, target) = (2, if short { 1 } else { 3 });
+        let reading = texture_budget::Reading {
+            used,
+            target,
+            settled: true,
+            below: used,
+        };
+        self.pressure.update(now, reading);
+        if behind {
             self.pressure.hold_max(now);
-        } else {
-            self.pressure.release(now);
         }
+    }
+
+    /// The window behind, on a card with room until the viewer is past the
+    /// driver's budget there.
+    #[cfg(test)]
+    pub(super) fn crowd_behind(&mut self) {
+        self.set_short(false, true);
+        self.background.update(Instant::now(), false, false, true);
     }
 
     pub(super) fn in_crisis(&self) -> bool {
