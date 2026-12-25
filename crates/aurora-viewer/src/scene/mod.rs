@@ -5768,7 +5768,9 @@ impl Scene {
             let (texture, mut source) = self.face_texture(renderer, world, base_tex, bake_wearer);
             base_tex = texture;
             // media replaces the diffuse texture (LLViewerMediaTexture::switchTexture)
+            let mut media_replaced = false;
             if let Some(media_tex) = world.media.face_texture(&o.full_id, fi as u8, &base_tex) {
+                media_replaced = true;
                 base_tex = media_tex;
                 source = TexSource::Asset;
             }
@@ -5832,6 +5834,18 @@ impl Scene {
                 rec.flags[0] |= flags::SKINNED;
                 rec.flags[1] = self.palette_base(owner);
                 rec.flags[2] = binds;
+                // (a face on a bake placeholder, with a bake wearer to fill
+                // it, is skin, head or body: the contact shadows leave it
+                // alone, common.wgsl `contact_skin`; rigged clothing on its
+                // own texture keeps them, and an animesh or HUD face showing
+                // the placeholder as an ordinary texture has no wearer and
+                // keeps them too, as does a face whose bake a media texture
+                // replaces. The marker rides the top bit of `flags[2]`,
+                // outside the HUD zoom packed into `flags[0]`, whose top bit
+                // it shared with the binds readers masked off there.)
+                if skin_face && bake_wearer.is_some() && !media_replaced {
+                    rec.flags[2] |= flags::SKIN;
+                }
             }
             // texture animation: written once, evaluated by the vertex shaders
             let pbr = rec.flags[0] & flags::PBR != 0;
@@ -6329,7 +6343,9 @@ impl Scene {
                 let mut rec = DrawRecord {
                     model: record_model,
                     params: [0.0, 0.0, 0.8, minimum_alpha],
-                    flags: [flags::SKINNED, palette, system_binds, 0],
+                    // (a system part is skin: no contact shadow on it,
+                    // common.wgsl `contact_skin`)
+                    flags: [flags::SKINNED, palette, system_binds | flags::SKIN, 0],
                     // the OIT tie-break: the avatar's id and the part, in a
                     // range of its own above the faces of an object
                     identity: [aurora_render::oit_tie(*o.full_id.as_bytes(), 0x8000 | pi as u32), 0, 0, 0],

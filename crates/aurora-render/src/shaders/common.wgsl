@@ -608,6 +608,12 @@ const FLAG_DOUBLE_SIDED: u32 = 2048u;
 // (worn objects); skinned: skeleton placed by its own anchor
 const FLAG_ANCHORED: u32 = 4096u;
 const FLAG_LIP_SYNC: u32 = 8192u;
+// the face shows a bake (types.rs `SKIN`, a bit of flags.z on skinned
+// records, outside the HUD zoom packed into flags.x's upper bits): a
+// system avatar part, or a worn rigged face on a bake placeholder; rigged
+// clothing with its own texture does not carry it. The binds readers
+// mask it off (`flags.z & ~FLAG_SKIN`).
+const FLAG_SKIN: u32 = 2147483648u;
 // a skeleton's own anchor (skeleton space to world), from its first joint
 const SKELETON_ANCHOR: u32 = 208u;
 // the weights of a skeleton's live morphs, after its anchors (object.wgsl)
@@ -2459,6 +2465,21 @@ fn debug_view(col: vec3<f32>, world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: 
 // is in the shadow).
 var<private> contact_share: f32 = 1.0;
 
+// Whether the fragment being shaded shows a bake (`FLAG_SKIN`, set in
+// object.wgsl from the record: a system avatar part, or a worn rigged face
+// on a bake placeholder with a bake wearer — a mesh head or body after
+// its bakes). Rigged
+// clothing with its own textures keeps the contact shadows its folds take.
+// Such a face takes no contact shadow of its own: at the few millimetres
+// of a face the march finds the lips, the nose and the brow in front of
+// the skin behind them and lays a full-strength lip-shaped band on the
+// philtrum and the chin (`contact_shadows.wgsl`'s `turned_from_light` and
+// `on_rounding` cover a surface turned from the light and the next facet
+// round a rounding, not a feature facing it). It still casts: the
+// ground under the feet keeps its contact shadow, and under ray tracing
+// the traced sun alone (the glass's alpha, `sun_shadow`) still shades it.
+var<private> contact_skin: bool = false;
+
 // How much of the traced sun's glass the fragment takes with its shadow
 // (`sun_shadow`): all on the surface the mask was traced for, none on a
 // blended layer that only lies on it (`contact_share` from
@@ -2849,6 +2870,12 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
             sun_glass = mix(sun_glass, textureLoad(sun_glass_tex, p, 0).rgb, contact_glass);
         }
         var traced = contact_visibility(frag);
+        if (contact_skin && all(p >= vec2<i32>(0)) && all(p < size)) {
+            // skin takes the traced sun alone, without the contact shadow
+            // baked into the mask's red (the glass's alpha carries it:
+            // rt_lights.wgsl `cs_lights_filter`)
+            traced = clamp(textureLoad(sun_glass_tex, p, 0).a, 0.0, 1.0);
+        }
         if (has_layer_direct) {
             traced = mix(layer_sun.w, traced, contact_share);
         } else if (contact_share < 1.0) {
@@ -2864,7 +2891,7 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
     if (frame_params_z() < 0.5) {
         return s;
     }
-    if (contact_share > 0.0) {
+    if (contact_share > 0.0 && !contact_skin) {
         s = min(s, mix(1.0, contact_visibility(frag), contact_share));
     }
     // (a classic sky's sun is min(N.L, shadow), where the lift would hide

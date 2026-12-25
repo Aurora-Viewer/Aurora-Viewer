@@ -346,7 +346,7 @@ fn tangent_space_transform(t: vec3<f32>, w: f32, n: vec3<f32>, scale: vec2<f32>,
 // Skinning matrix of one mesh joint: owner joint world matrix times the
 // mesh's inverse bind matrix (LLSkinningUtil::initSkinningMatrixPalette).
 fn joint_matrix(rec: DrawRecord, j: u32) -> mat4x4<f32> {
-    let b = skin_binds[rec.flags.z + j];
+    let b = skin_binds[(rec.flags.z & ~FLAG_SKIN) + j];
     return palettes[rec.flags.y + b.joint.x] * b.inverse_bind;
 }
 
@@ -428,7 +428,7 @@ fn placed_model(rec: DrawRecord, in: VsIn, eye: vec3<f32>, invariant_position: b
 // placed_model as the last frame drew it (motion_history.rs): its
 // palettes and the record's matrix of then.
 fn prev_joint_matrix(rec: DrawRecord, j: u32) -> mat4x4<f32> {
-    let b = skin_binds[rec.flags.z + j];
+    let b = skin_binds[(rec.flags.z & ~FLAG_SKIN) + j];
     return prev_palettes[rec.flags.y + b.joint.x] * b.inverse_bind;
 }
 
@@ -1733,7 +1733,7 @@ fn avatar_wet_memory(rec: DrawRecord, in: VsIn, pos: vec4<f32>, block: u32) -> f
         for (var k = 0u; k < 4u; k++) {
             let w = in.weights[k];
             if (w <= 0.0) { continue; }
-            let b = skin_binds[rec.flags.z + in.joints[k]];
+            let b = skin_binds[(rec.flags.z & ~FLAG_SKIN) + in.joints[k]];
             let p = palettes[rec.flags.y + b.joint.x];
             let linear = mat3x3<f32>(p[0].xyz, p[1].xyz, p[2].xyz);
             let local = (b.inverse_bind * pos).xyz;
@@ -2381,7 +2381,7 @@ fn avatar_snow_at(rec: DrawRecord, in: VsIn, pos: vec4<f32>) -> vec3<f32> {
     for (var k = 0u; k < 4u; k++) {
         let w = in.weights[k];
         if (w > 0.0) {
-            at += w * (skin_binds[rec.flags.z + in.joints[k]].inverse_bind * pos).xyz;
+            at += w * (skin_binds[(rec.flags.z & ~FLAG_SKIN) + in.joints[k]].inverse_bind * pos).xyz;
             weight += w;
         }
     }
@@ -2413,7 +2413,7 @@ fn avatar_snow(rec: DrawRecord, in: VsIn, world_n: vec3<f32>) -> f32 {
     for (var k = 0u; k < 4u; k++) {
         let w = in.weights[k];
         if (w > 0.0) {
-            sum += w * snow_on_joint(base, skin_binds[rec.flags.z + in.joints[k]].joint.x, n_skel);
+            sum += w * snow_on_joint(base, skin_binds[(rec.flags.z & ~FLAG_SKIN) + in.joints[k]].joint.x, n_skel);
             weight += w;
         }
     }
@@ -2583,6 +2583,9 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     portal_clip(records[in.record], in.world_pos);
     rez_fw = fwidth(in.world_pos);
     let rec = records[in.record];
+    // (here, not only in `shade_material`: the wet lobes below take the sun
+    // shadow while the material is still being evaluated)
+    contact_skin = (rec.flags.z & FLAG_SKIN) != 0u;
     var m: Material;
     let base_s = sample_tex(rec.tex.x, in.uv);
     // each map with its own transform (legacy and PBR materials). A map the
@@ -3271,9 +3274,14 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // opacity crosses the limit: a hard edge in every crease. The Legacy
     // Viewer has neither on its alpha pass (alphaF.glsl, materialF.glsl),
     // where a layer lights the skin back up in the same way but evenly: no
-    // line.
+    // line. A face showing a bake itself is the exception for the contact shadow
+    // (`contact_skin` in common.wgsl): its own features cast lip-shaped
+    // bands on it at close range. Its occlusion is unaffected.
     screen_share = 1.0;
     contact_share = 1.0;
+    // (as in `eval_material_base`, for a shade whose material came from
+    // another layer's evaluation)
+    contact_skin = (rec.flags.z & FLAG_SKIN) != 0u;
     contact_glass = 1.0;
     traced_room_share = 1.0;
     screen_gi_weight = 1.0;
@@ -5294,7 +5302,7 @@ fn vs_part_mask(in: VsIn) -> PoserPartOut {
         let w = in.weights;
         var share = 0.0;
         for (var k = 0u; k < 4u; k++) {
-            if (w[k] > 0.0 && in_poser_part(skin_binds[rec.flags.z + in.joints[k]].joint.x)) {
+            if (w[k] > 0.0 && in_poser_part(skin_binds[(rec.flags.z & ~FLAG_SKIN) + in.joints[k]].joint.x)) {
                 share += w[k];
             }
         }
@@ -5363,7 +5371,7 @@ fn vs_part_pick(in: VsIn) -> PoserPickOut {
     if ((rec.flags.x & FLAG_SKINNED) != 0u && total > 1e-4) {
         for (var k = 0u; k < 4u; k++) {
             if (in.weights[k] <= 0.0) { continue; }
-            let part_id = poser_pick_class(skin_binds[rec.flags.z + in.joints[k]].joint.x);
+            let part_id = poser_pick_class(skin_binds[(rec.flags.z & ~FLAG_SKIN) + in.joints[k]].joint.x);
             let part = select(0u, part_id, part_id <= 6u);
             let weight = in.weights[k] / total;
             // FXC cannot address a dynamic component of an output struct's

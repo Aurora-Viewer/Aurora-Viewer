@@ -18205,7 +18205,17 @@ What the inventory must show with these scenarios:
   as a shell of 0.5 % of its distance (Bend's window, before issue 988)
   instead of a body as deep as the ray went under it (up to 5 cm, with
   the sun ahead of the camera): a ray that goes under a thick caster is
-  stopped only where it grazes its edges. **`AURORA_CONTACT_SOFT=0`**:
+  stopped only where it grazes its edges. A face showing a bake takes
+  none of it (a system avatar part, or a worn rigged face whose base
+  texture is a bake placeholder with a bake wearer, `flags::SKIN`): at
+  the millimetres of a face the lips cast a lip-shaped band on the
+  philtrum and the chin, which
+  no guard covers. It still casts (the ground under the feet keeps its
+  contact shadow), and under ray tracing the traced sun alone still
+  shades it. Rigged clothing on its own texture and worn rigid
+  attachments (hair, glasses) still receive it; a mesh head on its own
+  skin texture, with no bake placeholder, still takes it too.
+  **`AURORA_CONTACT_SOFT=0`**:
   the mask reaches the shading as the pass wrote it, without the 5 × 5
   softening over each surface (`contact_shadows_filter.wgsl`): hard steps
   of whole pixels on curved bodies (the sides of our avatar with
@@ -18234,7 +18244,7 @@ What the inventory must show with these scenarios:
   sun shadows on. To see them, `AURORA_DEBUG_SHADOWS=1` (the shadow view
   takes them too) with `AURORA_DEMO_TOD=2` (high sun) or `3` (low sun),
   `AURORA_DEMO_CROWD=40` and `AURORA_DEMO_POS=129,134`: thin shadows appear
-  where things touch or overhang closely — arms against the body, the
+  where things touch or overhang closely — feet on the ground, the
   waist over the skirt, the base of the lamp posts, the crowd's hands —
   which the shadow map is too coarse to hold. `g_contact` of
   `perf summary` is their GPU time, the copy of the depth and its extra
