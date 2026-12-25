@@ -41,7 +41,11 @@
 //!
 //! A pixel also has its cut, the place under which its fragments let
 //! nothing through: between runs of faces it goes into the depth of the
-//! pass, and what lies under it is left out before its shader.
+//! pass, and what lies under it is left out before its shader. The low
+//! byte caches the slot count at the last cut. A pixel with no new slots
+//! can keep its depth across runs. Its own six slots sort in registers
+//! for both the cut and composition, with the same tie order as the
+//! general sort of a pixel with pages.
 //!
 //! Before each view the heads of the pixels and the count of the pool are
 //! emptied (`Lists::clear`), which a device does at the speed of its
@@ -612,14 +616,15 @@ mod tests {
         );
         assert_eq!(crate::object_shader_source(EARLY_TEST), source);
         assert!(!crate::object_shader_source(wgpu::Features::empty()).contains("@early_depth_test"));
-        // env.wgsl's: deep snow's surface alone
+        // env.wgsl's: deep snow's surface, and the water reflection's gate
         let env = crate::env_wgsl();
         assert_eq!(
             env.matches("@early_depth_test(less_equal)").count(),
             3,
-            "deep snow's surface alone: whole, and its two depth prepass entries"
+            "deep snow's surface: whole, and its two depth prepass entries"
         );
-        assert_eq!(env.matches("@early_depth_test").count(), 3);
+        assert_eq!(env.matches("@early_depth_test(force)").count(), 1, "the water reflection's gate");
+        assert_eq!(env.matches("@early_depth_test").count(), 4);
         assert_eq!(crate::env_shader_source(EARLY_TEST), env);
         assert!(!crate::env_shader_source(wgpu::Features::empty()).contains("@early_depth_test"));
         // the one draw over the screen, and what it needs of the device

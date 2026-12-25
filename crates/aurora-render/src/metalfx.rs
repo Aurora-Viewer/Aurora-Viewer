@@ -54,7 +54,7 @@ pub(crate) fn reactive_wanted(setting: bool) -> bool {
 
 /// What `AURORA_METALFX` or `AURORA_METALFX_REACTIVE` asks: None when unset
 /// or empty.
-fn forced_by(value: Option<&str>) -> Option<bool> {
+pub(crate) fn forced_by(value: Option<&str>) -> Option<bool> {
     let v = value?.trim();
     (!v.is_empty()).then_some(!matches!(v, "0" | "off"))
 }
@@ -62,7 +62,7 @@ fn forced_by(value: Option<&str>) -> Option<bool> {
 /// The scaler converts each motion vector to pixels by these factors: the
 /// inputs' pass writes them in uv, one being the whole render size.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn motion_scale(render: (u32, u32)) -> [f32; 2] {
+pub(crate) fn motion_scale(render: (u32, u32)) -> [f32; 2] {
     [render.0 as f32, render.1 as f32]
 }
 
@@ -71,7 +71,7 @@ fn motion_scale(render: (u32, u32)) -> [f32; 2] {
 /// `AURORA_METALFX_JITTER=x|y|xy` flips the axes named, to debug it (a
 /// still scene must resolve sharp).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn jitter(jitter: glam::Vec2, flip: &str) -> [f32; 2] {
+pub(crate) fn jitter(jitter: glam::Vec2, flip: &str) -> [f32; 2] {
     [
         if flip.contains('x') { -jitter.x } else { jitter.x },
         if flip.contains('y') { -jitter.y } else { jitter.y },
@@ -93,7 +93,7 @@ fn scale_supported(render: (u32, u32), display: (u32, u32), max: f32) -> bool {
 /// (wgpu-hal metal/conv.rs `map_texture_usage`): a sampled texture is
 /// read, a storage one read and written, an attachment a render target.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn metal_usage(usage: wgpu::TextureUsages) -> usize {
+pub(crate) fn metal_usage(usage: wgpu::TextureUsages) -> usize {
     const SHADER_READ: usize = 1;
     const SHADER_WRITE: usize = 2;
     const RENDER_TARGET: usize = 4;

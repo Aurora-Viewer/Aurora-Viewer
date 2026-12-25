@@ -5,7 +5,7 @@
 //! exposure bar, the histogram, the level, the dock for the mouse, the
 //! quick menu, the help, a drawer with every setting of the photo panel,
 //! the isolation panel (`isolate`) and the camera presets (`presets`). The logic is `snapshot::viewfinder`, the frames and the keys
-//! `app::viewfinder`; TASKS.md (photo window, part 6) tells what it does.
+//! `app::viewfinder`; the AV plan (photo window, part 6) tells what it does.
 
 use super::snapshot::{self as panel, Action, Destination, SnapshotUi, View};
 use super::widgets;
@@ -19,6 +19,7 @@ mod controls;
 mod isolate;
 mod light;
 mod looks;
+pub mod placed_lights;
 mod presets;
 pub use controls::{CamMode, Pad, roll_text};
 pub use isolate::{Isolate, IsolateRow};
@@ -48,8 +49,10 @@ pub struct Viewfinder {
     pub isolate: bool,
     /// The filter panel (`looks`).
     pub looks: bool,
-    /// The light panel (`light`): the photo's sky, water and sun.
+    /// The light panel (`light`): the photo's sky, water and sun, or its
+    /// studio lights (`studio`), a page each.
     pub light: bool,
+    pub studio: bool,
     /// The camera presets panel (`presets`) and its saving form.
     pub presets: bool,
     pub preset_form: PresetForm,
@@ -72,6 +75,11 @@ pub struct Viewfinder {
     /// The point a click alone focused on, the first of a group Shift +
     /// click starts from there.
     pub last_point: Option<glam::Vec3>,
+    /// The corner of the main region the points of `subjects` and
+    /// `last_point` are in the metres of (`follow_origin`), and the one the
+    /// depth asked (`pick`) will come back in.
+    pub points_origin: Option<(u32, u32)>,
+    pub pick_origin: Option<(u32, u32)>,
     /// The zone the group keeps sharp (None for one subject).
     pub zone: Option<vf::Zone>,
     /// The depth under the AF point asked of the renderer.
@@ -92,6 +100,15 @@ pub struct Viewfinder {
     histogram: Vec<f32>,
     /// A line at the top: (text, is an error, until).
     pub message: Option<(String, bool, f64)>,
+    /// Until when the line said last (`say`) keeps the top over a work in
+    /// progress (`busy`).
+    said_until: f64,
+    /// The line says a work in progress (`busy`).
+    progress: bool,
+    /// The refusal on the line (`say_refusal`), and what comes back once it
+    /// ends: the line it covered, or an outcome that came meanwhile
+    /// (`say_outcome`). Out of date once the line says something else.
+    covered: Option<(String, Option<(String, bool)>)>,
     /// The shutter button is held by the mouse.
     mouse_down: bool,
     /// AE-L: the automatic exposure held.
@@ -180,6 +197,9 @@ pub struct Frame<'a> {
     pub posing: bool,
     /// The session's photos (`ui::photo_reel`).
     pub reel: &'a crate::ui::photo_reel::ReelView<'a>,
+    /// What the light panel's studio lights are placed with; None where
+    /// there are none (the Avatar Studio, which has its own).
+    pub placed: Option<placed_lights::PlacedView>,
 }
 
 /// The keys the help and the hints name.
@@ -531,9 +551,133 @@ fn on_off(on: bool, yes: &'static str, no: &'static str) -> &'static str {
 }
 
 impl Viewfinder {
+    /// The main region is at `origin` now: the points in focus stay where
+    /// they are in the world, in its metres. True when it changed (a border
+    /// crossed, a teleport).
+    pub fn follow_origin(&mut self, origin: (u32, u32)) -> bool {
+        let Some(from) = self.points_origin.replace(origin).filter(|from| *from != origin) else {
+            return false;
+        };
+        let shift = vf::origin_shift(from, origin);
+        for s in &mut self.subjects {
+            if let vf::Subject::Point(p) = s {
+                *p += shift;
+            }
+        }
+        if let Some(p) = &mut self.last_point {
+            *p += shift;
+        }
+        true
+    }
+
     /// The line at the top for a few seconds.
     pub fn say(&mut self, text: impl Into<String>, error: bool, now: f64) {
-        self.message = Some((text.into(), error, now + 2.6));
+        let until = now + 2.6;
+        self.message = Some((text.into(), error, until));
+        self.said_until = until;
+        self.progress = false;
+    }
+
+    /// A notice shown for a time of its own, which a work in progress
+    /// replaces at once (unlike `say`). Like an outcome (`say_outcome`), it
+    /// does not put away a refusal still on the line: it comes after it, in
+    /// place of what the refusal covered, as it would replace that line
+    /// without the refusal.
+    pub fn note(&mut self, text: impl Into<String>, now: f64, seconds: f64) {
+        let text = text.into();
+        match self.under_refusal() {
+            Some(line) => *line = Some((text, false)),
+            None => {
+                self.message = Some((text, false, now + seconds));
+                self.progress = false;
+            }
+        }
+    }
+
+    /// A refusal on the line, held while what it tells of lasts (`hold`).
+    /// The line it covers, if its time is not over, is set aside and comes
+    /// back with it (`unsay`); a refusal over another keeps what the first
+    /// one covered (as `Snapshots::say_refusal`).
+    pub fn say_refusal(&mut self, text: &str, now: f64) {
+        let shown = !self.progress && self.message.as_ref().is_some_and(|(_, _, until)| now < *until);
+        let line = match self.under_refusal() {
+            Some(line) => line.take(),
+            // (a work in progress is written again by itself)
+            None if shown => self.message.take().map(|(text, error, _)| (text, error)),
+            None => None,
+        };
+        self.say(text, false, now);
+        self.covered = Some((text.to_owned(), line));
+    }
+
+    /// An outcome that does not put away a refusal still on the line: it
+    /// comes once the refusal ends.
+    pub fn say_outcome(&mut self, text: &str, error: bool, now: f64) {
+        match self.under_refusal() {
+            Some(line) => *line = Some((text.to_owned(), error)),
+            None => self.say(text, error, now),
+        }
+    }
+
+    /// What waits under the refusal the line says, if it says one.
+    fn under_refusal(&mut self) -> Option<&mut Option<(String, bool)>> {
+        let said = self.message.as_ref().map(|(text, _, _)| text);
+        self.covered
+            .as_mut()
+            .filter(|(refusal, _)| said == Some(refusal))
+            .map(|(_, line)| line)
+    }
+
+    /// A work in progress (saving, uploading…) on the line at the top, written
+    /// again each frame: it waits while a line said (`say`) is still shown, so
+    /// a refusal or an error said during an upload is read before the
+    /// progress comes back.
+    pub fn busy(&mut self, text: &str, now: f64) {
+        if now >= self.said_until {
+            self.message = Some((text.to_owned(), false, now + 0.3));
+            self.progress = true;
+        }
+    }
+
+    /// The line `text` stays while what it tells of lasts (a file dialog
+    /// still open), called each frame inside the interface's pass with its
+    /// own `now`, before `show`: only while the line still says it, a line
+    /// said since is not replaced.
+    pub fn hold(&mut self, text: &str, now: f64) {
+        if let Some((said, _, until)) = &mut self.message
+            && said == text
+        {
+            *until = until.max(now + 0.3);
+            self.said_until = self.said_until.max(*until);
+        }
+    }
+
+    /// The line at the top at `now`, if its time is not over; one whose
+    /// time is over goes.
+    fn line(&mut self, now: f64) -> Option<&(String, bool, f64)> {
+        if self.message.as_ref().is_some_and(|(_, _, until)| now >= *until) {
+            self.message = None;
+        }
+        self.message.as_ref()
+    }
+
+    /// The line `text` goes now, if the line still says it (`hold` ended):
+    /// the refusal that still holds (`next`) takes its place, if any, or
+    /// what they covered comes back, with its whole time to be read.
+    pub fn unsay(&mut self, text: &str, next: Option<&str>, now: f64) {
+        if self.message.as_ref().is_none_or(|(said, _, _)| said != text) {
+            return;
+        }
+        if let Some(next) = next {
+            self.say_refusal(next, now);
+            return;
+        }
+        let line = self.under_refusal().and_then(Option::take);
+        self.message = None;
+        self.said_until = now;
+        if let Some((text, error)) = line {
+            self.say(text, error, now);
+        }
     }
 
     /// The whole viewfinder for this frame; `fov` is the camera's vertical
@@ -598,12 +742,8 @@ impl Viewfinder {
         if shows && !self.hinted && !self.menu && !self.help && !card {
             hint(ctx, p, screen, if ctl { 156.0 } else { 128.0 }, ctl && !pad);
         }
-        if let Some((text, error, until)) = &self.message {
-            if f.now < *until {
-                message(ctx, p, screen, text, *error);
-            } else {
-                self.message = None;
-            }
+        if let Some((text, error, _)) = self.line(f.now) {
+            message(ctx, p, screen, text, *error);
         }
         let manual = s.dof.focus == PhotoFocus::Manual;
         let active = matches!(self.af.phase, Phase::Hunt | Phase::Fail) || (self.af.recent(f.now) && shows);
@@ -621,7 +761,7 @@ impl Viewfinder {
         // just hidden: say how it comes back, a little longer than a
         // setting's message
         if !shows && self.shown_display != Some(display) {
-            self.message = Some((aurora_i18n::tr!("photo-vf-hidden-how").to_owned(), false, f.now + 4.5));
+            self.note(aurora_i18n::tr!("photo-vf-hidden-how"), f.now, 4.5);
         }
         self.shown_display = Some(display);
         if pad {
@@ -679,7 +819,7 @@ impl Viewfinder {
             self.look_preview(ctx, p, frame, s, panel);
         }
         if self.light {
-            self.light_panel(ctx, p, screen, panel, view, &mut out);
+            self.light_panel(ctx, p, screen, panel, view, f, &mut out);
         }
         if self.isolate {
             self.isolate_picking(ctx, p, frame, f, &mut out);
@@ -1480,7 +1620,7 @@ impl Viewfinder {
                     let resp = dial(
                         ui,
                         Dial::Aperture,
-                        &format!("f/{}", aurora_i18n::number(f64::from(n), if n < 10.0 { 1 } else { 0 })),
+                        &format!("f/{}", aurora_i18n::number(f64::from(n), vf::aperture_decimals(n))),
                         !s.dof.enabled || dial_greyed(panel.pano, Dial::Aperture),
                         if panel.pano {
                             hint
@@ -2030,7 +2170,7 @@ impl Viewfinder {
                                 ),
                                 (
                                     aurora_i18n::tr!("photo-vf-help-alt-shift-wheel").to_owned(),
-                                    aurora_i18n::tr!("photo-vf-help-alt-shift-wheel-text"),
+                                    aurora_i18n::tr!("photo-vf-help-aperture-text"),
                                 ),
                                 (
                                     aurora_i18n::tr!("photo-vf-help-alt-ctrl-wheel").to_owned(),
@@ -2069,7 +2209,7 @@ impl Viewfinder {
                             v
                         }),
                     ];
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("vf_help_scroll")
                         .max_height((screen.height() - 112.0).max(80.0))
                         .show(ui, |ui| {
@@ -2136,7 +2276,7 @@ impl Viewfinder {
                     });
                     let mut actions = Vec::new();
                     // above the bottom bar, the shutter and the gallery under it
-                    let room = (screen.height() - 128.0 - 120.0 - 170.0).max(160.0);
+                    let room = (screen.height() - 128.0 - 120.0 - 190.0).max(160.0);
                     panel.drawer(ui, p, s, fov, default_fov, view, room, &mut actions);
                     out.extend(actions.into_iter().map(Out::Panel));
                 });
@@ -2641,6 +2781,34 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
         Box::new(move |_, _| Some(Out::FirstPerson(!first))),
     ));
     v
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    use glam::Vec3;
+
+    #[test]
+    fn the_points_in_focus_stay_in_place_when_the_region_changes() {
+        let who = uuid::Uuid::from_u128(7);
+        let p = Vec3::new(250.0, 100.0, 25.0);
+        let mut v = Viewfinder {
+            subjects: vec![vf::Subject::Avatar(who), vf::Subject::Point(p)],
+            last_point: Some(p),
+            ..Default::default()
+        };
+        // the first region known: nothing to move
+        assert!(!v.follow_origin((256_000, 256_000)));
+        assert_eq!(v.last_point, Some(p));
+        // into the region to the east, then back
+        assert!(v.follow_origin((256_256, 256_000)));
+        let east = p - Vec3::X * 256.0;
+        assert_eq!(v.last_point, Some(east));
+        assert_eq!(v.subjects, [vf::Subject::Avatar(who), vf::Subject::Point(east)]);
+        assert!(!v.follow_origin((256_256, 256_000)), "the same one again");
+        assert!(v.follow_origin((256_000, 256_000)));
+        assert_eq!(v.last_point, Some(p));
+    }
 }
 
 #[cfg(test)]

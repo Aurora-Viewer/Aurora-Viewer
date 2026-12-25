@@ -613,11 +613,17 @@ impl Editor {
             ..Default::default()
         };
     }
-    /// The photo viewfinder's Poser button: closes the window as its own
-    /// close button does when it shows, else opens it. True when opened.
-    pub fn toggle_poser(&mut self) -> bool {
+    /// The toolbar's and the photo viewfinder's Poser button: closes the
+    /// window as its own close button does when it shows, else opens it.
+    /// True when opened. Closed here, not only asked about its edited
+    /// joints, it opens inside the next time (`closed_by_user`).
+    pub fn toggle_poser(&mut self, ctx: &egui::Context) -> bool {
         if self.open && self.poser.active {
+            let window = window_id(self.compact_mode());
             self.ask_close();
+            if !self.open {
+                crate::ui::widgets::closed_by_user(ctx, window);
+            }
             false
         } else {
             self.open_poser();
@@ -663,6 +669,12 @@ impl Editor {
         if self.open {
             let window = self.window_id();
             crate::ui::widgets::open_floater(ctx, window, &mut self.open);
+        } else {
+            crate::ui::widgets::closed_by_user(ctx, window);
+            if window == clip::WINDOW {
+                // the animation editor's timeline closes with it
+                crate::ui::widgets::closed_by_user(ctx, clip::TIMELINE_WINDOW);
+            }
         }
     }
     pub fn open_ik(&mut self) {
@@ -693,11 +705,13 @@ impl Editor {
             let Some(session) = self.poser.sessions.get_mut(&subject) else {
                 continue;
             };
+            let mut replaced = false;
             match loaded {
                 storage::Loaded::Pose(document, mode) => {
                     if document.apply(&world.avatar_lib.rig, session, mode, model) {
                         self.poser.name = document.name;
                         self.poser.priority = document.priority;
+                        replaced = true;
                     }
                 }
                 storage::Loaded::Animation(animation, mode) => {
@@ -717,6 +731,7 @@ impl Editor {
                     session.checkpoint();
                     let current = Arc::make_mut(&mut session.pose);
                     let mut released = vec![false; edited.len()];
+                    let mut whole = vec![false; edited.len()];
                     for (bone, edited) in edited.iter().enumerate() {
                         if selective && *edited {
                             continue;
@@ -728,6 +743,8 @@ impl Editor {
                         }
                         current.rotations[bone] = pose.rotations[bone];
                         if !rotations {
+                            // an animation's position is the joint's whole offset
+                            whole[bone] = current.positions[bone] != pose.positions[bone];
                             current.positions[bone] = pose.positions[bone];
                         }
                         current.locks.remove(&bone);
@@ -735,8 +752,12 @@ impl Editor {
                     // a joint kept in a selective load keeps its lock, unless
                     // the file now drives its chain (`Pose::forget_locks`)
                     current.forget_locks(&world.avatar_lib.rig, &released);
-                    current.keep_offsets(&world.avatar_lib.rig, &session.base);
+                    current.keep_offsets(&world.avatar_lib.rig, &session.base, &whole);
+                    replaced = true;
                 }
+            }
+            if replaced && subject == self.poser.subject {
+                controls::forget_typed(ctx);
             }
             self.refresh = true;
         }

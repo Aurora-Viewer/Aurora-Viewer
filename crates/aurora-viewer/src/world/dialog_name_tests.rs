@@ -92,9 +92,10 @@ fn a_script_menu_shows_the_names_on_one_line_and_blocks_the_name_as_sent() {
     };
     world.apply(menu.clone());
     let n = world.notifications.list.last().expect("menu");
-    assert_eq!(n.title, format!("{OBJECT_SHOWN} ({OWNER_SHOWN})"));
-    // the script's own message keeps its lines
-    assert_eq!(n.body, "Pick one\nor the other");
+    assert_eq!(n.title, OBJECT_SHOWN);
+    // the owner's line, then the script's own message, which keeps its lines
+    assert_eq!(n.body, dialog_names::owned(OWNER_SHOWN, "Pick one\nor the other"));
+    assert_eq!(n.body.lines().count(), 3);
     assert!(matches!(&n.data, Data::Dialog { object_name, .. } if object_name == OBJECT));
     let id = n.id;
     world.respond_notification(id, Response::Block);
@@ -159,5 +160,6 @@ fn rtl_object_names_reach_the_dialog_unchanged() {
         buttons: vec!["OK".into()],
     });
     let n = world.notifications.list.last().expect("menu");
-    assert_eq!(n.title, "صندوق الهدايا (שרה)");
+    assert_eq!(n.title, "صندوق الهدايا");
+    assert_eq!(n.body, dialog_names::owned("שרה", "?"));
 }

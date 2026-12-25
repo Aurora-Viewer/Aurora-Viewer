@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Turkish localization based on the draft by SmurfCat1234 (branch localization-review of their fork, Aurora-Viewer/Aurora-Viewer#4220).
 
 language-name = Türkçe
@@ -1041,57 +1048,30 @@ login-accounts-forget-password = Parolayı unut
 login-accounts-remove = Hesabı Kaldır
 login-accounts-confirm = Bu yalnızca şu hesabı etkiler: { $name }. Onaylıyor musunuz?
 import-title = Varlıkları içeri aktar
-import-type-title = İçeri aktar — { $type }
 import-open-inventory = Envanterde göster
 import-lod-high = Yüksek
 import-lod-medium = Orta
 import-lod-low = Düşük
 import-lod-lowest = En düşük
-import-source-file = Dosya
-import-lod-auto = Otomatik üretim
-import-lod-reliable = Güvenilir üretim
-import-lod-above = Üstteki LOD
-import-mesh-info = { $models } { $models ->
-    [one] model
-    *[other] model
-    } · { $instances } { $instances ->
-    [one] örnek
-    *[other] örnek
-    } · { $triangles } { $triangles ->
-    [one] üçgen
-    *[other] üçgen
-    }
 import-lods = Ayrıntı düzeyleri (LOD)
 import-browse = Gözat…
-import-error-threshold = Hata eşiği
 import-lod-result-help = Bu LOD, özgün modelin { $original } üçgeninin %{ $remaining } kadarını korur.
-import-error-threshold-help = Geometrik sapmayı model boyutunun yüzdesi olarak sınırlar. Düşük değerler daha çok ayrıntı korur; yüksek değerler daha fazla sadeleştirmeye izin verir. Dikişler ve yüz sınırları daha fazla azaltmayı engelleyebilir.
-import-triangles = Üçgenler:
-import-generate-normals = Normalleri oluştur
 import-crease-angle = Kırılma açısı
-import-convex-only = Yalnızca dışbükey gövde
 import-bounding-box = Sınırlayıcı kutu
-import-decompose = Dışbükey gövdeleri analiz et
-import-retain = Korunacak çarpışma üçgenleri
 import-fill-surface = Yalnızca yüzey
 import-fill-flood = Taşırarak doldurma
 import-fill-raycast = Işın izleyerek doldurma
 import-physics-cube = Küp
 import-physics-hex = Altıgen
 import-user-physics = Kullanıcı fizik ön ayarı
-import-generated-model-limit = Bölme sırasında oluşturulan ek modeller
-import-mesh-upload-timeout = Örgü aktarımı zaman aşımı (saniye)
 import-load-preset = Ön Ayar Yükle
 import-save-preset = Ön Ayar Olarak Kaydet
-import-analysis-progress = Analiz: %{ $percent }
-import-animation-settings = Animasyon ayarları
 import-gltf-resource-limit = Harici glTF kaynağı çok büyük: { $bytes } bayt; kaynak başına en fazla { $limit } bayt.
 import-mesh-fee-required = Karşıya yüklemeden önce ücreti hesaplayın.
 import-hands-spread-right = Sağ el açık
 import-local-mesh-selection = Bu yerel önizlemeyi uygulamadan önce dünyada bir prim veya örgü seçin.
 import-local-mesh-scale = Önizlemede içeri aktarılan boyutları kullan
 import-local-meters = Birimlerin metre olduğunu varsay
-import-local-mesh-rez-hint = Bu yerel önizlemeyi gösterecek primi oluşturmak için dünyaya tıklayın.
 import-voxel-resolution = Çözünürlük
 import-physics-resolution-low = Düşük
 import-physics-resolution-normal = Normal
@@ -1104,40 +1084,27 @@ import-physics-resolution-help = Çarpışmaları analiz etmek için kullanılan
 import-max-hulls = En fazla gövde
 import-hull-vertices = Gövde başına köşe
 import-error-tolerance = Hata toleransı
-import-modifiers = Değiştiriciler
 import-scale = İçeri aktarma ölçeği
 import-include-textures = Dokuları dahil et
-import-rigging = İskelete bağlama
 import-include-weights = Skin ağırlıklarını dahil et
 import-include-joints = Eklem konumlarını dahil et
 import-lock-scale = Yeniden konumlandırılan eklemler için ölçeği kilitle
 import-pelvis-offset = Z kayması (avatarı yükselt/alçalt)
-import-calculate-fee = Ücretleri hesapla
 import-land-impact = Arazi etkisi
-import-streaming-cost = İndir
-import-server-cost = Sunucu
-import-physics-cost = Fizik
 import-physics = Fizik
 import-textures = Dokular
 import-edges = Kenarlar
 import-uv-guide = UV kılavuzu
 import-pause = Duraklat / devam et
-import-preview-own-avatar = Avatarımda da oynat
 import-local = Yerel önizlemeler
-import-load-settings = Ayarları yükle
-import-auto-weights = Ağırlıkları otomatik olarak etkinleştir
-import-auto-preview-weights = Ağırlıkları otomatik olarak önizle
-import-default-reliable = Varsayılan olarak güvenilir üretimi kullan
 import-suffix-sl = SL standardı
 import-suffix-games = Oyun motoru standardı
 import-suffix-words = Açıklayıcı son ekler
 import-show-payment = Karşıya yükleme ödemelerini göster
 import-preview-weights = Skin ağırlıkları
-import-preview-joints = Eklemler
 import-preview-overrides = İçeri aktarılan eklem konumları
 import-explode-hulls = Gövdeleri ayır
 import-local-free = Yerel önizlemeyi serbest bırak
-import-local-apply = Seçime Uygula
 import-local-images-only = Yerel önizleme için bir doku veya malzeme seçin.
 import-base-standing = Ayakta Duruyor
 import-base-walking = Yürüyor
@@ -1150,31 +1117,14 @@ import-animation-model-remove = { $name } öğesini listeden kaldır
 import-animation-model-kept = Önceki önizleme korunur.
 import-animation-model-help = Yerel, iskelete bağlı DAE, glTF veya GLB modellerini bir kez ekleyin, ardından bu kayıtlı listeden seçin. Seçim kuyruktaki tüm animasyonlara uygulanır ve sonraki içeri aktarmalar için hatırlanır. Modeller Bento dahil Second Life kemiklerini kullanmalıdır. Bir girişi kaldırmak dosyasını silmez. Modeller yalnızca önizleme için kullanılır ve karşıya yüklenmez.
 import-animation-model-rigged = Second Life iskeletine ağırlıklandırılmış bir model seçin.
-import-animation-base = Önizleme temel animasyonu
 import-animation-base-help = Seçili dosyayla birlikte önizleme mankeninde oynatılan animasyon. Bu seçim içeri aktarılan dosyayı değiştirmez.
-import-mesh-choose-high = YÜKSEK modelleri yükle…
-import-mesh-section-lods = LOD
-import-mesh-section-physics = Çarpışmalar
-import-mesh-section-upload = Seçenekler
-import-lods-help = LOD'lar uzaklıkla birlikte ayrıntıyı azaltır: yakın görünümler için Yüksek, uzak görünümler için En düşük. Kendi dosyalarınızı kullanın veya düzeyleri oluşturun.
 import-lod-preview-help = Bu düzeyi önizlemede göster.
-import-lod-count = { $count } üçgen
-import-lod-level = LOD { $level }
-import-source = Kaynak
-import-triangle-target = Hedef üçgen sayısı
-import-physics-source = Çarpışma şekli
-import-physics-help = Modelin katı yüzeylerini tanımlar. Sadeleştirilmiş bir dosya, bir LOD veya hazır bir şekil kullanın.
-import-choose-physics = Çarpışma Dosyası Seç…
 import-no-source-file = Dosya seçilmedi
-import-upload-options-help = Karşıya yüklemeden önce boyutları ve dokuları ayarlayın.
 import-physics-preview = Çarpışmalar
-import-physics-preview-help = Çarpışma şeklini önizlemede göster.
 import-preview-camera-help = Sürükleme: yörünge · Shift + sürükleme veya orta düğme: kaydırma · Tekerlek: yakınlaştırma · Çift tıklama: sıfırlama
 import-preview-reset-view = Görünümü Sıfırla
-import-preview-model = Önizleme modeli
 import-preview-sphere = Küre
 import-preview-cube = Küp
-import-preview-aurora = Aurora 3D
 import-no-map = Hiçbiri
 keybinds-import-files = İçeri aktarma penceresini aç
 keybinds-hide-interface = Arayüzü gizle / göster
@@ -1187,11 +1137,8 @@ keybinds-look-at-last-chatter = Son konuşana bak
 keybinds-mute-all-sound = Tüm sesleri kapat / aç
 keybinds-double-click-teleport = Çift tıklayarak ışınlanmayı aç / kapat
 keybinds-selection-outlines = Seçim ana hatlarını göster / gizle
-import-preview-tools = Önizleme araçları
 import-local-mesh-instance = Uygulanacak model
 import-local-mesh-scene = Tüm parçalar (prime sığdır)
-import-suffix-help = Bu ayarlar bir sonraki yüklemede uygulanır. Değişiklik yaptıktan sonra modeli yeniden yükleyin.
-import-file-associations = Dosya eşleşmesi
 import-emote-none = İfade yok
 import-emote-open-mouth = Ağız açık
 import-emote-afraid = Korkmuş
@@ -1226,24 +1173,12 @@ import-hands-salute = Sağı Selamlıyor
 import-hands-typing = Yazı Yazıyor
 import-hands-peace = Sağ Barış
 import-menu = İçeri Aktar
-import-settings-title = İçeri aktarma ayarları
 import-texture = Doku
 import-sound = Ses
-import-sound-volume = İçeri aktarma ses düzeyi
-import-sound-split = Parçalara böl
-import-sound-piece-max = En fazla
-import-sound-pieces = { $count } parça · { $first } … { $last }
 import-sound-too-long = Sınır: içeri aktarma başına { $limit } s. Seçimi kırpın veya bölün.
-import-sound-clipping = Turuncu tepeler tavanı aşıyor ve kırpılacak.
-import-sound-start = Başlangıç
-import-sound-end = Son
-import-sound-selection = Seçim: { $duration } s
-import-sound-crop-help = Sesi kırpmak için başlangıç ve bitiş işaretçilerini sürükleyin.
 import-sound-edit-invalid = Geçerli, boş olmayan bir ses aralığı seçin.
 import-animation-hands = El pozu
 import-animation-expression = İfade
-import-animation-seconds = Saniye
-import-animation-frame = Kare
 import-animation = Animasyon
 import-material = PBR malzemesi
 import-mesh = Örgü
@@ -1251,8 +1186,6 @@ import-bulk = Çoklu
 import-choose-files = Dosya Ekle…
 import-loading = Dosyalar okunuyor…
 import-files = Dosyalar
-import-destination = Hedef
-import-no-folder = Kullanılabilir klasör yok
 import-empty = Önizlemelerini ve ayarlarını görmek için dosya seçin.
 import-ready = Hazır
 import-restore-draft = Bu taslağa devam et
@@ -1273,8 +1206,6 @@ import-everyone-copy = Herkes kopyalayabilir
 import-total = Toplam maliyet: L${ $cost }
 import-upload = İçeri Aktar
 import-cancel-remaining = Kalanları iptal et
-import-confirm-title = İçeri aktarmayı onayla
-import-confirm-price = Bu içeri aktarmaların maliyeti: L${ $cost }.
 import-confirm-shared-textures = Paylaşılan dokular yalnızca bir kez karşıya yüklenir.
 import-price-unavailable = Fiyat kullanılamıyor; karşıya yüklemeden önce oturum açın.
 import-insufficient-balance = Bakiyeniz bu içeri aktarma için yetersiz.
@@ -1295,13 +1226,10 @@ import-unverified = Karşıya yükleme tamamlandı ama öğe doğrulanamadı. Ye
 import-price-changed = Fiyat değişti. Yeniden onaylamadan önce yeni fiyatı kontrol edin.
 import-new-price = Fiyat artık L${ $cost }. Dosyayı yeniden yükleyin ve bu yeni fiyatı onaylayın.
 import-resume = Kalan dosyalarla devam et
-import-paid = Karşıya yükleme ödemesi: L${ $cost }.
 import-local-live = Otomatik olarak yenile
-import-log = Günlük ve uyarılar
 import-preview = Önizleme
 import-preview-colors = Önizleme renkleri
 import-reset-settings = Parametreleri sıfırla
-import-dimensions = Boyutlar: { $x } × { $y } × { $z } m
 import-preview-background = Arka plan
 import-preview-physics-fill = Fizik dolgusu
 import-preview-physics-edges = Fizik kenarları
@@ -1311,7 +1239,6 @@ import-degenerate-physics = { $count ->
     [one] Fizik onarım gerektiriyor: { $count } üçgen çarpışma için fazla küçük, dar veya çökmüş.
    *[other] Fizik onarım gerektiriyor: { $count } üçgen çarpışma için fazla küçük, dar veya çökmüş.
     }
-import-physics-convex-repair = Dışbükey çarpışma gövdeleri oluştur
 import-physics-convex-help = Dışbükey gövdeler çarpışma şeklini yaklaşık olarak verir ve açıklıkları doldurabilir. Görsel LOD'lar değişmez. Fiyat teklifi istemeden önce fizik önizlemesini kontrol edin.
 import-texture-size = Karşıya yükleme boyutu: { $width } × { $height } px
 import-lossless = Kayıpsız sıkıştırma
@@ -1322,7 +1249,6 @@ import-animation-info = { $duration } s · { $joints } { $joints ->
     [one] eklem
     *[other] eklem
     }
-import-animation-frames = { $frames } kare · { $rate } fps
 import-priority = Öncelik
 import-loop = Döngü
 import-loop-in = Döngü başlangıcı
@@ -1343,7 +1269,6 @@ import-alpha-blend = Harmanla
 import-alpha-mask = Maske
 import-alpha-cutoff = Alfa eşiği
 import-double-sided = İki taraflı
-import-no-local-image = Yerel resim yok
 import-preview-image = Resim
 import-preview-hair = Saç
 import-preview-female-head = Kadın başı
@@ -1423,7 +1348,6 @@ inventory-tile-small = Küçük
 inventory-tile-medium = Orta
 inventory-tile-large = Büyük
 inventory-folder-empty = Klasör boş.
-inventory-column-modified = Değiştirildi
 inventory-pill-link = Bağlantı
 inventory-pill-protected = Kilitli
 inventory-take-off = Çıkar
@@ -2541,16 +2465,14 @@ splash-update-installing = Güncelleme kuruluyor…
 splash-update-cache = Önbellek temizleniyor…
 splash-update-launching = Yeni sürüm başlatılıyor…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: Metal başlatılamadı: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     Grafik kartında Aurora Viewer için video belleği kalmadı: başka bir program onu tutuyor.
 
     Deneyebilecekleriniz:
     • grafik kartını kullanan programları (başka bir görüntüleyici, bir oyun, bir video veya 3D düzenleyici) kapatın, ardından Aurora Viewer'ı yeniden başlatın;
     • iki grafik kartlı bir dizüstü bilgisayarda Aurora Viewer'ın hangisinde çalıştığını kontrol edin.
-
-    Bu başlatmanın günlüğü: { $log }
 app-graphics-start-failed-title = Aurora Viewer başlatılamıyor
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer penceresini çizmek için bir grafik kartı açamadı.
 
     Deneyebilecekleriniz:
@@ -2560,8 +2482,7 @@ app-graphics-start-failed =
     • bilgisayarı yeniden başlatın.
 
     Ayrıntılar: { $e }
-
-    Bu başlatmanın günlüğü: { $log }
+app-graphics-start-log = Bu başlatmanın günlüğü: { $log }
 app-gpu-stall-title = Aurora Viewer: grafik kartı yanıt vermiyor
 app-gpu-stall =
     Grafik kartı { $seconds } saniyedir bir görüntüyü bitiremedi. Aurora hâlâ çalışıyor (dünya, ses ve sohbet devam ediyor) ama kart yeniden yanıt verene kadar hiçbir şey çizilemez.
@@ -3276,7 +3197,6 @@ ui-options-script-errors-to-channel = Bunları bir sohbet kanalında da söyle
 ui-options-script-errors-to-channel-hint = Her komut dosyası hatası, onu dinleyen bir komut dosyası için aşağıdaki kanalda da "Object: error" biçiminde söylenir. Saniyede en fazla birkaç tane.
 ui-options-script-errors-channel-hint = Negatifler dahil herhangi bir kanal. 0 genel sohbettir: yakınınızdaki herkes bunları duyar.
 ui-options-compact-automated-chat = Bir kişiden gelmeyen iletileri sıkıştır
-ui-options-compact-automated-chat-hint = Nesnelerin ve komut dosyalarının söyledikleri ile görüntüleyicinin bildirimleri, türlerinin simgesiyle küçük tek bir satır kaplar; yalnızca kişilerin iletileri tam boyutunu korur. Bunlar artık okunmamış sayılmaz ve sizi uyarmaz (anahtar sözcük sesi, yanıp sönme, sistem bildirimi): bunu yalnızca kişilerin iletileri yapar.
 ui-options-compact-im-system-lines = Sohbetlerin sistem satırlarını da sıkıştır
 ui-options-compact-im-system-lines-hint = Bir sohbette görüntüleyicinin satırları (başlayan veya biten bir arama, gönderilen bir otomatik yanıt) simgeleriyle aynı küçük satırı kaplar.
 ui-options-blocked-chat = Engellenen sakinlerin sohbeti
@@ -3725,16 +3645,7 @@ ui-options-toast-friends-seconds-hint = Legacy Viewer'ın bildirimlerinin, çevr
 ui-options-toast-friends-seconds-aurora = Legacy Viewer'ın bildirimleri için (Tercihler › Aurora › Bildirimler): Aurora'nın bildirim merkezi kendi zamanlamasını korur
 ui-options-toast-gap = Bildirimler arası boşluk
 ui-options-toast-gap-hint = Üst üste dizilen iki bildirim ve bildirim kartı arasındaki boşluk
-ui-options-friend-request-prompt = Ekranın ortasında arkadaşlık teklifleri
-ui-options-friend-request-prompt-hint = Bildirim yerine sakinin resmini içeren büyük bir kart; “Daha Sonra” teklifi zilin altında bırakır
-ui-friend-prompt-wants = arkadaşınız olmak istiyor
-ui-friend-prompt-note = Birbirinizin çevrimiçi durumunu görebileceksiniz.
 ui-friend-prompt-later = Daha Sonra
-ui-friend-prompt-later-hint = Teklifi zilin altında saklayın ve daha sonra yanıtlayın
-ui-friend-prompt-more = { $count ->
-    [one] Bir arkadaşlık teklifi daha bekliyor
-   *[other] { $count } arkadaşlık teklifi daha bekliyor
-    }
 ui-options-region-message-prompt = Ekranın ortasında bölge iletileri
 ui-options-region-message-prompt-hint = Bildirim yerine Tamam ile kapattığınız bir kart; ileti yine de yakındaki sohbete yazılır
 ui-region-message-prompt-sent = bölgeye bir ileti gönderdi
@@ -4071,7 +3982,6 @@ demo-aurora-viewer-developer = Aurora Viewer geliştiricisi.
 common-water = Su
 world-inventory-preview-water-haze-density-refraction-wave-scale-normal-texture = { "Su\u000A\u000APus yoğunluğu: " }{ $value0 }{ "\u000AKırılma: " }{ $value1 }{ "\u000ADalga ölçeği: " }{ $value2 }{ "\u000ANormal doku: " }{ $value3 }
 demo-env-turquoise-water = Turkuaz su
-ui-notifications-clear-notifications-that-are-not-awaiting-a-response = Yanıt beklemeyen bildirimleri temizle
 common-clear = Temizle
 ui-places-clear-teleport-history = Işınlanma Geçmişini Temizle
 ui-places-history-time-zone = Zaman dilimi
@@ -4845,7 +4755,6 @@ media-plugins-page-waiting = Medya eklentileri indiriliyor: %{ $percent }
 media-plugins-page-failed = Medya eklentileri henüz indirilemedi (Tercihler › Ses ve sesli sohbet › Medya)
 media-plugins-page-offer = Web sayfaları ve medya için Aurora'nın web ve medya desteği gerekir (yaklaşık { $size } MB).
 media-plugins-consent-title = Web ve medya desteği indirilsin mi?
-media-plugins-consent = Web sayfaları (profiller, arama, web tarayıcısı) ve nesnelerdeki medya için Aurora'nın web ve medya desteği gerekir: yaklaşık { $size } MB, GitHub'dan bir kez indirilir ve bu bilgisayarda saklanır.
 media-plugins-consent-later = Şimdi Değil
 media-plugins-consent-later-hint = Daha sonra Tercihler › Ses ve sesli sohbet › Medya bölümünden veya bir web sayfasının ya da medyanın görüneceği yerden indirebilirsiniz.
 common-inventory = Envanter
@@ -4923,7 +4832,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Bir nesn
 ui-profile-this-user-has-no-picks = Bu sakinin favorisi yok
 ui-profile-this-user-has-no-classified-listings = Bu sakinin ilanı yok
 ui-inventory-controls-library = Kütüphane
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = Kamera çizme mesafesinin ötesine, yerin altına ve nesnelere daha yakına gidebilir
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Bölge içinde ışınlandıktan sonra kamera avatarınızın arkasına döner. Kapalıyken olduğu yerde kalır.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = Kamera avatarınızı bir gecikmeyle izler: daha yüksek değerler onu daha yumuşak ve yavaş hareket ettirir (varsayılan 1, 0 = yok)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = Kamera, odaklandığı nesne hareket ettikçe onu izler
@@ -6352,7 +6260,6 @@ ui-options-private-edit-beam = Düzenleme ışınını gizle
 ui-options-private-edit-beam-help = Nesneleri düzenlerken veya tutarken ışını hem kendi ekranınızda hem de başkaları için tamamen gizler. Seçim hedefi ipuçlarını ve verme/bırakma ışınlarını etkilemez.
 ui-options-private-look-at-help = Başkaları sizi baktığınız yer yerine dümdüz ileri bakarken görür
 ui-options-private-local-look-at = Hiç hedef gönderme, bana bile
-ui-options-private-local-look-at-help = Avatarınızın başı ve gözleri, kendi görünümünüzde de, baktığınız şeye doğru değil dümdüz ileri bakar. Yukarıdaki ayarla birlikte hiçbir şey gönderilmez
 ui-options-limit-look-at-distance = Baştan uzaklığı sınırla
 ui-options-head-follows-mouse = Baş fareyi takip eder
 ui-options-head-vertical-range = Dikey aralık
@@ -6461,8 +6368,6 @@ controls-pan-tip = Kamerayı yukarı, aşağı, sola ve sağa kaydırın: basıl
 controls-pan = Kaydır
 controls-object-view = Nesne görünümü
 controls-object-view-tip = Dünyada bir tıklama, Alt ile olduğu gibi kamerayı oraya odaklar.
-controls-reset-camera = Kamerayı sıfırla (Tercihler › Kamera gibi)
-controls-reset-view = Avatara dön
 controls-shots = Kamera ön ayarları
 controls-shots-none = Kamera ön ayarı yok
 controls-shot-name = Bu kamera konumunun adı
@@ -6491,7 +6396,6 @@ camera-preset-lens-tip = Odak uzaklığı, diyafram ve odak, pozlama, eğim
 camera-preset-looks = Filtreler
 camera-preset-looks-tip = Fotoğrafın filtreleri ve ayarları
 camera-preset-light = Işık
-camera-preset-light-tip = Seçtiğiniz ortam (gökyüzü, su, gün döngüsü, kişisel aydınlatma) ve günün saati
 camera-preset-save = Ön ayarı kaydet
 camera-preset-replace = Ön ayarın yerine yaz
 camera-preset-delete = Ön ayarı sil
@@ -6669,7 +6573,6 @@ ui-options-network = Ağ
 ui-options-maximum-bandwidth = En fazla bant genişliği
 ui-options-maximum-bandwidth-hint = Simülatörlerin gönderebileceği miktar. Daha fazlasıyla nesneler, avatarlar ve giydikleri daha hızlı gelir; paketler kaybolurken kendiliğinden daha azı istenir.
 ui-options-download-connections = İndirme bağlantıları
-ui-options-download-connections-hint = Aynı anda kaç doku ve örgünün indirileceği. Otomatik bağlantıyı izler; Sınırlı, bir bölge yüklenirken ağ koptuğunda işe yarar. Çok sayıda indirmede bağlantısını kaybettiği bilinen bir ağ bağdaştırıcısıyla her zaman sınırlı kalırlar. Bir sonraki başlatmada uygulanır.
 ui-options-download-connections-detected = Bu bilgisayarda indirmeler sınırlı kalır: { $adapter } bulundu.
 ui-options-download-connections-blocked = Bu bilgisayarda kullanılamaz: { $adapter }, aynı anda çok fazla indirme çalıştığında bağlantısını kaybeder.
 ui-options-download-connections-automatic = Otomatik
@@ -6733,11 +6636,6 @@ appearance-xml-export-failed = Görünüm dosyası kaydedilemedi.
 appearance-xml-export-refused = Dışa aktarmak için bu öğe üzerinde değiştirme hakkı gerekir.
 appearance-xml-export-mine = Görünüm XML'imi dışa aktar…
 appearance-xml-saved = Görünüm kaydedildi: { $file }.
-appearance-xml-left-out =
-    { $count ->
-        [one] Giyilen 1 öğe dışarıda bırakıldı: dışa aktarmak için üzerinde değiştirme hakkı gerekir.
-       *[other] Giyilen { $count } öğe dışarıda bırakıldı: dışa aktarmak için üzerlerinde değiştirme hakkı gerekir.
-    }
 common-unmute = Sesi Aç
 ui-options-restore-default-shortcuts = Varsayılan kısayolları geri yükle
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Bir sonraki oturum açışta yerel ortamı (seçilen gökyüzü, su ve gün döngüsü) geri yükle
@@ -7602,10 +7500,8 @@ login-photo-quality-off = Geçen sefer “Fotoğraf kalitesi” tüm grafik ayar
 login-photo-quality-off-ok = Tamam
 login-photo-quality-off-back-on = Yeniden aç
 login-camera-limits-title = Kamera sınırları yeniden açık
-login-camera-limits = Legacy Viewer'daki gibi kamera yeniden çizme mesafesi içinde kalır ve duvarların ve nesnelerin önünde durur. Bunu yeniden kapatmak için: Tercihler › Kamera › Davranış, “Kısıtsız kamera” ve “Kamera çarpışmalarını kapat”.
 login-camera-limits-ok = Tamam
 login-camera-limits-preferences = Kamera tercihleri
-ui-perf-downloaded = İndirildi
 common-teleport-2 = Işınla
 common-teleport-accepted = Işınlama kabul edildi…
 world-mod-teleporting = Işınlanılıyor…
@@ -7698,7 +7594,6 @@ common-empty-trash = Çöpü Boşalt
 ui-options-clear-cache = Önbelleği temizle
 ui-options-cache-folder = Konum
 ui-options-cache-folder-help = Önbelleğin klasörü. Yeni bir klasör bir sonraki başlatmada uygulanır; eski klasördeki önbellek o zaman kaldırılır ve gerektikçe yeniden indirilir.
-ui-options-cache-folder-next-start = Bir sonraki başlatmada: { $path } (geçerli önbellek kaldırılacak)
 ui-options-change-folder = Klasörü Değiştir
 ui-options-default-folder = Varsayılan klasör
 ui-profile-real-life = Gerçek Hayat
@@ -7961,7 +7856,6 @@ photo-section-resolution = Çözünürlük
 photo-section-destination = Hedef
 photo-section-in-image = Görüntüde
 photo-section-camera = Kamera
-photo-section-file = Dosya ve klasör
 photo-aspect-window = Pencere
 photo-resolution-window = Pencere
 photo-resolution-custom = Özel
@@ -8438,7 +8332,6 @@ photo-vf-help-adjust = Gözünüzü ayırmadan ayarlayın
 photo-vf-help-wheel = Tekerlek
 photo-vf-help-wheel-text = Kameranın yakınlaştırması, vizörün dışındaki gibi (tek başına Ctrl veya Shift kamera yüksekliklerini korur)
 photo-vf-help-alt-shift-wheel = Alt + Shift + tekerlek
-photo-vf-help-alt-shift-wheel-text = Diyafram (f/1.4 ile f/22 arası)
 photo-vf-help-alt-wheel = Alt + tekerlek
 photo-vf-help-alt-wheel-text = Alt çubuğun altı çizili değeri (başta odak uzaklığı). Bir değere tıklamak altını çizer, üzerinde sürüklemek veya tekerleği çevirmek onu değiştirir; mesafe elle odağa geçer
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + tekerlek
@@ -8889,7 +8782,6 @@ ui-bars-conversations-open = Açık sohbetler
 ui-bars-conversations-no-nearby-flash = Yakındaki sohbet için yanıp sönme
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " okunmamış)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB video belleği tespit edildi" }
-ui-perf-active-queued = { $value0 }{ " aktif · " }{ $value1 }{ " kuyrukta" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " gökyüzü · " }{ $value1 }{ " su · " }{ $value2 }{ " gün döngüsü" }
 ui-land-access-entries-imported = { $value0 }{ " kayıt içeri aktarıldı." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " nesne Çöp'e gönderildi" }
@@ -10400,8 +10292,6 @@ workspace-outfit-items =
 ui-inventory-received-purchases = Alınan öğeler
 ui-inventory-no-received-purchases = Henüz alınan öğe yok.
 import-local-settings = Örgü yükleme ayarları
-import-local-clear = Seçimden kaldır
-import-local-rez = Bu önizleme için bir prim yerleştir
 ui-context-sit-stand = Otur / Kalk
 ui-context-save-backup = Yedek
 ui-context-save-collada = Collada
@@ -11250,8 +11140,6 @@ search-aurora-remind = Bana hatırlat
 ui-context-do-not-show-again = Bir daha gösterme
 ui-options-confirm-teleports = Işınlanmaları onayla
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Bir yer imine, geçmiş kaydına veya ışınlama bağlantısına ışınlanmadan önce sor
-ui-options-confirm-inventory-delete = Envanter öğelerini silmeyi onayla
-ui-options-confirm-inventory-delete-help = Öğeleri Çöp'e taşımadan önce sor. Çöp'ten kalıcı silme her zaman sorar.
 ui-options-warn-hypergrid-suitcase = Geride kalan giyili öğeler hakkında uyar
 ui-options-warn-hypergrid-suitcase-help = Bir Hypergrid ışınlanmasından önce My Suitcase içinde olmayan giyili öğeleri adlandırır: diğer grid bunları yükleyemez
 ui-hypergrid-suitcase-title = Giydiklerinizin bir kısmı burada kalıyor
@@ -12484,8 +12372,6 @@ demo-buy-land-plan-annual = Premium, yıllık US$ 99,00, her yıl faturalandır�
 demo-buy-land-land-use-up = Aylık arazi kullanım ücretlerinizi aylık US$ 15,00'e yükseltir.
 demo-buy-land-land-use-same = Arazi kullanım ücretleriniz değişmez.
 demo-buy-land-bought = Benzetimli arazi satın alma: parsel artık sizin (demo).
-import-permissions-tab = İzinler
-import-permissions-help = Bu ayarlar karşıya yüklenen dokulara, seslere, animasyonlara, malzemelere ve örgülere uygulanır.
 import-permissions-sharing = Paylaşım
 import-preview-enlarge = Önizlemeyi büyüt
 import-preview-enlarged = Büyütülmüş önizleme — { $name }
@@ -12494,9 +12380,6 @@ import-permissions-basic-help = Her türün izinlerini ayarlayın. Otomatik olar
 import-permissions-type = İçeri aktarma türü
 import-permissions-fair-use = Kopyalama kapalıyken Aktarma zorunlu kalır.
 import-alpha-cutoff-short = Kesme
-import-triangles-unit = üçgen
-import-lod-count-short = { $count } üçgen
-import-lod-retained = %{ $percent } korundu
 import-mesh-account-denied = Bu hesabın örgü yükleme yetkisi yok.
 import-fix-errors-before-upload = Karşıya yüklemeden önce dosya hatalarını düzeltin.
 import-price-pending = Bu varlık türü için karşıya yükleme fiyatı alınamıyor.
@@ -13286,11 +13169,6 @@ texture-library-open-hint = Açmak için çift tıklayın. Nesne içeriğine sü
 import-preview-settings = Önizleme seçenekleri
 import-section-avatar = Avatar
 import-section-journal = Günlük
-import-collision-step-source = Ayrıntı seviyesi
-import-collision-step-hulls = Dışbükey kabuklar oluştur
-import-collision-use-triangles = Üçgen örgü kullan
-import-collision-results = Sonuçlar — Üçgenler: { $triangles } · Köşeler: { $vertices } · Kabuklar: { $hulls }
-import-collision-results-pending = Sonuçlar — Üçgenler: Yok · Köşeler: Yok · Kabuklar: Yok
 import-avatar-joints = Eklemler:
 import-avatar-model = Model
 import-avatar-positions = “{ $joint }” eklemi için konum geçersiz kılmaları:
@@ -13311,7 +13189,6 @@ import-log-loaded = { $models ->
 import-log-calculating = Model verileri hesaplanıyor.
 import-log-lod-ready = LOD{ $level }: { $triangles } üçgen hazırlandı.
 import-log-model-detail = Model { $model }, LOD{ $level }: { $vertices } köşe, { $faces } yüz.
-import-collision-analyze = Çözümle
 import-collision-analyzing = Çözümleniyor…
 import-fill-mode = Dolgu modu
 poser-title = Poser
@@ -14141,10 +14018,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Geçersiz veya yinelenen canlı nesne tanımlayıcısı.
 blender-live-connection = Bağlantı
 blender-live-objects = Nesneler
-blender-live-plugins = Eklentiler
-blender-shape-send = Şeklimle bir iskelet ekle
 import-preview-bend = Test bükümü (°)
-blender-shape-apply = Şeklimi seçili iskelete uygula
 blender-shape-missing = Önce giyilen şekil ve envanter hakları yüklenmelidir.
 blender-shape-no-modify = Bu şekil Second Life'ta değiştirilemez. Aktarım kullanılamıyor.
 blender-shape-sending = Şekil aktarılıyor…
@@ -14152,9 +14026,7 @@ blender-shape-changed = Giyilen şekil veya değiştirme hakları değişti. Akt
 blender-shape-failed = Şekil aktarımı başarısız oldu: { $error }
 blender-shape-invalid = Bu şekil geçerli, kullanılabilir bir avatar tanımlamasını içermemektedir.
 blender-shape-too-large = Bu şekil 8 MiB aktarım sınırını aşıyor.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Blender'ı Ara
-blender-live-choose-blender = Blender'a Kur…
 blender-live-choose-executable = Eklentiyi kurmak için Blender çalıştırılabilir dosyasını seçin
 blender-live-choosing = Blender çalıştırılabilir dosyasını seçin…
 blender-live-checking = Seçilen Blender denetleniyor…
@@ -14179,7 +14051,6 @@ blender-live-invalid-executable = Blender çalıştırılabilir dosyasını seç
 blender-live-installer-timeout = Blender zamanında bitmedi. İşlemi tekrar deneyin. Önceki dosyalar kurulum sırasında yedeklenir.
 blender-live-installer-no-report = Blender bu işlemi tamamlayamadı. Bu çalıştırılabilir dosyanın normal başladığını denetleyin, ardından tekrar deneyin.
 blender-live-empty = Bu önizlemede nesne yok.
-blender-live-visible = Bu nesneyi avatarımda göster
 blender-live-upload = İçeri Aktar
 blender-live-restore = Kaldırılan nesneleri geri getir
 blender-live-upload-frozen = LiveMesh anlık kopyası. Sonraki canlı düzenlemeler bu taslağı değiştirmez. Yeni bir anlık kopya için yeniden İçeri Aktar'ı kullanın.
@@ -14206,7 +14077,6 @@ blender-live-invalid-color = Boş yüzey veya geçersiz malzeme rengi.
 blender-live-invalid-weights = Ağırlıksız köşe, geçersiz normal veya geçersiz eklem dizini.
 blender-live-invalid-revision = Revizyonlar bir bağlantı içinde artmalıdır.
 blender-live-port = Port
-blender-live-addon-outdated = Blender eklentisi güncel değil ve bağlanamıyor. Eklentiler sekmesinden güncelleyin, ardından Blender'ı yeniden başlatın.
 blender-live-stopped = Önizleme devre dışı
 blender-live-start = Önizlemeyi etkinleştir
 blender-live-stop = Durdur ve kaldır
@@ -14219,7 +14089,6 @@ blender-live-counts =
         [one] { $triangles } üçgen
        *[other] { $triangles } üçgen
     }
-blender-live-revision = Revizyon { $revision }
 blender-live-error = Önizleme: { $error }
 blender-live-no-avatar = Avatarınız henüz kullanılamıyor. Göründükten sonra tekrar gönderin.
 blender-live-instructions = Blender'da Aurora LiveMesh'i kurun, örgülerinizi seçin, ardından Sidebar › Aurora › Connect to Aurora'yı açın.
@@ -14283,17 +14152,6 @@ blender-live-invalid-link = Geçersiz canlı nesne üst öğe ilişkisi.
 blender-object-root = { $name } (kök)
 blender-object-child = { $name } — şuna bağlı: { $root }
 blender-object-child-frame = Köke göre konum ve dönüş: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } nesne
-       *[other] { $objects } nesne
-    } · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } prim
-    } · { $triangles ->
-        [one] { $triangles } üçgen
-       *[other] { $triangles } üçgen
-    }
 blender-object-linkset = { $name } — kök #1 · { $prims } prim
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Toplu izinler
@@ -14822,21 +14680,11 @@ local-appearance-library = Yerel önizlemeleri aç
 local-appearance-remove = Tüm yerel dokuları / malzemeleri kaldır…
 local-appearance-confirm-title = Yerel dokular ve malzemeler kaldırılsın mı?
 local-appearance-confirm-body = Bu hesap ve grid için hatırlanan nesnelerin (toplam: { $count }), şu anda bulunmayanlar dahil, sunucu görünümünü geri yükler. Bu uygulamalar yeniden bağlandıktan sonra artık geri yüklenmez. Yerel dosyalarınız, önizleme kütüphaneniz ve örgü önizlemeleri korunur.
-import-folders = Klasörler
 import-choose-folder = Klasör ekle…
-import-folders-enable = Karşıya yükleme klasörlerini düzenle
 import-folders-arrange = Yapı
 import-folders-mirror = Kaynak klasörleri yansıt
 import-folders-type = Türe göre grupla
 import-folders-flat = Tek hedef
-import-folders-preview = Envanter önizlemesi
-import-folders-path = Klasör yolu
-import-folders-path-help = / ile ayrılmış göreli klasörler. Hedefin kendisini kullanmak için boş bırakın.
-import-folders-edit-help = Bu hedefi Klasörler sekmesinde düzenleyin.
-import-folders-summary = { $folders } klasör · { $files } seçili dosya
-import-folders-create = Klasörleri oluştur
-import-folders-ready = Hedefler hazır. Dosyaları inceleyin ve aşağıda karşıya yüklemelerini onaylayın.
-import-folders-prepare-first = Ücretleri hesaplamadan veya karşıya yüklemeden önce planlanan klasörleri oluşturun.
 import-folders-invalid-path = En fazla 63 bayt uzunluğunda, / ile ayrılmış, boş olmayan klasör adları kullanın. Denetim karakterlerine, |, . ve .. karakterlerine izin verilmez.
 import-folders-failed = Klasör oluşturma başarısız oldu. Onaylanan klasörler korunur; tekrar denemeden önce hedefi inceleyin. Karşıya yükleme başlatılmadı.
 import-folders-empty = Bu klasör desteklenen toplu karşıya yükleme dosyası içermiyor.
@@ -14849,22 +14697,14 @@ import-folders-materials = Malzemeler
 import-folders-meshes = Örgüler
 import-folders-other = Diğer
 import-window-title = İçeri Aktar
-import-queue = İçeri aktarma kuyruğu
 import-queue-empty = Kuyrukta görünen bir dosya yok.
 import-queue-clear = Kuyruğu temizle
-import-queue-resize = Dosya listesini yeniden boyutlandırmak için sürükleyin. Genişliğini sıfırlamak için çift tıklayın.
-import-tab-batch = Dosyalar
-import-tab-folder = Klasör önizlemesi
-import-tab-permissions = İzinler
-import-use-default-folders = Varsayılan klasörleri kullan
 import-folders-auto-create = Eksik hedef klasörler, karşıya yüklemeyi onayladıktan sonra oluşturulacak.
 import-include-source-folder = Kaynak klasörü dahil et
 import-create-folder = Klasör oluştur
 import-create-folder-help = Doğrudan eklenen dosyaları seçili hedefin altında yeni bir klasöre koyar. Klasör, içeri aktarma onaylandıktan sonra oluşturulur.
 import-folder-name = Klasör adı
 import-source-folder-name-help = Şunun için envanter klasörünün adı: { $source }. Bilgisayarınızdaki klasör değişmez.
-import-local-stage-upload = Karşıya yüklemeye ekle ({ $count })
-import-local-stage-upload-help = Yerel önizlemeleri korur ve gizli dosyalar dahil işaretli dosyaların karşıya yüklenmesini hazırlar. Karşıya yükleme ücretleri ayrıca onaylanır.
 vr-view = VR görüntüsü
 vr-unavailable = VR kullanılamıyor. Bir OpenXR çalışma zamanının ve VR başlığının bağlı olduğunu denetleyin.
 vr-restart-title = VR başlığı bağlandı
@@ -15138,7 +14978,6 @@ debug-settings-warning-ignore = Bu uyarıyı bir daha gösterme
 debug-settings-type-color = Renk
 ui-options-trees = Ağaçlar
 ui-options-trees-hint = Uzaktaki Linden ağaçlarının ayrıntısı (varsayılan 0,5). 0'da ağaçlar ve çimen çizilmez.
-ui-options-about-build = Oluştur aracıyla yapılan bir primin başlangıç hali.
 ui-options-build-new-objects = Yeni nesneler
 ui-options-build-new-objects-note = Oluştur aracıyla yapılan bir prim, belirdiğinde bu ayarları alır.
 ui-options-build-size-hint = Metre cinsinden genişlik, derinlik ve yükseklik (0,01 ile 10 arası)

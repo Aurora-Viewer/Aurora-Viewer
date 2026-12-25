@@ -5,6 +5,7 @@
 //   newview/llpresetsmanager.h
 //     Copyright (C) 2010-2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Jonathan Yap (STORM-2145, camera presets)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -28,6 +29,7 @@
 use super::CameraShot;
 use crate::dof::PhotoDof;
 use crate::snapshot::looks::Layer;
+use crate::snapshot::placed_lights::PlacedLight;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -150,6 +152,62 @@ pub fn out_of_frame(position: Vec3, rotation: Quat, local: [f32; 3]) -> Vec3 {
     position + rotation * Vec3::from(local)
 }
 
+/// How far from the avatar or the object that holds its camera a preset's
+/// studio light may be (m): wide of any draw distance, and far under the
+/// grid's own metres.
+const HELD_REACH: f64 = 2048.0;
+
+/// What a preset's studio lights (`CameraShot::placed`) are placed in: what
+/// holds its camera, so that they stay around the subject with it.
+#[derive(Debug, Clone, Copy)]
+pub enum LightFrame {
+    /// A fixed place: global metres, as the lights themselves.
+    World,
+    /// The avatar or an object, in render space, the main region's corner
+    /// at `origin`.
+    Held {
+        origin: (u32, u32),
+        position: Vec3,
+        rotation: Quat,
+    },
+}
+
+impl LightFrame {
+    /// A light of the world, as the preset keeps it.
+    pub fn keep(&self, light: &PlacedLight) -> PlacedLight {
+        let kept = |g: [f64; 3]| match *self {
+            LightFrame::World => g,
+            LightFrame::Held {
+                origin,
+                position,
+                rotation,
+            } => into_frame(position, rotation, from_global(origin, g)).map(f64::from),
+        };
+        PlacedLight {
+            position: kept(light.position),
+            target: kept(light.target),
+            ..*light
+        }
+    }
+
+    /// A light the preset kept, back in the world.
+    pub fn give(&self, light: &PlacedLight) -> PlacedLight {
+        let given = |p: [f64; 3]| match *self {
+            LightFrame::World => p,
+            LightFrame::Held {
+                origin,
+                position,
+                rotation,
+            } => to_global(origin, out_of_frame(position, rotation, p.map(|v| v as f32))),
+        };
+        PlacedLight {
+            position: given(light.position),
+            target: given(light.target),
+            ..*light
+        }
+    }
+}
+
 /// Save `shot` in `list`: a preset of the same name is replaced where it is,
 /// a new one goes last (LLFloaterSaveCameraPreset's replace).
 pub fn store(list: &mut Vec<CameraShot>, shot: CameraShot) {
@@ -192,6 +250,8 @@ pub fn sanitize(list: &mut Vec<CameraShot>) {
         };
         if broken {
             shot.anchor = None;
+            // (their places were in its frame)
+            shot.placed = None;
         }
         if let Some(lens) = &mut shot.lens {
             lens.fov = if lens.fov.is_finite() {
@@ -219,6 +279,15 @@ pub fn sanitize(list: &mut Vec<CameraShot>) {
             {
                 shot.light = None;
             }
+        }
+        if let Some(placed) = &mut shot.placed {
+            // global metres where what held the camera was a place, and its
+            // anchor did not come back from a damaged file: nowhere near
+            if !matches!(shot.anchor, Some(Anchor::World { .. })) {
+                let near = |g: &[f64; 3]| g.iter().all(|v| v.abs() < HELD_REACH);
+                placed.retain(|l| near(&l.position) && near(&l.target));
+            }
+            crate::snapshot::placed_lights::sanitize(placed);
         }
         if !shot.has_any() {
             shot.anchor = Some(Anchor::Avatar);
@@ -269,6 +338,114 @@ mod tests {
         let text = serde_json::to_string(&s).unwrap();
         let back: CameraShot = serde_json::from_str(&text).unwrap();
         assert_eq!(back, s);
+    }
+
+    /// Two studio lights around a subject, in global metres.
+    fn lights(subject: [f64; 3]) -> Vec<PlacedLight> {
+        let mut lights = crate::snapshot::placed_lights::PlacedLights::default();
+        let eye = [subject[0] - 3.0, subject[1] + 0.5, subject[2] + 0.2];
+        lights.add(eye, subject);
+        lights.add([subject[0] + 1.0, subject[1] + 2.0, subject[2] + 1.0], subject);
+        lights.lights
+    }
+
+    #[test]
+    fn studio_lights_are_kept_and_older_presets_have_none() {
+        let mut s = shot("Backlit");
+        // (held by the avatar: metres from it)
+        s.placed = Some(lights([0.2, 0.0, 0.8]));
+        let text = serde_json::to_string(&s).unwrap();
+        let mut list = vec![serde_json::from_str::<CameraShot>(&text).unwrap()];
+        sanitize(&mut list);
+        assert_eq!(list[0], s);
+        // saved before: the lights are left alone
+        let old = r#"{"name":"Old","camera_offset":[-1.0,0.0,0.5],"focus_offset":[0.5,0.0,0.8],
+            "light":{"environment":null,"time_of_day":3}}"#;
+        assert_eq!(serde_json::from_str::<CameraShot>(old).unwrap().placed, None);
+    }
+
+    /// Saved on the avatar, the lights are found again around it wherever it
+    /// went and whichever way it turned.
+    #[test]
+    fn studio_lights_follow_what_holds_the_camera() {
+        let origin = (256_000, 256_000);
+        let held = |position: Vec3, yaw: f32| LightFrame::Held {
+            origin,
+            position,
+            rotation: Quat::from_rotation_z(yaw),
+        };
+        let (here, there) = (Vec3::new(128.0, 128.0, 25.0), Vec3::new(20.0, 200.0, 60.0));
+        let placed = lights(to_global(origin, here));
+        let quarter = std::f32::consts::FRAC_PI_2;
+        for l in &placed {
+            let back = held(here, 0.4).give(&held(here, 0.4).keep(l));
+            let moved = held(there, quarter).give(&held(here, 0.0).keep(l));
+            for (from, back, moved) in [(l.position, back.position, moved.position), (l.target, back.target, moved.target)] {
+                let [from, back, moved] = [from, back, moved].map(|g| from_global(origin, g));
+                assert!(from.distance(back) < 1e-3, "{from} {back}");
+                let turned = there + Quat::from_rotation_z(quarter) * (from - here);
+                assert!(turned.distance(moved) < 1e-3, "{turned} {moved}");
+            }
+            assert_eq!(LightFrame::World.give(&LightFrame::World.keep(l)), *l);
+        }
+    }
+
+    /// The lights of a place are in the grid's metres: read as if around the
+    /// avatar, they would shine 256 km away, in the place of those there are.
+    #[test]
+    fn studio_lights_go_with_the_anchor_they_were_placed_in() {
+        let place = lights([256_128.0, 256_128.0, 25.0]);
+        let mut broken = shot("Broken place");
+        broken.anchor = Some(Anchor::World {
+            camera: [f64::NAN, 0.0, 0.0],
+            focus: [0.0; 3],
+        });
+        broken.lens = Some(Lens {
+            fov: 1.0,
+            dof: PhotoDof::default(),
+            exposure: None,
+            tilt: 0.0,
+        });
+        broken.placed = Some(place.clone());
+        // its anchor not read back at all: the avatar, by default
+        let mut lost = shot("Lost place");
+        lost.placed = Some(place.clone());
+        let mut sound = shot("Place");
+        sound.anchor = Some(Anchor::World {
+            camera: [256_120.0, 256_128.0, 25.0],
+            focus: [256_128.0, 256_128.0, 25.0],
+        });
+        sound.placed = Some(place.clone());
+        let mut list = vec![broken, lost, sound];
+        sanitize(&mut list);
+        assert_eq!(list[0].placed, None);
+        assert_eq!(list[1].placed.as_ref().map(Vec::len), Some(0));
+        assert_eq!(list[2].placed, Some(place));
+    }
+
+    #[test]
+    fn a_broken_sky_and_broken_studio_lights_do_not_take_each_other_away() {
+        let mut sky = shot("Broken sky");
+        sky.light = Some(Light {
+            environment: Some("not llsd {".into()),
+            time_of_day: 2,
+        });
+        sky.placed = Some(lights([10.0, 10.0, 25.0]));
+        let mut broken = shot("Broken lights");
+        broken.light = Some(Light {
+            environment: None,
+            time_of_day: 2,
+        });
+        broken.placed = Some(vec![PlacedLight {
+            position: [f64::NAN; 3],
+            ..Default::default()
+        }]);
+        let mut list = vec![sky, broken];
+        sanitize(&mut list);
+        assert!(list[0].light.is_none());
+        assert_eq!(list[0].placed.as_ref().map(Vec::len), Some(2));
+        assert!(list[1].light.is_some());
+        assert_eq!(list[1].placed.as_ref().map(Vec::len), Some(0));
     }
 
     #[test]

@@ -22,11 +22,11 @@
 //!
 //! While the photo window is open (a [`PhotoLayer`]) the rows it overrides
 //! are the photo's own controls instead (`photo_row`): the depth of field's
-//! switch, aperture and focus, the shadow quality, the ambient occlusion,
+//! switch, aperture, largest blur, quality and focus, the shadow quality, the ambient occlusion,
 //! the worn lights and the exposure. Every other row stays Preferences'.
 //! Closed, all of them are Preferences' rows.
 //!
-//! Left out, with the reason (TASKS.md lists them too). A Legacy row Aurora
+//! Left out, with the reason (the AV plan lists them too). A Legacy row Aurora
 //! has no setting for is not invented here:
 //!
 //! - Obsolete in Aurora's renderer:
@@ -224,6 +224,8 @@ const GLOW: &[Row] = &[
 enum PhotoRow {
     DofEnabled,
     DofFNumber,
+    DofLargestBlur,
+    DofQuality,
     DofFocus,
     ShadowQuality,
     AmbientOcclusion,
@@ -235,12 +237,14 @@ enum PhotoRow {
 /// the photo window is open. The view angle is no row of this list: the
 /// viewfinder writes its focal length into `camera.fov` itself, so the
 /// Preferences row already is the photo's while it is on. Everything else
-/// (the DoF's focal length, blur, quality; the projector shadows; the
+/// (the DoF's focal length and transition; the projector shadows; the
 /// tone mapping...) keeps its saved setting, which the photo uses too.
 fn photo_row(path: &str) -> Option<PhotoRow> {
     Some(match path {
         "dof.enabled" => PhotoRow::DofEnabled,
         "dof.f_number" => PhotoRow::DofFNumber,
+        "dof.max_coc" => PhotoRow::DofLargestBlur,
+        "dof.quality" => PhotoRow::DofQuality,
         "dof.focus" => PhotoRow::DofFocus,
         "shadow_quality" => PhotoRow::ShadowQuality,
         "ssao" => PhotoRow::AmbientOcclusion,
@@ -411,6 +415,24 @@ fn photo_slider(value: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::
         .trailing_fill(true)
 }
 
+/// The slider of a value that is the photo's own once moved, with its
+/// button back to Preferences' (`snapshot::own_slider`), greyed unless
+/// `on`; true when the photo's value changed.
+fn own_control(
+    ui: &mut egui::Ui,
+    p: &crate::theme::Palette,
+    on: bool,
+    own: &mut Option<f32>,
+    base: f32,
+    slider: impl for<'a> FnOnce(&'a mut f32) -> egui::Slider<'a>,
+) -> bool {
+    let before = *own;
+    ui.add_enabled_ui(on, |ui| {
+        crate::ui::snapshot::own_slider(ui, p, own, base, aurora_i18n::tr!("photo-light-shadow-reset"), slider);
+    });
+    *own != before
+}
+
 /// The photo's own control of a row it overrides (`photo_row`), drawn as
 /// the Preferences row it replaces: its label and help, and its place. The
 /// row's change is the photo's (`touched`), never a change of the saved
@@ -441,16 +463,37 @@ fn photo_control(cx: &mut Cx, kind: PhotoRow, photo: &mut PhotoLayer) {
                 &field!(snapshot.dof.f_number),
                 |ui, s| {
                     let on = s.snapshot.dof.enabled;
-                    // (the photo's range, PhotoDof::sanitize)
-                    *touched |= ui
-                        .add_enabled(
-                            on,
-                            photo_slider(&mut s.snapshot.dof.f_number, 1.0..=22.0)
-                                .logarithmic(true)
-                                .prefix("f/")
-                                .fixed_decimals(1),
-                        )
-                        .changed();
+                    let slider = crate::ui::snapshot::aperture_slider(&mut s.snapshot.dof.f_number).trailing_fill(true);
+                    *touched |= ui.add_enabled(on, slider).changed();
+                    false
+                },
+            );
+        }
+        // (Preferences' value until the photo has its own)
+        PhotoRow::DofLargestBlur => {
+            cx.row(
+                tr!("ui-options-dof-max-blur"),
+                tr!("ui-options-dof-max-blur-help"),
+                &field!(snapshot.dof.max_coc),
+                |ui, s| {
+                    let (on, base) = (s.snapshot.dof.enabled, s.dof.max_coc);
+                    *touched |= own_control(ui, &p, on, &mut s.snapshot.dof.max_coc, base, |v| {
+                        crate::ui::snapshot::largest_blur_slider(v).trailing_fill(true)
+                    });
+                    false
+                },
+            );
+        }
+        PhotoRow::DofQuality => {
+            cx.row(
+                tr!("ui-options-dof-quality"),
+                tr!("ui-options-dof-quality-help"),
+                &field!(snapshot.dof.quality),
+                |ui, s| {
+                    let (on, base) = (s.snapshot.dof.enabled, s.dof.quality);
+                    *touched |= own_control(ui, &p, on, &mut s.snapshot.dof.quality, base, |v| {
+                        crate::ui::snapshot::blur_quality_slider(v).trailing_fill(true)
+                    });
                     false
                 },
             );
@@ -781,6 +824,26 @@ mod tests {
         assert!(e.changed && !e.touched);
         assert!(only(&dof_on, &e.settings, |s| s.dof.f_number = 0.0), "only the saved aperture");
         assert_ne!(e.settings.dof.f_number, dof_on.dof.f_number);
+
+        // largest blur, quality
+        let e = sweep(tr!("ui-options-dof-max-blur"), Section::Lens, true, &base);
+        assert!(e.touched && !e.changed && e.settings.snapshot.dof.max_coc.is_some());
+        assert!(
+            only(&base, &e.settings, |s| s.snapshot.dof.max_coc = None),
+            "only the photo's largest blur"
+        );
+        let e = sweep(tr!("ui-options-dof-max-blur"), Section::Lens, false, &dof_on);
+        assert!(e.changed && !e.touched && e.settings.dof.max_coc != dof_on.dof.max_coc);
+        assert!(only(&dof_on, &e.settings, |s| s.dof.max_coc = 0.0), "only the saved largest blur");
+        let e = sweep(tr!("ui-options-dof-quality"), Section::Lens, true, &base);
+        assert!(e.touched && !e.changed && e.settings.snapshot.dof.quality.is_some());
+        assert!(
+            only(&base, &e.settings, |s| s.snapshot.dof.quality = None),
+            "only the photo's blur quality"
+        );
+        let e = sweep(tr!("ui-options-dof-quality"), Section::Lens, false, &dof_on);
+        assert!(e.changed && !e.touched && e.settings.dof.quality != dof_on.dof.quality);
+        assert!(only(&dof_on, &e.settings, |s| s.dof.quality = 0.0), "only the saved blur quality");
 
         // focus mode
         let e = sweep(tr!("ui-options-dof-focus"), Section::DepthOfField, true, &base);

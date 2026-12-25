@@ -14,6 +14,8 @@
 //   llmessage/lltemplatemessagebuilder.cpp
 //     Copyright (C) 2009-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
+//     PanteraPolnocy (FS:PP, contact sets in profiles)
 //   newview/skins/default/xui/en/panel_profile_pick.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -26,6 +28,8 @@
 //   [Firestorm] newview/llpreviewtexture.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, uploader and
+//     upload date)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -716,6 +720,9 @@ impl ProfileUi {
                 widgets::expand_floater(ctx, &win_id);
             } else {
                 close_or_confirm(w, false);
+                if !w.open {
+                    widgets::closed_by_user(ctx, &win_id);
+                }
                 // unsaved edits: the profile comes forward with its question
                 w.raise |= w.confirm_close;
             }
@@ -739,6 +746,9 @@ impl ProfileUi {
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == me && w.open) {
             if w.tab == TAB_PICKS && !widgets::floater_minimized(ctx, &win_id) {
                 close_or_confirm(w, false);
+                if !w.open {
+                    widgets::closed_by_user(ctx, &win_id);
+                }
                 // unsaved edits: the profile comes forward with its question
                 w.raise |= w.confirm_close;
             } else {
@@ -830,11 +840,12 @@ impl ProfileUi {
     }
 
     /// The "Feed" page that has the keyboard, if any.
-    pub fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
+    pub fn focused_web(&mut self) -> Option<&mut WebView> {
         self.windows
             .iter_mut()
             .find(|w| w.open && w.tab == TAB_FEED && w.web.focused)
-            .and_then(|w| w.web.plugin_mut())
+            .map(|w| &mut w.web)
+            .filter(|web| web.running())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -906,6 +917,9 @@ impl ProfileUi {
                 let open = aurora::window(ctx, &mut env, w, i);
                 photo_window(ctx, p, world, pics, images, w, &mut actions);
                 close_or_confirm(w, open);
+                if !w.open {
+                    widgets::closed_by_user(ctx, &aurora::window_id(w.id));
+                }
                 continue;
             }
             let profile = world.profiles.get(&w.id);
@@ -1011,6 +1025,9 @@ impl ProfileUi {
             }
             photo_window(ctx, p, world, pics, images, w, &mut actions);
             close_or_confirm(w, open);
+            if !w.open {
+                widgets::closed_by_user(ctx, &win_id);
+            }
         }
         self.windows.retain(|w| w.open);
         if let Some((slot, current)) = pick_picture {
@@ -1352,7 +1369,7 @@ fn text_area(
     id: egui::Id,
 ) {
     if editable {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(id)
             .max_width(size.x)
             .max_height(size.y)
@@ -1372,7 +1389,7 @@ fn text_area(
         return;
     }
     inset(ui, p, size.x, size.y, |ui| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(id)
             .max_height(size.y - 8.0)
             .auto_shrink([false, true])
@@ -1489,7 +1506,7 @@ fn second_life_tab(
 ) {
     let (p, world, own, id) = (c.p, c.world, c.own, w.id);
     let profile = world.profiles.get(&id);
-    let friend = world.social.friends.iter().find(|f| f.id == id);
+    let friend = world.social.friends.get(&id);
     if profile.is_some_and(|pr| !pr.sl_image.is_nil()) {
         wanted_pics.insert(id);
     }
@@ -1741,7 +1758,7 @@ fn second_life_tab(
                 }
             });
             inset(ui, p, field_w, groups_h, |ui| {
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt(("groups", id))
                     .max_height(groups_h - 8.0)
                     .auto_shrink([false, true])
@@ -2122,43 +2139,46 @@ fn side_list(ui: &mut egui::Ui, p: &Palette, items: &[(Uuid, String)], selected:
     egui::Frame::new().fill(p.field).show(ui, |ui| {
         ui.set_width(150.0);
         ui.set_min_height(height);
-        egui::ScrollArea::vertical().id_salt(salt).max_height(height).show(ui, |ui| {
-            // the 150 of the column, less the scroll bar's strip when it shows
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                for (id, name) in items {
-                    let sel = *selected == Some(*id);
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), egui::Sense::click());
-                    let fill = if sel {
-                        p.violet.gamma_multiply(0.6)
-                    } else if resp.hovered() {
-                        p.raised
-                    } else {
-                        p.field
-                    };
-                    ui.painter().rect_filled(rect, 0.0, fill);
-                    let label = if name.is_empty() {
-                        aurora_i18n::tr!("common-unnamed")
-                    } else {
-                        name.as_str()
-                    };
-                    // one line, cut with "…" (tab use_ellipses)
-                    let mut job = egui::text::LayoutJob::simple_singleline(
-                        label.to_owned(),
-                        egui::FontId::proportional(12.0),
-                        if sel { p.ink } else { p.muted },
-                    );
-                    job.wrap = egui::text::TextWrapping::truncate_at_width(138.0);
-                    let galley = ui.painter().layout_job(job);
-                    ui.painter()
-                        .galley(rect.left_center() + Vec2::new(6.0, -galley.size().y / 2.0), galley, p.ink);
-                    if resp.on_hover_text(label).clicked() {
-                        *selected = Some(*id);
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .id_salt(salt)
+            .max_height(height)
+            .show(ui, |ui| {
+                // the 150 of the column, less the scroll bar's strip when it shows
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    for (id, name) in items {
+                        let sel = *selected == Some(*id);
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), egui::Sense::click());
+                        let fill = if sel {
+                            p.violet.gamma_multiply(0.6)
+                        } else if resp.hovered() {
+                            p.raised
+                        } else {
+                            p.field
+                        };
+                        ui.painter().rect_filled(rect, 0.0, fill);
+                        let label = if name.is_empty() {
+                            aurora_i18n::tr!("common-unnamed")
+                        } else {
+                            name.as_str()
+                        };
+                        // one line, cut with "…" (tab use_ellipses)
+                        let mut job = egui::text::LayoutJob::simple_singleline(
+                            label.to_owned(),
+                            egui::FontId::proportional(12.0),
+                            if sel { p.ink } else { p.muted },
+                        );
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(138.0);
+                        let galley = ui.painter().layout_job(job);
+                        ui.painter()
+                            .galley(rect.left_center() + Vec2::new(6.0, -galley.size().y / 2.0), galley, p.ink);
+                        if resp.on_hover_text(label).clicked() {
+                            *selected = Some(*id);
+                        }
                     }
-                }
+                });
             });
-        });
     });
 }
 
@@ -2267,7 +2287,7 @@ fn picks_tab(
         ui.add_space(6.0);
         ui.vertical(|ui| {
             if let Some(sel) = w.pick_sel {
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt(("pick", sel))
                     .max_height(height)
                     .auto_shrink([false, true])
@@ -2406,7 +2426,7 @@ fn pick_detail(
     let room = ui.clip_rect().bottom() - ui.cursor().top() - below;
     let desc_h = room.max(PICK_DESC_MIN_H).floor();
     if let (true, Some((e, _))) = (own, w.pick_edit.as_mut()) {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("pick_desc", sel))
             .max_width(width)
             .max_height(desc_h)
@@ -2423,7 +2443,7 @@ fn pick_detail(
             });
     } else {
         inset(ui, p, width, desc_h, |ui| {
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("pick_desc", sel))
                 .max_height(desc_h - 8.0)
                 .auto_shrink([false, true])
@@ -2595,7 +2615,7 @@ fn classifieds_tab(
                 loading(ui, p);
                 return;
             };
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("classified", sel))
                 .max_height(height)
                 .auto_shrink([false, true])
@@ -2805,7 +2825,7 @@ fn notes_tab(ui: &mut egui::Ui, c: &TabCtx, w: &mut Window, profile: Option<&Ava
         return;
     }
     let size = Vec2::new(ui.available_width() - 8.0, (ui.available_height() - 44.0).max(60.0));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("notes", w.id))
         .max_width(size.x)
         .max_height(size.y)

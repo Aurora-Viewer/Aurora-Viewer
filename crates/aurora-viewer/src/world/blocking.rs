@@ -13,6 +13,8 @@
 //   newview/llvoavatar.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, block report in nearby
+//     chat) and Tonya Souther (FS:TS, autoresponse to muted residents)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -116,6 +118,15 @@ impl World {
         root != *id && self.mutes.is_muted(&root, "", flags)
     }
 
+    /// Whether the object is the resident's own, as the simulator says in its
+    /// updates. False for one that is not in the scene.
+    pub fn owns_object(&self, id: &Uuid) -> bool {
+        self.objects
+            .index_of_uuid(id)
+            .and_then(|idx| self.objects.get(idx))
+            .is_some_and(|o| o.update_flags & crate::ui::context::flags::OBJECT_YOU_OWNER != 0)
+    }
+
     /// The block entry that covers an object: its own id (a block taken
     /// while it was out of the scene) or its root.
     pub fn object_block_entry(&self, id: &Uuid) -> Option<Uuid> {
@@ -198,15 +209,17 @@ impl World {
     }
 
     /// Script dialogs, permission requests and URLs from a blocked object
-    /// or owner (LLScriptFloater, process_script_question, process_load_url).
+    /// or owner, the owner as the scene knows it (LLScriptFloater,
+    /// process_script_question, process_load_url).
     pub(super) fn object_blocked(&self, object: &Uuid, name: &str) -> bool {
         let owner = self.owner_of(object);
         self.mutes.is_muted(object, name, 0) || self.root_muted(object, 0) || (!owner.is_nil() && self.mutes.is_muted_id(&owner))
     }
 
-    /// A script menu (process_script_dialog): also dropped when the owner
-    /// the simulator names (OwnerData) is blocked, the object out of view
-    /// or not cached yet. A nil owner (older simulators) leaves the scene's.
+    /// A script menu (process_script_dialog) or link offer
+    /// (process_load_url): the owner is also the one the simulator names
+    /// (OwnerData, OwnerID). A nil owner (older simulators) leaves the
+    /// scene's.
     pub(super) fn script_dialog_blocked(&self, object: &Uuid, name: &str, owner: &Uuid) -> bool {
         self.object_blocked(object, name) || (!owner.is_nil() && self.mutes.is_muted_id(owner))
     }
@@ -412,6 +425,7 @@ impl World {
                 return self.derender.sound_blocked(asset, owner, 0);
             }
             let mut worn = false;
+            let mut unresolved = false;
             for _ in 0..64 {
                 let Some(o) = idx.and_then(|i| self.objects.get(i)) else {
                     break;
@@ -420,9 +434,25 @@ impl World {
                     worn = true;
                     break;
                 }
+                if o.parent_id == 0 {
+                    break;
+                }
                 idx = self.objects.parent_of(o);
+                if idx.is_none() {
+                    // the ancestry leaves the store (a parent not arrived
+                    // yet at a crossing): fail closed for both worn-only
+                    // and rezzed-only sound blocks, until it resolves
+                    unresolved = true;
+                    break;
+                }
             }
-            if worn { 1 } else { 2 }
+            if unresolved {
+                3
+            } else if worn {
+                1
+            } else {
+                2
+            }
         };
         self.derender.sound_blocked(asset, owner, flag)
     }
@@ -658,6 +688,44 @@ mod tests {
             position: glam::Vec3::ZERO,
             message: String::new(),
         }
+    }
+
+    #[test]
+    fn a_worn_only_sound_block_still_matches_while_the_wearer_is_missing() {
+        use crate::world::derender::{Entry, Kind};
+        let (mut w, child, _root) = worn_world();
+        let owner = w.agent_id;
+        let asset = Uuid::from_u128(71);
+        w.derender.add_sound(
+            owner,
+            Entry {
+                name: String::new(),
+                region: String::new(),
+                kind: Kind::Sound(1),
+                date: 0,
+                permanent: false,
+            },
+        );
+        assert!(w.sound_blacklisted(asset, child, owner), "worn while the ancestry resolves");
+        // the parent (and with it the wearer) leaves the store: the
+        // ancestry is unresolved, and the worn-only block still matches
+        let idx = w.objects.index_of_uuid(&child).unwrap();
+        w.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        assert!(w.sound_blacklisted(asset, child, owner), "worn while the ancestry is unresolved");
+        // a rezzed-only block from another owner (so only it can
+        // match) also fails closed while the ancestry is unresolved
+        let other = Uuid::from_u128(72);
+        w.derender.add_sound(
+            other,
+            Entry {
+                name: String::new(),
+                region: String::new(),
+                kind: Kind::Sound(2),
+                date: 0,
+                permanent: false,
+            },
+        );
+        assert!(w.sound_blacklisted(asset, child, other), "rezzed while the ancestry is unresolved");
     }
 
     #[test]
