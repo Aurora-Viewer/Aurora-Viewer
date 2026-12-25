@@ -350,12 +350,16 @@ impl Updater {
     }
 
     /// Another channel is followed: the release of the one left goes, unless
-    /// both require it, and so does the notice that tells of it.
+    /// both require it, and so does the notice that tells of it. Never shown,
+    /// that notice may come back with the other channel's answer.
     fn follow_channel(&mut self, channel: Channel) {
         self.channel = channel;
         self.release = self.release.take().filter(required_everywhere);
         let kept = self.release.as_ref().map(|r| &r.version);
-        self.notice = self.notice.take().filter(|n| Some(&n.version) == kept);
+        if self.notice.as_ref().is_some_and(|n| Some(&n.version) != kept) {
+            self.notice = None;
+            self.announced.clear();
+        }
     }
 
     pub fn login_block_reason(&self) -> Option<&'static str> {
@@ -1308,6 +1312,7 @@ mod tests {
                 version: found.version.clone(),
                 ready: false,
             });
+            updater.announced = found.tag.clone();
             updater.release = Some(found);
             if during {
                 updater.check(rt.handle(), false);
@@ -1318,6 +1323,7 @@ mod tests {
             };
             updater.poll(&mut settings, &mut LoginInfo::preview_release("0.2.0"), rt.handle());
             assert_eq!(updater.take_notice().is_some(), required, "during {during}");
+            assert_eq!(updater.announced.is_empty(), !required, "never shown: told again, during {during}");
         }
     }
 

@@ -89,20 +89,22 @@ impl App {
         // a required update found while the login was held (its check may
         // end after the login's own wait, #4168) stops it: the form is back,
         // with the reason the update gives
-        if self.updater.required() {
-            log::info!("held login dropped: an update is required");
-            self.cancel_login_wait();
-            return;
+        match held_login(now >= pending.until, self.updater.required(), self.updater.blocks_login()) {
+            HeldLogin::Drop => {
+                log::info!("held login dropped: an update is required");
+                self.cancel_login_wait();
+            }
+            HeldLogin::Start => {
+                self.relogin.pending = None;
+                self.relogin.skip = true;
+                self.login_progress = None;
+                self.start_login();
+            }
+            HeldLogin::Wait => {
+                self.login_progress = Some(pending.progress(now));
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
         }
-        if now >= pending.until {
-            self.relogin.pending = None;
-            self.relogin.skip = true;
-            self.login_progress = None;
-            self.start_login();
-            return;
-        }
-        self.login_progress = Some(pending.progress(now));
-        ctx.request_repaint_after(Duration::from_millis(250));
     }
 
     /// The login server is still logging out a previous session of this
@@ -179,6 +181,27 @@ impl App {
     }
 }
 
+/// What becomes of a login held back.
+#[derive(Debug, PartialEq)]
+enum HeldLogin {
+    Wait,
+    Start,
+    Drop,
+}
+
+/// `over`: its countdown has ended. It then starts as a click on Log In would:
+/// not while the update check holds logins (`Updater::blocks_login`), whose
+/// answer may be here and not read yet.
+fn held_login(over: bool, update_required: bool, update_blocks: bool) -> HeldLogin {
+    if update_required {
+        HeldLogin::Drop
+    } else if over && !update_blocks {
+        HeldLogin::Start
+    } else {
+        HeldLogin::Wait
+    }
+}
+
 /// The login form's message once a countdown is cancelled: the grid's refusal
 /// that held the login, when there is one, since it says what the user needs
 /// next (the previous session is still on the grid, and a login now is
@@ -222,6 +245,18 @@ fn demo_session() -> Option<login_wait::Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #4168: a held login starts at the end of its countdown, unless the
+    /// update check holds logins; a required update drops it at any time.
+    #[test]
+    fn a_held_login_waits_for_the_update_check_too() {
+        for over in [false, true] {
+            assert_eq!(held_login(over, true, true), HeldLogin::Drop);
+            assert_eq!(held_login(over, false, true), HeldLogin::Wait);
+        }
+        assert_eq!(held_login(false, false, false), HeldLogin::Wait);
+        assert_eq!(held_login(true, false, false), HeldLogin::Start);
+    }
 
     /// #5035: a countdown cancelled before any refusal (the wait for a
     /// previous session not seen ending) says the login was cancelled; one
