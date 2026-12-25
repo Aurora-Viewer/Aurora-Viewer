@@ -228,10 +228,6 @@ pub struct PlainTree {
     pub groups: Vec<(String, usize)>,
     /// The groups closed, by name.
     closed_groups: HashSet<String>,
-    /// The filter, a closed group or a closed folder hid entries since the
-    /// list was last drawn: the selection drops what is no longer shown
-    /// (`take_hidden`).
-    hid: bool,
 }
 
 impl PlainTree {
@@ -240,7 +236,6 @@ impl PlainTree {
     pub fn set_filter(&mut self, text: &str) {
         let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_owned).collect();
         if words != self.filter {
-            self.hid |= !words.is_empty();
             self.filter = words;
             self.revision = self.revision.wrapping_add(1);
         }
@@ -264,14 +259,8 @@ impl PlainTree {
     pub fn toggle_group(&mut self, name: &str) {
         if !self.closed_groups.remove(name) {
             self.closed_groups.insert(name.to_owned());
-            self.hid = true;
         }
         self.revision = self.revision.wrapping_add(1);
-    }
-
-    /// Whether entries were hidden since the last call.
-    pub fn take_hidden(&mut self) -> bool {
-        std::mem::take(&mut self.hid)
     }
 
     /// Whether the folder filter keeps `id`.
@@ -300,7 +289,6 @@ impl PlainTree {
     pub fn set_open(&mut self, id: Uuid, open: bool) {
         let changed = if open { self.open.insert(id) } else { self.open.remove(&id) };
         if changed {
-            self.hid |= !open;
             self.revision = self.revision.wrapping_add(1);
         }
     }

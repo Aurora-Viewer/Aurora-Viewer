@@ -2168,7 +2168,7 @@ pub fn rebuild_stamp() -> u64 {
 pub struct TreeState {
     key: Option<(u64, Uuid, usize, bool)>,
     /// This list's last rebuild (`rebuild_stamp`).
-    stamp: u64,
+    pub(super) stamp: u64,
     closed: [HashSet<Uuid>; 5],
     /// The folders listed so far with Always show folders, and those of them
     /// closed because no matching item was below them.
@@ -2176,13 +2176,15 @@ pub struct TreeState {
     hollow_closed: [HashSet<Uuid>; 5],
     pub rows: Vec<TreeRow>,
     pub order: Vec<Uuid>,
-    /// A folder was closed since the list was last drawn (`take_hidden`).
-    hid: bool,
 }
 impl TreeState {
-    /// Whether folders were closed over their rows since the last call.
-    pub fn take_hidden(&mut self) -> bool {
-        std::mem::take(&mut self.hid)
+    /// No list: its rows are gone until the next `prepare`.
+    pub fn clear(&mut self) {
+        if self.key.take().is_some() || !self.order.is_empty() {
+            self.rows.clear();
+            self.order.clear();
+            self.stamp = rebuild_stamp();
+        }
     }
 
     pub fn collapse_folders(&mut self, folders: impl IntoIterator<Item = Uuid>, tab: usize) {
@@ -2292,7 +2294,6 @@ impl TreeState {
         let closed = &mut self.closed[tab.min(4)];
         if !closed.remove(&id) {
             closed.insert(id);
-            self.hid = true;
         }
         self.key = None;
     }
@@ -2321,7 +2322,6 @@ impl TreeState {
         closed.clear();
         if !open {
             closed.extend(view.result_children.keys().filter(|id| **id != root).copied());
-            self.hid = true;
         }
         self.key = None;
     }

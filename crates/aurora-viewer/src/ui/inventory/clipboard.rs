@@ -659,7 +659,7 @@ pub(super) fn shortcuts(
                 super::keyboard::purge(inv, st, prefs, facts, actions);
             }
             egui::Event::Copy | egui::Event::Cut => {
-                let mut ids: Vec<_> = st.selection.iter().copied().collect();
+                let mut ids = super::keyboard::shown_selection(st);
                 ids.sort();
                 offer(
                     ui.ctx(),

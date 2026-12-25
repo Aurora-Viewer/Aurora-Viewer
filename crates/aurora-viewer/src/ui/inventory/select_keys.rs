@@ -151,9 +151,10 @@ pub(super) fn select_all(st: &mut InventoryUi) {
     st.drop_copied();
     let order = keyboard::shown_order(st).to_vec();
     st.selection = order.iter().copied().collect();
-    if st.selected.is_none() {
-        st.selected = order.first().copied();
-    }
+    st.selected = st
+        .selected
+        .filter(|id| st.selection.contains(id))
+        .or_else(|| order.first().copied());
     st.focus = None;
     st.keyboard_selection = true;
 }

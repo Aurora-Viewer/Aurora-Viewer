@@ -180,7 +180,7 @@ pub(super) fn commands(
 /// Shift+Delete: what is in the Trash is purged after its confirmation,
 /// anything else goes to the Trash as Delete does (see `commands`).
 pub(super) fn purge(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts, actions: &mut Vec<InvAction>) {
-    let ids: Vec<Uuid> = st.selection.iter().copied().collect();
+    let ids = shown_selection(st);
     if ids.is_empty() || st.pending.is_some() || st.pending_delete.is_some() {
         return;
     }
@@ -206,74 +206,98 @@ pub(super) enum ShownOrder {
     Results,
 }
 
-/// What the list shown depends on, beside the inventory and its open folders.
-#[derive(Clone, PartialEq)]
-pub(super) struct ListView {
+/// The list the selection was last kept to (`keep_shown`): which one, the
+/// last rebuild of its rows and the row waiting to be revealed.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct DrawnList {
     order: ShownOrder,
-    tab: usize,
-    search: String,
-    filters: view::Filters,
-    links: Option<Uuid>,
-    browse: Uuid,
-    scope: Uuid,
+    stamp: u64,
+    reveal: Option<Uuid>,
 }
 
-impl ListView {
-    fn is_of(&self, st: &InventoryUi) -> bool {
-        self.order == st.shown_order
-            && self.tab == st.tab
-            && self.search == st.search
-            && self.filters == st.filters
-            && self.links == st.links_filter
-            && self.browse == st.browse
-            && self.scope == st.scope
-    }
-}
-
-/// LLFolderView::sanitizeSelection, called by `update` after a change of the
-/// filter: what another search, filter, tab or folder no longer lists, or a
-/// folder closed over it, leaves the selection. A Delete, a cut or a drag
-/// acts only on rows the user sees selected. Unlike the reference, no parent
-/// folder is selected in place of the last row gone: a Delete meant for that
-/// row would take its folder. A drag keeps what it carries, whatever folder
-/// it closes on its way, until it ends (`dragging`).
-fn keep_shown(st: &mut InventoryUi, dragging: bool) {
-    if dragging {
-        return;
-    }
-    let hid = match st.shown_order {
-        ShownOrder::Results => st.result_tree.take_hidden(),
-        ShownOrder::Plain | ShownOrder::Flat => st.plain.take_hidden(),
-    };
-    let same = st.list_view.as_ref().is_some_and(|view| view.is_of(st));
-    // (a list drawn for the first time keeps the selection it is given)
-    let first = st.list_view.is_none();
-    if !same {
-        st.list_view = Some(ListView {
+impl DrawnList {
+    fn of(st: &InventoryUi) -> Self {
+        let stamp = match st.shown_order {
+            ShownOrder::Results => st.result_tree.stamp(),
+            ShownOrder::Flat if !st.aurora.is_some_and(|frame| frame.explorer) => st.flat.stamp(),
+            ShownOrder::Plain | ShownOrder::Flat => st.plain.stamp(),
+        };
+        Self {
             order: st.shown_order,
-            tab: st.tab,
-            search: st.search.clone(),
-            filters: st.filters.clone(),
-            links: st.links_filter,
-            browse: st.browse,
-            scope: st.scope,
-        });
+            stamp,
+            reveal: st.reveal,
+        }
     }
-    if !hid && (same || first) {
+}
+
+/// LLFolderView::sanitizeSelection: what the list no longer shows leaves the
+/// selection, whatever took it out (another search, filter, tab or folder, a
+/// folder closed over it, an item detached on Worn or moved elsewhere). A
+/// Delete, a cut or a drag acts only on rows the user sees selected. The
+/// reference calls it after a change of the filter only; checked here each
+/// time the rows are listed again. Unlike the reference, no parent folder is
+/// selected in place of the last row gone: a Delete meant for that row would
+/// take its folder. A drag keeps what it carries, whatever folder it closes
+/// on its way, until it ends (`dragging`), and a Delete under way the
+/// selection it recognises its next row by (`delete::reconcile_selection`).
+fn keep_shown(st: &mut InventoryUi, dragging: bool) {
+    if dragging || st.pending_delete.is_some() || st.detach_delete.is_some() || st.list_drawn == Some(DrawnList::of(st)) {
         return;
     }
     // a copied folder left by this change gives its selection back first
     st.drop_stale_pending();
-    if st.selection.is_empty() && st.selected.is_none() {
-        return;
-    }
+    st.list_drawn = Some(DrawnList::of(st));
+    let before = st.copied_pin.as_ref().and_then(|pin| pin.before.as_ref());
+    let kept = |id: &Uuid| {
+        st.selection.contains(id)
+            || st.selected == Some(*id)
+            || before.is_some_and(|(selected, selection, _)| *selected == Some(*id) || selection.contains(id))
+    };
     // (the row being revealed is chosen by the change itself, and may only
-    // be listed once its folder is read)
-    let reveal = st.reveal;
-    let shown: HashSet<Uuid> = shown_order(st).iter().copied().chain(reveal).collect();
+    // be listed once its folder is read: `shown_selection` leaves it out of
+    // the commands until then)
+    let shown: HashSet<Uuid> = shown_order(st).iter().copied().filter(kept).chain(st.reveal).collect();
     st.selection.retain(|id| shown.contains(id));
-    if st.selected.is_some_and(|id| !shown.contains(&id)) {
-        st.selected = None;
+    st.selected = st.selected.filter(|id| shown.contains(id));
+    // a copied folder still waiting compares the selection with these: rows
+    // gone from the list are not the user's change
+    if let Some(pin) = &mut st.copied_pin
+        && let Some((selected, selection, _)) = &mut pin.before
+    {
+        selection.retain(|id| shown.contains(id));
+        *selected = selected.filter(|id| shown.contains(id));
+    }
+    for since in st
+        .pending_select
+        .iter_mut()
+        .chain(st.copied_pin.iter_mut().map(|pin| &mut pin.since))
+    {
+        since.selected = st.selected;
+        since.selection.clone_from(&st.selection);
+    }
+}
+
+/// A tab without a list (Received Purchases with no such folder, the
+/// inventory not loaded yet): nothing is shown, so nothing is selected, and
+/// Ctrl+A finds no row of the tab left.
+pub(super) fn nothing_shown(ui: &egui::Ui, st: &mut InventoryUi) {
+    st.shown_order = ShownOrder::Results;
+    st.result_tree.clear();
+    keep_shown(st, drag::navigation::carrying(ui.ctx()));
+}
+
+/// The selected rows a command acts on: those the list shows. A row chosen
+/// to be revealed waits, unseen, until its folder is read, and a Delete under
+/// way holds the selection as it was (`keep_shown`). A list drawn elsewhere
+/// (`hosted_panel`) keeps its own selection.
+pub(super) fn shown_selection(st: &InventoryUi) -> Vec<Uuid> {
+    let all_shown = st
+        .list_drawn
+        .is_none_or(|drawn| drawn.reveal.is_none() && drawn == DrawnList::of(st));
+    if all_shown {
+        st.selection.iter().copied().collect()
+    } else {
+        shown_order(st).iter().copied().filter(|id| st.selection.contains(id)).collect()
     }
 }
 
@@ -337,7 +361,7 @@ pub(super) fn open_shortcut(
 }
 
 fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts, actions: &mut Vec<InvAction>) {
-    let mut ids: Vec<_> = st.selection.iter().copied().collect();
+    let mut ids = shown_selection(st);
     ids.sort_unstable();
     // The Legacy Viewer checks the whole selection for Marketplace wear before opening anything.
     if ids.iter().any(|id| context::listing_wear(inv, *id, st)) {
@@ -480,56 +504,69 @@ fn step(inv: &Inventory, st: &mut InventoryUi, filtered: bool, down: bool, shift
 mod tests {
     use super::*;
 
-    /// Rows selected in one search do not stay selected, unseen, in the next.
+    /// The rows of `tree`, listed again.
+    fn list_results(st: &mut InventoryUi, rows: &[u128]) {
+        st.result_tree.order = rows.iter().copied().map(Uuid::from_u128).collect();
+        st.result_tree.stamp = view::rebuild_stamp();
+    }
+
+    /// Rows a search, a filter or a change of the inventory hides do not stay
+    /// selected, unseen.
     #[test]
-    fn another_search_drops_the_rows_it_hides_from_the_selection() {
+    fn rows_the_list_no_longer_shows_leave_the_selection() {
         let id = Uuid::from_u128;
         let mut st = InventoryUi {
-            search: "dress".into(),
             shown_order: ShownOrder::Results,
             ..Default::default()
         };
-        st.result_tree.order = vec![id(1), id(2), id(3)];
+        list_results(&mut st, &[1, 2, 3]);
         keep_shown(&mut st, false);
         select_keys::select_all(&mut st);
         assert_eq!(st.selection.len(), 3);
-        // the same list, an entry gone from it for now: untouched
-        st.result_tree.order = vec![id(1), id(3)];
-        keep_shown(&mut st, false);
-        assert_eq!(st.selection.len(), 3);
-        st.search = "test".into();
-        st.result_tree.order = vec![id(3), id(4)];
-        keep_shown(&mut st, false);
-        assert_eq!(st.selection, HashSet::from([id(3)]));
-        assert_eq!(st.selected, None, "the first dress is hidden");
-        // the row a change reveals stays, before its folder is read
-        (st.selected, st.reveal) = (Some(id(7)), Some(id(7)));
-        st.selection = HashSet::from([id(7), id(3)]);
-        st.search.clear();
-        st.shown_order = ShownOrder::Plain;
-        keep_shown(&mut st, false);
-        assert_eq!(st.selection, HashSet::from([id(7)]));
-        assert_eq!(st.selected, Some(id(7)));
-    }
-
-    /// A folder closed over selected rows takes them out of the selection.
-    #[test]
-    fn a_closed_folder_drops_its_rows_from_the_selection() {
-        let id = Uuid::from_u128;
-        let mut st = InventoryUi {
-            shown_order: ShownOrder::Plain,
-            ..Default::default()
-        };
-        st.plain.set_open(id(1), true);
-        st.plain.order = vec![id(1), id(2), id(3)];
-        keep_shown(&mut st, false);
-        select_keys::select_all(&mut st);
-        st.plain.set_open(id(1), false);
-        st.plain.order = vec![id(1), id(3)];
+        // an item detached on Worn, or moved by the server: the same view
+        list_results(&mut st, &[1, 3]);
         keep_shown(&mut st, true);
         assert_eq!(st.selection.len(), 3, "a drag under way keeps its cargo");
         keep_shown(&mut st, false);
         assert_eq!(st.selection, HashSet::from([id(1), id(3)]));
+        // another search
+        list_results(&mut st, &[3, 4]);
+        keep_shown(&mut st, false);
+        assert_eq!(st.selection, HashSet::from([id(3)]));
+        assert_eq!(st.selected, None, "the first row is hidden");
+        // Select all leaves no hidden row as the current one
+        st.selected = Some(id(1));
+        select_keys::select_all(&mut st);
+        assert_eq!(st.selected, Some(id(3)));
+    }
+
+    /// The row a change reveals stays selected before its folder is read, but
+    /// no command acts on it until it is listed.
+    #[test]
+    fn a_row_waiting_to_be_revealed_is_not_acted_on_before_it_shows() {
+        let id = Uuid::from_u128;
+        let mut st = InventoryUi {
+            shown_order: ShownOrder::Results,
+            selected: Some(id(7)),
+            reveal: Some(id(7)),
+            selection: HashSet::from([id(7), id(3), id(5)]),
+            ..Default::default()
+        };
+        list_results(&mut st, &[3, 4]);
+        keep_shown(&mut st, false);
+        assert_eq!(st.selection, HashSet::from([id(7), id(3)]));
+        assert_eq!(st.selected, Some(id(7)));
+        assert_eq!(shown_selection(&st), [id(3)]);
+        assert_eq!(st.selected_ids(id(3)), [id(3)], "a drag of the row shown");
+        list_results(&mut st, &[3, 4, 7]);
+        keep_shown(&mut st, false);
+        st.reveal = None;
+        keep_shown(&mut st, false);
+        assert_eq!(st.selected_ids(id(3)), [id(3), id(7)]);
+        // given up without ever being listed: it leaves
+        list_results(&mut st, &[3, 4]);
+        keep_shown(&mut st, false);
+        assert_eq!((st.selection, st.selected), (HashSet::from([id(3)]), None));
     }
 
     #[test]

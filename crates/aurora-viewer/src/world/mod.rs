@@ -5693,20 +5693,7 @@ impl World {
                 None
             }
             NetEvent::InventoryMoved { id, parent, folder, name } => {
-                if folder {
-                    if let Some(f) = self.inventory.folders.get(&id) {
-                        let mut moved = f.info.clone();
-                        moved.parent = parent;
-                        self.inventory.server_updated(vec![moved], Vec::new());
-                    }
-                } else if let Some(item) = self.inventory.items.get(&id) {
-                    let mut moved = item.clone();
-                    moved.parent = parent;
-                    if let Some(name) = name {
-                        moved.name = name;
-                    }
-                    self.inventory.server_updated(Vec::new(), vec![moved]);
-                }
+                self.inventory.server_moved(id, parent, folder, name);
                 None
             }
             NetEvent::InventoryItemsFailed {

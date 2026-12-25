@@ -75,6 +75,9 @@ pub struct Inventory {
     /// Background reads cooling down. Automatic UI requests cannot bypass
     /// their retry owner; that owner releases them when the retry is due.
     pub(crate) retrying_folders: HashSet<Uuid>,
+    /// Folders the simulator changed while a read of them was on its way:
+    /// that read may predate the change, so they are read again (`read_again`).
+    pub(crate) changed_while_read: HashSet<Uuid>,
     /// Folders asked for while the cache file is being read (`hold_requests`).
     pub held: Option<Vec<Uuid>>,
     /// The common system folders were looked for this login (`take_common_folders`).
@@ -424,10 +427,11 @@ impl Inventory {
             // is canonical: AISUpdate::parseCategory resets the version to
             // unknown before it refetches), or a folder whose local version
             // ran ahead of the server's would be read again forever.
-            if self
-                .folders
-                .get(&c.folder_id)
-                .is_some_and(|f| f.state == FetchState::Fetched && c.version < f.info.version)
+            if self.changed_while_read.remove(&c.folder_id)
+                || self
+                    .folders
+                    .get(&c.folder_id)
+                    .is_some_and(|f| f.state == FetchState::Fetched && c.version < f.info.version)
             {
                 stale.push(c.folder_id);
                 continue;
@@ -1041,6 +1045,7 @@ impl Inventory {
             .retain(|id| self.repaired_folder_parents.contains_key(id));
         if folders_removed {
             self.folders.retain(|id, _| !removed.contains(id));
+            self.changed_while_read.retain(|id| !removed.contains(id));
         }
         for id in &touched {
             if let Some(folder) = self.folders.get_mut(id) {
@@ -1053,18 +1058,122 @@ impl Inventory {
 
     /// LLInventoryModel::removeInventoryItem and removeInventoryFolder: what
     /// the simulator took out, a no-copy object dropped from an OpenSim
-    /// avatar for one. Only entries the model holds, and never one of the two
-    /// roots, whose loss would leave no inventory until the next login.
+    /// avatar for one, each parent's version following (accountForUpdate).
+    /// Stricter than the reference, which takes out whatever it is told:
+    /// never a root, a system folder, a folder holding one, nor anything of
+    /// the Library, whose loss would last until the next login.
     pub fn server_removed(&mut self, folders: &[Uuid], items: &[Uuid]) {
+        // the system folders and every folder above them
+        let mut held: HashSet<Uuid> = HashSet::new();
+        if !folders.is_empty() {
+            for (id, folder) in &self.folders {
+                if matches!(folder.info.type_default, -1 | 47 | 54) && *id != self.root && *id != self.lib_root {
+                    continue;
+                }
+                let mut above = Some(*id);
+                while let Some(id) = above.filter(|id| held.insert(*id)) {
+                    above = self.folders.get(&id).map(|folder| folder.info.parent);
+                }
+            }
+        }
+        let in_library = |id: &Uuid| self.folders.get(id).is_some_and(|folder| folder.library);
         let gone: Vec<Uuid> = folders
             .iter()
-            .filter(|id| **id != self.root && **id != self.lib_root && self.folders.contains_key(id))
-            .chain(items.iter().filter(|id| self.items.contains_key(id)))
+            .filter(|id| self.folders.contains_key(id) && !held.contains(id) && !in_library(id))
+            .chain(
+                items
+                    .iter()
+                    .filter(|id| self.items.get(id).is_some_and(|item| !in_library(&item.parent))),
+            )
             .copied()
             .collect();
-        if !gone.is_empty() {
-            log::info!("inventory: {} entries removed by the simulator", gone.len());
-            self.remove(&gone);
+        if gone.is_empty() {
+            return;
+        }
+        log::info!("inventory: {} entries removed by the simulator", gone.len());
+        let parents: HashSet<Uuid> = gone
+            .iter()
+            .filter_map(|id| {
+                self.items
+                    .get(id)
+                    .map(|item| item.parent)
+                    .or_else(|| self.folders.get(id).map(|folder| folder.info.parent))
+            })
+            .collect();
+        for id in parents {
+            let Some(folder) = self.folders.get_mut(&id) else { continue };
+            match folder.state {
+                FetchState::Fetching => {
+                    self.changed_while_read.insert(id);
+                }
+                FetchState::Fetched if folder.info.version >= 0 => {
+                    folder.info.version = folder.info.version.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+        self.remove(&gone);
+    }
+
+    /// LLInventoryModel::processMoveInventoryItem: the simulator moved an
+    /// item, renamed when `name` says so, or a folder. The reference ignores
+    /// an item it does not know and files one under a folder it does not
+    /// know; here the folder concerned is read again, so the item shows up
+    /// where the server has it instead of in no list.
+    pub fn server_moved(&mut self, id: Uuid, parent: Uuid, folder: bool, name: Option<String>) {
+        let from = if folder {
+            self.folders.get(&id).map(|f| f.info.parent)
+        } else {
+            self.items.get(&id).map(|item| item.parent)
+        };
+        let in_library = |id: &Uuid| self.folders.get(id).is_some_and(|folder| folder.library);
+        if in_library(&parent) || from.as_ref().is_some_and(in_library) {
+            return;
+        }
+        let Some(from) = from else {
+            if !folder {
+                self.read_again(parent);
+            }
+            return;
+        };
+        if !self.folders.contains_key(&parent) {
+            log::warn!("inventory: a move to a folder not known, its old folder is read again");
+            self.read_again(from);
+            return;
+        }
+        for id in [from, parent] {
+            if self.folders.get(&id).is_some_and(|f| f.state == FetchState::Fetching) {
+                self.changed_while_read.insert(id);
+            }
+        }
+        if folder {
+            if let Some(f) = self.folders.get(&id) {
+                let mut moved = f.info.clone();
+                moved.parent = parent;
+                self.server_updated(vec![moved], Vec::new());
+            }
+        } else if let Some(item) = self.items.get(&id) {
+            let mut moved = item.clone();
+            moved.parent = parent;
+            if let Some(name) = name {
+                moved.name = name;
+            }
+            self.server_updated(Vec::new(), vec![moved]);
+        }
+    }
+
+    /// Read a folder's contents again after a change of the simulator's the
+    /// model could not apply; one not read yet waits for its first read.
+    fn read_again(&mut self, id: Uuid) {
+        match self.folders.get(&id).map(|folder| folder.state) {
+            Some(FetchState::Fetching) => {
+                self.changed_while_read.insert(id);
+            }
+            Some(FetchState::Fetched) if !self.too_big.contains(&id) => {
+                self.mark_unread([id]);
+                self.request(id);
+            }
+            _ => {}
         }
     }
 

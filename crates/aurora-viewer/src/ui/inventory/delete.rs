@@ -408,7 +408,7 @@ pub(crate) fn request_from_window(
 }
 
 pub(super) fn request(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts, actions: &mut Vec<InvAction>) {
-    let ids: Vec<_> = st.selection.iter().copied().collect();
+    let ids = keyboard::shown_selection(st);
     confirm_or_run(inv, st, prefs, facts, actions, ids);
 }
 

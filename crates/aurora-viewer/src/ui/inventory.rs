@@ -1046,9 +1046,8 @@ pub struct InventoryUi {
     view: view::ViewCache,
     plain: rows::PlainTree,
     result_tree: view::TreeState,
-    /// The list as last drawn, whose hidden rows left the selection
-    /// (`keyboard::keep_shown`).
-    list_view: Option<keyboard::ListView>,
+    /// The list the selection was last kept to (`keyboard::keep_shown`).
+    list_drawn: Option<keyboard::DrawnList>,
     result_width: f32,
     creator_generation: Option<u64>,
     creators: HashSet<Uuid>,
@@ -2195,10 +2194,14 @@ impl InventoryUi {
 
     pub fn selected_ids(&self, id: Uuid) -> Vec<Uuid> {
         let mut ids: Vec<_> = if self.selection.contains(&id) {
-            self.selection.iter().copied().collect()
+            keyboard::shown_selection(self)
         } else {
             vec![id]
         };
+        // (the row clicked is shown)
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
         ids.sort();
         ids
     }
@@ -3761,6 +3764,7 @@ fn list(
     hold_list_scroll(st, inv.generation, key, user, ui.input(|i| i.time));
     clipboard::list_focus(ui, st, list_h);
     if root.is_nil() {
+        keyboard::nothing_shown(ui, st);
         return list_scroll(ui, list_h).show(ui, |ui| {
             let text = if st.tab == RECEIVED_TAB {
                 aurora_i18n::tr!("ui-inventory-no-received-purchases")
@@ -5661,7 +5665,18 @@ mod tests {
             let mut st = InventoryUi::default();
             set_tab(&mut st, &prefs, RECENT_TAB);
             st.search = search.into();
+            // a row of the list, which every case's search keeps
             let before = Uuid::from_u128(7_000_009);
+            inv.add_items(vec![aurora_net::inventory::InvItem {
+                id: before,
+                parent: root,
+                name: "Red hat".into(),
+                asset_type: 7,
+                inv_type: 7,
+                owner: agent,
+                created_at: view::now(),
+                ..Default::default()
+            }]);
             st.selected = Some(before);
             st.selection = HashSet::from([before]);
             let palette = crate::theme::Theme::default().palette();

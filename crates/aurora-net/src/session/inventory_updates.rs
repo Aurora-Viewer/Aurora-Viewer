@@ -270,7 +270,7 @@ pub(super) fn removals_and_moves(pkt: &IncomingPacket, agent: Uuid) -> Result<Op
     } else {
         return Ok(None);
     };
-    if recipient != agent {
+    if agent.is_nil() || recipient != agent {
         log::warn!("inventory: a removal or move for another agent, ignored");
         return Ok(Some(Vec::new()));
     }
