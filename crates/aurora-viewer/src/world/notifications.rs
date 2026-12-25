@@ -829,8 +829,18 @@ impl Notifications {
             maturity: 0,
         });
         if self.list.len() > MAX {
-            // drop the oldest that needs no answer
-            if let Some(i) = self.list.iter().position(|n| !n.interactive()) {
+            // drop the oldest that needs no answer; when all need one, the
+            // oldest that is not a friendship offer, which the bell should
+            // not lose (its card still waits, friend_offers.rs). An entry
+            // that needs an answer stays when just pushed (its id is
+            // returned): a list full of friendship offers drops the oldest.
+            let older = self.list.len() - 1;
+            if let Some(i) = self
+                .list
+                .iter()
+                .position(|n| !n.interactive())
+                .or_else(|| self.list[..older].iter().position(|n| !matches!(n.data, Data::Friend { .. })))
+            {
                 self.list.remove(i);
             } else {
                 self.list.remove(0);
@@ -1567,6 +1577,52 @@ mod tests {
         n.list.retain(|n| n.id != offer);
         n.name_resident(other);
         assert!(!n.names_resident(offer) && n.names_resident(other));
+    }
+
+    /// A full list of entries that all need an answer drops the oldest
+    /// that is not a friendship offer: the offer stays listed.
+    #[test]
+    fn a_full_list_keeps_a_waiting_friendship_offer() {
+        let mut n = Notifications::default();
+        let from = Uuid::from_u128(7);
+        let offer = Data::Friend {
+            from,
+            tx: Uuid::from_u128(1),
+            offline: false,
+        };
+        let friend = n.push(Kind::Friendship, "", "", offer);
+        let first_request = n.push(Kind::Teleport, "", "", Data::TeleportRequest { from, invite: 1 });
+        for i in 2..=MAX as u64 {
+            n.push(Kind::Teleport, "", "", Data::TeleportRequest { from, invite: i });
+        }
+        assert_eq!(n.list.len(), MAX);
+        assert!(n.list.iter().all(Notification::interactive));
+        assert!(n.list.iter().any(|e| e.id == friend), "the offer stays");
+        assert!(!n.list.iter().any(|e| e.id == first_request), "the oldest other entry goes");
+    }
+
+    /// A list full of friendship offers keeps an entry that needs an answer
+    /// when it is pushed (the id returned is listed) and drops the oldest
+    /// offer instead.
+    #[test]
+    fn a_list_of_friendship_offers_keeps_a_new_entry() {
+        let mut n = Notifications::default();
+        let from = Uuid::from_u128(7);
+        let offers: Vec<u64> = (1..=MAX as u128)
+            .map(|tx| {
+                let offer = Data::Friend {
+                    from,
+                    tx: Uuid::from_u128(tx),
+                    offline: false,
+                };
+                n.push(Kind::Friendship, "", "", offer)
+            })
+            .collect();
+        let request = n.push(Kind::Teleport, "", "", Data::TeleportRequest { from, invite: 1 });
+        assert_eq!(n.list.len(), MAX);
+        assert!(n.list.iter().any(|e| e.id == request), "the new entry stays");
+        assert!(!n.list.iter().any(|e| e.id == offers[0]), "the oldest offer goes");
+        assert!(n.list.iter().any(|e| e.id == offers[1]));
     }
 
     #[test]
