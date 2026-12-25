@@ -160,6 +160,8 @@ text in Send a diagnostic), **live** (a text kept up to date there),
 | O8 | Avatar health | window | Stop animations, undeform, rebake, refresh attachments, reset skeleton |
 | O9 | Follow sculpts | toggle | Logs the attachment and sculpt-map changes of the target avatar (`sculpt watch:`) |
 | O10 | Avatar hitboxes | toggle | The avatars' hitboxes with Legacy Viewer parity, on the avatars within 32 m |
+| O11 | Physics shapes | toggle | The collision shapes of the objects within 64 m (the nearest 1024), in green like the Build window's "Show physics shape while editing", like Firestorm's Render Metadata › Physics Shapes: each region is asked for the shape types (GetObjectPhysicsData), and a shape shows once its type came; none for an object set to None, a flexible prim, a worn object or a HUD |
+| O12 | Collision skeleton | toggle | The collision volumes of the avatars and animated objects within 32 m, like Firestorm's Render Metadata › Collision Skeleton: an ellipsoid per volume (blue on an avatar, red on an animated object), a line to its end and a white dot at its centre |
 | N1 | Network graph | window | Performance › Network |
 | N2 | Region summary | copy | Simulator version, time dilation, frame rates, counts, connected simulators, ping, losses |
 | N4 | Inventory loading | copy | Folders known, read, reading, failed, not read yet and over the server's limit; items, link originals unreadable and confirmed gone; the lost-items request's state; the background walk's reads in flight (and the oldest's age), queue, retries and their next time, the last answer, the freed unanswered reads, watchdog restarts and failed rounds. No names: for an inventory that stops loading |

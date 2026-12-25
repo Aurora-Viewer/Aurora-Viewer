@@ -70,6 +70,121 @@ pub struct Costs {
     hover_asked: std::collections::HashSet<Uuid>,
 }
 
+/// LLViewerObjectList::fetchPhisicsFlagsCoro's MAX_CONCURRENT_PHYSICS_REQUESTS:
+/// the most objects one GetObjectPhysicsData request names.
+const SHAPE_BATCH: usize = 256;
+/// One request per region at most this often, while objects wait.
+const SHAPE_SEND_EVERY: Duration = Duration::from_millis(500);
+/// An object asked for and not answered (a failed request, a region without
+/// the capability) is asked again after this long.
+const SHAPE_RETRY: Duration = Duration::from_secs(30);
+/// Ids kept before those of objects gone are dropped.
+const SHAPE_KEEP: usize = 16384;
+
+/// Physics shape types by object id: LLViewerObject::mPhysicsShapeType and
+/// its mPhysicsShapeUnknown, which getPhysicsShapeType turns into a
+/// GetObjectPhysicsData request (LLViewerObjectList::updatePhysicsFlags /
+/// fetchPhysicsFlags). By id, not by local id: the objects of neighbouring
+/// regions can share one.
+#[derive(Debug, Default)]
+pub struct ShapeTypes {
+    pub known: HashMap<Uuid, u8>,
+    asked: HashMap<Uuid, Instant>,
+    sent_at: HashMap<RegionHandle, Instant>,
+}
+
+impl ShapeTypes {
+    /// A GetObjectPhysicsData answer: 0 Prim, 1 None, 2 Convex hull; an id
+    /// left out or out of range stays unknown.
+    fn received(&mut self, ids: &[Uuid], v: &Llsd) {
+        for id in ids {
+            let d = &v[id.to_string().as_str()];
+            let kind = d["PhysicsShapeType"].as_i32();
+            if d.has("PhysicsShapeType") && (0..=2).contains(&kind) {
+                self.known.insert(*id, kind as u8);
+            }
+        }
+    }
+
+    /// The ids of `wanted` to ask for now, by region: those neither known
+    /// nor asked for in the last SHAPE_RETRY, SHAPE_BATCH at most per
+    /// region, each region once per SHAPE_SEND_EVERY.
+    fn due(&mut self, wanted: &[(Uuid, RegionHandle)], now: Instant) -> Vec<(RegionHandle, Vec<Uuid>)> {
+        let mut by_region: Vec<(RegionHandle, Vec<Uuid>)> = Vec::new();
+        for &(id, region) in wanted {
+            if self.known.contains_key(&id) || self.asked.get(&id).is_some_and(|t| now.duration_since(*t) < SHAPE_RETRY) {
+                continue;
+            }
+            if self.sent_at.get(&region).is_some_and(|t| now.duration_since(*t) < SHAPE_SEND_EVERY) {
+                continue;
+            }
+            let list = match by_region.iter_mut().find(|(h, _)| *h == region) {
+                Some((_, list)) => list,
+                None => {
+                    by_region.push((region, Vec::new()));
+                    &mut by_region.last_mut().expect("just pushed").1
+                }
+            };
+            if list.len() < SHAPE_BATCH {
+                list.push(id);
+            }
+        }
+        for (region, list) in &by_region {
+            self.sent_at.insert(*region, now);
+            for id in list {
+                self.asked.insert(*id, now);
+            }
+        }
+        by_region
+    }
+
+    /// Forget the objects gone, once the maps have grown.
+    fn trim(&mut self, world: &World) {
+        if self.known.len() + self.asked.len() > SHAPE_KEEP {
+            self.known.retain(|id, _| world.objects.index_of_uuid(id).is_some());
+            self.asked.retain(|id, _| world.objects.index_of_uuid(id).is_some());
+        }
+    }
+}
+
+impl BuildTool {
+    /// An object's physics shape type, once known: the last
+    /// GetObjectPhysicsData answer, or ObjectPhysicsProperties after an edit
+    /// of the selection.
+    pub fn shape_type(&self, object: &crate::world::objects::Object) -> Option<u8> {
+        self.shape_types.known.get(&object.full_id).copied()
+    }
+
+    /// Ask the regions for the shape types O11 is missing.
+    pub fn request_shape_types(&mut self, world: &World, wanted: &[(Uuid, RegionHandle)]) {
+        self.shape_types.trim(world);
+        for (region, list) in self.shape_types.due(wanted, Instant::now()) {
+            if list.is_empty() {
+                continue;
+            }
+            let body = llsd_map! { "object_ids" => Llsd::Array(list.iter().map(|u| Llsd::from(*u)).collect()) };
+            self.cap(region, "GetObjectPhysicsData", false, body, CapPurpose::ShapeTypes(list));
+        }
+    }
+
+    /// ObjectPhysicsProperties (the answer to an edit of the selection): by
+    /// local id, so the shape type is kept by id for the selected prims only.
+    pub fn on_physics_properties(&mut self, world: &World, list: Vec<(u32, aurora_net::build::PhysicsParams)>) {
+        let selected: Vec<(u32, Uuid)> = self
+            .sel_prims(world)
+            .into_iter()
+            .filter_map(|i| world.objects.get(i).map(|o| (o.key.local_id, o.full_id)))
+            .collect();
+        for (local_id, params) in list {
+            for (_, id) in selected.iter().filter(|(l, _)| *l == local_id) {
+                self.shape_types.known.insert(*id, params.shape_type);
+            }
+            self.physics.insert(local_id, params);
+            self.physics_materials_known.insert(local_id);
+        }
+    }
+}
+
 impl Costs {
     /// Total and remaining capacity (updateLandImpacts): min(parcel's
     /// sim-wide max, region capacity) and that minus the sim-wide count.
@@ -252,6 +367,7 @@ impl BuildTool {
                         // the existing material, not turn missing fields into zero.
                         let params = self.physics.entry(o.key.local_id).or_default();
                         params.shape_type = d["PhysicsShapeType"].as_i32() as u8;
+                        self.shape_types.known.insert(*id, params.shape_type);
                         if d.has("Density") {
                             params.density = d["Density"].as_f32();
                             params.friction = d["Friction"].as_f32();
@@ -268,6 +384,11 @@ impl BuildTool {
                 {
                     job.physics_request = None;
                 }
+            }
+            CapPurpose::ShapeTypes(ids) => {
+                // a failed request is asked again once SHAPE_RETRY has passed
+                let Ok(v) = result else { return };
+                self.shape_types.received(&ids, &v);
             }
             CapPurpose::CreateTaskItem(object) => self.on_task_item_created(object, result),
             other => self.on_media_reply(world, other, result),
@@ -318,5 +439,37 @@ mod tests {
         };
         assert_eq!(capacity_of(&p, 0), (15000, 14951));
         assert_eq!(capacity_of(&p, 7031), (7031, 6982));
+    }
+    /// O11's requests: at most SHAPE_BATCH ids per region, one request per
+    /// region each SHAPE_SEND_EVERY, an id asked once until SHAPE_RETRY,
+    /// and never one already known.
+    #[test]
+    fn shape_types_are_asked_in_batches_per_region() {
+        let mut types = ShapeTypes::default();
+        let ids: Vec<(Uuid, RegionHandle)> = (0..300u128)
+            .map(|n| (Uuid::from_u128(n + 1), if n < 290 { 1 } else { 2 }))
+            .collect();
+        let now = Instant::now();
+        let due = types.due(&ids, now);
+        assert_eq!(due.len(), 2);
+        assert_eq!(due[0], (1, ids[..SHAPE_BATCH].iter().map(|i| i.0).collect::<Vec<_>>()));
+        assert_eq!(due[1].1.len(), 10);
+        // the same region waits, then gets the rest of its objects
+        assert!(types.due(&ids, now + Duration::from_millis(100)).is_empty());
+        let later = types.due(&ids, now + SHAPE_SEND_EVERY);
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].1.len(), 290 - SHAPE_BATCH);
+        // the answer: an id with a type in range is known, the others stay unknown
+        let first = ids[0].0;
+        let second = ids[1].0;
+        let mut answer = Llsd::new_map();
+        answer.insert(first.to_string(), llsd_map! { "PhysicsShapeType" => 1 });
+        answer.insert(second.to_string(), llsd_map! { "PhysicsShapeType" => 7 });
+        types.received(&[first, second], &answer);
+        assert_eq!(types.known.get(&first), Some(&1));
+        assert!(!types.known.contains_key(&second));
+        // after SHAPE_RETRY, only the unanswered ids are asked again
+        let retry = types.due(&ids[..2], now + SHAPE_RETRY);
+        assert_eq!(retry, vec![(1, vec![second])]);
     }
 }

@@ -1387,6 +1387,9 @@ pub struct BuildTool {
     /// Materials actually received from the server, rather than defaults
     /// accompanying a GetObjectPhysicsData reply containing only shape type.
     pub physics_materials_known: HashSet<u32>,
+    /// Physics shape types of objects by id, selected or not (the Dev
+    /// Toolbox's O11 draws the shapes around the camera).
+    pub shape_types: costs::ShapeTypes,
     /// Whether a mesh has a physics shape of its own (the Features tab's
     /// Prim entry), and the collision blocks asked for to find out.
     pub mesh_physics: mesh_physics::MeshPhysics,
@@ -1544,6 +1547,7 @@ impl Default for BuildTool {
             grid_objects: Vec::new(),
             physics: HashMap::new(),
             physics_materials_known: HashSet::new(),
+            shape_types: costs::ShapeTypes::default(),
             mesh_physics: mesh_physics::MeshPhysics::default(),
             costs: costs::Costs::default(),
             contents: contents::Contents::default(),

@@ -21,7 +21,7 @@
 
 //! Debug overlays drawn over the 3D view (Preferences › Debug): bounding
 //! boxes, culling decisions, lights, glowing objects, reflection probes,
-//! avatar skeletons and detail levels. Lines are projected on the CPU and
+//! avatar skeletons and collision volumes, and detail levels. Lines are projected on the CPU and
 //! painted by egui. The scene depth occludes the avatar hitboxes.
 
 use super::hud::Projector;
@@ -157,6 +157,26 @@ impl Lines<'_> {
                 1 => Vec3::new(co, 0.0, s),
                 _ => Vec3::new(0.0, co, s),
             }
+        };
+        for axis in 0..3 {
+            for i in 0..N {
+                self.seg(pt(axis, i), pt(axis, i + 1), color);
+            }
+        }
+    }
+
+    /// The unit sphere's three great circles through `m`: an ellipsoid when
+    /// `m` scales unevenly (a collision volume).
+    fn ellipsoid(&self, m: Mat4, color: Color32) {
+        const N: usize = 24;
+        let pt = |axis: usize, i: usize| {
+            let a = i as f32 / N as f32 * std::f32::consts::TAU;
+            let (s, co) = a.sin_cos();
+            m.transform_point3(match axis {
+                0 => Vec3::new(co, s, 0.0),
+                1 => Vec3::new(co, 0.0, s),
+                _ => Vec3::new(0.0, co, s),
+            })
         };
         for axis in 0..3 {
             for i in 0..N {
@@ -537,6 +557,72 @@ pub fn draw(
             }
         }
     }
+
+    if dv.collision_volumes
+        && let Some(skeleton) = &world.avatar_lib.skeleton
+    {
+        let rig = &world.avatar_lib.rig;
+        let volumes = collision_volumes(skeleton, rig.len());
+        let rest: Vec<Mat4> = rig.default_world_inv.iter().map(Mat4::inverse).collect();
+        let pelvis = world.avatar_lib.pelvis;
+        for (owner, poses) in &world.avatar_poses {
+            let Some(&model) = world.avatar_models.get(owner) else {
+                continue;
+            };
+            if model.transform_point3(pelvis).distance(eye) > SKELETON_RANGE {
+                continue;
+            }
+            // red for an animated object's skeleton (isControlAvatar)
+            let animesh = world
+                .objects
+                .index_of_uuid(owner)
+                .and_then(|i| world.objects.get(i))
+                .is_some_and(|o| !o.is_avatar());
+            let color = if animesh { CV_ANIMESH } else { CV_AVATAR };
+            for (volume, end) in collision_frames(&volumes, poses, &rest, model) {
+                lines.ellipsoid(volume, color);
+                lines.seg(volume.transform_point3(Vec3::ZERO), volume.transform_point3(end), color);
+                lines.ellipsoid(volume * Mat4::from_scale(Vec3::splat(CV_DOT)), CV_DOT_COLOR);
+            }
+        }
+    }
+}
+
+/// LLVOAvatar::renderCollisionVolumes' colours of a part seen through the
+/// body (the overlay has no depth test, as for the bones): blue for an
+/// avatar, red for an animated object, the centre dot white.
+const CV_AVATAR: Color32 = Color32::from_rgb(0, 0, 255);
+const CV_ANIMESH: Color32 = Color32::from_rgb(255, 0, 0);
+const CV_DOT_COLOR: Color32 = Color32::from_rgb(255, 255, 255);
+/// The centre dot's scale in the volume's own frame (center_dot_scale).
+const CV_DOT: f32 = 0.05;
+
+/// The collision volumes of avatar_skeleton.xml, with their end in their own
+/// space, at their rig index (the rig's joints are the file's, in order).
+fn collision_volumes(skeleton: &aurora_assets::Skeleton, joints: usize) -> Vec<(usize, Vec3)> {
+    skeleton
+        .joints
+        .iter()
+        .take(joints)
+        .enumerate()
+        .filter(|(_, joint)| joint.is_collision_volume)
+        .map(|(index, joint)| (index, joint.end))
+        .collect()
+}
+
+/// Port of LLVOAvatar::renderCollisionVolumes (indra/newview/llvoavatar.cpp,
+/// originally LGPL 2.1): each volume's posed world matrix, its own scale
+/// included (LLXformMatrix), so the unit sphere drawn through it is the
+/// volume's ellipsoid; with the volume's end, the line drawn from its centre.
+fn collision_frames<'a>(
+    volumes: &'a [(usize, Vec3)],
+    poses: &'a [Mat4],
+    rest: &'a [Mat4],
+    model: Mat4,
+) -> impl Iterator<Item = (Mat4, Vec3)> + 'a {
+    volumes
+        .iter()
+        .filter_map(move |&(joint, end)| Some((model * *poses.get(joint)? * *rest.get(joint)?, end)))
 }
 
 /// The colour of a bone (LLVOAvatar::renderBones' OTHER_COLOR_OCCLUDED: the
@@ -641,6 +727,50 @@ mod tests {
         let (a, b) = segments[0];
         assert!(a.abs_diff_eq(Vec3::new(10.0, 0.0, 0.0), 1e-5), "{a}");
         assert!(b.abs_diff_eq(Vec3::new(10.0, 0.5, 0.0), 1e-5), "{b}");
+    }
+
+    /// The collision skeleton draws the skeleton file's collision volumes,
+    /// and no bone.
+    #[test]
+    fn the_collision_view_draws_every_collision_volume() {
+        let lib = crate::scene::avatar::AvatarLibrary::load();
+        let skeleton = lib.skeleton.as_ref().expect("the skeleton file");
+        let volumes = collision_volumes(skeleton, lib.rig.len());
+        let expected = skeleton.joints.iter().filter(|j| j.is_collision_volume).count();
+        assert!(expected >= 26, "{expected}");
+        assert_eq!(volumes.len(), expected);
+        for name in ["PELVIS", "CHEST", "HEAD", "L_UPPER_ARM", "R_FOOT"] {
+            let joint = lib.rig.names[name];
+            assert!(volumes.iter().any(|v| v.0 == joint), "{name} is missing");
+        }
+        for (index, _) in &volumes {
+            assert!(skeleton.joints[*index].is_collision_volume);
+        }
+    }
+
+    /// A volume keeps its own scale: the unit sphere through its matrix is
+    /// its ellipsoid, posed and placed like the bones.
+    #[test]
+    fn a_collision_volume_is_its_scaled_posed_frame() {
+        let volumes = [(0, Vec3::new(0.0, 0.0, 1.0))];
+        let rest = [Mat4::from_scale_rotation_translation(
+            Vec3::new(0.1, 0.2, 0.3),
+            Quat::IDENTITY,
+            Vec3::Z,
+        )];
+        let turn = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let model = Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0));
+        let frames: Vec<_> = collision_frames(&volumes, &[turn], &rest, model).collect();
+        assert_eq!(frames.len(), 1);
+        let (m, end) = frames[0];
+        let centre = m.transform_point3(Vec3::ZERO);
+        assert!(centre.abs_diff_eq(Vec3::new(10.0, 0.0, 1.0), 1e-5), "{centre}");
+        // x of the volume (0.1) now along y, y (0.2) along -x
+        assert!(m.transform_point3(Vec3::X).abs_diff_eq(Vec3::new(10.0, 0.1, 1.0), 1e-5));
+        assert!(m.transform_point3(Vec3::Y).abs_diff_eq(Vec3::new(9.8, 0.0, 1.0), 1e-5));
+        assert!(m.transform_point3(end).abs_diff_eq(Vec3::new(10.0, 0.0, 1.3), 1e-5));
+        // a joint the pose does not have is skipped
+        assert_eq!(collision_frames(&[(3, Vec3::ZERO)], &[turn], &rest, model).count(), 0);
     }
 
     #[test]
