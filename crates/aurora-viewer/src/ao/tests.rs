@@ -547,6 +547,7 @@ fn water_walk_jump_suppresses_native_fall_through_descent_and_releases_on_contac
                 ground: Some(16.0),
                 flying: false,
                 can_fly: false,
+                fly_locked: false,
                 seated: false,
                 suspended: false,
                 locked: false,

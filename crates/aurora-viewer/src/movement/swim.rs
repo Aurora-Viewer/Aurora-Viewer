@@ -79,7 +79,7 @@ impl Controls {
                 return Some(Action::Surface);
             }
             if self.surface_press.take().is_some() {
-                return frame.can_fly.then_some(Action::Fly);
+                return frame.can_take_off().then_some(Action::Fly);
             }
             if state == State::Surface {
                 self.surface_press = Some(now);

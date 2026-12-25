@@ -647,6 +647,9 @@ pub struct Rlva {
     /// command queued until they change.
     snapshot: Option<std::sync::Arc<LockSnapshot>>,
     pub pending: Vec<(Uuid, Command)>,
+    /// `pending` may hold environment forces received under a lock: its
+    /// release looks for them only then, not at each of a flood of releases.
+    locked_environment_queued: bool,
     pub out: Vec<NetCommand>,
     pub appearance: Vec<(Uuid, super::appearance::Action)>,
     /// Attachments a forced batch asked for, not arrived yet (`rlva_force_settled`).
@@ -1305,6 +1308,7 @@ impl Rlva {
                     return Outcome::Rejected;
                 }
                 let received = self.received();
+                self.locked_environment_queued |= was_environment_locked && c.behaviour.starts_with("setenv_");
                 self.pending.push((
                     source,
                     Command {
@@ -1347,9 +1351,11 @@ impl Rlva {
             // Firestorm ran the forces received under the lock at once, and
             // the release cleared what they made
             // (RlvBehaviourToggleHandler<RLV_BHVR_SETENV>, rlvhandler.cpp)
-            self.pending.retain(|(_, queued)| {
-                !(queued.environment_locked && queued.param == Param::Force && queued.behaviour.starts_with("setenv_"))
-            });
+            if std::mem::take(&mut self.locked_environment_queued) {
+                self.pending.retain(|(_, queued)| {
+                    !(queued.environment_locked && queued.param == Param::Force && queued.behaviour.starts_with("setenv_"))
+                });
+            }
         }
         if was_fov_locked && !self.has("setcam_fovmin") && !self.has("setcam_fovmax") {
             self.camera_values.remove("setcam_fov");

@@ -280,9 +280,9 @@ impl App {
         } else if !near_water || !prefs.swimming {
             self.movement_probe = (None, false, None);
         }
-        // LLAgent::canFly: RLVa first, then the parcel owner and the fly
-        // override count too
-        let can_fly = !self.world.rlva.has("fly") && crate::autopilot::land_allows_flight(&self.world, false, true);
+        // LLAgent::canFly: RLVa (`fly_locked`), then the parcel owner and the
+        // fly override count too
+        let can_fly = crate::autopilot::land_allows_flight(&self.world, false, true);
         let mut frame = Frame {
             position,
             velocity: self.world.agent.velocity,
@@ -292,6 +292,7 @@ impl App {
             ground: self.world.ground_height(position),
             flying: self.world.agent.flying,
             can_fly,
+            fly_locked: self.world.rlva.has("fly"),
             seated: self.world.agent.is_sitting(),
             suspended: crate::movement::aids_suspended(
                 self.world.teleporting,

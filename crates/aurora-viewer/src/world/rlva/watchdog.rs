@@ -58,7 +58,7 @@ pub struct Watchdog {
     pub expected_detach: BTreeMap<Uuid, Instant>,
     /// Attachments killed since the last pass while locked, some by their
     /// own `@detach=n`, which goes with them.
-    pub locked_kills: BTreeSet<Uuid>,
+    pub locked_kills: BTreeMap<Uuid, Attachment>,
     pub next_seq: u64,
     saved: BTreeMap<Uuid, Instant>,
     initialized: bool,
@@ -133,20 +133,37 @@ impl Watchdog {
             .retain(|_, at| now.saturating_duration_since(*at).as_secs() <= 60);
         self.pending.retain(|item, _| item_exists(item));
         self.saved.retain(|_, at| now.saturating_duration_since(*at).as_secs() <= 60);
+        // one worn again since is no longer to be put back
+        let mut locked_kills = std::mem::take(&mut self.locked_kills);
+        locked_kills.retain(|item, _| !current.contains_key(item));
+        let mut notices = Vec::new();
+        // killed before any pass saw it worn (at the login, or come and gone
+        // between two passes): the kill alone tells it
+        for (&item, &attachment) in &locked_kills {
+            if self.known.contains_key(&item) || self.expected_detach.remove(&item).is_some() || !item_exists(&item) {
+                continue;
+            }
+            self.pending.entry(item).or_insert(Reattach {
+                attachment,
+                due: now + Duration::from_secs(15),
+            });
+            notices.push(Notice {
+                verb: "detached",
+                point: attachment.point,
+                allowed: false,
+            });
+        }
         if !self.initialized {
             self.known = current;
             self.initialized = true;
-            self.locked_kills.clear();
-            return Vec::new();
+            return notices;
         }
-        let mut notices = Vec::new();
-        let locked_kills = std::mem::take(&mut self.locked_kills);
         for (&item, &attachment) in &self.known {
             if current.get(&item).is_some_and(|a| a.point == attachment.point) {
                 continue;
             }
             let expected = self.expected_detach.remove(&item).is_some();
-            let locked = !expected && (locked_removed.contains(&item) || locked_kills.contains(&item));
+            let locked = !expected && (locked_removed.contains(&item) || locked_kills.contains_key(&item));
             if locked && item_exists(&item) {
                 self.pending.entry(item).or_insert(Reattach {
                     attachment,

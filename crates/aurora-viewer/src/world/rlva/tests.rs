@@ -3725,6 +3725,35 @@ fn rlva_killed_attachment_clears_the_rules_rooted_on_it_but_not_during_a_telepor
     assert!(!world.rlva.watchdog.pending.contains_key(&other));
 }
 
+/// An attachment its own `@detach=n` locks is put back even when it was
+/// killed before the watchdog saw it worn, but not one worn again since.
+#[test]
+fn rlva_a_locked_attachment_killed_before_it_was_seen_is_put_back() {
+    use aurora_net::NetEvent;
+    for (first_pass, again) in [(false, false), (true, false), (true, true)] {
+        let mut world = parity_demo_world();
+        let handle = world.main_region.unwrap();
+        world.movement_complete = true;
+        if first_pass {
+            world.rlva_watchdog_tick(std::time::Instant::now());
+        }
+        let root = worn_attachment(&mut world, 0x7001, 5);
+        command(&mut world.rlva, root, "@detach=n");
+        let root_local = parity_local(&world, root);
+        world.apply(NetEvent::ObjectsKilled {
+            handle,
+            local_ids: vec![root_local],
+        });
+        if again {
+            worn_attachment(&mut world, 0x7001, 5);
+        }
+        world.rlva_watchdog_tick(std::time::Instant::now());
+        let point = world.rlva.watchdog.pending.get(&root).map(|p| p.attachment.point);
+        assert_eq!(point, (!again).then_some(5), "a pass before: {first_pass}");
+        assert!(world.rlva.watchdog.locked_kills.is_empty());
+    }
+}
+
 /// @fly=n refuses every take-off (LLAgent::setFlying), an arrival with "fly
 /// after teleport" included, and leaves the flight its issuer forced.
 #[test]

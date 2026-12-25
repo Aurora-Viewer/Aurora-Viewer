@@ -256,6 +256,8 @@ pub struct Frame {
     pub ground: Option<f32>,
     pub flying: bool,
     pub can_fly: bool,
+    /// RLVa's `@fly=n`: no take-off, a flight under way goes on.
+    pub fly_locked: bool,
     pub seated: bool,
     pub suspended: bool,
     pub locked: bool,
@@ -266,6 +268,14 @@ pub struct Frame {
     pub on_ground: bool,
     pub jumping: bool,
 }
+
+impl Frame {
+    /// A flight may start: `World::set_flying` refuses it under `@fly=n`.
+    pub fn can_take_off(&self) -> bool {
+        self.can_fly && !self.fly_locked
+    }
+}
+
 #[derive(Default)]
 pub struct Runtime {
     pub state: State,
@@ -505,7 +515,7 @@ impl Runtime {
                 self.surface_progress = Some(distance);
             }
         }
-        if self.water_target_until.is_some_and(|until| now >= until) || (self.exit_flight && !frame.can_fly) {
+        if self.water_target_until.is_some_and(|until| now >= until) || (self.exit_flight && !frame.can_take_off()) {
             self.water_target = None;
             self.exit_flight = false;
         }
@@ -598,7 +608,7 @@ impl Runtime {
             && let Some(previous) = self.previous_flight.take()
             && !frame.seated
         {
-            step.flying = Some(previous && !frame.on_ground);
+            step.flying = Some(previous && !frame.on_ground && (frame.flying || !frame.fly_locked));
         }
         if let Some((mode, offset)) = self.water_target
             && water.is_none_or(|w| {

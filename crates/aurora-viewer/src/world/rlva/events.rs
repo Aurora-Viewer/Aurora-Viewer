@@ -154,7 +154,10 @@ impl World {
             let removable =
                 self.rlva_attachment_remove_at(item, point, Uuid::nil()) && self.rlva_item_folders_removable_in(&locks, item, Uuid::nil());
             if !removable {
-                self.rlva.watchdog.locked_kills.insert(item);
+                self.rlva
+                    .watchdog
+                    .locked_kills
+                    .insert(item, super::watchdog::Attachment { root: root.full_id, point });
             }
         }
         for source in gone {
