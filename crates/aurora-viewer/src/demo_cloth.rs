@@ -174,6 +174,19 @@ fn worn_mesh(local_id: u32, mesh: Uuid, color: [f32; 4]) -> ObjectUpdate {
     o
 }
 
+/// Turn our avatar at once: a standing body otherwise follows its heading
+/// late, and only part of the way (`World::bodies`).
+fn face(world: &mut crate::world::World, yaw: f32) {
+    let rotation = Quat::from_rotation_z(yaw);
+    world.agent.yaw = yaw;
+    world
+        .bodies
+        .insert(world.agent_id, crate::world::body::Body::new(rotation * Vec3::X));
+    if let Some(avatar) = world.objects.index_of_uuid(&world.agent_id).and_then(|i| world.objects.get_mut(i)) {
+        avatar.rotation = rotation;
+    }
+}
+
 pub fn tick(world: &mut crate::world::World, scene: &mut Scene, frame: u64) {
     let Some(mode) = mode() else {
         return;
@@ -201,10 +214,7 @@ pub fn tick(world: &mut crate::world::World, scene: &mut Scene, frame: u64) {
         // a half turn each way and back, faster and slower
         "spin" => {
             let yaw = 1.6 * (t * 1.4).sin() * (0.6 + 0.4 * (t * 0.31).sin());
-            world.agent.yaw = yaw;
-            if let Some(avatar) = world.objects.index_of_uuid(&world.agent_id).and_then(|i| world.objects.get_mut(i)) {
-                avatar.rotation = Quat::from_rotation_z(yaw);
-            }
+            face(world, yaw);
         }
         // three metres along x and back, a pause at each end
         "walk" => {
@@ -217,10 +227,9 @@ pub fn tick(world: &mut crate::world::World, scene: &mut Scene, frame: u64) {
             };
             let x = origin.x + 3.0 * s;
             world.agent.position.x = x;
-            world.agent.yaw = if (0.0..0.5).contains(&phase) { 0.0 } else { PI };
+            face(world, if (0.0..0.5).contains(&phase) { 0.0 } else { PI });
             if let Some(avatar) = world.objects.index_of_uuid(&world.agent_id).and_then(|i| world.objects.get_mut(i)) {
                 avatar.position.x = x;
-                avatar.rotation = Quat::from_rotation_z(world.agent.yaw);
             }
         }
         _ => {}
@@ -234,5 +243,6 @@ pub fn view(frame: u64, avatar: Vec3) -> Option<(Vec3, Vec3)> {
         return None;
     }
     let at = avatar + Vec3::new(if mode == "walk" { 1.5 } else { 0.0 }, 0.0, -0.2);
-    Some((at + Vec3::new(-0.6, -3.6, 0.5), at))
+    // (from the same place in both: a column of the plaza stands further on)
+    Some((avatar + Vec3::new(-0.6, -3.6, 0.3), at))
 }
