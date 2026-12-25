@@ -406,17 +406,24 @@ impl Updater {
     fn follow_channel(&mut self, channel: Channel) {
         self.channel = channel;
         self.release = self.release.take().filter(|r| r.required);
-        let kept = self.release.as_ref().filter(|r| offered_on(r, channel)).map(|r| &r.version);
-        if self.notice.as_ref().is_some_and(|n| Some(&n.version) != kept) {
+        let kept = self.offered().map(|r| r.version.clone());
+        if self.notice.as_ref().is_some_and(|n| Some(&n.version) != kept.as_ref()) {
             self.notice = None;
             self.announced.clear();
         }
     }
 
+    /// The release found, when this channel offers it: a beta kept for its
+    /// minimum on the Stable channel (`follow_channel`) is neither named nor
+    /// linked there.
+    pub fn offered(&self) -> Option<&Release> {
+        self.release.as_ref().filter(|r| offered_on(r, self.channel))
+    }
+
     /// A check has failed: a required update found before, still offered on
     /// this channel, can be installed all the same.
     fn offer_again(&mut self) -> bool {
-        let offered = self.release.as_ref().is_some_and(|r| r.required && offered_on(r, self.channel));
+        let offered = self.offered().is_some_and(|r| r.required);
         if offered {
             self.state = State::Offer;
             // read before the end of its check, which says what blocks it
@@ -563,8 +570,7 @@ impl Updater {
         // comes at the next check). A check still under way, for up to
         // CHECK_TIMEOUT, is for the channel just left: it is given up, or
         // its answer could start a download the new one waits for. Either
-        // way the release of the channel left goes: kept, a check that
-        // fails would leave the login blocked by an update it required.
+        // way the release of the channel left goes.
         // What this version needs to sign in stays (`follow_channel`).
         if settings.update_channel != self.channel && matches!(self.state, State::Checking) {
             self.follow_channel(settings.update_channel);
@@ -601,11 +607,13 @@ impl Updater {
                 // (after an update taken back too: its window showed on the
                 // login screen, and was closed for the login to start)
                 // On the login screen too when the user closed the window
-                // of that check, unless the update is required.
+                // of that check, unless the update is required (the one
+                // found before, when the check fails).
                 Event::Checked { result, blocked, .. }
                     if !self.manual
                         && !self.open
-                        && (!self.on_login_screen || self.closed && !matches!(&result, Ok(Some(r)) if r.required)) =>
+                        && (!self.on_login_screen
+                            || self.closed && !matches!(&result, Ok(Some(r)) if r.required) && !(result.is_err() && self.required())) =>
                 {
                     self.last_check = Some(Instant::now());
                     self.policy_pending = false;

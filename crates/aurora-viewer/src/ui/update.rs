@@ -611,7 +611,7 @@ pub fn show_real(
     // below the minimum, still in its grace period: signing in stays
     // possible, in whole hours rounded up (#3014)
     let grace_hours = updater.grace_left().map(|left| left.as_secs().div_ceil(3600).max(1));
-    let own_news = updater.release.as_ref().and_then(|r| release_news(news, &r.version));
+    let own_news = updater.offered().and_then(|r| release_news(news, &r.version));
     let state = match updater.state {
         State::Checking => aurora_i18n::tr!("ui-login-checking"),
         State::Downloading(_) | State::Handoff => aurora_i18n::tr!("update-downloading-title"),
@@ -632,7 +632,7 @@ pub fn show_real(
             (aurora_i18n::tr!("update-intro").to_owned(), p.muted)
         }
     });
-    let offered = updater.release.as_ref().map(|r| r.version.clone());
+    let offered = updater.offered().map(|r| r.version.clone());
     let heading = Heading {
         badge: None,
         state,
@@ -647,8 +647,7 @@ pub fn show_real(
         .show(ctx, |ui| {
             layout(ui, p, logo, width, &heading, |ui, width| {
                 let release_page = updater
-                    .release
-                    .as_ref()
+                    .offered()
                     .map_or(aurora_updater::feed::RELEASE_PAGE, |r| r.url.as_str())
                     .to_owned();
                 match updater.state {
@@ -730,7 +729,7 @@ pub fn show_real(
                 // what Aurora's own install does (cache, settings, restart):
                 // none of it happens on an installation that cannot update
                 // itself
-                if let Some(release) = updater.release.as_ref().filter(|_| updater.blocked.is_none()) {
+                if let Some(release) = updater.offered().filter(|_| updater.blocked.is_none()) {
                     maintenance_summary(ui, p, release.maintenance);
                 }
                 ui.add_space(BEFORE_BUTTONS);
@@ -791,6 +790,11 @@ pub fn show_real(
                         }
                     }
                     State::Error(_) | State::Rollback => {
+                        // a required update keeps this window open: the
+                        // connection may be back without a restart
+                        if required && primary_button_sized(ui, p, aurora_i18n::tr!("update-check"), full).clicked() {
+                            updater.check(runtime, true);
+                        }
                         // the package manager's installation links no download
                         if !updater.packaged && flat_button_sized(ui, p, aurora_i18n::tr!("update-open-release"), full).clicked() {
                             ctx.open_url(egui::OpenUrl::new_tab(&release_page));
@@ -959,6 +963,60 @@ mod tests {
         assert!(build.contains("2026-10-25") && build.contains("12"), "{build}");
         for plain in ["0.7.6", "0.7.7-rc.1", "0.7.6+3.gabcdef123", "0.7.7-beta.1+2.gabc"] {
             assert_eq!(version_parts(plain), (plain.to_owned(), None), "{plain}");
+        }
+    }
+
+    /// Stable chosen while a beta was required and no network: the window asks
+    /// for the update without naming that beta, and can check again.
+    #[test]
+    fn a_beta_kept_for_its_minimum_is_not_shown_on_the_stable_channel() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for (channel, named) in [
+            (aurora_updater::feed::Channel::Stable, false),
+            (aurora_updater::feed::Channel::Beta, true),
+        ] {
+            let mut updater = crate::updater::Updater::new(runtime.handle(), channel);
+            updater.release = Some(aurora_updater::feed::Release {
+                tag: "v0.3.0-beta.20261025.1".into(),
+                version: "0.3.0-beta.20261025.1".into(),
+                notes: String::new(),
+                url: "https://example.invalid/beta".into(),
+                archive: None,
+                sha256: None,
+                required: true,
+                minimum: Some("0.2.5".into()),
+                grace: std::time::Duration::ZERO,
+                maintenance: aurora_updater::Maintenance {
+                    clear_cache: true,
+                    reset_settings: false,
+                },
+            });
+            updater.state = crate::updater::State::Error(aurora_updater::Failure::Network);
+            updater.open = true;
+            let ctx = egui::Context::default();
+            let p = crate::theme::Theme::default().palette();
+            let icons = Icons::default();
+            let mut settings = Settings::default();
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show_real(ui.ctx(), &p, &icons, None, &[], &mut updater, &mut settings, runtime.handle());
+                    },
+                );
+                output.textures_delta.clear();
+                shapes = output.shapes;
+            }
+            let shown = |label: &str| shapes.iter().any(|s| label_position(&s.shape, label).is_some());
+            let (number, build) = version_parts("0.3.0-beta.20261025.1");
+            assert_eq!(shown(&number), named, "{channel:?}");
+            assert_eq!(shown(&build.expect("build line")), named, "{channel:?}");
+            assert!(shown(aurora_i18n::tr!("update-required")), "{channel:?}");
+            assert!(shown(aurora_i18n::tr!("update-check")), "{channel:?}");
         }
     }
 
