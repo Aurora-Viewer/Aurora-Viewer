@@ -1369,6 +1369,50 @@ fn pasted_transcripts_keep_paragraphs_when_sent_in_every_style() {
     }
 }
 
+/// The transcript's keys reach it through the window itself: the field's
+/// draft keeps Home, and Page Up still scrolls.
+#[test]
+fn the_field_scrolls_the_transcript_and_a_draft_keeps_home() {
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for conversation in [None, Some(JANE)] {
+            let mut h = H::new(style);
+            let lines: Vec<ChatLine> = (1..=80)
+                .map(|n| line("Jane", JANE, ChatKind::Im, &format!("paging line {n}")))
+                .collect();
+            if let Some(id) = conversation {
+                h.world.social.session_mut(id).lines = lines.into();
+            } else {
+                h.world.chat = lines.into();
+            }
+            h.open(conversation);
+            h.settle();
+            // where the newest line is painted, if it is
+            let newest = |h: &H| {
+                h.texts
+                    .iter()
+                    .rev()
+                    .find(|t| t.source == "paging line 80")
+                    .map_or(f32::INFINITY, |t| t.rect.top())
+            };
+            let end = newest(&h);
+            assert!(end.is_finite(), "{style:?}, {conversation:?}: opens at the newest line");
+            h.history_key(egui::Key::PageUp, egui::Modifiers::NONE);
+            assert!(newest(&h) > end + 50.0, "{style:?}, {conversation:?}: Page Up from the field");
+            h.history_key(egui::Key::End, egui::Modifiers::NONE);
+            assert!(
+                (newest(&h) - end).abs() < 1.0,
+                "{style:?}, {conversation:?}: End from the empty field"
+            );
+            h.type_text("draft");
+            let end = newest(&h);
+            h.history_key(egui::Key::Home, egui::Modifiers::NONE);
+            assert!((newest(&h) - end).abs() < 1.0, "{style:?}, {conversation:?}: a draft keeps Home");
+            h.history_key(egui::Key::PageUp, egui::Modifiers::NONE);
+            assert!(newest(&h) > end + 50.0, "{style:?}, {conversation:?}: Page Up with a draft");
+        }
+    }
+}
+
 #[test]
 fn pasted_transcripts_keep_paragraphs_in_the_nearby_chat_bar() {
     let mut h = H::new(ChatStyle::Aurora);
