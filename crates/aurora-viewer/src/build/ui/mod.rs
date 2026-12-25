@@ -376,6 +376,9 @@ pub struct FloaterState {
     /// Faces given another picture, whose stored alpha mode is still to
     /// follow it, per (object, face).
     new_pictures: std::collections::BTreeMap<(Uuid, u8), alpha_follow::NewPicture>,
+    /// The local picture shown when the user chose the stored alpha mode, per
+    /// (object, face): the region's picture is another one.
+    modes_over_local: std::collections::BTreeMap<(Uuid, u8), Uuid>,
     /// "Align planar faces".
     pub planar_align: bool,
     pub bulk_perms_open: bool,

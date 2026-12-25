@@ -52,8 +52,13 @@ impl PickTarget {
 }
 
 enum Original {
-    /// The picture, and whether it had an alpha channel (if it was loaded).
-    Diffuse(Uuid, Option<bool>),
+    Diffuse {
+        picture: Uuid,
+        /// The picture the stored alpha mode was made for (`mode_picture`),
+        /// and whether it had an alpha channel (if it was loaded).
+        mode_picture: Uuid,
+        had_alpha: Option<bool>,
+    },
     Legacy(Option<LegacyMaterial>),
     Material {
         asset: Uuid,
@@ -83,10 +88,10 @@ pub(super) struct Session {
     linked: bool,
     saved: Vec<Saved>,
     last_preview: Option<Uuid>,
-    /// The last choice sent to the simulator (a local file never is).
-    sent: Option<Uuid>,
-    /// The Alpha mode control was used meanwhile.
-    alpha_mode_chosen: bool,
+    remote_changed: bool,
+    /// The last choice sent to the simulator (a local file never is), none
+    /// since the Alpha mode control was used.
+    given: Option<Uuid>,
 }
 
 impl Session {
@@ -100,8 +105,21 @@ impl Session {
         self.target == PickTarget::Diffuse && self.saved.iter().any(|saved| (saved.object, saved.face) == (object, face))
     }
 
-    pub(super) fn alpha_mode_chosen(&mut self) {
-        self.alpha_mode_chosen = true;
+    /// The Alpha mode control was used on these faces: the mode is made for
+    /// the pictures they show now, and only a later choice changes it.
+    pub(super) fn alpha_mode_chosen(&mut self, tool: &BuildTool, world: &World, scene: &crate::scene::Scene) {
+        self.given = None;
+        for saved in &mut self.saved {
+            if let Original::Diffuse {
+                mode_picture, had_alpha, ..
+            } = &mut saved.original
+                && let Some(idx) = world.objects.index_of_uuid(&saved.object)
+                && let Some(te) = world.objects.get(idx).and_then(|o| o.te.as_ref())
+            {
+                *mode_picture = tool.mode_picture(world, idx, saved.face, te.face(saved.face as usize).texture);
+                *had_alpha = scene.textures.picture_alpha(mode_picture);
+            }
+        }
     }
 
     fn capture(tool: &mut BuildTool, world: &World, env: &Env, target: PickTarget) -> Self {
@@ -110,7 +128,14 @@ impl Session {
             let Some(object) = world.objects.get(s.idx) else { continue };
             let mut map_shown = None;
             let original = match target {
-                PickTarget::Diffuse => Original::Diffuse(s.te.texture, env.scene.textures.picture_alpha(&s.te.texture)),
+                PickTarget::Diffuse => {
+                    let mode_picture = tool.mode_picture(world, s.idx, s.face, s.te.texture);
+                    Original::Diffuse {
+                        picture: s.te.texture,
+                        mode_picture,
+                        had_alpha: env.scene.textures.picture_alpha(&mode_picture),
+                    }
+                }
                 PickTarget::Normal | PickTarget::Specular => Original::Legacy(tool.face_legacy(env, world, s.idx, s.face, &s.te)),
                 PickTarget::PbrMaterial => Original::Material {
                     asset: BuildTool::gltf_asset(world, s.idx, s.face).unwrap_or_default(),
@@ -149,8 +174,8 @@ impl Session {
             linked: tool.selection_linked,
             saved,
             last_preview: None,
-            sent: None,
-            alpha_mode_chosen: false,
+            remote_changed: false,
+            given: None,
         }
     }
 
@@ -181,7 +206,7 @@ impl Session {
         }
         Some(match &saved.original {
             Original::Map(_) => return saved.map_shown,
-            Original::Diffuse(id, _) | Original::Sculpt(id) => *id,
+            Original::Diffuse { picture: id, .. } | Original::Sculpt(id) => *id,
             Original::Material { asset, .. } => *asset,
             Original::Legacy(material) => material
                 .as_ref()
@@ -349,7 +374,8 @@ impl BuildTool {
                     self.apply_texture(world, env, session.target, id, &sel);
                 }
                 session.last_preview = Some(id);
-                session.sent = Some(id);
+                session.remote_changed = true;
+                session.given = Some(id);
             }
         }
         self.ui.texture_edit = Some(session);
@@ -405,15 +431,16 @@ impl BuildTool {
     /// The picker lets go of its faces without a Cancel: they keep the last
     /// choice, which was sent already (a local file is not). Their stored
     /// alpha mode is to follow the last diffuse picture sent
-    /// (`alpha_follow`), unless the user set it meanwhile.
+    /// (`alpha_follow`), unless the user set it after that one.
     fn keep_texture_preview(&mut self) {
         let Some(session) = self.ui.texture_edit.take() else { return };
-        let Some(to) = session.sent.filter(|_| !session.alpha_mode_chosen) else {
-            return;
-        };
+        let Some(to) = session.given else { return };
         for saved in session.saved {
-            if let Original::Diffuse(from, had_alpha) = saved.original {
-                self.picture_given(saved.object, saved.face, from, had_alpha, to);
+            if let Original::Diffuse {
+                mode_picture, had_alpha, ..
+            } = saved.original
+            {
+                self.picture_given(saved.object, saved.face, mode_picture, had_alpha, to);
             }
         }
     }
@@ -457,7 +484,7 @@ impl BuildTool {
                 }
             }
         }
-        if session.sent.is_none() {
+        if !session.remote_changed {
             return;
         }
         if session.target == PickTarget::Diffuse {
@@ -465,8 +492,8 @@ impl BuildTool {
                 .saved
                 .iter()
                 .filter_map(|saved| {
-                    if let Original::Diffuse(id, _) = saved.original {
-                        world.objects.index_of_uuid(&saved.object).map(|idx| ((idx, saved.face), id))
+                    if let Original::Diffuse { picture, .. } = saved.original {
+                        world.objects.index_of_uuid(&saved.object).map(|idx| ((idx, saved.face), picture))
                     } else {
                         None
                     }
@@ -500,7 +527,7 @@ impl BuildTool {
                 continue;
             };
             match &saved.original {
-                Original::Diffuse(..) => {}
+                Original::Diffuse { .. } => {}
                 Original::Legacy(original) => {
                     let current = self.face_legacy(env, world, idx, saved.face, &te);
                     let default = super::texture::default_legacy(env, &te);
@@ -2038,6 +2065,140 @@ mod tests {
             assert_eq!(modes_sent(tool), [None; 2]);
             assert_eq!(modes(tool, world, env, prims), [None; 2], "drawn by the picture's format");
         });
+    }
+
+    #[test]
+    fn a_material_an_opaque_picture_makes_redundant_is_removed() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        // None chosen on a picture with alpha: the first face's material
+        // holds nothing else, the second one's a repeat
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE, NONE]);
+            let only_the_mode = LegacyMaterial {
+                diffuse_alpha_mode: NONE,
+                ..Default::default()
+            };
+            env.scene.legacy_mats.insert(Uuid::from_u128(700), only_the_mode);
+            for &idx in prims {
+                set_texture(world, idx, 0, HOLES);
+            }
+            for (to, sent, left) in [(LEAVES, vec![], Some(NONE)), (OPAQUE, vec![None], None)] {
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, to);
+                tool.dismiss_texture_picker();
+                update(tool, world, env);
+                assert_eq!(modes_sent(tool), sent, "{to}");
+                assert_eq!(modes(tool, world, env, prims), [left, Some(NONE)], "{to}");
+            }
+        });
+    }
+
+    /// A picture from the disk with an alpha channel, shown on the faces.
+    fn show_local(tool: &mut BuildTool, world: &mut World, env: &mut Env) {
+        let local = Uuid::from_u128(820);
+        world.local_assets.insert(local, ("Local leaves".into(), false));
+        picture(env, local, true);
+        open(tool, world, env, PickTarget::Diffuse);
+        tool.preview_texture(world, env, local);
+    }
+
+    #[test]
+    fn a_none_chosen_over_a_local_picture_stays_and_one_left_from_the_region_does_not() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        for chosen in [true, false] {
+            for (picker_open, dropped) in [(true, false), (false, false), (false, true)] {
+                fixture(|world, tool, env, prims| {
+                    store_modes(world, env, prims, &[NONE, NONE]);
+                    show_local(tool, world, env);
+                    if !picker_open {
+                        tool.dismiss_texture_picker();
+                    }
+                    if chosen {
+                        let sel = super::super::texture::selected(tool, world);
+                        tool.set_alpha_mode(env, world, &sel, BLEND);
+                        tool.set_alpha_mode(env, world, &sel, NONE);
+                    }
+                    if dropped {
+                        for &idx in prims {
+                            tool.apply_inventory_surface_with(world, env, idx, &[0], HOLES, false, false, true);
+                        }
+                    } else {
+                        if !picker_open {
+                            open(tool, world, env, PickTarget::Diffuse);
+                        }
+                        tool.preview_texture(world, env, HOLES);
+                        tool.dismiss_texture_picker();
+                    }
+                    update(tool, world, env);
+                    let expected = if chosen { NONE } else { BLEND };
+                    let case = format!("chosen {chosen}, picker open {picker_open}, dropped {dropped}");
+                    assert_eq!(modes(tool, world, env, prims), [Some(expected); 2], "{case}");
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn the_alpha_mode_follows_a_picture_tried_after_the_control_was_used() {
+        use crate::scene::legacy_mat::alpha_mode::{MASK, NONE};
+        for (to, expected) in [(OPAQUE, NONE), (LEAVES, MASK)] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, HOLES);
+                let sel = super::super::texture::selected(tool, world);
+                tool.set_alpha_mode(env, world, &sel, MASK);
+                tool.preview_texture(world, env, to);
+                tool.dismiss_texture_picker();
+                update(tool, world, env);
+                assert_eq!(modes(tool, world, env, prims), [Some(expected); 2], "{to}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_pasted_alpha_mode_wins_over_the_open_picker() {
+        use super::super::texture::{copy_faces, paste_faces, selected};
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        use crate::ui::context::flags::{OBJECT_COPY, OBJECT_TRANSFER};
+        for cancel in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                set_texture(world, prims[1], 0, HOLES);
+                for &idx in prims {
+                    let o = world.objects.get_mut(idx).unwrap();
+                    o.update_flags |= OBJECT_COPY | OBJECT_TRANSFER;
+                    let props = aurora_net::build::ObjectProps {
+                        object_id: o.full_id,
+                        full: true,
+                        owner_id: world.agent_id,
+                        creator_id: world.agent_id,
+                        ..Default::default()
+                    };
+                    tool.props.insert(o.full_id, props);
+                }
+                let both = std::mem::take(&mut tool.selection);
+                tool.selection = vec![both[1]];
+                let sel = selected(tool, world);
+                tool.ui.face_clipboard = Some(copy_faces(tool, env, world, &sel));
+                tool.selection = vec![both[0]];
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, HOLES);
+                tool.out.clear();
+                let sel = selected(tool, world);
+                paste_faces(tool, world, env, &sel);
+                assert_eq!(modes_sent(tool), [Some(i32::from(NONE))], "the pasted material");
+                // whichever way a picker left open is closed after it
+                if cancel {
+                    tool.cancel_texture_picker(world, env);
+                } else {
+                    tool.dismiss_texture_picker();
+                }
+                update(tool, world, env);
+                assert_eq!(texture(world, prims[0], 0), HOLES, "cancel: {cancel}");
+                assert_eq!(modes_sent(tool), [], "cancel: {cancel}");
+            });
+        }
     }
 
     #[test]

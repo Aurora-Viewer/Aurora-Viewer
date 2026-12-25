@@ -2128,7 +2128,7 @@ pub(super) fn copy_faces(tool: &mut BuildTool, env: &Env, world: &World, sel: &[
 /// item (else nothing is pasted), which goes into the target's contents
 /// when it cannot be transferred; a material whose override maps are not
 /// all free stays off the face, the target keeps its own.
-fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
+pub(super) fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
     use crate::world::notice_topics::Topic;
     let Some(clip) = tool.ui.face_clipboard.clone() else { return };
     if clip.is_empty() {
@@ -2187,6 +2187,9 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Se
     if clip.iter().any(|c| ids(c).iter().any(|a| !a.full)) {
         world.system_notice(aurora_i18n::tr!("build-ui-texture-paste-limited"), Topic::Items);
     }
+    // The paste is the latest choice, as a drop is: a picker left open could
+    // put back the picture before it, or have its alpha mode follow again.
+    tool.dismiss_texture_picker();
     let through = |tool: &mut BuildTool, world: &World, idx: usize, a: texture_copy::Availability| {
         a.item
             .is_none_or(|id| tool.retain_for_paste(world, idx, id) == texture_copy::Retain::Done)

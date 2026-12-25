@@ -41,7 +41,7 @@ use crate::scene::{
     Scene,
     legacy_mat::{LegacyMaterial, alpha_mode},
 };
-use crate::world::World;
+use crate::world::{World, objects::LocalTextureSlot};
 use std::collections::btree_map::Entry;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -72,8 +72,24 @@ fn mode_for(stored: u8, had_alpha: Option<bool>, has_alpha: bool) -> u8 {
 }
 
 impl BuildTool {
-    /// The face's choice of picture is kept: `from` became `to`.
+    /// The picture the stored alpha mode of a face was made for: the one the
+    /// region has (`picture`), or the local one shown over it when the user
+    /// chose the mode there. A local picture alone changes no stored mode.
+    pub(super) fn mode_picture(&self, world: &World, idx: usize, face: u8, picture: Uuid) -> Uuid {
+        world
+            .objects
+            .get(idx)
+            .and_then(|o| {
+                o.local_texture(face as usize, LocalTextureSlot::Diffuse)
+                    .filter(|local| self.ui.modes_over_local.get(&(o.full_id, face)) == Some(local))
+            })
+            .unwrap_or(picture)
+    }
+
+    /// The face's choice of picture is kept: `from` (`mode_picture`) became
+    /// `to`.
     pub(super) fn picture_given(&mut self, object: Uuid, face: u8, from: Uuid, had_alpha: Option<bool>, to: Uuid) {
+        self.ui.modes_over_local.remove(&(object, face));
         let since = Instant::now();
         match self.ui.new_pictures.entry((object, face)) {
             // (the stored mode is still the one of the picture before both)
@@ -89,26 +105,37 @@ impl BuildTool {
     pub(super) fn pictures_dropped(&mut self, scene: &Scene, world: &World, sel: &[Sel], to: Uuid) {
         for s in sel {
             if let Some(object) = world.objects.get(s.idx) {
-                let from = s.te.texture;
+                let from = self.mode_picture(world, s.idx, s.face, s.te.texture);
                 self.picture_given(object.full_id, s.face, from, scene.textures.picture_alpha(&from), to);
             }
         }
     }
 
     /// The Alpha mode control: the user's own choice, no longer changed by
-    /// the picture chosen just before or being chosen.
+    /// the picture chosen just before or shown in the open picker, only by
+    /// one chosen after it.
     pub(super) fn set_alpha_mode(&mut self, env: &Env, world: &World, sel: &[Sel], mode: u8) {
         self.forget_new_pictures(world, sel);
-        if let Some(session) = &mut self.ui.texture_edit {
-            session.alpha_mode_chosen();
+        for s in sel {
+            if let Some(object) = world.objects.get(s.idx)
+                && let Some(local) = object.local_texture(s.face as usize, LocalTextureSlot::Diffuse)
+            {
+                self.ui.modes_over_local.insert((object.full_id, s.face), local);
+            }
+        }
+        if let Some(mut session) = self.ui.texture_edit.take() {
+            session.alpha_mode_chosen(self, world, env.scene);
+            self.ui.texture_edit = Some(session);
         }
         self.edit_legacy(env, world, sel, |m| m.diffuse_alpha_mode = mode);
     }
 
+    /// The mode the faces are given now is the one wanted.
     pub(super) fn forget_new_pictures(&mut self, world: &World, sel: &[Sel]) {
         for s in sel {
             if let Some(object) = world.objects.get(s.idx) {
                 self.ui.new_pictures.remove(&(object.full_id, s.face));
+                self.ui.modes_over_local.remove(&(object.full_id, s.face));
             }
         }
     }
@@ -160,22 +187,23 @@ impl BuildTool {
             let Some(mut material) = self.stored_legacy(scene, world, idx, face, &te) else {
                 continue;
             };
-            let mode = mode_for(material.diffuse_alpha_mode, new.had_alpha, has_alpha);
-            if mode == material.diffuse_alpha_mode {
-                continue;
-            }
-            material.diffuse_alpha_mode = mode;
+            let stored = material.diffuse_alpha_mode;
+            material.diffuse_alpha_mode = mode_for(stored, new.had_alpha, has_alpha);
             // a material saying what its picture says anyway is removed, as
             // the panel's other edits do
             let plain = LegacyMaterial {
                 diffuse_alpha_mode: scene.textures.default_alpha_mode(&te.texture),
                 ..Default::default()
             };
-            let local = world.objects.get(idx).is_some_and(|o| {
-                o.local_texture(face as usize, crate::world::objects::LocalTextureSlot::Diffuse)
-                    .is_some()
-            });
-            let material = (material != plain || local).then_some(material);
+            let local = world
+                .objects
+                .get(idx)
+                .is_some_and(|o| o.local_texture(face as usize, LocalTextureSlot::Diffuse).is_some());
+            let kept = material != plain || local;
+            if kept && material.diffuse_alpha_mode == stored {
+                continue;
+            }
+            let material = kept.then_some(material);
             self.ui.legacy_pending.insert((object, face), (te.material_id, material.clone()));
             puts.push((idx, face, material));
         }
