@@ -439,10 +439,10 @@ pub(super) fn clear_incomplete(scope: &Scope) -> bool {
     scope.folder().join(CLEAR_INCOMPLETE).exists()
 }
 
-pub(super) fn note_clear_incomplete(scope: &Scope) -> io::Result<()> {
+pub(super) fn note_clear_incomplete(scope: &Scope, token: &str) -> io::Result<()> {
     let folder = scope.folder();
     fs::create_dir_all(&folder)?;
-    crate::atomic_file::write(&folder.join(CLEAR_INCOMPLETE), b"1")
+    crate::atomic_file::write(&folder.join(CLEAR_INCOMPLETE), token.as_bytes())
 }
 
 /// Publish the clear-incomplete marker on a one-shot thread, off every
@@ -450,13 +450,14 @@ pub(super) fn note_clear_incomplete(scope: &Scope) -> io::Result<()> {
 /// record that a confirmed clear is owed, and it must land even when an
 /// earlier write is blocked. The caller learns the outcome from the
 /// receiver; a thread that cannot start reports through it.
-pub(super) fn spawn_clear_marker(scope: Scope) -> crossbeam_channel::Receiver<io::Result<()>> {
+pub(super) fn spawn_clear_marker(scope: Scope, token: &str) -> crossbeam_channel::Receiver<io::Result<()>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     let job_tx = tx.clone();
+    let token = token.to_owned();
     match std::thread::Builder::new()
         .name("aurora-script-history-marker".into())
         .spawn(move || {
-            let _ = job_tx.send(note_clear_incomplete(&scope));
+            let _ = job_tx.send(note_clear_incomplete(&scope, &token));
         }) {
         Ok(_) => {}
         Err(_) => {
@@ -466,25 +467,35 @@ pub(super) fn spawn_clear_marker(scope: Scope) -> crossbeam_channel::Receiver<io
     rx
 }
 
-pub(super) fn clear_clear_incomplete(scope: &Scope) -> io::Result<()> {
-    match fs::remove_file(scope.folder().join(CLEAR_INCOMPLETE)) {
-        Ok(()) => Ok(()),
+/// Remove the incomplete marker only when it is this clear's own: a
+/// newer clear may already have published its marker, and that one must
+/// survive this clear's success.
+fn remove_clear_marker(scope: &Scope, token: &str) -> io::Result<()> {
+    let path = scope.folder().join(CLEAR_INCOMPLETE);
+    match fs::read_to_string(&path) {
+        Ok(content) if content.trim() == token => match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        },
+        Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
 }
 
-pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
+pub(super) fn clear_grid(scope: &Scope, token: &str) -> io::Result<()> {
     let _lock = scope.lock()?;
     match clear_grid_locked(scope) {
         Ok(()) => {
-            // Retirement is part of the operation: if it cannot be
-            // removed, the clear reports failure (and notes itself
-            // incomplete below) instead of leaving a stale marker.
-            match clear_clear_incomplete(scope) {
+            // Retirement is part of the operation: if this clear's own
+            // marker cannot be removed, the clear reports failure (and
+            // notes itself incomplete below) instead of leaving a
+            // stale marker behind.
+            match remove_clear_marker(scope, token) {
                 Ok(()) => Ok(()),
                 Err(error) => {
-                    let _ = note_clear_incomplete(scope);
+                    let _ = note_clear_incomplete(scope, token);
                     Err(error)
                 }
             }
@@ -493,7 +504,7 @@ pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
             // Published here, on the writer thread and under the account
             // lock, in queue order: a partial failure stays visible on
             // the next launch, and a later successful clear retires it.
-            let _ = note_clear_incomplete(scope);
+            let _ = note_clear_incomplete(scope, token);
             Err(error)
         }
     }
@@ -665,7 +676,7 @@ mod tests {
         for expected in ["one", "two", "opened"] {
             assert!(list.revisions.iter().any(|revision| revision.source == expected));
         }
-        clear_grid(&scope).unwrap();
+        clear_grid(&scope, "test").unwrap();
     }
 
     #[test]
@@ -701,11 +712,13 @@ mod tests {
         assert!(aurora_assets::sealed::is_sealed(&bytes));
         assert!(decode(&key, Uuid::nil(), &files[0]).is_err());
         assert!(!clear_incomplete(&scope));
-        note_clear_incomplete(&scope).unwrap();
+        note_clear_incomplete(&scope, "test").unwrap();
         assert!(clear_incomplete(&scope));
-        clear_clear_incomplete(&scope).unwrap();
+        remove_clear_marker(&scope, "other").unwrap();
+        assert!(clear_incomplete(&scope), "another clear's marker survives");
+        remove_clear_marker(&scope, "test").unwrap();
         assert!(!clear_incomplete(&scope));
-        clear_grid(&scope).unwrap();
+        clear_grid(&scope, "test").unwrap();
         assert!(list(&scope, target).unwrap().revisions.is_empty());
         assert!(generation(&scope).unwrap() > stored);
         fs::remove_file(temp.join("demo").join(GENERATION)).unwrap();

@@ -96,7 +96,7 @@ pub(super) struct History {
     clear_failed_scope: Option<Scope>,
     /// A clear-incomplete marker being published on its own thread,
     /// ahead of the clear it belongs to.
-    marker_pending: Option<(Scope, Receiver<io::Result<()>>)>,
+    marker_pending: Option<(Scope, String, Receiver<io::Result<()>>)>,
     /// A confirmed clear waiting for its marker to land first.
     clear_after_marker: bool,
     restore_confirmation: Option<Uuid>,
@@ -243,17 +243,19 @@ impl History {
         // A marker still in flight gets the rest of the budget to land;
         // if it does and a clear was waiting on it, queue that clear and
         // drain again within the same overall bound.
-        if let Some((scope, rx)) = self.marker_pending.take() {
-            let remaining = limit.saturating_sub(started.elapsed());
-            match rx.recv_timeout(remaining.min(Duration::from_secs(2))) {
+        if let Some((scope, token, rx)) = self.marker_pending.take() {
+            match rx.recv_timeout(Duration::from_secs(2)) {
                 Ok(Ok(())) => {
                     if std::mem::take(&mut self.clear_after_marker) {
-                        self.write(ctx, scope, None, storage::clear_grid);
+                        self.write(ctx, scope, None, move |s| storage::clear_grid(s, &token));
                         drained = storage::flush(limit.saturating_sub(started.elapsed())) && drained;
                     }
                 }
-                Ok(Err(_)) => self.clear_failed_scope = Some(scope),
-                _ => {}
+                Ok(Err(_)) => {
+                    log::warn!("script history: could not publish the clear marker at exit");
+                    self.clear_failed_scope = Some(scope);
+                }
+                _ => log::warn!("script history: clear marker still publishing at exit"),
             }
         }
         let mut failed = 0;
@@ -282,16 +284,16 @@ impl History {
     /// A published clear-intent marker releases the clear queued behind
     /// it; a failed publication records the failure and queues nothing.
     fn poll_marker(&mut self, ctx: &Context) {
-        let outcome = self.marker_pending.as_ref().map(|(_, rx)| rx.try_recv());
+        let outcome = self.marker_pending.as_ref().map(|(_, _, rx)| rx.try_recv());
         match outcome {
             Some(Ok(Ok(()))) => {
-                let (scope, _) = self.marker_pending.take().expect("marker pending was checked");
+                let (scope, token, _) = self.marker_pending.take().expect("marker pending was checked");
                 if std::mem::take(&mut self.clear_after_marker) {
-                    self.write(ctx, scope, None, storage::clear_grid);
+                    self.write(ctx, scope, None, move |s| storage::clear_grid(s, &token));
                 }
             }
             Some(Ok(Err(_))) | Some(Err(TryRecvError::Disconnected)) => {
-                let (scope, _) = self.marker_pending.take().expect("marker pending was checked");
+                let (scope, _, _) = self.marker_pending.take().expect("marker pending was checked");
                 self.clear_failed_scope = Some(scope);
                 self.clear_after_marker = false;
             }
@@ -501,8 +503,9 @@ impl History {
             // and a successful clear removes the marker again.
             self.clear_after_marker = true;
             if self.marker_pending.is_none() {
-                let marker_scope = scope.clone();
-                self.marker_pending = Some((marker_scope.clone(), storage::spawn_clear_marker(marker_scope)));
+                let token = Uuid::new_v4().to_string();
+                let published = storage::spawn_clear_marker(scope.clone(), &token);
+                self.marker_pending = Some((scope, token, published));
             }
         }
         if dialog.inner.0 || dialog.inner.1 || dialog.should_close() {
@@ -1169,7 +1172,7 @@ mod tests {
         let window = format!("script_editor_{}_{}", target.object, target.item);
         editing::undo(&ctx, Id::unique((&window, "source_text")), &mut e.source, false);
         assert_eq!(e.source, "typed while saving");
-        storage::clear_grid(&scope).unwrap();
+        storage::clear_grid(&scope, "test").unwrap();
     }
 
     fn save_and_ack(editors: &mut super::super::Editors, ctx: &Context, scope: &Scope, target: ScriptTarget, text: &str) {
@@ -1227,7 +1230,7 @@ mod tests {
         save_and_ack(&mut editors, &ctx, &scope, target, "edited again");
         storage::flush(std::time::Duration::from_secs(2));
         assert_eq!(recorded_sources(&scope, target), ["edited again", "edited", "opened"]);
-        storage::clear_grid(&scope).unwrap();
+        storage::clear_grid(&scope, "test").unwrap();
     }
 
     #[test]
@@ -1262,7 +1265,7 @@ mod tests {
         save_and_ack(&mut editors, &ctx, &after, target, "edited again");
         storage::flush(std::time::Duration::from_secs(2));
         assert_eq!(recorded_sources(&after, target), ["edited again", "edited"]);
-        storage::clear_grid(&after).unwrap();
+        storage::clear_grid(&after, "test").unwrap();
     }
 
     #[test]
@@ -1301,7 +1304,7 @@ mod tests {
         };
         history.scope = Some(scope.clone());
         // Another viewer clears the grid's history after this list loaded.
-        storage::clear_grid(&scope).unwrap();
+        storage::clear_grid(&scope, "test").unwrap();
         history.restore(&ctx, e);
         assert_eq!(e.source, "current edit");
     }
@@ -1350,7 +1353,7 @@ mod tests {
         assert!(history.clear_failed_visible(), "closing the window keeps this session's failure");
         history.open(&ctx, target);
         assert!(history.clear_failed_visible(), "reopening the same target still shows it");
-        storage::clear_grid(&scope).unwrap();
+        storage::clear_grid(&scope, "test").unwrap();
     }
 
     #[test]
@@ -1370,14 +1373,14 @@ mod tests {
         // Another viewer clears the grid's history after this editor
         // loaded its baseline: the next save is recorded, but the
         // pre-clear baseline does not seed the cleared history.
-        storage::clear_grid(&scope).unwrap();
+        storage::clear_grid(&scope, "test").unwrap();
         save_and_ack(&mut editors, &ctx, &scope, target, "submitted");
         storage::flush(std::time::Duration::from_secs(2));
         assert_eq!(recorded_sources(&scope, target), ["submitted"]);
         save_and_ack(&mut editors, &ctx, &scope, target, "submitted again");
         storage::flush(std::time::Duration::from_secs(2));
         assert_eq!(recorded_sources(&scope, target), ["submitted again", "submitted"]);
-        storage::clear_grid(&scope).unwrap();
+        storage::clear_grid(&scope, "test").unwrap();
     }
 
     #[test]
@@ -1420,7 +1423,7 @@ mod tests {
         save_and_ack(&mut editors, &ctx, &scope, target_a, "submitted a");
         storage::flush(std::time::Duration::from_secs(2));
         assert_eq!(recorded_sources(&scope, target_a), ["submitted a", "opened a"]);
-        storage::clear_grid(&scope).unwrap();
+        storage::clear_grid(&scope, "test").unwrap();
     }
 
     #[test]
@@ -1438,7 +1441,7 @@ mod tests {
         // The old scope's clear epoch starts at 1, so a bare epoch number
         // read there would collide with the new scope's epoch after its
         // first clear (also 1) if the two were ever compared directly.
-        storage::clear_grid(&before).unwrap();
+        storage::clear_grid(&before, "test").unwrap();
         let mut editors = Editors::default();
         editors.set_history_scope(Some(before.clone()));
         let load = editors.open(target, "Test".into(), true, true, 0).unwrap();
@@ -1452,11 +1455,11 @@ mod tests {
         assert_eq!(recorded_sources(&after, target), ["submitted b"]);
         // Clearing the new scope moves its epoch to the same number the
         // old scope's epoch had; the next save must still not seed.
-        storage::clear_grid(&after).unwrap();
+        storage::clear_grid(&after, "test").unwrap();
         save_and_ack(&mut editors, &ctx, &after, target, "submitted c");
         storage::flush(std::time::Duration::from_secs(2));
         assert_eq!(recorded_sources(&after, target), ["submitted c"]);
-        storage::clear_grid(&after).unwrap();
+        storage::clear_grid(&after, "test").unwrap();
     }
 
     #[test]
@@ -1505,7 +1508,7 @@ mod tests {
         storage::flush(std::time::Duration::from_secs(2));
         assert_eq!(editors.documents[0].baseline, "again");
         assert_eq!(recorded_sources(&scope, target), ["submitted", "opened"]);
-        storage::clear_grid(&scope).unwrap();
+        storage::clear_grid(&scope, "test").unwrap();
     }
 
     #[test]
