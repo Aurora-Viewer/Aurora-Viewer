@@ -745,7 +745,10 @@ impl WorldMapUi {
                 g.drag(&v, self.fling * dt);
             }
             if self.demo_scale.is_none() {
-                opts.world_scale = scale.max(256.0 * zoom_min.exp2());
+                // the zoom a flight lands at, not the one of the moment: the
+                // map may be closed before it does
+                let kept = g.landing_zoom().map_or(scale, |z| 256.0 * z.exp2());
+                opts.world_scale = kept.max(256.0 * zoom_min.exp2());
             }
         } else {
             if scale != old_scale {
@@ -3178,6 +3181,31 @@ mod focus_tests {
                 centre_on(&mut bench, place);
                 assert_near(land(&mut bench), place, &what);
                 assert!((bench.map.zoom - left_at).abs() < 0.11, "{what}: {} from {left_at}", bench.map.zoom);
+            }
+        }
+    }
+
+    /// A map closed during a flight opens again at the zoom that flight was
+    /// heading for, not at the zoomed-out one of the moment (#7222); once
+    /// the user has cut the flight short, at the zoom they left it at.
+    #[test]
+    fn a_map_closed_during_a_flight_opens_again_at_the_zoom_of_that_flight() {
+        for style in [WorldMapStyle::Legacy, WorldMapStyle::Aurora] {
+            for cut_short in [false, true] {
+                let what = format!("{style:?}, cut short {cut_short}");
+                let mut bench = on_the_globe(style, -1.0);
+                half_way(&mut bench);
+                let mut expected = -1.0;
+                if cut_short {
+                    bench.map.zoom_step(0.2);
+                    land(&mut bench);
+                    expected = bench.map.zoom;
+                    assert!(expected < -2.0, "{what}: at {expected}");
+                }
+                bench.frame(false, vec![]);
+                bench.frame(true, vec![]);
+                assert!(bench.map.globe.is_some(), "{what}: the globe is shown");
+                assert_zoom(&bench, expected, &what);
             }
         }
     }
