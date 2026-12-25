@@ -394,6 +394,7 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::ShowPlaceInfo(..) => "ShowPlaceInfo",
         CtxAction::ShowPlace(..) => "ShowPlace",
         CtxAction::OpenUrl(..) => "OpenUrl",
+        CtxAction::HideSitePreviews(..) => "HideSitePreviews",
         CtxAction::OpenUrlExternal(..) => "OpenUrlExternal",
         CtxAction::OpenNewWindowUrl { .. } => "OpenNewWindowUrl",
         CtxAction::AppLink(..) => "AppLink",
