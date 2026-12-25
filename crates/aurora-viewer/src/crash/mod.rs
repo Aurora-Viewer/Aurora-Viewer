@@ -19,6 +19,8 @@
 pub mod github;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "macos", test))]
+mod mac_start;
 mod native;
 mod open_files;
 mod os_events;

@@ -495,6 +495,11 @@ fn classify_with(url: &str, sites: &TrustedSites) -> Trust {
         Host::Name(name) => name,
     };
     if in_list(&host, sites.domains()) {
+        // a script's address is an ordinary link; a domain the user added
+        // themselves stays trusted
+        if crate::link_preview::leads_to_script(url) && !in_list(&host, sites.added.iter().map(String::as_str)) {
+            return Trust::Unknown;
+        }
         return Trust::Trusted;
     }
     if !host.is_ascii() || host.split('.').any(|label| label.starts_with("xn--")) {
@@ -831,6 +836,48 @@ mod tests {
         ] {
             assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    #[test]
+    fn a_scripts_address_is_an_ordinary_link() {
+        const CAP: &str = "cap/3d6181b0-6a4b-97ef-18d8-722652995cf1";
+        for url in [
+            format!("http://simhost-0123456789abcdef0.agni.secondlife.io:12046/{CAP}"),
+            format!("https://simhost-0123456789abcdef0.agni.secondlife.io:12043/{CAP}/page?x=1"),
+            format!("https://SIMHOST-0123456789abcdef0.agni.secondlife.io.:12043/{CAP}"),
+            format!("http://sim10253.agni.lindenlab.com:12046/{CAP}"),
+            format!("http://simhost-0123456789abcdef0.aditi.secondlife.io/{CAP}"),
+            "https://simhost-0123456789abcdef0.agni.secondlife.io/".to_owned(),
+            format!("https://secondlife.io:12043/{CAP}"),
+            format!("https://secondlife.com/{CAP}"),
+            format!("https://secondlife.io.:12043/{CAP}"),
+            "https://anyname.casperdns.com/".to_owned(),
+        ] {
+            let trust = classify_with(&url, &TrustedSites::default());
+            assert_eq!(trust, Trust::Unknown, "{url}");
+            assert_eq!(link_gate(trust, true, false), LinkGate::Warn(None), "{url}");
+        }
+        for url in [
+            "https://secondlife.com/support",
+            "https://id.secondlife.com/openid/login",
+            "https://marketplace.secondlife.com/p/cap/1",
+            "https://wiki.secondlife.com/cap/tricorne",
+            "https://www.casperdns.com/",
+            "https://github.com/someone/project/tree/main/cap/readme",
+        ] {
+            assert_eq!(classify_with(url, &TrustedSites::default()), Trust::Trusted, "{url}");
+        }
+        // a site with such a name of its own is no region's
+        for url in ["https://simhosting.example.org/", "https://simhost.example.org:12043/"] {
+            assert!(!crate::link_preview::leads_to_script(url), "{url}");
+        }
+        // a relay the user trusts by name stays trusted
+        let sites = TrustedSites {
+            added: vec!["myshop.casperdns.com".into()],
+            ..TrustedSites::default()
+        };
+        assert_eq!(classify_with("https://myshop.casperdns.com/", &sites), Trust::Trusted);
+        assert_eq!(classify_with("https://other.casperdns.com/", &sites), Trust::Unknown);
     }
 
     #[test]

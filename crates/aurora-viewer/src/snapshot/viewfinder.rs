@@ -305,11 +305,12 @@ pub fn escape_resets_camera(snapshot_open: bool, director_free: bool) -> bool {
 
 /// The tilt to take back at an opening: the one the viewfinder closed on
 /// (`roll_kept`), with the view it closed on only (`view_back`: a view
-/// dropped because the avatar moved away, #4604, takes its tilt with it),
-/// and unless the camera controls tilted the view meanwhile (`roll_now`,
-/// theirs is kept). None: the roll stays as it is.
+/// dropped because the avatar moved away, #4604, takes its tilt with it).
+/// Whatever the camera controls did to the normal camera meanwhile
+/// (`roll_now`), the shot is the one composed, level included, as its
+/// position is (#6239). None: the roll stays as it is.
 pub fn tilt_back(view_back: bool, roll_now: f32, roll_kept: f32) -> Option<f32> {
-    (view_back && roll_now == 0.0 && roll_kept != 0.0).then_some(roll_kept)
+    (view_back && roll_now != roll_kept).then_some(roll_kept)
 }
 
 /// The viewfinder's settings kept between sessions (the rest of the photo
@@ -703,6 +704,13 @@ pub fn face_focus(camera: glam::Vec3, head: glam::Vec3, forward: glam::Vec3, eye
     let facing = forward.normalize_or_zero().dot(toward);
     let t = ((facing + 0.7) / 0.6).clamp(0.0, 1.0);
     outside.lerp(cornea, t * t * (3.0 - 2.0 * t))
+}
+
+/// What a position in the metres of the region whose corner is at `from`
+/// moves by to stay in place in those of the one at `to`.
+pub fn origin_shift(from: (u32, u32), to: (u32, u32)) -> glam::Vec3 {
+    let along = |from: u32, to: u32| (f64::from(from) - f64::from(to)) as f32;
+    glam::Vec3::new(along(from.0, to.0), along(from.1, to.1), 0.0)
 }
 
 /// What the focus holds: an avatar's face, or a point of the world.
@@ -1445,9 +1453,13 @@ mod tests {
         // #4604: the view was dropped (the avatar moved away), or "Keep the
         // framing" is off: the photo mode opens level
         assert_eq!(tilt_back(false, 0.0, tilt), None);
-        // the camera controls tilted the view meanwhile: theirs stays
-        assert_eq!(tilt_back(true, 5f32.to_radians(), tilt), None);
-        // it closed level
+        assert_eq!(tilt_back(false, 5f32.to_radians(), tilt), None);
+        // the camera controls tilted the normal camera meanwhile: the shot
+        // comes back as it was composed, level included (AV-5095)
+        assert_eq!(tilt_back(true, 5f32.to_radians(), tilt), Some(tilt));
+        assert_eq!(tilt_back(true, 5f32.to_radians(), 0.0), Some(0.0));
+        // it already has the shot's tilt
+        assert_eq!(tilt_back(true, tilt, tilt), None);
         assert_eq!(tilt_back(true, 0.0, 0.0), None);
     }
 

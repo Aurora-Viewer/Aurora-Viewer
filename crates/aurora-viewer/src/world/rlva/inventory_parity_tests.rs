@@ -163,6 +163,27 @@ fn shared_wear_locks_keep_items_in_place() {
     }
 }
 
+/// The Delete of an old-style outfit (`World::rlva_outfit_removable`, which
+/// the Appearance menu and its dispatch read) follows the same
+/// RlvFolderLocks::canRemoveFolder rule: a locked folder stays, one outside
+/// the lock goes.
+#[test]
+fn outfit_deletion_follows_the_folder_locks() {
+    let mut l = linked();
+    let (spare, issuer) = (l.spare, l.issuer);
+    let root = l.world.inventory.root;
+    let outside = folder(&mut l.world, 0xF0F2, root, "Boxes", -1);
+    assert!(
+        l.world.rlva_outfit_removable(spare) && l.world.rlva_outfit_removable(outside),
+        "nothing set"
+    );
+    say(&mut l.world, issuer, "@sharedwear=n");
+    assert!(!l.world.rlva_outfit_removable(spare), "a shared folder");
+    assert!(l.world.rlva_outfit_removable(outside), "outside #RLV");
+    say(&mut l.world, issuer, "@sharedwear=y");
+    assert!(l.world.rlva_outfit_removable(spare), "lifted");
+}
+
 /// RlvFolderLocks::canRemoveFolder (rlvlocks.h), through
 /// get_is_category_removable (llinventoryfunctions.cpp): the shared path lock
 /// of @sharedwear and @sharedunwear, held on #RLV, keeps #RLV and its folders
@@ -384,6 +405,36 @@ fn rlv_keeps_its_name_under_the_placement_locks() {
         );
         say(&mut l.world, issuer, &format!("{lock}=y"));
     }
+}
+
+/// get_is_category_renameable (llinventoryfunctions.cpp): Appearance's
+/// "Rename outfit" (`World::rlva_folder_renameable`, read by its menu and its
+/// dispatch) and the inventory's Rename give the same answer: a folder locked
+/// by name, or holding one, keeps its name.
+#[test]
+fn outfit_rename_follows_the_folder_locks() {
+    let mut l = linked();
+    let (spare, issuer) = (l.spare, l.issuer);
+    let (rlv, root, nil) = (shared(&l), l.world.inventory.root, Uuid::nil());
+    let outside = folder(&mut l.world, 0xF0F2, root, "Boxes", -1);
+    let check = |l: &Linked, expected: [bool; 3], when: &str| {
+        for (id, expected) in [rlv, spare, outside].into_iter().zip(expected) {
+            assert_eq!(l.world.rlva_folder_renameable(id, nil), expected, "{when}: {id}");
+            assert_eq!(
+                l.world.rlva_inventory_mutation_allowed(&rename(id, "Other"), nil),
+                expected,
+                "{when}: {id}, the inventory's"
+            );
+        }
+    };
+    check(&l, [true; 3], "nothing set");
+    say(&mut l.world, issuer, "@detachallthis:spare=n");
+    check(&l, [false, false, true], "a lock by name");
+    say(&mut l.world, issuer, "@detachallthis:spare=y");
+    say(&mut l.world, issuer, "@sharedwear=n");
+    check(&l, [false, true, true], "a placement rule");
+    say(&mut l.world, issuer, "@sharedwear=y");
+    check(&l, [true; 3], "lifted");
 }
 
 fn item(id: u128, parent: Uuid, name: &str, kind: i32, flags: u32) -> InvItem {

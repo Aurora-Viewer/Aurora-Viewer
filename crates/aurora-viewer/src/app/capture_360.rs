@@ -269,6 +269,7 @@ impl Capture360 {
             tile: glam::Mat4::IDENTITY,
             height: size,
             scale: crate::snapshot::viewfinder_scale((size, size), window, render_scale_percent),
+            reduced: 1,
             look: self.look.clone(),
             context: aurora_render::PhotoContext::None,
             cube_face: true,

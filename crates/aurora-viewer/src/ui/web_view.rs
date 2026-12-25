@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Firestorm sources (indra/):
+// Second Life viewer and Firestorm sources (indra/):
+//   [Second Life viewer] newview/llfloaterwebcontent.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Firestorm] llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
 //   newview/llmediactrl.h, newview/llurldispatcher.cpp,
 //   newview/llurldispatcher.h, llui/llview.cpp, llui/llview.h,
@@ -163,6 +166,9 @@ pub struct WebView {
     /// one instead of closing both (as `ui/text_menu.rs` does).
     menus_opened: u64,
     nav_started: Option<Instant>,
+    /// The browser committed a page since it started: `location` names that
+    /// page until the next one is committed (`asked_location`).
+    committed: bool,
     /// "Load time: N seconds" (LLPanelProfileWeb::handleMediaEvent).
     pub load_secs: Option<f32>,
     cursor: String,
@@ -285,6 +291,7 @@ impl WebView {
         self.menu = None;
         self.cookie_set = false;
         self.document = None;
+        self.committed = false;
         self.folder_commands.clear();
         self.join_requests.clear();
         self.gesture = None;
@@ -293,6 +300,11 @@ impl WebView {
 
     pub fn plugin_mut(&mut self) -> Option<&mut MediaPlugin> {
         self.plugin.as_mut()
+    }
+
+    /// Whether a page arrived: the lock is that of a page on screen.
+    pub fn has_page(&self) -> bool {
+        self.committed
     }
 
     /// The browser a key is sent to, by the app's key handler, when this
@@ -492,7 +504,7 @@ impl WebView {
             p.load_uri(&self.url);
             self.nav_started = Some(Instant::now());
             self.load_secs = None;
-            self.location = self.url.clone();
+            asked_location(self.committed, &mut self.location, &self.url);
             self.loading = true;
             // the old document is going away: nothing is trusted until the new one commits
             self.document = None;
@@ -515,7 +527,10 @@ impl WebView {
                 continue;
             }
             if let Some(url) = ev.clicked_url() {
-                super::context::request(ui.ctx(), clicked_link_action(url));
+                super::context::request(
+                    ui.ctx(),
+                    page_action(url, if self.document.is_some() { &self.location } else { "" }),
+                );
                 continue;
             }
             if let MediaEvent::ClickLinkHref { url, target } = &ev {
@@ -539,7 +554,8 @@ impl WebView {
                     }
                     if !uri.is_empty() {
                         commit_document(&mut self.document, &mut self.gesture, &uri);
-                        self.location = uri;
+                        self.location = without_user_name(uri);
+                        self.committed = true;
                     }
                     self.loading = false;
                 }
@@ -550,7 +566,8 @@ impl WebView {
                 MediaEvent::LocationChanged(uri) if !uri.is_empty() => {
                     // reported when the navigation commits
                     commit_document(&mut self.document, &mut self.gesture, &uri);
-                    self.location = uri;
+                    self.location = without_user_name(uri);
+                    self.committed = true;
                 }
                 MediaEvent::CursorChanged(c) => self.cursor = c,
                 MediaEvent::NameChanged(name) => self.title = name,
@@ -1096,6 +1113,7 @@ fn trusted_folder_command(event: &MediaEvent, trusted: Option<&str>, document: O
 
 /// Follow the same SLURL and app-link rules as a clicked link in chat
 /// (also used for a link clicked in a page shown on a prim, `media/update.rs`).
+/// What a web page may do of it is `page_action`'s to say.
 pub(crate) fn clicked_link_action(url: &str) -> super::context::CtxAction {
     use super::context::CtxAction;
     if let Some(place) = crate::slurl::place_link(url) {
@@ -1109,6 +1127,48 @@ pub(crate) fn clicked_link_action(url: &str) -> super::context::CtxAction {
         CtxAction::AppLink(link)
     } else {
         CtxAction::OpenUrl(url.to_owned())
+    }
+}
+
+/// The commands of `clicked_link_action` a web page has. Second Life's own
+/// pages have them all: their buttons are made of these commands. On the
+/// others:
+///
+/// * a line on a channel asks first (`App::page_chat_question`);
+/// * the commands on a resident (block, conversation, teleport offer,
+///   friendship, payment), Search, Inventory and Preferences are refused, as
+///   `wear_folder` is;
+/// * a teleport and the map show the place's profile, which has both buttons;
+/// * the rest opens a window of the viewer, as from a text.
+///
+/// Stricter than the Second Life viewer, Firestorm and Alchemy, which run them
+/// all after a click in the page (LLCommandHandlerRegistry::dispatch,
+/// indra/newview/llcommandhandler.cpp).
+///
+/// `page`: the page's whole address.
+pub(crate) fn page_action(url: &str, page: &str) -> super::context::CtxAction {
+    use super::context::CtxAction;
+    use crate::slapp::{AppLink, Blocked};
+    let act = clicked_link_action(url);
+    if crate::link_trust::second_life_host(page) && !crate::link_preview::leads_to_script(page) {
+        return act;
+    }
+    match act {
+        CtxAction::AppLink(AppLink::Chat { channel, text }) => CtxAction::PageChat { channel, text },
+        CtxAction::AppLink(
+            AppLink::Agent { .. }
+            | AppLink::Search { .. }
+            | AppLink::AreaSearch(_)
+            | AppLink::Classified(_)
+            | AppLink::Event(_)
+            | AppLink::Inventory { .. }
+            | AppLink::InventoryShow
+            | AppLink::Preferences(_),
+        ) => CtxAction::AppLink(AppLink::Blocked(Blocked::FromPage)),
+        CtxAction::TeleportToPlace(region, pos) | CtxAction::AppLink(AppLink::WorldMap { region, pos }) => {
+            CtxAction::ShowPlaceInfo(region, pos)
+        }
+        act => act,
     }
 }
 
@@ -1169,7 +1229,32 @@ fn begin_document(
         if origin(&uri) != *document {
             *document = None;
         }
-        *location = uri;
+        *location = without_user_name(uri);
+    }
+}
+
+/// The viewer asked the browser for `url`. `location` is the address of the
+/// page on screen, which stays until the browser commits the next one: it
+/// changes then, as in LLFloaterWebContent (MEDIA_EVENT_LOCATION_CHANGED,
+/// indra/newview/llfloaterwebcontent.cpp, the same in the Second Life viewer,
+/// Firestorm and Alchemy). With no page yet, it is the address asked for.
+fn asked_location(committed: bool, location: &mut String, url: &str) {
+    if !committed {
+        *location = url.to_owned();
+    }
+}
+
+/// `uri` as the address field shows it: without the user name and password an
+/// address may carry before its site, as the web browsers show it.
+fn without_user_name(uri: String) -> String {
+    match reqwest::Url::parse(&uri) {
+        Ok(mut url) if !url.username().is_empty() || url.password().is_some() => {
+            // both fail only for an address without a host
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.into()
+        }
+        _ => uri,
     }
 }
 
@@ -1282,6 +1367,100 @@ mod tests {
 
     fn href(url: &str, target: &str) -> Option<super::super::context::CtxAction> {
         new_window_action(url, target, None)
+    }
+
+    #[test]
+    fn the_address_names_the_page_on_screen_until_the_next_one_commits() {
+        let (page, asked) = ("http://example.org/page", "https://example.com/other");
+        let mut location = String::new();
+        // nothing on screen yet: the address asked for
+        asked_location(false, &mut location, page);
+        assert_eq!(location, page);
+        // another address asked for, twice
+        asked_location(true, &mut location, asked);
+        asked_location(true, &mut location, asked);
+        assert_eq!(location, page);
+    }
+
+    #[test]
+    fn the_address_is_shown_without_its_user_name() {
+        for (uri, shown) in [
+            ("http://user:8443@example.org:12046/x?a=1", "http://example.org:12046/x?a=1"),
+            ("https://user.name@example.org/", "https://example.org/"),
+            ("https://example.org/a@b", "https://example.org/a@b"),
+            ("about:blank", "about:blank"),
+        ] {
+            assert_eq!(without_user_name(uri.to_owned()), shown);
+        }
+    }
+
+    #[test]
+    fn a_web_page_has_the_commands_of_its_site() {
+        use crate::slapp::{AppLink, Blocked};
+        use crate::ui::context::CtxAction;
+        const OTHER_PAGES: [&str; 5] = [
+            "https://example.org",
+            // a trusted link, not Second Life's
+            "https://www.youtube.com/watch?v=abc",
+            "http://simhost-0123456789abcdef0.agni.secondlife.io:12046",
+            "https://secondlife.com/cap/3d6181b0-6a4b-97ef-18d8-722652995cf1",
+            "",
+        ];
+        let command = |c: &str| format!("secondlife:///app/{c}");
+        for page in OTHER_PAGES {
+            let act = page_action(&command("chat/7/unlock"), page);
+            assert!(matches!(act, CtxAction::PageChat { channel: 7, .. }), "{page}: {act:?}");
+            for verb in [
+                "mute",
+                "unmute",
+                "block/Orb",
+                "im",
+                "pay",
+                "offerteleport",
+                "requestfriend",
+                "removefriend",
+                "reportAbuse",
+            ] {
+                let act = page_action(&command(&format!("agent/0e346d8b-4433-4d66-a6b0-fd37083abc4c/{verb}")), page);
+                assert!(
+                    matches!(act, CtxAction::AppLink(AppLink::Blocked(Blocked::FromPage))),
+                    "{page} {verb}: {act:?}"
+                );
+            }
+            // the windows with a search field
+            for window in [
+                "search/people/x",
+                "inventory/show",
+                "preferences/warn_external_links",
+                "event/1/details",
+                "classified/0e346d8b-4433-4d66-a6b0-fd37083abc4c/about",
+            ] {
+                let act = page_action(&command(window), page);
+                assert!(
+                    matches!(act, CtxAction::AppLink(AppLink::Blocked(Blocked::FromPage))),
+                    "{page} {window}: {act:?}"
+                );
+            }
+            // a teleport and the map: the place's profile
+            for place in ["teleport/Ahern/1/2/3", "worldmap/Ahern/1/2/3"] {
+                let act = page_action(&command(place), page);
+                assert!(
+                    matches!(&act, CtxAction::ShowPlaceInfo(region, _) if region == "Ahern"),
+                    "{page} {place}: {act:?}"
+                );
+            }
+            let act = page_action(&command("group/0e346d8b-4433-4d66-a6b0-fd37083abc4c/about"), page);
+            assert!(matches!(act, CtxAction::AppLink(AppLink::Group(_))), "{page}: {act:?}");
+        }
+        // Second Life's own pages keep theirs
+        let act = page_action(&command("teleport/Ahern/1/2/3"), "https://my.secondlife.com");
+        assert!(matches!(act, CtxAction::TeleportToPlace(..)), "{act:?}");
+        // Second Life's own pages keep their buttons
+        let act = page_action(
+            &command("agent/0e346d8b-4433-4d66-a6b0-fd37083abc4c/im"),
+            "https://my.secondlife.com",
+        );
+        assert!(matches!(act, CtxAction::AppLink(AppLink::Agent { .. })), "{act:?}");
     }
 
     #[test]
