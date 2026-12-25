@@ -296,7 +296,7 @@ fn slots_given_back_are_used_again() {
     // neighbours join
     give_slots(&mut spare, 16..18);
     give_slots(&mut spare, 13..16);
-    assert_eq!(spare, [10..18]);
+    assert!(spare.len() == 1 && spare[0] == (10..18));
     assert_eq!(take_slots(&mut spare, 5), Some(10..15));
     assert_eq!(take_slots(&mut spare, 3), Some(15..18));
     assert!(spare.is_empty());
