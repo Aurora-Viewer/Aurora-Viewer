@@ -200,15 +200,17 @@ impl World {
     }
 
     /// Script dialogs, permission requests and URLs from a blocked object
-    /// or owner (LLScriptFloater, process_script_question, process_load_url).
+    /// or owner, the owner as the scene knows it (LLScriptFloater,
+    /// process_script_question, process_load_url).
     pub(super) fn object_blocked(&self, object: &Uuid, name: &str) -> bool {
         let owner = self.owner_of(object);
         self.mutes.is_muted(object, name, 0) || self.root_muted(object, 0) || (!owner.is_nil() && self.mutes.is_muted_id(&owner))
     }
 
-    /// A script menu (process_script_dialog): also dropped when the owner
-    /// the simulator names (OwnerData) is blocked, the object out of view
-    /// or not cached yet. A nil owner (older simulators) leaves the scene's.
+    /// A script menu (process_script_dialog) or link offer
+    /// (process_load_url): the owner is also the one the simulator names
+    /// (OwnerData, OwnerID). A nil owner (older simulators) leaves the
+    /// scene's.
     pub(super) fn script_dialog_blocked(&self, object: &Uuid, name: &str, owner: &Uuid) -> bool {
         self.object_blocked(object, name) || (!owner.is_nil() && self.mutes.is_muted_id(owner))
     }

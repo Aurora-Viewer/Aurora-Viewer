@@ -208,6 +208,7 @@ pub mod land_moderation;
 pub mod land_stage;
 pub mod landmarks;
 pub mod legacy_lists;
+mod link_offers;
 pub mod lookat;
 pub mod lsl_syntax;
 pub mod lslbridge;
@@ -1096,6 +1097,9 @@ pub struct World {
     pub teleport_invites: teleport_invites::TeleportInvites,
     /// Residents' inventory offers, as cards in their conversations.
     pub inventory_offers: inventory_offers::InventoryOffers,
+    /// Scripts' link offers in the notification centre, whose owner's name
+    /// may still be on its way (`link_offers.rs`).
+    link_offers: Vec<link_offers::LinkOffer>,
     /// Residents' direct payments, as cards in their conversations.
     pub payments: payments::Payments,
     /// The content rating chosen during the session and its sync with the
@@ -1564,6 +1568,7 @@ impl World {
             notifications: notifications::Notifications::default(),
             teleport_invites: teleport_invites::TeleportInvites::default(),
             inventory_offers: inventory_offers::InventoryOffers::default(),
+            link_offers: Vec::new(),
             payments: payments::Payments::default(),
             maturity: maturity::MaturityPreference::default(),
             teleport_access: Default::default(),
@@ -1597,7 +1602,7 @@ impl World {
     /// stays for the next one: the conversations and the nearby chat go, and
     /// the transcripts close (only their writer and settings are kept).
     pub fn reset(&mut self) {
-        self.flush_social_history();
+        self.finish_social_history();
         let lib = self.avatar_lib.clone();
         let cache_dir = self.cache_dir.take();
         // LLChatServiceHistory::stop; the manager stays, so that no ticket
@@ -3053,6 +3058,7 @@ impl World {
         let aliases = self.contact_sets.pseudonyms().iter().map(|(id, a)| (*id, a.clone())).collect();
         self.social.avatar_names.set_aliases(aliases);
         self.refresh_all_inventory_offer_names();
+        self.refresh_link_offer_owners(None);
     }
 
     /// Save profile fields (the profile window): shown at once, sent with
@@ -4706,9 +4712,13 @@ impl World {
             // stricter. No other condition drops it (no click needed, object
             // out of view or unknown, another region, Do Not Disturb).
             NetEvent::ScriptQuestion { task_id, object_name, .. } if self.object_blocked(&task_id, &object_name) => None,
+            // process_load_url: isMuted(object_id, object_name), isMuted(owner_id)
             NetEvent::LoadUrl {
-                object_id, object_name, ..
-            } if self.object_blocked(&object_id, &object_name) => None,
+                object_id,
+                object_name,
+                owner_id,
+                ..
+            } if self.script_dialog_blocked(&object_id, &object_name, &owner_id) => None,
             NetEvent::ScriptDialog {
                 sender,
                 object_id,
@@ -4751,16 +4761,19 @@ impl World {
                         buttons,
                     }
                 };
-                // the menu keeps the name for blocking; the card shows it on one line
+                // the menu keeps the name for blocking; the card shows it on one
+                // line, and the owner's above the script's message
                 let (object_name, owner_name) = (dialog_names::shown(&object_name).into_owned(), self.dialog_owner(&owner_name));
-                let title = format!("{object_name} ({owner_name})");
                 // the older prompt this one replaces closes, with no reply
                 // (LLScriptFloaterManager::onAddNotification)
                 let rule =
                     script_dialog_limit::replaces(self.script_dialog_limit.unwrap_or_default(), self.script_dialog_source(&object_id));
                 self.notifications
                     .close_script_prompts(|old, old_channel| script_dialog_limit::replaced(rule, (old, old_channel), (object_id, channel)));
-                let id = self.notifications.push(notifications::Kind::Script, title, message, data);
+                let body = dialog_names::owned(&owner_name, &message);
+                let id = self
+                    .notifications
+                    .push(notifications::Kind::Script, object_name.clone(), body, data);
                 self.link_object_notification(id, object_id, &object_name, &owner_name);
                 // LLScriptFloater ("script_floater") opening
                 self.ui_sounds.push(UiSound::ScriptFloaterOpen);
@@ -4930,20 +4943,12 @@ impl World {
             NetEvent::LoadUrl {
                 object_name,
                 object_id,
+                owner_id,
+                owner_is_group,
                 message,
                 url,
-                ..
             } => {
-                let body = format!("{message}\n{url}");
-                let object_name = dialog_names::shown(&object_name).into_owned();
-                let id = self.notifications.push(
-                    notifications::Kind::Url,
-                    aurora_i18n::tr!("extra-offers-a-link", object_name = object_name.to_string()),
-                    body,
-                    notifications::Data::Url(url),
-                );
-                self.notifications
-                    .link_name(id, object_name, notifications::NameTarget::Object(object_id));
+                self.on_link_offer((object_id, &object_name), owner_id, owner_is_group, &message, url);
                 None
             }
             NetEvent::ScriptTeleportRequest {
@@ -4974,12 +4979,14 @@ impl World {
                     self.social.names.insert(id, social::format_name(&first, &last));
                 }
                 self.refresh_inventory_offer_names(&who);
+                self.refresh_link_offer_owners(Some(&who));
                 None
             }
             NetEvent::DisplayNames { names, bad_ids, max_age } => {
                 self.social.avatar_names.on_display_names(&names, &bad_ids, max_age);
                 let who: Vec<Uuid> = names.iter().map(|n| n.id).chain(bad_ids.iter().copied()).collect();
                 self.refresh_inventory_offer_names(&who);
+                self.refresh_link_offer_owners(Some(&who));
                 None
             }
             NetEvent::DisplayNamesFailed(ids) => {
@@ -4989,6 +4996,7 @@ impl World {
             NetEvent::DisplayNameUpdate { name, old_display_name } => {
                 let notice = self.social.avatar_names.on_update(&name, &old_display_name);
                 self.refresh_inventory_offer_names(&[name.id]);
+                self.refresh_link_offer_owners(Some(&[name.id]));
                 log::info!("display name update: {notice}");
                 if self.social.avatar_names.notify_changes {
                     self.system_message(notice);
@@ -5516,6 +5524,7 @@ impl World {
                 self.search.groups.insert(g.id, *g);
                 self.search.refresh_group_counts(&self.group_data);
                 self.refresh_inventory_offer_names(&[group]);
+                self.refresh_link_offer_owners(Some(&[group]));
                 None
             }
             NetEvent::ProductInfo(types) => {

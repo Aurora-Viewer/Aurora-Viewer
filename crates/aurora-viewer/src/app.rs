@@ -1327,6 +1327,7 @@ pub struct App {
     friend_moment: ui::friend_moment::FriendMomentUi,
     region_message_prompt: ui::region_message_prompt::RegionMessagePromptUi,
     gift_moment: ui::gift_moment::GiftMomentUi,
+    gift_sight: gift_moment::Sight,
     teleport_moment: ui::teleport_moment::TeleportMomentUi,
     moment_turns: ui::moment::Turns,
     /// Those the Dev Toolbox asked to see.
@@ -2872,6 +2873,7 @@ impl App {
             friend_moment: Default::default(),
             region_message_prompt: Default::default(),
             gift_moment: Default::default(),
+            gift_sight: Default::default(),
             teleport_moment: Default::default(),
             moment_turns: Default::default(),
             previews: Default::default(),
@@ -8794,7 +8796,9 @@ impl App {
         self.world.chat_log.settle(Duration::from_secs(2));
         self.world.chat_log.save_conversations(true);
         self.world.chat_log.flush(Duration::from_secs(2));
-        self.world.flush_social_history();
+        // the recent people and the open tabs: written by their own thread,
+        // which the wait below covers (social_history.rs)
+        self.world.finish_social_history();
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
         // and the files handed to the save threads theirs (the settings, the
@@ -11541,11 +11545,12 @@ impl App {
             .main()
             .filter(|r| !r.caps.is_empty())
             .map(|r| r.caps.contains_key("GetDisplayNames"));
-        // a change of the name settings relabels the offers' givers at once:
+        // a change of the name settings relabels the offers' givers and owners at once:
         // the refresh after a name packet reads only the givers it names
         if self.world.social.avatar_names.options != options {
             self.world.social.avatar_names.options = options;
             self.world.refresh_all_inventory_offer_names();
+            self.world.refresh_link_offer_owners(None);
         }
         let s = &self.settings;
         let names = &mut self.world.social.avatar_names;
@@ -12797,6 +12802,8 @@ impl App {
         if let Some(t) = self.quit_at
             && now >= t
         {
+            // before the wait for the saves as the viewer ends (main.rs)
+            self.world.finish_social_history();
             event_loop.exit();
             return;
         }

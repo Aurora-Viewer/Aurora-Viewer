@@ -21,6 +21,27 @@ const LIGHT_RADIUS: f32 = 11.0;
 const LIGHT: f32 = 1.8;
 
 /// The way to the camera from `at`, along the ground.
+/// Whether who the wave leaves is in sight, asked again after a tenth of a
+/// second, or for someone else, only: the search goes through every object
+/// of the region, 0.4 ms with 30,000 of them.
+#[derive(Default)]
+pub(super) struct Sight(std::cell::Cell<Option<(uuid::Uuid, std::time::Instant, bool)>>);
+
+impl Sight {
+    fn ask(&self, who: uuid::Uuid, now: std::time::Instant, see: impl FnOnce() -> bool) -> bool {
+        if let Some((.., seen)) = self
+            .0
+            .get()
+            .filter(|(whose, at, _)| *whose == who && now.duration_since(*at) < crate::scene::hover::REFRESH)
+        {
+            return seen;
+        }
+        let seen = see();
+        self.0.set(Some((who, now, seen)));
+        seen
+    }
+}
+
 fn way_to(eye: Vec3, at: Vec3) -> Vec3 {
     (eye - at).with_z(0.0).normalize_or(Vec3::X)
 }
@@ -235,14 +256,33 @@ impl App {
         let mut lights = Vec::new();
         for wave in self.gift_moment.waves(self.gift_colours()) {
             let colours = wave.colours.map(crate::ui::moment::linear);
-            lights.extend(self.gift_light_on(self.world.agent_id, wave.time, colours));
+            let who = self.world.agent_id;
+            lights.extend(self.gift_light_on(who, wave.time, colours).map(|light| (who, light)));
         }
         if let Some((who, time)) = self.gift_moment.reached().filter(|(_, time)| *time >= 0.0) {
             // Aurora's teal and violet (linear)
-            lights.extend(self.gift_light_on(who, time, [[0.09, 0.78, 0.72], [0.42, 0.22, 1.0]]));
+            let colours = [[0.09, 0.78, 0.72], [0.42, 0.22, 1.0]];
+            lights.extend(self.gift_light_on(who, time, colours).map(|light| (who, light)));
         }
-        lights.sort_by(|a, b| a.time.total_cmp(&b.time));
-        lights
+        lights.sort_by(|(_, a), (_, b)| a.time.total_cmp(&b.time));
+        // (the wave is the latest one's only)
+        if let Some((who, light)) = lights.first_mut().filter(|(_, l)| l.time < aurora_render::gift_light::WAVE_LASTS) {
+            let up = Vec3::Z * light.height;
+            // (the shoulders too: a pole before them hides nobody)
+            let side = way_to(self.camera.position, light.chest).cross(Vec3::Z) * light.height * 0.15;
+            let body = [
+                light.chest,
+                light.feet + up * 0.92,
+                light.feet + up * 0.25,
+                light.chest + side,
+                light.chest - side,
+            ];
+            let now = std::time::Instant::now();
+            light.in_sight = self
+                .gift_sight
+                .ask(*who, now, || self.scene.in_sight(&self.world, self.camera.position, &body, now));
+        }
+        lights.into_iter().map(|(_, light)| light).collect()
     }
 
     fn gift_light_on(&self, who: uuid::Uuid, time: f32, colours: [[f32; 3]; 2]) -> Option<GiftLight> {
@@ -255,6 +295,7 @@ impl App {
             toward,
             time,
             colours,
+            in_sight: true,
         })
     }
 
@@ -366,5 +407,24 @@ impl App {
             // "Decline this gift?"
             self.gift_moment.press(Press::Decline);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sight_is_kept_a_tenth_of_a_second() {
+        let (sight, start) = (Sight::default(), std::time::Instant::now());
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        let (one, other) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        assert!(!sight.ask(one, at(0), || false));
+        assert!(!sight.ask(one, at(99), || unreachable!("kept")));
+        assert!(sight.ask(one, at(100), || true));
+        assert!(sight.ask(one, at(150), || unreachable!("kept")));
+        // never another's
+        assert!(!sight.ask(other, at(151), || false));
+        assert!(sight.ask(one, at(152), || true));
     }
 }
