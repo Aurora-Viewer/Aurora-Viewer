@@ -4297,10 +4297,16 @@ rather than its resolved asset. `PlacesAction::Inventory` goes through the
 shared Inventory clipboard, mutation and Trash confirmation pipeline. The
 paste target is the selected folder or the selected landmark's parent;
 Favorites accepts landmarks, not folders or other assets. Folder editing is
-limited to Landmarks. The focused list keeps its editing keys; a captured rename
+limited to Landmarks. Share (the Inventory's resident picker and confirmation,
+off when RLVa's `@share` leaves nobody to give to), Move to Landmarks and Move to
+Favorites take the same route. So do Delete and Add to Favorites Bar of a place
+profile (`PlaceAction::Inventory`, in either look), whose landmark may be
+anywhere in the inventory (`Target::landmark`). Create pick asks the landmark's
+parcel first (`PlaceDetails::pick`), then `profile::request_new_pick` opens our
+profile with the pick started, unsaved. The focused list keeps its editing keys; a captured rename
 target is checked again on submission. Delete never purges from Places.
 `Facts::permissions_only` builds the common world permission snapshot once per
-frame on demand for the Legacy controls; `Facts::from_world` uses the same
+frame on demand for the Legacy controls and the profile's menu; `Facts::from_world` uses the same
 constructor and adds presentation data for Inventory and fresh execution checks.
 
 ## Life of a frame

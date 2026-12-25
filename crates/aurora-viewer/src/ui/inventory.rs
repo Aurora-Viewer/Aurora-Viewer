@@ -35,7 +35,8 @@
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, filter kept on search
 //     clear)
-//   [Firestorm] newview/rlvcommon.cpp, newview/rlvcommon.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h,
+//     newview/rlvcommon.cpp, newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 //   [Firestorm] newview/rlvhandler.cpp

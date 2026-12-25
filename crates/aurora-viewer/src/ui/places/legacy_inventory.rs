@@ -1,11 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Firestorm sources (indra/):
-//   [Firestorm] newview/llavataractions.cpp, newview/llpanellandmarks.cpp,
-//   newview/llpanelplaces.cpp
+//   [Firestorm] newview/llavataractions.cpp, newview/llinventoryfunctions.cpp,
+//   newview/llpanellandmarks.cpp, newview/llpanelplaces.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kitty Barnett (RLVa:KB, sharing under @share)
-//   [Firestorm] newview/llinventorybridge.cpp
+//   [Firestorm] newview/llinventorybridge.cpp, newview/llviewerinventory.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -95,7 +95,8 @@ impl Target {
     }
 
     /// What "Add to Favorites Bar" copies: a landmark the agent has, or one
-    /// of the Library, as copy_inventory_item takes both.
+    /// of the Library, as copy_inventory_item takes both
+    /// (indra/newview/llviewerinventory.cpp).
     fn favorite_source(self, inv: &Inventory) -> Option<Uuid> {
         self.id(inv).or(match self.sel {
             Sel::Item(id) if self.scope == Scope::Inventory && rules::library(inv, id) => {
@@ -195,8 +196,9 @@ fn favorite_copy(inv: &Inventory, id: Uuid) -> Option<aurora_net::inventory::ope
 }
 
 impl Env<'_> {
-    /// change_item_parent into the Landmarks or Favorites folder, with the
-    /// locks of a cut (RLVa's folder locks included).
+    /// change_item_parent (indra/newview/llinventoryfunctions.cpp) into the
+    /// Landmarks or Favorites folder. Stricter than Firestorm: the locks of a
+    /// cut apply (protected entries, RLVa's folder locks).
     fn move_to(&self, inv: &Inventory, id: Uuid, kind: i32) -> Option<aurora_net::inventory::operations::Mutation> {
         let to = system_folder(inv, kind).filter(|to| rules::parent(inv, id) != Some(*to))?;
         if !rules::relocatable(inv, id, &self.prefs.protected) || !(self.facts)().rlva.removable(inv, id) {

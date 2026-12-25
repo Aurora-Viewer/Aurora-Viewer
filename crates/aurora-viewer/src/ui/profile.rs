@@ -3,6 +3,7 @@
 //   [Firestorm] newview/llagentpicksinfo.cpp, newview/llavataractions.cpp,
 //   newview/llavataractions.h,
 //   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
+//   newview/llavatarpropertiesprocessor.h,
 //   llmessage/llcachename.cpp, llmessage/llcachename.h, llui/llfloater.cpp,
 //   llui/llfloater.h, newview/llfloaterprofile.cpp,
 //   newview/llfloaterprofile.h, newview/llfloaterprofiletexture.cpp,
@@ -18,7 +19,7 @@
 //     originally LGPL 2.1 only
 //     with changes by Nicky Dasmijn (FS:ND, text paste truncation),
 //     PanteraPolnocy (FS:PP, contact sets in profiles) and Ansariel Hiller
-//     (FS:Ansariel, no new pick under @showloc)
+//     (FS:Ansariel, pick limit, no new pick under @showloc)
 //   [Firestorm] newview/skins/default/xui/en/panel_profile_pick.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
