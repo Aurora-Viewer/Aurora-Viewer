@@ -1668,7 +1668,6 @@ inventory-smart-rights-none = 권한 선택
 inventory-status-counts = { $count ->
    *[other] 항목 { $number }개
 } · { $selected }개 선택
-
 inventory-status-hint = 항목을 아바타로 드래그하여 입으세요
 inventory-details-none = 선택한 항목이 없습니다. 항목을 선택하면 여기에 세부 정보가 표시됩니다.
 inventory-details-many = 항목 { $count }개 선택됨
@@ -1857,7 +1856,6 @@ notecard-lsl-demo =
     { "    }" }
     { "}" }
     ```
-
 inventory-preview-busy = 불러오는 중인 문서가 너무 많습니다. 잠시 후 다시 시도하세요.
 inventory-preview-timeout = 제시간에 문서를 불러오지 못했습니다. 다시 열어 시도하세요.
 notecard-text-too-large = 노트카드는 65,536 바이트의 텍스트를 초과할 수 없습니다.
@@ -4208,16 +4206,64 @@ ui-options-toast-friends-seconds-hint = 레거시 뷰어의 토스트가 온라�
 ui-options-toast-friends-seconds-aurora = 레거시 스타일의 토스트용(환경 설정 › Aurora › 알림): Aurora의 알림 센터는 자체 시간을 유지합니다.
 ui-options-toast-gap = 토스트 사이의 간격
 ui-options-toast-gap-hint = 두 개의 스택 토스트와 알림 카드 사이의 공간
-ui-options-friend-request-prompt = 화면 중앙에 친구 제안 표시
-ui-options-friend-request-prompt-hint = 토스트 대신 거주자의 이미지가 있는 큰 카드를 표시합니다. ‘나중에’를 누르면 제안은 종 아래에 남습니다.
-ui-friend-prompt-wants = 친구가 되고 싶어 합니다
-ui-friend-prompt-note = 서로의 온라인 상태를 볼 수 있게 됩니다.
 ui-friend-prompt-later = 나중에
-ui-friend-prompt-later-hint = 제안을 종 아래에 두고 나중에 대답하세요
-ui-friend-prompt-more = { $count ->
-        [one] 친구 제안이 하나 더 기다리고 있습니다
-       *[other] 친구 제안 { $count }개가 더 기다리고 있습니다
+ui-moment-later-hint = 나중에 종 아래나 상대와의 대화에서 응답할 수 있습니다.
+ui-gift-moment-from = { $name }님의 선물
+ui-gift-moment-from-several = { $count ->
+    [one] { $name }님의 선물 { $count }개
+   *[other] { $name }님의 선물 { $count }개
     }
+ui-gift-moment-accept-all = 모두 수락 ({ $count }개)
+ui-gift-moment-made-by = 제작자
+ui-gift-moment-you-can = 가능한 작업
+ui-gift-moment-kept = 인벤토리에 보관됨
+ui-gift-moment-kept-more = { $count ->
+    [one] { $name } 외 { $count }개
+   *[other] { $name } 외 { $count }개
+    }
+ui-gift-moment-open-inventory = 인벤토리 열기
+ui-gift-moment-decline = 이 선물을 거절할까요?
+ui-teleport-moment-decline = 이 텔레포트 제안을 거절할까요?
+ui-options-prompts = 몰입형 알림
+ui-options-prompts-gifts = 선물
+ui-options-prompts-gifts-hint = 다른 거주자의 선물이 토스트 대신 화면 중앙에 표시됩니다.
+ui-options-prompts-colors = 항목 색상에 맞추기
+ui-options-prompts-colors-hint = 효과에 항목 그림의 색상을 사용합니다.
+ui-options-prompts-teleports = 텔레포트 제안
+ui-options-prompts-teleports-hint = 텔레포트 제안이 토스트 대신 장소 사진과 함께 화면 중앙에 표시됩니다.
+ui-options-prompts-requests = 텔레포트 요청
+ui-options-prompts-requests-hint = 내게 오고 싶다는 요청이 토스트 대신 화면 중앙에 표시됩니다.
+ui-options-prompts-friends = 친구 요청
+ui-options-prompts-friends-hint = 누가 보낸 친구 요청이든 토스트 대신 화면 중앙에 표시됩니다.
+ui-options-prompts-from = 다음이 보낸 것 표시
+ui-options-prompts-from-hint = 그 외 사람이 보낸 선물, 텔레포트 제안과 텔레포트 요청은 토스트로 표시됩니다.
+ui-options-prompts-sent = 보낼 때 효과 표시
+ui-options-prompts-sent-hint = 선물, 텔레포트 제안 또는 친구 요청을 보내면 빛이 내 아바타에서 받는 사람에게 이동하고, 상대가 수락하면 되돌아옵니다. 나에게만 보입니다.
+ui-options-prompts-light = 주변 개체 비추기
+ui-options-prompts-light-hint = 효과가 주변의 아바타와 개체도 비춥니다. 나에게만 보입니다. 로컬 조명이 필요합니다.
+ui-teleport-moment-invites = { $name }님이 초대한 곳
+ui-teleport-moment-wants = 내게 오고 싶어 합니다
+ui-teleport-moment-invite = 초대
+ui-teleport-moment-coming = 가는 곳
+ui-teleport-moment-here = 지금 여기
+ui-teleport-moment-place = 상대의 위치
+ui-teleport-moment-region = 지역
+ui-teleport-moment-there = 지금 그곳
+ui-teleport-moment-people = { $count ->
+    [one] { $count }명
+   *[other] { $count }명
+    }
+ui-teleport-moment-welcome = 환영합니다
+ui-teleport-moment-near = { $name }님이 { $distance } m 거리에 있습니다
+ui-friend-moment-wants = 친구가 되고 싶어 합니다
+ui-friend-moment-friends = 새 친구가 되었습니다
+ui-friend-moment-note = 서로의 접속 여부를 볼 수 있게 됩니다
+ui-friend-moment-decline = 이 친구 요청을 거절할까요?
+ui-friend-moment-joined = 가입
+ui-friend-moment-joined-date = { $year }년 { $month }
+ui-friend-moment-now = 지금
+ui-friend-moment-away = { $distance } m 거리
+ui-friend-moment-elsewhere = 근처에 없음
 ui-options-region-message-prompt = 화면 중앙에 지역 메시지
 ui-options-region-message-prompt-hint = 토스트 대신 확인을 눌러 닫는 카드를 표시합니다. 메시지는 근처 채팅에도 기록됩니다.
 ui-region-message-prompt-sent = 지역에 메시지를 보냈습니다
@@ -4366,6 +4412,8 @@ dev-toolbox-group-rendering-hint = 보기 위에 그려짐
 dev-toolbox-group-objects = 개체와 아바타
 dev-toolbox-group-objects-hint = 대상에 적용
 dev-toolbox-group-network = 네트워크 및 성능
+dev-toolbox-group-prompts = 몰입형 알림
+dev-toolbox-group-prompts-hint = 미리 보기, 아무것도 전송되지 않음
 dev-toolbox-j1 = 로그에 디버그 기록
 dev-toolbox-j2 = 클립보드로 디버그
 dev-toolbox-j3 = 경고 복사
@@ -4414,6 +4462,13 @@ dev-toolbox-p6 = 로그에 프로파일 기록
 dev-toolbox-m1 = 미디어 디버그
 dev-toolbox-t1 = RLVa 자체 테스트
 dev-toolbox-t2 = 셰이더 다시 불러오기
+dev-toolbox-v1 = 선물
+dev-toolbox-v2 = 선물 세 개
+dev-toolbox-v3 = 텔레포트 제안
+dev-toolbox-v4 = 텔레포트 요청
+dev-toolbox-v5 = 친구 요청
+dev-toolbox-v6 = 보낸 선물의 빛
+dev-toolbox-preview-nobody = 빛을 받을 사람이 시야에 없습니다.
 dev-toolbox-shader-reload-started = 소스 작업 디렉터리에서 셰이더를 다시 불러오는 중…
 dev-toolbox-shader-reload-done = { $ms }ms 만에 셰이더를 다시 불러왔습니다. 변경된 파일: { $files }
 dev-toolbox-shader-reload-failed = 셰이더를 다시 불러오지 못해 기존 셰이더를 유지합니다. 오류: { $error }
@@ -5614,7 +5669,6 @@ ui-profile-this-user-has-no-picks = 즐겨찾는 장소 없음
 ui-profile-this-user-has-no-classified-listings = 등록한 안내 광고 없음
 ui-inventory-controls-library = 라이브러리
 ui-options-camera-the-camera-can-go-below-ground-and-closer-to = 카메라가 지하로 내려가고, 개체에 더 가까이 이동하고, 더 멀리 축소할 수 있습니다.
-
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = 지역 내에서 텔레포트를 한 후, 카메라는 아바타 뒤로 돌아갑니다. 끄면 카메라는 그 자리에 머뭅니다.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = 카메라가 지연으로 아바타를 따라갑니다. 더 높은 값은 더 부드럽고 느리게 이동합니다(기본값 1, 0 = 없음)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = 카메라가 초점을 맞춘 개체가 움직이면 따라서 이동합니다.
@@ -7302,7 +7356,7 @@ camera-preset-lens-tip = 초점거리, 조리개 및 포커스, 노출, 기울�
 camera-preset-looks = 필터
 camera-preset-looks-tip = 사진의 필터 및 설정
 camera-preset-light = 빛
-camera-preset-light-tip = 선택한 환경(하늘, 물, 일주기, 개인 조명) 및 시간
+camera-preset-light-kept-tip = 선택한 환경(하늘, 물, 낮밤 주기, 개인 조명), 시간대, 그리고 배치한 경우 사진 모드의 스튜디오 조명입니다.
 camera-preset-save = 미리 설정 저장
 camera-preset-replace = 미리 설정 바꾸기
 camera-preset-delete = 미리 설정 삭제
@@ -8455,7 +8509,6 @@ login-vr-start-off-ok = 확인
 login-vr-start-off-back-on = 시작 시 VR 설정
 login-camera-limits-title = 카메라 제한이 다시 적용되었습니다
 login-camera-limits-stays-above-ground-again = 카메라가 다시 지면 위에 머물고 개체에서 약간 떨어지며, 벽 앞에서 멈춥니다. 제한을 다시 해제하려면 환경 설정 › 카메라 › 동작에서 ‘카메라 제한 해제’와 ‘카메라 충돌 끄기’를 사용하세요.
-
 login-camera-limits-ok = 확인
 login-camera-limits-preferences = 카메라 설정
 common-teleport-2 = 텔레포트
@@ -8566,6 +8619,9 @@ demo-toast-are-you-there = 거기 있어? 새 분수 보러 와 ✨
 demo-toast-group-message = 10분 후에 무대에서 회의 시작해
 demo-toast-emote = 분수에서 손을 흔든다 👋
 demo-toast-group-emote = 무대를 꾸미는 중
+demo-gift-cardigan = 손뜨개 가시 카디건
+demo-gift-rings = 인장 반지
+demo-gift-shorts = 들장미 반바지
 demo-friend-prompt-message = 안녕! 어젯밤 라군 파티에서 만났잖아, 계속 연락할래? 🌊
 demo-region-message-restart = 지역은 유지 보수를 위해 10분 후에 다시 시작됩니다. 안전한 장소를 찾거나 라군으로 텔레포트하십시오. 곧 돌아올 것입니다. 인내해 주셔서 감사합니다!
 demo-region-message-event = 댄스 파티가 5분 후에 플라자에서 시작됩니다 🎶
@@ -8838,7 +8894,6 @@ photo-section-resolution = 해상도
 photo-section-destination = 대상
 photo-section-in-image = 이미지에 포함
 photo-section-camera = 카메라
-
 photo-aspect-window = 창
 photo-resolution-window = 창
 photo-resolution-custom = 사용자 정의
@@ -8872,6 +8927,36 @@ photo-light-sun-azimuth-reset = 내 환경의 태양 방향으로 초기화
 photo-light-sun-elevation-reset = 내 환경의 태양 고도로 초기화
 photo-light-keep = 이 빛을 유지
 photo-light-keep-tip = 이 창이 닫히면 사진의 하루 시간, 하늘, 물, 일주기 및 태양을 자신만의 환경으로 유지합니다.
+photo-placed-title = 스튜디오 조명
+photo-placed-none = 사진을 위한 나만의 조명입니다. 나에게만 보이며 아무것도 레즈되지 않습니다.
+photo-placed-count = { $most }개 중 { $count }개
+photo-placed-add = 조명 추가
+photo-placed-add-tip = 카메라 위치에 조명을 추가합니다. 피사체에서 최대 5 m까지입니다. 초점이 맞춰진 피사체를, 없으면 내 아바타를 향합니다.
+photo-placed-full = 조명은 최대 네 개입니다. 다른 조명을 추가하려면 하나를 제거하세요.
+photo-placed-number = 조명 { $number }
+photo-placed-on = 켜기
+photo-placed-type = 유형
+photo-placed-bulb = 전구
+photo-placed-bulb-tip = 사방을 비추고 벽을 통과하며, 램프에 레이 트레이싱을 사용하지 않으면 그림자가 없습니다.
+photo-placed-spot = 스포트
+photo-placed-spot-tip = 그림자를 만드는 둥근 광선입니다. 실내에 더 적합합니다.
+photo-placed-no-shadows = 그림자 없음: 사진의 그림자 품질이 꺼져 있습니다.
+photo-placed-brightness = 밝기
+photo-placed-color = 색상
+photo-placed-warmth = 따뜻한 색에서 차가운 색까지: { $kelvin } K
+photo-placed-color-tip = 원하는 색상 선택
+photo-placed-reach = 도달 거리
+photo-placed-beam = 광선 너비
+photo-placed-tilt = 상하 각도
+photo-placed-turn = 좌우 각도
+photo-placed-around = 둘레
+photo-placed-height = 높이
+photo-placed-distance = 거리
+photo-placed-to-camera = 카메라 위치로 이동
+photo-placed-to-camera-tip = 조명을 카메라 위치로 가져옵니다. 피사체에서 최대 5 m까지이며, 초점이 맞춰진 피사체를, 없으면 내 아바타를 향합니다.
+photo-placed-aim = 피사체 조준
+photo-placed-aim-tip = 초점이 맞춰진 피사체를, 없으면 내 아바타를 정확히 향합니다. 조명은 제자리에 있고 각도는 0으로 돌아갑니다.
+photo-placed-remove = 이 조명 제거
 photo-dof-enable = 피사계 심도
 photo-dof-enable-hint = 이 창이 열려 있는 동안 적용됩니다. 환경 설정 › 그래픽은 자체 설정을 유지합니다.
 photo-dof-aperture = 조리개
@@ -9356,7 +9441,6 @@ photo-vf-help-wheel = 휠
 photo-vf-help-wheel-text = 뷰파인더 밖에서처럼 카메라 확대/축소(Ctrl이나 Shift만 누르면 카메라 높이 조절을 유지)
 photo-vf-help-alt-shift-wheel = Alt + Shift + 휠
 photo-vf-help-aperture-text = 조리개(f/0.5 ~ f/128)
-
 photo-vf-help-alt-wheel = Alt + 휠
 photo-vf-help-alt-wheel-text = 아래 막대의 밑줄 친 값(처음에는 초점 거리). 값을 클릭하면 밑줄이 그어지고, 드래그하거나 그 위에서 휠을 돌리면 값이 바뀝니다. 거리를 바꾸면 수동 초점으로 전환됩니다
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + 휠
