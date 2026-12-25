@@ -131,6 +131,12 @@ impl Default for Config {
 pub enum Request {
     Ask(Uuid),
     Cancel(Uuid),
+    /// Remove the saved permission of a resident who answered "Yes, always".
+    ForgetAlways(Uuid),
+    /// Take back the permission we gave this resident to pose us.
+    StopGiven(Uuid),
+    /// Take them off the list of who may pose us, and nothing else.
+    ForgetGiven(Uuid),
     /// The bridge's Repair, offered when its query service is silent or failed.
     RepairBridge,
     /// Fetch the simulator name for an owned animesh shown in the subject picker.
@@ -543,14 +549,19 @@ impl Editor {
     pub fn manipulator_owns_pointer(&self) -> bool {
         self.poser_owns_pointer() || self.manipulator_hovered
     }
+    /// Everyone posed now, the subject included: nobody once it is closed.
+    pub fn poser_subjects(&self) -> impl Iterator<Item = Uuid> + '_ {
+        let sessions = self.poser.sessions.keys().copied();
+        sessions.chain([self.poser.subject]).filter(|_| self.poser.active)
+    }
     /// The consent and Preferences actions chosen in the window since the
     /// last call.
     pub fn take_poser_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.poser.requests)
     }
     /// A consent action asked from another window (the animation editor's
-    /// couple mode), sent the poser's way.
-    pub(in crate::ik_edit) fn push_poser_request(&mut self, request: Request) {
+    /// couple mode) or by a demo, sent the poser's way.
+    pub(crate) fn push_poser_request(&mut self, request: Request) {
         self.poser.requests.push(request);
     }
     pub fn set_poser_bridge(&mut self, state: crate::world::bridge::QueryState) {
@@ -916,7 +927,10 @@ impl Editor {
             self.commit_poser_manipulation(rig, &frame, false);
         }
         if frame == 510
-            && (mode == "poser-animesh" || mode == "poser-consent-accept" || mode == "poser-consent-withdraw")
+            && matches!(
+                mode,
+                "poser-animesh" | "poser-consent-accept" | "poser-consent-always" | "poser-consent-saved" | "poser-consent-withdraw"
+            )
             && let Some(frame) = self.editor_frame(world)
         {
             let rig = &world.avatar_lib.rig;

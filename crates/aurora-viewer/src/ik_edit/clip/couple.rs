@@ -292,7 +292,7 @@ impl Editor {
                 self.push_poser_request(poser::Request::Ask(peer));
                 false
             }
-            Status::Accepted if self.start_couple(world, Partner::Avatar(peer)) => {
+            Status::Accepted | Status::Always if self.start_couple(world, Partner::Avatar(peer)) => {
                 self.couple_face_to_face(world);
                 self.clip.tab = ClipTab::Clip;
                 self.clip.timeline_open = true;

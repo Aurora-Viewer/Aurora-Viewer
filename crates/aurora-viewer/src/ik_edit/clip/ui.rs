@@ -944,11 +944,11 @@ impl Editor {
             ui.label(egui::RichText::new(aurora_i18n::tr!("poser-nearby-none")).color(palette.muted));
         } else {
             // say why an Ask goes nowhere, as the poser's subject menu does:
-            // the request travels through the bridge, ours and theirs
+            // our bridge shows them the question, whatever viewer they use
             use crate::world::bridge::QueryState;
             let bridge = self.poser_bridge();
             let hint = match bridge {
-                QueryState::Ready => "anim-couple-ask-needs",
+                QueryState::Ready => "anim-couple-ask-how",
                 QueryState::Starting => "poser-bridge-starting",
                 QueryState::Silent => "poser-bridge-silent",
                 QueryState::Failed => "poser-bridge-failed",
@@ -967,21 +967,22 @@ impl Editor {
             ui.horizontal(|ui| {
                 let status = world.poser_consent.status(id);
                 let (icon, label, enabled) = match status {
-                    Status::Accepted => ("user-plus", aurora_i18n::tr!("anim-couple-use"), true),
+                    Status::Accepted | Status::Always => ("user-plus", aurora_i18n::tr!("anim-couple-use"), true),
+                    Status::AlwaysWaiting => ("clock-filled", aurora_i18n::tr!("poser-always"), false),
                     Status::Pending => ("clock-filled", aurora_i18n::tr!("poser-asked"), false),
                     Status::Refused => ("circle-x-filled", aurora_i18n::tr!("poser-refused"), false),
                     Status::NoAnswer => ("clock-filled", aurora_i18n::tr!("poser-no-answer"), false),
                     Status::Ask => ("send-filled", aurora_i18n::tr!("poser-consent-ask"), true),
                 };
                 let button = egui::vec2(110.0, ui.spacing().interact_size.y);
-                let kind = if status == Status::Accepted {
+                let kind = if status.ready() {
                     widgets::ActionKind::Primary
                 } else {
                     widgets::ActionKind::Flat
                 };
                 if widgets::action_button_if(ui, palette, icon, label, kind, button, enabled).clicked() {
                     match status {
-                        Status::Accepted => chosen = Some(id),
+                        Status::Accepted | Status::Always => chosen = Some(id),
                         Status::Ask => self.push_poser_request(poser::Request::Ask(id)),
                         _ => {}
                     }

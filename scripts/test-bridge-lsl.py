@@ -79,6 +79,7 @@ class Simulator:
         functions = {
             "llGetAttached": lambda: self.attached,
             "llGetOwner": lambda: OWNER,
+            "llKey2Name": lambda key: "Jane Doe" if key == OWNER else "",
             "llGetKey": lambda: ROOT,
             "llGetTime": lambda: self.now,
             "llGetPermissions": lambda: self.permissions,
@@ -189,9 +190,19 @@ class Simulator:
         return any(arguments[0] == channel for arguments in self.listeners.values())
 
     async def ask(self, nonce, target=OTHER, texts=None):
-        texts = texts or ("May I pose you?", "Yes", "No", "Type /2525 stop.", "Stop", "Stopped.")
+        texts = texts or (
+            "May I pose you?", "Yes", "Yes, always", "No", "Type /2525 stop.", "Kept: /2525 stop.", "Stop", "Stopped.",
+        )
+        await self.pose("ask", nonce, target, texts)
+
+    async def hold(self, nonce, notice="", target=OTHER):
+        await self.pose("hold", nonce, target, (notice, "Stop", "Stopped."))
+
+    async def pose(self, action, nonce, target, texts):
         encoded = ",".join(base64.b64encode(t.encode()).decode() for t in texts)
-        await self.event("http_request", OTHER, "POST", f"query|{self.script.gToken}|pose|ask,{nonce},{target},{encoded}")
+        await self.event(
+            "http_request", OTHER, "POST", f"query|{self.script.gToken}|pose|{action},{nonce},{target},{encoded}"
+        )
 
 
 class BridgeScripts(unittest.IsolatedAsyncioTestCase):
@@ -254,7 +265,7 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sim.messages, [])
                 await sim.probe()
                 self.assertEqual(len(sim.messages), 1)
-                self.assertIn("1.45|", sim.messages[0])
+                self.assertIn("1.47|", sim.messages[0])
                 await sim.probe()
                 self.assertEqual(len(sim.messages), 1, "duplicate probes must be throttled")
 
@@ -505,11 +516,13 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         await sim.grant()
         await sim.probe()
         first = lummao.Key("00000000-0000-0000-0000-0000000000a1")
-        await sim.ask(first, texts=("Puis-je ?", "Oui", "Non", "/2525 stop", "Arrêter", "Pose arrêtée."))
+        await sim.ask(first, texts=(
+            "Puis-je ?", "Oui", "Oui, toujours", "Non", "/2525 stop", "Gardé : /2525 stop", "Arrêter", "Pose arrêtée.",
+        ))
         self.assertEqual(sim.responses[-1][1], 200)
         # a standard dialog to the resident, in the poser's language, and
         # nothing said to any other viewer
-        self.assertEqual(sim.dialogs, [(OTHER, "Puis-je ?", ["Oui", "Non"], POSE_DIALOG)])
+        self.assertEqual(sim.dialogs, [(OTHER, "Puis-je ?", ["Oui", "Oui, toujours", "Non"], POSE_DIALOG)])
         self.assertEqual(sim.broadcasts, [])
         self.assertTrue(sim.listening(POSE_DIALOG))
         self.assertFalse(sim.listening(STOP_CHANNEL), "no stop listener before anyone accepts")
@@ -522,8 +535,9 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sim.messages[-1], f"<auroraPose>{first}|accept|{OTHER}</auroraPose>")
         # how to stop, with a Stop button for when chat is out of range
         self.assertEqual(sim.dialogs[-1], (OTHER, "/2525 stop", ["Arrêter"], POSE_DIALOG))
-        # and the same in an IM, which stays in their history
-        self.assertEqual(sim.ims, [(OTHER, "/2525 stop")])
+        # and the same in an IM, which stays in their history: it names the
+        # poser, as viewers write only the object's name there
+        self.assertEqual(sim.ims, [(OTHER, "Jane Doe\n/2525 stop")])
         self.assertTrue(sim.listening(STOP_CHANNEL))
         await sim.event("listen", STOP_CHANNEL, "", SEAT, "stop")
         self.assertNotIn("withdraw", sim.messages[-1])
@@ -563,6 +577,56 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         await sim.event("http_request", OTHER, "POST", f"query|{sim.script.gToken}|pose|ask,{fifth},{OTHER},YQ==")
         self.assertEqual(sim.responses[-1][1], 400)
         await sim.ask(fifth, target=OWNER)
+        self.assertEqual(sim.responses[-1][1], 400)
+
+    async def test_yes_always_is_reported_and_held_again_at_the_next_meeting(self):
+        sim = Simulator("query.lsl")
+        await sim.start()
+        await sim.grant()
+        await sim.probe()
+        first = lummao.Key("00000000-0000-0000-0000-0000000000b1")
+        await sim.ask(first)
+        self.assertEqual(sim.dialogs[-1], (OTHER, "May I pose you?", ["Yes", "Yes, always", "No"], POSE_DIALOG))
+        await sim.event("listen", POSE_DIALOG, "", OTHER, "Yes, always")
+        self.assertEqual(sim.messages[-1], f"<auroraPose>{first}|always|{OTHER}</auroraPose>")
+        # its own words on how to stop, in the dialog and in the IM
+        self.assertEqual(sim.dialogs[-1], (OTHER, "Kept: /2525 stop.", ["Stop"], POSE_DIALOG))
+        self.assertEqual(sim.ims, [(OTHER, "Jane Doe\nKept: /2525 stop.")])
+        # the script forgets everyone in another region, the viewer does not
+        await sim.event("changed", REGION)
+        self.assertFalse(sim.listening(STOP_CHANNEL))
+        await sim.grant()
+        second = lummao.Key("00000000-0000-0000-0000-0000000000b2")
+        shown = len(sim.dialogs)
+        await sim.hold(second)
+        self.assertEqual(sim.responses[-1][1], 200)
+        self.assertEqual(len(sim.dialogs), shown, "held without a word")
+        self.assertTrue(sim.listening(STOP_CHANNEL))
+        # in use: they are told, with a Stop button; still one consent
+        await sim.hold(second, "I am using your permission: /2525 stop.")
+        self.assertEqual(sim.dialogs[-1], (OTHER, "I am using your permission: /2525 stop.", ["Stop"], POSE_DIALOG))
+        self.assertEqual(len(sim.script.gGranted), 2)
+        # who may pose them? our viewer is told of the question, and answers
+        # with a notice; the consent stays
+        count = len(sim.messages)
+        await sim.event("listen", STOP_CHANNEL, "", SEAT, "who")
+        await sim.event("listen", POSE_DIALOG, "", OTHER, "who")
+        self.assertEqual(len(sim.messages), count, "only from someone whose consent it holds, in chat")
+        await sim.event("listen", STOP_CHANNEL, "", OTHER, " Who ")
+        self.assertEqual(sim.messages[-1], f"<auroraPose>{second}|who|{OTHER}</auroraPose>")
+        self.assertEqual(len(sim.script.gGranted), 2)
+        await sim.event("listen", STOP_CHANNEL, "", OTHER, "stop")
+        self.assertEqual(sim.messages[-1], f"<auroraPose>{second}|withdraw|{OTHER}</auroraPose>")
+        self.assertEqual(sim.broadcasts[-1], (OTHER, 0, "Stopped."))
+        self.assertFalse(sim.listening(STOP_CHANNEL) or sim.listening(POSE_DIALOG), "nobody left to hear")
+        # the Stop button of a notice ends it too
+        await sim.hold(second, "I am using your permission.")
+        await sim.event("listen", POSE_DIALOG, "", OTHER, "Stop")
+        self.assertEqual(sim.messages[-1], f"<auroraPose>{second}|withdraw|{OTHER}</auroraPose>")
+        # malformed: a missing text, our own avatar
+        await sim.pose("hold", second, OTHER, ("", "Stop"))
+        self.assertEqual(sim.responses[-1][1], 400)
+        await sim.hold(second, target=OWNER)
         self.assertEqual(sim.responses[-1][1], 400)
 
     async def test_revoking_pairing_suppresses_the_final_motor_report(self):

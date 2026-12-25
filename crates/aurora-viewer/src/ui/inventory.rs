@@ -68,6 +68,7 @@ pub struct WearCopyGroup {
 }
 mod aurora;
 pub use aurora::marquee::demo_input as marquee_demo_input;
+pub(crate) use aurora::rows::short_date;
 mod bulk_permissions;
 pub(crate) mod category;
 pub use bulk_permissions::demo_menu as bulk_permissions_demo;

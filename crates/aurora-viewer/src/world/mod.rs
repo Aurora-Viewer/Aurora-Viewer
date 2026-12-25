@@ -982,6 +982,8 @@ pub struct World {
     /// The residents whose particles a local filter hides (`partial_blocks`).
     pub particle_owners: partial_blocks::ParticleOwners,
     pub poser_consent: poser_consent::State,
+    /// Who may pose us.
+    pub poser_given: poser_consent::given::Given,
     pub portals: portals::State,
     /// Firestorm LSL bridge messages kept out of nearby chat.
     pub lsl_bridge: lslbridge::LslBridge,
@@ -1489,6 +1491,7 @@ impl World {
             mutes: mutes::MuteList::default(),
             particle_owners: Default::default(),
             poser_consent: poser_consent::State::default(),
+            poser_given: poser_consent::given::Given::default(),
             portals: portals::State::default(),
             lsl_bridge: lslbridge::LslBridge::default(),
             rlva: rlva::Rlva::default(),
@@ -3826,6 +3829,11 @@ impl World {
     fn apply_event(&mut self, ev: NetEvent) -> Option<NetEvent> {
         self.events_this_frame += 1;
         let mut ev = self.hold_for_parked(ev)?;
+        if matches!(ev, NetEvent::ScriptDialog { .. } | NetEvent::Chat(_)) {
+            let mut given = std::mem::take(&mut self.poser_given);
+            given.heard(self, &ev, Instant::now());
+            self.poser_given = given;
+        }
         if self.anti_spam_event(&mut ev) {
             return None;
         }
