@@ -15,6 +15,7 @@
 //   [Firestorm] newview/fslslbridge.cpp
 //     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Tozh Taurog (TT, the original LSL bridge)
 //   [Firestorm] newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
