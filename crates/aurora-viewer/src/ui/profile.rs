@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llavataractions.cpp, newview/llavataractions.h,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llavataractions.cpp, newview/llavataractions.h,
 //   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
 //   llmessage/llcachename.cpp, llmessage/llcachename.h, llui/llfloater.cpp,
 //   llui/llfloater.h, newview/llfloaterprofile.cpp,
@@ -16,14 +16,15 @@
 //     originally LGPL 2.1 only
 //     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
 //     PanteraPolnocy (FS:PP, contact sets in profiles)
-//   newview/skins/default/xui/en/panel_profile_pick.xml,
-//   newview/skins/default/xui/en/panel_profile_classified.xml
+//   [Firestorm] newview/skins/default/xui/en/notifications.xml,
+//   newview/skins/default/xui/en/panel_profile_classified.xml,
+//   newview/skins/default/xui/en/panel_profile_pick.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/rlvhandler.cpp
+//   [Firestorm] newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -61,7 +62,7 @@ use crate::world::World;
 use crate::world::names::NameScope;
 use crate::world::profiles::{self, Online};
 use aurora_llsd::{Llsd, llsd_map};
-use aurora_net::profile::location_text;
+use aurora_net::profile::{MINIMUM_PRICE_FOR_LISTING, location_text};
 use aurora_net::{AvatarProfile, NetCommand, PickInfo};
 use egui::{Color32, RichText, Vec2};
 use glam::DVec3;
@@ -216,11 +217,23 @@ struct ClassifiedEdit {
 }
 
 /// A new classified waiting for the price to pay (LLPublishClassifiedFloater).
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Publish {
     price: String,
     /// MinClassifiedPrice / ClassifiedInsufficientFunds, shown in the strip.
     error: Option<String>,
+}
+
+/// The smallest fee is proposed once, when the price is asked (setPrice of
+/// getPriceForListing): written again into a field just emptied, it would
+/// join the digits typed next, and more would be paid than meant.
+impl Default for Publish {
+    fn default() -> Self {
+        Self {
+            price: MINIMUM_PRICE_FOR_LISTING.to_string(),
+            error: None,
+        }
+    }
 }
 
 struct Window {
@@ -549,10 +562,11 @@ impl Window {
 enum PictureSlot {
     SecondLife,
     FirstLife,
-    /// The snapshot of our pick or classified being edited (in the window
-    /// of this id).
+    /// The snapshot of our pick being edited (in the window of this id).
     Pick(Uuid),
-    Classified(Uuid),
+    /// The snapshot of a classified: its window, then the classified (nil
+    /// for a new one).
+    Classified(Uuid, Uuid),
 }
 
 struct PhotoPreview {
@@ -612,7 +626,7 @@ impl ProfileUi {
             let asset = world.profiles.get(&window.id).map_or(Uuid::nil(), |profile| match photo.slot {
                 PictureSlot::FirstLife => profile.fl_image,
                 PictureSlot::SecondLife => profile.sl_image,
-                PictureSlot::Pick(_) | PictureSlot::Classified(_) => photo.asset,
+                PictureSlot::Pick(_) | PictureSlot::Classified(..) => photo.asset,
             });
             if asset.is_nil() {
                 window.photo = None;
@@ -1043,10 +1057,17 @@ impl ProfileUi {
             let title = match slot {
                 PictureSlot::SecondLife => aurora_i18n::tr!("ui-profile-profile-picture"),
                 PictureSlot::FirstLife => aurora_i18n::tr!("ui-profile-rl-picture"),
-                PictureSlot::Pick(_) | PictureSlot::Classified(_) => aurora_i18n::tr!("ui-profile-aurora-snapshot"),
+                PictureSlot::Pick(_) | PictureSlot::Classified(..) => aurora_i18n::tr!("ui-profile-aurora-snapshot"),
             };
             self.picker.open(title, current);
             self.picker_slot = Some(slot);
+        }
+        // the picker closes with the edit it was opened from: left open, its
+        // next choice would go to the classified edited after it
+        if let Some(PictureSlot::Classified(window, id)) = self.picker_slot
+            && classified_edited(&mut self.windows, window, id).is_none()
+        {
+            self.picker.open = false;
         }
         if let Some(asset) = self.picker.show_live(ctx, p, world, images) {
             // a snapshot goes into the edit, saved with it
@@ -1056,13 +1077,8 @@ impl ProfileUi {
                         e.snapshot = asset;
                     }
                 }
-                Some(PictureSlot::Classified(id)) => {
-                    if let Some((e, _)) = self
-                        .windows
-                        .iter_mut()
-                        .find(|w| w.id == id)
-                        .and_then(|w| w.classified_edit.as_mut())
-                    {
+                Some(PictureSlot::Classified(window, id)) => {
+                    if let Some(e) = classified_edited(&mut self.windows, window, id) {
                         e.snapshot = asset;
                     }
                 }
@@ -1138,7 +1154,7 @@ fn photo_window(
     let caption = match photo.slot {
         PictureSlot::FirstLife => aurora_i18n::tr!("ui-profile-rl-picture"),
         PictureSlot::SecondLife => aurora_i18n::tr!("ui-profile-profile-picture"),
-        PictureSlot::Pick(_) | PictureSlot::Classified(_) => aurora_i18n::tr!("ui-profile-aurora-snapshot"),
+        PictureSlot::Pick(_) | PictureSlot::Classified(..) => aurora_i18n::tr!("ui-profile-aurora-snapshot"),
     };
     let id = format!("profile-photo-{}", window.id);
     let size = Vec2::new(460.0, 520.0);
@@ -1280,6 +1296,12 @@ fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
         classifieds::save_edit(w, actions);
     }
     true
+}
+
+/// The classified `id` while it is edited in the window of `window`.
+fn classified_edited(windows: &mut [Window], window: Uuid, id: Uuid) -> Option<&mut ClassifiedEdit> {
+    let w = windows.iter_mut().find(|w| w.id == window)?;
+    w.classified_edit.as_mut().map(|(e, _)| e).filter(|e| e.id == id)
 }
 
 /// The classified sent for an edit (LLPanelProfileClassified::sendUpdate): a
@@ -2683,7 +2705,7 @@ fn classified_detail(
     .on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo"))
     .clicked()
     {
-        w.open_photo(PictureSlot::Classified(w.id), info.snapshot);
+        w.open_photo(PictureSlot::Classified(w.id, info.id), info.snapshot);
     }
     ui.label(RichText::new(&info.name).size(14.0).strong().color(p.ink));
     let row = |ui: &mut egui::Ui, label: &str, value: &str| {
@@ -3150,7 +3172,7 @@ mod tests {
             assert_eq!(photo.asset, snapshot);
             assert!(matches!(
                 (is_pick, photo.slot),
-                (true, PictureSlot::Pick(_)) | (false, PictureSlot::Classified(_))
+                (true, PictureSlot::Pick(_)) | (false, PictureSlot::Classified(..))
             ));
             assert!(actions.is_empty(), "viewing a photo sends no command");
         }

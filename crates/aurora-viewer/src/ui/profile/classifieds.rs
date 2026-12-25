@@ -30,7 +30,7 @@
 
 use super::{ByteLimited, ClassifiedEdit, PictureSlot, ProfileAction, Publish, TabCtx, Window, classified_of, fit_utf8, new_pick};
 use crate::theme::Palette;
-use crate::ui::widgets::{self, Floater, flat_button};
+use crate::ui::widgets::{self, flat_button};
 use crate::world::World;
 use aurora_net::profile::{MINIMUM_PRICE_FOR_LISTING, classified_flags, location_text};
 use aurora_net::{ClassifiedInfo, NetCommand};
@@ -226,14 +226,19 @@ pub(super) fn drop_edit(w: &mut Window) {
 }
 
 /// "New…" (LLPanelProfileClassifieds::onClickNewBtn), greyed at 100
-/// classifieds and under @showloc (canAddNewClassified, updateButtons).
+/// classifieds and under @showloc (canAddNewClassified, updateButtons), and
+/// until the list is there to be counted (processProperties).
 pub(super) fn new_button(ui: &mut egui::Ui, world: &World, w: &mut Window) {
-    let count = world.profiles.classified_lists.get(&w.id).map_or(0, Vec::len);
+    let room = world
+        .profiles
+        .classified_lists
+        .get(&w.id)
+        .is_some_and(|l| l.len() < MAX_CLASSIFIEDS);
     let hidden_place = world.rlva.has("showloc");
     let busy = unpublished(w) || other_edit(w, Uuid::nil());
     let button = ui
         .add_enabled(
-            !hidden_place && !busy && count < MAX_CLASSIFIEDS,
+            !hidden_place && !busy && room,
             egui::Button::new(aurora_i18n::tr!("ui-profile-new-2")),
         )
         .on_hover_text(aurora_i18n::tr!("ui-profile-new-classified-help"));
@@ -383,7 +388,7 @@ fn fields(
     .on_hover_text(aurora_i18n::tr!("ui-profile-click-change-image"))
     .clicked()
     {
-        *pick_picture = Some((PictureSlot::Classified(window), e.snapshot));
+        *pick_picture = Some((PictureSlot::Classified(window, e.id), e.snapshot));
     }
     let head = |ui: &mut egui::Ui, text: &str| {
         ui.label(RichText::new(text).size(12.0).strong().color(p.ink));
@@ -496,29 +501,19 @@ pub(super) fn price_dialog(ctx: &egui::Context, p: &Palette, w: &mut Window, act
     let Some(publish) = &mut w.publish else {
         return;
     };
-    if publish.price.is_empty() && publish.error.is_none() {
-        publish.price = MINIMUM_PRICE_FOR_LISTING.to_string();
-    }
-    let mut open = true;
     let (mut confirmed, mut cancelled) = (false, false);
-    let size = Vec2::new(320.0, 200.0);
-    let id = format!("profile-publish-classified-{}", w.id);
-    Floater::new(
-        &id,
-        aurora_i18n::tr!("ui-profile-publish-classified-title"),
-        ctx.content_rect().center() - size * 0.5,
-        size,
-    )
-    .fixed()
-    .show(ctx, p, &mut open, |ui| {
-        ui.add(
-            egui::Label::new(
-                RichText::new(aurora_i18n::tr!("ui-profile-publish-classified-text"))
-                    .size(12.5)
-                    .color(p.ink),
-            )
-            .wrap(),
+    let id = egui::Id::unique(("profile-publish-classified", w.id));
+    // over the profile, whose form waits for the answer: a window could be
+    // lost behind it
+    let modal = widgets::Modal::new(id).show(ctx, |ui| {
+        ui.set_width(300.0);
+        ui.label(
+            RichText::new(aurora_i18n::tr!("ui-profile-publish-classified-title"))
+                .size(17.0)
+                .color(p.ink),
         );
+        ui.add_space(8.0);
+        widgets::dialog_text(ui, aurora_i18n::tr!("ui-profile-publish-classified-text"));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(
@@ -537,7 +532,7 @@ pub(super) fn price_dialog(ctx: &egui::Context, p: &Palette, w: &mut Window, act
         if let Some(e) = &publish.error {
             ui.add(egui::Label::new(RichText::new(e).size(12.0).color(p.danger)).wrap());
         }
-        ui.add_space(4.0);
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 cancelled = flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();
@@ -557,7 +552,7 @@ pub(super) fn price_dialog(ctx: &egui::Context, p: &Palette, w: &mut Window, act
             // (the closing question was about it)
             w.confirm_close = false;
         }
-    } else if cancelled || !open {
+    } else if cancelled || modal.should_close() {
         w.publish = None;
     }
 }

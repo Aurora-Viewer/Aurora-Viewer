@@ -1347,3 +1347,97 @@ fn closing_over_an_unpublished_classic_classified_says_it_is_lost() {
     assert!(classified_click(&mut f, ok).is_empty());
     assert!(f.profiles.windows.is_empty(), "nothing else is unsaved");
 }
+
+/// A price field emptied stays empty: its 50 written back would join the
+/// digits typed next, and the fee is not given back.
+#[test]
+fn the_price_of_a_new_classified_is_the_one_typed() {
+    use aurora_net::NetCommand;
+    use egui::{Event, Key};
+    let key = |key| {
+        [true, false].map(|pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        })
+    };
+    let publish = aurora_i18n::tr!("ui-profile-aurora-publish-button");
+    let (mut f, _) = classic_classifieds();
+    classified_click(&mut f, aurora_i18n::tr!("ui-profile-new-2"));
+    classified_click(&mut f, aurora_i18n::tr!("ui-profile-aurora-publish-ellipsis"));
+    let price = |f: &PhotoFixture| f.profiles.windows[0].publish.as_ref().expect("the price asked").price.clone();
+    assert_eq!(price(&f), "50");
+    // the field has the focus, its text selected (`widgets::modal_keys`)
+    classified_frame(&mut f);
+    classified_commands(&mut f, vec![key(Key::Backspace).to_vec()]);
+    classified_frame(&mut f);
+    assert_eq!(price(&f), "");
+    assert!(classified_click(&mut f, publish).is_empty(), "no price, nothing paid");
+    assert!(f.profiles.windows[0].publish.as_ref().is_some_and(|p| p.error.is_some()));
+    // (the click took the focus)
+    let out = classified_frame(&mut f);
+    let label = text_at(&out, aurora_i18n::tr!("ui-inventory-properties-price-l")).expect("the price's label");
+    classified_commands(&mut f, click_at(Pos2::new(label.right() + 30.0, label.center().y)));
+    for digit in ["1", "2", "0"] {
+        classified_commands(&mut f, vec![vec![Event::Text(digit.into())]]);
+    }
+    assert_eq!(price(&f), "120");
+    let sent = classified_click(&mut f, publish);
+    assert!(matches!(&sent[..], [NetCommand::ClassifiedUpdate(c)] if c.price == 120), "{sent:?}");
+
+    // the strip of the Aurora window
+    let (mut f, _) = classic_classifieds();
+    f.classic = false;
+    let w = &mut f.profiles.windows[0];
+    w.classified_edit = Some((Default::default(), Default::default()));
+    w.classified_sel = Some(Uuid::nil());
+    w.publish = Some(super::super::Publish {
+        price: String::new(),
+        error: None,
+    });
+    let out = classified_frame(&mut f);
+    assert!(text_at(&out, publish).is_some(), "the strip is shown");
+    assert_eq!(price(&f), "");
+}
+
+/// The picture picker closes with the edit it was opened from: its next
+/// choice would go to the classified edited after it.
+#[test]
+fn the_picture_picker_leaves_with_its_classified() {
+    use super::super::PictureSlot;
+    let (mut f, id) = classic_classifieds();
+    let window = f.id;
+    classified_click(&mut f, aurora_i18n::tr!("common-edit"));
+    let open = |f: &mut PhotoFixture, id| {
+        f.profiles.picker.open("Snapshot", Uuid::nil());
+        f.profiles.picker_slot = Some(PictureSlot::Classified(window, id));
+        classified_frame(f);
+        f.profiles.picker.open
+    };
+    assert!(open(&mut f, id), "it stays with the edit");
+    assert!(!open(&mut f, Uuid::from_u128(8102)), "another classified is edited");
+    assert!(open(&mut f, id));
+    f.profiles.windows[0].classified_edit = None;
+    classified_frame(&mut f);
+    assert!(!f.profiles.picker.open, "the edit ended");
+}
+
+/// The 100 classifieds are counted before one more is written.
+#[test]
+fn new_waits_for_the_list_of_classifieds() {
+    let new = aurora_i18n::tr!("ui-profile-new-2");
+    let (mut f, id) = classic_classifieds();
+    let editing = |f: &mut PhotoFixture, list: Option<Vec<(Uuid, String)>>| {
+        match list {
+            Some(list) => f.world.profiles.classified_lists.insert(f.id, list),
+            None => f.world.profiles.classified_lists.remove(&f.id),
+        };
+        classified_click(f, new);
+        f.profiles.windows[0].classified_edit.is_some()
+    };
+    assert!(!editing(&mut f, None), "not received yet");
+    assert!(!editing(&mut f, Some(vec![(id, "Workshop".into()); 100])), "100 already");
+    assert!(editing(&mut f, Some(Vec::new())), "none yet");
+}

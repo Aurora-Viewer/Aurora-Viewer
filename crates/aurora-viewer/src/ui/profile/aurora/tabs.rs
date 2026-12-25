@@ -1,13 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llpanelprofileclassifieds.cpp,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llpanelprofileclassifieds.cpp,
 //   newview/llpanelprofileclassifieds.h, newview/llpanelprofilepicks.cpp,
 //   newview/llpanelprofilepicks.h, newview/llslurl.cpp, newview/llslurl.h
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/floater_publish_classified.xml,
+//   [Firestorm] newview/skins/default/xui/en/floater_publish_classified.xml,
+//   newview/skins/default/xui/en/panel_profile_classified.xml,
 //   newview/skins/default/xui/en/panel_profile_firstlife.xml,
-//   newview/skins/default/xui/en/panel_profile_notes.xml
+//   newview/skins/default/xui/en/panel_profile_notes.xml,
+//   newview/skins/default/xui/en/panel_profile_pick.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -862,9 +864,6 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
 /// Some(true) on Publish, Some(false) on Cancel.
 fn publish_strip(ui: &mut egui::Ui, p: &Palette, publish: &mut Publish, name: &str) -> Option<bool> {
     let mut answer = None;
-    if publish.price.is_empty() {
-        publish.price = MINIMUM_PRICE_FOR_LISTING.to_string();
-    }
     strip(ui, p, p.amber, |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -1232,7 +1231,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
         )
         .clicked()
         {
-            *env.pick_picture = Some((PictureSlot::Classified(window), e.snapshot));
+            *env.pick_picture = Some((PictureSlot::Classified(window, e.id), e.snapshot));
         }
     };
     let texts = |ui: &mut egui::Ui, e: &mut ClassifiedEdit| {
@@ -1440,8 +1439,8 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
         // LLPanelProfileClassified::onSaveClick: the balance first
         if let Some(error) = funds_error(balance) {
             w.publish = Some(Publish {
-                price: MINIMUM_PRICE_FOR_LISTING.to_string(),
                 error: Some(error.to_owned()),
+                ..Default::default()
             });
         } else {
             w.publish.get_or_insert_with(Publish::default);
