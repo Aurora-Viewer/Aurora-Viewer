@@ -369,7 +369,7 @@ impl TeleportMomentUi {
             if (0.0..1.0).contains(&t) {
                 out.push(super::gift_moment::WorldLight {
                     around: Some(who),
-                    strength: (t * std::f32::consts::PI).sin().powf(1.5) * 0.8,
+                    strength: super::moment::swell(t).powf(1.5) * 0.8,
                     colour: linear([0.70, 0.78, 1.0]),
                 });
             }
@@ -378,7 +378,7 @@ impl TeleportMomentUi {
             let t = ((self.now - at) / COME) as f32;
             if (0.0..1.0).contains(&t) {
                 // it gathers quickly and goes slowly
-                let strength = (t.powf(0.6) * std::f32::consts::PI).sin().powf(1.5) * 0.8 * COME_LIGHT;
+                let strength = super::moment::swell(t.powf(0.6)).powf(1.5) * 0.8 * COME_LIGHT;
                 out.push(super::gift_moment::WorldLight {
                     around: Some(who),
                     strength,

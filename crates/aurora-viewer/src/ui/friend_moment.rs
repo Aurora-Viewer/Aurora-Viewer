@@ -216,7 +216,7 @@ impl FriendMomentUi {
             if (0.0..1.0).contains(&t) {
                 out.push(super::gift_moment::WorldLight {
                     around: Some(who),
-                    strength: (t * std::f32::consts::PI).sin().powf(1.5) * 0.8,
+                    strength: super::moment::swell(t).powf(1.5) * 0.8,
                     colour,
                 });
             }
@@ -859,7 +859,7 @@ impl FriendMomentUi {
         };
         if !still {
             burst(above, icons, age - BADGE_AT, pos2(line.x, pic.center().y), tones());
-            let lit = (progress(self.now, bond.since + BADGE_AT, 0.9) * std::f32::consts::PI).sin();
+            let lit = super::moment::swell(progress(self.now, bond.since + BADGE_AT, 0.9));
             hair(over, line, HALF_LINE.min(screen.width() * 0.42), p.ink.gamma_multiply(lit));
         }
         self.face(above, p, icons, env, bond.with.from, pic);
@@ -975,7 +975,7 @@ fn rising(painter: &egui::Painter, icons: &Icons, age: f64, line: Pos2, tones: [
                 -8.0 - t * (110.0 + 60.0 * chance(i, 0.7)),
             );
         let size = 11.0 + 7.0 * chance(i, 0.5);
-        let alpha = (t * std::f32::consts::PI).sin().powf(0.8) * 0.85;
+        let alpha = super::moment::swell(t).powf(0.8) * 0.85;
         painter.image(
             heart.id(),
             Rect::from_center_size(at, Vec2::splat(size)),

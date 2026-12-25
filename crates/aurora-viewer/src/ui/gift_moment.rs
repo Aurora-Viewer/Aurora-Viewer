@@ -346,7 +346,7 @@ impl GiftMomentUi {
             if (0.0..1.0).contains(&t) {
                 out.push(WorldLight {
                     around: Some(giver),
-                    strength: (t * std::f32::consts::PI).sin().powf(1.5) * 0.8,
+                    strength: super::moment::swell(t).powf(1.5) * 0.8,
                     colour,
                 });
             }

@@ -809,6 +809,13 @@ pub(crate) fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// Up from nothing and back to nothing, from 0 to 1. Never under zero: the
+/// sine of an `f32`'s pi is, by a hair, which is no opacity, and has no
+/// power.
+pub(crate) fn swell(t: f32) -> f32 {
+    (t * std::f32::consts::PI).sin().max(0.0)
+}
+
 pub(crate) fn ease_in_out(t: f32) -> f32 {
     if t < 0.5 {
         4.0 * t * t * t
@@ -835,6 +842,15 @@ mod tests {
         assert!(turns.hides(3, true));
         // lifted
         assert!(!turns.hides(0, true) && !turns.hides(0, false));
+    }
+
+    #[test]
+    fn a_swell_ends_at_nothing_not_under_it() {
+        assert!(std::f32::consts::PI.sin() < 0.0);
+        assert_eq!((swell(0.0), swell(1.0)), (0.0, 0.0));
+        assert_eq!((swell(1.0).powf(1.5), swell(0.5)), (0.0, 1.0));
+        let last = 1.0_f32.next_down();
+        assert!(swell(last) >= 0.0 && swell(last).powf(0.8).is_finite());
     }
 
     #[test]
