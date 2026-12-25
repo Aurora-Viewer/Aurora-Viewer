@@ -1729,34 +1729,55 @@ pub fn recent_emojis() -> String {
     }
 }
 
-/// AURORA_DEMO_CONV=bubbles[:busy|:group|:local|:legacy]: the
+/// AURORA_DEMO_CONV=bubbles[:legacy][:busy|:group|:local]: the
 /// Conversations window as a messenger (ui/chat/bubbles.rs). Without a
 /// suffix the conversation with an online friend, over two days; `busy` the
 /// one with a resident nearby in do not disturb, after their automatic
-/// response; `group` the demo group chat; `local` the nearby chat; `legacy`
-/// the friend's conversation in the legacy lines (`ChatStyle::Legacy`).
+/// response; `group` the demo group chat; `local` the nearby chat. `legacy`
+/// shows the same in the legacy lines (`ChatStyle::Legacy`,
+/// `bubbles_legacy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bubbles {
     Friend,
     Busy,
     Group,
     Local,
-    Legacy,
 }
 
 pub fn bubbles_scenario() -> Option<Bubbles> {
     if let Some(scene) = aurora_scenario() {
         return Some(scene.view);
     }
-    let v = std::env::var("AURORA_DEMO_CONV").ok()?;
-    Some(match v.strip_prefix("bubbles")? {
-        "" => Bubbles::Friend,
-        ":busy" => Bubbles::Busy,
-        ":group" => Bubbles::Group,
-        ":local" => Bubbles::Local,
-        ":legacy" => Bubbles::Legacy,
-        _ => return None,
-    })
+    parse_bubbles(&std::env::var("AURORA_DEMO_CONV").ok()?).map(|(view, _)| view)
+}
+
+/// `AURORA_DEMO_CONV=bubbles:legacy…`: the window of tabs with its legacy
+/// lines.
+pub fn bubbles_legacy() -> bool {
+    std::env::var("AURORA_DEMO_CONV")
+        .ok()
+        .and_then(|v| parse_bubbles(&v))
+        .is_some_and(|(_, legacy)| legacy)
+}
+
+/// The conversation of `bubbles[:…]`, and whether its lines are the legacy
+/// ones.
+fn parse_bubbles(v: &str) -> Option<(Bubbles, bool)> {
+    let mut flags = v.split(':');
+    if flags.next()? != "bubbles" {
+        return None;
+    }
+    let (mut view, mut legacy) = (Bubbles::Friend, false);
+    for flag in flags {
+        match flag {
+            "busy" => view = Bubbles::Busy,
+            "group" => view = Bubbles::Group,
+            "local" => view = Bubbles::Local,
+            "legacy" => legacy = true,
+            _ => return None,
+        }
+    }
+    Some((view, legacy))
 }
 
 /// `AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out` (with `AURORA_DEMO_CONV=aurora…` or
@@ -1786,7 +1807,7 @@ pub fn popout_scenario() -> Option<Popout> {
 /// The conversation of the scenario shown in the window.
 pub fn bubbles_conversation(view: Bubbles) -> Option<Uuid> {
     match view {
-        Bubbles::Friend | Bubbles::Legacy => Some(DEMO_FRIEND),
+        Bubbles::Friend => Some(DEMO_FRIEND),
         Bubbles::Busy => Some(DEMO_NOVA),
         Bubbles::Group => Some(DEMO_GROUP1),
         Bubbles::Local => None,
@@ -2066,7 +2087,7 @@ pub fn bubbles_lines(world: &mut crate::world::World, view: Bubbles) {
         private_history: false,
     };
     match view {
-        Bubbles::Friend | Bubbles::Legacy => {
+        Bubbles::Friend => {
             let friend = DEMO_FRIEND;
             let name = "Nova Example";
             // AURORA_DEMO_CONV_EMOJI=1: messages of emoji alone, drawn large
@@ -12374,5 +12395,25 @@ mod job_hold_tests {
         assert_eq!(super::parse_job_hold("300:5.5"), Some((300, Duration::from_millis(5500))));
         assert_eq!(super::parse_job_hold("x:5"), None);
         assert_eq!(super::parse_job_hold("300:-1"), None);
+    }
+}
+
+#[cfg(test)]
+mod bubbles_tests {
+    use super::{Bubbles, parse_bubbles};
+
+    #[test]
+    fn each_scene_of_the_window_of_tabs_has_both_looks() {
+        for (flag, view) in [
+            ("", Bubbles::Friend),
+            (":busy", Bubbles::Busy),
+            (":group", Bubbles::Group),
+            (":local", Bubbles::Local),
+        ] {
+            assert_eq!(parse_bubbles(&format!("bubbles{flag}")), Some((view, false)));
+            assert_eq!(parse_bubbles(&format!("bubbles:legacy{flag}")), Some((view, true)));
+        }
+        assert_eq!(parse_bubbles("bubbles:unknown"), None);
+        assert_eq!(parse_bubbles("aurora:group"), None);
     }
 }

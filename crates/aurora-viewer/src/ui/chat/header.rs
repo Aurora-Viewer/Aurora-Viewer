@@ -1,12 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaterim.cpp, newview/fsfloaterim.h
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsfloaterim.cpp, newview/fsfloaterim.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/floater_fs_im_session.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -361,10 +364,12 @@ fn call_tool(ui: &mut egui::Ui, p: &Palette, icons: &crate::ui::icons::Icons, wo
     }
 }
 
-/// The other actions of the conversation: what Firestorm's IM toolbar has
-/// and Aurora does not do yet stays in it, greyed. The teleport rows repeat
-/// the workspace head's buttons (`head.rs`), and keep the request within
-/// reach when a narrow head drops its button.
+/// The other actions of the conversation, the same in the four styles:
+/// those of Firestorm's IM toolbar that have no button of their own here
+/// (floater_fs_im_session.xml: add_participant_btn, add_friend_btn,
+/// share_btn, pay_btn). The teleport rows are the workspace's: they repeat
+/// its head's buttons (`head.rs`), and keep the request within reach when a
+/// narrow head drops its button; the older head always has both.
 pub(super) fn more_menu(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -396,8 +401,7 @@ pub(super) fn more_items(
     {
         match selected {
             Some(other) if group => {
-                if workspace
-                    && super::head::can_add_people(world, &other)
+                if super::head::can_add_people(world, &other)
                     && menu::item(ui, p, super::head::ADD_PEOPLE_ICON, aurora_i18n::tr!("ui-call-add-people"))
                 {
                     actions.push(ConvAction::PickPeople(other));
@@ -423,21 +427,16 @@ pub(super) fn more_items(
                 {
                     crate::ui::context::request(ui.ctx(), CtxAction::RequestTeleport(other));
                 }
-                if workspace && menu::item(ui, p, super::head::ADD_PEOPLE_ICON, aurora_i18n::tr!("ui-call-add-people")) {
+                if menu::item(ui, p, super::head::ADD_PEOPLE_ICON, aurora_i18n::tr!("ui-call-add-people")) {
                     actions.push(ConvAction::PickPeople(other));
                 }
-                if !workspace {
-                    menu::todo(ui, p, "user-plus", aurora_i18n::tr!("ui-chat-add-friend-coming-soon"));
-                    menu::todo(ui, p, "gift-filled", aurora_i18n::tr!("ui-chat-give-object-coming-soon"));
-                } else {
-                    // the friendship offer of the residents' menus, and the
-                    // inventory to drag what to give onto the conversation
-                    if !world.social.is_friend(&other) && menu::item(ui, p, "user-plus", aurora_i18n::tr!("common-become-friends")) {
-                        crate::ui::context::request(ui.ctx(), CtxAction::AddFriend(other));
-                    }
-                    if menu::item(ui, p, "gift-filled", aurora_i18n::tr!("ui-chat-give-from-inventory")) {
-                        actions.push(ConvAction::OpenInventory);
-                    }
+                // the friendship offer of the residents' menus, and the
+                // inventory to drag what to give onto the conversation
+                if !world.social.is_friend(&other) && menu::item(ui, p, "user-plus", aurora_i18n::tr!("common-become-friends")) {
+                    crate::ui::context::request(ui.ctx(), CtxAction::AddFriend(other));
+                }
+                if menu::item(ui, p, "gift-filled", aurora_i18n::tr!("ui-chat-give-from-inventory")) {
+                    actions.push(ConvAction::OpenInventory);
                 }
                 if menu::item_if(
                     ui,

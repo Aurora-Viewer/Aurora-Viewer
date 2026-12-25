@@ -3144,6 +3144,282 @@ fn a_group_chat_snoozes_from_its_head_and_its_menu() {
     }
 }
 
+/// Open the "…" of the conversation shown: the workspace's button, or the
+/// one beside the older head's close button.
+fn more(h: &mut H, style: ChatStyle) {
+    if style.workspace() {
+        h.press(control_id("head-dots-filled"));
+    } else {
+        let close = h.shown(classic_id("x")).expect("the close button");
+        h.at(egui::pos2(close.left() - 12.0, close.center().y));
+    }
+}
+
+/// Add people, the friendship offer and the inventory to give from, in the
+/// "…" menu of every style: adding for a resident or a conference and never
+/// for a role group, the offer only to someone who is not a friend.
+#[test]
+fn the_more_menu_adds_people_befriends_and_gives_in_every_style() {
+    let (add, befriend, give) = (
+        aurora_i18n::tr!("ui-call-add-people"),
+        aurora_i18n::tr!("common-become-friends"),
+        aurora_i18n::tr!("ui-chat-give-from-inventory"),
+    );
+    for style in ALL {
+        let mut h = H::new(style);
+        h.open(Some(BOB));
+        more(&mut h, style);
+        h.press_text(add);
+        assert!(
+            has(&h.take(), |a| matches!(a, ConvAction::PickPeople(id) if *id == BOB)),
+            "{style:?}: add people to a resident's conversation"
+        );
+        more(&mut h, style);
+        h.press_text(give);
+        assert!(
+            has(&h.take(), |a| matches!(a, ConvAction::OpenInventory)),
+            "{style:?}: give from the inventory"
+        );
+        more(&mut h, style);
+        h.press_text(befriend);
+        assert!(
+            crate::ui::context::take_requests(&h.frames.ctx)
+                .iter()
+                .any(|a| matches!(a, crate::ui::context::CtxAction::AddFriend(id) if *id == BOB)),
+            "{style:?}: add friend"
+        );
+        // already a friend: no offer, the other rows stay
+        h.world.social.friends.push(crate::world::social::Friend {
+            id: BOB,
+            online: true,
+            rights_given: 1,
+            rights_has: 1,
+        });
+        h.settle();
+        more(&mut h, style);
+        assert!(h.painted(add) && h.painted(give), "{style:?}: a friend's menu");
+        assert!(!h.painted(befriend), "{style:?}: a friend is not offered friendship");
+        more(&mut h, style);
+
+        h.open(Some(MEETING));
+        more(&mut h, style);
+        assert!(
+            !h.painted(befriend) && !h.painted(give),
+            "{style:?}: a conference is nobody to befriend"
+        );
+        h.press_text(add);
+        assert!(
+            has(&h.take(), |a| matches!(a, ConvAction::PickPeople(id) if *id == MEETING)),
+            "{style:?}: add people to a conference"
+        );
+        h.open(Some(GROUP));
+        more(&mut h, style);
+        assert!(
+            h.painted(aurora_i18n::tr!("common-stop-receiving-this-group-s-chat")),
+            "{style:?}: the group's menu is open"
+        );
+        assert!(!h.painted(add), "{style:?}: a role group adds nobody");
+    }
+}
+
+/// A member of a group chat, right-clicked in the members' panel or in the
+/// older window's participants: the moderator options for a moderator, the
+/// ban with its power, neither for a plain member nor in a conference, and
+/// the same under RLVa's `@shownames` (these lists always name their people).
+#[test]
+fn a_group_chat_is_moderated_from_its_members_in_every_style() {
+    use crate::ui::context::{CtxAction, take_requests};
+    use aurora_net::groups::powers;
+    // named nowhere but in the list
+    const CAROL: Uuid = Uuid::from_u128(0xCA);
+    let (options, ban) = (
+        aurora_i18n::tr!("ui-chat-moderator-options"),
+        aurora_i18n::tr!("ui-chat-ban-member"),
+    );
+    let all = powers::MEMBER_EJECT | powers::ROLE_REMOVE_MEMBER | powers::GROUP_BAN_ACCESS;
+    for style in ALL {
+        for hidden_names in [false, true] {
+            let at = format!("{style:?}, @shownames {hidden_names}");
+            let new = |moderator: bool, powers: u64| {
+                let mut h = H::new(style);
+                h.world.agent_id = Uuid::from_u128(0x3E);
+                h.world.social.names.insert(CAROL, "Carol Doe".into());
+                let me = h.world.agent_id;
+                h.world.groups.groups[0].powers = powers;
+                let session = h.world.groups.sessions.entry(GROUP).or_default();
+                session.group = true;
+                session.name = "Builders".into();
+                session.participants = [me, JANE, CAROL].into_iter().collect();
+                if moderator {
+                    session.moderators.insert(me);
+                }
+                let meeting = h.world.groups.sessions.get_mut(&MEETING).expect("the conference");
+                meeting.participants.insert(CAROL);
+                meeting.moderators.insert(me);
+                h.world.social.avatar_names.set_rlva_privacy(hidden_names, Default::default());
+                h.open(Some(GROUP));
+                h.st.members_open = true;
+                h.st.show_profile = true;
+                h.settle();
+                h
+            };
+            let menu = |h: &mut H| {
+                let pos = h.text_rect("Carol Doe").center();
+                h.right_click(pos);
+                assert!(h.painted(aurora_i18n::tr!("common-view-profile")), "{at}: the name menu");
+            };
+
+            let mut h = new(true, all);
+            menu(&mut h);
+            h.press_text(options);
+            h.press_text(aurora_i18n::tr!("ui-chat-forbid-text-chat"));
+            assert!(
+                take_requests(&h.frames.ctx).iter().any(|a| matches!(
+                    a,
+                    CtxAction::ModerateGroupText { session, agent, allow: false } if *session == GROUP && *agent == CAROL
+                )),
+                "{at}: text forbidden"
+            );
+            menu(&mut h);
+            h.press_text(options);
+            h.press_text(aurora_i18n::tr!("ui-chat-eject-from-group"));
+            assert!(
+                take_requests(&h.frames.ctx)
+                    .iter()
+                    .any(|a| matches!(a, CtxAction::GroupChatEject { group, agent } if *group == GROUP && *agent == CAROL)),
+                "{at}: ejected"
+            );
+            menu(&mut h);
+            h.press_text(ban);
+            assert!(
+                take_requests(&h.frames.ctx)
+                    .iter()
+                    .any(|a| matches!(a, CtxAction::GroupChatBan { group, agent } if *group == GROUP && *agent == CAROL)),
+                "{at}: banned"
+            );
+            // a conference is nobody's to moderate, whatever its server says
+            h.open(Some(MEETING));
+            h.st.show_profile = true;
+            h.settle();
+            menu(&mut h);
+            assert!(!h.painted(options) && !h.painted(ban), "{at}: a conference");
+
+            // a moderator without the powers: no ban, the ejection greyed
+            let mut h = new(true, 0);
+            menu(&mut h);
+            assert!(h.painted(options) && !h.painted(ban), "{at}: a moderator without the ban power");
+            h.press_text(options);
+            h.press_text(aurora_i18n::tr!("ui-chat-eject-from-group"));
+            assert!(take_requests(&h.frames.ctx).is_empty(), "{at}: no ejection without its power");
+
+            // the ban power alone, then a plain member
+            let mut h = new(false, all);
+            menu(&mut h);
+            assert!(!h.painted(options) && h.painted(ban), "{at}: the ban power without moderating");
+            let mut h = new(false, 0);
+            menu(&mut h);
+            assert!(!h.painted(options) && !h.painted(ban), "{at}: a plain member");
+        }
+    }
+}
+
+/// The nearby chat's volume in every style: its menu, the lines it sends,
+/// the typed "/whisper" and "/shout", RLVa's limits on what leaves, and a
+/// row that keeps the window's width.
+#[test]
+fn the_volume_selector_works_in_every_conversation_style() {
+    use aurora_net::ChatType;
+    // what leaves the viewer under an RLVa restriction ("" for RLVa off)
+    let leaves = |restriction: &str, out: &super::OutgoingChat| {
+        let mut rlva = crate::world::rlva::Rlva::default();
+        rlva.configure(!restriction.is_empty());
+        if !restriction.is_empty() {
+            assert!(rlva.receive(&aurora_net::ChatMessage {
+                from_name: "Controller".into(),
+                source_id: Uuid::from_u128(0x0B),
+                owner_id: Uuid::from_u128(0x3E),
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: ChatType::OwnerSay,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: restriction.into(),
+            }));
+        }
+        rlva.outgoing_chat(&out.message, out.channel, out.chat_type)
+            .into_iter()
+            .map(|command| match command {
+                aurora_net::NetCommand::Chat { chat_type, .. } => chat_type,
+                _ => panic!("a chat line"),
+            })
+            .collect::<Vec<_>>()
+    };
+    for style in ALL {
+        for width in [960.0, 460.0] {
+            let at = format!("{style:?} at {width}");
+            let mut h = H::new(style);
+            crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(width, 580.0));
+            h.st.show_channel = true;
+            h.open(None);
+            // (the workspace's column eases to the rail)
+            for _ in 0..20 {
+                h.settle();
+            }
+            let said = |h: &mut H, text: &str| {
+                h.st.conv_focus_request = true;
+                h.settle();
+                h.type_text(text);
+                h.enter(Default::default());
+                h.take()
+                    .into_iter()
+                    .find_map(|a| match a {
+                        ConvAction::Local(out) => Some(out),
+                        _ => None,
+                    })
+                    .expect("a line said")
+            };
+            assert_eq!(said(&mut h, "hello").chat_type, ChatType::Normal, "{at}: said by default");
+            for (row, volume, chat_type) in [
+                (aurora_i18n::tr!("ui-chat-volume-whisper"), Volume::Whisper, ChatType::Whisper),
+                (aurora_i18n::tr!("ui-chat-volume-shout"), Volume::Shout, ChatType::Shout),
+                (aurora_i18n::tr!("ui-chat-volume-say"), Volume::Say, ChatType::Normal),
+            ] {
+                h.press(control_id("box-volume"));
+                h.press_text(row);
+                assert_eq!(h.st.volume, volume, "{at}");
+                let out = said(&mut h, "hello");
+                assert_eq!((out.message.as_str(), out.chat_type), ("hello", chat_type), "{at}: {volume:?}");
+                // RLVa has the last word on the volume chosen
+                assert_eq!(leaves("", &out), [chat_type], "{at}: RLVa off");
+                let quietest = [ChatType::Whisper];
+                assert_eq!(leaves("@chatnormal=n", &out), quietest, "{at}: only whispers allowed");
+                let no_shout = if volume == Volume::Shout { ChatType::Normal } else { chat_type };
+                assert_eq!(leaves("@chatshout=n", &out), [no_shout], "{at}: no shouting");
+                let no_whisper = if volume == Volume::Whisper { ChatType::Normal } else { chat_type };
+                assert_eq!(leaves("@chatwhisper=n", &out), [no_whisper], "{at}: no whispering");
+            }
+            // the typed triggers, from Say (chat_type_trigger, in the app)
+            for (typed, chat_type) in [("/whisper psst", ChatType::Whisper), ("/shout hey", ChatType::Shout)] {
+                let mut out = said(&mut h, typed);
+                assert_eq!(out.message, typed, "{at}: the trigger reaches the app");
+                let volume = super::chat_type_trigger(&mut out.message, out.chat_type);
+                assert_eq!(volume, chat_type, "{at}: {typed}");
+            }
+            // the row ends inside its window, frame after frame
+            let button = h.shown(control_id("box-volume")).expect("the volume");
+            for _ in 0..10 {
+                h.settle();
+            }
+            assert_eq!(h.shown(control_id("box-volume")), Some(button), "{at}: the row keeps its width");
+            assert!(button.right() < 20.0 + width, "{at}: inside the window");
+            // a conversation has no volume
+            for other in [JANE, GROUP, MEETING] {
+                h.open(Some(other));
+                assert!(h.shown(control_id("box-volume")).is_none(), "{at}: no volume in {other}");
+            }
+        }
+    }
+}
+
 /// The window of tabs (Bubbles, Lines): its tabs, its head's buttons, the
 /// emoji, find (Ctrl+F) and send still act as before the redesign.
 #[test]
@@ -3368,10 +3644,10 @@ fn ooc_shortcut_always_uses_normal_volume() {
                 );
                 h.type_text("ordinary");
                 h.history_key(egui::Key::Enter, egui::Modifiers::NONE);
-                let expected = match (style.workspace(), volume) {
-                    (true, Volume::Whisper) => aurora_net::ChatType::Whisper,
-                    (true, Volume::Shout) => aurora_net::ChatType::Shout,
-                    _ => aurora_net::ChatType::Normal,
+                let expected = match volume {
+                    Volume::Whisper => aurora_net::ChatType::Whisper,
+                    Volume::Say => aurora_net::ChatType::Normal,
+                    Volume::Shout => aurora_net::ChatType::Shout,
                 };
                 assert!(h.take().iter().any(|a| matches!(a, ConvAction::Local(out)
                     if out.message == "ordinary" && out.chat_type == expected)));

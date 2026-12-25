@@ -18,8 +18,8 @@
 // See NOTICE.md.
 
 //! A group chat's moderator options, in the right-click menu of a member of
-//! its members' panel: eject them from the group, allow or forbid their
-//! text in the chat, and ban them. Port of FSParticipantList's menu
+//! its members' panel, or of the participants of the window of tabs: eject
+//! them from the group, allow or forbid their text in the chat, and ban them. Port of FSParticipantList's menu
 //! (indra/newview/fsparticipantlist.cpp: isGroupModerator, hasAbilityToBan,
 //! canBanSelectedMember, menu_participant_list.xml) and
 //! LLGroupActions::canEjectFromGroup (indra/newview/llgroupactions.cpp), both
@@ -195,7 +195,8 @@ pub fn ban_all_entries(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid, 
 }
 
 /// `AURORA_DEMO_CONV_MODERATE=menu|eject|ban|banned|error|ban-all|
-/// unban-all|ban-all-run|profile` (with `AURORA_DEMO_CONV=aurora:group`):
+/// unban-all|ban-all-run|profile` (with `AURORA_DEMO_CONV=aurora:group` or
+/// `bubbles[:legacy]:group`):
 /// we moderate Aurora Builders' chat with every ability, and may manage
 /// bans in the Northern Wolves too; `menu` right-clicks the builder shown
 /// as "Tess" in its members and opens "Moderator options", `eject` and

@@ -20,6 +20,8 @@
 //! window, their keys or their trigger typed in the nearby chat.
 //! Each conversation keeps its draft, and its field takes the keyboard as
 //! in the other styles (#422, #425).
+//! The window of tabs (Bubbles, Legacy) has the same volume button in its
+//! own row (`chat.rs`, `classic_pane`).
 
 use super::{ChatUi, ConvAction, SendKey, ooc, send_enter, sidebar, suggest, typing};
 use crate::theme::Palette;
@@ -70,7 +72,7 @@ pub(super) enum Volume {
 }
 
 impl Volume {
-    fn chat_type(self) -> ChatType {
+    pub(super) fn chat_type(self) -> ChatType {
         match self {
             Volume::Whisper => ChatType::Whisper,
             Volume::Say => ChatType::Normal,
@@ -471,18 +473,27 @@ fn box_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, active: boo
     resp.on_hover_text(tip)
 }
 
+/// The name on the volume's button.
+fn volume_name(ui: &egui::Ui, volume: Volume) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(
+        volume.label().to_owned(),
+        egui::FontId::proportional(12.5),
+        egui::Color32::PLACEHOLDER,
+    )
+}
+
+/// The width of `volume_button`, for the row that keeps room for it.
+pub(super) fn volume_width(ui: &egui::Ui, volume: Volume, named: bool) -> f32 {
+    let text_w = if named { volume_name(ui, volume).size().x + 5.0 } else { 0.0 };
+    6.0 + 17.0 + text_w + 3.0 + 12.0 + 5.0
+}
+
 /// The volume of the nearby chat: its icon, its name when `named`, and a
 /// menu of the three.
-fn volume_button(ui: &mut egui::Ui, p: &Palette, st: &mut ChatUi, named: bool) {
-    let galley = named.then(|| {
-        ui.painter().layout_no_wrap(
-            st.volume.label().to_owned(),
-            egui::FontId::proportional(12.5),
-            egui::Color32::PLACEHOLDER,
-        )
-    });
-    let text_w = galley.as_ref().map_or(0.0, |g| g.size().x + 5.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(6.0 + 17.0 + text_w + 3.0 + 12.0 + 5.0, BUTTON), egui::Sense::hover());
+pub(super) fn volume_button(ui: &mut egui::Ui, p: &Palette, st: &mut ChatUi, named: bool) {
+    let galley = named.then(|| volume_name(ui, st.volume));
+    let width = volume_width(ui, st.volume, named);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, BUTTON), egui::Sense::hover());
     let resp = ui.interact(rect, sidebar::control_id("box-volume"), egui::Sense::click());
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let lit = open || resp.hovered();

@@ -8835,7 +8835,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_EMOTES=aurora\|compact[:on]` | A resident's line, emote and line in the nearby chat of a workspace style; `on` groups the emotes with their sender's messages (Aurora style only) |
 | `AURORA_CHAT_USERNAMES=0\|1` | Preferences › Chat › "Show usernames in chat" for this launch, nothing saved |
 | `AURORA_DEMO_TYPING=1` | We type in the nearby chat from our arrival on: typing animation, dots on our plate |
-| `AURORA_DEMO_CONV=bubbles[:busy\|group\|local\|legacy]` | Conversations as a messenger: bubbles, head with picture and status; or the legacy lines |
+| `AURORA_DEMO_CONV=bubbles[:legacy][:busy\|group\|local]` | Conversations as a messenger: bubbles, head with picture and status; or the legacy lines |
 | `AURORA_DEMO_CONV=aurora[:flag…]` | Conversations in Aurora's workspace (column, head, grouped messages, members, calls), roomy or compact |
 | `AURORA_DEMO_LURE=<case>` | Teleport offers and requests received |
 | `AURORA_DEMO_MATURITY=agree\|disagree\|fail` | Maturity rating changed, the server's answer |
@@ -8879,7 +8879,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONFERENCE=1\|<seconds>` | A conference invitation every 20 s (or `<seconds>`), from a stranger then a friend in turn |
 | `AURORA_DEMO_CONV_SCROLL=up\|new` | The friend's conversation, long, shown from its top: no button with `up`; `new` with three messages come in and the button back to the latest messages (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_LINE_MENU=1\|object` | Open a visible message's context menu in Aurora or Compact (with `AURORA_DEMO_CONV`), or an object line's in any style (with `AURORA_DEMO_OBJECT_CHAT`) |
-| `AURORA_DEMO_CONV_MODERATE=menu\|eject\|ban\|banned\|error\|ban-all\|unban-all\|ban-all-run\|profile` | A group chat's moderator options on a member: the menu, the eject and ban questions, a ban sent, a refused text mute, a ban in all our groups and its report, the profile's menu (with `AURORA_DEMO_CONV=aurora:group`) |
+| `AURORA_DEMO_CONV_MODERATE=menu\|eject\|ban\|banned\|error\|ban-all\|unban-all\|ban-all-run\|profile` | A group chat's moderator options on a member: the menu, the eject and ban questions, a ban sent, a refused text mute, a ban in all our groups and its report, the profile's menu (with `AURORA_DEMO_CONV=aurora:group` or `bubbles[:legacy]:group`) |
 | `AURORA_DEMO_PROFILE=<avatar>[:tab\|edit\|compact\|classic\|form\|publish\|new-pick]` | An avatar's profile window |
 | `AURORA_DEMO_INSPECT=wolf\|self\|crowd\|objects\|glass\|market[:item,grow-…\|…]` | Inspect on what someone wears, or on objects; options separated by commas |
 | `AURORA_DEMO_CONTENTS_DROP=world\|hud\|panel[:ctrl][:drop]` | A selection of four inventory entries carried over an object, over a worn HUD or onto the Contents tab, with or without Ctrl |
@@ -11326,10 +11326,12 @@ Viewer's upload window.
   in Bubbles and Legacy, and Copy/Quote/Ignore against the original target.
 
 - **`AURORA_DEMO_CONV_MODERATE=menu|eject|ban|banned|error|ban-all|unban-all|ban-all-run|profile`**: with
-  `AURORA_DEMO_CONV=aurora:group` and `AURORA_FPS_LIMIT=60`, we moderate
-  Aurora Builders' chat with every ability (the Appearance window closed).
-  `menu` right-clicks Tess, a builder, in the members' panel at frame 702 and points at "Moderator options" from frame
-  730 (capture at 800): Eject from group, Allow / Forbid text chat, then
+  `AURORA_DEMO_CONV=aurora:group` (or `bubbles:group`,
+  `bubbles:legacy:group`: the participants of the older window) and
+  `AURORA_FPS_LIMIT=60`, we moderate Aurora Builders' chat with every
+  ability (the Appearance window closed). `menu` right-clicks Tess, a
+  builder, in that list at frame 702 and points at "Moderator options" from
+  frame 730 (capture at 800): Eject from group, Allow / Forbid text chat, then
   Ban member under the resident's entries; Eject is enabled while the
   group's members are not loaded, as in the Legacy Viewer. `eject` and
   `ban` show the confirmation about Tess from frame 650. `banned` bans her
@@ -12474,7 +12476,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   conversation and the mention and keyword alerts drop it too. A
   conversation's top bar and the name tags keep it. With Avatars › Names
   showing no username, the switch changes nothing.
-- **`AURORA_DEMO_CONV=bubbles[:busy|group|local|legacy]`**: the Conversations
+- **`AURORA_DEMO_CONV=bubbles[:legacy][:busy|group|local]`**: the Conversations
   window as a messenger, placed at 700 x 560 px. Without a suffix, the
   conversation with an online friend over two days: their bubbles on the
   left with their picture and a green dot under the last one of each
@@ -12489,9 +12491,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   list. `group`: the demo group chat, the sender's name opening each group
   of bubbles. `local`: the nearby chat (residents, an object with its box
   and its name in its color above its group, the viewer's notices in
-  centered pills). `legacy`: the friend's conversation in the legacy lines
-  of the setting `chat_style` (`Legacy`; otherwise `Bubbles`), which the
-  demo does not save.
+  centered pills), and the volume button beside its Send button. `legacy`:
+  the same conversations in the legacy lines of the setting `chat_style`
+  (`Legacy`; otherwise `Bubbles`), which the demo does not save.
 - **`AURORA_DEMO_TYPING=1`**: our typing in the nearby chat without a key,
   held from our arrival on (`nearby chat: typing started` in the log). The
   demo plays its own stand-in for the typing animation (a grid asset it
