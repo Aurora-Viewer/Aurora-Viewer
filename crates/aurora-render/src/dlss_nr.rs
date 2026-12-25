@@ -461,7 +461,8 @@ struct Runtime {
     failed: bool,
 }
 
-// SAFETY: Runtime handles are serialized by the module-level runtime lock before cross-thread use.\nunsafe impl Send for Runtime {}
+// SAFETY: Runtime handles are serialized by the module-level runtime lock before cross-thread use.
+unsafe impl Send for Runtime {}
 
 static RUNTIME: Mutex<Runtime> = Mutex::new(Runtime {
     device: 0,
@@ -704,7 +705,8 @@ struct VkPassObjects {
 }
 
 impl VkPassObjects {
-    // SAFETY: Caller ensures no in-flight GPU work or descriptor sets still reference these Vulkan objects.\n    unsafe fn destroy(self) {
+    // SAFETY: Caller ensures no in-flight GPU work or descriptor sets still reference these Vulkan objects.
+    unsafe fn destroy(self) {
         unsafe {
             self.vk.destroy_event(self.creation_ready, None);
             self.vk.destroy_descriptor_pool(self.pool, None);
@@ -743,7 +745,8 @@ pub(crate) struct Pass {
     frames: u64,
 }
 
-// SAFETY: Pass holds wgpu/Vulkan handles whose lifetimes are managed by device-lost tracking and explicit teardown.\nunsafe impl Send for Pass {}
+// SAFETY: Pass holds wgpu/Vulkan handles whose lifetimes are managed by device-lost tracking and explicit teardown.
+unsafe impl Send for Pass {}
 
 impl Pass {
     pub(crate) fn new(

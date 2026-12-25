@@ -9071,17 +9071,19 @@ mod dlss_nr_settings_q4_tests {
 
     #[test]
     fn sanitize_clamps_out_of_range_values() {
-        let mut s = DlssNrSettings::default();
-        s.preset = 99;
-        s.style = 99;
-        s.intensity = 5.0;
-        s.local_structure = -9.0;
-        s.local_tone = 99.0;
-        s.skin_structure = 99.0;
-        s.transfer_strength = -1.0;
-        s.colour_strength = 99.0;
-        s.max_ratio = 0.0;
-        s.trim = 0.0;
+        let mut s = DlssNrSettings {
+            preset: 99,
+            style: 99,
+            intensity: 5.0,
+            local_structure: -9.0,
+            local_tone: 99.0,
+            skin_structure: 99.0,
+            transfer_strength: -1.0,
+            colour_strength: 99.0,
+            max_ratio: 0.0,
+            trim: 0.0,
+            ..DlssNrSettings::default()
+        };
         s.sanitize();
         assert!(s.preset <= 2);
         assert!(s.style <= 2);
