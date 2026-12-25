@@ -422,6 +422,13 @@ const BEFORE: &[&str] = &[
     "keywords",
     "friend_request_prompt",
     "region_message_prompt",
+    "gift_moment",
+    "gift_moment_colours",
+    "teleport_moment",
+    "request_moment",
+    "moments_from",
+    "moment_light",
+    "moment_sent",
     // Controls
     "mouse_sensitivity",
     "invert_mouse",

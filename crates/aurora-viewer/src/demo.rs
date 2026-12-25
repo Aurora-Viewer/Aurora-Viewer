@@ -203,13 +203,16 @@ pub mod footprints;
 /// world still (AURORA_DEMO_FREEZE_WORLD).
 #[path = "demo_freeze_world.rs"]
 pub mod freeze_world;
-/// Meshes filling the geometry arena until it outgrows its buffers
-/// (AURORA_DEMO_GEOMETRY).
 /// Friendship offers in the middle of the screen (AURORA_DEMO_FRIEND_PROMPT).
 #[path = "demo_friend_prompt.rs"]
 pub mod friend_prompt;
+/// Meshes filling the geometry arena until it outgrows its buffers
+/// (AURORA_DEMO_GEOMETRY).
 #[path = "demo_geometry.rs"]
 pub mod geometry;
+/// A gift in the middle of the view (AURORA_DEMO_GIFT).
+#[path = "demo_gift.rs"]
+pub mod gift;
 /// Names and chat in the characters residents use (AURORA_DEMO_GLYPHS).
 #[path = "demo_glyphs.rs"]
 pub mod glyphs;
@@ -483,6 +486,9 @@ pub mod tags;
 /// A low-poly ball with a baked normal map (AURORA_DEMO_BUMP=sphere).
 #[path = "demo_tangents.rs"]
 pub mod tangents;
+/// A teleport offer in the middle of the view (AURORA_DEMO_TELEPORT_OFFER).
+#[path = "demo_teleport_offer.rs"]
+pub mod teleport_offer;
 /// "Refresh textures" on a panel whose disk cache file is stale
 /// (AURORA_DEMO_TEXREFRESH).
 #[path = "demo_tex_refresh.rs"]

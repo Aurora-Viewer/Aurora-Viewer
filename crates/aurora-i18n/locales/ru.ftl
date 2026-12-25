@@ -3738,19 +3738,7 @@ ui-options-toast-friends-seconds-hint = Сколько времени показ
 ui-options-toast-friends-seconds-aurora = Для классических уведомлений («Настройки → Aurora → Уведомления»). Центр уведомлений Aurora использует собственное время показа.
 ui-options-toast-gap = Интервал между всплывающими уведомлениями
 ui-options-toast-gap-hint = Расстояние между соседними уведомлениями и карточками по вертикали.
-ui-options-friend-request-prompt = Предложения дружбы в центре экрана
-ui-options-friend-request-prompt-hint = Показывает большую карточку с портретом жителя. Кнопка «Позже» оставляет предложение в центре уведомлений.
-ui-friend-prompt-wants = предлагает вам дружбу
-ui-friend-prompt-note = Вы сможете видеть, в сети ли каждый из вас.
 ui-friend-prompt-later = Позже
-ui-friend-prompt-later-hint = Оставить предложение в центре уведомлений и ответить позже
-ui-friend-prompt-more =
-    { $count ->
-        [one] Ещё { $count } предложение дружбы ждёт ответа
-        [few] Ещё { $count } предложения дружбы ждут ответа
-        [many] Ещё { $count } предложений дружбы ждут ответа
-       *[other] Другие предложения дружбы: { $count }
-    }
 ui-options-region-message-prompt = Сообщения региона в центре экрана
 ui-options-region-message-prompt-hint = Показывает карточку с кнопкой «ОК». Сообщение также остаётся в общем чате.
 ui-region-message-prompt-sent = отправил сообщение региону
@@ -6568,7 +6556,6 @@ camera-preset-lens-tip = Фокусное расстояние, диафрагм
 camera-preset-looks = Фильтры
 camera-preset-looks-tip = Фотофильтры и их настройки
 camera-preset-light = Освещение
-camera-preset-light-tip = Выбранная окружающая среда (небо, вода, суточный цикл, личное освещение) и время суток
 camera-preset-save = Сохранить профиль
 camera-preset-replace = Заменить профиль
 camera-preset-delete = Удалить профиль
