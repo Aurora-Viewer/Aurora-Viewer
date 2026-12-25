@@ -74,8 +74,22 @@ impl Typed {
         let caret = egui::text_edit::TextEditState::load(ctx, self.field).and_then(|s| s.cursor.char_range());
         let Some(mut at) = caret else { return };
         let keys: Vec<_> = ctx.input_mut(|i| {
+            // Enter or Tab leaves the field: what comes after is not for it
+            let end = i.events[..press]
+                .iter()
+                .position(|e| {
+                    matches!(
+                        e,
+                        Event::Key {
+                            key: Key::Enter | Key::Tab,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                })
+                .unwrap_or(press);
             i.events
-                .extract_if(..press, |event| match event {
+                .extract_if(..end, |event| match event {
                     Event::Text(_) | Event::Paste(_) => true,
                     Event::Key {
                         key, pressed, modifiers, ..

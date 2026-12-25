@@ -494,6 +494,36 @@ fn a_key_that_comes_with_the_click_beside_goes_where_the_caret_is() {
 }
 
 #[test]
+fn a_key_after_enter_or_tab_is_not_part_of_the_number_when_the_click_comes_with_it() {
+    // Enter or Tab left the field: what was typed next was not for it
+    let text = |t: &str| Event::Text(t.into());
+    for leave in [Key::Enter, Key::Tab] {
+        for (before, expected) in [(None, 1.0), (Some(text("2")), 12.0)] {
+            for next in [text("5"), pressed(Key::Backspace)] {
+                let case = format!("\"1\", {before:?}, {leave:?}, {next:?}");
+                let mut b = Bench::new("mHead", 0, false);
+                b.type_in("1");
+                let at = painted(&b.texts, aurora_i18n::text("poser-bone-chest")).rect.center();
+                let mut events: Vec<_> = before.clone().into_iter().collect();
+                events.extend([
+                    pressed(leave),
+                    next,
+                    Event::PointerMoved(at),
+                    Bench::button(at, true),
+                    Bench::button(at, false),
+                ]);
+                b.run(events);
+                b.idle();
+                let value = b.value("mHead");
+                assert!((value - Vec3::new(expected, 0.0, 0.0)).length() < 0.01, "{case}: {value:?}");
+                assert_eq!(b.session().undo.len(), 1, "{case}: one undo step");
+                assert_eq!(b.editor.selected, Some(b.bone("mChest")), "{case}: the click acts");
+            }
+        }
+    }
+}
+
+#[test]
 fn keys_read_for_the_number_are_not_typed_again_where_the_click_goes() {
     // the lines of a conversation take the keyboard on the press, and what
     // is typed in that frame goes to its draft
