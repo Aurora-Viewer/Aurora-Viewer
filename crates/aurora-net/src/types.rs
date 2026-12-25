@@ -57,6 +57,7 @@
 //   [Firestorm] newview/fsfloateravataralign.cpp,
 //   newview/fsfloateravataralign.h
 //     Copyright (C) 2026, Ayane Lyla
+//     Authors: chanayane@firestorm
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs

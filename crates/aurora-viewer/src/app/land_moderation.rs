@@ -4,6 +4,7 @@
 //   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (Catznip viewer, several residents at once)
 //   newview/skins/default/xui/en/notifications.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

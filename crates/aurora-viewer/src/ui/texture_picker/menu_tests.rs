@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fspanelface.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   [Firestorm] llui/llclipboard.cpp, llui/llfolderviewitem.cpp,
+//   llui/llscrolllistctrl.cpp, newview/lltexturectrl.cpp,
+//   newview/llviewerinventory.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The inventory's right-click menu in the texture and material picker
 //! (#4896): LLFloaterTexturePicker's inventory panel has the inventory's
 //! menus (`inventory::picker_menu`).

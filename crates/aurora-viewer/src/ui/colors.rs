@@ -6,6 +6,8 @@
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2001-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, mini-map colour under
+//     @shownames)
 //     with changes by Ansariel Hiller (FS:Ansariel, name tag distance colours)
 //     and Cinder Roxley (FS:CR, friend and Linden colours)
 //   [Firestorm] newview/fsfloateraddtocontactset.cpp,
