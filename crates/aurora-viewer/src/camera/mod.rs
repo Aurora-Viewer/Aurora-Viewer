@@ -533,6 +533,10 @@ pub struct Camera {
     gamepad_ml_zoom: mouselook_zoom::GamepadZoom,
     /// mCameraVirtualPositionAgent: camera target before the FOV push-out.
     virtual_position: Vec3,
+    /// What the last update left for the next ones: from the camera and from
+    /// its target to where they glide (the animation, the smoothing). Zero
+    /// at rest (`framing`).
+    travel: (Vec3, Vec3),
     anim: Option<Animation>,
     /// In double precision, as LLAgentCamera's LLVector3d: a strong smoothing
     /// moves by less than a step of the f32 coordinates in a frame, and would
@@ -683,6 +687,7 @@ impl Default for Camera {
             ml_zoom: Default::default(),
             gamepad_ml_zoom: Default::default(),
             virtual_position: Vec3::ZERO,
+            travel: (Vec3::ZERO, Vec3::ZERO),
             anim: None,
             smoothing_last_global: DVec3::ZERO,
             smoothing_last_agent: DVec3::ZERO,
@@ -1866,6 +1871,8 @@ impl Camera {
             *free = FreeCamera::from_view(free.position, point);
         }
         self.target = point;
+        // (it looks there now, not on the way: `framing`)
+        self.travel.1 = Vec3::ZERO;
     }
 
     /// Whether the camera has computed its view since the last `snap` (its
@@ -2083,6 +2090,15 @@ impl Camera {
     /// holds the displayed camera separately from the ordinary framing.
     pub(crate) fn photo_framing_external_view(&self) -> bool {
         self.track.is_some() || self.fixed_view.is_some()
+    }
+
+    /// The camera and the point it looks at, where they glide to while they
+    /// do: the framing the user asked for, to note it for later (AV-5096).
+    pub(crate) fn framing(&self) -> (Vec3, Vec3) {
+        if self.vr_mode.is_some() {
+            return (self.position, self.target);
+        }
+        (self.position + self.travel.0, self.target + self.travel.1)
     }
 
     /// The object our avatar sits on (the root of its linkset), as of the
@@ -3004,6 +3020,7 @@ impl Camera {
         self.unconstrained = s.disable_constraints;
         self.own = world.agent_id;
         self.avatar = avatar_frame(world, s, f.now);
+        self.travel = (Vec3::ZERO, Vec3::ZERO);
         self.sync_seat(&mut world.agent, s);
         if let Some((pose, _)) = self.track {
             // the Director's track: its own view; the camera it took the
@@ -3177,6 +3194,7 @@ impl Camera {
         self.current_fov_zoom += (self.fov_zoom - self.current_fov_zoom) * interpolant(FOV_ZOOM_HALF_LIFE, dt);
         self.position = camera;
         self.target = focus;
+        self.travel = (camera_target - camera, focus_target - focus);
         self.fov_y = self.zoomed_fov(s, f.aspect, self.retained_fov(preference, world, f.aspect));
     }
 
@@ -5605,6 +5623,28 @@ mod tests {
         settle(&mut cam, &mut world, &ordinary);
         assert!(cam.flycam_lens.is_none());
         assert!((cam.fov_y - ordinary.fov).abs() < 1e-6);
+    }
+
+    /// The Director's lock turns the view to its point after the update: the
+    /// framing noted looks there too, during a glide as well.
+    #[test]
+    fn the_framing_looks_where_the_directors_lock_aims() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        assert_eq!(cam.framing(), (cam.position, cam.target), "at rest");
+        let (eye, at) = (Vec3::new(140.0, 135.0, 32.0), Vec3::new(128.0, 131.0, 26.0));
+        cam.set_view(eye, at, &mut w.agent, &s);
+        for _ in 0..3 {
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        }
+        assert!(cam.position.distance(eye) > 0.5, "the glide is over");
+        assert!(cam.framing().0.distance(eye) < 0.01 && cam.framing().1.distance(at) < 0.01);
+        let point = Vec3::new(120.0, 120.0, 27.0);
+        cam.aim_at(point);
+        assert_eq!(cam.framing().1, point);
+        assert!(cam.framing().0.distance(eye) < 0.01, "the camera still goes to the shot");
     }
 
     /// #5098: Escape after a photo left the free camera on the last shot.
