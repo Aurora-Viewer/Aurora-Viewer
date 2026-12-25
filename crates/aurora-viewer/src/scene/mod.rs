@@ -100,6 +100,7 @@ pub(crate) mod joint_overrides;
 pub mod legacy_bump;
 pub mod legacy_mat;
 mod level_cache;
+pub mod light_beam;
 pub mod lights;
 mod list_index;
 pub(crate) mod live_morphs;
@@ -1097,6 +1098,8 @@ pub struct Scene {
     pub snow_detail: snow_detail::SnowDetail,
     /// Enhanced water's foam texture (water_foam.rs).
     pub water_foam: water_foam::WaterFoam,
+    /// The round beam of the photo mode's studio spots (light_beam.rs).
+    pub light_beam: light_beam::LightBeam,
     /// Aurora Weather: the snow gathered on the avatars near the camera.
     pub avatar_snow: avatar_snow::AvatarSnow,
     /// Enhanced water: the avatars near the camera wet where they were in
@@ -2414,6 +2417,7 @@ impl Scene {
         Scene {
             snow_detail: Default::default(),
             water_foam: Default::default(),
+            light_beam: Default::default(),
             avatar_snow: Default::default(),
             avatar_wet: Default::default(),
             snow_trails: Default::default(),
@@ -3488,6 +3492,7 @@ impl Scene {
         self.banlines.texture_lost(&mut left, renderer);
         self.snow_detail.texture_lost(&mut left, renderer, refused);
         self.water_foam.texture_lost(&mut left, renderer, refused);
+        self.light_beam.texture_lost(&mut left, renderer, refused);
         self.spinning_cat.texture_lost(&mut left, renderer);
         self.loading_logos
             .texture_lost(&mut left, refused, |slot, levels| renderer.replace_texture(slot, levels));
@@ -3585,6 +3590,7 @@ impl Scene {
         // renderer)
         self.snow_detail.forget_gpu();
         self.water_foam.forget_gpu();
+        self.light_beam.forget_gpu();
         self.clear(old);
         // every GpuGeom holds allocations of the lost device's arena. The
         // tables go to the trash thread whole (`Jobs::discard`), as the

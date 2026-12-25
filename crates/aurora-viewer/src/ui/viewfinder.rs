@@ -19,6 +19,7 @@ mod controls;
 mod isolate;
 mod light;
 mod looks;
+pub mod placed_lights;
 mod presets;
 pub use controls::{CamMode, Pad, roll_text};
 pub use isolate::{Isolate, IsolateRow};
@@ -48,8 +49,10 @@ pub struct Viewfinder {
     pub isolate: bool,
     /// The filter panel (`looks`).
     pub looks: bool,
-    /// The light panel (`light`): the photo's sky, water and sun.
+    /// The light panel (`light`): the photo's sky, water and sun, or its
+    /// studio lights (`studio`), a page each.
     pub light: bool,
+    pub studio: bool,
     /// The camera presets panel (`presets`) and its saving form.
     pub presets: bool,
     pub preset_form: PresetForm,
@@ -189,6 +192,9 @@ pub struct Frame<'a> {
     pub posing: bool,
     /// The session's photos (`ui::photo_reel`).
     pub reel: &'a crate::ui::photo_reel::ReelView<'a>,
+    /// What the light panel's studio lights are placed with; None where
+    /// there are none (the Avatar Studio, which has its own).
+    pub placed: Option<placed_lights::PlacedView>,
 }
 
 /// The keys the help and the hints name.
@@ -789,7 +795,7 @@ impl Viewfinder {
             self.look_preview(ctx, p, frame, s, panel);
         }
         if self.light {
-            self.light_panel(ctx, p, screen, panel, view, &mut out);
+            self.light_panel(ctx, p, screen, panel, view, f, &mut out);
         }
         if self.isolate {
             self.isolate_picking(ctx, p, frame, f, &mut out);

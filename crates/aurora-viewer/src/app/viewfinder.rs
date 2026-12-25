@@ -443,7 +443,7 @@ impl App {
 
     /// Where the lens takes a subject: an avatar's face (`vf_head`; None
     /// once it is gone), or the point.
-    fn vf_subject_at(&self, s: &Subject, now: Instant) -> Option<glam::Vec3> {
+    pub(super) fn vf_subject_at(&self, s: &Subject, now: Instant) -> Option<glam::Vec3> {
         match s {
             Subject::Avatar(id) => self.vf_head(id, now),
             Subject::Point(p) => Some(*p),
@@ -1230,6 +1230,7 @@ impl App {
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),
             reel: &reel,
+            placed: self.placed_view(),
         };
         // the demo aims at the own avatar's face, then shoots
         let (aim, shoot) = self.photo_demo_viewfinder();
@@ -1297,6 +1298,7 @@ impl App {
                 Out::Exit => self.panels.snapshot = false,
             }
         }
+        self.placed_handles(ctx, p, projector);
     }
 }
 

@@ -24,7 +24,7 @@
 //! light are the photo mode's and the environment window's own.
 
 use super::App;
-use crate::camera::presets::{self, Anchor, AnchorKind, Include, Lens, Light};
+use crate::camera::presets::{self, Anchor, AnchorKind, Include, Lens, Light, LightFrame};
 use crate::camera::{CameraPreset, CameraShot, FreeCamera};
 use crate::world::notifications::{Data, Kind};
 use std::time::Instant;
@@ -91,6 +91,11 @@ impl App {
                 environment: environment.map(|d| aurora_llsd::to_notation(&d)),
                 time_of_day,
             });
+            // and the studio lights, none of them included
+            if let Some(frame) = self.preset_light_frame(shot.anchor.as_ref()) {
+                let placed = &self.snapshots.ui.placed.lights;
+                shot.placed = Some(placed.iter().map(|l| frame.keep(l)).collect());
+            }
         }
         Ok(shot)
     }
@@ -211,9 +216,38 @@ impl App {
             let max = crate::snapshot::viewfinder::ROLL_MAX;
             self.camera.roll = lens.tilt.clamp(-max, max).to_radians();
         }
+        // the studio lights around what holds the camera now; those of a
+        // place or an object that is not there stay where they are
+        if placed.is_ok()
+            && let Some(lights) = &shot.placed
+            && let Some(frame) = self.preset_light_frame(shot.anchor.as_ref())
+        {
+            let lights = lights.iter().map(|l| frame.give(l)).collect();
+            self.placed_reset();
+            self.snapshots.ui.placed.replace(lights);
+        }
         self.snapshots.preview_wanted = true;
         self.settings.save();
         placed
+    }
+
+    /// What the studio lights of a preset held by `anchor` are placed in:
+    /// the avatar for one that leaves the camera where it is.
+    fn preset_light_frame(&self, anchor: Option<&Anchor>) -> Option<LightFrame> {
+        let origin = self.world.main_origin()?;
+        let (position, rotation) = match anchor {
+            Some(Anchor::World { .. }) => return Some(LightFrame::World),
+            Some(Anchor::Object { id, .. }) => {
+                let g = crate::camera::focus_object_geom(&self.world, id, Instant::now())?;
+                (g.position, g.rotation)
+            }
+            Some(Anchor::Avatar) | None => self.camera.avatar_frame(&self.world.agent),
+        };
+        Some(LightFrame::Held {
+            origin,
+            position,
+            rotation,
+        })
     }
 
     /// The light of a preset, as a choice of the environment window: the
