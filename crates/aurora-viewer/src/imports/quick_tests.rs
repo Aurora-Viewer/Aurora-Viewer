@@ -760,8 +760,9 @@ fn the_window_upload_takes_its_unreadable_rows_a_quick_import_none() {
     f.imports.start_confirmed(&f.world, &f.inventory, &f.prefs, &f.prices);
     assert!(f.imports.busy(), "the window's upload starts");
     assert_eq!(f.imports.left_out, [broken_id]);
-    // a quick import's upload records none, even a row its own kind accepts
+    // a quick import's upload records none, even a row the window's kind accepts
     let mut f = fixture(10);
+    f.imports.choice = Choice::Texture;
     let mut broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
     broken.load_choice = Some(Choice::Texture);
     f.imports.entries.push(broken);

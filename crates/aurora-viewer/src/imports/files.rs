@@ -1307,32 +1307,78 @@ fn load_mixed(
     // before it leave
     let base = budget.after_rows(&[]);
     let mut entries = load_paths_within(paths, choice, options, sound_limit, prefs, local, filters, budget);
-    let mut roots = HashSet::new();
     for folder in &folders {
-        let mut more = load_folder_within(folder, prefs, options, sound_limit, base.after_rows(&entries));
-        unique_root(&mut more, &mut roots);
+        let more = load_folder_within(folder, prefs, options, sound_limit, base.after_rows(&entries));
         entries.extend(more);
     }
     entries
 }
 
-/// Two dropped folders of the same name (`a/Textures`, `b/Textures`) are
-/// two roots: the later one is renamed `Textures (2)`, so each keeps its own
-/// inventory folder and rename control instead of sharing one.
-fn unique_root(rows: &mut [Entry], roots: &mut HashSet<String>) {
-    let Some(name) = rows.iter().find_map(|entry| entry.source_folders.first().cloned()) else {
-        return;
-    };
-    let unique = (1..)
-        .map(|n| if n == 1 { name.clone() } else { format!("{name} ({n})") })
-        .find(|candidate| !roots.contains(candidate))
-        .unwrap_or_else(|| name.clone());
-    if unique != name {
-        for entry in rows.iter_mut().filter(|entry| entry.source_folders.first() == Some(&name)) {
-            entry.source_folders[0].clone_from(&unique);
+/// Two folders of the same name (`a/Textures`, `b/Textures`), dropped or
+/// picked together or one after the other, are two roots: the later one is
+/// renamed `Textures (2)`, so each keeps its own inventory folder and rename
+/// control instead of sharing one. Names compare as the inventory writes
+/// them (`folder_name`: ASCII, 63 bytes), so two long or accented names that
+/// end the same there are told apart too; the same folder loaded again
+/// keeps its root.
+pub(super) fn unique_roots(existing: &[Entry], loaded: &mut [Entry]) {
+    use aurora_net::inventory::operations::folder_name;
+    use std::collections::HashMap;
+    // inventory name -> folder it came from, and folder -> its root
+    let mut taken: HashMap<String, Option<PathBuf>> = HashMap::new();
+    let mut kept: HashMap<PathBuf, String> = HashMap::new();
+    for entry in existing {
+        if let Some(root) = entry.source_folders.first() {
+            taken.entry(folder_name(root)).or_insert_with(|| root_dir(entry));
+            if let Some(dir) = root_dir(entry) {
+                kept.entry(dir).or_insert_with(|| root.clone());
+            }
         }
     }
-    roots.insert(unique);
+    let mut renamed: HashMap<(String, Option<PathBuf>), String> = HashMap::new();
+    for entry in loaded.iter_mut() {
+        let Some(root) = entry.source_folders.first().cloned() else {
+            continue;
+        };
+        let dir = root_dir(entry);
+        let key = (root.clone(), dir.clone());
+        if let Some(name) = renamed.get(&key) {
+            entry.source_folders[0].clone_from(name);
+            continue;
+        }
+        let name = match dir.as_ref().and_then(|dir| kept.get(dir)) {
+            Some(name) => name.clone(),
+            None => {
+                let base = folder_name(&root);
+                let free = |candidate: &String| taken.get(candidate).is_none_or(|from| *from == dir);
+                let name = if free(&base) {
+                    root.clone()
+                } else {
+                    (2..)
+                        .map(|n| {
+                            let suffix = format!(" ({n})");
+                            let cut: String = base.chars().take(63usize.saturating_sub(suffix.len())).collect();
+                            format!("{}{suffix}", cut.trim_end())
+                        })
+                        .find(|candidate| free(candidate))
+                        .unwrap_or_else(|| root.clone())
+                };
+                taken.insert(folder_name(&name), dir.clone());
+                if let Some(dir) = &dir {
+                    kept.insert(dir.clone(), name.clone());
+                }
+                name
+            }
+        };
+        entry.source_folders[0].clone_from(&name);
+        renamed.insert(key, name);
+    }
+}
+
+/// The folder on disk a row's root stands for: `source_folders` are the
+/// folders between it and the row's file (`folder::load_within`).
+fn root_dir(entry: &Entry) -> Option<PathBuf> {
+    entry.path.ancestors().nth(entry.source_folders.len()).map(Path::to_path_buf)
 }
 
 /// do_bulk_upload / LLMaterialEditor::loadMaterial: accept all materials in
@@ -1771,7 +1817,7 @@ mod tests {
             paths.push(folder);
         }
         let prefs = Preferences::default();
-        let entries = load_mixed(
+        let mut entries = load_mixed(
             paths,
             Choice::Bulk,
             Default::default(),
@@ -1781,8 +1827,50 @@ mod tests {
             [true; 5],
             Budget::default(),
         );
+        unique_roots(&[], &mut entries);
         let roots: Vec<_> = entries.iter().map(|entry| entry.source_folders[0].as_str()).collect();
         assert_eq!(roots, ["Textures", "Textures (2)"]);
+    }
+
+    fn root(path: &str, root: &str) -> Entry {
+        let mut entry = Entry::new(PathBuf::from(path).join("inner.png"), Err("test".into()), Default::default());
+        entry.source_folders = vec![root.into()];
+        entry
+    }
+
+    #[test]
+    fn a_folder_loaded_after_another_of_the_same_name_keeps_its_own_root() {
+        let existing = [root("a/Textures", "Textures")];
+        let mut loaded = [root("b/Textures", "Textures"), root("b/Textures", "Textures")];
+        unique_roots(&existing, &mut loaded);
+        assert!(loaded.iter().all(|entry| entry.source_folders[0] == "Textures (2)"));
+        // the same folder again keeps its root
+        let mut again = [root("a/Textures", "Textures")];
+        unique_roots(&existing, &mut again);
+        assert_eq!(again[0].source_folders[0], "Textures");
+        // one already called so moves on
+        let mut more = [root("c/Textures (2)", "Textures (2)"), root("d/Textures", "Textures")];
+        unique_roots(&[root("a/Textures", "Textures"), root("b/Textures", "Textures (2)")], &mut more);
+        assert_eq!(more[0].source_folders[0], "Textures (2) (2)");
+        assert_eq!(more[1].source_folders[0], "Textures (3)");
+    }
+
+    #[test]
+    fn long_or_accented_folder_names_stay_apart_in_the_inventory() {
+        use aurora_net::inventory::operations::folder_name;
+        let long = "x".repeat(70);
+        let existing = [root("a/long", &long), root("a/accent", "Texturé")];
+        let mut loaded = [root("b/long", &long), root("b/accent", "Texturè")];
+        unique_roots(&existing, &mut loaded);
+        let names: Vec<_> = existing
+            .iter()
+            .chain(&loaded)
+            .map(|entry| folder_name(&entry.source_folders[0]))
+            .collect();
+        assert_eq!(names[0].len(), 63);
+        assert_ne!(names[0], names[2]);
+        assert_ne!(names[1], names[3]);
+        assert!(names[2].len() <= 63 && names[2].ends_with(" (2)"));
     }
 
     #[test]

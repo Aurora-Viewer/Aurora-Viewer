@@ -2056,6 +2056,8 @@ impl Imports {
                     let failed = std::mem::take(&mut self.picker_files)
                         .then(|| entries.iter().find(|e| matches!(e.status, Status::Error(_))).map(|e| e.id))
                         .flatten();
+                    // a folder of the same name as one already here keeps its own root
+                    files::unique_roots(&self.entries, &mut entries);
                     self.quick_loaded(request, &entries);
                     self.entries.extend(entries);
                     self.release_pixels(jobs);
