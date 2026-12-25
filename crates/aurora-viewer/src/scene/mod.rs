@@ -100,6 +100,7 @@ pub(crate) mod joint_overrides;
 pub mod legacy_bump;
 pub mod legacy_mat;
 mod level_cache;
+pub mod light_beam;
 pub mod lights;
 mod list_index;
 pub(crate) mod live_morphs;
@@ -1103,6 +1104,8 @@ pub struct Scene {
     pub snow_detail: snow_detail::SnowDetail,
     /// Enhanced water's foam texture (water_foam.rs).
     pub water_foam: water_foam::WaterFoam,
+    /// The round beam of the photo mode's studio spots (light_beam.rs).
+    pub light_beam: light_beam::LightBeam,
     /// Aurora Weather: the snow gathered on the avatars near the camera.
     pub avatar_snow: avatar_snow::AvatarSnow,
     /// Enhanced water: the avatars near the camera wet where they were in
@@ -1285,6 +1288,17 @@ pub struct Scene {
     /// Exact picking tests done since the hover search last took them
     /// (profile).
     exact_tests: hover::ExactTests,
+    /// Depth of `AURORA_HOVER_CHECK` reference searches (hover.rs, picking.rs):
+    /// while above 0 their exact tests stay linear, every triangle in turn,
+    /// never through a hierarchy and never asking for one to be built.
+    linear_depth: std::sync::atomic::AtomicU32,
+    /// A demo benchmark asked for its pick build admission pause to end
+    /// when the current build release completes
+    /// (`request_restore_pick_slots`, picking.rs): whether one is
+    /// pending, and how many already-queued build releases complete
+    /// before the one it is tied to.
+    restore_pick_slots_pending: std::sync::atomic::AtomicBool,
+    restore_pick_slots_skip: std::sync::atomic::AtomicU32,
     /// Slots of removed objects whose GPU state is still to be released,
     /// oldest first, and whether a slot is among them.
     removals: VecDeque<usize>,
@@ -2409,6 +2423,7 @@ impl Scene {
         Scene {
             snow_detail: Default::default(),
             water_foam: Default::default(),
+            light_beam: Default::default(),
             avatar_snow: Default::default(),
             avatar_wet: Default::default(),
             snow_trails: Default::default(),
@@ -2502,6 +2517,9 @@ impl Scene {
             hover: Default::default(),
             hud_own: Vec::new(),
             exact_tests: Default::default(),
+            linear_depth: std::sync::atomic::AtomicU32::new(0),
+            restore_pick_slots_pending: std::sync::atomic::AtomicBool::new(false),
+            restore_pick_slots_skip: std::sync::atomic::AtomicU32::new(0),
             removals: VecDeque::new(),
             removal_pending: Vec::new(),
             system_bounds: Vec::new(),
@@ -3480,6 +3498,7 @@ impl Scene {
         self.banlines.texture_lost(&mut left, renderer);
         self.snow_detail.texture_lost(&mut left, renderer, refused);
         self.water_foam.texture_lost(&mut left, renderer, refused);
+        self.light_beam.texture_lost(&mut left, renderer, refused);
         self.spinning_cat.texture_lost(&mut left, renderer);
         self.loading_logos
             .texture_lost(&mut left, refused, |slot, levels| renderer.replace_texture(slot, levels));
@@ -3577,6 +3596,7 @@ impl Scene {
         // renderer)
         self.snow_detail.forget_gpu();
         self.water_foam.forget_gpu();
+        self.light_beam.forget_gpu();
         self.clear(old);
         // every GpuGeom holds allocations of the lost device's arena. The
         // tables go to the trash thread whole (`Jobs::discard`), as the
@@ -8543,6 +8563,19 @@ impl Scene {
         Some(position + rotation * (posed - world.avatar_lib.pelvis))
     }
 
+    /// How a resident stands now, from their posed bones (shape, mesh
+    /// overrides, hover and animation included); None out of the scene.
+    pub fn stance(&self, world: &World, id: &Uuid, now: Instant) -> Option<Stance> {
+        let at = |name| self.joint_world(world, id, name, now);
+        Some(Stance::of(
+            at("mPelvis")?,
+            at("mChest")?,
+            at("mNeck")?,
+            at("mSkull")?,
+            [at("mAnkleLeft")?, at("mAnkleRight")?],
+        ))
+    }
+
     pub fn preview_pose(&self, avatar: &Uuid) -> (Vec<Quat>, Vec<Vec3>) {
         self.motions.get(avatar).map(|motion| motion.preview_pose()).unwrap_or_default()
     }
@@ -9081,6 +9114,72 @@ fn classify(f: &FaceDraw, tex_alpha: AlphaKind) -> Pass {
             }
         }
         AlphaKind::Blend => Pass::Blend,
+    }
+}
+
+/// Where a resident's body is ([`Scene::stance`]), in the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stance {
+    /// The middle of their chest.
+    pub chest: Vec3,
+    /// Under them, as low as their lowest foot.
+    pub feet: Vec3,
+    /// From there to the top of their head (m).
+    pub height: f32,
+}
+
+impl Stance {
+    fn of(pelvis: Vec3, chest: Vec3, neck: Vec3, skull: Vec3, ankles: [Vec3; 2]) -> Stance {
+        // (against the default skeleton, whose ankle is 7 cm over its sole
+        // and whose chest bone is at the foot of the ribs, 25 cm under the
+        // neck's)
+        let scale = (chest.distance(neck) / 0.25).clamp(0.2, 5.0);
+        let sole = ankles[0].z.min(ankles[1].z) - 0.07 * scale;
+        let top = skull.z.max(neck.z) + 0.12 * scale;
+        Stance {
+            chest: chest.lerp(neck, 0.5),
+            feet: pelvis.with_z(sole),
+            // (lying down: something to go round still)
+            height: (top - sole).max(0.5 * scale),
+        }
+    }
+}
+
+#[cfg(test)]
+mod stance_tests {
+    use super::*;
+
+    #[test]
+    fn the_chest_follows_the_bones_and_the_feet_the_lowest_foot() {
+        // the default skeleton, a metre up and leaning forward
+        let up = Vec3::Z;
+        let stand = |lean: f32| {
+            let at = |x: f32, z: f32| Vec3::new(10.0 + x, 20.0, z) + up;
+            Stance::of(
+                at(0.0, 1.067),
+                at(lean, 1.356),
+                at(lean * 2.0, 1.607),
+                at(lean * 2.0, 1.762),
+                [at(0.0, 0.067), at(0.3, 0.4)],
+            )
+        };
+        let s = stand(0.0);
+        assert!((s.chest - Vec3::new(10.0, 20.0, 2.48)).length() < 0.01, "{s:?}");
+        assert!(
+            (s.feet - Vec3::new(10.0, 20.0, 1.0)).length() < 0.01 && (s.height - 1.88).abs() < 0.02,
+            "{s:?}"
+        );
+        assert!((stand(0.2).chest.x - 10.3).abs() < 1e-4);
+        // lying on the ground
+        let flat = Vec3::new(1.0, 2.0, 0.2);
+        let lying = Stance::of(
+            flat,
+            flat + Vec3::X * 0.3,
+            flat + Vec3::X * 0.55,
+            flat + Vec3::X * 0.7,
+            [flat - Vec3::X; 2],
+        );
+        assert!(lying.height >= 0.5 && lying.chest.z == 0.2);
     }
 }
 

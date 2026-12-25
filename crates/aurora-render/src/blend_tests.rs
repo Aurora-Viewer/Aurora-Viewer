@@ -742,6 +742,65 @@ fn base_color(record:u32,uv:vec2<f32>,lod:f32)->vec4<f32>{return vec4<f32>(1.0,1
     }
 }
 
+/// In the shadow maps a rigged mesh (hair, clothes) casts by its texture, as
+/// an unrigged one: the nearly clear parts of a hair's cards cast nothing,
+/// where they drew their whole shape on the face (AV-2880). The system
+/// avatar's own parts alone keep the avatar's rule.
+#[test]
+fn rigged_meshes_cast_by_their_texture_in_the_shadow_maps_gpu() {
+    use crate::types::flags::{OBJECT_MASK_PICK, PBR, SKINNED};
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    // the four faces, with the bits the scene gives each of them
+    let faces = [
+        ("unrigged", 0, OBJECT_MASK_PICK),
+        ("rigged", SKINNED, OBJECT_MASK_PICK),
+        ("rigged glTF", SKINNED | PBR, OBJECT_MASK_PICK),
+        ("system avatar", SKINNED, 0),
+    ];
+    let words: Vec<String> = faces.iter().map(|(_, x, w)| format!("vec4<u32>({x}u,0u,0u,{w}u)")).collect();
+    let flags: String = ["FLAG_PBR", "FLAG_SKINNED", "FLAG_OBJECT_MASK_PICK"]
+        .iter()
+        .map(|name| {
+            let line = common.lines().find(|line| line.starts_with(&format!("const {name}:")));
+            format!("{}\n", line.expect("a flag of common.wgsl"))
+        })
+        .collect();
+    // 0 no shadow, 1 one texel in two, 2 a whole one
+    let source = flags
+        + &shader_function(&object, "blend_casts", &[])
+        + &format!(
+            "fn rule(v:vec4<f32>)->f32 {{
+    var faces=array<vec4<u32>,4>({});
+    let f=faces[u32(v.x)];
+    return select(0.0,1.0,blend_casts(f,v.y,v.y*v.z,false))+select(0.0,1.0,blend_casts(f,v.y,v.y*v.z,true));
+}}",
+            words.join(",")
+        );
+    // (the texture's opacity, the face's, and what each face casts there)
+    let cases = [
+        ([0.04, 1.0], [0.0, 0.0, 0.0, 0.0]),
+        ([0.1, 1.0], [0.0, 0.0, 1.0, 1.0]),
+        ([0.59, 1.0], [0.0, 0.0, 1.0, 1.0]),
+        ([0.61, 1.0], [1.0, 1.0, 1.0, 2.0]),
+        ([0.87, 1.0], [1.0, 1.0, 1.0, 2.0]),
+        ([0.89, 1.0], [2.0, 2.0, 2.0, 2.0]),
+        // a dense texture on a face made see-through
+        ([1.0, 0.5], [1.0, 1.0, 1.0, 1.0]),
+        ([1.0, 0.04], [0.0, 0.0, 0.0, 0.0]),
+    ];
+    let inputs: Vec<[f32; 4]> = cases
+        .iter()
+        .flat_map(|([texture, own], _)| (0..faces.len()).map(move |face| [face as f32, *texture, *own, 0.0]))
+        .collect();
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    for ((case, expected), values) in cases.iter().zip(values.chunks(faces.len())) {
+        for (((name, ..), expected), value) in faces.iter().zip(expected).zip(values) {
+            assert_eq!(value, expected, "{name}, texture and face opacity {case:?}");
+        }
+    }
+}
+
 /// The furthest see-through surface of a pixel sends rays of its own only
 /// where it is not the nearest one again.
 #[test]

@@ -20,6 +20,27 @@ fn body_texts(world: &World, w: &mut Window, width: f32) -> Vec<String> {
 
 /// `body_texts`, with the friendship rights bar shown or hidden.
 fn body_texts_with(world: &World, w: &mut Window, width: f32, friend_rights: bool) -> Vec<String> {
+    let shapes = body_shapes(world, w, width, friend_rights);
+    fn collect(shape: &egui::Shape, out: &mut Vec<(f32, f32, String)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((t.pos.y.round(), t.pos.x, t.galley.text().to_owned())),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    shapes.iter().for_each(|s| collect(&s.shape, &mut texts));
+    // a row's texts sit within a few points of each other
+    texts.sort_by(|a, b| {
+        ((a.0 / 6.0).round(), a.1)
+            .partial_cmp(&((b.0 / 6.0).round(), b.1))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    texts.into_iter().map(|(_, _, t)| t).collect()
+}
+
+/// The shapes of the second frame of the window's body `width` wide.
+fn body_shapes(world: &World, w: &mut Window, width: f32, friend_rights: bool) -> Vec<egui::epaint::ClippedShape> {
     let p = crate::theme::Theme::default().palette();
     let ctx = egui::Context::default();
     let mut emoji = Emoji::load();
@@ -68,22 +89,7 @@ fn body_texts_with(world: &World, w: &mut Window, width: f32, friend_rights: boo
         output.textures_delta.clear();
         shapes = output.shapes;
     }
-    fn collect(shape: &egui::Shape, out: &mut Vec<(f32, f32, String)>) {
-        match shape {
-            egui::Shape::Text(t) => out.push((t.pos.y.round(), t.pos.x, t.galley.text().to_owned())),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
-            _ => {}
-        }
-    }
-    let mut texts = Vec::new();
-    shapes.iter().for_each(|s| collect(&s.shape, &mut texts));
-    // a row's texts sit within a few points of each other
-    texts.sort_by(|a, b| {
-        ((a.0 / 6.0).round(), a.1)
-            .partial_cmp(&((b.0 / 6.0).round(), b.1))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    texts.into_iter().map(|(_, _, t)| t).collect()
+    shapes
 }
 
 /// `want` appears in `texts` in this order.
@@ -1165,4 +1171,75 @@ fn the_profile_menus_never_invite_ourselves() {
             }
         }
     }
+}
+
+/// #6729: the status line ("Online · <region>") ran under the Conversation
+/// button. At every width of the window, nothing of who it is is drawn past
+/// the left edge of the header's buttons: the birth date and the status go
+/// on two lines, then are cut with "…".
+#[test]
+fn who_it_is_never_runs_under_the_header_buttons() {
+    let (mut world, id) = friend_world();
+    let mut demo = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    for event in crate::demo::events() {
+        demo.apply(event);
+    }
+    let handle = demo.main_region.expect("demo region");
+    let mut region = demo.regions.remove(&handle).expect("demo region");
+    region.name = "Forgotten Gardens of the Very Long Region Name".into();
+    world.regions.insert(handle, region);
+    world.coarse.insert(handle, vec![(id, glam::Vec3::splat(12.0))]);
+    let status = Status::Online.label();
+    let conversation = aurora_i18n::tr!("ui-profile-aurora-conversation");
+    let birth_start: String = world
+        .profiles
+        .get(&id)
+        .and_then(|pr| profiles::birth_line(pr, false, now()))
+        .expect("a birth line")
+        .chars()
+        .take(4)
+        .collect();
+    let mut two_lines = false;
+    for width in (640..=1200).step_by(40) {
+        let mut w = Window::new(id);
+        let shapes = body_shapes(&world, &mut w, width as f32, true);
+        // each text's rect as drawn, cut by its clip rect
+        fn visit(shape: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2()).intersect(clip))),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, clip, out)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        shapes.iter().for_each(|s| visit(&s.shape, s.clip_rect, &mut texts));
+        let button = texts
+            .iter()
+            .find(|(t, _)| t == conversation)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("the Conversation button at {width}"));
+        let (_, line) = texts
+            .iter()
+            .find(|(t, _)| t.starts_with(status) || t.ends_with('…') && t.chars().next() == status.chars().next())
+            .unwrap_or_else(|| panic!("the status line at {width}: {texts:?}"));
+        // the button's own icon sits before its name
+        assert!(
+            line.right() < button.left() - 20.0,
+            "the status line {line:?} runs under the Conversation button {button:?} at {width}"
+        );
+        let birth = texts.iter().find(|(t, _)| t.starts_with(birth_start.as_str())).map(|(_, r)| *r);
+        two_lines |= birth.is_some_and(|b| b.top() + 4.0 < line.top());
+    }
+    // a narrow window puts the status under the birth date
+    assert!(two_lines, "the status never went under the birth date");
+}
+
+#[test]
+fn birth_and_status_share_a_line_only_while_both_fit() {
+    // both whole, with the gap between them
+    assert!(meta_fits_one_line(100.0, 150.0, 100.0 + META_GAP + 150.0));
+    assert!(!meta_fits_one_line(100.0, 150.0, 100.0 + META_GAP + 149.0));
+    // one of them missing: the other has the line to itself
+    assert!(meta_fits_one_line(0.0, 900.0, 200.0));
+    assert!(meta_fits_one_line(900.0, 0.0, 200.0));
 }

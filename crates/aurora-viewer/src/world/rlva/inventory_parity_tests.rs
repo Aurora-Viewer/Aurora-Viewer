@@ -163,6 +163,27 @@ fn shared_wear_locks_keep_items_in_place() {
     }
 }
 
+/// The Delete of an old-style outfit (`World::rlva_outfit_removable`, which
+/// the Appearance menu and its dispatch read) follows the same
+/// RlvFolderLocks::canRemoveFolder rule: a locked folder stays, one outside
+/// the lock goes.
+#[test]
+fn outfit_deletion_follows_the_folder_locks() {
+    let mut l = linked();
+    let (spare, issuer) = (l.spare, l.issuer);
+    let root = l.world.inventory.root;
+    let outside = folder(&mut l.world, 0xF0F2, root, "Boxes", -1);
+    assert!(
+        l.world.rlva_outfit_removable(spare) && l.world.rlva_outfit_removable(outside),
+        "nothing set"
+    );
+    say(&mut l.world, issuer, "@sharedwear=n");
+    assert!(!l.world.rlva_outfit_removable(spare), "a shared folder");
+    assert!(l.world.rlva_outfit_removable(outside), "outside #RLV");
+    say(&mut l.world, issuer, "@sharedwear=y");
+    assert!(l.world.rlva_outfit_removable(spare), "lifted");
+}
+
 /// RlvFolderLocks::canRemoveFolder (rlvlocks.h), through
 /// get_is_category_removable (llinventoryfunctions.cpp): the shared path lock
 /// of @sharedwear and @sharedunwear, held on #RLV, keeps #RLV and its folders
@@ -384,6 +405,36 @@ fn rlv_keeps_its_name_under_the_placement_locks() {
         );
         say(&mut l.world, issuer, &format!("{lock}=y"));
     }
+}
+
+/// get_is_category_renameable (llinventoryfunctions.cpp): Appearance's
+/// "Rename outfit" (`World::rlva_folder_renameable`, read by its menu and its
+/// dispatch) and the inventory's Rename give the same answer: a folder locked
+/// by name, or holding one, keeps its name.
+#[test]
+fn outfit_rename_follows_the_folder_locks() {
+    let mut l = linked();
+    let (spare, issuer) = (l.spare, l.issuer);
+    let (rlv, root, nil) = (shared(&l), l.world.inventory.root, Uuid::nil());
+    let outside = folder(&mut l.world, 0xF0F2, root, "Boxes", -1);
+    let check = |l: &Linked, expected: [bool; 3], when: &str| {
+        for (id, expected) in [rlv, spare, outside].into_iter().zip(expected) {
+            assert_eq!(l.world.rlva_folder_renameable(id, nil), expected, "{when}: {id}");
+            assert_eq!(
+                l.world.rlva_inventory_mutation_allowed(&rename(id, "Other"), nil),
+                expected,
+                "{when}: {id}, the inventory's"
+            );
+        }
+    };
+    check(&l, [true; 3], "nothing set");
+    say(&mut l.world, issuer, "@detachallthis:spare=n");
+    check(&l, [false, false, true], "a lock by name");
+    say(&mut l.world, issuer, "@detachallthis:spare=y");
+    say(&mut l.world, issuer, "@sharedwear=n");
+    check(&l, [false, true, true], "a placement rule");
+    say(&mut l.world, issuer, "@sharedwear=y");
+    check(&l, [true; 3], "lifted");
 }
 
 fn item(id: u128, parent: Uuid, name: &str, kind: i32, flags: u32) -> InvItem {
@@ -915,6 +966,39 @@ fn folder_names_fold_the_ascii_case_only() {
     assert_eq!(query(&mut l.world, issuer, "findfolder:cafÉ=1").as_deref(), Some("CAFÉ Wear"));
     assert_eq!(query(&mut l.world, issuer, "getinv:é wear=1").as_deref(), Some(""));
     assert_eq!(query(&mut l.world, issuer, "getinv:É wear=1").as_deref(), Some("Sub"));
+}
+
+/// RlvInventory::getSharedFolder (rlvinventory.cpp) walks a path with an
+/// exact name, then a contains match that skips only hidden folders. Old
+/// RLV kits named folders `/Fernis`; `@detachall:rlvhud/Fernis` still finds
+/// them. `@getinv` and `@findfolder` still hide a name that holds `/`.
+#[test]
+fn a_shared_path_finds_a_folder_whose_name_holds_a_slash() {
+    let mut l = linked();
+    let issuer = l.issuer;
+    let hud = outfit(&mut l, 0x5A01, "rlvhud");
+    let fernis = folder(&mut l.world, 0x5A02, hud, "/Fernis", -1);
+    folder(&mut l.world, 0x5A03, fernis, "/Aura", -1);
+    folder(&mut l.world, 0x5A04, hud, ".Fernis", -1);
+    assert!(super::shared_folder_exists(&l.world.inventory, "rlvhud/Fernis"));
+    assert!(super::shared_folder_exists(&l.world.inventory, "rlvhud/Fernis/Aura"));
+    assert!(super::shared_folder_exists(&l.world.inventory, "rlvhud//Fernis//Aura"));
+    assert!(!super::shared_folder_exists(&l.world.inventory, "rlvhud/Missing"));
+    assert_eq!(query(&mut l.world, issuer, "getinv:rlvhud=1").as_deref(), Some(""));
+    assert_eq!(query(&mut l.world, issuer, "findfolder:Fernis=1").as_deref(), Some(""));
+    assert_eq!(query(&mut l.world, issuer, "getinv:rlvhud/Fernis=1").as_deref(), Some(""));
+}
+
+/// An exact folder name still wins over a contains match, as
+/// getSharedFolder returns the equal name at once.
+#[test]
+fn a_shared_path_prefers_the_exact_folder_name() {
+    let mut l = linked();
+    let hud = outfit(&mut l, 0x5A11, "rlvhud");
+    folder(&mut l.world, 0x5A12, hud, "/Fernis", -1);
+    let exact = folder(&mut l.world, 0x5A13, hud, "Fernis", -1);
+    folder(&mut l.world, 0x5A14, exact, "Plain", -1);
+    assert_eq!(query(&mut l.world, l.issuer, "getinv:rlvhud/Fernis=1").as_deref(), Some("Plain"));
 }
 
 /// RlvHandler::processCommand (rlvhandler.cpp) retains commands only until

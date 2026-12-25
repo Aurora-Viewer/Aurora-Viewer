@@ -666,15 +666,16 @@ mod tests {
                 .replace("const BLEND_MOST: u32 = 42u;", "const BLEND_MOST: u32 = 12u;")
         );
         assert!(!crate::object_shader_source(wgpu::Features::empty()).contains("@early_depth_test"));
-        // env.wgsl's: deep snow's surface alone
+        // env.wgsl's: deep snow's surface, and the water reflection's gate
         let env = crate::env_wgsl();
         assert_eq!(
             env.matches("@early_depth_test(less_equal)").count(),
             3,
-            "deep snow's surface alone: whole, and its two depth prepass entries"
+            "deep snow's surface: whole, and its two depth prepass entries"
         );
-        assert_eq!(env.matches("@early_depth_test").count(), 3);
-        #[cfg(target_os = "macos")]
+        assert_eq!(env.matches("@early_depth_test(force)").count(), 1, "the water reflection's gate");
+        assert_eq!(env.matches("@early_depth_test").count(), 4);
+        #[cfg(target_os = \"macos\")]
         assert_eq!(crate::env_shader_source(EARLY_TEST), env);
         #[cfg(not(target_os = "macos"))]
         assert_eq!(
