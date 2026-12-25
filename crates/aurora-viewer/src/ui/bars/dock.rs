@@ -1539,7 +1539,9 @@ mod tests {
     /// One frame of a dock and of the conversations' thumbnails standing in
     /// a gap of it, as `bottom` and `thumbnails::show` lay them: their
     /// areas' layers. `over`: the thumbnails stand over the dock's layer
-    /// (`Thumbnails::stand_over`).
+    /// (`Thumbnails::stand_over`). The sublayer call of `show` is repeated
+    /// here, not run: the tests that use this cover the dock's side of the
+    /// ordering only.
     fn dock_and_gap_strip(
         ctx: &egui::Context,
         events: Vec<egui::Event>,
