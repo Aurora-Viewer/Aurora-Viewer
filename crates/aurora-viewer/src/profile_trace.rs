@@ -923,10 +923,16 @@ impl Recorder {
             if ms <= 0.0 {
                 continue;
             }
+            // in `Part::ALL` order, not by discriminant: the agent parts
+            // before the render ones sit earlier in execution but have
+            // larger discriminants, and the stored order is what the
+            // layout reads
+            let place = |part: Part| Part::ALL.iter().position(|&known| known == part).unwrap_or(usize::MAX);
+            let target = place(part);
             let at = frame
                 .parts
                 .iter()
-                .position(|&(known, _)| (known as usize) > (part as usize))
+                .position(|&(known, _)| place(known) > target)
                 .unwrap_or(frame.parts.len());
             frame.parts.insert(at, (part, ms));
             // the frame now exports one more event than the
@@ -2206,8 +2212,15 @@ impl Recorder {
                 }
             }
         }
+        // the queue runs one packet after another in submission order:
+        // readbacks kept in arrival order can put a later packet first,
+        // and its spans would push the earlier packet's spans late. The
+        // retained ring stays in arrival order for expiry; only the laid
+        // order is by packet.
+        let mut gpu_samples: Vec<&GpuSample> = self.gpus.iter().collect();
+        gpu_samples.sort_by_key(|s| (s.generation, s.index));
         let mut gpu_end = 0u64;
-        for sample in &self.gpus {
+        for sample in gpu_samples {
             let Some(&base) = submit_at.get(&(sample.generation, sample.index)) else {
                 continue;
             };
@@ -3163,6 +3176,58 @@ mod tests {
         let earlier = format!("\"name\":\"{}\",\"cat\":\"gpu\"", GpuElement::ALL[1].key());
         let at = |needle: &str| json.find(needle).unwrap_or_else(|| panic!("{needle} in {json}"));
         assert!(at(&earlier) < at(&later), "{json}");
+    }
+
+    #[test]
+    fn gpu_spans_follow_packet_order_when_readbacks_arrive_late() {
+        // packet 42's readback lands before packet 41's: the layout must
+        // still place packet 41 first (by generation and packet index),
+        // or packet 42's span pushes packet 41's span past its submission
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let acquire = RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[acquire] = 1.0;
+        for (index, submit_ms) in [(41u64, 10u64), (42u64, 20u64)] {
+            rec.record_render(&RenderStats {
+                frame_index: index,
+                render_started: Some(t0),
+                submit_instant: Some(t0 + Duration::from_millis(submit_ms)),
+                cpu_phases: phases,
+                ..Default::default()
+            });
+        }
+        let mut spans = GpuSpans::default();
+        spans.spans[0] = aurora_render::GpuSpan {
+            element: 0,
+            start_ms: 0.0,
+            dur_ms: 1.0,
+        };
+        spans.total_ms = 1.0;
+        spans.len = 1;
+        let mut readback = |index: u64, at_ms: u64| {
+            rec.record_gpu(
+                &RenderStats {
+                    gpu_frame_index: Some(index),
+                    gpu_spans: Some(spans),
+                    ..Default::default()
+                },
+                t0 + Duration::from_millis(at_ms),
+            );
+        };
+        readback(42, 90);
+        readback(41, 95);
+        let json = rec.to_json();
+        assert!(
+            json.contains("\"cat\":\"gpu\",\"ph\":\"X\",\"ts\":10000,\"dur\":1000,\"pid\":1,\"tid\":3,\"args\":{\"frame\":41}"),
+            "packet 41 stays at its submission: {json}"
+        );
+        assert!(
+            json.contains("\"cat\":\"gpu\",\"ph\":\"X\",\"ts\":20000,\"dur\":1000,\"pid\":1,\"tid\":3,\"args\":{\"frame\":42}"),
+            "packet 42 follows it: {json}"
+        );
     }
 
     #[test]
