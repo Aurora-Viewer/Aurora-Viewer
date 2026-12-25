@@ -79,7 +79,7 @@ pub(super) enum MarkerStatus {
 
 impl MarkerStatus {
     /// The markers said where the GPU stopped.
-    fn read(self) -> bool {
+    pub(super) fn read(self) -> bool {
         matches!(self, Self::InPass | Self::BetweenFrames)
     }
 }

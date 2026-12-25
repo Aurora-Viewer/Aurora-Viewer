@@ -1,16 +1,19 @@
 //! When this PC last lost its GPU device, kept in the crash root for the
 //! next starts: for some days after it they write the GPU pass markers
 //! (aurora-render's gpu_diagnostics/after_loss.rs), so that a repeat loss
-//! can name the pass it stopped in. That loss removes the time again. Every
-//! viewer of this user but a demo run reads and writes the same file, which
-//! holds only a time.
+//! can name the pass it stopped in. That loss removes the time again, or,
+//! where it named no pass, leaves it for one more. Every viewer of this user
+//! but a demo run reads and writes the same file, which holds only a time.
 use crate::sys_probe::SystemMemory;
 use aurora_render::gpu_diagnostics::Remember;
 use std::path::{Path, PathBuf};
 
 /// The time of the last loss on a device that did not record by itself, in
-/// Unix seconds.
+/// Unix seconds, and [`MISSED`] behind it.
 const FILE: &str = "gpu-lost-at";
+
+/// A loss since then was recorded and named no pass.
+const MISSED: &str = "missed";
 
 /// How long after a loss the starts record. The markers cost a little every
 /// frame, so not for ever; a time and not a number of starts, which several
@@ -37,7 +40,12 @@ fn own_folder() -> Option<PathBuf> {
 /// Before the first renderer: a recent loss turns the markers on.
 pub(super) fn at_start() {
     aurora_render::gpu_diagnostics::set_room_check(|| room(crate::sys_probe::system_memory()));
-    if own_folder().is_some_and(|root| recent(&root, super::unix_now())) {
+    let Some(root) = own_folder().filter(|root| recent(root, super::unix_now())) else {
+        return;
+    };
+    if held(&root).is_some_and(|(_, missed)| missed) {
+        aurora_render::gpu_diagnostics::after_missed_loss();
+    } else {
         aurora_render::gpu_diagnostics::after_earlier_loss();
     }
 }
@@ -58,18 +66,30 @@ fn keep(root: &Path, what: Remember, now: u64) {
     let path = root.join(FILE);
     let _ = match what {
         Remember::Loss => std::fs::write(path, now.to_string()),
+        // its time stays: the seven days are the first loss's
+        Remember::Missed => match held(root) {
+            Some((at, _)) => std::fs::write(path, format!("{at} {MISSED}")),
+            None => return,
+        },
         Remember::Nothing => std::fs::remove_file(path),
     };
+}
+
+/// The time in the file, and whether a loss since named no pass.
+fn held(root: &Path) -> Option<(u64, bool)> {
+    let text = super::read_limited(&root.join(FILE), 32).ok()?;
+    let text = text.trim();
+    let (at, missed) = match text.split_once(' ') {
+        Some((at, MISSED)) => (at, true),
+        _ => (text, false),
+    };
+    Some((at.parse().ok()?, missed))
 }
 
 /// A time ahead of the clock (set back since) is no recent loss: it would
 /// keep the markers on until the clock reaches it.
 fn recent(root: &Path, now: u64) -> bool {
-    super::read_limited(&root.join(FILE), 32)
-        .ok()
-        .and_then(|text| text.trim().parse::<u64>().ok())
-        .and_then(|at| now.checked_sub(at))
-        .is_some_and(|age| age <= KEPT_S)
+    held(root).and_then(|(at, _)| now.checked_sub(at)).is_some_and(|age| age <= KEPT_S)
 }
 
 #[cfg(test)]
@@ -100,6 +120,27 @@ mod tests {
         // a device that recorded by itself was lost: forgotten
         keep(root, Remember::Nothing, at + 86_400);
         assert!(!recent(root, at + 86_400));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_loss_that_named_no_pass_keeps_the_time_of_the_loss_before_it() {
+        let dir = root();
+        let root = dir.as_path();
+        let at = 1_800_000_000;
+        // nothing remembered (another viewer's loss removed it): nothing to go on with
+        keep(root, Remember::Missed, at);
+        assert_eq!(held(root), None);
+        keep(root, Remember::Loss, at);
+        assert_eq!(held(root), Some((at, false)));
+        keep(root, Remember::Missed, at + 86_400);
+        assert_eq!(held(root), Some((at, true)));
+        assert!(recent(root, at + 7 * 86_400) && !recent(root, at + 7 * 86_400 + 1));
+        // the next loss with the markers ends it, one without them begins anew
+        keep(root, Remember::Loss, at + 86_400);
+        assert_eq!(held(root), Some((at + 86_400, false)));
+        keep(root, Remember::Nothing, at + 86_400);
+        assert_eq!(held(root), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

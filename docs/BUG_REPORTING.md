@@ -287,9 +287,9 @@ What each part tells the one who fixes it:
   keeping that the loss happened.
 - **GPU pass at the first loss**: only when the viewer was asked to record its
   passes at that loss: it asks by itself for seven days after a GPU loss (one
-  that Vulkan confirmed), until a loss is recorded that way, unless the PC is
-  short of memory; or with `AURORA_GPU_MARKERS=1`; never with `=0`. Off
-  otherwise, as the markers cost a little every frame. The render pass the
+  that Vulkan confirmed), until a loss recorded that way has named its pass, or
+  a second one has not, unless the PC is short of memory; or with
+  `AURORA_GPU_MARKERS=1`; never with `=0`. Off otherwise, as the markers cost a little every frame. The render pass the
   card stopped in at the first loss of the session, as for the driver's report
   (the GPU work row's loss can be a later one, after a recovery). It is
   inferred from the markers: the first pass of the frame not finished, though
@@ -304,7 +304,7 @@ What each part tells the one who fixes it:
   on the device the recovery opened: `loss 2: the ray-traced passes
   [ray-traced]`. A first loss that Vulkan confirmed, on a device not recording
   by itself, turns the recording on, and the loss recorded that way turns it
-  off again, so a report with this row and not the one above comes from a
+  off again (one that named no pass leaves it on for one more), so a report with this row and not the one above comes from a
   viewer that was not recording at its first loss; with neither, it was not
   recording at all, or never lost its card again. Of several later losses it
   is the first whose markers say where the card stopped (a loss soon after it
@@ -313,11 +313,13 @@ What each part tells the one who fixes it:
   five minutes apart.
 - **GPU pass in another session**: the pass of a loss that had no report of
   its own, as the viewer recovered from it and was then closed normally: `3
-  days before this report, loss 2: the ray-traced passes [ray-traced]`. It is
-  in every report of the seven days after that loss, whatever ended the
+  days before this report, Aurora 0.9.16, NVIDIA GeForce RTX 4080 (…), loss 2:
+  the ray-traced passes [ray-traced]`, with the viewer and the card of that
+  session, which can be others than this report's. It is in every report of the seven days after that loss, whatever ended the
   session of the report: that loss, and not this crash, is what it speaks of.
-  The crash triage does not group by it. Kept as a time and numbers in the
-  crash folder (`gpu-pass-kept`), the newest one alone.
+  The crash triage does not group by it. Kept in the crash folder
+  (`gpu-pass-kept`: a time, the viewer, the card and numbers), the newest one
+  alone.
 - **Photo**, **Photo cost** and **Photo video memory (MB)**: the photo under
   way (or waiting for the paused 3D drawing) when the card was lost or the
   session ended, or one that ended less than 2 minutes before. What it was for (to disk, freeze frame, inventory, profile,

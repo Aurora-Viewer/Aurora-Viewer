@@ -586,13 +586,22 @@ fn save_gpu_fault(report: &aurora_render::gpu_diagnostics::Report) {
     // pending never writes over the report read since
     let newest = aurora_render::gpu_diagnostics::first_loss();
     let report = newest.as_ref().unwrap_or(report);
-    // written beside it, then renamed over it (as `save`): a failed write
-    // leaves the report written before it whole
     if let Some(session) = SESSION.get() {
-        let pending = session.dir.join(GPU_FAULT_PENDING);
-        if std::fs::write(&pending, report.encode_public()).is_ok() {
-            let _ = std::fs::rename(pending, session.dir.join(GPU_FAULT));
-        }
+        write_loss(&session.dir, GPU_FAULT_PENDING, GPU_FAULT, &report.encode_public());
+    }
+}
+
+/// Writes `text` beside `name`, then renames it over it (as `save`): a
+/// failed write leaves the one before it whole. Not when `name` says the
+/// same already: every later loss saves them all again, and the time of the
+/// file is that of its own loss (gpu_pass_kept.rs).
+fn write_loss(dir: &Path, pending: &str, name: &str, text: &str) {
+    let (pending, path) = (dir.join(pending), dir.join(name));
+    if read_limited(&path, 256).is_ok_and(|written| written == text) {
+        return;
+    }
+    if std::fs::write(&pending, text).is_ok() {
+        let _ = std::fs::rename(pending, path);
     }
 }
 
@@ -604,10 +613,7 @@ fn save_later_loss() {
         return;
     };
     if let (Some(later), Some(session)) = (aurora_render::gpu_diagnostics::later_loss(), SESSION.get()) {
-        let pending = session.dir.join("gpu-fault-later.pending");
-        if std::fs::write(&pending, later.encode_public()).is_ok() {
-            let _ = std::fs::rename(pending, session.dir.join(GPU_FAULT_LATER));
-        }
+        write_loss(&session.dir, "gpu-fault-later.pending", GPU_FAULT_LATER, &later.encode_public());
     }
 }
 
@@ -2017,27 +2023,6 @@ mod tests {
         dir
     }
 
-    /// The viewer recovered from a loss recorded with its pass, then was
-    /// closed normally: no report, and its folder goes. The next report
-    /// names the pass.
-    #[cfg(any(windows, target_os = "linux"))]
-    #[test]
-    fn the_pass_of_a_session_without_a_report_is_in_the_next_one() {
-        let root = scratch_root();
-        let quiet = test_session(&root, std::process::id(), 1, &["normal"]);
-        std::fs::write(quiet.join("gpu-recoveries.txt"), "1 1000 same\n2 1000 safe\n").unwrap();
-        std::fs::write(quiet.join(GPU_FAULT), "f1 1 1 3 0 0 0 1\n").unwrap();
-        std::fs::write(quiet.join(GPU_FAULT_LATER), "l1 2 8 6\n").unwrap();
-        recover_in(&root, |dir| panic!("{} is not to be reported", dir.display()));
-        assert!(!quiet.exists());
-        let next = test_session(&root, std::process::id(), 1, &["failed"]);
-        let body = summary::build(&load(&next).unwrap(), &next).body;
-        assert!(body.contains("loss 2: the ray-traced passes [ray-traced] |"), "{body}");
-        // not as a loss of its own: the crash triage groups by those rows
-        assert!(!body.contains("GPU pass at"), "{body}");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
     /// A test viewer's quiet end and another viewer's recovery started at
     /// that moment never both take the session: the first claim owns it.
     #[cfg(any(windows, target_os = "linux"))]
@@ -2262,6 +2247,45 @@ mod tests {
         assert!(!closed.exists());
         assert!(killed.join("recovery-attempted").exists());
         assert!(!running.join("recovery-attempted").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The viewer recovered from a loss recorded with its pass, then was
+    /// closed normally: no report, and its folder goes. The next report
+    /// names the pass.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn the_pass_of_a_session_without_a_report_is_in_the_next_one() {
+        let root = scratch_root();
+        let quiet = test_session(&root, std::process::id(), 1, &["normal"]);
+        std::fs::write(quiet.join("gpu-recoveries.txt"), "1 1000 same\n2 1000 safe\n").unwrap();
+        std::fs::write(quiet.join(GPU_FAULT), "f1 1 1 3 0 0 0 1\n").unwrap();
+        std::fs::write(quiet.join(GPU_FAULT_LATER), "l1 2 8 6\n").unwrap();
+        recover_in(&root, |dir| panic!("{} is not to be reported", dir.display()));
+        assert!(!quiet.exists());
+        let next = test_session(&root, std::process::id(), 1, &["failed"]);
+        let body = summary::build(&load(&next).unwrap(), &next).body;
+        assert!(body.contains("loss 2: the ray-traced passes [ray-traced] |"), "{body}");
+        // not as a loss of its own: the crash triage groups by those rows
+        assert!(!body.contains("GPU pass at"), "{body}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_kept_pass_names_the_viewer_and_the_card_it_was_lost_on() {
+        let root = scratch_root();
+        let quiet = test_session(&root, std::process::id(), 1, &["normal"]);
+        std::fs::write(quiet.join(GPU_FAULT_LATER), "l1 2 8 6\n").unwrap();
+        let line = "2026-12-25 10:00:00 INFO [aurora_render::renderer] GPU: NVIDIA GeForce RTX 4080 (discrete)\n";
+        std::fs::write(quiet.join("session.log"), line).unwrap();
+        recover_in(&root, |dir| panic!("{} is not to be reported", dir.display()));
+        let next = test_session(&root, std::process::id(), 1, &["failed"]);
+        let body = summary::build(&load(&next).unwrap(), &next).body;
+        assert!(
+            body.contains("before this report, Aurora 0.4.0, NVIDIA GeForce RTX 4080 (discrete), loss 2: "),
+            "{body}"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

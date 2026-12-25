@@ -17555,21 +17555,25 @@ What the inventory must show with these scenarios:
   Unset, nothing is written until a GPU loss that Vulkan confirms. The devices
   the viewer opens after that are asked for the markers, all but the
   headset's, for the rest of the session and at the starts of the next seven
-  days (`gpu-lost-at` in the crash folder, the time of the last such loss; a
+  days (`gpu-lost-at` in the crash folder, the time of the loss that turned them on; a
   demo run keeps it only in a folder of its own, `AURORA_DEMO_CRASH_DIR`). A
   loss after the session's first gets a row of its own, **GPU pass at a later
   loss** (`loss 2: …`): the first later loss whose markers say where the card
   stopped, else the newest. A session closed normally after a loss it
   recovered from has no report: its pass is kept (`gpu-pass-kept` in the crash
-  folder) and every report of the next seven days has it in a row **GPU pass
-  in another session** (close the viewer, then start it again with
+  folder, but for the demo runs that have no such folder of their own) and
+  every report of the next seven days has it in a row **GPU pass in another
+  session** (close the viewer, then start it again with
   `AURORA_DEMO_CRASH=panic` and the same `AURORA_DEMO_CRASH_DIR`; on Linux the
   report comes at the start after that one).
   The loss of a device that recorded by itself turns them off again, for the
   session and the next starts (`GPU pass markers: off again, this loss was
   recorded with them`): markers that made a driver lose the card would
-  otherwise do so at every start. The next confirmed loss, on a device not
-  recording by itself, turns them on again.
+  otherwise do so at every start. A loss whose markers named no pass (`none: no
+  pass had finished`, the card lost before a frame was through) leaves them on
+  for one more loss, within the same seven days (`on for one more loss, this
+  one named no pass`), and that one ends it either way. The next confirmed
+  loss, on a device not recording by itself, turns them on again.
   They do not turn themselves on for a device opened while the PC has less
   than 4 GB of memory free, or on Windows less than 4 GB left under its commit
   limit (they take up to a quarter of a gigabyte; the log says `not turned on

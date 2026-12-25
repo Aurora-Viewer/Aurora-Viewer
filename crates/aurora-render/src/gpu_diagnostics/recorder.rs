@@ -315,28 +315,33 @@ fn read(job: Job) {
     // wgpu calls a device lost for errors of its own too, the GPU still
     // running then: Vulkan's word settles it, asked once for both rows
     let lost = job.confirmed && job.recorder.vulkan_lost(job.recorder.loss_wait(job.later.is_none()));
+    // where the GPU stopped: the markers' memory alone is read
+    let sent = job.recorder.sent.load(Ordering::Relaxed);
+    let markers = job.recorder.markers.as_ref().filter(|_| lost);
+    let stopped = markers.map(|markers| pass_at_loss(&markers.words(), sent));
+    let named = stopped.is_some_and(|(markers, _)| markers.read());
     // before anything that can wait: the recovery opens the next device
     // meanwhile, and asks whether to record on it
-    let mut remember = job.confirmed.then(|| after_loss::checked(lost, job.recorder.by_itself)).flatten();
+    let by_itself = job.recorder.by_itself;
+    let mut remember = job.confirmed.then(|| after_loss::checked(lost, by_itself, named)).flatten();
     if remember == Some(Remember::Nothing) {
-        if lost {
+        if named {
             log::info!("GPU pass markers: off again, this loss was recorded with them");
+        } else if lost {
+            log::info!("GPU pass markers: off again, a second loss named no pass");
         } else {
             log::warn!("GPU pass markers: off from now on, the device was lost without Vulkan losing it");
         }
     } else if let Some(loss) = remember.take() {
+        if loss == Remember::Missed {
+            log::info!("GPU pass markers: on for one more loss, this one named no pass");
+        }
         note(LossNote::Remember(loss));
     }
     // the markers first, and saved before the driver's report is asked
     // for: a driver stuck in that call leaves only its own row pending
-    if job.confirmed
-        && let Some(markers) = &job.recorder.markers
-    {
-        if lost {
-            (report.markers, report.pass) = pass_at_loss(&markers.words(), job.recorder.sent.load(Ordering::Relaxed));
-        } else {
-            report.markers = MarkerStatus::Unconfirmed;
-        }
+    if job.confirmed && job.recorder.markers.is_some() {
+        (report.markers, report.pass) = stopped.unwrap_or((MarkerStatus::Unconfirmed, 0));
         if let Some(pass) = report.pass_text() {
             match job.later {
                 None => log::info!("GPU pass at the first loss: {pass}"),

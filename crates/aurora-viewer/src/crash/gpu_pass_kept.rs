@@ -4,13 +4,16 @@
 //! gpu_diagnostics/after_loss.rs). The pass is kept in the crash root, and
 //! every report of the next days names it in a row of its own, as another
 //! session's. Not taken by the first of them: nobody knows whether that one
-//! is sent. The file holds a time and the numbers of the session's own files.
+//! is sent. The file holds a time, the viewer and the card of that session
+//! (the report around the row can be of others), and the numbers of the
+//! session's own files.
 use super::{GPU_FAULT, GPU_FAULT_LATER};
 use aurora_render::gpu_diagnostics::{LaterLoss, Report};
 use std::path::Path;
 
-/// `k1` and the time of the loss in Unix seconds, then the session's files,
-/// a line each: the first loss's, a later one's, or both.
+/// `k1` and the time of the loss in Unix seconds; `on` with the viewer and
+/// the card; then the session's files, a line each: the first loss's, a later
+/// one's, or both.
 const FILE: &str = "gpu-pass-kept";
 
 /// The losses of a session whose markers said where the GPU stopped.
@@ -40,8 +43,16 @@ impl Passes {
 /// Removes the folder of a session that ended with nothing to report, its
 /// pass kept first.
 pub(super) fn remove_session(dir: &Path) {
-    keep(dir, super::unix_now());
+    if dir.parent().is_some_and(keeps) {
+        keep(dir, super::unix_now());
+    }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Not in the folder the demo runs of a PC share: a loss forced in one is
+/// not for the reports of the next ones (as gpu_lost_lately.rs `folder`).
+fn keeps(root: &Path) -> bool {
+    root != super::root_for(true, None)
 }
 
 /// Keeps the pass of the session `dir`, unless a newer one is kept already
@@ -52,18 +63,22 @@ fn keep(dir: &Path, now: u64) {
     let Some(passes) = Passes::of(read(GPU_FAULT).as_deref(), read(GPU_FAULT_LATER).as_deref()) else {
         return;
     };
-    // when the file was written: at the loss. On Linux the folder can wait
-    // for days for the next start.
+    // when the file was written: at the loss, a later one leaves it alone
+    // (mod.rs `write_loss`). On Linux the folder can wait for days for the
+    // next start.
     let written = |name| {
         let modified = std::fs::metadata(dir.join(name)).ok()?.modified().ok()?;
         Some(modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
     };
     let name = if passes.later.is_some() { GPU_FAULT_LATER } else { GPU_FAULT };
     let at = written(name).unwrap_or(now).min(now);
-    if held(root).is_some_and(|(held, _)| (at..=now).contains(&held)) {
+    if held(root).is_some_and(|held| (at..=now).contains(&held.at)) {
         return;
     }
     let mut text = format!("k1 {at}\n");
+    if let Some(on) = super::summary::viewer_and_card(dir) {
+        text.push_str(&format!("on {on}\n"));
+    }
     text.extend(passes.first.map(|first| first.encode_public()));
     text.extend(passes.later.map(|later| later.encode_public()));
     // written in the session's folder, then renamed: whole or not at all
@@ -73,19 +88,30 @@ fn keep(dir: &Path, now: u64) {
     }
 }
 
-fn held(root: &Path) -> Option<(u64, Passes)> {
+/// What the file holds.
+struct Held {
+    at: u64,
+    on: Option<String>,
+    passes: Passes,
+}
+
+fn held(root: &Path) -> Option<Held> {
     let text = super::read_limited(&root.join(FILE), 512).ok()?;
     let mut lines = text.lines();
     let at = lines.next()?.strip_prefix("k1 ")?.parse().ok()?;
     let lines: Vec<&str> = lines.collect();
     let line = |tag: char| lines.iter().copied().find(|line| line.starts_with(tag));
-    Some((at, Passes::of(line('f'), line('l'))?))
+    Some(Held {
+        at,
+        on: line('o').and_then(|line| Some(super::summary::label(line.strip_prefix("on ")?, 220))),
+        passes: Passes::of(line('f'), line('l'))?,
+    })
 }
 
 /// The "GPU pass in another session" row of the report of the session
 /// `dir`, for as long after that loss as a loss is remembered.
 pub(super) fn row(dir: &Path, now: u64) -> Option<String> {
-    let (at, passes) = held(dir.parent()?)?;
+    let Held { at, on, passes } = held(dir.parent()?)?;
     let age = now.checked_sub(at).filter(|age| *age <= super::gpu_lost_lately::KEPT_S)?;
     let hours = age / 3600;
     let age = match hours {
@@ -93,7 +119,8 @@ pub(super) fn row(dir: &Path, now: u64) -> Option<String> {
         1..48 => format!("{hours} h"),
         _ => format!("{} days", hours / 24),
     };
-    Some(format!("{age} before this report, {}", passes.text()))
+    let on = on.map(|on| format!("{on}, ")).unwrap_or_default();
+    Some(format!("{age} before this report, {on}{}", passes.text()))
 }
 
 #[cfg(test)]
@@ -157,6 +184,57 @@ mod tests {
         std::fs::write(root.join(FILE), format!("k1 {now}\nprivate-text\n")).unwrap();
         assert_eq!(row(&dir, now), None);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Loss 2 has its pass and ends the recording; loss 3, hours later, is
+    /// not recorded, and saves the files again as they are.
+    #[test]
+    fn a_pass_is_dated_by_its_own_loss_and_not_by_a_later_one() {
+        let now = super::super::unix_now();
+        let hours_ago = |hours: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - hours * 3600);
+        for (name, before, recorded) in [
+            (GPU_FAULT_LATER, "l1 2 4 0\n", "l1 2 8 6\n"),
+            (GPU_FAULT, "f2 1 1 9 0 0 0 0 3 0\n", "f2 1 1 3 0 0 0 1 8 6\n"),
+        ] {
+            let (root, dir) = session();
+            let save = |text| super::super::write_loss(&dir, "pending", name, text);
+            save(before);
+            save(recorded);
+            assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), recorded);
+            let file = std::fs::File::options().write(true).open(dir.join(name)).unwrap();
+            file.set_modified(hours_ago(9)).unwrap();
+            drop(file);
+            save(recorded);
+            keep(&dir, now);
+            let text = row(&dir, now).unwrap();
+            assert!(text.starts_with("9 h before this report, loss "), "{text}");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_row_names_the_viewer_and_the_card_of_its_loss() {
+        let (root, dir) = session();
+        let now = super::super::unix_now();
+        std::fs::write(dir.join(GPU_FAULT_LATER), "l1 2 8 6\n").unwrap();
+        let on = "Aurora 0.9.16, NVIDIA GeForce RTX 4080 (discrete, Vulkan)";
+        let held = |on: &str| std::fs::write(root.join(FILE), format!("k1 {now}\non {on}\nl1 2 8 6\n")).unwrap();
+        held(on);
+        let expected = format!("less than an hour before this report, {on}, loss 2: the ray-traced passes [ray-traced]");
+        assert_eq!(row(&dir, now), Some(expected));
+        // a changed file breaks no table
+        held("a | `b` <c>");
+        let text = row(&dir, now).unwrap();
+        assert!(!text.contains(['|', '`', '<']), "{text}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_forced_loss_of_a_demo_run_is_not_kept_for_the_next_ones() {
+        let root = |demo, dir: Option<&str>| super::super::root_for(demo, dir.map(Into::into));
+        assert!(!keeps(&root(true, None)));
+        // a demo folder of the test's own, and the real sessions'
+        assert!(keeps(&root(true, Some("own"))) && keeps(&root(false, None)));
     }
 
     #[test]

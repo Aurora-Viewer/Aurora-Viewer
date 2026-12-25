@@ -1677,7 +1677,7 @@ fn token(value: &str, max: usize) -> String {
 }
 
 /// System and driver labels: no markup, no table separator.
-fn label(value: &str, max: usize) -> String {
+pub(super) fn label(value: &str, max: usize) -> String {
     let value: String = value
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '(' | ')' | ',' | '+' | '/'))
@@ -1747,6 +1747,15 @@ fn gpu_in(log: &str) -> Option<&str> {
         .or_else(|| adapters.iter().find(can_present))
         .or(adapters.first())
         .copied()
+}
+
+/// The viewer and the card of the session `dir`, as the Version and GPU
+/// rows of a report of its own would name them.
+pub(super) fn viewer_and_card(dir: &Path) -> Option<String> {
+    let version = token(&super::load(dir).ok()?.version, 40);
+    let (head, _) = log(&dir.join("session.log"));
+    let card = gpu_in(&head).map(|gpu| format!(", {}", label(gpu, 160))).unwrap_or_default();
+    Some(format!("Aurora {version}{card}"))
 }
 
 /// The warning about the cards, when there is one (adapter_choice.rs). A
