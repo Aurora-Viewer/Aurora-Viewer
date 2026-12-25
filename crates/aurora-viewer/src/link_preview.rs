@@ -7,13 +7,16 @@
 //!
 //! What keeps it safe, in order:
 //! * nothing is fetched before the rules allow it (`decide`): by default
-//!   only links to the trusted sites of `link_trust.rs` load by themselves;
-//!   the others wait for a click, as loading a picture tells its site our
-//!   address; so do, whatever the settings, the links an object sends and
-//!   the links to a region or a script's HTTP-in address (`waits_for_click`);
+//!   only links to the trusted sites of `link_trust.rs` load by themselves,
+//!   and the details of the music providers the resident allowed
+//!   (`Settings::music_details`); the others wait for a click, as loading a
+//!   picture tells its site our address; so do, whatever the settings, the
+//!   links an object sends and the links to a region or a script's HTTP-in
+//!   address (`waits_for_click`);
 //! * a link that hides or fakes its destination never gets a preview;
 //! * no cookie and no referrer are sent; when the trust of the site is what
-//!   allowed the load, redirects must stay on trusted sites;
+//!   allowed the load, redirects must stay on trusted sites; when a music
+//!   provider's permission did, they must stay on the same origin;
 //! * at most `MAX_BYTES`, refused before the body when the server announces
 //!   more; the decoding runs on a blocking thread, within pixel limits;
 //! * pictures are kept at the size they are drawn at, the frames of an
@@ -854,17 +857,19 @@ fn preview_client(redirects: Redirects) -> Option<reqwest::Client> {
         .ok()
 }
 
+/// Whether the client's rule refuses a redirect from the first address to `to`.
+fn off_limits(redirects: Redirects, from: Option<&reqwest::Url>, to: &reqwest::Url) -> bool {
+    match redirects {
+        Redirects::Public => false,
+        Redirects::Trusted => crate::link_trust::classify(to.as_str()) != Trust::Trusted,
+        Redirects::SameOrigin => from.is_none_or(|from| from.origin() != to.origin()),
+    }
+}
+
 fn configure(redirects: Redirects, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     let policy = reqwest::redirect::Policy::custom(move |attempt| {
         let to = attempt.url().as_str();
-        let off_limits = match redirects {
-            Redirects::Public => false,
-            Redirects::Trusted => crate::link_trust::classify(to) != Trust::Trusted,
-            Redirects::SameOrigin => attempt
-                .previous()
-                .first()
-                .is_none_or(|from| from.origin() != attempt.url().origin()),
-        };
+        let off_limits = off_limits(redirects, attempt.previous().first(), attempt.url());
         // a redirect never leads a preview to a region (`waits_for_click`):
         // only a link the user clicked may name one
         if attempt.previous().len() >= MAX_REDIRECTS || off_limits || waits_for_click(to) || crate::link_trust::leads_to_local_network(to) {
@@ -2108,6 +2113,18 @@ mod tests {
         assert!(rt.block_on(public_addresses("localhost".into())).is_err());
         let name: reqwest::dns::Name = "localhost".parse().unwrap();
         assert!(rt.block_on(reqwest::dns::Resolve::resolve(&PublicOnly, name)).is_err());
+    }
+
+    #[test]
+    fn a_permitted_music_request_stays_on_its_origin() {
+        let url = |s| reqwest::Url::parse(s).unwrap();
+        let from = url("https://open.spotify.com/oembed");
+        let stops = |to| off_limits(Redirects::SameOrigin, Some(&from), &url(to));
+        assert!(!stops("https://open.spotify.com/track/x"));
+        assert!(stops("https://spotify.com/track/x"));
+        assert!(stops("http://open.spotify.com/track/x"));
+        assert!(stops("https://open.spotify.com.example.org/track/x"));
+        assert!(off_limits(Redirects::SameOrigin, None, &from));
     }
 
     #[test]

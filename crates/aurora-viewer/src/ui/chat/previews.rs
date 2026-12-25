@@ -222,6 +222,14 @@ impl WebEnv {
 
 type Answer = (String, Result<Content, Failure>);
 
+/// A music load that no click asked for: where its link is, and whether the
+/// rules that let it start still stand.
+struct Automatic {
+    place: Place,
+    from: lp::Sender,
+    allowed: Arc<AtomicBool>,
+}
+
 /// The previews of the Conversations window (part of `ChatUi`).
 pub struct Previews {
     /// Preferences › Chat, copied by the app every frame.
@@ -254,9 +262,9 @@ pub struct Previews {
     clients: Option<(reqwest::Client, reqwest::Client)>,
     music_details_client: Option<reqwest::Client>,
     music_details_prompt: Option<lp::MusicProvider>,
-    /// Whether each provider's permission still stands, for the automatic
-    /// loads already running: removing it stops their next request.
-    music_grants: HashMap<lp::MusicProvider, Arc<AtomicBool>>,
+    /// The music loads under way that no click asked for, by link: once the
+    /// rules no longer let one load by itself, its next request is not made.
+    automatic: HashMap<String, Automatic>,
     /// Messages whose preview was asked for (their "Show" clicked).
     asked: HashSet<u64>,
     hidden: HashSet<u64>,
@@ -294,7 +302,7 @@ impl Default for Previews {
             clients: None,
             music_details_client: None,
             music_details_prompt: None,
-            music_grants: HashMap::new(),
+            automatic: HashMap::new(),
             asked: HashSet::new(),
             hidden: HashSet::new(),
             revealed: HashSet::new(),
@@ -481,17 +489,19 @@ impl Previews {
         }
     }
 
-    /// Answers in, downloads out; the player of a card no longer drawn
-    /// stops. Once per frame, before the lines are drawn.
-    /// Removing a provider's permission stops the next request of the loads
-    /// already running under it. Every frame, a conversation drawn or not.
+    /// A music load running by itself makes no further request once the
+    /// settings no longer let it load so: the load mode, the provider's
+    /// permission, a hidden site, the kind of conversation. Every frame, a
+    /// conversation drawn or not.
     pub fn refresh_grants(&mut self) {
-        for (provider, allowed) in &self.music_grants {
-            let stands = self.settings.load != lp::Load::Never && self.settings.music_details.contains(provider);
-            allowed.store(stands, Ordering::Relaxed);
+        for (url, load) in &self.automatic {
+            let stands = matches!(lp::decide(&self.settings, load.place, load.from, url), Some((_, Start::Load)));
+            load.allowed.store(stands, Ordering::Relaxed);
         }
     }
 
+    /// Answers in, downloads out; the player of a card no longer drawn
+    /// stops. Once per frame, before the lines are drawn.
     pub fn update(&mut self, ctx: &egui::Context) {
         self.refresh_grants();
         // the settings changed with loads still waiting: the cards drawn now
@@ -499,10 +509,12 @@ impl Previews {
         if self.queued_under != self.settings {
             for (url, ..) in self.queue.drain(..) {
                 self.cache.remove(&url);
+                self.automatic.remove(&url);
             }
         }
         while let Ok((url, result)) = self.rx.try_recv() {
             self.in_flight = self.in_flight.saturating_sub(1);
+            self.automatic.remove(&url);
             let entry = match result {
                 // nothing is kept of a load whose permission went: allowed
                 // again, it starts over
@@ -606,11 +618,28 @@ impl Previews {
         self.queue.push_back((url.to_owned(), target.clone(), trusted_only));
     }
 
+    /// `request` for a music card; `by_itself`: no click asked for it.
+    fn request_music(&mut self, url: &str, target: &Target, trusted_only: bool, by_itself: bool, pass: u64) {
+        let new = !self.cache.contains_key(url);
+        self.request(url, target, trusted_only, pass);
+        if new && by_itself {
+            self.automatic.insert(
+                url.to_owned(),
+                Automatic {
+                    place: self.place,
+                    from: self.from,
+                    allowed: Arc::new(AtomicBool::new(true)),
+                },
+            );
+        }
+    }
+
     fn start(&mut self, url: String, target: Target, trusted_only: bool) {
         let provider_consent = match &target {
             Target::Music(music) if trusted_only && crate::link_trust::classify(&url) == crate::link_trust::Trust::Unknown => {
                 if self.settings.load == lp::Load::Never || !self.settings.music_details.contains(&music.provider) {
                     self.cache.remove(&url);
+                    self.automatic.remove(&url);
                     return;
                 }
                 true
@@ -664,16 +693,11 @@ impl Previews {
         } else {
             any.clone()
         };
-        // an automatic load under a provider's permission asks again before
-        // each further request; any other was asked for
-        let allowed = match &target {
-            Target::Music(music) if provider_consent => {
-                let allowed = self.music_grants.entry(music.provider).or_default();
-                allowed.store(true, Ordering::Relaxed);
-                allowed.clone()
-            }
-            _ => Arc::new(AtomicBool::new(true)),
-        };
+        // a load no click asked for asks again before each further request
+        let allowed = self
+            .automatic
+            .get(&url)
+            .map_or_else(|| Arc::new(AtomicBool::new(true)), |load| load.allowed.clone());
         let tx = self.tx.clone();
         self.in_flight += 1;
         rt.spawn(async move {
@@ -1002,8 +1026,10 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
         return;
     }
     if let Target::Music(music) = target {
-        if start == Start::Load || pv.asked.contains(&k) {
-            pv.request(url, target, start == Start::Load && pv.settings.load == lp::Load::Trusted, pass);
+        let asked = pv.asked.contains(&k);
+        if start == Start::Load || asked {
+            let trusted_only = start == Start::Load && pv.settings.load == lp::Load::Trusted;
+            pv.request_music(url, target, trusted_only, !asked, pass);
         }
         music_card(ui, p, pv, k, url, music, start);
         return;
@@ -2183,15 +2209,58 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_permission_reaches_the_loads_already_running() {
+    fn a_music_load_under_way_stops_with_the_rules_that_let_it_start() {
+        let url = "https://music.apple.com/us/song/dreams/594061856";
+        let target = lp::target(url).unwrap();
+        let allow: fn(&mut lp::Settings) = |s| s.music_details.push(lp::MusicProvider::AppleMusic);
+        let all: fn(&mut lp::Settings) = |s| s.load = lp::Load::All;
+        let never: fn(&mut lp::Settings) = |s| s.load = lp::Load::Never;
+        let trusted: fn(&mut lp::Settings) = |s| s.load = lp::Load::Trusted;
+        let forget: fn(&mut lp::Settings) = |s| s.music_details.clear();
+        let hide: fn(&mut lp::Settings) = |s| s.hidden_sites.push("music.apple.com".into());
+        let no_ims: fn(&mut lp::Settings) = |s| s.ims = false;
+        for (before, after) in [
+            (all, never),
+            (all, trusted),
+            (all, hide),
+            (all, no_ims),
+            (allow, forget),
+            (allow, hide),
+        ] {
+            let mut pv = Previews::default();
+            before(&mut pv.settings);
+            pv.request_music(url, &target, false, true, 0);
+            let allowed = pv.automatic[url].allowed.clone();
+            pv.refresh_grants();
+            assert!(allowed.load(Ordering::Relaxed));
+            after(&mut pv.settings);
+            pv.refresh_grants();
+            assert!(!allowed.load(Ordering::Relaxed));
+        }
+        // a clicked load is not the settings' to stop
         let mut pv = Previews::default();
-        let provider = lp::MusicProvider::AppleMusic;
-        pv.settings.music_details.push(provider);
-        let allowed = pv.music_grants.entry(provider).or_default().clone();
-        pv.refresh_grants();
-        assert!(allowed.load(Ordering::Relaxed));
-        pv.settings.music_details.clear();
-        pv.refresh_grants();
-        assert!(!allowed.load(Ordering::Relaxed));
+        pv.request_music(url, &target, false, false, 0);
+        assert!(pv.automatic.is_empty());
+    }
+
+    #[test]
+    fn a_withdrawn_load_leaves_nothing_and_can_be_asked_again() {
+        let url = "https://music.apple.com/us/song/dreams/594061856";
+        let target = lp::target(url).unwrap();
+        let mut pv = Previews::default();
+        pv.cache.insert(
+            url.to_owned(),
+            Cached {
+                entry: Entry::Loading,
+                used: 0,
+            },
+        );
+        pv.in_flight = 1;
+        pv.tx.send((url.to_owned(), Ok(Content::Withdrawn))).unwrap();
+        pv.update(&egui::Context::default());
+        assert!(pv.cache.is_empty());
+        assert_eq!(pv.in_flight, 0);
+        pv.request(url, &target, false, 1);
+        assert_eq!(pv.queue.len(), 1);
     }
 }
