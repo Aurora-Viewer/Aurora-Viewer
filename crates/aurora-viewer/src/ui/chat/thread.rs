@@ -111,13 +111,6 @@ pub(super) fn draw(
         super::invite_card::draw_card(ui, env, line, invite, indent);
         return;
     }
-    if let ChatKind::FriendOffer(offer) = line.kind {
-        if look.new {
-            new_separator(ui, p, 0.0);
-        }
-        super::friend_card::draw_card(ui, env, line, offer, indent);
-        return;
-    }
     if let ChatKind::InventoryOffer(offer) = line.kind {
         if look.new {
             new_separator(ui, p, 0.0);

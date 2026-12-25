@@ -279,7 +279,7 @@ impl App {
         if !capture && self.cursor_hold.kind == Some(HoldKind::Mouselook) {
             self.release_cursor(false);
         }
-        let mouselook = capture && focused && !self.exit_asked();
+        let mouselook = capture && focused && !self.exit_prompt.open;
         match self.alt_cursor.update(mouselook, self.alt && !self.alt_gr_alone()) {
             Some(AltSwitch::Free) => self.release_cursor(false),
             Some(AltSwitch::Take) => self.set_mouselook_grab(true),

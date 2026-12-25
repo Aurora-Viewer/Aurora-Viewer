@@ -1159,10 +1159,8 @@ fn a_received_inventory_offer_and_its_service_row_show_once() {
     assert_eq!(again[2], (given, Origin::Log, ChatKind::System));
 }
 
-/// A friendship offer opens the conversation on its card
-/// (`friend_offers.rs`, the Second Life viewer's addNotifPanelToIM): its
-/// service row pairs with the card live, and reads as an offer after a
-/// restart.
+/// The card of a friendship offer and its row show once, and the row reads
+/// as an offer after a restart.
 #[test]
 fn a_received_friendship_offer_and_its_service_row_show_once() {
     let root = temp();
@@ -1175,75 +1173,12 @@ fn a_received_friendship_offer_and_its_service_row_show_once() {
     w.on_im(offer_im(d::FRIENDSHIP_OFFERED, "be my friend"));
     settle(&mut w);
     let live = lines(&w);
-    assert_eq!(live.len(), 2, "nothing twice, nothing lost: {live:?}");
-    assert_eq!(live[0].0, "from the service");
-    assert!(matches!(live[1], (_, Origin::Live, ChatKind::FriendOffer(_))), "{live:?}");
-    put_away(w);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::Invite(_))), "{live:?}");
     let friendship = aurora_i18n::tr!("world-mod-offers-you-friendship", from = agent_link(JANE));
-    assert_history_notice(&restarted(&root), &format!("{friendship}\nbe my friend"));
-}
-
-/// A friendship offer still waiting when its conversation is closed and
-/// opened again: the card comes back with its capture, so the service's
-/// row still pairs with it and the offer shows once, not as a card and a
-/// history notice.
-#[test]
-fn a_reopened_friendship_card_still_pairs_with_its_service_row() {
-    let root = temp();
-    let now = u64::from(grid_now());
-    archive(
-        &root,
-        &[row(1, "from the service"), row_at(now + 3, "be my friend", d::FRIENDSHIP_OFFERED)],
-    );
-    let mut w = world(&root);
-    w.on_im(offer_im(d::FRIENDSHIP_OFFERED, "be my friend"));
-    settle(&mut w);
-    w.leave_session(JANE);
-    settle(&mut w);
-    assert!(!w.chat_service.views.contains_key(&JANE), "the view went with its conversation");
-    open_jane(&mut w);
-    w.restore_friend_cards();
-    w.restore_friend_cards();
-    settle(&mut w);
-    let live = lines(&w);
-    assert_eq!(live.len(), 2, "nothing twice, nothing lost: {live:?}");
-    assert_eq!(live[0].0, "from the service");
-    assert!(matches!(live[1], (_, Origin::Live, ChatKind::FriendOffer(_))), "{live:?}");
-    clean(&w, &root);
-}
-
-/// A friendship offer received online in the last session and kept for
-/// this one (friend_offers.rs) comes back with the body the server keeps
-/// (an Omnifilter rule had replaced it) and its first receipt time: its
-/// service row, stored three seconds later, still pairs with the card.
-#[test]
-fn a_kept_friendship_offer_still_pairs_with_its_service_row() {
-    let root = temp();
-    let received = grid_now() - 600;
-    archive(
-        &root,
-        &[
-            row(1, "from the service"),
-            row_at(u64::from(received) + 3, "Club", d::FRIENDSHIP_OFFERED),
-        ],
-    );
-    let mut w = world(&root);
-    w.friend_offers.carried = vec![super::super::friend_offers::Kept {
-        from: JANE,
-        name: "Jane Doe".into(),
-        message: "gift".into(),
-        tx: Uuid::from_u128(0x10),
-        sent: received,
-        raw: Some("Club".into()),
-        received,
-    }];
-    w.record_notification_history();
-    settle(&mut w);
-    let live = lines(&w);
-    assert_eq!(live.len(), 2, "one card, no history line: {live:?}");
-    assert_eq!(live[0].0, "from the service");
-    assert!(matches!(live[1], (_, Origin::Live, ChatKind::FriendOffer(_))), "{live:?}");
-    clean(&w, &root);
+    let worded = format!("{friendship}\nbe my friend");
+    put_away(w);
+    assert_history_notice(&restarted(&root), &worded);
 }
 
 #[test]

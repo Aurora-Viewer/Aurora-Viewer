@@ -76,7 +76,9 @@
 //     with changes by Ansariel Hiller (FS:Ansariel, joined group
 //     invitations), Cinder Roxley (FS:CR, offline IM conversations, script
 //     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
-//     online and chat sounds, experience notice sound), Kadah Coba (FS:KC,
+//     online and chat sounds, experience notice sound; keyword alerts in
+//     nearby chat, object IMs and friends' online lines after a patch by
+//     Manami Hokkigai), Kadah Coba (FS:KC,
 //     static eyes, object IM flash), Tonya Souther (FS:TS, online notices in
 //     chat) after a patch by Peyton Menges, Kitty Barnett (SL:KB, Refresh
 //     Attachments), Arrehn Oberlander (FS:AO, always fly), Selo Jacobus
@@ -186,7 +188,7 @@ pub mod fit_poses;
 pub mod flying_at_exit;
 pub mod footprints;
 mod friend_join;
-pub mod friend_offers;
+mod friend_offers;
 pub mod friend_rights;
 pub mod friends_only;
 pub mod group_ban_all;
@@ -413,15 +415,13 @@ pub enum ChatKind {
     ObjectIm,
     /// Ours, with the volume of a nearby line (Normal elsewhere).
     Own(ChatType),
-    /// The card of a teleport offer or request (`teleport_invites.rs`),
+    /// The card of a teleport offer or request (`teleport_invites.rs`) or of
+    /// an offer of friendship (`friend_offers.rs`),
     /// by its invitation: never written to the transcript.
     Invite(u64),
     /// The card of a resident's inventory offer (`inventory_offers.rs`), by
     /// its offer: never written to the transcript either.
     InventoryOffer(u64),
-    /// The card of a resident's friendship offer (`friend_offers.rs`), by
-    /// its offer: never written to the transcript either.
-    FriendOffer(u64),
     /// The card of a resident's direct payment to us (`payments.rs`), by
     /// its payment: its text is written to the transcript by itself.
     Payment(u64),
@@ -452,16 +452,13 @@ impl ChatKind {
     pub fn is_notice(self) -> bool {
         matches!(
             self,
-            ChatKind::System | ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::FriendOffer(_) | ChatKind::Payment(_)
+            ChatKind::System | ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::Payment(_)
         )
     }
 
     /// A card (an invitation, an offer with their buttons, a payment).
     pub fn is_card(self) -> bool {
-        matches!(
-            self,
-            ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::FriendOffer(_) | ChatKind::Payment(_)
-        )
+        matches!(self, ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::Payment(_))
     }
 
     /// The text of a line of this kind, in a conversation that shows the
@@ -578,9 +575,7 @@ impl ChatLine {
     /// hidden in the file already (`World::transcript_text`).
     pub fn wording(&self, names: names::NameScope) -> names::TextScope {
         match (self.origin, self.kind) {
-            (Origin::Live, ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::FriendOffer(_) | ChatKind::Payment(_)) => {
-                self.kind.text_in(names)
-            }
+            (Origin::Live, ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::Payment(_)) => self.kind.text_in(names),
             _ => names::TextScope::as_received(names),
         }
     }
@@ -752,6 +747,9 @@ pub struct World {
     /// Lines not sent by a person neither count as unread nor alert
     /// (Preferences › Chat, #741, off), given every frame by the app.
     pub quiet_automated_chat: bool,
+    /// With it, a keyword in those lines still alerts (Preferences › Chat,
+    /// #6291, off), given every frame by the app.
+    pub compact_keyword_alerts: bool,
     /// What becomes of a blocked resident's nearby chat (Preferences ›
     /// Chat, hidden by default), given every frame by the app.
     pub blocked_chat: crate::settings::BlockedChat,
@@ -1098,8 +1096,6 @@ pub struct World {
     pub teleport_invites: teleport_invites::TeleportInvites,
     /// Residents' inventory offers, as cards in their conversations.
     pub inventory_offers: inventory_offers::InventoryOffers,
-    /// Residents' friendship offers, as cards in their conversations.
-    pub friend_offers: friend_offers::FriendOffers,
     /// Residents' direct payments, as cards in their conversations.
     pub payments: payments::Payments,
     /// The content rating chosen during the session and its sync with the
@@ -1390,6 +1386,7 @@ impl World {
             last_speaker: None,
             chat_badge: 0,
             quiet_automated_chat: false,
+            compact_keyword_alerts: false,
             blocked_chat: crate::settings::BlockedChat::Hidden,
             announce_incoming_im: false,
             script_dialog_limit: None,
@@ -1567,7 +1564,6 @@ impl World {
             notifications: notifications::Notifications::default(),
             teleport_invites: teleport_invites::TeleportInvites::default(),
             inventory_offers: inventory_offers::InventoryOffers::default(),
-            friend_offers: friend_offers::FriendOffers::default(),
             payments: payments::Payments::default(),
             maturity: maturity::MaturityPreference::default(),
             teleport_access: Default::default(),
@@ -1612,6 +1608,7 @@ impl World {
         chat_log.logout();
         // a setting, not the session's: the arrival's lines follow it too
         let quiet = self.quiet_automated_chat;
+        let compact_keyword_alerts = self.compact_keyword_alerts;
         let blocked_chat = self.blocked_chat;
         let fly_override = self.fly_override;
         // the rules are the computer's, not the session's
@@ -1625,6 +1622,7 @@ impl World {
         self.chat_service = chat_service;
         self.cache_dir = cache_dir;
         self.quiet_automated_chat = quiet;
+        self.compact_keyword_alerts = compact_keyword_alerts;
         self.blocked_chat = blocked_chat;
         self.fly_override = fly_override;
     }
@@ -2994,6 +2992,13 @@ impl World {
     /// option asks for it (#741).
     pub(crate) fn alerts(&self, kind: ChatKind) -> bool {
         !(self.quiet_automated_chat && kind.is_automated())
+    }
+
+    /// A keyword in a line of this kind alerts: as `alerts`, or whoever says
+    /// it while the second option asks for it (#6291), as in Firestorm, which
+    /// has no quiet option and alerts on every line.
+    pub(crate) fn keyword_alerts(&self, kind: ChatKind) -> bool {
+        self.compact_keyword_alerts || self.alerts(kind)
     }
 
     /// The nearby chat is read.
@@ -6021,9 +6026,11 @@ impl World {
             self.ask_attention(attention::Cause::Mention, Some(notice));
         }
         // process_chat_from_simulator: every line but ours and the debug
-        // channel's (FSKeywords::chatContainsKeyword)
-        // (an object's line alerts no more while #741's option is on)
-        if !matches!(kind, ChatKind::Own(_) | ChatKind::Object(ChatType::Debug)) && self.alerts(kind) {
+        // channel's (FSKeywords::chatContainsKeyword). An object's line
+        // alerts no more while #741's option is on, unless its keyword option
+        // is on too (#6291); Alchemy's Chat Alerts fire on an object's line
+        // too (llchathistory.cpp, CAT_NEARBYCHAT)
+        if !matches!(kind, ChatKind::Own(_) | ChatKind::Object(ChatType::Debug)) && self.keyword_alerts(kind) {
             self.keyword_alert(c.source_id, &from, &c.message, true, attention::Open::NearbyChat);
         }
         // a resident's line, not ours nor an object's: the Conversations
@@ -6329,11 +6336,11 @@ impl World {
                 open: attention::Open::NearbyChat,
             };
             self.ask_attention(cause, Some(notice));
-            // an object's IM is checked as nearby chat (processNewMessage,
-            // IM_FROM_TASK)
-            if im.dialog == 19 {
-                self.keyword_alert(im.from_agent_id, &from, &text, true, attention::Open::NearbyChat);
-            }
+        }
+        // an object's IM is checked as nearby chat (processNewMessage,
+        // IM_FROM_TASK), as its line is (#741, #6291)
+        if im.dialog == 19 && self.keyword_alerts(kind) {
+            self.keyword_alert(im.from_agent_id, &from, &text, true, attention::Open::NearbyChat);
         }
         self.push_chat(ChatLine {
             time,
@@ -6358,10 +6365,6 @@ impl World {
         } else {
             im.from_name.clone()
         };
-        if im.dialog == d::FRIENDSHIP_OFFERED && self.friend_offer_shown_already(im) {
-            log::info!("friendship offer already shown from the last session");
-            return true;
-        }
         let before = self.notifications.last_id();
         let n = &mut self.notifications;
         match im.dialog {
@@ -6371,22 +6374,7 @@ impl World {
             d::GODLIKE_LURE_USER => self.on_godlike_lure(im, &from),
             d::LURE_ACCEPTED => self.on_teleport_offer_answered(im, true),
             d::LURE_DECLINED => self.on_teleport_offer_answered(im, false),
-            d::FRIENDSHIP_OFFERED => {
-                self.ui_sounds.push(UiSound::FriendshipOffer);
-                let title = aurora_i18n::tr!("world-mod-offers-you-friendship", from = from.to_string()).to_owned();
-                let entry = n.push(
-                    Kind::Friendship,
-                    title.clone(),
-                    im.message.clone(),
-                    Data::Friend {
-                        from: im.from_agent_id,
-                        tx: im.session_id,
-                        offline: im.offline,
-                    },
-                );
-                // its card in the conversation (friend_offers.rs)
-                self.on_friend_offer_card(im, title, entry);
-            }
+            d::FRIENDSHIP_OFFERED => self.on_friendship_offer(im, &from),
             d::TASK_INVENTORY_OFFERED => {
                 if self.on_task_inventory_offer(im, &from) {
                     return true;
@@ -6503,8 +6491,10 @@ impl World {
                     String::new(),
                     Data::None,
                 );
-                // their own offer still waiting asks nothing of a friend
-                self.friend_offers_settled(im.from_agent_id, false);
+                // (not for one accepted while we were away)
+                if !im.offline {
+                    self.note_given(im.from_agent_id, true);
+                }
             }
             d::INVENTORY_ACCEPTED | d::INVENTORY_DECLINED => {
                 let verb = if im.dialog == d::INVENTORY_ACCEPTED {
@@ -6592,6 +6582,10 @@ impl World {
             if !linked {
                 self.notifications.link_name(last, im.from_name.clone(), target);
             }
+        }
+        // (not for one accepted while we were away)
+        if last != before && im.dialog == d::INVENTORY_ACCEPTED && !im.offline {
+            self.note_given(im.from_agent_id, true);
         }
         let notice = if told && last != before {
             self.notice_of(last, attention::Open::Notifications)
@@ -6840,21 +6834,6 @@ impl World {
     /// Answer a notification: messages to send and a URL to open.
     pub fn respond_notification(&mut self, id: u64, r: notifications::Response) -> (Vec<aurora_net::NetCommand>, Option<String>) {
         let data = self.notifications.list.iter().find(|n| n.id == id).map(|n| n.data.clone());
-        // a friendship accepted answers the resident's newest offer still
-        // waiting, whichever of their cards or entries was clicked: its
-        // transaction is the one the server waits on (friend_offers.rs)
-        let clicked = id;
-        let id = match (&r, &data) {
-            (notifications::Response::Accept, Some(notifications::Data::Friend { from, .. })) => {
-                self.newest_friend_offer_entry(*from).unwrap_or(id)
-            }
-            _ => id,
-        };
-        let data = if id == clicked {
-            data
-        } else {
-            self.notifications.list.iter().find(|n| n.id == id).map(|n| n.data.clone())
-        };
         if let Some(notifications::Data::RlvaQuery { from, exceptions }) = data {
             self.rlva_answer_im_query(from, exceptions, &r);
             self.notifications.respond(id, r, |_| Uuid::nil(), Uuid::nil());
@@ -7030,8 +7009,7 @@ impl World {
             && let Some(notifications::Data::Friend { from, .. }) =
                 self.notifications.list.iter().find(|n| n.id == id).map(|n| n.data.clone())
         {
-            self.social.form_friendship(from);
-            self.status.hide_from_new_friend(&mut self.social, &mut self.groups.out, from);
+            self.befriend(from);
         }
         let inv = &self.inventory;
         let folder_of = |t: i32| {
@@ -7076,19 +7054,14 @@ impl World {
             .iter()
             .find(|n| n.id == id && matches!(n.data, notifications::Data::Inventory { task: false, .. }))
             .map(|n| notifications::outcome_of(n, &r));
-        // a friendship offer: its card too (friend_offers.rs)
-        let friend_accepted = self
-            .notifications
-            .list
-            .iter()
-            .find(|n| n.id == id && matches!(n.data, notifications::Data::Friend { .. }))
-            .map(|_| matches!(r, notifications::Response::Accept));
+        let accept = matches!(r, notifications::Response::Accept);
         let mut out = self.notifications.respond(
             id,
             r,
             |t| folders.iter().find(|(ft, _)| *ft == t).map(|(_, f)| *f).unwrap_or(root),
             calling,
         );
+        self.friendship_answered(id, accept);
         self.rlva_shared_offer_answer(id, &mut out.0);
         self.received_items.answer(id, &mut out.0);
         if let Some((asset_type, object)) = discard {
@@ -7096,9 +7069,6 @@ impl World {
         }
         if let Some(outcome) = offer_outcome {
             self.inventory_offer_answered(id, outcome);
-        }
-        if let Some(accepted) = friend_accepted {
-            self.friend_offer_answered(id, accepted);
         }
         if let Some((object, task)) = kept {
             self.reveal_kept_offer(object, task);
@@ -7241,8 +7211,11 @@ impl World {
             // asked for: the toast already says it
             if in_chat {
                 // checked as nearby chat (LLAvatarTracker::processNotify),
-                // unless notices are kept quiet (#741)
-                if self.alerts(ChatKind::System) {
+                // unless notices are kept quiet (#741) without their keyword
+                // option (#6291). Firestorm's: Alchemy's Chat Alerts never
+                // fire on a system line (CAT_GENERAL, llchathistory.cpp), but
+                // keywords are Firestorm's feature here
+                if self.keyword_alerts(ChatKind::System) {
                     let from = self.social.name_in(names::NameScope::Roster, &id);
                     self.keyword_alert(id, &from, &n, true, attention::Open::NearbyChat);
                 }
@@ -7354,9 +7327,6 @@ impl World {
     pub fn record_notification_history(&mut self) {
         self.notification_history.poll();
         self.close_orphan_inventory_offers();
-        self.close_orphan_friend_offers();
-        self.bring_back_friend_offers();
-        self.restore_friend_cards();
         for e in self.notifications.take_departures() {
             self.notification_history.add(e);
         }
@@ -7560,6 +7530,10 @@ impl World {
         let aurora_net::NetCommand::OfferTeleport { to, message: body } = sent else {
             return offer;
         };
+        // (a light to the first ones only: they leave one after the other)
+        for id in to.iter().take(3) {
+            self.note_given(*id, false);
+        }
         for id in to {
             let context = self.direct_outgoing_context(id);
             self.teleport_offer_sent(id);

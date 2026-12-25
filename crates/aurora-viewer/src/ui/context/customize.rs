@@ -325,7 +325,6 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::OfferTeleport(..) => "OfferTeleport",
         CtxAction::AnswerTeleport { .. } => "AnswerTeleport",
         CtxAction::AnswerInventoryOffer { .. } => "AnswerInventoryOffer",
-        CtxAction::AnswerFriendship { .. } => "AnswerFriendship",
         CtxAction::Profile(..) => "Profile",
         CtxAction::RosterProfile(..) => "RosterProfile",
         CtxAction::SetRender(..) => "SetRender",

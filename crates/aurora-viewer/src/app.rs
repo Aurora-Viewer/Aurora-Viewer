@@ -293,12 +293,15 @@ mod env_day_editor;
 mod env_editor;
 mod external_links;
 mod follow;
+mod friend_moment;
 mod game_control;
 mod gestures;
+mod gift_moment;
 mod give_demo;
 mod gpu_recovery;
 mod gpu_stall;
 mod lod_repair_bar;
+mod moment_preview;
 mod parcel_music;
 mod photo_gaze;
 pub(crate) use gpu_stall::withdraw_all as withdraw_gpu_notices;
@@ -349,6 +352,7 @@ mod photo_isolate;
 mod photo_reel;
 mod phototools;
 mod physics_editor;
+mod placed_lights;
 mod plate_click;
 mod pointing;
 mod pose_stand;
@@ -384,6 +388,7 @@ mod stream_list;
 mod suggest_demo;
 mod task_notecards;
 mod teleport_lookup;
+mod teleport_moment;
 mod teleport_screen;
 mod texture_library;
 mod texture_refresh;
@@ -1012,14 +1017,6 @@ pub struct App {
     empty_lists: DrawLists,
     quit_at: Option<Instant>,
     exit_prompt: ui::exit::ExitPrompt,
-    /// Friendship offers still waiting hold a quit or a logout until the
-    /// user answers them or chooses to leave (`ui/friend_exit.rs`).
-    friend_exit: ui::friend_exit::FriendExit,
-    /// The friendship offers last written to their file in this session,
-    /// and when they were last compared: a crash keeps them too
-    /// (`autosave_friend_offers`).
-    friend_offers_saved: Option<Vec<crate::world::friend_offers::Kept>>,
-    friend_offers_checked: Option<Instant>,
     /// The spinning cat behind the Konami code (`crate::oiia`).
     oiia: crate::oiia::Oiia,
     /// saves the window layout shortly after it changes (ui/layout.rs)
@@ -1327,8 +1324,13 @@ pub struct App {
     nearby_media: nearby_media::State,
     notif_ui: ui::notifications::NotifUi,
     /// A friendship offer in the middle of the screen (#465).
-    friend_prompt: ui::friend_prompt::FriendPromptUi,
+    friend_moment: ui::friend_moment::FriendMomentUi,
     region_message_prompt: ui::region_message_prompt::RegionMessagePromptUi,
+    gift_moment: ui::gift_moment::GiftMomentUi,
+    teleport_moment: ui::teleport_moment::TeleportMomentUi,
+    moment_turns: ui::moment::Turns,
+    /// Those the Dev Toolbox asked to see.
+    previews: moment_preview::Previews,
     /// The region restart alert (app/region_restart.rs).
     region_restart: region_restart::State,
     /// Taskbar flashes and system notifications (app/attention.rs).
@@ -2688,9 +2690,6 @@ impl App {
             empty_lists: DrawLists::default(),
             quit_at: None,
             exit_prompt: Default::default(),
-            friend_exit: Default::default(),
-            friend_offers_saved: None,
-            friend_offers_checked: None,
             oiia: Default::default(),
             layout_autosave: Default::default(),
             loading_stage: String::new(),
@@ -2870,8 +2869,12 @@ impl App {
             audio_ui: Default::default(),
             nearby_media: Default::default(),
             notif_ui: Default::default(),
-            friend_prompt: Default::default(),
+            friend_moment: Default::default(),
             region_message_prompt: Default::default(),
+            gift_moment: Default::default(),
+            teleport_moment: Default::default(),
+            moment_turns: Default::default(),
+            previews: Default::default(),
             region_restart: Default::default(),
             attention: Default::default(),
             reconnect_place: None,
@@ -3423,6 +3426,7 @@ impl App {
                 {
                     log::info!("demo color ObjectImage: prim={local_id}");
                 }
+                NetCommand::AcceptLure { .. } if self.demo_teleport_offer_accepted() => return,
                 NetCommand::TeleportTo { handle, position, look_at } => {
                     if Some(*handle) == self.world.main_region {
                         self.demo_unseat_on_teleport();
@@ -4355,6 +4359,7 @@ impl App {
     fn back_to_login(&mut self, error: Option<String>) {
         self.vf_end_session();
         self.attention.title.set_account(None);
+        self.placed_reset();
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
@@ -4556,6 +4561,10 @@ impl App {
         self.scene.forget_login();
         self.world.reset();
         self.notif_ui.session_ended();
+        self.friend_moment.session_ended();
+        self.gift_moment.session_ended();
+        self.previews.clear();
+        self.teleport_moment.session_ended();
         self.power_saving.session_ended();
         // the next session's network starts with the neighbours allowed
         self.neighbours_refused = false;
@@ -5458,17 +5467,6 @@ impl App {
                 } else if crate::scene::wind_sound::demo_spec().is_some_and(|(_, fly)| fly) {
                     self.world.agent.flying = true;
                 }
-                // the friendship offers still waiting at the last logout,
-                // shown again once in the world (world/friend_offers.rs)
-                // on the grid of the login (the demo's own name in the demo)
-                self.world.friend_offers.carried = if !self.demo || crate::demo::friend_prompt::mode().is_some() {
-                    let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo);
-                    crate::world::friend_offers::load(
-                        &crate::settings::account_dir(&l.agent_id).join(crate::world::friend_offers::file_name(&grid)),
-                    )
-                } else {
-                    Vec::new()
-                };
                 self.restore_gestures(&l.raw);
                 self.net_profile.reset();
                 self.login_form.transition = None;
@@ -5899,7 +5897,7 @@ impl App {
             && !self.shift
             && !self.color_pipette()
             && !self.texture_pipette()
-            && !self.exit_asked()
+            && !self.exit_prompt.open
             && !self.cursor_hold.held()
             && self.mouse_mode == MouseMode::None
             && self
@@ -6628,6 +6626,10 @@ impl App {
 
     /// A key or a bindable mouse button changed state.
     fn on_input(&mut self, input: Input, pressed: bool) {
+        // a studio light's handle let go: it goes back where it was
+        if pressed && input == Input::key(winit::keyboard::KeyCode::Escape) && self.placed_escape() {
+            return;
+        }
         // the Director's playback (or a held playhead) ends on Escape,
         // whatever Escape is bound to
         if pressed && input == Input::key(winit::keyboard::KeyCode::Escape) && self.director_escape() {
@@ -7712,9 +7714,6 @@ impl App {
         // conversations by their IM mode (LLIMMgr::addMessage), never in
         // do not disturb; "in front" = shown in the focused window
         let dnd = w.status.dnd;
-        // only people's lines count and alert (#741; AURORA_DEMO_OBJECT_CHAT=…:on
-        // for the run)
-        w.quiet_automated_chat = self.settings.compact_automated_chat || (self.demo && crate::demo::object_chat::on());
         // FSShowMutedChatHistory (AURORA_DEMO_MUTED_CHAT=…:<mode>: for the run)
         w.blocked_chat = match crate::demo::muted_chat::scene() {
             Some((_, Some(mode))) if self.demo => mode,
@@ -8618,11 +8617,6 @@ impl App {
             self.gpu_stall.close = true;
             return;
         }
-        // the friendship offers' dialog already holds an exit: it is answered
-        // first, and its held restart stays as it was asked
-        if self.friend_exit.open() {
-            return;
-        }
         self.exit_prompt.request();
         self.down.clear();
         self.right_drag = false;
@@ -8697,36 +8691,10 @@ impl App {
     }
 
     fn confirm_exit(&mut self, action: ui::exit::Action) {
-        // friendship offers still waiting: the user is asked first
-        // (ui/friend_exit.rs), the exit held as it was asked; leaving keeps
-        // them for the next login
-        let waiting = if self.in_world() {
-            self.world.waiting_friend_offers().len()
-        } else {
-            0
-        };
-        if self.friend_exit.holds(action, waiting) {
-            log::info!("exit held: {waiting} friendship offer(s) waiting for an answer");
-            self.friend_exit.hold(ui::friend_exit::Held {
-                action,
-                restart: self.restart_after_exit,
-                restart_into_vr: self.restart_into_vr,
-            });
-            // the restart goes with the held exit: "Answer now" leaves none
-            // for a later quit (a VR restart's caller does not reset it)
-            self.restart_after_exit = false;
-            self.restart_into_vr = false;
-            self.exit_prompt.open = false;
-            return;
-        }
         if action != ui::exit::Action::Cancel
             && (!self.close_wearable_editor() || !self.script_editors.prepare_exit() || !self.texture_library.prepare_exit(&self.egui_ctx))
         {
             self.exit_prompt.open = false;
-            // an editor stopped the exit: no restart waits for a later quit
-            // (one given back by "Quit anyway" included)
-            self.restart_after_exit = false;
-            self.restart_into_vr = false;
             return;
         }
         if !self.exit_prompt.confirm(action, Instant::now()) {
@@ -8735,11 +8703,6 @@ impl App {
         if action == ui::exit::Action::Quit {
             self.hide_windows_for_exit();
         }
-        // the poser does not outlive the session: the menu's logout (held
-        // for friendship offers or not) and the exit prompt's alike
-        if action != ui::exit::Action::Cancel {
-            self.ik_editor.stop_editing();
-        }
         if self.in_world() && !self.demo {
             self.record_inventory_logout();
             self.want_scene_capture = true;
@@ -8747,91 +8710,6 @@ impl App {
             self.send_waiting_rights();
             self.net.send(NetCommand::Logout);
         }
-    }
-
-    /// An exit is being asked about: the exit prompt or the friendship
-    /// offers' dialog (ui/friend_exit.rs) is open. The world then takes
-    /// neither the cursor (mouselook, the Director's hidden pointer) nor the
-    /// keys and clicks, as under the exit prompt.
-    fn exit_asked(&self) -> bool {
-        self.exit_prompt.open || self.friend_exit.open()
-    }
-
-    /// The exit's questions: the exit prompt, then the friendship offers
-    /// still waiting (ui/friend_exit.rs). Every frame that can take an exit
-    /// draws both, the ones that show the world alone (interface off, the
-    /// Director's playback, the full-frame photo) included: a held exit
-    /// would otherwise wait behind a dialog nobody sees.
-    fn exit_dialogs(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) -> Option<ui::exit::Action> {
-        let mut exit = self.exit_prompt.show(ctx, p, self.in_world());
-        if !self.friend_exit.open() {
-            return exit;
-        }
-        // the session ended under the dialog (a lost connection): out of
-        // the world nobody waits, which must not read as "all answered"
-        if !self.in_world() {
-            // its restart (DLSS files, a graphics change) waits for a
-            // later quit, as if the dialog had not held it
-            if let Some(held) = self.friend_exit.cancel() {
-                self.restart_after_exit |= held.restart;
-                self.restart_into_vr |= held.restart_into_vr;
-            }
-            return exit;
-        }
-        let names: Vec<String> = {
-            let scope = crate::world::names::NameScope::Roster;
-            self.world
-                .waiting_friend_offers()
-                .into_iter()
-                .map(|from| {
-                    Some(self.world.social.display_name_in(scope, &from))
-                        .filter(|n| n != "…")
-                        .or_else(|| self.world.person_name_in(scope, &from))
-                        .unwrap_or_else(|| from.to_string())
-                })
-                .collect()
-        };
-        match self.friend_exit.show(ctx, p, &names) {
-            Some(ui::friend_exit::Choice::Leave(held)) => {
-                log::info!("exit goes on: the friendship offers waiting are kept for the next login");
-                self.restart_after_exit |= held.restart;
-                self.restart_into_vr |= held.restart_into_vr;
-                self.exit_prompt.request();
-                exit = Some(held.action);
-            }
-            Some(ui::friend_exit::Choice::Answer) => {
-                // the world alone shows no bell nor conversation: the
-                // interface comes back first
-                if self.interface.ui_off {
-                    self.interface.set_ui_off(ctx, false);
-                }
-                // so do the modes that draw the world alone: the Director's
-                // playback stops, and the full-frame photo view (or the
-                // viewfinder, the Aurora photo window) is left
-                if self.director_playing() {
-                    self.director.d.stop();
-                }
-                if self.photo_full_frame() {
-                    self.snapshots.ui.full_frame = false;
-                    if self.viewfinder_on() {
-                        self.panels.snapshot = false;
-                    }
-                }
-                // mouselook puts the windows away: the conversation opened
-                // below would stay out of sight
-                if self.camera.mouselook() && self.vr_mode.is_none() {
-                    self.toggle_mouselook();
-                }
-                // the offers under the bell, and the first one's card
-                self.notif_ui.open = true;
-                self.notif_ui.center.tab = ui::notification_center::Tab::ToDo;
-                if let Some(first) = self.world.waiting_friend_offers().first().copied() {
-                    self.on_ctx_action(ui::context::CtxAction::Im(first));
-                }
-            }
-            None => {}
-        }
-        exit
     }
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
@@ -9001,7 +8879,7 @@ impl App {
         let Some(update) = &self.dlss_update_dialog else {
             return;
         };
-        if self.exit_asked() || self.interface.ui_off {
+        if self.exit_prompt.open || self.interface.ui_off {
             return;
         }
         let Some(body) = ui::options::dlss_update_line(update) else {
@@ -9101,44 +8979,6 @@ impl App {
                 self.world.agent.flying,
             );
         }
-        // the friendship offers still waiting come back at the next login
-        // (world/friend_offers.rs; AURORA_DEMO_FRIEND_PROMPT keeps the demo's)
-        if self.in_world() && (!self.demo || crate::demo::friend_prompt::mode().is_some()) {
-            crate::world::friend_offers::save(&self.friend_offers_path(), self.world.kept_friend_offers());
-        }
-        // the next session compares with its own file
-        self.friend_offers_saved = None;
-        self.friend_offers_checked = None;
-    }
-
-    /// This account's file of friendship offers kept for the next login,
-    /// on the grid of the session (`world/friend_offers.rs`).
-    fn friend_offers_path(&self) -> std::path::PathBuf {
-        let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo);
-        crate::settings::account_dir(&self.world.agent_id).join(crate::world::friend_offers::file_name(&grid))
-    }
-
-    /// The friendship offers still waiting are written again when they
-    /// change, every 2 s at most, not only at the end of the session: a
-    /// crash or a killed viewer keeps them for the next login too, and an
-    /// offer answered meanwhile does not come back.
-    fn autosave_friend_offers(&mut self, now: Instant) {
-        if !matches!(self.screen, Screen::World) || (self.demo && crate::demo::friend_prompt::mode().is_none()) {
-            return;
-        }
-        if self
-            .friend_offers_checked
-            .is_some_and(|t| now.duration_since(t) < Duration::from_secs(2))
-        {
-            return;
-        }
-        self.friend_offers_checked = Some(now);
-        let kept = self.world.kept_friend_offers();
-        if self.friend_offers_saved.as_ref() == Some(&kept) {
-            return;
-        }
-        crate::world::friend_offers::save(&self.friend_offers_path(), kept.clone());
-        self.friend_offers_saved = Some(kept);
     }
 
     /// Remember the normal (not maximized / minimized) window size and
@@ -10835,6 +10675,7 @@ impl App {
         }
         self.was_teleporting = false;
         self.tp_dest = None;
+        self.teleport_moment.stay();
         log::info!(
             "teleport cancel: teleporting {}, position {:.1?}",
             self.world.teleporting,
@@ -11227,7 +11068,7 @@ impl App {
         // here); any Alt release lets go, so a sequence never stays held
         if !pressed && matches!(code, KeyCode::AltLeft | KeyCode::AltRight) {
             if let Some(text) = self.alt_codes.alt_released(code, ke.text.as_deref())
-                && !self.exit_asked()
+                && !self.exit_prompt.open
                 && self.egui_ctx.egui_wants_keyboard_input()
             {
                 self.alt_text.push(text);
@@ -11267,7 +11108,7 @@ impl App {
             }
             return;
         }
-        if !self.in_world() || !self.vr_focused || self.exit_asked() {
+        if !self.in_world() || !self.vr_focused || self.exit_prompt.open {
             return;
         }
         let mods = self.key_mods(key);
@@ -11848,6 +11689,7 @@ impl App {
             ContactsAction::OfferFriendship { to, message } => {
                 let folder = self.world.calling_card_folder();
                 self.send(ui::contacts::friendship_offer(to, message, folder));
+                self.world.friendship_offer_sent(to);
             }
             ContactsAction::GroupTitles => {
                 ui::widgets::toggle_floater(&self.egui_ctx, ui::group_titles::WINDOW, &mut self.panels.group_titles);
@@ -11895,6 +11737,9 @@ impl App {
         wanted.extend(self.voice_controls_ui.wanted_pics.drain());
         wanted.extend(self.contacts_people_ui.wanted_pics.drain());
         wanted.extend(self.notif_ui.wanted_pics.drain());
+        wanted.extend(self.friend_moment.wanted_pics.drain());
+        wanted.extend(self.gift_moment.wanted_pics.drain());
+        wanted.extend(self.teleport_moment.wanted_pics.drain());
         wanted.extend(self.land_ui.wanted_pics.drain());
         wanted.extend(self.region_ui.wanted_pics.drain());
         wanted.extend(self.money_tracker_ui.wanted_pics.drain());
@@ -11966,6 +11811,8 @@ impl App {
         images.extend(self.contacts_ui.wanted_images.drain());
         images.extend(self.chat_ui.wanted_images.drain());
         images.extend(self.notif_ui.wanted_images.drain());
+        images.extend(self.gift_moment.wanted_images.drain());
+        images.extend(self.teleport_moment.wanted_images.drain());
         images.extend(self.pay_ui.wanted_images.drain());
         images.extend(self.people_ui.wanted_images.drain());
         images.extend(self.contacts_people_ui.wanted_images.drain());
@@ -12022,6 +11869,7 @@ impl App {
                 if let Some(mask) = crate::world::rlva::effects::AlphaMask::from_rgba(w, h, &rgba) {
                     self.ui_image_masks.insert(image, mask);
                 }
+                self.gift_moment.note_picture(image, &rgba);
                 let t = self.egui_ctx.load_texture(format!("img-{image}"), ci, egui::TextureOptions::LINEAR);
                 self.ui_image_cache.note(image, t.id(), w, h, Instant::now());
                 self.ui_images.insert(image, t);
@@ -12859,36 +12707,6 @@ impl App {
                 "cancel" => self.confirm_exit(ui::exit::Action::Cancel),
                 "logout" => self.confirm_exit(ui::exit::Action::Logout),
                 "quit" => self.confirm_exit(ui::exit::Action::Quit),
-                // the quit as "Quit anyway" lets it through, friendship
-                // offers still waiting (kept for the next run)
-                "quit-anyway" => {
-                    self.friend_exit.let_through();
-                    self.confirm_exit(ui::exit::Action::Quit);
-                }
-                // the quit in mouselook (entered at 600, below)
-                "mouselook" | "mouselook-answer" => self.confirm_exit(ui::exit::Action::Quit),
-                _ => {}
-            }
-        }
-        // AURORA_DEMO_EXIT=mouselook[-answer]: the friendship offers' dialog
-        // over mouselook, then its "Answer now" (TESTING.md)
-        if self.demo
-            && matches!(self.frame_count, 600 | 860 | 900 | 960)
-            && let Ok(mode) = std::env::var("AURORA_DEMO_EXIT")
-            && mode.starts_with("mouselook")
-        {
-            match self.frame_count {
-                600 if !self.camera.mouselook() => self.toggle_mouselook(),
-                900 if mode == "mouselook-answer" => self.friend_exit.answer_next(),
-                860 | 960 => log::info!(
-                    "demo exit check (frame {}): mouselook {}, cursor held {}, friendship dialog {}, conversations {}, bell {}",
-                    self.frame_count,
-                    self.camera.mouselook(),
-                    self.cursor_hold.held(),
-                    self.friend_exit.open(),
-                    self.panels.chat,
-                    self.notif_ui.open
-                ),
                 _ => {}
             }
         }
@@ -12948,7 +12766,8 @@ impl App {
         self.mouselook_alt_cursor();
         // (not under a first-person VR entry, mouselook only underneath:
         // the cursor would stay hidden after VR ends)
-        if !self.exit_asked() && self.mouselook_capture_enabled() && self.focused && !self.cursor_hold.held() && !self.alt_cursor.free() {
+        if !self.exit_prompt.open && self.mouselook_capture_enabled() && self.focused && !self.cursor_hold.held() && !self.alt_cursor.free()
+        {
             self.set_mouselook_grab(true);
         }
         // a photo drawn in several frames: from its second part on, the
@@ -13062,6 +12881,19 @@ impl App {
         self.world.payments.direct_above = self.settings.notify_direct_above.then_some(self.settings.notify_direct_threshold);
         self.world.payments.received_above = self.settings.notify_money_above.then_some(self.settings.notify_money_threshold);
         self.world.received_items.enabled_since = self.settings.received_items_since;
+        // given before the network events below, which read them: a line
+        // that arrives the frame after an option is switched follows the new
+        // choice. Only people's lines count and alert (#741;
+        // AURORA_DEMO_OBJECT_CHAT=…:on or AURORA_DEMO_KEYWORDS=quiet for the run)
+        self.world.quiet_automated_chat =
+            self.settings.compact_automated_chat || (self.demo && (crate::demo::object_chat::on() || crate::demo::keywords::quiet()));
+        // a keyword in those lines still alerts (#6291); AURORA_DEMO_KEYWORDS=
+        // quiet and quiet-alerts force it off and on for the run, nothing saved
+        self.world.compact_keyword_alerts = if self.demo {
+            crate::demo::keywords::compact_keyword_alerts(self.settings.compact_keyword_alerts)
+        } else {
+            self.settings.compact_keyword_alerts
+        };
         if self.demo
             && self.frame_count == 700
             && std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| mode.ends_with("received-filing"))
@@ -13099,6 +12931,7 @@ impl App {
                 ap.shift(shift);
             }
             self.scene.tumbleweeds.shift(shift);
+            self.worn_complete.shift(shift);
             // the weather's memory of the ground (snow, wet, footprints)
             if let Some(gfx) = &mut self.gfx {
                 gfx.renderer.shift_world(shift);
@@ -13357,8 +13190,6 @@ impl App {
                 log::info!("quitting: away for longer than the setting");
                 self.world.status.away_since = None;
                 self.exit_prompt.request();
-                // nobody is there to answer the friendship offers
-                self.friend_exit.let_through();
                 self.confirm_exit(ui::exit::Action::Quit);
             }
             self.world.tick_social();
@@ -14654,7 +14485,7 @@ impl App {
                 let preview = if (self.in_front() || self.demo && self.capture.is_some())
                     && !covered
                     && !self.camera.mouselook()
-                    && !self.exit_asked()
+                    && !self.exit_prompt.open
                     && self.cursor_pos.0 >= 0.0
                     && self.cursor_pos.1 >= 0.0
                     && self.cursor_pos.0 < w as f32
@@ -15244,6 +15075,7 @@ impl App {
             t_part = Instant::now();
         }
         let (lights, spot_shadows) = if in_world && !scene_paused && studio_view.is_none() {
+            let placed = self.placed_lights_frame(&mut gfx.renderer);
             let view = crate::scene::lights::LightView {
                 eye: self.camera.position,
                 forward: self.camera.forward(),
@@ -15254,16 +15086,18 @@ impl App {
                 projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
                 projector_shadow_limit: aurora_render::projector_shadows::effective_limit(
                     Settings::shadow_params_of(self.photo_shadow_quality()).0,
-                    self.settings.projector_shadow_limit,
+                    crate::snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
                     gfx.renderer.max_texture_dimension(),
                 ),
+                placed_shadows: self.photo_shadow_quality() > 0,
                 others_attached_lights: self.settings.others_attached_lights,
                 max_lights: self.settings.local_light_count as usize,
             };
-            self.scene.local_lights(&self.world, &mut gfx.renderer, &view)
+            self.scene.local_lights(&self.world, &mut gfx.renderer, &view, &placed)
         } else {
             (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS])
         };
+        let (lights, spot_shadows) = self.with_moment_light(lights, spot_shadows);
         t_part = self.scene.parts.lap(Part::ParamsLights, t_part);
         let probes = if in_world && studio_view.is_none() {
             let slots = gfx.renderer.fitted_probe_slots(self.settings.probe_count.clamp(8, 256));
@@ -15634,6 +15468,7 @@ impl App {
             far_terrain,
             look: None,
             look_thumbs: None,
+            gift_lights: self.gift_lights(),
             debris: {
                 // the exclusion list (a newly listed texture loses its mark)
                 self.scene.textures.set_foliage_excluded(&self.weather_now.debris_not_foliage);
@@ -16170,7 +16005,6 @@ impl App {
         if self.capture.is_none() {
             self.layout_autosave.after_pass(&ctx, Instant::now());
         }
-        self.autosave_friend_offers(Instant::now());
         // what the windows outside copy or open leaves with the viewer's
         // own output: the same rules, and one clipboard
         full.platform_output.commands.splice(0..0, self.outside.take_commands());
@@ -16208,7 +16042,7 @@ impl App {
         if let Some(anchor) = self.numeric_drag.after(
             &ctx,
             &full.platform_output.events,
-            self.focused && !self.cursor_hold.held() && !self.exit_asked(),
+            self.focused && !self.cursor_hold.held() && !self.exit_prompt.open,
         ) {
             let position = winit::dpi::PhysicalPosition::new(anchor.x * ctx.pixels_per_point(), anchor.y * ctx.pixels_per_point());
             if (self.cursor_pos.0 - position.x).abs() > 0.5 || (self.cursor_pos.1 - position.y).abs() > 0.5 {
@@ -17213,22 +17047,9 @@ impl App {
                 }
             }
         }
-        if self.demo
-            && let Some(mode) = crate::demo::friend_prompt::mode()
-        {
-            let agent = self.world.agent_id;
-            for event in crate::demo::friend_prompt::events(self.frame_count, agent) {
-                if let Some(e) = self.world.apply(event) {
-                    self.on_app_event(e);
-                }
-            }
-            if mode == "later"
-                && self.frame_count == crate::demo::friend_prompt::LATER_AT
-                && let Some(from) = self.friend_prompt.put_off(&self.world.notifications)
-            {
-                self.on_ctx_action(ui::context::CtxAction::Im(from));
-            }
-        }
+        self.demo_friend_prompt();
+        self.demo_gift();
+        self.demo_teleport_offer();
         if self.demo && crate::demo::region_message::enabled() {
             for event in crate::demo::region_message::events(self.frame_count) {
                 if let Some(e) = self.world.apply(event) {
@@ -19696,27 +19517,12 @@ impl App {
                 self.flush_build();
             }
             BarAction::Logout => {
-                // friendship offers still waiting: the menu's logout asks
-                // first too (ui/friend_exit.rs), then goes on as the exit
-                // prompt's "Log out" (its editors' questions included);
-                // "Answer now" leaves the session as it was
-                let waiting = if self.in_world() {
-                    self.world.waiting_friend_offers().len()
-                } else {
-                    0
-                };
-                if self.friend_exit.would_hold(ui::exit::Action::Logout, waiting) {
-                    self.confirm_exit(ui::exit::Action::Logout);
-                } else {
-                    // a pass left by "Log out anyway" does not wait for a later exit
-                    self.friend_exit.clear_pass();
-                    self.ik_editor.stop_editing();
-                    self.want_scene_capture = true;
-                    self.release_bridge();
-                    self.send_waiting_rights();
-                    self.net.send(NetCommand::Logout);
-                    self.world.system_message(aurora_i18n::tr!("app-logging-out"));
-                }
+                self.ik_editor.stop_editing();
+                self.want_scene_capture = true;
+                self.release_bridge();
+                self.send_waiting_rights();
+                self.net.send(NetCommand::Logout);
+                self.world.system_message(aurora_i18n::tr!("app-logging-out"));
             }
             BarAction::Quit => {
                 self.request_exit();
@@ -22006,7 +21812,7 @@ impl App {
                     ctx.memory_mut(|m| m.stop_text_input());
                     // the exit's question still shows: closing the window
                     // must not wait behind an interface nobody sees
-                    a.exit = self.exit_dialogs(&ctx, &p);
+                    a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::InterfaceOff);
                     return a;
@@ -22020,7 +21826,7 @@ impl App {
                     }
                     self.director_playing_ui(&ctx, &p);
                     // the exit's question still shows over it
-                    a.exit = self.exit_dialogs(&ctx, &p);
+                    a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Director);
                     return a;
@@ -22065,7 +21871,7 @@ impl App {
                         self.env_actions(reset);
                     }
                     // the exit's question still shows over the photo mode
-                    a.exit = self.exit_dialogs(&ctx, &p);
+                    a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
                     return a;
@@ -22199,6 +22005,13 @@ impl App {
                 };
                 let tg = crate::frame_profile::step("tags_names", tg);
                 crate::frame_profile::font_atlas(&ctx);
+                let seen = |id: &uuid::Uuid| {
+                    let shown = self.world.rlva_may_point_at(*id);
+                    shown.then(|| ui::contact_markers::chest_on_screen(&self.world, &self.scene, id, projector, self.camera.position))?
+                };
+                self.friend_moment.see(|id| seen(&id));
+                self.gift_moment.see(|id| seen(&id));
+                self.teleport_moment.see(|id| seen(&id));
                 ui::contact_markers::draw(
                     &ctx,
                     &p,
@@ -22483,6 +22296,22 @@ impl App {
                     graphics_saved: crate::graphics_presets::saved::choices(&self.settings),
                     fps_cap: self.settings.fps_cap,
                     fps_limit: self.settings.fps_limit,
+                    // vsync as the window presents, like the frame limiter:
+                    // DLSS frame generation can present without it while the
+                    // setting is on (`presents_in_vsync`), and with a headset on
+                    // the mode is the desktop mirror's, unpaced where the
+                    // surface offers it (`vr_mirror::Mirror`); the saved cap is
+                    // no target while the headset paces the frames (`frame_cap`)
+                    fps_target: ui::bars::fps_target(
+                        self.settings.fps_cap && !renderer.vr_engaged(),
+                        self.settings.fps_limit,
+                        presents_in_vsync(renderer.present_mode(), renderer.vsync()),
+                        // a screen with no reported rate gives no vsync target
+                        self.screen_rate.reported_hz().unwrap_or(0.0),
+                        // Low Power Mode or the computer's heat, while it
+                        // lowers the rate (app/power_saving.rs)
+                        self.options_ui.power_limit.map(|held| held.fps),
+                    ),
                     camera_preset: self.settings.camera.preset,
                     interface_hidden: self.interface.hidden,
                     interface_keys: self.interface_keys(),
@@ -23550,8 +23379,10 @@ impl App {
                 }
                 self.chat_ui.timestamps_nearby = self.settings.chat_timestamps_nearby;
                 self.chat_ui.timestamps_im = self.settings.chat_timestamps_im;
-                // AURORA_DEMO_OBJECT_CHAT=…:on: for the run, nothing saved
-                self.chat_ui.compact_automated = self.settings.compact_automated_chat || (self.demo && crate::demo::object_chat::on());
+                // AURORA_DEMO_OBJECT_CHAT=…:on or AURORA_DEMO_KEYWORDS=quiet:
+                // for the run, nothing saved
+                self.chat_ui.compact_automated = self.settings.compact_automated_chat
+                    || (self.demo && (crate::demo::object_chat::on() || crate::demo::keywords::quiet()));
                 self.chat_ui.compact_im_notices =
                     self.settings.compact_im_system_lines || (self.demo && crate::demo::object_chat::scene().is_some_and(|s| s.im_lines));
                 // AURORA_DEMO_EMOTES=…:on: for the run, nothing saved
@@ -24489,7 +24320,6 @@ impl App {
                         .teleport_invites
                         .pending_notifications()
                         .chain(self.world.inventory_offers.pending_notifications())
-                        .chain(self.world.friend_offers.pending_notifications())
                         .filter(|(_, from)| open.contains(from))
                         .map(|(n, _)| n)
                         .collect();
@@ -24506,12 +24336,9 @@ impl App {
                 let full_frame = self.photo_full_frame();
                 let toasts_hidden = self.camera.mouselook() || full_frame;
                 self.world.notifications.aurora = aurora;
-                // #465: a friendship offer in the middle of the screen, before
-                // the toasts it replaces (AURORA_DEMO_FRIEND_PROMPT: on for the run)
-                let prompt_on = self.settings.friend_request_prompt || (self.demo && crate::demo::friend_prompt::mode().is_some());
                 let prompt_allowed = !toasts_hidden && !dnd && self.world.notifications.started;
-                // #1404: a message to the whole region there too, first: the
-                // friendship offers wait behind it
+                // #1404: a message to the whole region in the middle of the
+                // view, first: what residents offer waits behind it
                 // (AURORA_DEMO_REGION_MESSAGE: on for the run)
                 let region_on = self.settings.region_message_prompt || (self.demo && crate::demo::region_message::enabled());
                 let mut region_action = None;
@@ -24533,29 +24360,14 @@ impl App {
                         .region_message_prompt
                         .show(&ctx, &p, &self.skin.icons, &self.world.notifications, id, &env);
                 }
-                let mut prompt_action = None;
-                let friend_allowed = prompt_allowed && region_shown.is_none();
-                if let Some((id, from)) = self.friend_prompt.next(&mut self.world.notifications, prompt_on, friend_allowed) {
-                    self.notif_ui.wanted_pics.insert(from);
-                    // an offer of friendship names who makes it whatever
-                    // `@shownames` (process_improved_im tests nothing for
-                    // IM_FRIENDSHIP_OFFERED, llimprocessing.cpp)
-                    let scope = crate::world::names::NameScope::Roster;
-                    let name = Some(self.world.social.display_name_in(scope, &from))
-                        .filter(|n| n != "…")
-                        .or_else(|| self.world.person_name_in(scope, &from));
-                    if name.is_none() {
-                        self.world.social.want_name(from);
-                    }
-                    let env = ui::friend_prompt::PromptEnv {
-                        pics: &self.avatar_pics,
-                        name,
-                        motion: !self.settings.reduce_motion,
-                    };
-                    prompt_action = self
-                        .friend_prompt
-                        .show(&ctx, &p, &self.skin.icons, &self.world.notifications, id, &env);
-                }
+                // #465: a teleport offer, an offer of friendship, then a
+                // resident's gift there too, one after the other
+                let middle = prompt_allowed && region_shown.is_none();
+                self.begin_moments(ctx.input(|i| i.time));
+                self.show_preview_pictures();
+                let mut moment_answers = self.show_teleport_moment(&ctx, &p, middle);
+                moment_answers.extend(self.show_friend_moment(&ctx, &p, middle));
+                moment_answers.extend(self.show_gift_moment(&ctx, &p, middle));
                 let restart = self.restart_bell_info(&p);
                 // AURORA_DEMO_PRESENCE: a place for this run only
                 let presence_at = crate::demo::presence::position()
@@ -24629,15 +24441,7 @@ impl App {
                 for ask in asks {
                     self.on_notification_ask(&ctx, ask);
                 }
-                match prompt_action {
-                    Some(ui::friend_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
-                    Some(ui::friend_prompt::PromptAction::Profile(id)) => {
-                        self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id)
-                    }
-                    // the offer waits on its card in the conversation
-                    Some(ui::friend_prompt::PromptAction::Later(from)) => self.on_ctx_action(ui::context::CtxAction::Im(from)),
-                    None => {}
-                }
+                answers.extend(moment_answers);
                 match region_action {
                     Some(ui::region_message_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
                     Some(ui::region_message_prompt::PromptAction::Profile(id)) => self.profile_ui.open(&mut self.world, id),
@@ -24673,7 +24477,7 @@ impl App {
                     let (cmds, url) = self.world.respond_notification(id, r);
                     for c in cmds {
                         if matches!(c, NetCommand::AcceptLure { .. }) {
-                            self.request_user_teleport(c, String::new(), false);
+                            self.accept_teleport_offer(id, c);
                         } else {
                             self.send(c);
                         }
@@ -25594,7 +25398,7 @@ impl App {
             matches!(self.screen, Screen::Login) && !self.login_form.busy || self.demo,
             self.net.runtime(),
         );
-        a.exit = self.exit_dialogs(&ctx, &p);
+        a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
         a.settings_changed |= self.interface_notice(&ctx, &p);
         if let Some(preset) = self.toolbar_ui.preset_request.take() {
             let layout = self.dock_layout.of(&self.skin.layout, self.settings.chat_bar.hides()).clone();
@@ -29598,7 +29402,7 @@ impl ApplicationHandler for App {
             && self.web_has_focus()
             && !ui::web_view::keyboard_taken(&self.egui_ctx)
             && self.options_ui.capture.is_none()
-            && !self.exit_asked();
+            && !self.exit_prompt.open;
         let lens_shortcut = matches!(bound_key, Some(code)
             if matches!(self.settings.keybinds.triggered(&Input::key(code), key_mods),
                 Some(Action::LensZoomIn | Action::LensZoomOut | Action::LensZoomDefault))
@@ -29606,7 +29410,7 @@ impl ApplicationHandler for App {
                     || shortcut_while_typing(true, key_mods, code, None, true)))
             && self.in_world()
             && self.options_ui.capture.is_none()
-            && !self.exit_asked()
+            && !self.exit_prompt.open
             && !self.web_has_focus()
             && self.media.focus.is_none();
         // the hidden cursor the camera holds is the tool's (cursor_hold.rs):
@@ -29628,7 +29432,7 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event: ke, .. }
                 if ke.state == ElementState::Pressed
                     && !ke.repeat
-                    && !self.exit_asked()
+                    && !self.exit_prompt.open
                     && self.options_ui.capture.is_none()
                     && !matches!(bound_key, Some(code) if self.build_takes_press(&ke.logical_key, code, key_mods))
                     && matches!(bound_key, Some(code)
@@ -29657,7 +29461,7 @@ impl ApplicationHandler for App {
                             || self.media.focus.is_some(),
                         self.options_ui.capture.is_some()
                             || self.options_ui.joystick_capturing()
-                            || self.exit_asked(),
+                            || self.exit_prompt.open,
                         self.altgr_text_input(ke),
                     ))
         );
@@ -29826,7 +29630,7 @@ impl ApplicationHandler for App {
                         self.on_input(Input::key(bound), false);
                     }
                 }
-                if self.exit_asked() || held_repeat {
+                if self.exit_prompt.open || held_repeat {
                     return;
                 }
                 if let PhysicalKey::Code(code) = ke.physical_key {
@@ -30194,7 +29998,7 @@ impl ApplicationHandler for App {
                 if *button == MouseButton::Left {
                     self.alt_cursor.left_button(*state == ElementState::Pressed);
                 }
-                if self.exit_asked() {
+                if self.exit_prompt.open {
                     return;
                 }
                 let pressed = *state == ElementState::Pressed;
@@ -30212,7 +30016,7 @@ impl ApplicationHandler for App {
                 // (in its turn behind a click that waits for its depth)
                 self.mouse_input(*button, pressed, over_ui);
             }
-            WindowEvent::MouseWheel { delta, .. } if !self.exit_asked() && !self.ui_takes_pointer() && self.in_world() => {
+            WindowEvent::MouseWheel { delta, .. } if !self.exit_prompt.open && !self.ui_takes_pointer() && self.in_world() => {
                 let steps = match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
@@ -30274,7 +30078,7 @@ impl ApplicationHandler for App {
                 }
                 return;
             }
-            if !self.in_world() || self.exit_asked() {
+            if !self.in_world() || self.exit_prompt.open {
                 return;
             }
             // Behind another window, the mouse is not the viewer's: Wayland

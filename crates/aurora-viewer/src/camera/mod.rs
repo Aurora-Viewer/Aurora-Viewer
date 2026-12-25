@@ -516,6 +516,9 @@ pub struct Camera {
     time_in_air: f32,
     collide_plane: Vec4,
     sit_camera: Option<SitCamera>,
+    /// A preset or a view the user chose shows in place of the seat's own
+    /// camera (`show_preset`), until a reset or the next seat.
+    seat_camera_aside: bool,
     follow: follow::Simulation,
     follow_available: bool,
     force_mouselook: bool,
@@ -530,6 +533,10 @@ pub struct Camera {
     gamepad_ml_zoom: mouselook_zoom::GamepadZoom,
     /// mCameraVirtualPositionAgent: camera target before the FOV push-out.
     virtual_position: Vec3,
+    /// What the last update left for the next ones: from the camera and from
+    /// its target to where they glide (the animation, the smoothing). Zero
+    /// at rest (`framing`).
+    travel: (Vec3, Vec3),
     anim: Option<Animation>,
     /// In double precision, as LLAgentCamera's LLVector3d: a strong smoothing
     /// moves by less than a step of the f32 coordinates in a frame, and would
@@ -669,6 +676,7 @@ impl Default for Camera {
             time_in_air: 0.0,
             collide_plane: Vec4::ZERO,
             sit_camera: None,
+            seat_camera_aside: false,
             follow: Default::default(),
             follow_available: false,
             force_mouselook: false,
@@ -679,6 +687,7 @@ impl Default for Camera {
             ml_zoom: Default::default(),
             gamepad_ml_zoom: Default::default(),
             virtual_position: Vec3::ZERO,
+            travel: (Vec3::ZERO, Vec3::ZERO),
             anim: None,
             smoothing_last_global: DVec3::ZERO,
             smoothing_last_agent: DVec3::ZERO,
@@ -882,7 +891,8 @@ impl Camera {
             && self.free.is_none()
             && self.track.is_none()
             && self.fixed_view.is_none()
-            && self.drag_zoom.is_none();
+            && self.drag_zoom.is_none()
+            && !self.seat_camera_aside;
         if !common {
             return false;
         }
@@ -924,17 +934,23 @@ impl Camera {
     /// the camera and the point it looks at, in the avatar's frame (a saved
     /// camera position).
     pub fn current_offsets(&self, agent: &AgentState) -> (Vec3, Vec3) {
-        let rotation = match (self.avatar.seat, self.seat) {
-            (Some(seat), Some(s)) => seat * Quat::from_rotation_z(s.local_yaw),
-            _ => Quat::from_rotation_z(agent.yaw),
-        };
-        let inverse = rotation.inverse();
+        let inverse = self.avatar_frame(agent).1.inverse();
         // mThirdPersonHeadOffset, as `update` places the camera
         let head = if self.avatar.seat.is_some() { Vec3::ZERO } else { Vec3::Z };
         (
             inverse * (self.position - self.avatar.root - head),
             inverse * (self.target - self.avatar.position),
         )
+    }
+
+    /// Where the avatar is and which way it faces, the frame of a camera
+    /// preset held by it.
+    pub fn avatar_frame(&self, agent: &AgentState) -> (Vec3, Quat) {
+        let rotation = match (self.avatar.seat, self.seat) {
+            (Some(seat), Some(s)) => seat * Quat::from_rotation_z(s.local_yaw),
+            _ => Quat::from_rotation_z(agent.yaw),
+        };
+        (self.avatar.root, rotation)
     }
 
     // ------------------------------------------------------------ transitions
@@ -1606,6 +1622,7 @@ impl Camera {
     /// zoom, field-of-view zoom) is dropped without turning the avatar, then
     /// the view returns behind it (LLAgentCamera::resetView).
     pub fn reset_to_defaults(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        self.seat_camera_aside = false;
         if self.third_person() {
             self.orbit_yaw = 0.0;
             self.pitch = 0.0;
@@ -1618,6 +1635,33 @@ impl Camera {
             self.set_focus_global(None, None, None, s);
         }
         self.reset_view(agent, s, true, true, false, false);
+    }
+
+    /// A camera preset on the avatar, or one of its views (Front, Rear…),
+    /// that the user just chose: `s` has its offsets, the camera goes there
+    /// (LLAgentCamera::switchCameraPreset).
+    ///
+    /// Deliberate difference: on a seat with a camera of its own (a sit
+    /// camera, a scripted follow camera), the Second Life viewer, Firestorm
+    /// and Alchemy keep the seat's (calcCameraPositionTargetGlobal,
+    /// indra/newview/llagentcamera.cpp), so choosing a preset does nothing
+    /// there (#6937). Here it shows, as on a seat without one, until the
+    /// camera is reset (Escape) or the seat changes. RLVa's camera locks
+    /// still hold the seat's camera (`update`, `App::show_camera_preset`).
+    pub fn show_preset(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        let seats_own = self.seat_camera_aside || self.sit_camera.is_some() || self.follow_available || self.mode == CameraMode::Follow;
+        self.reset_to_defaults(agent, s);
+        if self.avatar.seat.is_some() && self.vr_mode.is_none() && seats_own {
+            self.seat_camera_aside = true;
+            self.follow_available = false;
+            if self.mode == CameraMode::Follow {
+                self.change_to_third_person(agent, s, true);
+            }
+            // `reset_to_defaults` leaves them in Follow, which does not read
+            // them: an earlier orbit would turn the preset
+            self.orbit_yaw = 0.0;
+            self.pitch = 0.0;
+        }
     }
 
     /// LLAgentCamera::resetView: back behind the avatar. `movement` = called
@@ -1678,6 +1722,7 @@ impl Camera {
 
     /// handle_reset_view (Escape, "Reset camera").
     pub fn handle_reset_view(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        self.seat_camera_aside = false;
         // The photo free camera draws in place of the follow camera. Leaving
         // it up made Escape a no-op, and ending it without this reset
         // glided back to the last shot (#5098).
@@ -1826,6 +1871,8 @@ impl Camera {
             *free = FreeCamera::from_view(free.position, point);
         }
         self.target = point;
+        // (it looks there now, not on the way: `framing`)
+        self.travel.1 = Vec3::ZERO;
     }
 
     /// Whether the camera has computed its view since the last `snap` (its
@@ -1946,6 +1993,7 @@ impl Camera {
     pub fn on_sit_response(&mut self, object: Uuid, eye: Vec3, at: Vec3, force_mouselook: bool) {
         if eye.distance_squared(at) > SIT_CAMERA_THRESHOLD_SQUARED {
             self.sit_camera = Some(SitCamera { object, eye, at });
+            self.seat_camera_aside = false;
         }
         self.force_mouselook = force_mouselook;
     }
@@ -2042,6 +2090,15 @@ impl Camera {
     /// holds the displayed camera separately from the ordinary framing.
     pub(crate) fn photo_framing_external_view(&self) -> bool {
         self.track.is_some() || self.fixed_view.is_some()
+    }
+
+    /// The camera and the point it looks at, where they glide to while they
+    /// do: the framing the user asked for, to note it for later (AV-5096).
+    pub(crate) fn framing(&self) -> (Vec3, Vec3) {
+        if self.vr_mode.is_some() {
+            return (self.position, self.target);
+        }
+        (self.position + self.travel.0, self.target + self.travel.1)
     }
 
     /// The object our avatar sits on (the root of its linkset), as of the
@@ -2844,8 +2901,12 @@ impl Camera {
             // indra/newview/rlvhandler.cpp)
             self.change_to_default(&mut world.agent, &settings);
         }
-        if world.rlva.camera_value("setcam_unlock").is_some() && !self.focus_on_avatar {
-            self.set_focus_on_avatar(true, false, false, &mut world.agent, &settings);
+        if world.rlva.camera_value("setcam_unlock").is_some() {
+            if !self.focus_on_avatar {
+                self.set_focus_on_avatar(true, false, false, &mut world.agent, &settings);
+            }
+            // nor does a preset take the seat's camera away
+            self.seat_camera_aside = false;
         }
         self.update_unrestricted(world, &settings, s.fov, f);
         if self.mode != CameraMode::Mouselook {
@@ -2959,6 +3020,7 @@ impl Camera {
         self.unconstrained = s.disable_constraints;
         self.own = world.agent_id;
         self.avatar = avatar_frame(world, s, f.now);
+        self.travel = (Vec3::ZERO, Vec3::ZERO);
         self.sync_seat(&mut world.agent, s);
         if let Some((pose, _)) = self.track {
             // the Director's track: its own view; the camera it took the
@@ -2987,7 +3049,7 @@ impl Camera {
             self.anim = None;
             return;
         }
-        self.follow_available = self.vr_mode.is_none() && world.scripted_camera.active().is_some();
+        self.follow_available = self.vr_mode.is_none() && !self.seat_camera_aside && world.scripted_camera.active().is_some();
         if self.vr_mode.is_some() && self.mode == CameraMode::Follow {
             self.change_to_third_person(&mut world.agent, s, false);
         }
@@ -3132,6 +3194,7 @@ impl Camera {
         self.current_fov_zoom += (self.fov_zoom - self.current_fov_zoom) * interpolant(FOV_ZOOM_HALF_LIFE, dt);
         self.position = camera;
         self.target = focus;
+        self.travel = (camera_target - camera, focus_target - focus);
         self.fov_y = self.zoomed_fov(s, f.aspect, self.retained_fov(preference, world, f.aspect));
     }
 
@@ -3153,6 +3216,7 @@ impl Camera {
                     written_yaw: agent.yaw,
                     object: self.avatar.seat_id,
                 });
+                self.seat_camera_aside = false;
                 self.start_animation(s);
                 if self.force_mouselook && self.vr_mode.is_none() {
                     self.change_to_mouselook(agent, s, true);
@@ -3184,6 +3248,7 @@ impl Camera {
             (None, Some(_)) => {
                 self.seat = None;
                 self.sit_camera = None;
+                self.seat_camera_aside = false;
                 self.pitch = 0.0;
                 self.fov_zoom = 0.0;
                 agent.pitch = 0.0;
@@ -3239,9 +3304,10 @@ impl Camera {
         }
     }
 
-    /// The seat's camera (llSetCameraEyeOffset / AtOffset), in render space.
+    /// The seat's camera (llSetCameraEyeOffset / AtOffset), in render space;
+    /// None while a preset shows in its place.
     fn sit_camera_point(&self, world: &World, now: Instant, eye: bool) -> Option<Vec3> {
-        if self.vr_mode.is_some() {
+        if self.vr_mode.is_some() || self.seat_camera_aside {
             return None;
         }
         let sit = self.sit_camera?;
@@ -5559,6 +5625,28 @@ mod tests {
         assert!((cam.fov_y - ordinary.fov).abs() < 1e-6);
     }
 
+    /// The Director's lock turns the view to its point after the update: the
+    /// framing noted looks there too, during a glide as well.
+    #[test]
+    fn the_framing_looks_where_the_directors_lock_aims() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        assert_eq!(cam.framing(), (cam.position, cam.target), "at rest");
+        let (eye, at) = (Vec3::new(140.0, 135.0, 32.0), Vec3::new(128.0, 131.0, 26.0));
+        cam.set_view(eye, at, &mut w.agent, &s);
+        for _ in 0..3 {
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        }
+        assert!(cam.position.distance(eye) > 0.5, "the glide is over");
+        assert!(cam.framing().0.distance(eye) < 0.01 && cam.framing().1.distance(at) < 0.01);
+        let point = Vec3::new(120.0, 120.0, 27.0);
+        cam.aim_at(point);
+        assert_eq!(cam.framing().1, point);
+        assert!(cam.framing().0.distance(eye) < 0.01, "the camera still goes to the shot");
+    }
+
     /// #5098: Escape after a photo left the free camera on the last shot.
     /// The reset has to drop it and come back behind the avatar.
     #[test]
@@ -5800,6 +5888,209 @@ mod tests {
         assert!(cam.view().is_finite());
     }
 
+    /// The demo's seat at `at` (`demo::sit_events`), its sit camera given
+    /// to `cam` as the app does.
+    fn sit_at(cam: &mut Camera, w: &mut World, at: u64) {
+        for event in crate::demo::sit_events(at) {
+            if let aurora_net::NetEvent::ObjectUpdates { handle, .. } = &event {
+                w.main_region = Some(*handle);
+            }
+            if let Some(aurora_net::NetEvent::SitResponse {
+                object,
+                camera_eye,
+                camera_at,
+                force_mouselook,
+                ..
+            }) = w.apply(event)
+            {
+                cam.on_sit_response(object, camera_eye, camera_at, force_mouselook);
+            }
+        }
+    }
+
+    /// Our avatar on a seat with a camera of its own: a sit camera, and with
+    /// `scripted` a follow camera over it.
+    fn on_a_seat_with_its_camera(scripted: bool, s: &CameraSettings) -> (Camera, World) {
+        let mut w = world_at(Vec3::new(132.0, 126.0, 32.9));
+        w.agent_id = crate::demo::DEMO_AGENT;
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, s);
+        assert_eq!(cam.seat(), None, "standing");
+        for at in [250, 300] {
+            sit_at(&mut cam, &mut w, at);
+        }
+        if scripted {
+            for event in demo::sit_follow_events(320, w.main_region.expect("seat region"), w.agent.position) {
+                w.apply(event);
+            }
+        }
+        settle(&mut cam, &mut w, s);
+        assert!(cam.seat().is_some(), "seated");
+        assert_eq!(cam.mode == CameraMode::Follow, scripted);
+        assert!(cam.photo_camera_locked(w.scripted_camera.has_active()));
+        (cam, w)
+    }
+
+    /// The camera and its focus are `s`'s, in the avatar's frame.
+    fn shows_the_preset(cam: &Camera, w: &World, s: &CameraSettings) -> bool {
+        let (camera, focus) = cam.current_offsets(&w.agent);
+        camera.distance(s.camera_offset()) < 0.05 && focus.distance(s.focus_offset()) < 0.05
+    }
+
+    /// A preset from the side of the avatar.
+    fn side_preset() -> CameraSettings {
+        CameraSettings {
+            preset: CameraPreset::Custom,
+            camera_offset: [1.0, 3.0, 0.5],
+            focus_offset: [0.0, 0.0, 0.4],
+            offset_scale: 1.0,
+            smoothing: 0.0,
+            ..Default::default()
+        }
+    }
+
+    /// #6937: a camera preset the user chooses shows on a seat that has a
+    /// camera of its own, turns with the seat and outlives a movement key;
+    /// Escape gives the seat's camera back, and so does any other reset.
+    #[test]
+    fn issue_6937_a_preset_shows_on_a_seat_and_escape_returns_its_camera() {
+        for scripted in [false, true] {
+            let s = CameraSettings {
+                smoothing: 0.0,
+                ..Default::default()
+            };
+            let (mut cam, mut w) = on_a_seat_with_its_camera(scripted, &s);
+            let own = (cam.position, cam.target);
+            let s = side_preset();
+            settle(&mut cam, &mut w, &s);
+            assert!(cam.position.distance(own.0) < 0.05, "the settings alone leave the seat's camera");
+
+            for escape in [true, false] {
+                cam.show_preset(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(
+                    shows_the_preset(&cam, &w, &s),
+                    "scripted {scripted}: {:?}",
+                    cam.current_offsets(&w.agent)
+                );
+                // chosen again, or another one: still shown
+                cam.show_preset(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(shows_the_preset(&cam, &w, &s), "scripted {scripted}: chosen again");
+                // a movement key resets the camera to the preset, not to the seat's
+                cam.reset_view(&mut w.agent, &s, true, false, true, false);
+                settle(&mut cam, &mut w, &s);
+                assert!(shows_the_preset(&cam, &w, &s), "scripted {scripted}: after a movement key");
+                if escape {
+                    cam.handle_reset_view(&mut w.agent, &s);
+                } else {
+                    cam.reset_to_defaults(&mut w.agent, &s);
+                }
+                settle(&mut cam, &mut w, &s);
+                assert_eq!(cam.mode == CameraMode::Follow, scripted);
+                assert!(
+                    cam.position.distance(own.0) < 0.05 && cam.target.distance(own.1) < 0.05,
+                    "scripted {scripted}, escape {escape}: the seat's camera, not {:?}",
+                    cam.position
+                );
+            }
+
+            // the seat turns: the preset turns with it
+            cam.show_preset(&mut w.agent, &s);
+            settle(&mut cam, &mut w, &s);
+            let before = cam.position;
+            let me = w.objects.index_of_uuid(&w.agent_id).expect("our avatar");
+            let seat = w.objects.parent_of(w.objects.get(me).expect("our avatar")).expect("the seat");
+            w.objects.get_mut(seat).expect("the seat").rotation *= Quat::from_rotation_z(0.8);
+            settle(&mut cam, &mut w, &s);
+            assert!(cam.position.distance(before) > 1.0, "scripted {scripted}: the camera did not turn");
+            assert!(shows_the_preset(&cam, &w, &s), "scripted {scripted}: with the seat");
+        }
+    }
+
+    /// Turning around the avatar, then Escape, then the preset again: the
+    /// preset, not turned nor tilted by what came before, whichever camera
+    /// the seat has.
+    #[test]
+    fn issue_6937_a_preset_chosen_again_forgets_the_orbit() {
+        for scripted in [false, true] {
+            let s = side_preset();
+            let (mut cam, mut w) = on_a_seat_with_its_camera(scripted, &s);
+            for escape in [true, false] {
+                cam.show_preset(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                cam.orbit_drag(120.0, 90.0, 1.0, &mut w.agent);
+                settle(&mut cam, &mut w, &s);
+                assert!(!shows_the_preset(&cam, &w, &s), "scripted {scripted}: the drag did nothing");
+                if escape {
+                    cam.handle_reset_view(&mut w.agent, &s);
+                    settle(&mut cam, &mut w, &s);
+                }
+                cam.show_preset(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(
+                    shows_the_preset(&cam, &w, &s),
+                    "scripted {scripted}, escape {escape}: orbit {:.2}, pitch {:.2}",
+                    cam.orbit_yaw,
+                    cam.pitch
+                );
+            }
+        }
+    }
+
+    /// The preset holds for the seat it was chosen on: a seat's camera is
+    /// back at the next one, standing up ends it too.
+    #[test]
+    fn issue_6937_a_new_seat_starts_with_its_own_camera() {
+        let s = side_preset();
+        let (mut cam, mut w) = on_a_seat_with_its_camera(false, &s);
+        let own = cam.position;
+        cam.show_preset(&mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        assert!(shows_the_preset(&cam, &w, &s));
+        // stood up, then sat down again
+        let me = w.objects.index_of_uuid(&w.agent_id).expect("our avatar");
+        let parent = std::mem::take(&mut w.objects.get_mut(me).expect("our avatar").parent_id);
+        settle(&mut cam, &mut w, &s);
+        assert_eq!(cam.seat(), None, "standing");
+        w.objects.get_mut(me).expect("our avatar").parent_id = parent;
+        sit_at(&mut cam, &mut w, 300);
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.seat().is_some());
+        assert!(cam.position.distance(own) < 0.05, "the seat's own camera, not {:?}", cam.position);
+    }
+
+    /// RLVa's `@setcam_unlock` keeps the focus on the avatar
+    /// (LLAgentCamera::updateCamera, Firestorm), where the seat's camera
+    /// always wins over a preset: the preset neither shows under it nor
+    /// outlives its arrival.
+    #[test]
+    fn issue_6937_rlva_holds_the_seats_camera_over_a_preset() {
+        for scripted in [false, true] {
+            for already_shown in [false, true] {
+                let s = side_preset();
+                let (mut cam, mut w) = on_a_seat_with_its_camera(scripted, &s);
+                let own = cam.position;
+                if already_shown {
+                    cam.show_preset(&mut w.agent, &s);
+                    settle(&mut cam, &mut w, &s);
+                    assert!(shows_the_preset(&cam, &w, &s));
+                }
+                rlva_command(&mut w, "@setcam_unlock=n");
+                assert!(w.rlva.camera_value("setcam_unlock").is_some());
+                if !already_shown {
+                    cam.show_preset(&mut w.agent, &s);
+                }
+                settle(&mut cam, &mut w, &s);
+                assert!(
+                    cam.position.distance(own) < 0.05,
+                    "scripted {scripted}, shown {already_shown}: the seat's camera, not {:?}",
+                    cam.position
+                );
+            }
+        }
+    }
+
     /// #6937: on a seat with a camera of its own (a sit camera, then a
     /// scripted follow camera), the photo mode's shot is shown when it is put
     /// back, and Escape still returns the seat's camera.
@@ -5807,38 +6098,8 @@ mod tests {
     fn issue_6937_a_shot_put_back_on_a_seat_shows_and_escape_returns_its_camera() {
         for scripted in [false, true] {
             let s = CameraSettings::default();
-            let mut w = world_at(Vec3::new(132.0, 126.0, 32.9));
-            w.agent_id = crate::demo::DEMO_AGENT;
-            let mut cam = Camera::default();
-            settle(&mut cam, &mut w, &s);
-            assert_eq!(cam.seat(), None, "standing");
-            for at in [250, 300] {
-                for event in crate::demo::sit_events(at) {
-                    if let aurora_net::NetEvent::ObjectUpdates { handle, .. } = &event {
-                        w.main_region = Some(*handle);
-                    }
-                    if let Some(aurora_net::NetEvent::SitResponse {
-                        object,
-                        camera_eye,
-                        camera_at,
-                        force_mouselook,
-                        ..
-                    }) = w.apply(event)
-                    {
-                        cam.on_sit_response(object, camera_eye, camera_at, force_mouselook);
-                    }
-                }
-            }
-            if scripted {
-                for event in demo::sit_follow_events(320, w.main_region.expect("seat region"), w.agent.position) {
-                    w.apply(event);
-                }
-            }
-            settle(&mut cam, &mut w, &s);
+            let (mut cam, mut w) = on_a_seat_with_its_camera(scripted, &s);
             let seat = cam.seat();
-            assert!(seat.is_some(), "seated");
-            assert_eq!(cam.mode == CameraMode::Follow, scripted);
-            assert!(cam.photo_camera_locked(w.scripted_camera.has_active()));
             let own = (cam.position, cam.target);
             let (eye, at) = (own.1 + Vec3::new(1.5, -2.0, 0.5), own.1 + Vec3::Z * 0.2);
             for _ in 0..2 {

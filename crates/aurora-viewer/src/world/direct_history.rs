@@ -137,19 +137,6 @@ struct OfferCopy {
     card: Option<ChatKind>,
 }
 
-/// A card's capture kept aside while its conversation is closed
-/// ([`World::direct_offer_kept`]).
-#[derive(Debug, Clone)]
-pub(super) struct KeptCapture(Capture);
-
-impl KeptCapture {
-    /// When its offer was received, on the capture's clock (refined once the
-    /// grid's clock is known, #6215).
-    pub(super) fn timestamp(&self) -> u32 {
-        self.0.timing.timestamp
-    }
-}
-
 impl Capture {
     /// Whether this capture is the one of `line`.
     fn of(&self, line: &ChatLine) -> bool {
@@ -262,7 +249,7 @@ impl Env for WorldEnv<'_> {
 /// stamps a live message's capture and recording with, so that it lands
 /// in the service row's window whatever the computer's clock says (#4233:
 /// 133 s behind, every message shown again from the service).
-pub(super) fn grid_now() -> u32 {
+fn grid_now() -> u32 {
     unix_secs(crate::ui::bars::clock::grid_time(SystemTime::now()))
 }
 
@@ -435,12 +422,8 @@ impl World {
         for reply in replies {
             self.chat_service_reply(reply);
         }
-        // sessions that closed take their view along; a friendship offer
-        // still waiting keeps its card's capture as it is now (refined)
+        // sessions that closed take their view along
         let open: HashSet<Uuid> = self.social.ims.iter().map(|s| s.other).collect();
-        if self.chat_service.views.keys().any(|id| !open.contains(id)) {
-            self.keep_friend_offer_captures();
-        }
         self.chat_service.views.retain(|id, _| open.contains(id));
         if !self.chat_service.provisional_receipts.is_empty() {
             self.chat_service.provisional_receipts.retain(|id| open.contains(id));
@@ -1220,8 +1203,8 @@ impl World {
         }
     }
 
-    /// A resident's offer (a teleport offer or request, an inventory or a
-    /// friendship offer) just showed as its card `card` in their conversation (#4891): the
+    /// A resident's offer (a teleport offer or request, an inventory offer)
+    /// just showed as its card `card` in their conversation (#4891): the
     /// capture of its service copy, the raw body the server keeps on the
     /// receipt clock (the send time offline), as an IM's
     /// ([`World::direct_incoming`]), and the resident's activity. An offer
@@ -1229,42 +1212,18 @@ impl World {
     /// has nothing to pair with: its row then shows as a history line,
     /// worded as an offer (`chat_service::offers`).
     pub(super) fn direct_offer_received(&mut self, im: &aurora_net::InstantMessage, card: ChatKind) {
-        self.direct_offer_received_at(im, card, None);
-    }
-
-    /// [`World::direct_offer_received`]; `again`: an offer received online
-    /// in an earlier session and shown again from the file of kept offers
-    /// (`friend_offers.rs`), with the raw body the server keeps (none when
-    /// no Omnifilter rule changed it) and its first receipt time, so that
-    /// its service row still pairs with the card as it did then.
-    pub(super) fn direct_offer_received_at(
-        &mut self,
-        im: &aurora_net::InstantMessage,
-        card: ChatKind,
-        again: Option<(Option<String>, u32)>,
-    ) {
         let from = im.from_agent_id;
-        let unfiltered = self.chat_service.unfiltered_body.take();
         if !self.is_direct(&from) {
             return;
         }
         let Some(line) = self.newest_line(from, |l| l.kind == card) else {
             return;
         };
-        let (raw, context, mut timestamp, now, provisional_receipt) = match again {
-            // its first receipt time, already on the grid's clock
-            Some((raw, received)) => {
-                let raw = raw.unwrap_or_else(|| im.message.clone());
-                (raw, incoming_context(None, true), received, grid_now(), None)
-            }
-            None => {
-                // the body the server keeps, not an Omnifilter rule's replacement
-                let raw = unfiltered.unwrap_or_else(|| im.message.clone());
-                let context = incoming_context(im.offline.then_some(raw.as_str()), !im.offline);
-                let (now, provisional_receipt) = self.receipt_clock(im.offline);
-                (raw, context, if im.offline { im.timestamp } else { 0 }, now, provisional_receipt)
-            }
-        };
+        // the body the server keeps, not an Omnifilter rule's replacement
+        let raw = self.chat_service.unfiltered_body.take().unwrap_or_else(|| im.message.clone());
+        let context = incoming_context(im.offline.then_some(raw.as_str()), !im.offline);
+        let mut timestamp = if im.offline { im.timestamp } else { 0 };
+        let (now, provisional_receipt) = self.receipt_clock(im.offline);
         let context = capture_live_message(&raw, &mut timestamp, &context, now);
         let timing = CaptureTiming {
             timestamp,
@@ -1276,43 +1235,6 @@ impl World {
             card: Some(card),
         };
         self.direct_offer_capture(from, line, context, timing, offer);
-    }
-
-    /// The capture of the card `card` in `id`'s view, kept by its offer
-    /// for when the conversation closes and its view goes
-    /// (`friend_offers.rs`, `World::restore_friend_cards`).
-    pub(super) fn direct_offer_kept(&self, id: Uuid, card: ChatKind) -> Option<KeptCapture> {
-        self.chat_service
-            .views
-            .get(&id)?
-            .captures
-            .iter()
-            .rev()
-            .find(|c| c.offer.as_ref().is_some_and(|o| o.card == Some(card)))
-            .cloned()
-            .map(KeptCapture)
-    }
-
-    /// A card shown again in `id`'s reopened conversation takes its
-    /// capture back, so its service row still pairs with it and the offer
-    /// shows once (#4891); never twice in a view.
-    pub(super) fn direct_offer_restore(&mut self, id: Uuid, kept: &KeptCapture) {
-        self.direct_open(id);
-        let Some(v) = self.chat_service.views.get_mut(&id) else {
-            return;
-        };
-        let card = kept.0.offer.as_ref().and_then(|o| o.card);
-        if v.captures.iter().any(|c| c.offer.as_ref().and_then(|o| o.card) == card) {
-            return;
-        }
-        v.captures.push(kept.0.clone());
-        let excess = v.captures.len().saturating_sub(super::MAX_CHAT);
-        v.captures.drain(..excess);
-        // a receipt not refined yet still waits for the grid's clock
-        if kept.0.timing.provisional_receipt.is_some() {
-            self.chat_service.provisional_receipts.insert(id);
-        }
-        self.chat_service.dirty = true;
     }
 
     /// Our offer to `to` just went out as `raw`, the body the server keeps,

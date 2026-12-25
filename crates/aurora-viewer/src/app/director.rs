@@ -688,7 +688,7 @@ impl App {
             self.director.pointer_hidden = false;
             return;
         }
-        let hide = self.director.d.playing() && self.director.d.hide_pointer && !self.exit_asked();
+        let hide = self.director.d.playing() && self.director.d.hide_pointer && !self.exit_prompt.open;
         if hide != self.director.pointer_hidden {
             window.set_cursor_visible(!hide);
             self.director.pointer_hidden = hide;
