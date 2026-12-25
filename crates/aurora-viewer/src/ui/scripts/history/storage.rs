@@ -446,12 +446,40 @@ pub(super) fn note_clear_incomplete(scope: &Scope) {
     }
 }
 
-pub(super) fn clear_clear_incomplete(scope: &Scope) {
-    let _ = fs::remove_file(scope.folder().join(CLEAR_INCOMPLETE));
+pub(super) fn clear_clear_incomplete(scope: &Scope) -> io::Result<()> {
+    match fs::remove_file(scope.folder().join(CLEAR_INCOMPLETE)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
     let _lock = scope.lock()?;
+    match clear_grid_locked(scope) {
+        Ok(()) => {
+            // Retirement is part of the operation: if it cannot be
+            // removed, the clear reports failure (and notes itself
+            // incomplete below) instead of leaving a stale marker.
+            match clear_clear_incomplete(scope) {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    note_clear_incomplete(scope);
+                    Err(error)
+                }
+            }
+        }
+        Err(error) => {
+            // Published here, on the writer thread and under the account
+            // lock, in queue order: a partial failure stays visible on
+            // the next launch, and a later successful clear retires it.
+            note_clear_incomplete(scope);
+            Err(error)
+        }
+    }
+}
+
+fn clear_grid_locked(scope: &Scope) -> io::Result<()> {
     // Invalidate other viewers before deleting anything: if a removal
     // fails part-way, their cached lists are already stale-marked. The
     // clear epoch additionally retires every editor baseline loaded
@@ -461,7 +489,6 @@ pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
     for file in snapshots(&scope.folder(), None)? {
         fs::remove_file(file.path)?;
     }
-    clear_clear_incomplete(scope);
     Ok(())
 }
 
@@ -656,7 +683,7 @@ mod tests {
         assert!(!clear_incomplete(&scope));
         note_clear_incomplete(&scope);
         assert!(clear_incomplete(&scope));
-        clear_clear_incomplete(&scope);
+        clear_clear_incomplete(&scope).unwrap();
         assert!(!clear_incomplete(&scope));
         clear_grid(&scope).unwrap();
         assert!(list(&scope, target).unwrap().revisions.is_empty());
