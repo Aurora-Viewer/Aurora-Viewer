@@ -123,8 +123,10 @@ pub struct EnvEditorUi {
     pub dirty: bool,
     /// Item whose asset is on its way.
     pub loading: Option<Uuid>,
-    /// Save request in flight.
+    /// Save request in flight (`save_sent`).
     pub saving: Option<Uuid>,
+    /// The settings as that request took them.
+    sent: Option<SettingsDoc>,
     /// Status line: (text, is an error).
     pub message: Option<(String, bool)>,
     tab: usize,
@@ -143,16 +145,40 @@ pub struct EnvEditorUi {
 
 impl EnvEditorUi {
     /// The settings were saved as `item` (onInventoryCreated / Updated):
-    /// the editor follows it, clean.
+    /// the editor follows it, clean unless they changed since they were sent.
     pub fn saved(&mut self, item: Uuid, name: &str, rights: Rights) {
-        if let Some(doc) = &mut self.doc {
+        // what was changed since is still to be saved, the name included
+        let sent = self.sent.take();
+        self.dirty = sent.is_some() && sent != self.doc;
+        let renamed = sent.is_some_and(|sent| self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name()));
+        if !renamed && let Some(doc) = &mut self.doc {
             doc.set_name(name);
         }
         self.name = name.to_owned();
         self.item = Some(item);
         self.rights = rights;
-        self.dirty = false;
         self.message = Some((aurora_i18n::tr!("ui-env-editor-saved").into(), false));
+    }
+
+    /// The settings are on their way to the inventory as they are now.
+    pub fn save_sent(&mut self, request: Uuid) {
+        self.saving = Some(request);
+        self.sent = self.doc.clone();
+    }
+
+    /// The name of the settings on their way.
+    pub fn sent_name(&self) -> Option<&str> {
+        self.sent.as_ref().map(SettingsDoc::name)
+    }
+
+    /// Other settings take the window: the answer of a save under way is no
+    /// longer the window's, or it would bind them to the item saved and the
+    /// next Save would write them over it. (The inventory still learns of
+    /// the save. LLFloaterEditEnvironmentBase::onInventoryUpdated loads the
+    /// saved item again instead, over what was opened since.)
+    fn leave_save(&mut self) {
+        self.saving = None;
+        self.sent = None;
     }
 
     pub fn tab_index(&self) -> usize {
@@ -179,6 +205,7 @@ impl EnvEditorUi {
         self.rights = rights;
         self.dirty = false;
         self.loading = None;
+        self.leave_save();
         self.confirm = None;
         self.save_as = None;
         self.picking = None;
@@ -190,6 +217,7 @@ impl EnvEditorUi {
         self.open = true;
         self.kind = Some(kind);
         self.loading = Some(item);
+        self.leave_save();
         self.message = None;
         self.confirm = None;
         self.save_as = None;
@@ -1144,5 +1172,59 @@ mod window_tests {
                 ui.show(ctx, p, &inv, &HashMap::new(), EditorAccess::default());
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::eep::SkyFrame;
+
+    fn sky(name: &str) -> SettingsDoc {
+        SettingsDoc::snapshot_sky(&SkyFrame::default(), name)
+    }
+
+    /// Settings opened while others are being saved are never bound to the
+    /// item of those: the next Save would write them over it.
+    #[test]
+    fn the_answer_of_a_save_never_binds_the_settings_opened_since() {
+        let [a, b, request] = [1, 2, 3].map(Uuid::from_u128);
+        let mut ui = EnvEditorUi::default();
+        for loading in [false, true] {
+            ui.start(sky("Dawn"), Some(a), Rights::FREE);
+            ui.dirty = true;
+            ui.save_sent(request);
+            assert_eq!(ui.sent_name(), Some("Dawn"));
+            if loading {
+                ui.start_loading(SettingsKind::Sky, b);
+            } else {
+                ui.start(sky("Dusk"), Some(b), Rights::FREE);
+            }
+            assert!(ui.saving.is_none(), "the answer goes to the inventory alone");
+        }
+    }
+
+    /// What is changed between Save and its answer stays to be saved.
+    #[test]
+    fn a_change_made_during_a_save_stays_unsaved() {
+        let [item, request] = [1, 2].map(Uuid::from_u128);
+        for (changed, renamed) in [(false, false), (true, false), (true, true)] {
+            let mut ui = EnvEditorUi::default();
+            ui.start(sky("Dawn"), None, Rights::FREE);
+            ui.dirty = true;
+            ui.save_sent(request);
+            if changed && let Some(doc) = &mut ui.doc {
+                let before = doc.sky();
+                doc.edit_sky(&before, &SkyFrame { gamma: 1.6, ..before });
+            }
+            if renamed && let Some(doc) = &mut ui.doc {
+                doc.set_name("Noon");
+            }
+            ui.saving = None;
+            ui.saved(item, "Dawn copy", Rights::FREE);
+            assert_eq!((ui.item, ui.dirty), (Some(item), changed), "renamed: {renamed}");
+            let name = ui.doc.as_ref().map(SettingsDoc::name);
+            assert_eq!(name, Some(if renamed { "Noon" } else { "Dawn copy" }));
+        }
     }
 }

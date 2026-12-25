@@ -458,6 +458,26 @@ impl DayCycle {
         }
     }
 
+    /// The settings map `from_settings` reads back: a frame per key, the
+    /// water track first. Its length and offset are not part of it.
+    pub fn settings_llsd(&self) -> Llsd {
+        use aurora_llsd::llsd_map;
+        let mut frames = aurora_llsd::Map::new();
+        let mut track = |keys: Vec<(f32, Llsd)>| {
+            let keys = keys.into_iter().map(|(pos, frame)| {
+                let name = format!("frame{}", frames.len());
+                frames.insert(name.clone(), frame);
+                llsd_map! {"key_keyframe" => pos as f64, "key_name" => name}
+            });
+            Llsd::Array(keys.collect())
+        };
+        let mut tracks = vec![track(self.water.iter().map(|(pos, w)| (*pos, w.settings_llsd())).collect())];
+        for sky in &self.sky_tracks {
+            tracks.push(track(sky.iter().map(|(pos, s)| (*pos, s.settings_llsd())).collect()));
+        }
+        llsd_map! {"type" => "daycycle", "frames" => Llsd::Map(frames), "tracks" => Llsd::Array(tracks)}
+    }
+
     /// LLEnvironment::recordEnvironment: a day cycle is usable only with a
     /// water track and a ground-level sky track.
     pub fn is_valid(&self) -> bool {

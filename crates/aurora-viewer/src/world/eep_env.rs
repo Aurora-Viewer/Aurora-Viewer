@@ -1392,12 +1392,24 @@ impl EnvSelector {
     /// Restore the last session's local environment (loadFromSettings): the
     /// day first, then the fixed sky and water.
     pub fn restore_local(&mut self, data: &Llsd) {
+        let timing = Some((data["day_length"].as_i32() as f64, data["day_offset"].as_i32() as f64));
         if data.has("day_id") && !data["day_id"].as_uuid().is_nil() {
             self.pending.push_back(Pending {
                 asset: data["day_id"].as_uuid(),
                 kind: SettingsKind::Day,
                 state: PendingState::Waiting,
-                timing: Some((data["day_length"].as_i32() as f64, data["day_offset"].as_i32() as f64)),
+                timing,
+                preset: 0,
+            });
+        } else if data.has("day_llsd")
+            && let Some(Settings::Day(day)) = Settings::from_llsd(&data["day_llsd"])
+            && day.is_valid()
+        {
+            self.pending.push_back(Pending {
+                asset: Uuid::nil(),
+                kind: SettingsKind::Day,
+                state: PendingState::Ready(Arc::new(Settings::Day(day)), None),
+                timing,
                 preset: 0,
             });
         }
@@ -1679,8 +1691,14 @@ fn local_rights(l: &LocalEnv, kind: SettingsKind) -> SourceRights {
 /// The saved form of a local environment (`EnvSelector::saved_local`).
 fn saved_of(l: &LocalEnv) -> Option<Llsd> {
     let mut m = aurora_llsd::Map::new();
-    if let Some((id, _)) = &l.day {
-        m.insert("day_id".into(), Llsd::from(*id));
+    if let Some((id, day)) = &l.day {
+        // a day without an asset (the editor's "Apply only to myself") is kept
+        // whole (LLEnvironment::saveToSettings, "day_llsd")
+        if id.is_nil() {
+            m.insert("day_llsd".into(), day.settings_llsd());
+        } else {
+            m.insert("day_id".into(), Llsd::from(*id));
+        }
         m.insert("day_length".into(), Llsd::from(l.length as i32));
         m.insert("day_offset".into(), Llsd::from(l.offset as i32));
     }
@@ -2654,6 +2672,51 @@ pub(super) mod tests {
         assert_eq!(next.local_view().sky, ListShown::Personal);
         // shared: nothing to keep
         next.clear_local();
+        assert!(next.saved_local().is_none());
+    }
+
+    /// A day the editor applied "only to myself" has no asset: it is kept
+    /// whole, all its tracks, for a parcel, a camera preset or the next login.
+    #[test]
+    fn a_local_day_without_an_asset_is_kept_whole() {
+        let sky = |gamma| SkyFrame {
+            gamma,
+            ..SkyFrame::default()
+        };
+        let water = |fog_density| WaterFrame {
+            fog_density,
+            ..WaterFrame::default()
+        };
+        let mut day = DayCycle::fixed(sky(1.5), water(4.0));
+        day.sky_tracks[0].push((0.5, sky(2.5)));
+        day.sky_tracks[2].push((0.25, sky(3.5)));
+        day.water.push((0.75, water(9.0)));
+        let mut sel = region_selector();
+        sel.apply_local_day(day.clone());
+        let saved = sel.saved_local().expect("something to keep");
+        assert!(!saved.has("day_id"));
+        // through the file it is written in
+        let saved = aurora_llsd::from_notation(aurora_llsd::to_notation(&saved).as_bytes()).expect("notation");
+        let mut next = region_selector();
+        next.restore_local(&saved);
+        assert!(next.wanted_settings().is_empty() && !next.take_local_dirty());
+        let kept = next.local.as_ref().and_then(|l| l.day.as_ref()).expect("the day is back");
+        assert!(kept.0.is_nil());
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        for (was, is) in day.sky_tracks.iter().zip(&kept.1.sky_tracks) {
+            assert_eq!(was.len(), is.len());
+            assert!(was.iter().zip(is).all(|(a, b)| near(a.0, b.0) && near(a.1.gamma, b.1.gamma)));
+        }
+        assert_eq!(day.water.len(), kept.1.water.len());
+        assert!(
+            day.water
+                .iter()
+                .zip(&kept.1.water)
+                .all(|(a, b)| near(a.0, b.0) && near(a.1.fog_density, b.1.fog_density))
+        );
+        // an unusable day restores nothing
+        let mut next = region_selector();
+        next.restore_local(&llsd_map! {"day_llsd" => llsd_map! {"type" => "daycycle"}});
         assert!(next.saved_local().is_none());
     }
 

@@ -104,7 +104,10 @@ pub struct DayEditorUi {
     pub rights: Rights,
     pub dirty: bool,
     pub loading: Option<Uuid>,
+    /// Save request in flight (`save_sent`).
     pub saving: Option<Uuid>,
+    /// The day as that request took it.
+    sent: Option<DayDoc>,
     pub message: Option<(String, bool)>,
     /// LLSettingsDay::TRACK_*: 0 water, 1 ground, 2..=4 skies.
     pub track: usize,
@@ -185,6 +188,24 @@ pub fn track_label(t: usize, altitudes: Option<&[f32; 4]>) -> String {
 }
 
 impl DayEditorUi {
+    /// The day is on its way to the inventory as it is now.
+    pub fn save_sent(&mut self, request: Uuid) {
+        self.saving = Some(request);
+        self.sent = self.doc.clone();
+    }
+
+    /// The name of the day on its way.
+    pub fn sent_name(&self) -> Option<&str> {
+        self.sent.as_ref().map(DayDoc::name)
+    }
+
+    /// Another day takes the window: the answer of a save under way is no
+    /// longer its own (`EnvEditorUi::leave_save`).
+    fn leave_save(&mut self) {
+        self.saving = None;
+        self.sent = None;
+    }
+
     pub fn start(&mut self, mut doc: DayDoc, item: Option<Uuid>, rights: Rights) {
         doc.ensure_defaults();
         self.open = true;
@@ -194,6 +215,7 @@ impl DayEditorUi {
         self.rights = rights;
         self.dirty = false;
         self.loading = None;
+        self.leave_save();
         self.track = TRACK_GROUND;
         self.sky_track = TRACK_GROUND;
         self.pos = 0.0;
@@ -211,6 +233,7 @@ impl DayEditorUi {
     pub fn start_loading(&mut self, item: Uuid) {
         self.open = true;
         self.loading = Some(item);
+        self.leave_save();
         self.message = None;
     }
 
@@ -285,15 +308,19 @@ impl DayEditorUi {
         Some(doc.frames_at(day, pos, sky_track))
     }
 
-    /// The editor follows a save (onInventoryCreated / Updated).
+    /// The editor follows a save (onInventoryCreated / Updated), clean unless
+    /// the day changed since it was sent.
     pub fn saved(&mut self, item: Uuid, name: &str, rights: Rights) {
-        if let Some(doc) = &mut self.doc {
+        // what was changed since is still to be saved, the name included
+        let sent = self.sent.take();
+        self.dirty = sent.is_some() && sent != self.doc;
+        let renamed = sent.is_some_and(|sent| self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name()));
+        if !renamed && let Some(doc) = &mut self.doc {
             doc.set_name(name);
         }
         self.name = name.to_owned();
         self.item = Some(item);
         self.rights = rights;
-        self.dirty = false;
         self.message = Some((aurora_i18n::tr!("ui-env-editor-saved").into(), false));
     }
 
@@ -1185,5 +1212,43 @@ mod parcel_region_tests {
         assert!(editor.parcel_elsewhere(Some(8)), "crossed into another region");
         editor.context = DayContext::Region;
         assert!(!editor.parcel_elsewhere(Some(8)));
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    fn day(name: &str) -> DayDoc {
+        let mut doc = DayDoc::from_llsd(DayCycle::fixed(Default::default(), Default::default()).settings_llsd()).expect("a day");
+        doc.set_name(name);
+        doc
+    }
+
+    /// As the sky and water editor (`env_editor`): a save's answer belongs to
+    /// the day it was sent for, and what changed since stays to be saved.
+    #[test]
+    fn a_saves_answer_belongs_to_the_day_it_was_sent_for() {
+        let [a, b, request] = [1, 2, 3].map(Uuid::from_u128);
+        let mut ui = DayEditorUi::default();
+        ui.start(day("Dawn"), Some(a), Rights::FREE);
+        ui.save_sent(request);
+        ui.start(day("Dusk"), Some(b), Rights::FREE);
+        assert!(ui.saving.is_none());
+        ui.save_sent(request);
+        ui.start_loading(a);
+        assert!(ui.saving.is_none());
+        for changed in [false, true] {
+            ui.start(day("Dawn"), Some(a), Rights::FREE);
+            ui.dirty = true;
+            ui.save_sent(request);
+            if changed && let Some(doc) = &mut ui.doc {
+                let key = doc.tracks[TRACK_GROUND][0].1.clone();
+                doc.tracks[TRACK_GROUND].push((0.5, key));
+            }
+            ui.saving = None;
+            ui.saved(a, "Dawn", Rights::FREE);
+            assert_eq!(ui.dirty, changed);
+        }
     }
 }

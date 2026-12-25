@@ -255,7 +255,7 @@ impl App {
                 // renamed too when saved over with another name, as
                 // LLSettingsVOBase::updateInventoryItem does (update_name)
                 self.rename_settings_item(&it, doc.name());
-                self.day_editor.saving = Some(request);
+                self.day_editor.save_sent(request);
                 self.send(NetCommand::SaveInventoryContent {
                     request,
                     item: it.id,
@@ -288,7 +288,7 @@ impl App {
                 };
                 let name = name.unwrap_or_else(|| doc.name().to_owned());
                 doc.set_name(&name);
-                self.day_editor.saving = Some(request);
+                self.day_editor.save_sent(request);
                 self.send(NetCommand::CreateSettingsItem {
                     request,
                     parent,
@@ -306,10 +306,10 @@ impl App {
         match result {
             Ok(mut it) => {
                 if self.day_editor.item == Some(it.id)
-                    && let Some(doc) = &self.day_editor.doc
+                    && let Some(name) = self.day_editor.sent_name()
                 {
                     // (trimmed, as the rename sent it)
-                    it.name = doc.name().trim().to_owned();
+                    it.name = name.trim().to_owned();
                 }
                 self.world.inventory.add_items(vec![it.clone()]);
                 self.day_editor.saved(
