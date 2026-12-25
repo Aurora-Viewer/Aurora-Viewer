@@ -111,6 +111,63 @@ enum TexSlot {
     Normal,
 }
 
+/// Settings on their way to the inventory, as the request took them.
+pub struct Sent<D> {
+    request: Uuid,
+    pub doc: D,
+    /// The item they are written over; none for a new item.
+    over: Option<Uuid>,
+    rights: Rights,
+}
+
+/// The saves over an item that are still to be answered while their settings
+/// are no longer in the window. A second save of the same item beside one of
+/// them could be answered first, and the older settings would then stay.
+pub struct Away<D>(Vec<Sent<D>>);
+
+impl<D> Default for Away<D> {
+    fn default() -> Self {
+        Away(Vec::new())
+    }
+}
+
+impl<D> Away<D> {
+    pub fn left(&mut self, sent: Option<Sent<D>>) {
+        self.0.extend(sent.filter(|s| s.over.is_some()));
+    }
+
+    /// The save of `item` still to be answered, for the window again.
+    pub fn back(&mut self, item: Uuid) -> Option<Sent<D>> {
+        let i = self.0.iter().position(|s| s.over == Some(item))?;
+        Some(self.0.swap_remove(i))
+    }
+
+    /// The answer of `request` came: the settings it saved.
+    pub fn answered(&mut self, request: Uuid) -> Option<D> {
+        let i = self.0.iter().position(|s| s.request == request)?;
+        Some(self.0.swap_remove(i).doc)
+    }
+}
+
+impl<D> Sent<D> {
+    pub fn new(request: Uuid, doc: D, over: Option<Uuid>, rights: Rights) -> Self {
+        Sent {
+            request,
+            doc,
+            over,
+            rights,
+        }
+    }
+
+    pub fn request(&self) -> Uuid {
+        self.request
+    }
+
+    pub fn rights(&self) -> Rights {
+        self.rights
+    }
+}
+
 #[derive(Default)]
 pub struct EnvEditorUi {
     pub open: bool,
@@ -126,7 +183,8 @@ pub struct EnvEditorUi {
     /// Save request in flight (`save_sent`).
     pub saving: Option<Uuid>,
     /// The settings as that request took them.
-    sent: Option<SettingsDoc>,
+    sent: Option<Sent<SettingsDoc>>,
+    away: Away<SettingsDoc>,
     /// Status line: (text, is an error).
     pub message: Option<(String, bool)>,
     tab: usize,
@@ -149,7 +207,7 @@ impl EnvEditorUi {
     pub fn saved(&mut self, item: Uuid, name: &str, rights: Rights) {
         // what was changed since is still to be saved, the name included
         // (one still being typed too: the box gives it to the settings when left)
-        let sent = self.sent.take();
+        let sent = self.sent.take().map(|sent| sent.doc);
         let renamed = sent
             .as_ref()
             .is_some_and(|sent| self.name != sent.name() || self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name()));
@@ -169,15 +227,45 @@ impl EnvEditorUi {
         self.message = Some((aurora_i18n::tr!("ui-env-editor-saved").into(), false));
     }
 
-    /// The settings are on their way to the inventory as they are now.
-    pub fn save_sent(&mut self, request: Uuid) {
+    /// The settings are on their way to the inventory as they are now, `over`
+    /// an item or as a new one.
+    pub fn save_sent(&mut self, request: Uuid, over: Option<Uuid>) {
         self.saving = Some(request);
-        self.sent = self.doc.clone();
+        self.sent = self.doc.clone().map(|doc| Sent::new(request, doc, over, self.rights));
+    }
+
+    /// `item`'s save is still to be answered: the settings it took are shown
+    /// again, and its answer is the window's. Those of the inventory would be
+    /// the former ones. False: there is none.
+    pub fn resume(&mut self, item: Uuid) -> bool {
+        self.leave_save();
+        let Some(sent) = self.away.back(item) else {
+            return false;
+        };
+        self.start(sent.doc.clone(), Some(item), sent.rights());
+        self.message = None;
+        // (until the answer says they are saved)
+        self.dirty = true;
+        self.saving = Some(sent.request());
+        self.sent = Some(sent);
+        true
+    }
+
+    /// The answer of a save whose settings left the window: the name they
+    /// were saved with.
+    pub fn away_answered(&mut self, request: Uuid) -> Option<String> {
+        self.away.answered(request).map(|doc| doc.name().to_owned())
+    }
+
+    /// The session ends: no answer comes any more.
+    pub fn forget_saves(&mut self) {
+        self.close();
+        self.away = Away::default();
     }
 
     /// The name of the settings on their way.
     pub fn sent_name(&self) -> Option<&str> {
-        self.sent.as_ref().map(SettingsDoc::name)
+        self.sent.as_ref().map(|sent| sent.doc.name())
     }
 
     /// Other settings take the window: the answer of a save under way is no
@@ -187,7 +275,7 @@ impl EnvEditorUi {
     /// saved item again instead, over what was opened since.)
     fn leave_save(&mut self) {
         self.saving = None;
-        self.sent = None;
+        self.away.left(self.sent.take());
     }
 
     pub fn tab_index(&self) -> usize {
@@ -233,8 +321,10 @@ impl EnvEditorUi {
     }
 
     pub fn close(&mut self) {
+        self.leave_save();
         *self = EnvEditorUi {
             picker: std::mem::take(&mut self.picker),
+            away: std::mem::take(&mut self.away),
             ..Default::default()
         };
     }
@@ -1202,7 +1292,7 @@ mod tests {
         for loading in [false, true] {
             ui.start(sky("Dawn"), Some(a), Rights::FREE);
             ui.dirty = true;
-            ui.save_sent(request);
+            ui.save_sent(request, Some(a));
             assert_eq!(ui.sent_name(), Some("Dawn"));
             if loading {
                 ui.start_loading(SettingsKind::Sky, b);
@@ -1210,6 +1300,36 @@ mod tests {
                 ui.start(sky("Dusk"), Some(b), Rights::FREE);
             }
             assert!(ui.saving.is_none(), "the answer goes to the inventory alone");
+        }
+    }
+
+    /// An item opened again while its save is under way shows what is being
+    /// saved, and cannot be saved a second time before the answer.
+    #[test]
+    fn an_item_opened_again_during_its_save_takes_it_up() {
+        let [a, b, first, second] = [1, 2, 3, 4].map(Uuid::from_u128);
+        for closed in [false, true] {
+            let mut ui = EnvEditorUi::default();
+            ui.start(sky("Dawn"), Some(a), Rights::FREE);
+            ui.save_sent(first, Some(a));
+            if closed {
+                ui.close();
+            } else {
+                ui.start(sky("Dusk"), Some(b), Rights::FREE);
+                ui.save_sent(second, None);
+            }
+            assert!(!ui.resume(b), "a new item's save is not one over it");
+            assert!(ui.resume(a));
+            assert_eq!((ui.saving, ui.item, ui.dirty), (Some(first), Some(a), true));
+            assert_eq!(ui.sent_name(), Some("Dawn"));
+            ui.saving = None;
+            ui.saved(a, "Dawn", Rights::FREE);
+            assert!(!ui.dirty && !ui.resume(a), "answered");
+            // answered while others are shown: the inventory's
+            ui.save_sent(first, Some(a));
+            ui.start(sky("Dusk"), Some(b), Rights::FREE);
+            assert_eq!(ui.away_answered(first).as_deref(), Some("Dawn"));
+            assert!(ui.away_answered(first).is_none() && !ui.resume(a));
         }
     }
 
@@ -1221,7 +1341,7 @@ mod tests {
             let mut ui = EnvEditorUi::default();
             ui.start(sky("Dawn"), None, Rights::FREE);
             ui.dirty = true;
-            ui.save_sent(request);
+            ui.save_sent(request, None);
             if changed && let Some(doc) = &mut ui.doc {
                 let before = doc.sky();
                 doc.edit_sky(&before, &SkyFrame { gamma: 1.6, ..before });
@@ -1250,7 +1370,7 @@ mod tests {
             ..Rights::FREE
         };
         ui.start(sky("Dawn"), Some(item), source);
-        ui.save_sent(request);
+        ui.save_sent(request, Some(item));
         ui.name = "Noo".into();
         ui.saving = None;
         ui.saved(item, "Dawn", Rights::FREE);

@@ -128,6 +128,10 @@ impl App {
             self.env_editor.message = Some((aurora_i18n::tr!("ui-env-editor-unable-to-edit").into(), true));
             return;
         }
+        if self.env_editor.resume(item) {
+            self.show_env_edit();
+            return;
+        }
         self.env_editor.start_loading(kind, item);
         self.env_editor_scan();
         self.send(NetCommand::PreviewInventoryItem(it));
@@ -334,7 +338,7 @@ impl App {
                 // indra/newview/llsettingsvo.cpp); the port kept the old name
                 // and put it back over the one typed
                 self.rename_settings_item(&it, doc.name());
-                self.env_editor.save_sent(request);
+                self.env_editor.save_sent(request, Some(it.id));
                 self.send(NetCommand::SaveInventoryContent {
                     request,
                     item: it.id,
@@ -373,7 +377,7 @@ impl App {
                 let name = name.unwrap_or_else(|| doc.name().to_owned());
                 doc.set_name(&name);
                 let subtype = subtype_of(&doc);
-                self.env_editor.save_sent(request);
+                self.env_editor.save_sent(request, None);
                 self.send(NetCommand::CreateSettingsItem {
                     request,
                     parent,

@@ -4528,9 +4528,9 @@ impl App {
         self.env_scan = false;
         self.panels.environment = false;
         self.panels.personal_lighting = false;
-        self.env_editor.close();
+        self.env_editor.forget_saves();
         self.env_import = None;
-        self.day_editor.close();
+        self.day_editor.forget_saves();
         self.day_fetch = None;
         self.day_import = None;
         self.env_applying = None;
@@ -4860,6 +4860,15 @@ impl App {
             if self.day_editor.saving == Some(request) {
                 self.day_editor_saved(result);
                 return;
+            }
+            // settings no longer in their editor: the item keeps the name
+            // they were saved with, as in `env_editor_saved`
+            let mut result = result;
+            let name = self.env_editor.away_answered(request);
+            if let Some(name) = name.or_else(|| self.day_editor.away_answered(request))
+                && let Ok(item) = &mut result
+            {
+                item.name = name.trim().to_owned();
             }
             if self.gesture_save_pending(request, item) {
                 self.gesture_saved(request, item, result);
