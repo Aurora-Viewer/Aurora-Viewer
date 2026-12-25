@@ -138,6 +138,9 @@ impl History {
             self.close();
         }
         self.target = Some(target);
+        // A clear an earlier exit left unfinished stays visible until a
+        // clear succeeds in this session.
+        self.clear_failed = self.scope.as_ref().is_some_and(storage::clear_incomplete);
         self.selected = 0;
         self.restore_confirmation = None;
         widgets::open_floater(ctx, WINDOW, &mut self.open);
@@ -165,6 +168,12 @@ impl History {
         }
     }
 
+    /// Queue one acknowledged save for the writer. Eligibility is
+    /// decided by the caller at acknowledgement time; the queued write
+    /// completes under that decision even if the item stops qualifying
+    /// in the meantime. Later revocation still blocks viewing and
+    /// restoring (the window rechecks `history_allowed`), it does not
+    /// recall a sealed copy already written on this disk.
     pub fn record(
         &mut self,
         capture: Capture<'_>,
@@ -214,18 +223,36 @@ impl History {
     pub(super) fn finish_writes(&mut self, limit: Duration) -> bool {
         let drained = storage::flush(limit);
         let mut failed = 0;
-        self.writes.retain(|(_, _, rx)| match rx.try_recv() {
+        let mut incomplete_clear: Option<Scope> = None;
+        self.writes.retain(|(scope, target, rx)| match rx.try_recv() {
             Ok(Ok(())) => false,
             Ok(Err(_)) => {
                 failed += 1;
+                if target.is_none() {
+                    incomplete_clear = Some(scope.clone());
+                }
                 false
             }
-            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Empty) => {
+                if target.is_none() {
+                    incomplete_clear = Some(scope.clone());
+                }
+                true
+            }
             Err(_) => {
                 failed += 1;
+                if target.is_none() {
+                    incomplete_clear = Some(scope.clone());
+                }
                 false
             }
         });
+        // A clear that failed or is still queued at exit must not vanish
+        // silently: remember it so the next launch shows the notice
+        // until a clear succeeds.
+        if let Some(scope) = &incomplete_clear {
+            storage::note_clear_incomplete(scope);
+        }
         if failed > 0 {
             log::warn!("script history: {failed} queued write(s) failed at exit");
         }
@@ -240,6 +267,7 @@ impl History {
                 Ok(Ok(())) => {
                     if relevant && target.is_none() {
                         self.clear_failed = false;
+                        storage::clear_clear_incomplete(scope);
                     }
                     refresh |= relevant && (target.is_none() || *target == self.target);
                     false
