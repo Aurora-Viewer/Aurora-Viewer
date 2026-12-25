@@ -4557,7 +4557,16 @@ impl App {
             self.scene.clear(&mut g.renderer);
         }
         self.scene.forget_login();
-        self.world.reset();
+        // the inventory's records are not freed on this thread (#6151): a
+        // quit leaves them to the process's end, which follows (a quit once
+        // asked waits for this logout and cannot be cancelled), and a logout
+        // to the login screen frees them on a thread of their own
+        let records = self.world.reset_keeping_records();
+        if self.exit_prompt.quitting() {
+            records.leave_to_exit();
+        } else {
+            records.free_in_background();
+        }
         self.notif_ui.session_ended();
         self.friend_moment.session_ended();
         self.gift_moment.session_ended();
