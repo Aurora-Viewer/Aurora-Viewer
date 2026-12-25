@@ -99,7 +99,8 @@ enum Stage {
         amount: i32,
         since: Instant,
     },
-    /// No answer came in `ANSWER_WAIT`: the payment may have been made.
+    /// No answer came in `ANSWER_WAIT`: the payment may have been made, and
+    /// another one is made only after "Pay again".
     Unanswered {
         amount: i32,
     },
@@ -185,6 +186,9 @@ pub struct PayUi {
     object_receipt: Option<Receipt>,
     /// The transaction the next balance comes with (one MoneyBalanceReply).
     balance_of: Option<Transaction>,
+    /// The balance the last payment leaves, on a grid that names no
+    /// transaction.
+    expected: Option<i32>,
     /// AURORA_DEMO_PAY=hold: a hold drawn at this fraction, for captures.
     demo_hold: Option<f32>,
     /// AURORA_DEMO_PAY=button: the Pay button for this run, whatever
@@ -284,6 +288,7 @@ impl PayUi {
         match balance {
             Some(b) if b >= amount => {
                 self.last_amount = amount;
+                self.expected = Some(b - amount);
                 actions.push(PayAction::Send(Box::new(NetCommand::PayResident {
                     to: payee.id,
                     group: payee.group,
@@ -317,8 +322,9 @@ impl PayUi {
         }
     }
 
-    /// The outcome of a transaction (MoneyBalanceReply's TransactionInfo).
-    pub fn on_transaction(&mut self, success: bool, kind: i32, dest: Uuid, description: &str) {
+    /// The outcome of a transaction (MoneyBalanceReply's TransactionInfo);
+    /// `mine`: the agent paid, not another resident one of our vendors.
+    pub fn on_transaction(&mut self, success: bool, kind: i32, mine: bool, dest: Uuid, description: &str) {
         let ours = self.payee.as_mut().filter(|payee| kind == TRANS_GIFT && dest == payee.id);
         self.balance_of = Some(match ours {
             Some(payee) => {
@@ -334,14 +340,15 @@ impl PayUi {
                 }
                 Transaction::Payee
             }
-            None if kind == TRANS_PAY_OBJECT && success => Transaction::Object,
+            None if kind == TRANS_PAY_OBJECT && mine && success => Transaction::Object,
             None => Transaction::Other,
         });
     }
 
     /// The new balance: a payment still waiting took it (grids that send no
     /// TransactionInfo), and a finished one shows it. The balance of another
-    /// transaction, a tip received meanwhile, answers nothing.
+    /// transaction, a tip received meanwhile, answers nothing, nor does one
+    /// that names none and did not go down by the payment.
     pub fn on_balance(&mut self, balance: i32) {
         let of = self.balance_of.take();
         if let Some(shown) = self.object_receipt.as_mut() {
@@ -349,7 +356,9 @@ impl PayUi {
         }
         if let Some(payee) = self.payee.as_mut() {
             match payee.stage {
-                Stage::Sending { amount, .. } | Stage::Unanswered { amount } if of.is_none() => {
+                Stage::Sending { amount, .. } | Stage::Unanswered { amount }
+                    if of.is_none() && self.expected.is_none_or(|left| balance <= left) =>
+                {
                     payee.stage = Stage::Sent {
                         amount,
                         balance: Some(balance),
@@ -495,8 +504,10 @@ impl PayUi {
                 }
                 _ => {}
             }
-            // greyed while the terminal's payment is on its way, and once made
-            let locked = contactless && matches!(payee.stage, Stage::Sending { .. } | Stage::Sent { .. });
+            // greyed while the terminal's payment is on its way, and once
+            // made, as while a payment has no answer
+            let locked = contactless && matches!(payee.stage, Stage::Sending { .. } | Stage::Sent { .. })
+                || matches!(payee.stage, Stage::Unanswered { .. });
             let mut amount = None;
             let mut enter = false;
             ui.add_enabled_ui(!locked, |ui| {
@@ -575,6 +586,20 @@ impl PayUi {
                     let text = aurora_i18n::tr!("ui-pay-unanswered", amount = money(amount));
                     ui.add(egui::Label::new(RichText::new(text).color(p.ink)).wrap());
                 });
+                match widgets::dialog_buttons(
+                    ui,
+                    p,
+                    &[
+                        button("", aurora_i18n::tr!("ui-pay-again"), ActionKind::Flat, true),
+                        button("", aurora_i18n::tr!("common-close"), ActionKind::Primary, true),
+                    ],
+                    BUTTON_H,
+                ) {
+                    Some(0) => again = true,
+                    Some(_) => close = true,
+                    None => {}
+                }
+                return;
             }
             if let Stage::Failed(reason) = &payee.stage {
                 band(ui, p.danger, |ui| {
@@ -2015,7 +2040,7 @@ mod tests {
             let mut actions = Vec::new();
             pay.give(25, &world, &mut actions);
             assert!(actions.is_empty());
-            pay.on_transaction(true, TRANS_GIFT, recipient, "");
+            pay.on_transaction(true, TRANS_GIFT, true, recipient, "");
             pay.on_balance(75);
             assert_eq!(
                 pay.payee.as_ref().unwrap().stage,
@@ -2084,9 +2109,9 @@ mod tests {
         world.apply(NetEvent::Balance(100));
         pay.give(25, &world, &mut Vec::new());
         // another transaction does not count
-        pay.on_transaction(true, TRANS_GIFT, Uuid::from_u128(9), "");
+        pay.on_transaction(true, TRANS_GIFT, true, Uuid::from_u128(9), "");
         assert!(matches!(pay.payee.as_ref().unwrap().stage, Stage::Sending { .. }));
-        pay.on_transaction(true, TRANS_GIFT, to, "");
+        pay.on_transaction(true, TRANS_GIFT, true, to, "");
         pay.on_balance(75);
         assert_eq!(
             pay.payee.as_ref().unwrap().stage,
@@ -2098,7 +2123,7 @@ mod tests {
         // a refusal keeps the window open with its reason
         pay.open(to, false);
         pay.give(25, &world, &mut Vec::new());
-        pay.on_transaction(false, TRANS_GIFT, to, "Refused");
+        pay.on_transaction(false, TRANS_GIFT, true, to, "Refused");
         pay.on_balance(100);
         assert_eq!(pay.payee.as_ref().unwrap().stage, Stage::Failed("Refused".into()));
     }
@@ -2120,17 +2145,17 @@ mod tests {
         let sent = |balance| Stage::Sent { amount: 25, balance };
         // a tip received while the answer is awaited
         let mut pay = paying();
-        pay.on_transaction(true, TRANS_GIFT, Uuid::from_u128(9), "");
+        pay.on_transaction(true, TRANS_GIFT, true, Uuid::from_u128(9), "");
         pay.on_balance(110);
         assert!(matches!(stage(&pay), Stage::Sending { .. }));
-        pay.on_transaction(false, TRANS_GIFT, to, "Refused");
+        pay.on_transaction(false, TRANS_GIFT, true, to, "Refused");
         pay.on_balance(110);
         assert_eq!(stage(&pay), Stage::Failed("Refused".into()));
         // a grid that names no transaction, then one that refuses after all
         let mut pay = paying();
         pay.on_balance(75);
         assert_eq!(stage(&pay), sent(Some(75)));
-        pay.on_transaction(false, TRANS_GIFT, to, "Refused");
+        pay.on_transaction(false, TRANS_GIFT, true, to, "Refused");
         assert_eq!(stage(&pay), Stage::Failed("Refused".into()));
         // no answer in time: not said sent, until it comes
         let mut pay = paying();
@@ -2154,7 +2179,23 @@ mod tests {
             pay.show(ui.ctx(), &p, &world, (&none.0, &none.1), rules);
         });
         assert_eq!(stage(&pay), Stage::Unanswered { amount: 25 });
-        pay.on_transaction(true, TRANS_GIFT, to, "");
+        // the balance asked for something else says nothing of it, and Enter
+        // does not pay a second time
+        pay.on_balance(100);
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let mut sent_again = false;
+        frames.run(vec![enter], &mut |ui: &mut egui::Ui| {
+            sent_again |= !pay.show(ui.ctx(), &p, &world, (&none.0, &none.1), rules).is_empty();
+        });
+        assert!(!sent_again);
+        assert_eq!(stage(&pay), Stage::Unanswered { amount: 25 });
+        pay.on_transaction(true, TRANS_GIFT, true, to, "");
         pay.on_balance(75);
         assert_eq!(stage(&pay), sent(Some(75)));
     }
