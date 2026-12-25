@@ -76,7 +76,9 @@
 //     with changes by Ansariel Hiller (FS:Ansariel, joined group
 //     invitations), Cinder Roxley (FS:CR, offline IM conversations, script
 //     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
-//     online and chat sounds, experience notice sound), Kadah Coba (FS:KC,
+//     online and chat sounds, experience notice sound; keyword alerts in
+//     nearby chat, object IMs and friends' online lines after a patch by
+//     Manami Hokkigai), Kadah Coba (FS:KC,
 //     static eyes, object IM flash), Tonya Souther (FS:TS, online notices in
 //     chat) after a patch by Peyton Menges, Kitty Barnett (SL:KB, Refresh
 //     Attachments), Arrehn Oberlander (FS:AO, always fly), Selo Jacobus
@@ -745,6 +747,9 @@ pub struct World {
     /// Lines not sent by a person neither count as unread nor alert
     /// (Preferences › Chat, #741, off), given every frame by the app.
     pub quiet_automated_chat: bool,
+    /// With it, a keyword in those lines still alerts (Preferences › Chat,
+    /// #6291, off), given every frame by the app.
+    pub compact_keyword_alerts: bool,
     /// What becomes of a blocked resident's nearby chat (Preferences ›
     /// Chat, hidden by default), given every frame by the app.
     pub blocked_chat: crate::settings::BlockedChat,
@@ -1381,6 +1386,7 @@ impl World {
             last_speaker: None,
             chat_badge: 0,
             quiet_automated_chat: false,
+            compact_keyword_alerts: false,
             blocked_chat: crate::settings::BlockedChat::Hidden,
             announce_incoming_im: false,
             script_dialog_limit: None,
@@ -1602,6 +1608,7 @@ impl World {
         chat_log.logout();
         // a setting, not the session's: the arrival's lines follow it too
         let quiet = self.quiet_automated_chat;
+        let compact_keyword_alerts = self.compact_keyword_alerts;
         let blocked_chat = self.blocked_chat;
         let fly_override = self.fly_override;
         // the rules are the computer's, not the session's
@@ -1615,6 +1622,7 @@ impl World {
         self.chat_service = chat_service;
         self.cache_dir = cache_dir;
         self.quiet_automated_chat = quiet;
+        self.compact_keyword_alerts = compact_keyword_alerts;
         self.blocked_chat = blocked_chat;
         self.fly_override = fly_override;
     }
@@ -2984,6 +2992,13 @@ impl World {
     /// option asks for it (#741).
     pub(crate) fn alerts(&self, kind: ChatKind) -> bool {
         !(self.quiet_automated_chat && kind.is_automated())
+    }
+
+    /// A keyword in a line of this kind alerts: as `alerts`, or whoever says
+    /// it while the second option asks for it (#6291), as in Firestorm, which
+    /// has no quiet option and alerts on every line.
+    pub(crate) fn keyword_alerts(&self, kind: ChatKind) -> bool {
+        self.compact_keyword_alerts || self.alerts(kind)
     }
 
     /// The nearby chat is read.
@@ -6011,9 +6026,11 @@ impl World {
             self.ask_attention(attention::Cause::Mention, Some(notice));
         }
         // process_chat_from_simulator: every line but ours and the debug
-        // channel's (FSKeywords::chatContainsKeyword)
-        // (an object's line alerts no more while #741's option is on)
-        if !matches!(kind, ChatKind::Own(_) | ChatKind::Object(ChatType::Debug)) && self.alerts(kind) {
+        // channel's (FSKeywords::chatContainsKeyword). An object's line
+        // alerts no more while #741's option is on, unless its keyword option
+        // is on too (#6291); Alchemy's Chat Alerts fire on an object's line
+        // too (llchathistory.cpp, CAT_NEARBYCHAT)
+        if !matches!(kind, ChatKind::Own(_) | ChatKind::Object(ChatType::Debug)) && self.keyword_alerts(kind) {
             self.keyword_alert(c.source_id, &from, &c.message, true, attention::Open::NearbyChat);
         }
         // a resident's line, not ours nor an object's: the Conversations
@@ -6319,11 +6336,11 @@ impl World {
                 open: attention::Open::NearbyChat,
             };
             self.ask_attention(cause, Some(notice));
-            // an object's IM is checked as nearby chat (processNewMessage,
-            // IM_FROM_TASK)
-            if im.dialog == 19 {
-                self.keyword_alert(im.from_agent_id, &from, &text, true, attention::Open::NearbyChat);
-            }
+        }
+        // an object's IM is checked as nearby chat (processNewMessage,
+        // IM_FROM_TASK), as its line is (#741, #6291)
+        if im.dialog == 19 && self.keyword_alerts(kind) {
+            self.keyword_alert(im.from_agent_id, &from, &text, true, attention::Open::NearbyChat);
         }
         self.push_chat(ChatLine {
             time,
@@ -7194,8 +7211,11 @@ impl World {
             // asked for: the toast already says it
             if in_chat {
                 // checked as nearby chat (LLAvatarTracker::processNotify),
-                // unless notices are kept quiet (#741)
-                if self.alerts(ChatKind::System) {
+                // unless notices are kept quiet (#741) without their keyword
+                // option (#6291). Firestorm's: Alchemy's Chat Alerts never
+                // fire on a system line (CAT_GENERAL, llchathistory.cpp), but
+                // keywords are Firestorm's feature here
+                if self.keyword_alerts(ChatKind::System) {
                     let from = self.social.name_in(names::NameScope::Roster, &id);
                     self.keyword_alert(id, &from, &n, true, attention::Open::NearbyChat);
                 }
