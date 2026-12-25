@@ -399,7 +399,10 @@ fn navigation_to_grow(buttons: &[crate::ui::skin::ToolButton], natural: &[f32], 
 /// only when that leaves the chat where it is and the narrower row still
 /// fits: the row is laid out again narrower, and the separator that ends
 /// the chat's block (`sep`; None: the chat ends the row) widens by what
-/// they take. Else the row is laid out as without them and they keep to
+/// they take. That is first only what the room after the chat (`after`,
+/// `gap_after` of a row) lacks, when the row then really shows them there;
+/// else the whole strip with its padding. Else the row is laid out as
+/// without them and they keep to
 /// the room it leaves (`spare_beside_chat`): the chat never moves with the
 /// count of conversations, as Firestorm's nearby chat bar keeps its place
 /// beside its chiclets (`chat_bar_layout_panel`, auto_resize false,
@@ -414,30 +417,36 @@ fn narrow_beside_chat(
     chat: usize,
     sep: Option<usize>,
     want: f32,
+    after: f32,
+    gap_after: impl Fn(&[f32], f32) -> f32,
 ) -> Option<(Vec<f32>, f32)> {
     let (widths, lead) = layout(room);
     if want <= 0.0 || chat >= widths.len() {
         return None;
     }
-    let extra = want + gap + pad * 2.0;
-    let (mut narrow, narrow_lead) = layout(room - extra);
-    if narrow.len() != widths.len() {
-        return None;
-    }
     let end = sep.unwrap_or(widths.len()).min(widths.len());
     let chat_x = |widths: &[f32], lead: f32| lead + widths[..chat].iter().sum::<f32>() + gap * chat as f32;
-    let kept = (chat_x(&widths, lead) - chat_x(&narrow, narrow_lead)).abs() < 0.5
-        && widths[chat..end].iter().zip(&narrow[chat..end]).all(|(a, b)| (a - b).abs() < 0.5);
-    // buttons clamp to their least width: a narrow row that no longer fits
-    // its room would run past the bar's end
-    let fits = narrow_lead + narrow.iter().sum::<f32>() + gap * narrow.len().saturating_sub(1) as f32 <= room - extra + 0.5;
-    if !kept || !fits {
-        return None;
-    }
-    if let Some(sep) = sep.filter(|sep| *sep < narrow.len()) {
-        narrow[sep] += extra;
-    }
-    Some((narrow, narrow_lead))
+    let narrowed = |extra: f32| {
+        let (mut narrow, narrow_lead) = layout(room - extra);
+        if narrow.len() != widths.len() {
+            return None;
+        }
+        let kept = (chat_x(&widths, lead) - chat_x(&narrow, narrow_lead)).abs() < 0.5
+            && widths[chat..end].iter().zip(&narrow[chat..end]).all(|(a, b)| (a - b).abs() < 0.5);
+        // buttons clamp to their least width: a narrow row that no longer
+        // fits its room would run past the bar's end
+        let fits = narrow_lead + narrow.iter().sum::<f32>() + gap * narrow.len().saturating_sub(1) as f32 <= room - extra + 0.5;
+        if !kept || !fits {
+            return None;
+        }
+        if let Some(sep) = sep.filter(|sep| *sep < narrow.len()) {
+            narrow[sep] += extra;
+        }
+        Some((narrow, narrow_lead))
+    };
+    narrowed((want - after).max(0.0))
+        .filter(|(row, row_lead)| gap_after(row, *row_lead) + 0.5 >= want)
+        .or_else(|| narrowed(want + gap + pad * 2.0))
 }
 
 /// The full-width bottom bar with the chat a block of its row and the
@@ -469,19 +478,23 @@ pub(super) fn row_with_thumbnails(
     if full <= 0.0 || chat >= widths.len() {
         return (widths, lead);
     }
-    let after = match sep.filter(|sep| *sep < widths.len()) {
-        // the separators that follow the chat's block, side by side
-        Some(sep) => {
-            let last = (sep..widths.len())
-                .take_while(|index| gaps.get(*index).copied().unwrap_or(false))
-                .last()
-                .unwrap_or(sep);
-            widths[sep..=last].iter().sum::<f32>() + gap * (last - sep) as f32 - pad * 2.0
+    // the room a row leaves the strip after the chat's block
+    let gap_after = |widths: &[f32], lead: f32| {
+        match sep.filter(|sep| *sep < widths.len()) {
+            // the separators that follow the chat's block, side by side
+            Some(sep) => {
+                let last = (sep..widths.len())
+                    .take_while(|index| gaps.get(*index).copied().unwrap_or(false))
+                    .last()
+                    .unwrap_or(sep);
+                widths[sep..=last].iter().sum::<f32>() + gap * (last - sep) as f32 - pad * 2.0
+            }
+            // the chat ends the row: up to the bar's end
+            None => room - (lead + widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32) - pad - gap,
         }
-        // the chat ends the row: up to the bar's end
-        None => room - (lead + widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32) - pad - gap,
-    }
-    .max(0.0);
+        .max(0.0)
+    };
+    let after = gap_after(&widths, lead);
     let there = strip(after).max(0.0);
     if there >= full || (there > 0.0 && !lone(after)) {
         return (widths, lead);
@@ -489,7 +502,7 @@ pub(super) fn row_with_thumbnails(
     let taken = |r: f32| {
         let want = strip(r);
         if want > there {
-            narrow_beside_chat(&layout, room, gap, pad, chat, sep, want)
+            narrow_beside_chat(&layout, room, gap, pad, chat, sep, want, after, gap_after)
         } else {
             None
         }
@@ -820,7 +833,16 @@ mod tests {
         let drawn = spans(&widths, lead, gap);
         assert!(drawn[7].1 <= room + 0.5, "{widths:?}");
         let spare = spare_beside_chat(&drawn, &gaps, 0.0, room, 0, Some(1), gap, pad);
-        // the two squares the row makes room for, and one in the gap it had
+        // four squares: the row gives up only what the gap lacks for them
+        assert_eq!(strip(spare[0].1 - spare[0].0), 100.0, "{spare:?}");
+        // a bar with no room for the whole strip beside the gap: the gap's
+        // own width counts, and three squares still show
+        let room = 550.0;
+        let (widths, lead) = row_with_thumbnails(layout, room, gap, pad, 0, Some(1), &gaps, strip, lone, 345.0);
+        assert_eq!((widths[0], lead), (300.0, 0.0));
+        let drawn = spans(&widths, lead, gap);
+        assert!(drawn[7].1 <= room + 0.5, "{widths:?}");
+        let spare = spare_beside_chat(&drawn, &gaps, 0.0, room, 0, Some(1), gap, pad);
         assert_eq!(strip(spare[0].1 - spare[0].0), 74.0, "{spare:?}");
     }
 
