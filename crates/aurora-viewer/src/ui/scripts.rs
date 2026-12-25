@@ -747,8 +747,8 @@ impl Editors {
     }
 
     /// Drain queued history writes at exit and collect their outcomes.
-    pub fn flush_history_before_exit(&mut self, limit: std::time::Duration) -> bool {
-        self.history.finish_writes(limit)
+    pub fn flush_history_before_exit(&mut self, ctx: &egui::Context, limit: std::time::Duration) -> bool {
+        self.history.finish_writes(ctx, limit)
     }
 
     pub fn request_clear_history(&mut self) {

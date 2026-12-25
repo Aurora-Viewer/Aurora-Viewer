@@ -8810,7 +8810,7 @@ impl App {
         } else {
             Duration::from_secs(5)
         };
-        self.script_editors.flush_history_before_exit(history_limit);
+        self.script_editors.flush_history_before_exit(&self.egui_ctx, history_limit);
         // the conversation log as it is now (LLConversationLog::cache), then
         // the last lines of the conversations reach their files
         self.world.chat_log.settle(Duration::from_secs(2));
