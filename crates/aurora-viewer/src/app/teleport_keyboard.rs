@@ -21,14 +21,15 @@
 //! lets it go once it has faded out (`LLProgressView::draw`). Aurora's
 //! screen has no focus of its own: the keyboard is let go when it opens.
 //!
-//! The interface stays in use behind it, and a teleport inside the region
-//! has no screen, so the arrival lets go too of what had the keyboard since.
-//! Only a text field keeps it then.
+//! A teleport inside the region has no screen, and a shortcut can still give
+//! the keyboard to a window under it, so the arrival lets go too of what had
+//! the keyboard since. Only a text field keeps it then.
 //!
-//! The reference screen also swallows the keys while it shows
-//! (`LLProgressView::handleKeyHere`). Aurora's does not, so words being typed
-//! when a script or an accepted offer moves us keep their field, or their
-//! page: they would otherwise walk the avatar and run shortcuts.
+//! Aurora's screen covers the windows and takes the clicks, like the
+//! reference one, but not the keys, which the reference one swallows too
+//! (`LLProgressView::handleKeyHere`). So words being typed when a script or
+//! an accepted offer moves us keep their field, or their page: they would
+//! otherwise walk the avatar and run shortcuts.
 
 use super::App;
 use crate::ui::inventory::InventoryUi;
