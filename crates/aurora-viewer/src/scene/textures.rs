@@ -2599,8 +2599,9 @@ impl TextureStreamer {
     }
 
     /// `has_alpha_channel`, where the pictures this viewer paints itself and
-    /// never downloads (blank, the default grey) are known to have none, and
-    /// one the full texture table draws white is not known yet.
+    /// never downloads are always known (the transparent ones have it, blank
+    /// and the default grey do not), and one the full texture table draws
+    /// white is not known yet.
     pub fn picture_alpha(&self, id: &Uuid) -> Option<bool> {
         if reserved_slot(id).is_some() {
             return Some(is_builtin_transparent(id));

@@ -403,8 +403,9 @@ impl BuildTool {
     }
 
     /// The picker lets go of its faces without a Cancel: they keep the last
-    /// choice, which was sent already. Their stored alpha mode is to follow a
-    /// diffuse one (`alpha_follow`), unless the user set it meanwhile.
+    /// choice, which was sent already (a local file is not). Their stored
+    /// alpha mode is to follow the last diffuse picture sent
+    /// (`alpha_follow`), unless the user set it meanwhile.
     fn keep_texture_preview(&mut self) {
         let Some(session) = self.ui.texture_edit.take() else { return };
         let Some(to) = session.sent.filter(|_| !session.alpha_mode_chosen) else {
@@ -1780,8 +1781,9 @@ mod tests {
         }
     }
 
-    /// The faces' stored materials: a repeated normal map, `mode` and a
-    /// cutoff of 40; and pictures with and without an alpha channel.
+    /// The faces' stored materials: a repeat of 3 for the normal map, one of
+    /// `modes` and a cutoff of 40; and pictures with and without an alpha
+    /// channel.
     fn store_modes(world: &mut World, env: &mut Env, prims: &[usize], modes: &[u8]) {
         for (n, (&idx, &mode)) in prims.iter().zip(modes).enumerate() {
             let id = Uuid::from_u128(700 + n as u128);
@@ -1928,7 +1930,7 @@ mod tests {
             update(tool, world, env);
             assert_eq!(modes(tool, world, env, prims), [Some(NONE), Some(MASK)]);
             // updates sent before the simulator had the new picture: the one
-            // before, and one only previewed
+            // before, and another one
             for late in [Uuid::from_u128(100), LEAVES] {
                 set_texture(world, prims[0], 0, late);
                 update(tool, world, env);

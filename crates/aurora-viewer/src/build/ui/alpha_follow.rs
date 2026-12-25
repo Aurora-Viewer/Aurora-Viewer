@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fspanelface.cpp, newview/fspanelface.h
+//   [Firestorm] newview/fspanelface.cpp, newview/fspanelface.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2024, Zi Ree@Second Life
 //     originally LGPL 2.1 only
-//   newview/llpanelface.cpp, newview/llpanelface.h
+//   [Second Life viewer] newview/llpanelface.cpp, newview/llpanelface.h,
+//   [Second Life viewer] newview/lltexturectrl.cpp, newview/lltooldraganddrop.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -16,17 +17,23 @@
 //! The alpha mode stored in a face's Blinn-Phong material follows the picture
 //! the face is given (LLPanelFace::onSelectTexture, llpanelface.cpp, and
 //! FSPanelFace's, fspanelface.cpp): Alpha blending for one with an alpha
-//! channel, None for one without, once the choice is kept (OK, not the live
-//! preview nor Cancel). A face without a stored material needs none: it is
-//! drawn by its picture's format already.
+//! channel, None for one without, on OK, not in the live preview nor on
+//! Cancel. A face without a stored material needs none: it is drawn by its
+//! picture's format already.
 //!
-//! On purpose, unlike the reference viewers:
-//! - Masking, its cutoff and Emissive mask stay when the new picture has an
-//!   alpha channel too, and so does a None on a picture that already had one:
-//!   somebody chose them.
+//! On purpose, unlike the reference viewers (the picker's OK and a drop:
+//! lltexturectrl.cpp, lltooldraganddrop.cpp):
+//! - Masking and Emissive mask stay when the new picture has an alpha
+//!   channel, and so does a None on a picture that already had one: somebody
+//!   chose them.
 //! - A picture still loading is waited for, instead of counting as one
 //!   without alpha.
-//! - A picture dropped on a face or on the Diffuse slot counts as chosen.
+//! - A picture dropped on a face or on the Diffuse slot counts as chosen, and
+//!   so does the last one tried when the picker closes or turns to another
+//!   face or channel without Cancel.
+//! - The picture the face already had, confirmed again, changes nothing.
+//! - A material with other values of its own (a repeat, an offset) is kept on
+//!   a face without a normal or specular map, as in the panel's other edits.
 
 use super::{Env, texture::Sel};
 use crate::build::BuildTool;
@@ -58,7 +65,7 @@ pub(super) struct NewPicture {
 fn mode_for(stored: u8, had_alpha: Option<bool>, has_alpha: bool) -> u8 {
     match stored {
         _ if !has_alpha => alpha_mode::NONE,
-        // the None every picture without alpha gets, not a choice
+        // the None of a picture without alpha, or of one not loaded: no choice
         alpha_mode::NONE if had_alpha != Some(true) => alpha_mode::BLEND,
         chosen => chosen,
     }
