@@ -342,8 +342,8 @@ pub(super) fn show(
     Floater::new(
         &window_id,
         aurora_i18n::tr!("common-replace-links"),
-        ctx.content_rect().center() - egui::vec2(240.0, 260.0),
-        Vec2::new(480.0, 520.0),
+        ctx.content_rect().center() - egui::vec2(240.0, 264.0),
+        Vec2::new(480.0, 528.0),
     )
     .show(ctx, p, &mut open, |ui| {
         let old = rules::name(inv, picker.old).to_string();
@@ -383,7 +383,9 @@ pub(super) fn show(
         }
 
         // Firestorm's two rows: the item the links point to now, then the one
-        // they will point to
+        // they will point to. Firestorm's "Old:" is a drop field too and stays
+        // with "Delete links only"; here the old item is the one the window was
+        // opened on, so its row is read-only
         let [old_label, new_label] = [
             aurora_i18n::tr!("ui-inventory-dialogs-replace-links-old"),
             aurora_i18n::tr!("ui-inventory-dialogs-replace-links-new"),
@@ -393,8 +395,9 @@ pub(super) fn show(
                 .layout_no_wrap(label.to_owned(), egui::FontId::proportional(13.0), p.ink)
         });
         let column = old_label.size().x.max(new_label.size().x) + 8.0;
-        let (current, _old_row) = labelled_row(ui, p, old_label, column);
+        let (current, old_row) = labelled_row(ui, p, old_label, column);
         if let Some(it) = inv.items.get(&picker.old) {
+            let path = folder_path(inv, it.parent, None).unwrap_or_default();
             paint_item(
                 ui,
                 p,
@@ -403,8 +406,13 @@ pub(super) fn show(
                 item_icon(it.asset_type, it.inv_type, it.flags),
                 item_icon_color(it.asset_type, it.inv_type, p),
                 &it.name,
-                &folder_path(inv, it.parent, None).unwrap_or_default(),
+                &path,
             );
+            // painted, so named for screen readers, and whole on hover when the
+            // row cuts it short
+            let label = aurora_i18n::tr!("ui-inventory-dialogs-replace-links-old");
+            old_row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{label} {}", it.name)));
+            old_row.on_hover_text(format!("{}\n{path}", it.name));
         }
         #[cfg(test)]
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_replace_links_old", st.ui_id)), current));
@@ -461,14 +469,20 @@ pub(super) fn show(
                     &it.name,
                     &path,
                 );
+                let label = aurora_i18n::tr!("ui-inventory-dialogs-replace-links-new");
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{label} {}", it.name)));
+                response.on_hover_text(format!("{}\n{path}", it.name));
             }
             None => {
-                let galley = egui::WidgetText::from(
-                    RichText::new(aurora_i18n::tr!("ui-inventory-dialogs-replace-links-drop"))
-                        .size(12.0)
-                        .color(p.muted),
-                )
-                .into_galley(ui, Some(egui::TextWrapMode::Wrap), zone.width() - 16.0, egui::TextStyle::Body);
+                // two lines at most: the field keeps its height in a narrow window
+                let mut hint = egui::text::LayoutJob::simple(
+                    aurora_i18n::tr!("ui-inventory-dialogs-replace-links-drop").to_owned(),
+                    egui::FontId::proportional(12.0),
+                    p.muted,
+                    (zone.width() - 16.0).max(0.0),
+                );
+                hint.wrap.max_rows = 2;
+                let galley = ui.painter().layout_job(hint);
                 ui.painter().galley(
                     egui::pos2(zone.min.x + 8.0, zone.center().y - galley.size().y * 0.5),
                     galley,
@@ -942,6 +956,62 @@ mod tests {
         assert!(change.operations.iter().any(|operation| matches!(operation,
             Operation::Links { links, .. } if links[0].target == id(21_000_050))));
         assert!(st.dialog.is_none(), "the window closes once submitted");
+    }
+
+    /// The window names both items: the old one in the "Old:" row, above the
+    /// "New:" field.
+    #[test]
+    fn the_old_item_shows_beside_its_label_above_the_new_field() {
+        let ctx = egui::Context::default();
+        let inv = fixture(2_000);
+        let old = crate::world::inventory::demo::BIG_LINKED;
+        let mut st = InventoryUi::default();
+        st.begin_replace_links(old);
+        st.fetch_all = false;
+        let prefs = InventoryPreferences::default();
+        let facts = Facts::default();
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::dialogs::show(
+                        ui.ctx(),
+                        &crate::theme::Theme::default().palette(),
+                        &Icons::default(),
+                        &inv,
+                        &mut st,
+                        &prefs,
+                        &facts,
+                        &Default::default(),
+                        &mut Vec::new(),
+                    );
+                },
+            );
+            texts = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::epaint::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos.y)),
+                    _ => None,
+                })
+                .collect();
+            drop(super::super::headless_output(output));
+        }
+        let y = |wanted: &str| {
+            let found = texts.iter().find(|(text, _)| text == wanted);
+            found.unwrap_or_else(|| panic!("{wanted} is drawn: {texts:?}")).1
+        };
+        let old_label = y(aurora_i18n::tr!("ui-inventory-dialogs-replace-links-old"));
+        let new_label = y(aurora_i18n::tr!("ui-inventory-dialogs-replace-links-new"));
+        assert!(old_label < new_label);
+        assert!(
+            (y(&inv.items[&old].name) - old_label).abs() < ROW / 2.0,
+            "the old item is on the Old row"
+        );
     }
 
     #[test]
