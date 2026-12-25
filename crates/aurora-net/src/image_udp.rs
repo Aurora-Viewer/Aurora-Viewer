@@ -100,8 +100,11 @@ const STALLED: Duration = Duration::from_secs(30);
 /// each next one twice as long.
 const MAX_SHORT_RETRIES: u8 = 3;
 
-/// Missing images remembered once nobody wants them any more. Past it they are
-/// all forgotten: one wanted again is asked once more.
+/// Missing images remembered once nobody asks for them any more. Past it they
+/// are all forgotten, and the viewer is told as when their circuit changes
+/// ([`Fetch::take_reopened`]): it stopped asking for one it still shows, and
+/// nothing here would ask the region's next circuit for it. Such a bake is
+/// asked once more; the others are forgotten there too.
 const MAX_UNWANTED_MISSING: usize = 1024;
 
 /// `IMG_TYPE` (`llimage.h`). A host bake is `TYPE_AVATAR_BAKE`
@@ -260,11 +263,14 @@ impl Fetch {
         // false)`); only one still in flight is cancelled.
         let unwanted = self.slots.values().filter(|slot| slot.missing && !slot.seen).count();
         let remember = unwanted <= MAX_UNWANTED_MISSING;
-        let cancels = &mut self.cancels;
+        let (cancels, reopened) = (&mut self.cancels, &mut self.reopened);
         self.slots.retain(|id, slot| {
             let keep = slot.seen || slot.missing && remember;
             if !keep {
                 cancels.extend(slot.cancel(*id));
+                if slot.missing {
+                    reopened.push((*id, slot.region, slot.generation));
+                }
             }
             keep
         });
@@ -377,7 +383,7 @@ impl Fetch {
     }
 
     /// The images a circuit did not have whose region is on another circuit
-    /// now, with the region and the generation of their want: the viewer,
+    /// now, or that are forgotten ([`MAX_UNWANTED_MISSING`]), with the region and the generation of their want: the viewer,
     /// which no longer asks for them, is told to ask again.
     pub fn take_reopened(&mut self) -> Vec<(Uuid, u64, u64)> {
         std::mem::take(&mut self.reopened)
@@ -852,6 +858,7 @@ mod tests {
         let kept = want(1);
         let mut now = Instant::now();
         let mut most = 0;
+        let mut told = std::collections::HashSet::new();
         for n in 2..=3000 {
             fetch.sync(&[kept.clone(), want(n)]);
             now += Duration::from_secs(1);
@@ -859,7 +866,16 @@ mod tests {
             fetch.not_in_database(Uuid::from_u128(1), 7);
             assert!(fetch.not_in_database(Uuid::from_u128(n), 7));
             most = most.max(fetch.slots.len());
+            for (id, region, generation) in fetch.take_reopened() {
+                assert_eq!((region, generation), (7, 0));
+                assert!(told.insert(id), "told once");
+            }
         }
+        assert!(
+            (2..=3000).all(|n| told.contains(&Uuid::from_u128(n)) != fetch.is_missing(&Uuid::from_u128(n))),
+            "the viewer is told of each one forgotten, and of no other"
+        );
+        assert!(!told.contains(&Uuid::from_u128(1)));
         assert!(most <= MAX_UNWANTED_MISSING + 3, "{most}");
         assert!(fetch.is_missing(&Uuid::from_u128(1)), "one still wanted stays missing");
     }
