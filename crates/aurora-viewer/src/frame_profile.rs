@@ -1934,16 +1934,34 @@ impl FrameProfile {
     /// older timestamped traces; an env path and the exit dump reveal
     /// nothing (a default-path exit dump still prunes).
     pub fn dump_trace_async(&mut self, open_folder: bool) -> Result<std::path::PathBuf, String> {
+        self.start_trace_dump(open_folder, false, false)
+    }
+
+    /// [`Self::dump_trace_async`] with the exit dump's options:
+    /// `default_path` writes under a fresh default name even when
+    /// `trace_path` names a file, and `side_by_side` allows starting
+    /// this writer while an older dump still runs (the older handle
+    /// moves to `trace_detached_writers`, so both can be waited for
+    /// together).
+    fn start_trace_dump(&mut self, open_folder: bool, default_path: bool, side_by_side: bool) -> Result<std::path::PathBuf, String> {
         // a dump still writing: refuse (the recorder stays, so the
         // caller can retry) rather than block this frame on its join;
-        // the exit dump joins first and so is never refused
+        // the exit dump starts the active recording side by side or
+        // joins first, so it is never refused
         if self.trace_writer.is_some() {
             // a finished dump's result is queued for the frame-end
             // poll, which shows it; starting this dump must not
             // swallow it (its success or its write error)
             self.queue_finished_writer();
             if self.trace_writer.is_some() {
-                return Err("profile trace is still writing".to_string());
+                if !side_by_side {
+                    return Err("profile trace is still writing".to_string());
+                }
+                // the older writer keeps running on its own path; its
+                // handle stays tracked, so its result still settles
+                if let Some(handle) = self.trace_writer.take() {
+                    self.trace_detached_writers.push(handle);
+                }
             }
         }
         // settle queued results before choosing what to write: a
@@ -1968,7 +1986,7 @@ impl FrameProfile {
         // stall this frame; the returned path is the expected name
         // (an explicit path is exact, the default one gains a `-2`
         // suffix only when the base name is taken in the same second)
-        let explicit = self.trace_path.clone();
+        let explicit = if default_path { None } else { self.trace_path.clone() };
         let stamp = crate::snapshot::local_stamp();
         let dir = traces_dir();
         let shown = match &explicit {
@@ -2056,52 +2074,55 @@ impl FrameProfile {
         self.join_writer(None);
     }
 
-    /// Join the dump worker, waiting at most until `deadline` when
+    /// Join every dump worker (the current one first, then those
+    /// left detached earlier), waiting at most until `deadline` when
     /// one is given: past it the worker is left detached but tracked
     /// (`trace_detached_writers`: its result settles when it
     /// finishes, and a later join attempt can still join it), and
     /// shutdown continues, so a stopped filesystem cannot hang the
     /// exit. The temp-file write keeps a cut write from leaving
     /// truncated JSON behind.
-    /// Whether the writer was joined (or none was running): false
-    /// when the deadline left it detached, still writing — its
+    /// Whether all writers were joined (or none was running): false
+    /// when the deadline left one detached, still writing — its
     /// trace may already be renamed into place, unreturned.
     fn join_writer(&mut self, deadline: Option<Instant>) -> bool {
         self.queue_detached_finished();
-        let Some(handle) = self.trace_writer.take() else {
-            return self.trace_detached_writers.is_empty();
-        };
         loop {
-            if handle.is_finished() {
-                // queued like a polled result, then settled into
-                // the retry state at once: the exit dump decides
-                // its retry from it, so a joined success clears an
-                // older failed capture and a joined failure's
-                // recording stays eligible for the bounded retry
-                match handle.join() {
-                    Ok((seq, result, kept)) => {
-                        if let Err(e) = &result {
-                            log::warn!("profile trace: {e}");
-                        }
-                        self.trace_results.push_back((seq, result, kept, false));
-                    }
-                    Err(_) => {
-                        log::warn!("profile trace: writer panicked");
-                        self.trace_results
-                            .push_back((0, Err("profile trace writer panicked".to_string()), None, false));
-                    }
-                }
-                self.apply_trace_results();
+            let Some(handle) = self.trace_writer.take().or_else(|| self.trace_detached_writers.pop()) else {
                 return true;
+            };
+            loop {
+                if handle.is_finished() {
+                    // queued like a polled result, then settled into
+                    // the retry state at once: the exit dump decides
+                    // its retry from it, so a joined success clears an
+                    // older failed capture and a joined failure's
+                    // recording stays eligible for the bounded retry
+                    match handle.join() {
+                        Ok((seq, result, kept)) => {
+                            if let Err(e) = &result {
+                                log::warn!("profile trace: {e}");
+                            }
+                            self.trace_results.push_back((seq, result, kept, false));
+                        }
+                        Err(_) => {
+                            log::warn!("profile trace: writer panicked");
+                            self.trace_results
+                                .push_back((0, Err("profile trace writer panicked".to_string()), None, false));
+                        }
+                    }
+                    self.apply_trace_results();
+                    break;
+                }
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    log::warn!("profile trace: dump writer still writing at the shutdown wait bound; leaving it behind");
+                    // tracked, not dropped: a later join attempt (or the
+                    // frame-end poll) still settles its result
+                    self.trace_detached_writers.push(handle);
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
             }
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                log::warn!("profile trace: dump writer still writing at the shutdown wait bound; leaving it behind");
-                // tracked, not dropped: a later join attempt (or the
-                // frame-end poll) still settles its result
-                self.trace_detached_writers.push(handle);
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -2262,27 +2283,34 @@ impl FrameProfile {
         // settles its result the same way.
         self.queue_finished_writer();
         self.apply_trace_results();
-        let joined = self.join_writer(Some(deadline));
         let active_due = self.trace.is_some() && !self.trace_dumped;
-        let snapshot_due = self.trace.is_none() && self.trace_snapshot.is_some();
-        // A writer left detached at the bound may already have
-        // renamed its trace into place at an explicit path without
-        // returning. The older kept capture must then not retry
-        // over it — but a newer active recording is not that older
-        // capture: it is saved under a default name instead, so
-        // neither dump can overwrite the other and commit order
-        // (renames happen in dump order) is preserved. (The
-        // default path is immune throughout: a fresh timestamped
-        // name, written without replacing.) A writer that returned
-        // an error inside the wait was joined above and settled, so
-        // its kept recording retries here as usual.
-        if active_due && !joined {
+        let older_writing = self.trace_writer.is_some() || !self.trace_detached_writers.is_empty();
+        if active_due && older_writing {
+            // The active recording is a newer capture than any writer
+            // still running: start its own dump at once, under a
+            // default name (so it cannot overwrite an explicit path the
+            // older writer may have already renamed into place), before
+            // waiting for the older writer. Waiting first could spend the
+            // whole bound on the older one and leave the active capture
+            // no time to be written. The shared deadline still bounds
+            // the wait for every writer below.
             let explicit = self.trace_path.take();
-            if let Err(e) = self.dump_trace_async(false) {
+            if let Err(e) = self.start_trace_dump(false, true, true) {
                 log::warn!("profile trace: {e}");
             }
             self.trace_path = explicit;
-        } else if active_due || (snapshot_due && (joined || self.trace_path.is_none())) {
+            self.join_writer(Some(deadline));
+            return;
+        }
+        let joined = self.join_writer(Some(deadline));
+        let snapshot_due = self.trace.is_none() && self.trace_snapshot.is_some();
+        // A writer left detached at the bound may already have
+        // renamed its trace into place at an explicit path without
+        // returning; the older kept capture must then not retry over
+        // it. A writer that returned an error inside the wait was
+        // joined above and settled, so its kept recording retries here
+        // as usual.
+        if active_due || (snapshot_due && (joined || self.trace_path.is_none())) {
             if let Err(e) = self.dump_trace_async(false) {
                 log::warn!("profile trace: {e}");
             }
@@ -4036,6 +4064,56 @@ mod tests {
         assert!(after.elapsed() < Duration::from_millis(50), "no second full wait");
         drop(tx1);
         drop(tx2);
+    }
+
+    #[test]
+    fn the_exit_dump_starts_the_active_capture_before_waiting_for_an_older_writer() {
+        // an older writer is still blocked at exit while a newer active
+        // recording is due: the active capture's dump starts at once on
+        // its own default path (never the explicit path the older writer
+        // may have renamed into place), and is written once the older
+        // writer releases inside the shared bound
+        let dir = std::env::temp_dir().join(format!("aurora-trace-exit-side-by-side-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let profiles = traces_dir();
+        let before: std::collections::HashSet<_> = std::fs::read_dir(&profiles)
+            .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        let mut p = FrameProfile::new(false);
+        p.trace_path = Some(dir.join("trace.json"));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        p.trace_dump_seq = 1;
+        p.trace_writer = Some(std::thread::spawn(move || {
+            let _ = release_rx.recv();
+            (1, Ok((1, std::path::PathBuf::from("older.json"))), None)
+        }));
+        p.set_trace(true);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(release_tx);
+        });
+        p.dump_trace_on_exit_within(Duration::from_secs(5));
+        assert!(
+            !dir.join("trace.json").exists(),
+            "the active capture avoids the older writer's explicit path"
+        );
+        let created: Vec<_> = std::fs::read_dir(&profiles)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|path| !before.contains(&std::ffi::OsString::from(path.file_name().expect("name"))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(created.len(), 1, "the active capture was written under a default name: {created:?}");
+        assert!(
+            p.trace_writer.is_none() && p.trace_detached_writers.is_empty(),
+            "every writer was joined inside the bound"
+        );
+        for path in created {
+            let _ = std::fs::remove_file(path);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
