@@ -497,6 +497,10 @@ pub struct Camera {
     /// a script's follow camera, which starts from the shoulder's place: as
     /// long as it has not come to rest.
     shoulder_to_third: bool,
+    /// The place shown is a free camera's, the flycam's or the Director's
+    /// track's: as of the last `update`, one started or ended since shows
+    /// nothing yet.
+    own_view: bool,
     /// RLVa just ended the shoulder view: no glide this frame, whatever else
     /// starts one.
     cut_to_eyes: bool,
@@ -675,6 +679,7 @@ impl Default for Camera {
             shoulder: false,
             leaving_shoulder: false,
             shoulder_to_third: false,
+            own_view: false,
             cut_to_eyes: false,
             shoulder_reach: 0.0,
             shoulder_fraction: 1.0,
@@ -857,8 +862,7 @@ impl Camera {
     /// free camera, the flycam or the Director's track shows its own place,
     /// also while a script's follow camera waits where the shoulder left it.
     pub fn placed_by_shoulder(&self) -> bool {
-        let own_view = self.track.is_some() || self.flycam.is_some() || self.free.is_some();
-        !own_view && !self.first_person_view() && (self.at_or_leaving_shoulder() || self.shoulder_to_third)
+        !self.own_view && !self.first_person_view() && (self.at_or_leaving_shoulder() || self.shoulder_to_third)
     }
 
     /// RLVa holds the camera nearer to the avatar than the shoulder view
@@ -3155,7 +3159,8 @@ impl Camera {
         if std::mem::take(&mut self.cut_to_eyes) {
             self.anim = None;
         }
-        if self.track.is_some() || self.flycam.is_some() || self.free.is_some() {
+        self.own_view = self.track.is_some() || self.flycam.is_some() || self.free.is_some();
+        if self.own_view {
             // a view of their own, and the way back starts from it; only the
             // follow camera waits where it was
             self.shoulder_to_third &= self.mode == CameraMode::Follow;
@@ -8810,12 +8815,14 @@ mod tests {
         // still the shoulder's on the return
         let (mut world, mut camera, _) = out(&[(21, 1.0)]);
         camera.free = Some(FreeCamera::from_view(camera.position + Vec3::Z * 5.0, camera.target));
+        assert!(camera.placed_by_shoulder(), "the place shown is still the shoulder's");
         camera.update(&mut world, &s, &frame(1.0 / 60.0));
         assert!(
             camera.mode == CameraMode::Follow && !camera.placed_by_shoulder(),
             "the free camera's own view"
         );
         camera.free = None;
+        assert!(!camera.placed_by_shoulder(), "still the free camera's place");
         camera.update(&mut world, &s, &frame(1.0 / 60.0));
         assert!(
             camera.mode == CameraMode::Follow && camera.placed_by_shoulder(),
