@@ -47,6 +47,9 @@ pub fn inventory_item(inv: &Inventory, id: Uuid) -> Option<&aurora_net::inventor
 pub enum Action {
     CopySlurl,
     ShowOnMap,
+    /// "Show on Map" of a Command Search place, which `@showloc` keeps off
+    /// the map as it keeps the places out of the palette.
+    SearchShowOnMap,
 }
 
 #[derive(Debug, PartialEq)]
@@ -54,6 +57,9 @@ pub enum ActionResult {
     Slurl(String),
     Map(DVec3),
     Unavailable,
+    /// The answers to `Action::SearchShowOnMap`.
+    SearchMap(DVec3),
+    SearchUnavailable,
 }
 
 #[derive(Debug)]
@@ -62,6 +68,15 @@ struct PendingAction {
     action: Action,
     since: Instant,
     asked_region: bool,
+}
+
+/// The answer to a request whose place cannot be had.
+fn unavailable(action: Action) -> ActionResult {
+    if action == Action::SearchShowOnMap {
+        ActionResult::SearchUnavailable
+    } else {
+        ActionResult::Unavailable
+    }
 }
 
 /// Fetch key family of landmark assets (top four bits, as scene/*).
@@ -191,7 +206,8 @@ impl Landmarks {
     pub fn request_action(&mut self, asset: Uuid, action: Action, now: Instant) {
         let slot = match action {
             Action::CopySlurl => 0,
-            Action::ShowOnMap => 1,
+            // one map: the newest request, and whose it is, wins
+            Action::ShowOnMap | Action::SearchShowOnMap => 1,
         };
         self.actions[slot] = Some(PendingAction {
             asset,
@@ -207,16 +223,18 @@ impl Landmarks {
         for (slot, pending) in std::mem::take(&mut self.actions).into_iter().enumerate() {
             let Some(mut pending) = pending else { continue };
             if pending.asset.is_nil() || now.saturating_duration_since(pending.since) >= Duration::from_secs(30) {
-                results.push(ActionResult::Unavailable);
+                results.push(unavailable(pending.action));
                 continue;
             }
             match self.resolve(pending.asset) {
-                Resolved::Failed => results.push(ActionResult::Unavailable),
+                Resolved::Failed => results.push(unavailable(pending.action)),
                 Resolved::Ready { global, region_pos, .. } => {
                     if !global.is_finite() || global == DVec3::ZERO || global.x < 0.0 || global.y < 0.0 {
-                        results.push(ActionResult::Unavailable);
+                        results.push(unavailable(pending.action));
                     } else if pending.action == Action::ShowOnMap {
                         results.push(ActionResult::Map(global));
+                    } else if pending.action == Action::SearchShowOnMap {
+                        results.push(ActionResult::SearchMap(global));
                     } else if let Some(((x, y), sim)) = map.sim_at_global(global.x, global.y).filter(|(_, sim)| !sim.name.is_empty()) {
                         let local = Vec3::new(
                             (global.x - f64::from(x) * 256.0) as f32,
@@ -230,7 +248,7 @@ impl Landmarks {
                             ((global.y - f64::from(region_pos.y)) / 256.0).round() as u16,
                         );
                         if pending.asked_region && map.null_sims.contains(&(u32::from(x), u32::from(y))) {
-                            results.push(ActionResult::Unavailable);
+                            results.push(unavailable(pending.action));
                         } else {
                             if !pending.asked_region {
                                 // LLLandmarkActions::getSLURLfromPosGlobal /
@@ -526,6 +544,24 @@ mod tests {
     use super::*;
 
     const REGION: Uuid = Uuid::from_u128(0x5E61_0000_0000_0000_0000_0000_0000_0001);
+
+    #[test]
+    fn a_map_answer_says_whether_the_palette_asked_and_the_newest_request_wins() {
+        let mut l = Landmarks::default();
+        let mut map = super::super::worldmap::WorldMap::default();
+        let now = Instant::now();
+        let asset = Uuid::from_u128(7);
+        let global = DVec3::new(256010.1, 256020.1, 30.0);
+        l.request_action(asset, Action::ShowOnMap, now);
+        l.request_action(asset, Action::SearchShowOnMap, now);
+        l.on_data(asset, Some(b"Landmark version 1\nposition 256010.1 256020.1 30\n"));
+        assert_eq!(l.take_actions(&mut map, now), vec![ActionResult::SearchMap(global)]);
+        l.request_action(asset, Action::SearchShowOnMap, now);
+        l.request_action(asset, Action::ShowOnMap, now);
+        assert_eq!(l.take_actions(&mut map, now), vec![ActionResult::Map(global)]);
+        l.request_action(Uuid::nil(), Action::SearchShowOnMap, now);
+        assert_eq!(l.take_actions(&mut map, now), vec![ActionResult::SearchUnavailable]);
+    }
 
     #[test]
     fn inventory_actions_wait_for_asset_handle_and_actual_region_name() {

@@ -98,7 +98,7 @@ fn can_highlight_transparent(rlva: &crate::world::rlva::Rlva) -> bool {
 /// RlvUIEnabler::filterFloaterGeneric (rlvui.cpp) validates the inventory,
 /// mini-map and world map floaters without a message, and
 /// LLViewHighlightTransparent (llviewermenu.cpp) leaves the highlight off.
-pub(super) fn refuses_shortcut(rlva: &crate::world::rlva::Rlva, action: Action) -> bool {
+fn refuses_shortcut(rlva: &crate::world::rlva::Rlva, action: Action) -> bool {
     match action {
         Action::Inventory | Action::NewInventoryWindow => rlva.has("showinv"),
         Action::Minimap => rlva.has("showminimap"),

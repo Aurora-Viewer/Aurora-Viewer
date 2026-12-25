@@ -73,9 +73,9 @@ impl CommandSearch {
             self.dismiss(ctx);
         } else {
             self.previous_focus = ctx.memory(|m| m.focused());
-            self.chat_bar = chat_bar;
-            // a dismissal not drawn yet does not take the keyboard from it
-            self.refocus_chat = false;
+            // a dismissal not drawn yet does not take the keyboard from it,
+            // and the bar it was to go back to still gets it at the next one
+            self.chat_bar = std::mem::take(&mut self.refocus_chat) || chat_bar;
             // empty and with the keyboard, also right after a dismissal
             menu::restart_search(ctx, popup_id());
             self.open = true;
@@ -310,8 +310,10 @@ mod tests {
         search.dismiss(&ctx);
         search.toggle(&ctx, false);
         assert!(!search.take_chat_refocus(), "the palette open again keeps the keyboard");
-        // the viewer's window losing the focus with nothing open
+        // and the bar it left still gets it back from that one
         search.dismiss(&ctx);
+        assert!(search.take_chat_refocus());
+        // the viewer's window losing the focus with nothing open
         search.dismiss(&ctx);
         assert!(!search.take_chat_refocus());
     }

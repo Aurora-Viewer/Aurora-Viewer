@@ -12195,11 +12195,20 @@ impl App {
             match result {
                 ActionResult::Slurl(url) => self.egui_ctx.copy_text(url),
                 ActionResult::Map(global) => {
-                    if command_search::may_show_on_map(&self.world.rlva) {
+                    if command_search::may_show_on_map(&self.world.rlva, false) {
+                        self.show_on_map(global.x, global.y, global.z as f32);
+                    }
+                }
+                ActionResult::SearchMap(global) => {
+                    if command_search::may_show_on_map(&self.world.rlva, true) {
                         self.show_on_map(global.x, global.y, global.z as f32);
                     }
                 }
                 ActionResult::Unavailable => self.inventory_ui.message = aurora_i18n::tr!("inventory-landmark-location-unknown").into(),
+                // the inventory may be closed: said where it is seen
+                ActionResult::SearchUnavailable => {
+                    self.world.system_message(aurora_i18n::tr!("inventory-landmark-location-unknown"));
+                }
             }
         }
         // the favourites the login screen will offer (app/login_favorites.rs)
