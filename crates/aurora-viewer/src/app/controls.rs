@@ -37,12 +37,11 @@ impl App {
         // The Controls window's zoom: the viewing angle in mouselook with the
         // free pointer, the camera's distance otherwise.
         let zoom = if self.free_mouselook_zoom() {
-            let aspect = self.view_aspect();
-            self.camera.free_lens_fraction_with_limits(
-                &self.settings.camera,
-                aspect,
-                self.world.rlva.camera_fov_limits(aspect),
-            )
+            // The frame owns the renderer while Controls is drawn.
+            let aspect = ctx.input(|i| i.viewport_rect().aspect_ratio());
+            let camera = self.world.rlva.camera_settings(&self.settings.camera, aspect);
+            self.camera
+                .free_lens_fraction_with_limits(&camera, aspect, self.world.rlva.camera_fov_limits(aspect))
         } else {
             self.camera.zoom_fraction()
         };
@@ -166,8 +165,12 @@ impl App {
             ControlAction::LevelRoll => self.camera.roll = 0.0,
             ControlAction::Zoom(fraction) => {
                 if self.free_mouselook_zoom() {
-                    let aspect = self.view_aspect();
-                    self.camera.set_free_lens_fraction(fraction, aspect);
+                    let aspect = self.egui_ctx.input(|i| i.viewport_rect().aspect_ratio());
+                    let limits = self.world.rlva.camera_fov_limits(aspect);
+                    self.camera.set_free_lens_fraction_with_limits(fraction, aspect, limits);
+                    // Like the zoom keys, an explicit user lens edit replaces
+                    // a one-shot @setcam_fov force; fovmin/max still apply.
+                    self.world.rlva.user_chose_fov();
                 } else {
                     self.camera.set_zoom_fraction(fraction);
                 }

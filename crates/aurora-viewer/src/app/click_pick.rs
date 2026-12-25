@@ -93,6 +93,8 @@ pub(super) struct MouseRelease {
 /// What follows a click that waits for its depth, kept in order.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Held {
+    /// Consume the preceding UiTurn without passing its modifiers to the next input.
+    Cancelled,
     Button {
         button: MouseButton,
         pressed: bool,
@@ -182,10 +184,8 @@ struct Pending {
     depth_answer: Option<Option<Vec3>>,
     drawn_answer: Option<aurora_render::Drawn>,
     click: Click,
-    /// Whether a press belonged to the free-pointer pie when it was made.
-    /// A camera-mode change while the GPU read waits must not turn it into a
-    /// world click (or suppress a press that already belonged to the pie).
-    free_pointer_press: bool,
+    /// Drain the renderer's tickets but do not replay a superseded press.
+    cancelled: bool,
     cursor: (f32, f32),
     /// Alt, Ctrl, Shift.
     mods: [bool; 3],
@@ -250,9 +250,19 @@ fn pick_mode() -> PickMode {
     })
 }
 
+/// Alt temporarily releasing the gun is not a change of input mode.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PointerMode {
+    #[default]
+    ThirdPerson,
+    Gun,
+    Free,
+}
+
 /// The clicks that wait for their depth and what is held behind them.
 #[derive(Default)]
 pub(super) struct ClickWait {
+    mode: PointerMode,
     pending: Option<Pending>,
     /// The click being run, and its answer when it is run again.
     running: Option<Click>,
@@ -268,6 +278,35 @@ pub(super) struct ClickWait {
 type Restore = ((f32, f32), [bool; 3]);
 
 impl ClickWait {
+    /// A free-pointer drag must never become a third-person orbit. Invalidate
+    /// both stages of a press, even if the mode changes back before the GPU
+    /// answers. Keep releases (scripts, media, build), UI barriers and bindings.
+    fn switch_mode(&mut self, mode: PointerMode) -> bool {
+        if self.mode == mode {
+            return false;
+        }
+        self.mode = mode;
+        if let Some(p) = &mut self.pending
+            && matches!(p.click, Click::Press | Click::World | Click::Menu)
+        {
+            p.cancelled = true;
+        }
+        for input in &mut self.held {
+            if matches!(
+                input,
+                Held::Button {
+                    button: MouseButton::Left | MouseButton::Right,
+                    pressed: true,
+                    ..
+                } | Held::Motion(..)
+                    | Held::Click(Click::Press | Click::World | Click::Menu)
+            ) {
+                *input = Held::Cancelled;
+            }
+        }
+        true
+    }
+
     /// The next held input to run now, with the cursor and modifiers to run
     /// it with when a `UiTurn` just ended before it. None: the queue is
     /// empty, or waits for a depth or for the end of egui's pass.
@@ -281,6 +320,10 @@ impl ClickWait {
                 Held::UiTurn { pass: turn, .. } if pass <= *turn => return None,
                 Held::UiTurn { cursor, mods, .. } => {
                     restore = Some((*cursor, *mods));
+                    self.held.pop_front();
+                }
+                Held::Cancelled => {
+                    restore = None;
                     self.held.pop_front();
                 }
                 _ => return self.held.pop_front().map(|input| (input, restore)),
@@ -347,6 +390,39 @@ fn interface_under(ctx: &egui::Context, pos: egui::Pos2, held: bool) -> bool {
 }
 
 impl App {
+    /// Check at input boundaries as well as on explicit toggles: seats,
+    /// reset, teleport and script camera changes do not all use the toggle.
+    pub(super) fn sync_pointer_mode(&mut self) {
+        let mode = if !self.camera.mouselook() {
+            PointerMode::ThirdPerson
+        } else if self.free_mouselook_pointer() {
+            PointerMode::Free
+        } else {
+            PointerMode::Gun
+        };
+        if !self.clicks.switch_mode(mode) {
+            return;
+        }
+        self.cancel_camera_gesture();
+        if mode == PointerMode::Free {
+            self.release_cursor(false);
+            self.confine_window_drag_cursor(false);
+        }
+    }
+
+    fn cancel_camera_gesture(&mut self) {
+        self.right_drag = false;
+        self.right_gesture = RightGesture::default();
+        self.world_mouse_walk_pending = false;
+        self.free_mouselook_walk_pending = false;
+        self.own_plate_click = None;
+        self.double_click.reset();
+        self.double_press = false;
+        if self.mouse_mode != MouseMode::None {
+            self.end_mouse_drag();
+        }
+    }
+
     /// The rigged meshes a left click and the hover cursor act on
     /// (scene/drawn.rs): the three preferences, for the plain click only.
     /// With Alt, Ctrl or Shift held the click reaches what it reached
@@ -391,6 +467,7 @@ impl App {
     /// A mouse button of the window, pressed or released: handled now, or
     /// in its turn behind the click that waits for its depth.
     pub(super) fn mouse_input(&mut self, button: MouseButton, pressed: bool, over_ui: bool) {
+        self.sync_pointer_mode();
         if self.studio_mouse(button, pressed, over_ui) {
             return;
         }
@@ -467,6 +544,7 @@ impl App {
     /// A click from the mouse or from a demo script. Behind a click that
     /// still waits for its depth, it waits in turn.
     pub(super) fn click(&mut self, click: Click) {
+        self.sync_pointer_mode();
         if self.clicks.waiting() {
             self.clicks.hold(Held::Click(click));
         } else {
@@ -616,9 +694,7 @@ impl App {
             depth_answer: None,
             drawn_answer: None,
             click,
-            free_pointer_press: click == Click::Press
-                && self.camera.mouselook()
-                && self.settings.camera.mouselook_free_cursor,
+            cancelled: false,
             cursor: (x, y),
             mods: [self.alt, self.ctrl, self.shift],
             ray,
@@ -704,6 +780,7 @@ impl App {
                 return;
             };
             if let Some((depth, drawn)) = answer
+                && !p.cancelled
                 && self.in_world()
             {
                 let frames = self.frame_count - p.frame;
@@ -732,12 +809,7 @@ impl App {
                     tag,
                     particles: p.particles,
                 });
-                // (a press in the free pointer mode is the pie's: it is run
-                // again with the depth, as outside mouselook)
-                let current_free_pointer_press = self.camera.mouselook() && self.settings.camera.mouselook_free_cursor;
-                if p.click != Click::Press || p.free_pointer_press == current_free_pointer_press {
-                    self.with_ordered_input(|app| app.run_click(p.click));
-                }
+                self.with_ordered_input(|app| app.run_click(p.click));
                 self.clicks.in_hand = None;
                 (self.cursor_pos, [self.alt, self.ctrl, self.shift]) = now;
             }
@@ -760,7 +832,11 @@ impl App {
     /// Run what is held, in order, until a click waits for its depth again
     /// or a `UiTurn` waits for the end of the interface's pass.
     fn drain_held(&mut self) {
-        while let Some((input, restore)) = self.clicks.next_held(self.egui_ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT)) {
+        loop {
+            self.sync_pointer_mode();
+            let Some((input, restore)) = self.clicks.next_held(self.egui_ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT)) else {
+                break;
+            };
             let Some((cursor, mods)) = restore else {
                 self.replay(input);
                 continue;
@@ -797,7 +873,7 @@ impl App {
             Held::LeftRelease(release) => self.apply_left_release(release),
             Held::BuildRelease(release) => self.finish_build_release(release),
             Held::Note(note) => self.demo_note(note),
-            Held::UiTurn { .. } => {}
+            Held::UiTurn { .. } | Held::Cancelled => {}
         }
     }
 
@@ -896,6 +972,9 @@ impl App {
     /// The clicks that wait and what is held behind them are given up: the
     /// window lost the focus, the viewer leaves, a teleport starts.
     pub(super) fn drop_clicks(&mut self) {
+        if self.free_mouselook_pointer() || self.clicks.mode == PointerMode::Free {
+            self.cancel_camera_gesture();
+        }
         if let Some(p) = self.clicks.pending.take()
             && let Some(g) = self.gfx.as_mut()
         {
@@ -1369,7 +1448,7 @@ mod tests {
             depth_answer: None,
             drawn_answer: None,
             click: Click::Press,
-            free_pointer_press: false,
+            cancelled: false,
             cursor: (0.0, 0.0),
             mods: [false; 3],
             ray: None,
@@ -1378,6 +1457,40 @@ mod tests {
             asked: Instant::now(),
             frame: 0,
             check: None,
+        }
+    }
+
+    #[test]
+    fn changing_pointer_mode_cancels_picks_and_queued_drags_but_keeps_releases() {
+        use PointerMode::{Free, Gun, ThirdPerson};
+        for (from, to) in [(Free, ThirdPerson), (ThirdPerson, Free), (ThirdPerson, Gun), (Free, Gun), (Gun, Free)] {
+            let mut w = ClickWait {
+                mode: from,
+                pending: Some(pending_pick()),
+                ..Default::default()
+            };
+            let right = |pressed| Held::Button {
+                button: MouseButton::Right,
+                pressed,
+                over_ui: false,
+            };
+            w.hold(right(true));
+            w.hold(Held::Motion(24.0, 0.0, false));
+            w.hold(right(false));
+            w.hold(ui_turn());
+            w.hold(press());
+            w.hold(release());
+            assert!(!w.switch_mode(from));
+            assert!(!w.pending.as_ref().expect("pending pick").cancelled);
+            assert!(w.switch_mode(to));
+            assert!(w.switch_mode(from));
+            assert!(w.pending.take().expect("pending pick").cancelled);
+            w.hold(press());
+            assert_eq!(w.next_held(7), Some((right(false), None)));
+            assert_eq!(w.next_held(7), None, "the UI barrier still applies");
+            assert_eq!(w.next_held(8), Some((release(), None)));
+            assert_eq!(w.next_held(8), Some((press(), None)), "a fresh press still works");
+            assert_eq!(w.next_held(8), None);
         }
     }
 
@@ -1584,22 +1697,7 @@ mod tests {
         assert!(!w.waiting());
 
         // behind a click that waits for its depth: the depth, then the pass
-        w.pending = Some(Pending {
-            through_ignored: false,
-            depth_ticket: Some(1),
-            drawn_ticket: 2,
-            depth_answer: None,
-            drawn_answer: None,
-            click: Click::Press,
-            cursor: (0.0, 0.0),
-            mods: [false; 3],
-            ray: None,
-            particles: None,
-            tags: Vec::new(),
-            asked: Instant::now(),
-            frame: 0,
-            check: None,
-        });
+        w.pending = Some(pending_pick());
         w.hold(turn(3));
         w.hold(button(true));
         assert_eq!(w.next_held(9), None, "the depth first");

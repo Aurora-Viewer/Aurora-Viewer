@@ -474,6 +474,7 @@ impl Rlva {
     }
 
     /// Native camera forces share the preset/FOV guards from RlvActions.
+    /// True only when the force was applied, including a repeated value.
     /// Focus and mode commands still use their own native restrictions.
     pub fn camera_force(&mut self, actor: Uuid, c: &Command) -> bool {
         let vector = matches!(c.behaviour.as_str(), "setcam_eyeoffset" | "setcam_focusoffset");
@@ -490,7 +491,7 @@ impl Rlva {
                 self.camera_preset_locked(actor)
             }
         {
-            return true;
+            return false;
         }
         if c.option.is_empty() {
             if fov {
@@ -501,8 +502,14 @@ impl Rlva {
             }
         } else if (vector && self::vector(&c.option).is_some()) || (!vector && numeric::finite(numeric::stof(&c.option)).is_some()) {
             self.camera_values.insert(c.behaviour.clone(), c.option.clone());
+        } else {
+            return false;
         }
         true
+    }
+
+    pub fn forced_camera_fov(&self) -> Option<f32> {
+        self.camera_value("setcam_fov").and_then(|v| numeric::finite(numeric::stof(v)))
     }
 
     /// LLViewerCamera::getMinView/getMaxView bound vertical FOV by window
@@ -537,7 +544,7 @@ impl Rlva {
         if let Some(v) = view.eye_offset_scale {
             s.offset_scale = v;
         }
-        if let Some(v) = self.camera_value("setcam_fov").and_then(|v| numeric::finite(numeric::stof(v))) {
+        if let Some(v) = self.forced_camera_fov() {
             s.fov = v;
         }
         if let Some((low, high)) = self.camera_fov_limits(aspect) {

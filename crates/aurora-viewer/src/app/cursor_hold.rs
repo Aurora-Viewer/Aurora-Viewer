@@ -258,8 +258,14 @@ impl AltCursor {
 }
 
 impl App {
+    pub(super) fn free_mouselook_pointer(&self) -> bool {
+        self.camera.mouselook() && self.settings.camera.mouselook_free_cursor
+    }
+
     pub(super) fn mouselook_capture_enabled(&self) -> bool {
-        if self.vr_camera.is_some() {
+        if self.free_mouselook_pointer() {
+            false
+        } else if self.vr_camera.is_some() {
             self.settings.camera.vr.mouse_look
                 && matches!(
                     self.vr_mode,
@@ -281,12 +287,9 @@ impl App {
             self.release_cursor(false);
         }
         let mouselook = capture && focused && !self.exit_prompt.open;
-        // The free pointer mode holds what Alt holds: the grab tool's cursor,
-        // free for as long as mouselook lasts. It comes from the setting
-        // alone, so no RLVa lock and no focus change takes the cursor back
-        // while the setting is on.
-        let free = self.settings.camera.mouselook_free_cursor;
-        match self.alt_cursor.update(mouselook, free || self.alt && !self.alt_gr_alone()) {
+        // Unlike Alt, the accessibility setting is not delayed by a held
+        // left button. It disables capture itself, including on refocus.
+        match self.alt_cursor.update(mouselook, self.alt && !self.alt_gr_alone()) {
             Some(AltSwitch::Free) => self.release_cursor(false),
             Some(AltSwitch::Take) => self.set_mouselook_grab(true),
             None => {}
@@ -304,13 +307,7 @@ impl App {
     /// The same helper takes the cursor for third-person drags (steering,
     /// orbit, focus), which keep it.
     pub(super) fn set_mouselook_grab(&mut self, on: bool) {
-        if on {
-            if self.camera.mouselook() && self.settings.camera.mouselook_free_cursor {
-                if self.cursor_hold.held() {
-                    self.release_cursor(false);
-                }
-                return;
-            }
+        if on && !self.free_mouselook_pointer() {
             self.hold_cursor(false);
         } else {
             self.release_cursor(false);
@@ -342,7 +339,7 @@ impl App {
         }
         // the free pointer mode never takes the cursor: a camera drag can
         // begin in mouselook (Alt+click, the focus tool), the pointer stays
-        if self.camera.mouselook() && self.settings.camera.mouselook_free_cursor {
+        if self.free_mouselook_pointer() {
             return;
         }
         // the camera's hold takes over from a pointer hidden by typing
@@ -378,7 +375,7 @@ impl App {
     /// move back does not produce outside macOS, where a locked cursor is
     /// left alone (see the module comment).
     pub(super) fn recenter_mouselook_cursor(&mut self) {
-        if !self.cursor_hold.recenters() {
+        if self.free_mouselook_pointer() || !self.cursor_hold.recenters() {
             return;
         }
         let Some(g) = &self.gfx else {
@@ -395,21 +392,24 @@ impl App {
     /// shown and released where it is; mouselook takes it again when the
     /// window has the focus back.
     pub(super) fn release_cursor(&mut self, focus_lost: bool) {
+        // The free pointer, like a focus loss, must not warp to a drag's
+        // origin or wait for a Wayland position hint before unlocking.
+        let stay = focus_lost || self.free_mouselook_pointer();
         if self.gfx.is_none() {
             // the window is the frame's for now: forgetting the hold here
             // left the cursor hidden and locked for good. A Wayland release
             // still waiting keeps its frame: the next frame with the window
             // releases it.
-            if self.cursor_hold.held() {
-                self.cursor_hold.pending = Some(focus_lost);
+            if self.cursor_hold.hidden() {
+                self.cursor_hold.pending = Some(stay);
             }
             return;
         }
-        if focus_lost && self.cursor_hold.unlock_after.take().is_some() {
+        if stay && self.cursor_hold.unlock_after.take().is_some() {
             // the window goes: no frame to wait for, release it now
             self.unlock_cursor();
         }
-        let Some(back) = self.cursor_hold.give_back(focus_lost) else {
+        let Some(back) = self.cursor_hold.give_back(stay) else {
             return;
         };
         let Some(g) = &self.gfx else {

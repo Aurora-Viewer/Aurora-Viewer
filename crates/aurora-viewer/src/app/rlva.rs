@@ -1104,12 +1104,11 @@ impl App {
         }
         // RLVa remembers the ordinary preference, not the temporary photo lens.
         let ordinary_fov = self.settings.photo_fov_before.as_mut().unwrap_or(&mut self.settings.camera.fov);
-        let previous_fov = *ordinary_fov;
-        if self.world.rlva.track_fov_limits(ordinary_fov) && !self.demo {
-            self.settings.save();
-        }
-        if *ordinary_fov != previous_fov {
+        if self.world.rlva.track_fov_limits(ordinary_fov) {
             self.camera.clear_transient_mouselook_lens();
+            if !self.demo {
+                self.settings.save();
+            }
         }
     }
 
@@ -1261,9 +1260,6 @@ impl App {
                 }
                 continue;
             }
-            if self.world.rlva.camera_force(actor, &c) {
-                continue;
-            }
             match c.behaviour.as_str() {
                 "setcam_mode" => {
                     self.camera.read_rlva(&self.world.rlva);
@@ -1320,7 +1316,13 @@ impl App {
                     self.camera
                         .set_script_focus(camera, focus, object, &mut self.world.agent, &self.settings.camera);
                 }
-                _ => {}
+                _ => {
+                    // Set the lens once, not every frame: only the min/max
+                    // rules constrain subsequent user zoom (Firestorm).
+                    if self.world.rlva.camera_force(actor, &c) && c.behaviour == "setcam_fov" {
+                        self.camera.clear_transient_mouselook_lens();
+                    }
+                }
             }
         }
     }

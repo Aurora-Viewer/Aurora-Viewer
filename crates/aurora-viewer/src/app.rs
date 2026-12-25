@@ -2331,6 +2331,8 @@ fn restore_suppressed_sounds(
         suppressed.remove(&id);
         sounds.apply_object_sound(engine, id, o.sound);
     }
+}
+
 /// Whether a press on the world is the camera's Alt+click (LLToolCamera: lock
 /// the view on the clicked point): Alt, or the Controls window's "Object
 /// view", both outside mouselook. In first person the press is the pie's —
@@ -5961,18 +5963,15 @@ impl App {
             return;
         }
         self.camera.toggle_mouselook(&mut self.world.agent, &self.settings.camera);
-        let ml = self.camera.mouselook();
-        // A right-button gesture belongs to the view in which it began. Do not
-        // let its eventual release start an orbit or reopen a menu after mode switch.
-        self.right_gesture = RightGesture::default();
-        self.right_drag = false;
-        self.set_mouselook_grab(ml);
+        self.sync_pointer_mode();
+        self.set_mouselook_grab(self.camera.mouselook());
     }
 
     /// Mouse motion: mouselook, camera drags (steering, Alt), right drag orbit.
     /// `absolute`: from a device that gives a position (raw_mouse.rs), in
     /// screen pixels, not counts (camera::drag_width).
     fn camera_mouse_delta(&mut self, dx: f32, dy: f32, absolute: bool) {
+        self.sync_pointer_mode();
         if self.studio_transition.busy() {
             return;
         }
@@ -6026,7 +6025,7 @@ impl App {
             // the view stays — except a right drag, which turns the view in
             // the free pointer mode (the pointer has no capture). A right
             // click, no drag, opens the menu.
-            if self.alt_cursor.free() {
+            if self.free_mouselook_pointer() || self.alt_cursor.free() {
                 if self.right_drag && self.settings.camera.mouselook_free_cursor {
                     if self.right_gesture.motion(dx, dy, self.egui_ctx.pixels_per_point()) {
                         self.camera.look(dx, dy, s, &mut self.world.agent);
@@ -6551,7 +6550,12 @@ impl App {
     }
 
     fn start_world_mouse_walk(&mut self) {
-        // first person walks through the movement input (update_move_input)
+        // Either press can complete the chord, including a replayed pick.
+        // Consume the menu now even if both releases precede the next frame.
+        if self.free_mouse_walks() {
+            self.right_gesture.walked = true;
+            return;
+        }
         if !self.camera.mouselook()
             && self.world_mouse_walk_pending
             && self.left_down
@@ -6564,6 +6568,14 @@ impl App {
             }
             self.begin_mouse_steer();
         }
+    }
+
+    fn free_mouse_walks(&self) -> bool {
+        self.free_mouselook_zoom()
+            && self.settings.world_mouse_walk
+            && self.free_mouselook_walk_pending
+            && self.left_down
+            && self.right_drag
     }
 
     /// A walk input of `group` pressed or released: pressed twice quickly, it
@@ -10454,13 +10466,17 @@ impl App {
                 return false;
             }
             if self.settings.camera.mouselook_free_cursor {
-                // a normal right click: the menu opens on its release, and a
-                // drag moved nothing (camera_mouse_delta)
+                // A click opens the menu; a drag turns without taking the cursor.
                 return false;
             }
             if !self.alt {
                 let aspect = self.view_aspect();
-                self.camera.press_mouselook_zoom(&self.settings.camera, aspect);
+                let settings = self.world.rlva.camera_settings(&self.settings.camera, aspect);
+                self.camera.press_mouselook_zoom_with_limits(
+                    &settings,
+                    aspect,
+                    self.world.rlva.camera_fov_limits(aspect),
+                );
                 return true;
             }
             return !self.settings.camera.mouselook_alt_right_menu;
@@ -10501,13 +10517,14 @@ impl App {
             return;
         }
         let aspect = self.view_aspect();
-        if self.camera.scroll_mouselook_zoom(clicks, aspect) {
+        if self.camera.scroll_mouselook_zoom_with_limits(clicks, aspect, self.world.rlva.camera_fov_limits(aspect)) {
             return;
         }
         let was = self.camera.mouselook();
         self.camera
             .scroll(clicks, self.ctrl, self.shift, &mut self.world.agent, &mut self.settings.camera);
         if was != self.camera.mouselook() {
+            self.sync_pointer_mode();
             self.set_mouselook_grab(!was);
         }
     }
@@ -10525,7 +10542,7 @@ impl App {
     /// Mouselook): the Controls window's zoom then edits the viewing angle
     /// instead of the camera distance.
     pub(super) fn free_mouselook_zoom(&self) -> bool {
-        self.camera.mouselook() && self.settings.camera.mouselook_free_cursor && self.vr_camera.is_none()
+        self.free_mouselook_pointer() && self.vr_camera.is_none()
     }
 
     fn build_mouse_mods(&self) -> crate::build::Mods {
@@ -11224,7 +11241,7 @@ impl App {
         }
     }
 
-    fn update_move_input(&mut self, typing: bool, dt: f32) {
+    fn update_move_input(&mut self, typing: bool, dt: f32, window_aspect: f32) {
         // the free pointer's walk approval does not outlive mouselook or its setting
         if !self.camera.mouselook() || !self.settings.world_mouse_walk {
             self.free_mouselook_walk_pending = false;
@@ -11235,6 +11252,7 @@ impl App {
         }
         self.poll_joystick(dt);
         self.game_control_frame(dt);
+        self.sync_pointer_mode();
         // (the photo reel's quick view holds the keys like a popup)
         let web_or_popup = self.media.focus.is_some()
             || self.web_has_focus()
@@ -11581,21 +11599,15 @@ impl App {
                 self.camera.turn_view_by(yaw, pitch, &mut self.world.agent);
             }
             let delta = (rate[5] - rate[4]) * FREE_MOUSELOOK_ZOOM_RATE * dt;
-            if delta != 0.0 {
-                let aspect = self.view_aspect();
-                let normal = self.settings.camera.fov;
-                self.camera.nudge_free_lens(delta, normal, aspect);
+            if delta.is_finite() && delta != 0.0 {
+                // Read the visible angle before relinquishing a one-shot force.
+                let normal = self.world.rlva.camera_settings(&self.settings.camera, window_aspect).fov;
+                let limits = self.world.rlva.camera_fov_limits(window_aspect);
+                self.camera.nudge_free_lens_with_limits(delta, normal, window_aspect, limits);
+                self.world.rlva.user_chose_fov();
             }
-            // the third person's "both buttons walk forward": the press had
-            // to be the pie's for this walk (armed after the actions had
-            // their turn), and the right button's release opens no menu for it
-            if self.settings.world_mouse_walk
-                && self.free_mouselook_walk_pending
-                && self.left_down
-                && self.right_drag
-            {
+            if self.free_mouse_walks() {
                 self.input.forward = true;
-                self.right_gesture.walked = true;
             }
         } else {
             self.camera.clear_free_lens();
@@ -13453,7 +13465,7 @@ impl App {
         if self.vr_camera.is_some() && !self.world.agent.is_sitting() {
             self.world.agent.yaw = self.vr_rig_yaw;
         }
-        self.update_move_input(typing, dt);
+        self.update_move_input(typing, dt, window_aspect);
         self.game_control_cursor_visibility();
         self.hold_demo_sky_view();
         if self.vr_camera.is_some() {
@@ -13571,7 +13583,7 @@ impl App {
             let camera_settings = self.settings.camera.while_posing(self.ik_editor.posing());
             let frame = crate::camera::FrameInput {
                 dt,
-                aspect: self.camera_aspect(),
+                aspect: if self.free_mouselook_zoom() { window_aspect } else { self.camera_aspect() },
                 now: world_now(),
                 steering: self.mouse_mode == MouseMode::Steer,
                 build_mode: self.build.open,
@@ -16025,6 +16037,11 @@ impl App {
         // first key waits for the next pass
         crate::ui::inventory::keys_in_order(&ctx, Some(egui::ViewportId::ROOT), &mut self.inventory_keys_held, &mut raw.events);
         self.sound_cues.before(&ctx, &raw);
+        // A numeric scrub normally warps the system cursor back to the field.
+        // Free-pointer mouselook keeps egui's ordinary positional drag instead.
+        if self.free_mouselook_pointer() {
+            self.numeric_drag.cancel();
+        }
         self.options_ui
             .prepare_scale_input(&raw, ctx.pixels_per_point(), self.numeric_drag.active());
         self.numeric_drag.before(&mut raw, ctx.pixels_per_point());
@@ -16142,7 +16159,7 @@ impl App {
         if let Some(anchor) = self.numeric_drag.after(
             &ctx,
             &full.platform_output.events,
-            self.focused && !self.cursor_hold.held() && !self.exit_prompt.open,
+            self.focused && !self.cursor_hold.held() && !self.exit_prompt.open && !self.free_mouselook_pointer(),
         ) {
             let position = winit::dpi::PhysicalPosition::new(anchor.x * ctx.pixels_per_point(), anchor.y * ctx.pixels_per_point());
             if (self.cursor_pos.0 - position.x).abs() > 0.5 || (self.cursor_pos.1 - position.y).abs() > 0.5 {

@@ -82,21 +82,39 @@ pub struct MouselookZoom {
 }
 
 impl MouselookZoom {
+    /// Forget a hold when an accepted RLVa FOV force takes over the lens.
+    pub fn reset(&mut self) {
+        self.held = None;
+    }
+
     /// The button goes down: the remembered zoom takes over, or the normal
     /// angle stays as it is when the wheel never set one.
-    pub fn press(&mut self, remembered: Option<f32>, normal: f32, aspect: f32) {
-        let angle = remembered.map_or(normal, |a| a.clamp(min_view(aspect), max_view(aspect)));
+    #[cfg(test)]
+    fn press(&mut self, remembered: Option<f32>, normal: f32, aspect: f32) {
+        self.press_with_limits(remembered, normal, aspect, None);
+    }
+
+    pub fn press_with_limits(&mut self, remembered: Option<f32>, normal: f32, aspect: f32, limits: Option<(f32, f32)>) {
+        let (min, max) = super::lens_bounds(aspect, limits);
+        let angle = remembered.map_or(normal, |a| a.max(min).min(max));
         self.held = Some(Hold { angle, scrolled: false });
     }
 
     /// Wheel clicks while held (SL sign: positive is towards you, a wider
     /// angle). False when the button is not held: the wheel does its usual
     /// mouselook job.
-    pub fn scroll(&mut self, clicks: f32, aspect: f32) -> bool {
+    #[cfg(test)]
+    fn scroll(&mut self, clicks: f32, aspect: f32) -> bool {
+        self.scroll_with_limits(clicks, aspect, None)
+    }
+
+    pub fn scroll_with_limits(&mut self, clicks: f32, aspect: f32, limits: Option<(f32, f32)>) -> bool {
         let Some(hold) = &mut self.held else {
             return false;
         };
-        hold.angle = (hold.angle + clicks * STEP).clamp(min_view(aspect), max_view(aspect));
+        let (min, max) = super::lens_bounds(aspect, limits);
+        let shown = limits.map_or(hold.angle, |_| hold.angle.max(min).min(max));
+        hold.angle = (shown + clicks * STEP).max(min).min(max);
         hold.scrolled = true;
         true
     }
@@ -239,6 +257,19 @@ mod tests {
         // even in a narrow window, whose limits would move it
         z.press(None, 0.1, 0.5);
         assert_eq!(z.angle(), Some(0.1));
+    }
+
+    #[test]
+    fn right_button_zoom_respects_rlva_fov_limits() {
+        let mut zoom = MouselookZoom::default();
+        let low = 0.8;
+        let high = 1.0;
+        zoom.press_with_limits(Some(0.4), 0.6, WIDE, Some((low, high)));
+        assert_eq!(zoom.angle(), Some(low));
+        assert!(zoom.scroll_with_limits(-100.0, WIDE, Some((low, high))));
+        assert_eq!(zoom.angle(), Some(low));
+        assert!(zoom.scroll_with_limits(100.0, WIDE, Some((low, high))));
+        assert_eq!(zoom.angle(), Some(high));
     }
 
     #[test]
