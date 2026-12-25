@@ -518,12 +518,14 @@ family from the GPU row (`NVIDIA RTX 30`, `AMD RX 9000`, `AMD integrated`,
 `Intel Arc`, `Apple M2`, with ` laptop` for a laptop chip) and the system
 (Windows, macOS, Linux). A GPU loss adds the work the card had in hand
 (`hang`, `fault`, `at startup`, from the "GPU work at the loss" row) and,
-when the "GPU pass at the first loss" row names one, the render pass the
-card stopped in (`pass ray-traced`, or `between frames`). That row needs
-`AURORA_GPU_MARKERS=1`, off by default: a report without it, or whose row
-says why there is no pass, stays in the group without a pass, and a loss at
-startup never has one. After a recovery the pass is the session's first
-loss's, while the work can be a later one's. An unexpected shutdown adds how
+when the "GPU pass at the first loss" row names one, or else the "GPU pass
+at a later loss" row (a loss after a recovery, `loss 2: ` before the same
+text), the render pass the card stopped in (`pass ray-traced`, or `between
+frames`). The viewer writes such a row only when it was asked to record its
+passes: a report without one, or whose rows say why there is no pass, stays
+in the group without a pass, and a loss at startup never has one. After a
+recovery the pass and the work can be those of two different losses. An
+unexpected shutdown adds how
 it ended (system restarted, out-of-memory kill, viewer and watcher stopped
 together, ended from outside, or the exit code) and the window (never shown,
 not answering, answering). A `Freeze` or a `GPU not responding` whose "End
