@@ -3197,7 +3197,6 @@ ui-options-script-errors-to-channel = Bunları bir sohbet kanalında da söyle
 ui-options-script-errors-to-channel-hint = Her komut dosyası hatası, onu dinleyen bir komut dosyası için aşağıdaki kanalda da "Object: error" biçiminde söylenir. Saniyede en fazla birkaç tane.
 ui-options-script-errors-channel-hint = Negatifler dahil herhangi bir kanal. 0 genel sohbettir: yakınınızdaki herkes bunları duyar.
 ui-options-compact-automated-chat = Bir kişiden gelmeyen iletileri sıkıştır
-ui-options-compact-automated-chat-hint = Nesnelerin ve komut dosyalarının söyledikleri ile görüntüleyicinin bildirimleri, türlerinin simgesiyle küçük tek bir satır kaplar; yalnızca kişilerin iletileri tam boyutunu korur. Bunlar artık okunmamış sayılmaz ve sizi uyarmaz (anahtar sözcük sesi, yanıp sönme, sistem bildirimi): bunu yalnızca kişilerin iletileri yapar.
 ui-options-compact-im-system-lines = Sohbetlerin sistem satırlarını da sıkıştır
 ui-options-compact-im-system-lines-hint = Bir sohbette görüntüleyicinin satırları (başlayan veya biten bir arama, gönderilen bir otomatik yanıt) simgeleriyle aynı küçük satırı kaplar.
 ui-options-blocked-chat = Engellenen sakinlerin sohbeti
@@ -3646,16 +3645,7 @@ ui-options-toast-friends-seconds-hint = Legacy Viewer'ın bildirimlerinin, çevr
 ui-options-toast-friends-seconds-aurora = Legacy Viewer'ın bildirimleri için (Tercihler › Aurora › Bildirimler): Aurora'nın bildirim merkezi kendi zamanlamasını korur
 ui-options-toast-gap = Bildirimler arası boşluk
 ui-options-toast-gap-hint = Üst üste dizilen iki bildirim ve bildirim kartı arasındaki boşluk
-ui-options-friend-request-prompt = Ekranın ortasında arkadaşlık teklifleri
-ui-options-friend-request-prompt-hint = Bildirim yerine sakinin resmini içeren büyük bir kart; “Daha Sonra” teklifi zilin altında bırakır
-ui-friend-prompt-wants = arkadaşınız olmak istiyor
-ui-friend-prompt-note = Birbirinizin çevrimiçi durumunu görebileceksiniz.
 ui-friend-prompt-later = Daha Sonra
-ui-friend-prompt-later-hint = Teklifi zilin altında saklayın ve daha sonra yanıtlayın
-ui-friend-prompt-more = { $count ->
-    [one] Bir arkadaşlık teklifi daha bekliyor
-   *[other] { $count } arkadaşlık teklifi daha bekliyor
-    }
 ui-options-region-message-prompt = Ekranın ortasında bölge iletileri
 ui-options-region-message-prompt-hint = Bildirim yerine Tamam ile kapattığınız bir kart; ileti yine de yakındaki sohbete yazılır
 ui-region-message-prompt-sent = bölgeye bir ileti gönderdi
@@ -6406,7 +6396,6 @@ camera-preset-lens-tip = Odak uzaklığı, diyafram ve odak, pozlama, eğim
 camera-preset-looks = Filtreler
 camera-preset-looks-tip = Fotoğrafın filtreleri ve ayarları
 camera-preset-light = Işık
-camera-preset-light-tip = Seçtiğiniz ortam (gökyüzü, su, gün döngüsü, kişisel aydınlatma) ve günün saati
 camera-preset-save = Ön ayarı kaydet
 camera-preset-replace = Ön ayarın yerine yaz
 camera-preset-delete = Ön ayarı sil

@@ -3196,7 +3196,6 @@ ui-options-script-errors-to-channel = Dirli anche su un canale di chat
 ui-options-script-errors-to-channel-hint = Ogni errore di script viene detto anche sul canale qui sotto, nella forma “Oggetto: errore”, per uno script che lo ascolta. Al massimo alcuni al secondo.
 ui-options-script-errors-channel-hint = Qualsiasi canale, anche negativo. 0 è la chat pubblica: tutti quelli nelle vicinanze li sentono.
 ui-options-compact-automated-chat = Compatta i messaggi che non vengono da una persona
-ui-options-compact-automated-chat-hint = Ciò che dicono oggetti e script, e gli avvisi del viewer, occupano una piccola riga con un'icona del loro tipo; solo i messaggi delle persone mantengono la dimensione piena. Non contano più come non letti e non generano avvisi (suono delle parole chiave, lampeggio, notifica di sistema): lo fanno solo i messaggi delle persone.
 ui-options-compact-im-system-lines = Compatta anche le righe di sistema delle conversazioni
 ui-options-compact-im-system-lines-hint = Le righe del viewer in una conversazione (una chiamata iniziata o terminata, una risposta automatica inviata) occupano la stessa piccola riga, con la loro icona.
 ui-options-blocked-chat = Chat dei residenti bloccati
@@ -3645,16 +3644,7 @@ ui-options-toast-friends-seconds-hint = Per quanto tempo le notifiche del Legacy
 ui-options-toast-friends-seconds-aurora = Per le notifiche del Legacy Viewer (Preferenze › Aurora › Notifiche): il centro notifiche di Aurora mantiene i suoi tempi
 ui-options-toast-gap = Spazio tra le notifiche
 ui-options-toast-gap-hint = Lo spazio tra le notifiche e le schede di notifica quando sono impilate.
-ui-options-friend-request-prompt = Offerte di amicizia al centro dello schermo
-ui-options-friend-request-prompt-hint = Una grande scheda con l'immagine del residente al posto di una notifica; Più tardi lascia l'offerta sotto la campanella
-ui-friend-prompt-wants = vuole stringere amicizia
-ui-friend-prompt-note = Ciascuno potrà vedere lo stato online dell'altro.
 ui-friend-prompt-later = Più tardi
-ui-friend-prompt-later-hint = Tenere l'offerta sotto la campanella e rispondere più tardi
-ui-friend-prompt-more = { $count ->
-    [one] C'è un'altra offerta di amicizia in attesa
-   *[other] Ci sono altre { $count } offerte di amicizia in attesa
-    }
 ui-options-region-message-prompt = Messaggi della regione al centro dello schermo
 ui-options-region-message-prompt-hint = Una scheda da chiudere con OK al posto di una notifica; il messaggio viene comunque scritto nella chat locale
 ui-region-message-prompt-sent = ha inviato un messaggio alla regione
@@ -6397,7 +6387,6 @@ camera-preset-lens-tip = Lunghezza focale, apertura e fuoco, esposizione, inclin
 camera-preset-looks = Filtri
 camera-preset-looks-tip = I filtri della foto e le loro impostazioni
 camera-preset-light = Luce
-camera-preset-light-tip = L'ambiente scelto (cielo, acqua, ciclo giornata, illuminazione personale) e l'ora del giorno
 camera-preset-save = Salva il preset
 camera-preset-replace = Sostituisci il preset
 camera-preset-delete = Elimina il preset

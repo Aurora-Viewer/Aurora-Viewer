@@ -67,6 +67,9 @@ pub struct PhotoLight {
     /// The lights worn by avatars light the scene
     /// (LLPipeline::sRenderAttachedLights).
     pub attached_lights: bool,
+    /// The studio spots that ask for a shadow map: not a choice, the app
+    /// counts them each frame (`app::placed_lights`).
+    pub placed_spots: u8,
 }
 
 impl PhotoLight {
@@ -93,6 +96,7 @@ impl Default for PhotoLight {
             shadow_intensity: None,
             clouds_paused: false,
             attached_lights: true,
+            placed_spots: 0,
         }
     }
 }
@@ -139,6 +143,23 @@ pub fn drawn_shadows(settings: &crate::settings::Settings, light: &PhotoLight, o
     )
 }
 
+/// How many projector shadow maps the world is drawn with: Preferences'
+/// (none with the projectors' shadows off), or more while the photo mode's
+/// studio spots ask for more. Without sun shadows no map is drawn: the spots
+/// ask for none.
+pub fn projector_budget(settings: &crate::settings::Settings, light: &PhotoLight, open: bool) -> u8 {
+    let own = if settings.projector_shadows {
+        settings.projector_shadow_limit
+    } else {
+        0
+    };
+    if open && drawn_levels(settings, light, open).0 > 0 {
+        own.max(light.placed_spots)
+    } else {
+        own
+    }
+}
+
 /// Preferences' render settings with the photo's shadow quality and
 /// ambient occlusion over them. Every `apply_settings` goes through it: a
 /// change made elsewhere while the photo window is open (Preferences, a
@@ -149,6 +170,7 @@ pub fn render_settings(settings: &crate::settings::Settings, light: &PhotoLight,
     let mut out = settings.render_settings();
     out.shadow_resolution = crate::settings::Settings::shadow_params_of(shadow_quality).0;
     out.ssao = ssao;
+    out.projector_shadow_limit = projector_budget(settings, light, open);
     out.photo_paths = photo_paths(settings, light, open);
     out
 }
@@ -255,6 +277,31 @@ mod tests {
         assert_eq!(open.contact_shadows, settings.contact_shadows, "kept: drawn only with the shadows");
         let closed = render_settings(&settings, &light, false);
         assert_eq!(closed, settings.render_settings());
+    }
+
+    #[test]
+    fn the_studio_spots_get_their_shadow_maps() {
+        let budget = |on: bool, limit: u8, spots: u8, quality: u8, open: bool| {
+            let settings = crate::settings::Settings {
+                projector_shadows: on,
+                projector_shadow_limit: limit,
+                shadow_quality: quality,
+                ..Default::default()
+            };
+            let light = PhotoLight {
+                placed_spots: spots,
+                ..Default::default()
+            };
+            let given = render_settings(&settings, &light, open).projector_shadow_limit;
+            assert_eq!(given, projector_budget(&settings, &light, open));
+            given
+        };
+        assert_eq!(budget(true, 2, 0, 3, true), 2, "none: the user's");
+        assert_eq!(budget(true, 2, 1, 3, true), 2, "the user's has room for it");
+        assert_eq!(budget(true, 2, 4, 3, true), 4);
+        assert_eq!(budget(false, 8, 1, 3, true), 1, "the projectors' shadows off: theirs alone");
+        assert_eq!(budget(false, 8, 1, 0, true), 0, "no shadows, no map");
+        assert_eq!(budget(true, 2, 4, 3, false), 2, "the window closed");
     }
 
     /// A level of Preferences with no photo quality on.

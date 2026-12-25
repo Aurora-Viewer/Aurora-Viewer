@@ -3253,7 +3253,6 @@ ui-options-script-errors-to-channel = Wypowiadaj je też na kanale czatu
 ui-options-script-errors-to-channel-hint = Każdy błąd skryptu jest też wypowiadany na kanale poniżej, jako „Obiekt: błąd”, dla skryptu, który go nasłuchuje. Najwyżej kilka na sekundę.
 ui-options-script-errors-channel-hint = Dowolny kanał, także ujemny. 0 to czat publiczny: słyszą je wszyscy w pobliżu.
 ui-options-compact-automated-chat = Kompaktowe wiadomości, które nie pochodzą od osób
-ui-options-compact-automated-chat-hint = To, co mówią obiekty i skrypty, oraz powiadomienia przeglądarki zajmują jeden mały wiersz z ikoną swojego rodzaju; tylko wiadomości od osób zachowują pełny rozmiar. Nie liczą się już jako nieprzeczytane i nie wywołują alertów (dźwięk słowa kluczowego, mignięcie, powiadomienie systemowe): robią to tylko wiadomości od osób.
 ui-options-compact-im-system-lines = Kompaktuj też systemowe wiersze rozmów
 ui-options-compact-im-system-lines-hint = Wiersze przeglądarki w rozmowie (rozpoczęte lub zakończone połączenie, wysłana automatyczna odpowiedź) zajmują ten sam mały wiersz, ze swoją ikoną.
 ui-options-blocked-chat = Czat zablokowanych rezydentów
@@ -3708,18 +3707,7 @@ ui-options-toast-friends-seconds-hint = Jak długo tosty Legacy Viewer pokazują
 ui-options-toast-friends-seconds-aurora = Dla tostów Legacy Viewer (Ustawienia › Aurora › Powiadomienia): centrum powiadomień Aurora ma własny czas
 ui-options-toast-gap = Odstęp między tostami
 ui-options-toast-gap-hint = Odstęp między dwoma ułożonymi w stos tostami i kartami powiadomień
-ui-options-friend-request-prompt = Propozycje znajomości na środku ekranu
-ui-options-friend-request-prompt-hint = Duża karta ze zdjęciem rezydenta zamiast tostu; Później zostawia propozycję pod dzwonkiem
-ui-friend-prompt-wants = proponuje znajomość
-ui-friend-prompt-note = Obie strony będą widzieć nawzajem swój status online.
 ui-friend-prompt-later = Później
-ui-friend-prompt-later-hint = Zostawia propozycję pod dzwonkiem, aby odpowiedzieć później
-ui-friend-prompt-more = { $count ->
-    [one] Czeka jeszcze jedna propozycja znajomości
-    [few] Czekają jeszcze { $count } propozycje znajomości
-    [many] Czeka jeszcze { $count } propozycji znajomości
-   *[other] Czeka jeszcze { $count } propozycji znajomości
-    }
 ui-options-region-message-prompt = Wiadomości regionu na środku ekranu
 ui-options-region-message-prompt-hint = Karta zamykana przyciskiem OK zamiast tostu; wiadomość nadal trafia do czatu w pobliżu
 ui-region-message-prompt-sent = przesyła wiadomość do regionu
@@ -6513,7 +6501,6 @@ camera-preset-lens-tip = Ogniskowa, przysłona i ostrość, ekspozycja, przechyl
 camera-preset-looks = Filtry
 camera-preset-looks-tip = Filtry zdjęcia i ich ustawienia
 camera-preset-light = Światło
-camera-preset-light-tip = Wybrane otoczenie (niebo, woda, cykl dnia, oświetlenie osobiste) i pora dnia
 camera-preset-save = Zapisz profil
 camera-preset-replace = Zastąp profil
 camera-preset-delete = Usuń profil
