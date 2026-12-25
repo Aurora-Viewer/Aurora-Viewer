@@ -23,7 +23,7 @@
 //!   request, 2026-12-24).
 
 use crate::ui::worldmap::globe::{GRID_CENTER, from_local, to_local};
-use glam::{DMat2, DVec2, DVec3};
+use glam::{DMat2, DMat3, DVec2, DVec3};
 
 /// Grid squares per side drawn on the globe.
 pub const GRID: u32 = 2048;
@@ -103,9 +103,15 @@ impl Spread {
     /// magnified into the world map globe's cap, then laid on the ball by
     /// that globe's own projection.
     pub fn lat_lon(&self, gx: f64, gy: f64) -> (f64, f64) {
-        let offset = self.offset(DVec2::new(gx, gy)).clamp_length_max(FARTHEST * REGIONS_PER_DEGREE);
-        let p = to_local(GRID_CENTER, GRID_CENTER + offset);
+        let p = self.on_ball(DVec2::new(gx, gy));
         (p.y.clamp(-1.0, 1.0).asin().to_degrees(), p.x.atan2(p.z).to_degrees())
+    }
+
+    /// The same as a direction from the ball's middle: x east, y north, z
+    /// towards latitude and longitude 0.
+    fn on_ball(&self, g: DVec2) -> DVec3 {
+        let offset = self.offset(g).clamp_length_max(FARTHEST * REGIONS_PER_DEGREE);
+        to_local(GRID_CENTER, GRID_CENTER + offset)
     }
 
     /// Whether `g` lies on the spread part.
@@ -132,6 +138,12 @@ impl Spread {
     /// The degrees of arc one grid square takes across, at the middle.
     pub fn degrees_per_square(&self) -> f64 {
         self.chart().1.x / REGIONS_PER_DEGREE
+    }
+
+    /// The angle (radians) a grid square takes at the middle in its longer
+    /// direction; nowhere on the ball does it take more.
+    pub fn longest_angle(&self) -> f64 {
+        (self.chart().1.max_element() / REGIONS_PER_DEGREE).to_radians()
     }
 
     /// The angle (radians) a grid square takes at the middle, the same
@@ -197,36 +209,21 @@ fn wrap180(deg: f64) -> f64 {
     (deg + 540.0).rem_euclid(360.0) - 180.0
 }
 
-/// Where a point of the globe lands on screen.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Projected {
-    /// From the centre, in units of the radius, y down.
-    pub x: f64,
-    pub y: f64,
-    /// Towards the viewer: 1 in the middle, 0 at the rim, below 0 behind.
-    pub z: f64,
-}
-
 /// The globe's radius at zoom 1 in a view of `side` pixels.
 pub fn globe_radius(side: f32) -> f32 {
     side * 0.43
 }
 
 impl View {
-    /// Orthographic projection of a latitude and longitude.
-    pub fn project(&self, lat: f64, lon: f64) -> Projected {
-        let rad = std::f64::consts::PI / 180.0;
-        let (t, p, l) = (self.tilt * rad, lat * rad, (lon - self.lon0) * rad);
-        let (ct, st) = (t.cos(), t.sin());
-        let (cp, sp, cl) = (p.cos(), p.sin(), l.cos());
-        let x = cp * l.sin();
-        let y = ct * sp - st * cp * cl;
-        let z = st * sp + ct * cp * cl;
-        Projected { x, y: -y, z }
+    /// Turns a direction from the ball's middle (`Spread::on_ball`) as the
+    /// globe is: x to the right, y up, z towards the viewer. Seen from afar
+    /// (an orthographic view), x and y are where it is on the globe.
+    fn turned(&self) -> DMat3 {
+        DMat3::from_rotation_x(self.tilt.to_radians()) * DMat3::from_rotation_y(-self.lon0.to_radians())
     }
 
     /// The latitude and longitude under a point of the globe (from its
-    /// centre, in units of the radius, y down: the inverse of `project`);
+    /// centre, in units of the radius, y down: the inverse of `turned`);
     /// none off the globe.
     fn unproject(&self, x: f64, y: f64) -> Option<(f64, f64)> {
         let z = 1.0 - x * x - y * y;
@@ -501,6 +498,8 @@ pub struct Lens {
     pub flat: f64,
     /// The grid position in the middle.
     pub middle: DVec2,
+    /// `View::turned`.
+    turned: DMat3,
 }
 
 impl Lens {
@@ -515,6 +514,7 @@ impl Lens {
             light: window.stage(view.zoom, LIGHT),
             flat: window.stage(view.zoom, FLAT),
             middle: DVec2::new(gx, gy),
+            turned: view.turned(),
         }
     }
 
@@ -527,9 +527,8 @@ impl Lens {
         if self.flat >= 1.0 {
             return (flat, 1.0);
         }
-        let (lat, lon) = self.spread.lat_lon(g.x, g.y);
-        let q = self.view.project(lat, lon);
-        let globe = DVec2::new(q.x, q.y) * self.radius;
+        let q = self.turned * self.spread.on_ball(g);
+        let globe = DVec2::new(q.x, -q.y) * self.radius;
         let facing = if q.z > 0.0 { q.z + (1.0 - q.z) * self.flat } else { q.z };
         (globe.lerp(flat, self.flat), facing)
     }
@@ -997,12 +996,14 @@ mod tests {
             tilt: 0.0,
             ..View::default()
         };
-        let front = v.project(0.0, 0.0);
-        assert!((front.x).abs() < 1e-9 && (front.y).abs() < 1e-9 && (front.z - 1.0).abs() < 1e-9);
-        assert!(v.project(0.0, 180.0).z < 0.0);
+        let lens = Lens::new(v, wide(), WINDOW);
+        let seen = |lat: f64, lon: f64| lens.at(lens.spread.grid_of(lat, lon).into());
+        let (at, facing) = seen(0.0, 0.0);
+        assert!(at.length() < 1e-9 && (facing - 1.0).abs() < 1e-9);
+        assert!(seen(0.0, 140.0).1 < 0.0);
         // east is to the right, north is up (y down on screen)
-        assert!(v.project(0.0, 30.0).x > 0.0);
-        assert!(v.project(30.0, 0.0).y < 0.0);
+        assert!((seen(0.0, 30.0).0 - DVec2::new(127.5, 0.0)).length() < 1e-9);
+        assert!((seen(30.0, 0.0).0 - DVec2::new(0.0, -127.5)).length() < 1e-9);
     }
 
     #[test]

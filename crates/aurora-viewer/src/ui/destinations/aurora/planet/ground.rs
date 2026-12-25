@@ -20,6 +20,7 @@ use crate::ui::worldmap::{OCEAN, TILE_FADE, fade_in};
 use egui::{Color32, Mesh, Pos2, Rect, TextureHandle, pos2};
 use glam::DVec2;
 use std::collections::HashMap;
+use std::f64::consts::FRAC_1_SQRT_2;
 use std::time::Duration;
 
 /// A tile of the world map: its level, and its south-west corner in regions.
@@ -29,6 +30,9 @@ pub type Tile = (u32, u32, u32);
 /// degrees of arc, at most `CUTS` a side.
 const CUT: f64 = 2.5;
 const CUTS: usize = 16;
+/// The part of the grid looked through for the tiles that fit the zoom is at
+/// most this many times what the flat map shows (`fitting_level`).
+const MOST: f64 = 4.0;
 
 #[derive(Default)]
 pub struct Ground {
@@ -64,7 +68,7 @@ impl Patch {
         let cuts = if lens.flat >= 1.0 {
             1
         } else {
-            ((span * lens.spread.degrees_per_square() / CUT).ceil() as usize).clamp(1, CUTS)
+            ((span * lens.spread.longest_angle().to_degrees() / CUT).ceil() as usize).clamp(1, CUTS)
         };
         let step = span / cuts as f64;
         let points = (0..=cuts)
@@ -116,13 +120,16 @@ impl Patch {
 /// grid it may show (`in_view`).
 fn patches(lens: &Lens, c: Pos2, rect: Rect, (lo, hi): (DVec2, DVec2), level: u32) -> Vec<Patch> {
     let span = span(level);
+    // no point of a tile is further from its middle than this, neither in
+    // the window nor towards the viewer
+    let most = span as f64 * FRAC_1_SQRT_2 * lens.spread.longest_angle() * lens.radius;
+    let near = rect.expand(most as f32);
     let along = |lo: f64, hi: f64| (lo as u32 / span * span..(hi.ceil() as u32).min(GRID)).step_by(span as usize);
     let mut out = Vec::new();
     for y in along(lo.y, hi.y) {
         for x in along(lo.x, hi.x) {
-            // well behind the globe's rim (as on the world map's)
-            let middle = DVec2::new(x as f64, y as f64) + span as f64 * 0.5;
-            if lens.at(middle).1 < -0.3 {
+            let (at, facing) = lens.at(DVec2::new(x as f64, y as f64) + span as f64 * 0.5);
+            if facing * lens.radius <= -most || !near.contains(pos2(c.x + at.x as f32, c.y + at.y as f32)) {
                 continue;
             }
             let patch = Patch::new(lens, c, (level, x, y));
@@ -135,23 +142,36 @@ fn patches(lens: &Lens, c: Pos2, rect: Rect, (lo, hi): (DVec2, DVec2), level: u3
 }
 
 /// The part of the grid (south-west and north-east corners) that `rect` may
-/// show: the whole grid while the globe does not fill it.
+/// show: the whole grid while the globe may not fill it.
 fn in_view(lens: &Lens, rect: Rect, c: Pos2) -> (DVec2, DVec2) {
-    const SIDE: usize = 4;
+    const SIDE: usize = 8;
     let whole = (DVec2::ZERO, DVec2::splat(GRID as f64));
+    if lens.light < 1.0 {
+        return whole;
+    }
     let (mut lo, mut hi) = (DVec2::MAX, DVec2::MIN);
     for j in 0..=SIDE {
         for i in 0..=SIDE {
             let at = rect.lerp_inside(egui::vec2(i as f32, j as f32) / SIDE as f32) - c;
-            let Some(g) = lens.grid_at(DVec2::new(at.x as f64, at.y as f64)) else {
-                return whole;
-            };
-            (lo, hi) = (lo.min(g), hi.max(g));
+            // none at the edge, over the globe's far side: nothing is there
+            if let Some(g) = lens.grid_at(DVec2::new(at.x as f64, at.y as f64)) {
+                (lo, hi) = (lo.min(g), hi.max(g));
+            }
         }
     }
     // the globe bends what is between the points looked at
     let more = (hi - lo) * 0.1 * (1.0 - lens.flat);
     ((lo - more).max(whole.0), (hi + more).min(whole.1))
+}
+
+/// The level that fits the zoom; a coarser one where the part of the grid in
+/// view (`in_view`) is many times what the flat map shows. While it flattens
+/// over the globe's far side, the rest of the grid lies close together there.
+fn fitting_level(lens: &Lens, rect: Rect, (lo, hi): (DVec2, DVec2)) -> u32 {
+    let part = hi - lo;
+    // laid flat at this scale, the part takes `MOST` windows
+    let scale = (MOST * rect.area() as f64 / (part.x * part.y)).sqrt();
+    scale_to_level(lens.scale.min(scale) as f32)
 }
 
 impl Ground {
@@ -174,14 +194,10 @@ impl Ground {
         } else {
             painter.circle_filled(c, lens.radius as f32, sea);
         }
+        let seen = in_view(lens, rect, c);
         // one level while they come out: two see-through ones over each
         // other would show where the finer ones are
-        self.finest = if light < 1.0 {
-            MAP_LEVELS
-        } else {
-            scale_to_level(lens.scale as f32)
-        };
-        let seen = in_view(lens, rect, c);
+        self.finest = if light < 1.0 { MAP_LEVELS } else { fitting_level(lens, rect, seen) };
         let layer = |level| patches(lens, c, rect, seen, level);
         let fade = if still { 0.0 } else { TILE_FADE };
         let shown = |tile: &Tile| match self.given.get(tile)? {
@@ -286,6 +302,44 @@ mod tests {
             if lens.flat >= 1.0 {
                 let most = |side: f32| (side as f64 / lens.scale / span as f64).ceil() as usize + 1;
                 assert!(listed.len() <= most(RECT.width()) * most(RECT.height()), "zoom {zoom}");
+            }
+        }
+    }
+
+    /// The grid of a few regions, large on the globe, while its map flattens:
+    /// no tile in view is left out where they are, and turned to the far
+    /// side, where the rest of the grid lies close together, no frame looks
+    /// through all of it.
+    #[test]
+    fn a_small_grid_takes_no_more_tiles_than_a_large_one() {
+        let spread = Spread::around([(1000.0, 1000.0)]);
+        for step in 0..=20 {
+            let zoom = 4.3 * 1.03f64.powi(step);
+            for (lon0, tilt) in [(0.0, 0.0), (60.0, -25.0), (0.0, 65.0), (-170.0, 40.0), (120.0, -70.0)] {
+                let view = View {
+                    lon0,
+                    tilt,
+                    zoom,
+                    ..View::default()
+                };
+                let lens = Lens::new(view, spread, WINDOW);
+                assert!(lens.light >= 1.0, "zoom {zoom}");
+                let part = in_view(&lens, RECT, MIDDLE);
+                let level = fitting_level(&lens, RECT, part);
+                let across = (part.1 - part.0) / span(level) as f64;
+                assert!(across.x * across.y <= 256.0, "{across} at {view:?}");
+                let listed = patches(&lens, MIDDLE, RECT, part, level);
+                assert!(!listed.is_empty() && listed.len() < 180, "{} at {view:?}", listed.len());
+                if lon0.abs() > 60.0 || tilt.abs() > 25.0 {
+                    continue;
+                }
+                assert_eq!(level, scale_to_level(lens.scale as f32), "{view:?}");
+                for (i, j) in (0..=20).flat_map(|i| (0..=20).map(move |j| (i, j))) {
+                    let at = RECT.lerp_inside(vec2(i as f32, j as f32) / 20.0) - MIDDLE;
+                    let g = lens.grid_at(DVec2::new(at.x as f64, at.y as f64)).expect("in front");
+                    let (x, y) = (g.x as u32 / span(level) * span(level), g.y as u32 / span(level) * span(level));
+                    assert!(listed.iter().any(|patch| patch.tile == (level, x, y)), "{g} at {view:?}");
+                }
             }
         }
     }
