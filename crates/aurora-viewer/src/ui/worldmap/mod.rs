@@ -163,6 +163,9 @@ pub struct WorldMapUi {
     /// AURORA_DEMO_MAP=grid-coords: the grid coordinates drawn without
     /// touching the setting.
     pub demo_grid_coords: bool,
+    /// AURORA_DEMO_MAP=legend-folded: the side panel's legend folded at
+    /// first, under an id of its own (the saved layout keeps the user's).
+    pub demo_legend_folded: bool,
     /// AURORA_DEMO_MAP=scale:<pixels per region>: the map's zoom for this
     /// launch, never written to the setting (`maps.world_scale`).
     pub demo_scale: Option<f32>,
@@ -226,6 +229,7 @@ impl Default for WorldMapUi {
             demo_style: None,
             demo_keep_place: false,
             demo_grid_coords: false,
+            demo_legend_folded: false,
             demo_scale: None,
             history_zone: crate::settings::HistoryZone::default(),
             second_life: true,
@@ -570,18 +574,19 @@ impl WorldMapUi {
                         ui.set_width(SIDE_W);
                         ui.set_max_width(SIDE_W);
                         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                        let footer_height = side_footer_height(ui.ctx());
-                        let scroll_height = (avail.y - footer_height - ui.spacing().item_spacing.y).max(0.0);
+                        let gap = ui.spacing().item_spacing.y;
+                        let scroll_height = (avail.y - side_fixed_height(ui.ctx()) - gap).max(0.0);
+                        let buttons = ui.vertical(|ui| self.side_buttons(ui, p, world, &mut actions));
                         crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt("worldmap-side")
                             .auto_shrink([false, false])
                             .max_height(scroll_height)
                             .show(ui, |ui| {
-                                self.side_panel(ui, p, world, cam, opts, &mut actions);
+                                self.side_panel(ui, p, world, cam, opts);
                             });
                         let footer = ui.vertical(|ui| self.position_panel(ui, p, world, cam, &mut actions));
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(side_footer_id(), footer.response.rect.height()));
+                        let fixed = buttons.response.rect.height() + gap + footer.response.rect.height();
+                        ui.ctx().data_mut(|d| d.insert_temp(side_fixed_id(), fixed));
                     });
                 });
             });
@@ -1308,41 +1313,9 @@ impl WorldMapUi {
         }
     }
 
-    fn side_panel(
-        &mut self,
-        ui: &mut egui::Ui,
-        p: &Palette,
-        world: &mut World,
-        cam: &MapCamera,
-        opts: &mut MapSettings,
-        actions: &mut Vec<WorldMapAction>,
-    ) {
-        let heading = |ui: &mut egui::Ui, t: &str| {
-            ui.add_space(4.0);
-            ui.label(RichText::new(t).size(12.0).strong().color(p.violet_light));
-            widgets::divider(ui, p);
-        };
+    /// The side panel's legend: the layers and the map's two teleport options.
+    fn legend(&self, ui: &mut egui::Ui, p: &Palette, opts: &mut MapSettings) {
         let level = scale_to_level(256.0 * self.zoom.exp2());
-        heading(ui, aurora_i18n::tr!("ui-worldmap-legend"));
-        ui.horizontal(|ui| {
-            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-me"))
-                .on_hover_text(aurora_i18n::tr!("ui-worldmap-center-map-on-my-position"))
-                .clicked()
-            {
-                self.center_on_me(world);
-            }
-            // LLFloaterWorldMap's Go Home button: greyed under RLVa @tplm + @tploc
-            let home = ui
-                .add_enabled_ui(world.rlva_home_button_enabled(), |ui| {
-                    widgets::flat_button(ui, p, aurora_i18n::tr!("common-home"))
-                        .on_hover_text(aurora_i18n::tr!("common-go-home"))
-                        .clicked()
-                })
-                .inner;
-            if home {
-                actions.push(WorldMapAction::TeleportHome);
-            }
-        });
         ui.add_enabled_ui(level <= DRAW_SIMINFO_THRESHOLD, |ui| {
             legend_check(
                 ui,
@@ -1468,7 +1441,38 @@ impl WorldMapUi {
             &mut opts.world_double_click_tp,
             aurora_i18n::tr!("ui-worldmap-double-click-teleport"),
         );
+    }
 
+    /// Me and Home, above the side panel's scrolled list: always in view.
+    fn side_buttons(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World, actions: &mut Vec<WorldMapAction>) {
+        ui.horizontal(|ui| {
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-me"))
+                .on_hover_text(aurora_i18n::tr!("ui-worldmap-center-map-on-my-position"))
+                .clicked()
+            {
+                self.center_on_me(world);
+            }
+            // LLFloaterWorldMap's Go Home button: greyed under RLVa @tplm + @tploc
+            let home = ui
+                .add_enabled_ui(world.rlva_home_button_enabled(), |ui| {
+                    widgets::flat_button(ui, p, aurora_i18n::tr!("common-home"))
+                        .on_hover_text(aurora_i18n::tr!("common-go-home"))
+                        .clicked()
+                })
+                .inner;
+            if home {
+                actions.push(WorldMapAction::TeleportHome);
+            }
+        });
+    }
+
+    fn side_panel(&mut self, ui: &mut egui::Ui, p: &Palette, world: &mut World, cam: &MapCamera, opts: &mut MapSettings) {
+        let title = |t: &str| RichText::new(t).size(12.0).strong().color(p.violet_light);
+        let heading = |ui: &mut egui::Ui, t: &str| {
+            ui.add_space(4.0);
+            ui.label(title(t));
+            widgets::divider(ui, p);
+        };
         heading(ui, aurora_i18n::tr!("ui-worldmap-find-on-map"));
         self.friend_picker(ui, p, world);
         ui.add_space(4.0);
@@ -1521,9 +1525,10 @@ impl WorldMapUi {
             // Firestorm's panel is tall enough to show its location field
             // under the landmarks; ours scrolls above the Position footer,
             // and in a short window the field that takes the keyboard sat
-            // below the fold, unseen (#5823): bring it into view with it.
+            // below the fold, unseen (#5823): bring it into view with it, no
+            // further, so that the lists above it stay in view if they fit.
             if focus_now {
-                r.scroll_to_me(Some(egui::Align::Center));
+                r.scroll_to_me(None);
             }
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 go = true;
@@ -1601,6 +1606,17 @@ impl WorldMapUi {
             self.target_zoom = z;
             self.zoom_pivot = None;
         }
+
+        ui.add_space(4.0);
+        // last, where the reference viewers have it first: set once and left
+        // alone, it no longer pushes the search down. It folds away, open at
+        // first: they fold their map's whole side panel, never the legend
+        // alone
+        let legend = title(aurora_i18n::tr!("ui-worldmap-legend"));
+        let folded = self.demo_legend_folded;
+        widgets::collapsing_flush(ui, p, ("worldmap-legend", folded), legend, !folded, |ui| {
+            self.legend(ui, p, opts);
+        });
     }
 
     /// The "friend combo" (LLFloaterWorldMap::onAvatarComboCommit): picking
@@ -2376,13 +2392,14 @@ fn side_search_id() -> egui::Id {
     egui::Id::unique("worldmap-side-search")
 }
 
-/// Where the side column's position footer keeps its measured height.
-fn side_footer_id() -> egui::Id {
-    egui::Id::unique("worldmap-position-height")
+/// Where the side column keeps the measured height of what it does not
+/// scroll.
+fn side_fixed_id() -> egui::Id {
+    egui::Id::unique("worldmap-side-fixed-height")
 }
 
-/// The position footer's height until it has been measured once.
-const SIDE_FOOTER_GUESS: f32 = 180.0;
+/// That height until it has been measured once.
+const SIDE_FIXED_GUESS: f32 = 210.0;
 
 /// A row of the side column that wraps within `width`, as
 /// `horizontal_wrapped` would within the column. egui widens a layout's
@@ -2428,9 +2445,10 @@ fn column_widget(ui: &mut egui::Ui, id: egui::Id, add: impl FnOnce(&mut egui::Ui
     })
 }
 
-/// The position footer's height as last measured.
-fn side_footer_height(ctx: &egui::Context) -> f32 {
-    ctx.data(|d| d.get_temp::<f32>(side_footer_id())).unwrap_or(SIDE_FOOTER_GUESS)
+/// The height of what the column does not scroll, as last measured: the Me
+/// and Home row over its list, the position footer under it.
+fn side_fixed_height(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp::<f32>(side_fixed_id())).unwrap_or(SIDE_FIXED_GUESS)
 }
 
 /// The side panel layout's smallest window: the map's floor beside the
@@ -2443,14 +2461,14 @@ fn side_footer_height(ctx: &egui::Context) -> f32 {
 fn side_panel_min_size(ctx: &egui::Context) -> Vec2 {
     let style = ctx.global_style();
     let spacing = &style.spacing;
-    let footer = side_footer_height(ctx);
+    let fixed = side_fixed_height(ctx);
     let chrome = widgets::floater_chrome(ctx);
     // a few rows of the column's scrolled list (search, landmarks, layers)
-    // stay reachable above the footer
+    // stay reachable between the Me and Home row and the footer
     let list = 3.0 * (spacing.interact_size.y + spacing.item_spacing.y);
     vec2(
         SIDE_MAP_MIN.0 + spacing.item_spacing.x + SIDE_W + chrome.x,
-        (list + spacing.item_spacing.y + footer + chrome.y)
+        (list + spacing.item_spacing.y + fixed + chrome.y)
             .max(SIDE_MAP_MIN.1 + chrome.y)
             .max(386.0),
     )
@@ -2746,8 +2764,10 @@ mod size_tests {
         let [zoe, anna, ..] = befriend(&mut map.world);
         let shared = [(anna, "Anna Shares".to_owned()), (zoe, "Zoe Shares".to_owned())];
         assert_eq!(mappable_friends(&map.world), shared);
+        map.world.agent_id = Uuid::from_u128(9);
         map.world.rlva_configure(true);
         map.world.rlva_console_input("@shownames=n");
+        map.world.refresh_rlva_privacy();
         assert!(!map.world.rlva_can_name(anna));
         assert_eq!(mappable_friends(&map.world), shared);
     }
@@ -2788,7 +2808,9 @@ mod size_tests {
     #[test]
     fn the_side_panel_switches_grid_coordinates_and_double_click_teleport() {
         let library = Arc::new(AvatarLibrary::load());
-        let mut side = SidePanel::new(&library, 1.0, 1.0, vec2(1040.0, 1000.0));
+        let mut side = SidePanel::new(&library, 1.0, 1.0, vec2(1040.0, 1300.0));
+        // tall enough for the whole panel: the legend is its last section
+        side.frames.screen_size = vec2(1280.0, 1400.0);
         side.settle();
         assert!(!side.map.opts.world_grid_coords && side.map.opts.world_double_click_tp);
         // a legend row: its box is left of its icon and its label
@@ -2798,6 +2820,72 @@ mod size_tests {
         assert!(side.map.opts.world_grid_coords);
         side.click_text(aurora_i18n::tr!("ui-worldmap-double-click-teleport"));
         assert!(!side.map.opts.world_double_click_tp);
+    }
+
+    /// The legend is the last section of the side panel. It folds under its
+    /// title and opens again, and what is above it does not move.
+    #[test]
+    fn the_side_panel_folds_its_legend() {
+        let library = Arc::new(AvatarLibrary::load());
+        let mut side = SidePanel::new(&library, 1.0, 1.0, vec2(1040.0, 1300.0));
+        // tall enough for the whole panel
+        side.frames.screen_size = vec2(1280.0, 1400.0);
+        side.settle();
+        let legend = aurora_i18n::tr!("ui-worldmap-legend");
+        let row = aurora_i18n::tr!("ui-worldmap-grid-coordinates");
+        let above = [
+            aurora_i18n::tr!("common-me"),
+            aurora_i18n::tr!("common-home"),
+            aurora_i18n::tr!("ui-worldmap-online-friends"),
+            aurora_i18n::tr!("ui-worldmap-search"),
+            aurora_i18n::tr!("common-zoom"),
+            legend,
+        ];
+        let shown = above.map(|t| side.text_rect(t));
+        for (i, pair) in shown.windows(2).enumerate().skip(1) {
+            assert!(pair[0].bottom() <= pair[1].top(), "{:?} above {:?}", above[i], above[i + 1]);
+        }
+        // the rows keep the column's whole width: no indent under the title
+        let double_click = side.text_rect(aurora_i18n::tr!("ui-worldmap-double-click-teleport"));
+        assert!(double_click.left() < shown[0].left() + 24.0, "{double_click:?} under {shown:?}");
+        for rows in [0, 1] {
+            side.click_text(legend);
+            // the fold is animated: 60 frames see its end
+            for _ in 0..6 {
+                side.settle();
+            }
+            assert_eq!(side.text_rects(row).len(), rows);
+            assert_eq!(above.map(|t| side.text_rect(t)), shown, "nothing above the rows moves");
+        }
+    }
+
+    /// Me and Home stay in view in a short window whose list is scrolled
+    /// down to the legend.
+    #[test]
+    fn the_side_panel_keeps_me_and_home_in_view() {
+        let library = Arc::new(AvatarLibrary::load());
+        let mut side = SidePanel::new(&library, 1.0, 1.0, vec2(700.0, 480.0));
+        side.settle();
+        let buttons = [aurora_i18n::tr!("common-me"), aurora_i18n::tr!("common-home")];
+        let shown = buttons.map(|b| side.text_rect(b));
+        let find = aurora_i18n::tr!("ui-worldmap-find-on-map");
+        let over = side.text_rect(find).center();
+        assert!(shown[0].bottom() <= over.y, "{shown:?} above {find:?}");
+        for _ in 0..10 {
+            side.frame(vec![
+                egui::Event::PointerMoved(over),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -200.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Default::default(),
+                },
+            ]);
+            side.settle();
+        }
+        assert_eq!(side.text_rects(aurora_i18n::tr!("ui-worldmap-double-click-teleport")).len(), 1);
+        assert_eq!(buttons.map(|b| side.text_rect(b)), shown);
     }
 
     /// The side panel layout made as small as it goes: the position footer's
@@ -2813,6 +2901,8 @@ mod size_tests {
             aurora_i18n::tr!("common-copy-slurl"),
             aurora_i18n::tr!("common-teleport-3"),
             aurora_i18n::tr!("ui-worldmap-show-selection"),
+            aurora_i18n::tr!("common-me"),
+            aurora_i18n::tr!("common-home"),
         ];
         for (zoom, text) in [(1.0f32, 1.0f32), (1.25, 1.0), (1.5, 1.0), (1.0, 1.4), (1.0, 2.0)] {
             let mut side = SidePanel::new(&library, zoom, text, vec2(700.0, 600.0));
@@ -2853,7 +2943,6 @@ mod size_tests {
                 .map(|t| t.rect.top())
                 .expect("the footer's Position heading is drawn");
             let rows = [
-                aurora_i18n::tr!("common-me"),
                 aurora_i18n::tr!("ui-worldmap-find-on-map"),
                 aurora_i18n::tr!("ui-worldmap-online-friends"),
                 aurora_i18n::tr!("ui-worldmap-my-landmarks"),
