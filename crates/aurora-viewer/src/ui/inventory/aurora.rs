@@ -1742,6 +1742,54 @@ mod tests {
         );
     }
 
+    /// The Favorites folder and a landmark at the top of the inventory.
+    fn favorites_and_landmark() -> (Harness, Uuid, Uuid) {
+        let (favorites, mark) = (Uuid::from_u128(8900), Uuid::from_u128(8901));
+        let mut h = Harness::new(WIDE_SIZE);
+        let root = h.inv.root;
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: favorites,
+            parent: root,
+            name: "Favorites".into(),
+            type_default: 23,
+            ..Default::default()
+        }]);
+        h.inv.add_items(vec![aurora_net::inventory::InvItem {
+            id: mark,
+            parent: root,
+            asset_type: 3,
+            asset_id: Uuid::from_u128(8902),
+            name: "Landmark".into(),
+            owner: h.inv.owner,
+            owner_mask: rules::FULL,
+            ..Default::default()
+        }]);
+        assert_eq!(rules::system(&h.inv, 23), Some(favorites));
+        h.st.show_original(&h.inv, mark);
+        h.frames(4);
+        (h, favorites, mark)
+    }
+
+    #[test]
+    fn a_landmark_dropped_on_favorites_is_copied_and_stays() {
+        let (mut h, favorites, mark) = favorites_and_landmark();
+        let name = |row: Rect| egui::pos2(row.left() + 40.0, row.center().y);
+        let (from, to) = (name(h.row(mark.as_u128())), name(h.row(favorites.as_u128())));
+        assert!(press_and_move(&mut h, from, to), "the landmark is carried");
+        assert!(moved(&h).is_empty(), "the original stays");
+        let copies: Vec<_> = h
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                InvAction::Drop(change) => Some(change),
+                _ => None,
+            })
+            .flat_map(|change| &change.copies)
+            .map(|c| (c.item, c.parent))
+            .collect();
+        assert_eq!(copies, [(mark, favorites)]);
+    }
+
     #[test]
     fn esc_during_a_drag_drops_nothing() {
         let mut h = Harness::new(WIDE_SIZE);

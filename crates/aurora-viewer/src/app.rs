@@ -28083,7 +28083,7 @@ impl ApplicationHandler for App {
                         | "aurora-explorer-undo"
                         | "aurora-explorer-tabs"
                         | "aurora-explorer-split"
-                );
+                ) || view.contains("landmark-drop");
                 if configured_view {
                     // the demo's settings outlive a run: each scenario
                     // states the dual-panel layout (the split view's) itself
@@ -28315,6 +28315,18 @@ impl ApplicationHandler for App {
                             self.settings.inventory.show_favorites = true;
                             self.inventory_ui.expand_all = Some(true);
                         }
+                    }
+                    if view.contains("landmark-drop") {
+                        // Landmarks and Favorites open: the drag of
+                        // `ui::inventory::drag::demo` goes from one to the other
+                        let inv = &mut self.world.inventory;
+                        crate::world::inventory::demo::drop_landmarks::seed(inv);
+                        let open: Vec<_> = [3, 23]
+                            .iter()
+                            .filter_map(|kind| crate::world::inventory::actions::system(inv, *kind))
+                            .collect();
+                        self.inventory_ui.show_original(inv, inv.root);
+                        self.inventory_ui.open_folders(open);
                     }
                     if view == "recent" {
                         self.inventory_ui.tab = 2;
@@ -28701,6 +28713,8 @@ impl ApplicationHandler for App {
                         if view.starts_with("image-layout") {
                             self.demo_inventory_file_choices(view.ends_with("wide"));
                         }
+                    } else if view.contains("landmark-drop") {
+                        // no menu over the drag
                     } else if !matches!(
                         view.as_str(),
                         "keyboard"

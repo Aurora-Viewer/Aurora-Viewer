@@ -1368,6 +1368,7 @@ inventory-link-selection-count = { $count }個のアイテムのリンクを作�
 inventory-drop-move-here = ここに移動
 inventory-drop-copy-here = ここにコピー
 inventory-drop-link-here = ここにリンクを作成
+inventory-favorites-already = すでにお気に入りにあります。
 inventory-move-no-folders = このフィルタで利用できるフォルダはありません。
 inventory-widen = ウィンドウを広げる
 inventory-additional-window = 追加のインベントリウィンドウ

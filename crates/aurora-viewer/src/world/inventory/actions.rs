@@ -774,7 +774,7 @@ pub fn move_selection(
     }
     Ok(change)
 }
-fn copy_one(inv: &Inventory, id: Uuid, to: Uuid, change: &mut Mutation, visited: &mut HashSet<Uuid>) -> Result<(), String> {
+pub(super) fn copy_one(inv: &Inventory, id: Uuid, to: Uuid, change: &mut Mutation, visited: &mut HashSet<Uuid>) -> Result<(), String> {
     if !visited.insert(id) {
         return Err(aurora_i18n::tr!("world-inventory-actions-cycle-in-the-selected-folders").into());
     }

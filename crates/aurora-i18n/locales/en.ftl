@@ -1410,6 +1410,7 @@ inventory-link-selection-count = { $count ->
 inventory-drop-move-here = Move here
 inventory-drop-copy-here = Copy here
 inventory-drop-link-here = Create links here
+inventory-favorites-already = Already in Favorites.
 inventory-move-no-folders = No folders available for this filter.
 inventory-widen = Widen the window
 inventory-additional-window = Additional inventory window

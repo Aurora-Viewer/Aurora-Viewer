@@ -818,6 +818,10 @@ session for every inventory window: `App::submit_inventory_edit` records the
 user's change (a draft of its step), `App::inventory_result` keeps it once
 the server accepts it (`Inventory::changed`), and an undo is planned through
 the same `actions` rules and sent back through `submit_inventory_edit`.
+`world/inventory/favorites_drop.rs` is the rule of a plain drop on the
+Favorites folder in the inventory window (`ui/inventory/drag.rs`,
+`DropMode::Favorite`): landmarks are copied there and the originals stay, where
+every other folder moves what it is given.
 `world/inventory/trash_origins.rs` notes the folder each Trash entry came
 from, in a per-account file written by its own thread, for "Restore to
 <folder>".

@@ -10097,6 +10097,14 @@ Viewer's upload window.
   "Locked" tag after the name; the folder itself refuses Delete, Cut and a
   drag but keeps Rename, while its contents rename, delete and move like any
   entry (Legacy Viewer parity).
+- **`AURORA_DEMO_INVENTORY=landmark-drop|aurora-landmark-drop`**: drags a
+  landmark from Landmarks onto the Favorites folder of the Legacy or Aurora
+  inventory, pressed at frame 620, over the folder from 670, let go at 740.
+  Check that a copy shows in Favorites and that the original stays in
+  Landmarks. `-hover` never lets go (the copy cursor and its label), `-no-copy`
+  carries a no-copy landmark (refused, with the reason), `-known` one that is
+  a favorite already (nothing copied, said so). A Library landmark is there to
+  drag by hand; a drop on any other folder still moves.
 - **`AURORA_DEMO_INVENTORY=default-permissions|aurora-default-permissions`**:
   opens the shared Default permissions window over the Legacy or Aurora
   inventory. The final New-menu entry opens the same window. Check creation
