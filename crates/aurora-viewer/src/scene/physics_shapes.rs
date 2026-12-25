@@ -202,6 +202,13 @@ impl PhysicsShapes {
         }
     }
 
+    /// Nothing is shown any more: the meshes asked for are not wanted here.
+    pub fn release(&mut self, meshes: &mut MeshStreamer) {
+        for id in self.wanted.drain() {
+            meshes.want_physics(id, false);
+        }
+    }
+
     pub fn clear(&mut self, renderer: &mut Renderer) {
         for geometry in self.geometry.values() {
             free(renderer, geometry);
@@ -427,6 +434,19 @@ mod tests {
             skin: None,
             skin_bad: false,
         }
+    }
+
+    /// A logout or a lost device while a shape is shown.
+    #[test]
+    fn what_was_shown_is_not_wanted_after_a_clear() {
+        let mut meshes = MeshStreamer::new(std::path::PathBuf::new());
+        let id = Uuid::from_u128(1);
+        let mut shapes = PhysicsShapes::default();
+        shapes.wanted.insert(id);
+        meshes.want_physics(id, true);
+        assert!(meshes.wants_physics(&id));
+        shapes.release(&mut meshes);
+        assert!(!meshes.wants_physics(&id) && shapes.wanted.is_empty());
     }
 
     #[test]

@@ -44,6 +44,9 @@
 //! them, it no longer copies a whole asset nor parses it in a frame. What
 //! is held is kept in the disk cache (`mesh_bytes.rs`).
 //!
+//! What is held of a mesh nothing uses any more is let go in time, and read
+//! back from the disk cache when it is wanted again (`idle.rs`).
+//!
 //! **Generated levels** (`MeshStreamer::repair`, the "Repair poor levels of
 //! detail" setting): a level below the high one that its creator left
 //! nearly empty, or as heavy as the high level, is replaced by one made by
@@ -103,13 +106,14 @@ use aurora_render::StagingPool;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod admission;
 mod first_high;
+mod idle;
 mod rebuilds;
 
 pub(super) use first_high::HighView;
@@ -185,6 +189,17 @@ struct MeshEntry {
     save_pending: bool,
     /// The active job owns the token until it publishes or unwinds.
     saving: Weak<()>,
+    /// Whether its last write succeeded, once `saving` ended (None: no
+    /// write yet).
+    saved: Option<Arc<AtomicBool>>,
+    /// The parts held before they were let go (`idle.rs`), which its disk
+    /// cache file has: empty again once it is read back.
+    on_disk: Vec<(usize, usize)>,
+    /// Since when nothing uses it, its key in `MeshStreamer::idle`.
+    idle_since: Option<Instant>,
+    /// Its bytes were read outside the scene (`MeshStreamer::view`) since
+    /// its last use ended or its turn to go last came.
+    looked: AtomicBool,
     header: Option<MeshHeader>,
     /// Declared TE slots in the finest LOD held, shared by every instance.
     face_count: Option<(usize, usize)>,
@@ -284,15 +299,22 @@ impl MeshEntry {
     /// Nothing uses it: no geometry of the scene, no export or inspector,
     /// and no job or download of it is under way.
     fn unused(&self) -> bool {
-        !self.local
-            && !self.in_scene
-            && self.external == 0
-            && !self.wanted_physics
-            && self.wanted_lods.is_empty()
-            && self.held.is_empty()
-            && self.building.is_empty()
-            && self.inflight.is_empty()
-            && self.stage != Stage::Reading
+        !self.local && !self.wanted() && self.building.is_empty() && self.inflight.is_empty() && self.stage != Stage::Reading
+    }
+
+    /// The scene, an export or the inspector uses it or waits for it.
+    fn wanted(&self) -> bool {
+        self.in_scene || self.external != 0 || self.wanted_physics || !self.wanted_lods.is_empty() || !self.held.is_empty()
+    }
+
+    /// Its disk cache file does not have all it holds: a write waits for
+    /// more blocks or for its turn, is under way, or failed (a full disk).
+    /// The next block that arrives writes it all again.
+    fn unsaved(&self) -> bool {
+        self.save_pending
+            || self.save_after.is_some()
+            || self.saving.strong_count() != 0
+            || self.saved.as_ref().is_some_and(|saved| !saved.load(Ordering::Acquire))
     }
 
     /// Only the first original high, with another worker still available.
@@ -380,7 +402,7 @@ impl MeshEntry {
     /// from is held: with a disk cache (`kept`) its job reads it back, so
     /// it is not held back while the scene loads (a place seen again).
     fn quick(&self, lod: u8, kept: bool) -> bool {
-        kept && self.made(lod, lod >> 2) == MADE_GENERATED && self.holds_level(lod)
+        kept && self.made(lod, lod >> 2) == MADE_GENERATED && self.has_level(lod)
     }
 
     /// A lighter version of the high level (`code`, a `wanted_code`) asked
@@ -392,7 +414,7 @@ impl MeshEntry {
     /// order before). A job that finds nothing kept makes nothing
     /// (`JobResult::GeometryNotKept`), and the version is held back then.
     fn tries_kept(&self, code: u8, kept: bool) -> bool {
-        kept && code & 3 == 3 && code >> 2 > 0 && self.kept_missed & (1 << code) == 0 && self.holds_level(code)
+        kept && code & 3 == 3 && code >> 2 > 0 && self.kept_missed & (1 << code) == 0 && self.has_level(code)
     }
 
     /// The block of the high level, when level `lod` looks nearly empty
@@ -483,8 +505,18 @@ impl MeshEntry {
         self.lod_block(lod).is_some_and(|b| self.bytes.holds(b)) && self.rebuild_source(lod).is_none_or(|b| self.bytes.holds(b))
     }
 
-    /// Blocks wanted and not held: the skin, those of the wanted levels
-    /// (with the high level behind a level made again from it).
+    /// `holds_level`, or its blocks were let go and are read back from the
+    /// disk cache before it is built.
+    fn has_level(&self, lod: u8) -> bool {
+        let has = |(start, len): (usize, usize)| {
+            self.bytes.holds((start, len)) || self.on_disk.iter().any(|(s, l)| *s <= start && s + l >= start + len)
+        };
+        self.lod_block(lod).is_some_and(has) && self.rebuild_source(lod).is_none_or(has)
+    }
+
+    /// Blocks wanted and not held: the skin while something uses the mesh,
+    /// those of the wanted levels (with the high level behind a level made
+    /// again from it).
     fn missing(&self) -> Vec<(usize, usize)> {
         self.missing_blocks(false)
     }
@@ -495,7 +527,7 @@ impl MeshEntry {
         let Some(h) = &self.header else {
             return Vec::new();
         };
-        let skin = h.skin.filter(|_| self.skin.is_none() && !self.skin_bad);
+        let skin = h.skin.filter(|_| self.wanted() && self.skin.is_none() && !self.skin_bad);
         let levels = || self.wanted_lods.iter().filter(|&&lod| !shown || !self.generates(lod));
         skin.into_iter()
             .chain(levels().filter_map(|&lod| self.lod_block(lod)))
@@ -611,7 +643,8 @@ impl MeshArrival {
 }
 
 /// Parse what `bytes` holds: the header when they start the asset and it is
-/// not known yet (`header`), the skin when wanted and held.
+/// not known yet (`header`) or they are all of it, the skin when wanted and
+/// held.
 fn arrival(bytes: MeshBytes, header: Option<MeshHeader>, want_skin: bool) -> MeshArrival {
     let mut a = MeshArrival {
         bytes,
@@ -625,10 +658,13 @@ fn arrival(bytes: MeshBytes, header: Option<MeshHeader>, want_skin: bool) -> Mes
         request: None,
     };
     let header = match header {
-        Some(h) => Some(h),
-        None => match a.bytes.first().map(aurora_assets::parse_mesh_header) {
+        // (whole or from its start, it is checked as at a first visit: an
+        // answer that is no mesh is not to take the place of one let go,
+        // here and in the disk cache)
+        Some(h) if !a.bytes.is_whole() && a.bytes.first().is_none() => Some(h),
+        known => match a.bytes.first().map(aurora_assets::parse_mesh_header) {
             Some(Ok(h)) => {
-                a.header = Some(h.clone());
+                a.header = known.is_none().then(|| h.clone());
                 Some(h)
             }
             Some(Err(AssetError::Truncated(_))) if !a.bytes.is_whole() => {
@@ -733,6 +769,8 @@ pub struct MeshStreamer {
     /// loaded meshes behind, and walking them all at each frame cost 0.13 ms
     /// for good after one visit to a busy region (7,700 meshes).
     todo: Vec<Uuid>,
+    /// The meshes nothing uses any more, whose bytes are let go in time.
+    idle: idle::Idle,
     admission: admission::Admission,
     rebuilds: rebuilds::Stats,
     by_key: FastMap<u64, Uuid>,
@@ -955,6 +993,7 @@ impl MeshStreamer {
             held_pass: Default::default(),
             last_skin_revision: 0,
             todo: Vec::new(),
+            idle: idle::Idle::new(!cache_dir.as_os_str().is_empty()),
             admission: Default::default(),
             rebuilds: Default::default(),
             by_key: FastMap::default(),
@@ -1044,6 +1083,7 @@ impl MeshStreamer {
     pub(super) fn enter_scene(&mut self, id: &Uuid) {
         if let Some(e) = self.entries.get_mut(id) {
             e.in_scene = true;
+            self.idle.remove(*id, e);
         }
     }
 
@@ -1051,6 +1091,7 @@ impl MeshStreamer {
         let e = self.entries.entry(id).or_default();
         e.repair = self.repair;
         e.after_load = self.after_load;
+        self.idle.remove(id, e);
         let code = wanted_code(lod, alt);
         // The result already on its way serves a new user of the same key.
         // Leaving another request queued could build it again just after
@@ -1099,27 +1140,33 @@ impl MeshStreamer {
                     continue;
                 };
                 e.watched = false;
-                let back: Vec<u8> = e
-                    .wanted_lods
-                    .iter()
-                    .copied()
-                    .filter(|&code| e.generates(code) && !e.quick(code, keeps_levels(&self.tangents.dir, &id, code)))
-                    .filter(|&code| e.kept_tries & (1 << code) == 0)
-                    .collect();
-                for code in back {
-                    if e.tries_kept(code, keeps_levels(&self.tangents.dir, &id, code)) {
-                        e.kept_tries |= 1 << code;
-                        continue;
-                    }
-                    e.wanted_lods.remove(&code);
-                    e.held.insert(code);
-                }
-                if !e.held.is_empty() {
-                    Self::park(&mut self.held, id, e, now);
-                }
+                Self::hold_back(&mut self.held, &self.tangents.dir, id, e, now);
             }
         }
         self.hold = hold;
+    }
+
+    /// While the scene loads, the generated levels `e` wants that are not
+    /// taken at once wait (`set_hold`).
+    fn hold_back(held: &mut VecDeque<(Uuid, Instant)>, dir: &std::path::Path, id: Uuid, e: &mut MeshEntry, now: Instant) {
+        let back: Vec<u8> = e
+            .wanted_lods
+            .iter()
+            .copied()
+            .filter(|&code| e.generates(code) && !e.quick(code, keeps_levels(dir, &id, code)))
+            .filter(|&code| e.kept_tries & (1 << code) == 0)
+            .collect();
+        for code in back {
+            if e.tries_kept(code, keeps_levels(dir, &id, code)) {
+                e.kept_tries |= 1 << code;
+                continue;
+            }
+            e.wanted_lods.remove(&code);
+            e.held.insert(code);
+        }
+        if !e.held.is_empty() {
+            Self::park(held, id, e, now);
+        }
     }
 
     /// The wait of the held levels of a mesh begins, unless it waits
@@ -1327,6 +1374,10 @@ impl MeshStreamer {
             return false;
         }
         e.wanted_lods.extend(e.held.drain());
+        // (a mesh let go, read back meanwhile and missed by the disk cache)
+        if e.stage == Stage::Unwanted {
+            e.stage = Stage::ToFetch;
+        }
         if again && !std::mem::replace(&mut e.watched, true) {
             self.let_go.push(id);
         }
@@ -1393,13 +1444,21 @@ impl MeshStreamer {
     pub fn want_physics(&mut self, id: Uuid, wanted: bool) {
         let e = self.entries.entry(id).or_default();
         e.wanted_physics = wanted;
-        if !wanted {
+        if wanted {
+            self.idle.remove(id, e);
+        } else {
             self.admission.withdrawn(e);
+            self.idle.add(id, e, self.clock);
         }
         if wanted && e.stage == Stage::Unwanted {
             e.stage = Stage::ToFetch;
         }
         Self::attend(&mut self.todo, id, e);
+    }
+
+    #[cfg(test)]
+    pub(super) fn wants_physics(&self, id: &Uuid) -> bool {
+        self.entries.get(id).is_some_and(|e| e.wanted_physics)
     }
 
     /// An object using a mesh covers `px` pixels on screen (`own`: worn by
@@ -1474,6 +1533,7 @@ impl MeshStreamer {
         if e.inflight.is_empty() && matches!(e.stage, Stage::Fetching | Stage::ToFetch) {
             e.stage = Stage::Unwanted;
         }
+        self.idle.add(*id, e, self.clock);
     }
 
     /// List a mesh for `update`, once.
@@ -1486,6 +1546,7 @@ impl MeshStreamer {
     /// What is held of a mesh, once its header is known.
     pub fn view(&self, id: &Uuid) -> Option<MeshView> {
         let e = self.entries.get(id)?;
+        e.looked.store(true, Ordering::Relaxed);
         Some(MeshView {
             header: e.header.clone()?,
             bytes: e.bytes.clone(),
@@ -1501,6 +1562,7 @@ impl MeshStreamer {
     /// its skeleton's.
     pub fn finest_held(&self, id: &Uuid) -> Option<(u8, impl FnOnce() -> Option<Vec<MeshFace>> + Send + 'static + use<>)> {
         let e = self.entries.get(id)?;
+        e.looked.store(true, Ordering::Relaxed);
         let header = e.header.as_ref()?;
         let (lod, range) = (0..4usize)
             .rev()
@@ -1773,6 +1835,7 @@ impl MeshStreamer {
             return "not requested".into();
         };
         let state = match e.stage {
+            Stage::New if !e.on_disk.is_empty() => "unused, only in the disk cache",
             Stage::New => "new",
             Stage::Reading => "reading the disk cache",
             Stage::ToFetch => "waiting to download",
@@ -1828,6 +1891,10 @@ impl MeshStreamer {
         let now = Instant::now();
         self.rebuilds.report(now, false);
         self.save_due(jobs, now);
+        let idle = self.let_idle_go(now);
+        if !idle.is_empty() {
+            jobs.discard(idle);
+        }
         for key in self.dropped.drain(..) {
             fetcher.cancel(key);
         }
@@ -1904,15 +1971,16 @@ impl MeshStreamer {
                         });
                         e.stage = Stage::Reading;
                         self.parsing += 1;
+                        // (known already when its bytes were let go)
+                        let header = e.header.clone();
+                        let want_skin = e.skin.is_none() && !e.skin_bad;
                         // (a failed read is a cache miss: the mesh is downloaded)
                         jobs.spawn_or(
                             move || {
-                                let bytes = path
-                                    .and_then(|path| crate::cache::read_touch(path).ok())
-                                    .and_then(MeshBytes::decode);
+                                let bytes = path.and_then(|path| MeshBytes::read(&path));
                                 crate::deep_profile::mesh_cache_read(bytes.is_some());
                                 let timer = crate::deep_profile::timer();
-                                let arrival = bytes.map(|bytes| Box::new(arrival(bytes, None, true)));
+                                let arrival = bytes.map(|bytes| Box::new(arrival(bytes, header, want_skin)));
                                 crate::deep_profile::mesh_parsed(timer.filter(|_| arrival.is_some()));
                                 match (first, arrival) {
                                     (Some(first), Some(a)) if a.bytes.is_whole() => first.continue_after_parse(id, a),
@@ -2211,7 +2279,7 @@ impl MeshStreamer {
                         let bytes = if stranger {
                             MeshBytes::default()
                         } else if whole && (header.is_none() || end.is_some()) {
-                            MeshBytes::whole(Arc::new(data))
+                            MeshBytes::whole_reply(data)
                         } else {
                             MeshBytes::downloaded(offset, data, prefix)
                         };
@@ -2277,6 +2345,10 @@ impl MeshStreamer {
             waiting = e.retry_at.filter(|_| !e.gone).map(|at| (at, e.failures));
         }
         if !self.keep(id, a, true) {
+            // (its last use may have ended while the part was parsed)
+            if let Some(e) = self.entries.get_mut(&id) {
+                self.idle.add(id, e, self.clock);
+            }
             return;
         }
         // The asset goes on, but the reply stopped before the end of a block
@@ -2380,10 +2452,12 @@ impl MeshStreamer {
                 if !jobs.try_raw_write(e.bytes.capacity(), || {
                     let token = Arc::new(());
                     e.saving = Arc::downgrade(&token);
+                    let saved = Arc::new(AtomicBool::new(false));
+                    e.saved = Some(Arc::clone(&saved));
                     let path = crate::cache::path(&self.tangents.dir, "mesh", &id, "mesh");
                     let bytes = e.bytes.clone();
                     move || {
-                        let _ = bytes.save(&path);
+                        saved.store(bytes.save(&path).is_ok(), Ordering::Release);
                         drop(token);
                     }
                 }) {
@@ -2409,6 +2483,15 @@ impl MeshStreamer {
         let kept = a.is_some_and(|a| self.keep(id, a, false));
         if let Some(e) = self.entries.get_mut(&id) {
             if !kept || e.header.is_none() {
+                // A generated level taken at once while the scene loads,
+                // its blocks let go and on disk (`MeshEntry::quick`): they
+                // are to be downloaded now, so it waits like the others.
+                if !std::mem::take(&mut e.on_disk).is_empty() && self.hold {
+                    // (a lighter high level tried from the disk cache alone
+                    // is built from those blocks too: it waits as well)
+                    e.kept_tries &= e.generating;
+                    Self::hold_back(&mut self.held, &self.tangents.dir, id, e, self.clock);
+                }
                 // A last object can leave during the disk read. Keep its
                 // cache miss for next time without launching a download.
                 e.stage = if e.wanted_lods.is_empty() && !e.wanted_physics {
@@ -2453,7 +2536,7 @@ impl MeshStreamer {
                 e.face_count = Some((lod, count));
             }
             for (start, part) in a.bytes.into_parts() {
-                e.bytes.add(start, part);
+                e.bytes.add_block(start, part);
             }
         }
         if let Some(h) = a.header {
@@ -2495,6 +2578,10 @@ impl MeshStreamer {
             self.first_builds += 1;
             self.builds += 1;
         }
+        e.on_disk = Vec::new();
+        // (nobody waited for it any more: listed with all it holds now)
+        self.idle.remove(id, e);
+        self.idle.add(id, e, self.clock);
         Self::attend(&mut self.todo, id, e);
         true
     }
@@ -2581,7 +2668,9 @@ impl MeshStreamer {
             e.plain = true;
             e.gone = gone;
             e.retry_at = Some(Instant::now() + backoff);
-            if e.header.is_none() || gone || e.failures > EXPECTED_FAILURES {
+            // (a mesh let go and gone from the disk cache keeps its header
+            // while its download is asked again: retried as well)
+            if e.header.is_none() || e.stage == Stage::Fetching || gone || e.failures > EXPECTED_FAILURES {
                 e.stage = Stage::Failed;
             }
             Self::attend(&mut self.todo, id, e);
@@ -2609,6 +2698,9 @@ impl MeshStreamer {
         self.first_builds = 0;
         self.builds = 0;
         self.paced = 0;
+        for (id, e) in &mut self.entries {
+            self.idle.add(*id, e, self.clock);
+        }
     }
 
     /// Only the current dispatch can retire this level and update the
@@ -2632,6 +2724,7 @@ impl MeshStreamer {
                 e.kept_tries &= !(1 << code);
                 self.kept_tried += 1;
             }
+            self.idle.add(*id, e, self.clock);
             return true;
         }
         false
@@ -6386,7 +6479,7 @@ mod tests {
     }
 
     /// A rigged mesh asset with its high level of detail.
-    fn rigged_asset(lib: &crate::scene::avatar::AvatarLibrary) -> Vec<u8> {
+    pub(super) fn rigged_asset(lib: &crate::scene::avatar::AvatarLibrary) -> Vec<u8> {
         let mut model = crate::demo::auto_hover::rigged_model(lib);
         model.normalize().expect("model");
         aurora_assets::import_mesh::encode::asset(
