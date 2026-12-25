@@ -85,7 +85,12 @@ What each part tells the one who fixes it:
   thread, then of the render thread, read while it was frozen),
   `Out of memory (N bytes)` (an allocation failed and the process failed
   fast: the size asked for and the stack of the allocation, written by the
-  allocator itself before the abort) or `Unexpected shutdown` (the process
+  allocator itself before the abort; the row "Waited for that memory" says
+  how long the viewer had asked again for it, up to 2 s, 0 when it did not
+  wait: a size no block has, a sound device's thread, or a thread that had
+  just waited. Size, wait and stack are those of the request written down:
+  when several fail at the same moment, the one that ended the viewer may be
+  another) or `Unexpected shutdown` (the process
   vanished with no word: killed, or a fast fail other than out of memory).
   A stack overflow is a `Native exception 0xC00000FD` with its stack,
   written by a vectored handler on the stack Windows keeps for it.
@@ -138,6 +143,71 @@ What each part tells the one who fixes it:
   to the user with `dmesg` restricted, the line pushed out by 1,000 later
   kernel lines or outside the window, the viewer in a container with its
   own process numbers, and systemd-oomd's kills are not kernel lines.
+  On Windows, an offline demo viewer of an automated test (title tagged
+  `[AUTOMATION - DO NOT TOUCH]`) that the test harness stopped from outside
+  (exit code 0xFFFFFFFF or 1) is not reported either, when it shows no sign
+  of a problem of its own: it was healthy until then (its window answered,
+  the watchdog saw no freeze, and it never lost its GPU). A crash, a freeze
+  the watchdog saw, a GPU loss or a window that never answered in such a
+  viewer is reported.
+- **Windows restart**, **Windows error record**, **Windows hang record**
+  (Windows only, when Windows recorded them; read from its event log with
+  the OS GPU reset records, under the same two-second budget,
+  `crash/windows_end.rs`). They say what Windows recorded and when, not
+  what caused the end; the time is counted from the end of the session, or
+  from its last sign of life when the watcher did not see the end:
+  - **Windows restart**, when the watcher did not see the end and
+    Windows started again within 180 s of the session's last sign of life
+    (the End of session row's "Windows started again right after"): after
+    how long, and how the boot before had ended, from the next boot's
+    records (from its start, Kernel-General 12, to 15 minutes after it,
+    before any later start):
+    - "bugcheck 0x116 (VIDEO_TDR_FAILURE)": Kernel-Power 41's code, or the
+      BugCheck record Windows Error Reporting files once it read the dump;
+      a short list of usual bugchecks is named, others are given by code.
+      0x116, 0x117 and 0x119 point at the video driver, 0x1A and 0x50 at
+      memory, 0x124 at the hardware;
+    - "an unclean shutdown with no bugcheck code": power loss, a hard
+      hang, the reset button, or a bugcheck Windows could not write; "the
+      power button held" when Windows noted it;
+    - "Windows had recorded that it was shutting down" (Kernel-General
+      13): a shutdown or a restart asked of Windows, by the user or an
+      update, that the watcher did not hear. It says that it began, not
+      that it went to its end;
+    - "no record found of how it had stopped": Windows does not always
+      write one, so it tells nothing either way.
+
+    The report is built at the viewer's next start: a BugCheck record
+    Windows had not filed by then is not seen.
+  - **Windows error record**: Windows' "Application Error" record (1000)
+    of the session's own process (the viewer's executable, its pid and
+    its exact creation time: a pid is reused, not that), written for
+    a fault no handler of the viewer saw, a fast fail above all (exit
+    code `0xC0000409`): the exception code, the module's file name, its
+    version and the offset of the fault in it ("0xC0000409 in
+    aurora-viewer.exe 0.9.15.50 at +0x9eb96c1, recorded 1 s before the
+    end"); an offset in `aurora-viewer.exe` can be read against that
+    version's symbols. The module is the one the fault was in, loaded in
+    the viewer: a driver or an overlay as well as the viewer itself.
+    Where Windows Error Reporting is on, its BEX record adds the fast
+    fail's code: 7 a fatal application exit (what an abort of Rust or of
+    the C runtime gives, though any module may ask for it), 2 a stack
+    buffer overrun, 5 an invalid argument, 10 Control Flow
+    Guard. That record names no process: it is taken only after the
+    session's own fast fail, at the same module and offset, within two
+    minutes, and left out when another process of the viewer failed at
+    that place in the window or two such records disagree. Windows may
+    file it after the report is built: the row then has no such code.
+  - **Windows hang record**: Windows' "Application Hang" record (1002)
+    of the session's process, closed as not responding (exit code
+    `0xCFFFFFFF`), with its kind (the top-level window idle, waiting to
+    quiesce, or waiting on another process or thread; "kind not known"
+    for a text the viewer does not know, such as one in another language).
+
+  No row is no proof that nothing happened: the log may be refused, full
+  or slower than the budget. The paths, user names, report ids and the
+  rest of each record stay in the event log, and no other program's
+  records are kept; a record of another shape is left out.
 - **Window**: answering until the end, or not answering for the last N s.
   A window that came out of a freeze in the last 60 s reads "answering
   again M s before the end, after not answering for about N s": Windows
@@ -228,6 +298,26 @@ What each part tells the one who fixes it:
   markers cannot tell which), or says why there is none (the driver does
   not offer the markers, the loss simulated or not confirmed by Vulkan, no
   pass finished, values no frame sent). Shown when the card was lost.
+- **Photo**, **Photo cost** and **Photo video memory (MB)**: the photo under
+  way (or waiting for the paused 3D drawing) when the card was lost or the
+  session ended, or one that ended less than 2 minutes before. What it was for (to disk, freeze frame, inventory, profile,
+  e-mail, outfit picture or portrait, 360 snapshot), the picture's size and how
+  many times that size it is drawn at, the part or face the card had in hand of
+  how many, and since when, or how it ended and how long before. Then the
+  pixels drawn at once (guard bands included), how many times taller the photo
+  is than the view's image of it (the contact shadows take as many times more
+  samples a pixel), the GPU time estimated for that part and the time the parts
+  are planned within, the time the card took for the last one measured, and
+  what costs most (contact shadows, ray tracing, anti-aliasing and its samples,
+  exact blending, the photo quality). Then the video memory free before the
+  photo and what the part was expected to take. A last part that never came
+  back has no measured time. Each part is noted before its frame is asked, so a
+  frozen render thread keeps it. When the session ended on a loss, the rows
+  are the photo's at the loss that began the last run of losses, and **Photo
+  after that loss** is the last one since; when it ended otherwise, after a
+  recovery too, they are the last photo's. **Photo preview** and **Photo preview after that loss**
+  say the same, each in one row, of the photo window's preview or the outfit
+  portrait's. Numbers and fixed words only: never a file name or a place.
 - **GPU recoveries**: the graphics card resets the viewer recovered from
   during the session (Preferences › Graphics, on by default), how many, and for the first
   five when in the session, how long the recovery took and whether it came
@@ -288,9 +378,17 @@ What each part tells the one who fixes it:
 - **Last state**: screen, frame rate, frame time, window size, graphics
   preset, memory (the viewer's working set, and what it has committed,
   resident or paged out; of that, on Windows, what its own allocator has
-  committed: the rest comes from outside that allocator, such as the
+  committed, the blocks over 16 MB it takes from the system included: the
+  rest comes from outside that allocator, such as the
   graphics driver, the libraries, thread stacks and mapped files, and the
   report doesn't say how much each has),
+  the memory requests the system refused, up to that last state (how many,
+  how many of them were given after the viewer waited and asked again, and
+  the longest wait in ms; `0/0/0`: none by then, a later one can be missing.
+  A report without the row comes from a viewer from before the wait, or from
+  one that ended before its first state was written. A request given after a
+  wait would not always have ended the viewer: some callers go on without the
+  memory, an image import for example),
   the mesh assets in memory (how many, their MB, and the MB of those nothing
   uses any more; "not counted yet" when the session ended before the first
   count of them was finished. They are counted in passes, 2 seconds and 2

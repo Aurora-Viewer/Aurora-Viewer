@@ -438,6 +438,21 @@ impl Derender {
         }
     }
 
+    /// The name kept with an owner's sound categories.
+    pub fn owner_sound_name(&self, owner: &Uuid) -> Option<&str> {
+        self.entries
+            .get(owner)
+            .filter(|e| matches!(e.kind, Kind::Sound(_)) && !e.name.is_empty())
+            .map(|e| e.name.as_str())
+    }
+
+    /// An owner's sound categories can be kept: the list holds one entry
+    /// for an id, and no other kind of entry (a derendered resident) has
+    /// this one.
+    pub fn can_hold_sounds(&self, owner: &Uuid) -> bool {
+        !owner.is_nil() && self.entries.get(owner).is_none_or(|e| matches!(e.kind, Kind::Sound(_)))
+    }
+
     /// Set one category without changing the other two, using the same saved
     /// mask as Sound Explorer. OFF removes only that category's row.
     pub fn set_sound_category(&mut self, owner: Uuid, flag: u8, blocked: bool, mut entry: Entry) {

@@ -339,6 +339,12 @@ ui-options-interface-colors-high-contrast = High contrast is on: it keeps its ow
 
 ui-options-accent-color = Accent colour
 
+ui-options-teal-color = Highlight colour
+
+ui-options-teal-color-help = The skin’s teal: the tags of what is worn or active, the group titles in name tags, the notification icons, the tags in menus and the end of the progress bars. Links in chat have their own colours, on the Colours tab.
+
+ui-options-interface-colors-teal-adjusted = The highlight colour was adjusted to stay readable on this background (a 4.5:1 contrast at least).
+
 ui-options-all-interface-colors = Every interface colour
 
 ui-options-color-blindness = Colour blindness
@@ -464,11 +470,15 @@ ui-options-color-vision = Colour vision
 
 session-object-actions-inventory-transfer-canceled-by-the-simulator = Inventory transfer cancelled by the server.
 
-login-camera-limits = As in the Legacy Viewer, the camera stays within the draw distance again and stops in front of walls and objects. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behaviour.
+login-camera-limits-stays-above-ground-again = The camera stays above ground and a little away from objects again, and stops in front of walls. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behaviour.
 
 build-ui-floaters-unit-meters = Unit (metres)
 
 demo-teleport-access-neighbour = Adult neighbour (demo)
+
+photo-placed-color = Colour
+
+photo-placed-color-tip = Choose any colour
 
 photo-look-colors-1970 = 1970s colours
 
@@ -934,3 +944,9 @@ import-adv-show-weights-help = Colours a rigged model by the bones that move it
 import-try-look-full-tip = The file's whole materials: normal, metal and roughness, glow. The mesh upload keeps only colours and textures: its materials are uploaded and applied on their own.
 
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
+ui-options-prompts-gifts-hint = Gifts from other residents appear in the centre of the screen instead of as a toast.
+ui-options-prompts-colors = Match item colours
+ui-options-prompts-colors-hint = The effect uses the colours of the item’s picture.
+ui-options-prompts-teleports-hint = Teleport offers appear in the centre of the screen, with a picture of the place, instead of as a toast.
+ui-options-prompts-requests-hint = Requests to join you appear in the centre of the screen instead of as a toast.
+ui-options-prompts-friends-hint = Friend requests from anyone appear in the centre of the screen instead of as a toast.
