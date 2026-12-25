@@ -61,7 +61,7 @@ fn active(ctx: &egui::Context) -> bool {
 }
 
 /// Whether a drag carries inventory, the frame it is dropped included.
-pub(super) fn carrying(ctx: &egui::Context) -> bool {
+pub(in crate::ui::inventory) fn carrying(ctx: &egui::Context) -> bool {
     egui::DragAndDrop::has_payload_of_type::<InvDrag>(ctx)
         || egui::DragAndDrop::has_payload_of_type::<FolderDrag>(ctx)
         || egui::DragAndDrop::has_payload_of_type::<SelectionDrag>(ctx)

@@ -27,7 +27,7 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     // in place, so Left and Right stay unused.
     let explorer = st.lists_flat();
     st.shown_order = order_kind(st, filtered);
-    keep_shown(st, drag_navigation::carrying(ui.ctx()));
+    keep_shown(st, drag::navigation::carrying(ui.ctx()));
     // A click starts a new prefix, as LLFolderView::handleMouseDown does for a
     // press on the folder view. Aurora also clears it when the click gives the
     // keyboard to another field (harmless: the prefix only counts while the
