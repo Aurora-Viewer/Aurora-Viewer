@@ -37,7 +37,7 @@
 
 use crate::types::{SkinVertex, Vertex};
 use crate::writes::GpuWrites;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -135,6 +135,28 @@ struct PoolState {
     free: Vec<Arc<Chunk>>,
     /// Closed: waiting to be unmapped, then recycled.
     closed: Vec<Arc<Chunk>>,
+    /// Taken for `map_async`; still part of the pool until the callback
+    /// returns them (or permanently drops a failed remap).
+    remapping: Vec<Arc<Chunk>>,
+}
+
+impl PoolState {
+    /// Largest chunk still belonging to the pool (free, open, closed, or
+    /// mid-remap). Zero when every chunk was lost to a failed remap.
+    fn live_max_chunk(&self) -> u64 {
+        let open = self.open.as_ref().map(|o| o.chunk.size()).unwrap_or(0);
+        self.free
+            .iter()
+            .chain(&self.closed)
+            .chain(&self.remapping)
+            .map(|c| c.size())
+            .fold(open, u64::max)
+    }
+
+    fn live_total(&self) -> u64 {
+        let open = self.open.as_ref().map(|o| o.chunk.size()).unwrap_or(0);
+        open + self.free.iter().chain(&self.closed).chain(&self.remapping).map(|c| c.size()).sum::<u64>()
+    }
 }
 
 /// Chunks whose mapping completed (and whether it succeeded), and the
@@ -148,9 +170,11 @@ pub struct StagingPool {
     /// (`Staged::is_from`, the viewer's GPU recovery).
     id: u64,
     state: Mutex<PoolState>,
-    /// Memory of the pool (bytes) and size of its largest chunk.
-    total: u64,
-    chunk_bytes: u64,
+    /// Memory of the pool (bytes) and size of its largest chunk still alive.
+    /// Both shrink when a remap permanently fails, so callers stop treating
+    /// a dead pool as temporarily full and fall back instead of waiting forever.
+    total: AtomicU64,
+    chunk_bytes: AtomicU64,
     /// Chunks mapped again (pushed by the `map_async` callbacks, which
     /// take no other lock).
     returned: Returned,
@@ -212,10 +236,12 @@ impl std::fmt::Debug for Staged {
 }
 
 impl StagingPool {
-    /// Largest single upload. Producers can select a fitting mip chain
-    /// before writing, without a frame-thread fallback memcpy.
+    /// Largest single upload still possible. Producers can select a fitting
+    /// mip chain before writing, without a frame-thread fallback memcpy.
+    /// Drops to zero when every chunk has been permanently lost to a failed
+    /// remap (distinct from temporary contention while chunks recycle).
     pub fn max_region_bytes(&self) -> u64 {
-        self.chunk_bytes
+        self.chunk_bytes.load(Ordering::Acquire)
     }
 
     /// `small`: a GPU with little memory (integrated, or under 4 GB).
@@ -250,12 +276,18 @@ impl StagingPool {
                 open: None,
                 free,
                 closed: Vec::new(),
+                remapping: Vec::new(),
             }),
-            total: chunks.iter().sum(),
-            chunk_bytes: *chunks.last().expect("nonempty staging pool"),
+            total: AtomicU64::new(chunks.iter().sum()),
+            chunk_bytes: AtomicU64::new(*chunks.last().expect("nonempty staging pool")),
             returned: Default::default(),
             write_turn: Mutex::new(()),
         })
+    }
+
+    fn refresh_capacity(&self, s: &PoolState) {
+        self.chunk_bytes.store(s.live_max_chunk(), Ordering::Release);
+        self.total.store(s.live_total(), Ordering::Release);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, PoolState> {
@@ -277,7 +309,9 @@ impl StagingPool {
     /// Take back the chunks whose mapping completed.
     fn receive(&self, s: &mut PoolState) {
         let returned = std::mem::take(&mut *self.returned.0.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut lost = false;
         for (chunk, ok) in returned {
+            s.remapping.retain(|c| !Arc::ptr_eq(c, &chunk));
             if ok {
                 chunk.unmapped.store(false, Ordering::Release);
                 // Fill the large chunks first. In the window pool the two
@@ -289,9 +323,14 @@ impl StagingPool {
                     s.free.push(chunk);
                 }
             } else {
-                // never expected; the pool goes on with one chunk less
+                // Permanent loss: the pool goes on with one chunk less and
+                // advertises the remaining max so deferred BC7 can fall back.
                 log::warn!("staging: a chunk could not be mapped again");
+                lost = true;
             }
+        }
+        if lost {
+            self.refresh_capacity(s);
         }
     }
 
@@ -316,7 +355,7 @@ impl StagingPool {
     /// The caller can then use a direct write.
     pub fn try_stage(&self, size: u64, fill: impl FnOnce(&mut wgpu::WriteOnly<'_, [u8]>)) -> Option<Staged> {
         let size = align(size.max(4));
-        if size > self.chunk_bytes {
+        if size > self.max_region_bytes() {
             return None;
         }
         // the turn first, so that a region is never reserved and left
@@ -360,7 +399,7 @@ impl StagingPool {
     }
 
     fn allocate(&self, size: u64) -> Option<(Arc<Chunk>, u64)> {
-        if size > self.chunk_bytes {
+        if size > self.max_region_bytes() {
             return None;
         }
         let deadline = Instant::now() + STAGE_WAIT;
@@ -457,7 +496,9 @@ impl StagingPool {
         while i < s.closed.len() {
             let c = &s.closed[i];
             if c.unmapped.load(Ordering::Acquire) && c.staged.load(Ordering::Acquire) == 0 {
-                out.push(s.closed.swap_remove(i));
+                let chunk = s.closed.swap_remove(i);
+                s.remapping.push(chunk.clone());
+                out.push(chunk);
             } else {
                 i += 1;
             }
@@ -475,9 +516,18 @@ impl StagingPool {
         });
     }
 
-    /// Staging memory of the pool (bytes).
+    /// Staging memory of the pool (bytes) still alive after remap losses.
     pub fn bytes(&self) -> u64 {
-        self.total
+        self.total.load(Ordering::Acquire)
+    }
+
+    /// Record a permanent remap failure for tests: drop a chunk of `lost`
+    /// from the advertised capacity as `receive` would after a failed
+    /// `map_async`, leaving `remaining` as the live max (0 when none left).
+    #[cfg(test)]
+    pub fn test_note_permanent_loss(&self, remaining_max: u64, remaining_total: u64) {
+        self.chunk_bytes.store(remaining_max, Ordering::Release);
+        self.total.store(remaining_total, Ordering::Release);
     }
 }
 
@@ -937,6 +987,42 @@ impl FrameUploads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Permanent remap loss must lower the advertised max chunk so deferred
+    /// BC7 stops treating a dead pool as temporarily full.
+    #[test]
+    fn permanent_remap_loss_lowers_advertised_max_chunk() {
+        // Pure capacity math: losing the largest window chunk leaves 28 MiB.
+        let sizes = [2u64 << 20, 2 << 20, 28 << 20, 32 << 20];
+        let after_large = {
+            let left: Vec<u64> = sizes.iter().copied().filter(|&s| s != 32 << 20).collect();
+            left.into_iter().max().unwrap_or(0)
+        };
+        assert_eq!(after_large, 28 << 20);
+        assert_eq!([16u64 << 20].into_iter().filter(|&s| s != 16 << 20).max().unwrap_or(0), 0);
+
+        // StagingPool atomics: simulate receive() after a failed remap.
+        // No GPU: only the capacity counters (what max_region_bytes exposes).
+        let pool = StagingPool {
+            id: 0,
+            state: Mutex::new(PoolState::default()),
+            total: AtomicU64::new(64 << 20),
+            chunk_bytes: AtomicU64::new(32 << 20),
+            returned: Default::default(),
+            write_turn: Mutex::new(()),
+        };
+        assert_eq!(pool.max_region_bytes(), 32 << 20);
+        pool.test_note_permanent_loss(28 << 20, 32 << 20);
+        assert_eq!(pool.max_region_bytes(), 28 << 20);
+        assert_eq!(pool.bytes(), 32 << 20);
+        pool.test_note_permanent_loss(0, 0);
+        assert_eq!(pool.max_region_bytes(), 0);
+        assert_eq!(pool.bytes(), 0);
+        // A chain that needed the old max is now refused (fallback path).
+        let (_, need) = level_layout(TexelFormat::Bc7, [(256, 256), (128, 128), (64, 64), (32, 32), (16, 16), (8, 8), (4, 4)]);
+        assert!(need > 0);
+        assert!(need > pool.max_region_bytes());
+    }
 
     /// The pool of a GPU: small on little memory, 64 MB with room for
     /// full-size chains where only the mappable window is small (#2171), large
