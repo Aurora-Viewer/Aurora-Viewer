@@ -402,8 +402,6 @@ struct GivenUp {
 #[derive(Default)]
 pub(super) struct WornComplete {
     looked: Option<Instant>,
-    /// A border was crossed in this frame.
-    crossed: bool,
     /// Number of missing attachment roots at the last survey, for profiling.
     pub(super) missing_roots: Option<usize>,
     /// How many objects each incomplete avatar misses, since when.
@@ -456,7 +454,6 @@ impl WornComplete {
 
     /// A border crossing changed what positions are relative to.
     pub(super) fn shift(&mut self, delta: glam::Vec3) {
-        self.crossed = true;
         let eye = self.eye.iter_mut().map(|(at, _)| at);
         let senders = self.senders.values_mut();
         for at in senders
@@ -465,13 +462,6 @@ impl WornComplete {
         {
             *at += delta;
         }
-    }
-
-    /// Asked every frame: a look is made in this one. Not in the one that
-    /// crosses a border: the camera looks go by is made again after them.
-    fn due(&mut self, now: Instant) -> bool {
-        let crossed = std::mem::take(&mut self.crossed);
-        !crossed && self.looked.is_none_or(|t| now.saturating_duration_since(t) >= LOOK)
     }
 
     /// These regions start their sending again, from where the camera is
@@ -484,7 +474,9 @@ impl WornComplete {
             (s.left_to_it, s.too_far, s.full) = (false, false, None);
             let Some(at) = eye else { continue };
             if asked {
-                let moved = s.place.distance(at) >= MOVED;
+                // (or it had for the request that ends there)
+                let there = |spot: &Spot| spot.moved && spot.at.distance(at) < MOVED;
+                let moved = s.place.distance(at) >= MOVED || s.spots.last().is_some_and(there);
                 s.spots.push(Spot { at, when: now, moved });
             }
             (s.place, s.arrived) = (at, None);
@@ -720,7 +712,8 @@ impl App {
             let Some((pos, _, _)) = Scene::object_transform(&self.world, idx, now, 0) else {
                 continue;
             };
-            let distance = pos.distance(self.build.cam.eye);
+            // (not `build.cam`, which is the HUD's while one is edited)
+            let distance = pos.distance(self.camera.position);
             out.push(Around {
                 id: o.full_id,
                 region: o.key.region,
@@ -772,7 +765,7 @@ impl App {
         }
         self.demo_worn_complete(false);
         let now = Instant::now();
-        if !self.worn_complete.due(now) {
+        if self.worn_complete.looked.is_some_and(|t| now.saturating_duration_since(t) < LOOK) {
             return;
         }
         let (beyond, around): (Vec<Around>, Vec<Around>) = self.avatars_around(now).into_iter().partition(|a| a.beyond);
@@ -803,7 +796,7 @@ impl App {
                 at: now,
                 received: self.net.stats.objects_full_of.lock().clone(),
                 everything: self.interest_list.everything(),
-                eye: self.build.cam.eye,
+                eye: self.camera.position,
             },
         );
         awaited.extend(state.awaited(&near, now));
@@ -1277,8 +1270,6 @@ mod tests {
             looks(&mut w, &[near(1, 7, 0..1)], 4, &mut t, 11);
             looks(&mut w, &[near(1, 7, 0..0)], 4, &mut t, 6);
             w.shift(glam::Vec3::X * 256.0);
-            // (however long that frame, whose camera is not made yet)
-            assert_eq!([w.due(t + SECOND * 9), w.due(t + SECOND * 9)], [false, true]);
             assert_eq!(w.eye.map(|(at, _)| at), Some(glam::Vec3::X * 256.0));
             let log = looks_from(&mut w, x, &other, 4, &mut t, 400);
             let asked = log.iter().find(|(_, c)| matches!(c, Change::Started { .. })).map(|(s, _)| s + 17);
@@ -1782,6 +1773,29 @@ mod tests {
             "{log:?}"
         );
         assert_eq!(behind(&region), 0);
+    }
+
+    /// The 5 minutes count from the end of a request as well, though the
+    /// camera did not move while it lasted.
+    #[test]
+    fn a_request_leaves_its_spot_from_its_end() {
+        let (mut w, mut t) = (WornComplete::default(), Instant::now());
+        let mut from = |w: &mut WornComplete, x: f32, seconds| {
+            let all = [Near {
+                distance: 30.0 - x,
+                ..near(1, 7, 0..3)
+            }];
+            looks_from(w, x, &all, FULL, &mut t, seconds)
+        };
+        assert!(requests(&from(&mut w, 0.0, 30)).is_empty());
+        let log = from(&mut w, 20.0, 304);
+        assert!(
+            matches!(requests(&log)[..], [(4, Change::Started { .. }), (49, Change::Ended { .. })]),
+            "{log:?}"
+        );
+        // (300 s after the start: 45 s are left)
+        let log = from(&mut w, 26.0, 200);
+        assert!(matches!(requests(&log)[0], (45, Change::Started { .. })), "{log:?}");
     }
 
     /// What positions are relative to changes, the camera stays where it is.

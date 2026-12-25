@@ -14540,10 +14540,11 @@ from where the camera is when it starts, and in a crowd it stops before the
 farthest; in its usual mode it also passes over most of those out of the
 camera's view, however near. Asked again from the same place, it sends the
 same ones. Each region is followed apart from its neighbours. Nothing is asked
-of one while it sends: it has done once what it sends, known already or not, has been under half of its best since its mode last changed for 5 s, counted
-over 10 s, and few of the missing objects still come (one that never looks
-done is asked after 90 s in which it dressed nobody). Then that region alone
-is asked for everything once:
+of one while it sends: it has done once what it sends, known already or not,
+counted over 10 s, has been for 5 s under half of its best since its mode last
+changed, or under 30 objects, and less than one in twenty of the missing
+objects came in 10 s (one that never looks done is asked after 90 s in which
+no more than that came). Then that region alone is asked for everything once:
 
 - an avatar has missed as many objects for 10 s (25 s when others are still
   arriving);
