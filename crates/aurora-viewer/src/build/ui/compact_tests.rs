@@ -632,6 +632,23 @@ fn history_frame(
     remaining
 }
 
+/// Run one Ctrl+Z (or Ctrl+Y) frame and return the ids it sent.
+fn history_ids(ctx: &egui::Context, world: &mut World, tool: &mut BuildTool, settings: &mut BuildSettings, redo: bool) -> Vec<uuid::Uuid> {
+    tool.out.clear();
+    history_frame(
+        ctx,
+        world,
+        tool,
+        settings,
+        vec![history_key(if redo { egui::Key::Y } else { egui::Key::Z }, false, false)],
+    );
+    match tool.out.as_slice() {
+        [aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::Undo { ids, .. })] if !redo => ids.clone(),
+        [aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::Redo { ids, .. })] if redo => ids.clone(),
+        other => panic!("Unexpected history command: {other:?}"),
+    }
+}
+
 #[test]
 fn duplicate_and_linked_edit_commands_own_their_presses_and_do_not_repeat() {
     let (mut world, mut tool, mut settings) = fixture();
@@ -1249,6 +1266,172 @@ fn object_history_advances_the_stretch_step_of_the_selected_linkset() {
         other => panic!("Unexpected history command: {other:?}"),
     };
     assert_eq!(ids, &vec![root_id, child_id]);
+}
+
+#[test]
+fn a_move_after_an_undone_stretch_drops_its_redo_children() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let ctx = egui::Context::default();
+    let (root_key, root_id, child_key, child_id) = linked_child(&mut world, &tool);
+    tool.selection = vec![root_key];
+    stretch_linkset(&mut tool, root_key, child_key, Vec3::splat(2.0));
+    assert_eq!(
+        history_ids(&ctx, &mut world, &mut tool, &mut settings, false),
+        vec![root_id, child_id]
+    );
+    // A move of the root after the stretch was undone: the simulator clears
+    // the root's redo, so the undone stretch branch is abandoned.
+    tool.send(aurora_net::build::BuildCmd::Transform {
+        handle: root_key.region,
+        updates: vec![TransformUpdate {
+            local_id: root_key.local_id,
+            position: Some(Vec3::Y),
+            rotation: None,
+            scale: None,
+            linked: true,
+            uniform: false,
+        }],
+    });
+    assert_eq!(
+        tool.last_stretch_prims(true),
+        None,
+        "the move drops the undone stretch's redo branch"
+    );
+    assert_eq!(
+        history_ids(&ctx, &mut world, &mut tool, &mut settings, true),
+        vec![root_id],
+        "redo names the root alone"
+    );
+}
+
+#[test]
+fn edit_linked_parts_history_advances_the_stretch_step() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let ctx = egui::Context::default();
+    let (root_key, root_id, child_key, child_id) = linked_child(&mut world, &tool);
+    tool.selection = vec![root_key];
+    stretch_linkset(&mut tool, root_key, child_key, Vec3::splat(2.0));
+    assert_eq!(tool.stretch_prims(), vec![root_key, child_key]);
+    // Edit linked parts with both prims highlighted: undo moves the stretch
+    // step to redo, naming both prims.
+    tool.selection_linked = true;
+    tool.selection = vec![root_key, child_key];
+    assert_eq!(
+        history_ids(&ctx, &mut world, &mut tool, &mut settings, false),
+        vec![root_id, child_id]
+    );
+    // With the step gone from the undo stack, a non-linked undo names the
+    // root alone; the redo then names both prims again.
+    tool.selection_linked = false;
+    tool.selection = vec![root_key];
+    assert_eq!(history_ids(&ctx, &mut world, &mut tool, &mut settings, false), vec![root_id]);
+    assert_eq!(
+        history_ids(&ctx, &mut world, &mut tool, &mut settings, true),
+        vec![root_id, child_id]
+    );
+    // Only the root highlighted: its prim leaves the step, the child's stays.
+    tool.selection_linked = true;
+    tool.selection = vec![root_key];
+    assert_eq!(history_ids(&ctx, &mut world, &mut tool, &mut settings, false), vec![root_id]);
+    assert_eq!(tool.stretch_prims(), vec![child_key], "the child's stretch waits for its own undo");
+}
+
+#[test]
+fn object_history_advances_only_the_selected_linksets_stretch_steps() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let ctx = egui::Context::default();
+    let (root_key, root_id, child_key, child_id) = linked_child(&mut world, &tool);
+    // A second linkset of its own.
+    let other_root = world
+        .objects
+        .iter()
+        .find(|(_, o)| !o.is_avatar() && o.parent_id == 0 && o.key != root_key && o.key != child_key)
+        .unwrap()
+        .0;
+    let other_root = (
+        world.objects.get(other_root).unwrap().key,
+        world.objects.get(other_root).unwrap().full_id,
+    );
+    let other_child = world
+        .objects
+        .iter()
+        .find(|(i, o)| {
+            *i != world.objects.index_of(&other_root.0).unwrap()
+                && !o.is_avatar()
+                && o.key != root_key
+                && o.key != child_key
+                && o.parent_id == 0
+        })
+        .unwrap()
+        .0;
+    let other_child = {
+        let c = world.objects.get_mut(other_child).unwrap();
+        c.parent_id = other_root.0.local_id;
+        c.parent_region = other_root.0.region;
+        (c.key, c.full_id)
+    };
+    let update = |key: crate::world::objects::ObjKey, pos: Vec3| TransformUpdate {
+        local_id: key.local_id,
+        position: Some(pos),
+        rotation: None,
+        scale: Some(Vec3::splat(2.0)),
+        linked: false,
+        uniform: false,
+    };
+    // One stretch of both linksets together: undoing A leaves B's part in
+    // history, so B's later undo still names its children.
+    tool.selection = vec![root_key];
+    tool.send(aurora_net::build::BuildCmd::Transform {
+        handle: root_key.region,
+        updates: vec![
+            update(root_key, Vec3::ZERO),
+            update(child_key, Vec3::X),
+            update(other_root.0, Vec3::ZERO),
+            update(other_child.0, Vec3::X),
+        ],
+    });
+    tool.selection = vec![root_key];
+    assert_eq!(
+        history_ids(&ctx, &mut world, &mut tool, &mut settings, false),
+        vec![root_id, child_id]
+    );
+    tool.selection = vec![other_root.0];
+    assert_eq!(
+        history_ids(&ctx, &mut world, &mut tool, &mut settings, false),
+        vec![other_root.1, other_child.1]
+    );
+    // Two stretches, A then B, with both linksets selected: one Ctrl+Z sends
+    // both roots and advances both steps, naming each linkset's children.
+    let (mut world, mut tool, mut settings) = fixture();
+    let (root_key, root_id, child_key, child_id) = linked_child(&mut world, &tool);
+    let other_root_idx = world
+        .objects
+        .iter()
+        .find(|(_, o)| !o.is_avatar() && o.parent_id == 0 && o.key != root_key && o.key != child_key)
+        .unwrap()
+        .0;
+    let other_root = (
+        world.objects.get(other_root_idx).unwrap().key,
+        world.objects.get(other_root_idx).unwrap().full_id,
+    );
+    let other_child_idx = world
+        .objects
+        .iter()
+        .find(|(i, o)| *i != other_root_idx && !o.is_avatar() && o.key != root_key && o.key != child_key && o.parent_id == 0)
+        .unwrap()
+        .0;
+    let other_child = {
+        let c = world.objects.get_mut(other_child_idx).unwrap();
+        c.parent_id = other_root.0.local_id;
+        c.parent_region = other_root.0.region;
+        (c.key, c.full_id)
+    };
+    stretch_linkset(&mut tool, root_key, child_key, Vec3::splat(2.0));
+    stretch_linkset(&mut tool, other_root.0, other_child.0, Vec3::splat(3.0));
+    tool.selection = vec![root_key, other_root.0];
+    let all = vec![root_id, other_root.1, child_id, other_child.1];
+    assert_eq!(history_ids(&ctx, &mut world, &mut tool, &mut settings, false), all);
+    assert_eq!(history_ids(&ctx, &mut world, &mut tool, &mut settings, true), all);
 }
 
 #[test]

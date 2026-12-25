@@ -1975,12 +1975,24 @@ impl BuildTool {
             self.stretch_stack.push(StretchStep::Stretch { prims, sent });
             return;
         }
+        let keys: Vec<ObjKey> = updates
+            .iter()
+            .map(|u| ObjKey {
+                region: handle,
+                local_id: u.local_id,
+            })
+            .collect();
+        let sent: Vec<StretchSent> = updates.iter().map(StretchSent::from_update).collect();
         let Some((index, prims)) = self.touched_stretch(handle, updates) else {
+            // A move after an undone stretch: the simulator cleared that redo
+            // on the moved prims, so the stretch branch they were in is gone.
+            self.stretch_redo.retain(|step| !shares_prims(step.prims(), &keys));
+            self.stretch_sent = sent;
             return;
         };
-        let sent: Vec<StretchSent> = updates.iter().map(StretchSent::from_update).collect();
         self.stretch_sent = sent.clone();
-        self.stretch_redo.retain(|step| !shares_prims(step.prims(), &prims));
+        self.stretch_redo
+            .retain(|step| !shares_prims(step.prims(), &prims) && !shares_prims(step.prims(), &keys));
         // Streamed packets of one edit sit on one Later marker, not one each,
         // and edits more than STRETCH_EDIT_GAP apart get their own marker (as
         // the simulator's 400 ms edit boundary in demo_sim.rs). The undo
@@ -2011,26 +2023,6 @@ impl BuildTool {
                 .iter()
                 .any(|u| prims.iter().any(|k| k.region == handle && k.local_id == u.local_id))
                 .then(|| (index, prims.to_vec()))
-        })
-    }
-
-    /// The newest step about the selected linkset in the stack Ctrl+Z (or
-    /// Ctrl+Y for redo) reads: its index and the prims it names (none for a
-    /// later Transform, whose undo names the roots alone).
-    fn stretch_step_for(&self, world: &World, units: &[usize], redo: bool) -> Option<(usize, Vec<ObjKey>)> {
-        let stack = if redo { &self.stretch_redo } else { &self.stretch_stack };
-        stack.iter().enumerate().rev().find_map(|(index, step)| {
-            let prims = step.prims();
-            let selected = prims
-                .iter()
-                .any(|key| world.objects.index_of(key).is_some_and(|idx| units.contains(&root_of(world, idx))));
-            selected.then(|| {
-                let naming = match step {
-                    StretchStep::Stretch { prims, .. } => prims.clone(),
-                    StretchStep::Later { .. } => Vec::new(),
-                };
-                (index, naming)
-            })
         })
     }
 
@@ -3213,47 +3205,87 @@ impl BuildTool {
         // turned 90 degrees cannot get its size back from the root's step.
         // Each stretch is a step; later edits sit on top: name the roots until
         // those are undone, then the children of that stretch again. History is
-        // per linkset: the step whose prims are the selected roots is advanced,
-        // not whatever linkset was stretched last.
-        let step = if self.selection_linked {
-            None
-        } else {
-            self.stretch_step_for(world, &units, redo)
-        };
-        if let Some((_, prims)) = &step {
-            for key in prims {
-                let Some(idx) = world.objects.index_of(key) else {
-                    continue;
-                };
-                if !units.contains(&root_of(world, idx)) {
-                    continue;
-                };
-                let Some(o) = world.objects.get(idx) else {
-                    continue;
-                };
-                let ids = by_region.entry(o.key.region).or_default();
-                if !ids.contains(&o.full_id) {
-                    ids.push(o.full_id);
+        // per linkset: each selected linkset advances its own newest step (with
+        // Edit linked parts, each selected prim its own), and only the prims
+        // that traversal undoes move between the two stacks: a step shared by
+        // several linksets keeps the prims of the ones not selected.
+        let stack = if redo { &self.stretch_redo } else { &self.stretch_stack };
+        let mut matched: Vec<usize> = Vec::new();
+        let mut affected: Vec<ObjKey> = Vec::new();
+        for &i in &units {
+            let Some(key) = world.objects.get(i).map(|o| o.key) else {
+                continue;
+            };
+            // with Edit linked parts the prim itself is undone; otherwise the
+            // roots undo every linkset they head
+            let root_key = world.objects.get(root_of(world, i)).map(|o| o.key).unwrap_or(key);
+            let mine = |k: &ObjKey| {
+                if self.selection_linked {
+                    *k == key
+                } else {
+                    *k == root_key
+                        || world
+                            .objects
+                            .index_of(k)
+                            .is_some_and(|idx| world.objects.get(root_of(world, idx)).is_some_and(|o| o.key == root_key))
                 }
+            };
+            if let Some((index, step)) = stack
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, step)| step.touched_keys().iter().any(&mine))
+            {
+                if !matched.contains(&index) {
+                    matched.push(index);
+                }
+                affected.extend(step.touched_keys().into_iter().filter(|k| mine(k)));
+            }
+        }
+        for key in &affected {
+            let Some(idx) = world.objects.index_of(key) else {
+                continue;
+            };
+            let Some(o) = world.objects.get(idx) else {
+                continue;
+            };
+            let ids = by_region.entry(o.key.region).or_default();
+            if !ids.contains(&o.full_id) {
+                ids.push(o.full_id);
             }
         }
         if by_region.is_empty() {
             return;
         }
-        if let Some((index, _)) = step {
-            let step = if redo {
-                self.stretch_redo.remove(index)
+        if !matched.is_empty() {
+            matched.sort_unstable();
+            let (from, to) = if redo {
+                (&mut self.stretch_redo, &mut self.stretch_stack)
             } else {
-                self.stretch_stack.remove(index)
+                (&mut self.stretch_stack, &mut self.stretch_redo)
             };
+            let mut advanced: Vec<StretchStep> = Vec::new();
+            for &index in matched.iter().rev() {
+                let step = from.remove(index);
+                let (taken, left) = split_stretch_step(step, &affected);
+                if let Some(left) = left {
+                    from.insert(index, left);
+                }
+                if let Some(taken) = taken {
+                    advanced.push(taken);
+                }
+            }
+            advanced.reverse();
             // What the last send was: undo restores the placement before that
             // step, so nothing restates it; redo restores the step's own
             // placement, which the Object tab may restate as its drag ends.
-            self.stretch_sent = if redo { step.sent().to_vec() } else { Vec::new() };
-            if redo {
-                self.stretch_stack.push(step);
+            self.stretch_sent = if redo {
+                advanced.iter().flat_map(|s| s.sent().iter().cloned()).collect()
             } else {
-                self.stretch_redo.push(step);
+                Vec::new()
+            };
+            for step in advanced {
+                to.push(step);
             }
         }
         for (handle, ids) in by_region {
@@ -4539,6 +4571,67 @@ impl StretchStep {
     fn sent(&self) -> &[StretchSent] {
         match self {
             Self::Stretch { sent, .. } | Self::Later { sent, .. } => sent,
+        }
+    }
+
+    /// The prims whose transforms this step really sent: a Later move names
+    /// only the roots it moved, though its `prims` name the linkset it sits on.
+    fn touched_keys(&self) -> Vec<ObjKey> {
+        let prims = self.prims();
+        self.sent()
+            .iter()
+            .filter_map(|s| prims.iter().find(|k| k.local_id == s.local_id).copied())
+            .collect()
+    }
+}
+
+/// Split `step` between the prims of `taken` (the ones this traversal moved)
+/// and the rest, each side keeping its sent poses. A full step gives
+/// `(Some, None)`, a step shared with an unselected linkset `(Some, Some)`.
+fn split_stretch_step(step: StretchStep, taken: &[ObjKey]) -> (Option<StretchStep>, Option<StretchStep>) {
+    let touched = step.touched_keys();
+    let mine: Vec<ObjKey> = touched.iter().filter(|k| taken.contains(k)).copied().collect();
+    let rest: Vec<ObjKey> = touched.iter().filter(|k| !taken.contains(k)).copied().collect();
+    if mine.is_empty() {
+        return (None, Some(step));
+    }
+    if rest.is_empty() {
+        return (Some(step), None);
+    }
+    let sent_for = |sent: &[StretchSent], keys: &[ObjKey]| -> Vec<StretchSent> {
+        sent.iter()
+            .filter(|s| keys.iter().any(|k| k.local_id == s.local_id))
+            .cloned()
+            .collect()
+    };
+    match step {
+        StretchStep::Stretch { sent, .. } => {
+            let (mine_sent, rest_sent) = (sent_for(&sent, &mine), sent_for(&sent, &rest));
+            (
+                Some(StretchStep::Stretch {
+                    prims: mine,
+                    sent: mine_sent,
+                }),
+                Some(StretchStep::Stretch {
+                    prims: rest,
+                    sent: rest_sent,
+                }),
+            )
+        }
+        StretchStep::Later { sent, at, .. } => {
+            let (mine_sent, rest_sent) = (sent_for(&sent, &mine), sent_for(&sent, &rest));
+            (
+                Some(StretchStep::Later {
+                    prims: mine,
+                    sent: mine_sent,
+                    at,
+                }),
+                Some(StretchStep::Later {
+                    prims: rest,
+                    sent: rest_sent,
+                    at,
+                }),
+            )
         }
     }
 }
