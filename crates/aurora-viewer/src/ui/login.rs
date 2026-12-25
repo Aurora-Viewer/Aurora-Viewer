@@ -253,6 +253,13 @@ impl LoginForm {
         self.error = Some(reason);
     }
 
+    /// The login asked for does not start (an update is required): the Add
+    /// form, closed by its submit, comes back with what was typed. A saved
+    /// account has its card to log in from again.
+    pub fn reopen_add(&mut self) {
+        self.editing |= self.adding && !self.busy;
+    }
+
     /// Another account or grid: no other login server is agreed to any more,
     /// and the unencrypted login step of the previous one goes (the servers
     /// agreed to over plain http stay agreed to).

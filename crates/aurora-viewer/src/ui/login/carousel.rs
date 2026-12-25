@@ -2353,9 +2353,21 @@ mod tests {
         form.password = "synthetic-input".into();
         run(&mut settings, &mut form);
         assert_eq!(settings.username, "synthetic-new");
+        // a required update refuses the submit, which closed the editor: the
+        // form is back as typed (#4168)
+        form.editing = false;
+        form.reopen_add();
+        run(&mut settings, &mut form);
+        assert!(form.adding && form.editing, "the refused Add form stays open");
+        assert_eq!(
+            (settings.username.as_str(), form.password.as_str()),
+            ("synthetic-new", "synthetic-input")
+        );
         // the dialog's submit closes the editor; the request is in flight
         form.editing = false;
         form.busy = true;
+        form.reopen_add();
+        assert!(!form.editing, "a login under way keeps it closed");
         run(&mut settings, &mut form);
         assert_eq!(settings.username, "synthetic-new", "a saved card replaced the account being added");
         assert_eq!(form.password, "synthetic-input");

@@ -19077,7 +19077,9 @@ impl App {
                 ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
                 self.options_ui.open(ui::options::Page::Accessibility, 0);
             }
-            LoginAction::None | LoginAction::Login => {}
+            // refused since its button was drawn (a required update just read)
+            LoginAction::Login => self.login_form.reopen_add(),
+            LoginAction::None => {}
         }
         // the line first, then the typing stop it brings (sendChat, then
         // stopTyping)
