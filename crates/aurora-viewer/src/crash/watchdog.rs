@@ -253,6 +253,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "scale-auto",
     "scale",
     "vsync",
+    "direct-present",
     "fullscreen",
     "fps-cap",
     "bg-fps-cap",
@@ -853,6 +854,7 @@ fn save_start(dir: &Path, stacks: Vec<u8>, shown: impl FnOnce() -> bool) {
 #[cfg(any(windows, target_os = "linux"))]
 /// Returns whether `freeze.txt` now holds them.
 fn save_freeze(dir: &Path, main: Option<&super::native::Thread>, seconds: u64) -> bool {
+    super::note_trouble(dir);
     save_stacks(dir, "freeze", &format!("Freeze: no answer for {seconds} s"), main)
 }
 

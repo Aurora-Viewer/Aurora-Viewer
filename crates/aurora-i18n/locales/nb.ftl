@@ -4842,7 +4842,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Det er e
 ui-profile-this-user-has-no-picks = Denne brukeren har ingen utvalgte steder
 ui-profile-this-user-has-no-classified-listings = Denne brukeren har ingen annonser
 ui-inventory-controls-library = Bibliotek
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = Kameraet kan bevege seg utenfor visningsavstanden, under bakken og nærmere objekter
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Etter en teleport innenfor regionen går kameraet tilbake bak avataren din. Når dette er av, blir det stående der det er.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = Kameraet følger avataren din med en forsinkelse: høyere verdier gjør bevegelsen jevnere og langsommere (1 som standard, 0 = ingen)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = Kameraet følger objektet det er fokusert på når objektet beveger seg
@@ -6637,10 +6636,6 @@ appearance-xml-export-failed = Utseendefilen kunne ikke lagres.
 appearance-xml-export-refused = Eksport krever endringstillatelse for denne gjenstanden.
 appearance-xml-export-mine = Eksporter min utseende-XML…
 appearance-xml-saved = Utseendet er lagret i { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 gjenstand du har på deg ble utelatt: eksport krever endringstillatelse for den.
-   *[other] { $count } gjenstander du har på deg ble utelatt: eksport krever endringstillatelse for dem.
-    }
 common-unmute = Opphev demping
 ui-options-restore-default-shortcuts = Gjenopprett standardsnarveiene
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Gjenopprett de lokale omgivelsene (valgt himmel, vann og døgnsyklus) ved neste pålogging
@@ -7504,7 +7499,6 @@ login-photo-quality-off = Aurora ble uventet lukket forrige gang mens «Fotokval
 login-photo-quality-off-ok = OK
 login-photo-quality-off-back-on = Slå den på igjen
 login-camera-limits-title = Kameragrensene er på igjen
-login-camera-limits = Som i Legacy Viewer holder kameraet seg igjen innenfor visningsavstanden og stopper foran vegger og objekter. For å slå dette av igjen: Innstillinger › Kamera › Atferd, «Ubegrenset kamera» og «Slå av kamerakollisjoner».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Kamerainnstillinger
 common-teleport-2 = Teleporter
@@ -7861,7 +7855,6 @@ photo-section-resolution = Oppløsning
 photo-section-destination = Mål
 photo-section-in-image = I bildet
 photo-section-camera = Kamera
-photo-section-file = Fil og mappe
 photo-aspect-window = Vindu
 photo-resolution-window = Vindu
 photo-resolution-custom = Egendefinert
@@ -8338,7 +8331,6 @@ photo-vf-help-adjust = Juster uten å se bort
 photo-vf-help-wheel = Hjul
 photo-vf-help-wheel-text = Kamerazoom, som utenfor søkeren (Ctrl eller Shift alene beholder kamerahøydene sine)
 photo-vf-help-alt-shift-wheel = Alt + Shift + hjul
-photo-vf-help-alt-shift-wheel-text = Blenderåpning (f/1,4 til f/22)
 photo-vf-help-alt-wheel = Alt + hjul
 photo-vf-help-alt-wheel-text = Den understrekede verdien i den nederste linjen (først brennvidden). Et klikk på en verdi understreker den, dra eller bruk hjulet over den for å endre den; avstanden bytter til manuell fokus
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + hjul

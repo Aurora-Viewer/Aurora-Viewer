@@ -2838,6 +2838,7 @@ demo-aurora-viewer-rust-metal = { "Aurora Viewer\u000ARust · Metal" }
 ui-login-aurora-viewer-v = Aurora Viewer v{ $value0 }
 cli-aurora-viewer = { "Aurora Viewer " }{ $version }
 cli-aurora-viewer-2 = { "Aurora Viewer " }{ $version }{ " - " }{ $t }
+window-title-account-separator = { " - " }
 common-aurora-viewer = { "Aurora Viewer " }{ $value0 }
 app-aurora-viewer-unable-to-initialize-vulkan = { "Aurora Viewer: impossible d'initialiser Vulkan : " }{ $e }
 splash-starting = Démarrage…
@@ -2866,6 +2867,21 @@ app-graphics-start-failed-advice =
     • sur un PC à deux cartes graphiques, vérifier qu'elles sont toutes deux activées dans le Gestionnaire de périphériques, et que l'écran est branché sur la carte qui doit dessiner ;
     • sur un ordinateur portable avec des cartes graphiques AMD et NVIDIA, mettre aussi à jour le pilote AMD depuis le site d'AMD ;
     • redémarrer le PC.
+
+    Détails : { $e }
+app-graphics-start-unlisted =
+    { $count ->
+        [one] Windows voit une carte graphique ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Le pilote Vulkan de la carte est probablement absent ou endommagé.
+       *[other] Windows voit des cartes graphiques ({ $gpu }), mais Vulkan, avec lequel Aurora Viewer dessine, n'en liste aucune. Leurs pilotes Vulkan sont probablement absents ou endommagés.
+    }
+
+    À essayer :
+    { $count ->
+        [one] • installer le pilote le plus récent depuis le site du fabricant de la carte ({ $site }), avec son option d'installation propre s'il en a une : le pilote du fabricant de l'ordinateur ou de Windows Update peut être fourni sans Vulkan ;
+       *[other] • installer le pilote le plus récent de chaque carte depuis le site de son fabricant ({ $site }), avec son option d'installation propre s'il en a une : les pilotes du fabricant de l'ordinateur ou de Windows Update peuvent être fournis sans Vulkan ;
+    }
+    • redémarrer le PC ;
+    • si cela échoue encore, désactiver les programmes qui ajoutent un écran virtuel ou dessinent par-dessus les jeux, puis relancer Aurora Viewer.
 
     Détails : { $e }
 app-graphics-start-log = Le journal de ce démarrage : { $log }
@@ -3390,6 +3406,7 @@ common-loading-region = Chargement de la région…
 app-loading-scene = Chargement de la scène…
 ui-inventory-dialogs-loading-image = Chargement de l’image…
 ui-inventory-dialogs-loading-all-folders-before-replacing = Chargement de tous les dossiers avant le remplacement…
+ui-inventory-dialogs-loading-all-folders-before-deleting = Chargement de tous les dossiers avant la suppression…
 ui-object-actions-loading-object-information = Chargement des informations de l'objet…
 ui-object-actions-loading-suggested-amounts = Chargement des montants proposés…
 ui-inventory-dialogs-loading-animation-statistics = Chargement des statistiques de l’animation…
@@ -4656,6 +4673,8 @@ build-ui-features-convex-hull = Enveloppe convexe
 build-ui-features-physics-none-root-hint = Seules les primitives enfants d'un groupe lié peuvent prendre la forme physique Aucun : la primitive racine, ou une primitive seule, garde Prim ou Enveloppe convexe.
 common-environment = Environnement
 ui-environment-shared-environment = Environnement partagé
+ui-environment-lighting-closed-for-shared = L'éclairage personnel a été fermé : retour à l'environnement partagé de la région ou de la parcelle.
+ui-environment-shared-environment-pick-tip = Ramener le ciel, l'eau et le cycle journalier à l'environnement partagé de la région ou de la parcelle
 ui-options-shared-environment-region-parcel-eep-day-cycle = Environnement partagé = cycle EEP de la région / parcelle
 ui-bars-shared-environments-region = Environnements partagés (région)
 common-sending-to-destination = Envoi vers la destination…
@@ -4914,10 +4933,13 @@ ui-options-surface-color = Fond des fenêtres
 ui-options-surface-color-help = Les barres, les champs et les boutons en découlent.
 ui-options-text-color = Texte
 ui-options-text-color-help = Le texte secondaire en découle. Il est éclairci ou foncé si besoin pour rester lisible sur le fond.
+ui-options-teal-color = Couleur de mise en valeur
+ui-options-teal-color-help = Le turquoise du skin : les étiquettes de ce qui est porté ou actif, les titres de groupe dans les étiquettes de nom, les icônes des notifications, les étiquettes des menus et la fin des barres de progression. Les liens du chat ont leurs propres couleurs, dans l’onglet Couleurs.
 ui-options-all-interface-colors = Toutes les couleurs de l’interface
 ui-options-reset-all = Réinitialiser tout
 ui-options-interface-colors-text-adjusted = Le texte a été ajusté pour rester lisible sur ce fond (contraste de 4,5:1 au moins).
 ui-options-interface-colors-accent-adjusted = L’accent a été ajusté pour rester visible sur ce fond (contraste de 3:1 au moins).
+ui-options-interface-colors-teal-adjusted = La couleur de mise en valeur a été ajustée pour rester lisible sur ce fond (contraste de 4,5:1 au moins).
 ui-options-color-blindness = Daltonisme
 ui-options-color-blindness-help = Les couleurs de l'interface s'adaptent à votre vision des couleurs : ce qui se distingue par la couleur (en ligne, absent, occupé, réussite, avertissements, erreurs…) reste facile à distinguer. Les pastilles de statut se distinguent aussi par leur forme.
 ui-options-color-blindness-strength = Intensité
@@ -5315,6 +5337,11 @@ ui-display-name-could-not-set-your-display-name-please-try-again = Impossible de
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = Impossible de désactiver les scripts. Les dégâts sont autorisés dans toute la région. Pour que les armes fonctionnent, les scripts doivent être autorisés.
 ui-land-files-could-not-read-the-file = Impossible de lire le fichier.
 build-mod-cannot-take-objects-from-multiple-regions-at-once = Impossible de prendre des objets de plusieurs régions à la fois
+build-take-no-permitted-objects = Impossible de prendre les objets de cette sélection
+build-take-properties-unavailable = Impossible de prendre les objets : les permissions des objets n’ont pas été reçues. Réessayez.
+build-take-region-changed = Impossible de prendre les objets : la région a changé
+build-take-objects-changed = Impossible de prendre les objets : un objet n’est plus disponible ou ses permissions ou restrictions ont changé
+build-take-folder-changed = Impossible de prendre les objets : le dossier de destination n’est plus disponible
 build-copy-no-permission = La copie a échoué car vous ne disposez pas de l'autorisation nécessaire pour copier l'objet '{ $name }'.
 build-copy-no-permission-unnamed = La copie a échoué car vous ne disposez pas de l'autorisation nécessaire pour copier l'objet.
 world-groups-could-not-join-the-session-it-no-longer-exists = Impossible de rejoindre la session (elle n'existe plus).
@@ -5603,7 +5630,7 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = L'ouvert
 ui-profile-this-user-has-no-picks = L'utilisateur n'a pas de favoris
 ui-profile-this-user-has-no-classified-listings = L'utilisateur n'a pas de petites annonces
 ui-inventory-controls-library = La bibliothèque
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = La caméra peut aller au-delà de la distance d'affichage, sous le sol et plus près des objets
+ui-options-camera-the-camera-can-go-below-ground-and-closer-to = La caméra peut descendre sous le sol, s'approcher davantage des objets et dézoomer plus loin.
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Après une téléportation dans la région, la caméra se replace derrière l'avatar. Désactivé, elle reste où elle est.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = La caméra suit l'avatar avec un retard : plus la valeur est haute, plus elle bouge doucement et lentement (1 par défaut, 0 = aucun)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = La caméra suit l'objet sur lequel elle est fixée quand il bouge
@@ -6323,6 +6350,9 @@ world-mutes-empty-name = Nom vide.
 ui-options-probe-count = Nombre de sondes
 ui-options-probe-range = Portée des sondes
 ui-options-probe-range-help = Jusqu’où autour de vous la scène reçoit des sondes de réflexion, dans la distance d’affichage (plus loin ne coûte pas plus de mémoire vidéo)
+ui-options-probe-refresh = Actualisation des sondes
+ui-options-probe-refresh-help = Combien de faces de sondes sont recapturées par seconde une fois que chaque sonde a sa capture. Plus bas économise du temps graphique ; les reflets suivent plus lentement les changements de la scène. Les nouvelles sondes sont capturées aussitôt, quel que soit le taux.
+ui-options-probe-refresh-suffix = { " /s" }
 ui-options-maximum-pages-videos-loaded-at-once-plugininstancestotal = Nombre maximal de pages / vidéos chargées en même temps (PluginInstancesTotal)
 ui-options-maximum-particles-0-disabled = Nombre maximal de particules (0 = désactivées)
 ui-options-names = Noms
@@ -6829,6 +6859,9 @@ world-profiles-lifetime-premium = Premium à vie
 world-profiles-premium = Premium
 world-profiles-premium-plus = Premium Plus
 ui-context-take = Prendre
+ui-context-take-not-owned = Vous ne possédez pas tous les objets que vous allez prendre.
+ui-context-take-permissions-warning = Si vous continuez, les permissions du prochain propriétaire seront appliquées et pourront limiter votre capacité à modifier ou à copier ces objets.
+ui-context-take-question = Voulez-vous vraiment prendre ces objets ?
 world-notifications-take-l-from-your-account = Prendre des L$ de votre compte
 world-notifications-take-control-of-your-keys = Prendre le contrôle de vos touches
 ui-context-take-copy = Prendre une copie
@@ -7176,6 +7209,15 @@ ui-inventory-dialogs-replace-links-drop = Glissez ici un élément depuis une fe
 ui-inventory-dialogs-replace-links-filter = Filtrer les éléments par nom…
 ui-inventory-dialogs-replace-links-none = Aucun élément de ce type ne correspond au filtre.
 ui-inventory-dialogs-replace-links-refused = Cet élément ne peut pas remplacer ces liens : choisissez un élément du même type, hors de la Corbeille et de la Bibliothèque.
+ui-inventory-dialogs-replace-links-delete-only = Supprimer les liens uniquement
+ui-inventory-dialogs-replace-links-delete-to = { "Supprimer les liens vers « " }{ $value0 }{ " »" }
+ui-inventory-dialogs-replace-links-delete-help = Chaque lien vers cet élément est supprimé, sans rien à sa place, sauf ceux du dossier Tenue actuelle et de la Corbeille. Ils ne vont pas à la Corbeille et Annuler ne peut pas les rétablir. L’élément lui-même reste.
+ui-inventory-dialogs-replace-links-delete-found = { $count ->
+    [one] { $number } lien trouvé
+   *[other] { $number } liens trouvés
+    }
+ui-inventory-dialogs-replace-links-delete = Supprimer les liens
+ui-inventory-dialogs-replace-links-delete-body-part = Ce sont des liens vers une partie du corps. Cliquez à nouveau sur Supprimer les liens pour les supprimer.
 ui-inventory-dialogs-replace-links-found = { $count ->
     [one] { $number } lien à remplacer
    *[other] { $number } liens à remplacer
@@ -7529,10 +7571,6 @@ appearance-xml-export-failed = Impossible d’enregistrer le fichier d’apparen
 appearance-xml-export-refused = L’export demande les droits de modification sur cet élément.
 appearance-xml-export-mine = Exporter mon apparence en XML…
 appearance-xml-saved = Apparence enregistrée dans { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 élément porté a été laissé de côté : l’export demande les droits de modification.
-   *[other] { $count } éléments portés ont été laissés de côté : l’export demande les droits de modification.
-    }
 common-unmute = Rétablir le son
 ui-options-restore-default-shortcuts = Rétablir les raccourcis par défaut
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Rétablit l'environnement local (ciel, eau, cycle du jour choisis) à la prochaine connexion
@@ -7846,6 +7884,8 @@ follow-title = Suivi
 follow-distance = Distance de suivi
 follow-teleport-if-stuck = Se téléporter en cas de blocage
 follow-teleport-if-stuck-tip = En cas de blocage, se téléporter près de la cible et reprendre le suivi. Sinon, arrêter le suivi.
+follow-teleport-if-stuck-blocked = La téléportation directe est désactivée dans la région de destination.
+follow-teleport-if-stuck-stopped = Suivi arrêté : la téléportation directe est désactivée dans la région de destination.
 follow-recovering = Reprise après téléportation…
 ui-context-go-to-avatar = Rejoindre
 ui-context-stop-following = Arrêter de suivre
@@ -7913,6 +7953,8 @@ ui-emoji-favorites = Favoris
 ui-emoji-favorite = Favori
 ui-emoji-no-favorites = Pas encore de favori : faites un clic droit sur un emoji pour le garder ici.
 ui-options-vertical-synchronization = Synchronisation verticale
+ui-options-direct-present = Affichage direct
+ui-options-direct-present-tip = Réduit la latence et peut augmenter les images par seconde. L'image peut se déchirer quand la caméra tourne vite. Désactivé par défaut
 ui-options-borderless-fullscreen = Plein écran
 ui-options-borderless-fullscreen-help = Remplit l'écran actuel, sans bordure. Alt+Entrée l'active ou le désactive (sauf pendant la saisie).
 ui-options-graphics-card = Carte graphique
@@ -8424,7 +8466,7 @@ login-vr-start-off = Aurora s'est fermé de façon inattendue la dernière fois,
 login-vr-start-off-ok = OK
 login-vr-start-off-back-on = Préparer la VR au démarrage
 login-camera-limits-title = Les limites de la caméra sont de retour
-login-camera-limits = Comme dans le Legacy Viewer, la caméra reste de nouveau dans la distance d'affichage et s'arrête devant les murs et les objets. Pour les couper à nouveau : Préférences › Caméra › Comportement, « Caméra sans limites » et « Désactiver les collisions de la caméra ».
+login-camera-limits-stays-above-ground-again = La caméra reste de nouveau au-dessus du sol et un peu à l'écart des objets, et s'arrête devant les murs. Pour couper ces limites à nouveau, activez « Caméra sans limites » et « Désactiver les collisions de la caméra » dans Préférences › Caméra › Comportement.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Préférences de la caméra
 common-teleport-2 = Téléportation
@@ -8807,7 +8849,6 @@ photo-section-resolution = Résolution
 photo-section-destination = Destination
 photo-section-in-image = Dans l'image
 photo-section-camera = Caméra
-photo-section-file = Fichier et dossier
 photo-aspect-window = Fenêtre
 photo-resolution-window = Fenêtre
 photo-resolution-custom = Perso
@@ -9094,6 +9135,8 @@ ui-options-world-look-choose-help = Ouvre la fenêtre Filtres du monde : les mê
 ui-options-world-look-open = Choisir…
 photo-lut-mine = Mes LUT
 photo-lut-failed = LUT illisible : { $error }
+photo-lut-importing = Les LUT choisies sont encore en cours d’importation : réessayez dans un instant.
+photo-lut-import-stopped = L'importation des LUT s'est arrêtée avant la fin
 photo-look-a-fine-grain = Grain fin
 photo-look-a-fine-grain-tip = Un léger grain de pellicule, surtout visible dans les tons moyens
 photo-look-a-silver-grain = Noir et blanc argentique
@@ -9322,7 +9365,7 @@ photo-vf-help-adjust = Régler sans quitter l'image des yeux
 photo-vf-help-wheel = Molette
 photo-vf-help-wheel-text = Le zoom de la caméra, comme hors du viseur (Ctrl ou Maj seuls gardent leurs hauteurs de caméra)
 photo-vf-help-alt-shift-wheel = Alt + Maj + molette
-photo-vf-help-alt-shift-wheel-text = Ouverture (f/1,4 à f/22)
+photo-vf-help-aperture-text = Ouverture (f/0,5 à f/128)
 photo-vf-help-alt-wheel = Alt + molette
 photo-vf-help-alt-wheel-text = La valeur soulignée du bandeau (la focale au départ). Un clic sur une valeur la souligne, la glisser ou la molette dessus la tourne ; la distance passe en mise au point manuelle
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + molette
@@ -9433,6 +9476,7 @@ photo-guide-center = Centre
 photo-guide-off = Sans grille
 photo-save-dialog = Enregistrer la photo
 photo-folder-dialog = Dossier des photos
+photo-dialog-already-open = La fenêtre « { $dialog } » est déjà ouverte : terminez-la ou fermez-la d’abord.
 photo-images = Images
 keybinds-photo-window = Fenêtre Photo
 keybinds-photo-to-disk = Prendre une photo sur le disque
@@ -11420,6 +11464,7 @@ ui-context-sit-stand = S'asseoir / Se lever
 ui-context-save-backup = Sauvegarde
 ui-context-save-collada = Collada
 ui-context-save-obj = OBJ
+ui-context-save-gltf = glTF
 ui-context-remove-from-display-exceptions = Retirer des exceptions d'affichage
 
 script-color-hint = Couleur possible : cliquer pour ouvrir le nuancier.
@@ -12141,6 +12186,8 @@ web-browser-stop = Arrêter le chargement
 web-browser-secure = Connexion sécurisée (https)
 web-browser-not-secure = La connexion n'est pas sécurisée
 web-browser-loading = Chargement…
+web-view-copy-link-address = Copier l'adresse du lien
+web-view-open-link-external = Ouvrir le lien dans le navigateur externe
 marketplace-unavailable = La Place du marché s'affiche ici une fois connecté à Second Life.
 ui-bars-avatar-welcome-pack = Pack de bienvenue pour avatars…
 avatar-welcome-unavailable = Cette grille n’a pas de pack de bienvenue pour avatars.
@@ -16408,6 +16455,9 @@ object-export-collada = Collada (.dae)
 object-export-obj = Wavefront OBJ (.obj)
 object-export-collada-files = Fichier Collada
 object-export-obj-files = Fichier Wavefront OBJ
+object-export-gltf = glTF binaire (.glb)
+object-export-gltf-files = Fichier glTF binaire
+object-export-gltf-png = Un fichier glTF contient ses textures, en PNG.
 object-export-object-info = Informations de l'objet
 object-export-prims = Prims exportables : { $count }/{ $total }
 object-export-textures = Textures exportables : { $count }/{ $total }
@@ -18209,6 +18259,8 @@ import-checks-open = { $count ->
    *[other] { $count } points à voir
     }
 import-checks-nothing = Rien à corriger. Il peut partir tel quel.
+import-checks-nothing-unsure = Rien à corriger dans le fichier, mais il est peut-être déjà dans votre inventaire.
+import-checks-unsure = inventaire à vérifier
 import-check-leave = Ignorer
 import-check-undo = Annuler
 import-check-left = Ignoré : { $head }

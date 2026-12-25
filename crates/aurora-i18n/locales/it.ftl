@@ -4841,7 +4841,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = L'apertu
 ui-profile-this-user-has-no-picks = Questo residente non ha luoghi preferiti
 ui-profile-this-user-has-no-classified-listings = Questo residente non ha annunci
 ui-inventory-controls-library = Biblioteca
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = La camera può spostarsi oltre la distanza di disegno, sotto il terreno e più vicino agli oggetti
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Dopo un teleport all'interno della regione, la camera torna dietro l'avatar. Se disattivato, resta dov'è.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = La camera segue l'avatar con un ritardo: valori più alti la muovono in modo più morbido e lento (1 per impostazione predefinita, 0 = nessuno)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = La camera segue l'oggetto su cui è puntata mentre l'oggetto si muove
@@ -6636,10 +6635,6 @@ appearance-xml-export-failed = Non è stato possibile salvare il file dell'aspet
 appearance-xml-export-refused = L'esportazione richiede i permessi di modifica su questo oggetto.
 appearance-xml-export-mine = Esporta il mio XML dell'aspetto…
 appearance-xml-saved = Aspetto salvato in { $file }.
-appearance-xml-left-out = { $count ->
-    [one] 1 oggetto indossato è stato escluso: l'esportazione richiede i permessi di modifica su di esso.
-   *[other] { $count } oggetti indossati sono stati esclusi: l'esportazione richiede i permessi di modifica su di essi.
-    }
 common-unmute = Riattiva l'audio
 ui-options-restore-default-shortcuts = Ripristina le scorciatoie predefinite
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Ripristina l'ambiente locale (cielo, acqua e ciclo giornata selezionati) al prossimo accesso
@@ -7503,7 +7498,6 @@ login-photo-quality-off = Aurora si è chiuso inaspettatamente l'ultima volta me
 login-photo-quality-off-ok = OK
 login-photo-quality-off-back-on = Riattivala
 login-camera-limits-title = I limiti della camera sono di nuovo attivi
-login-camera-limits = Come nel Legacy Viewer, la camera resta di nuovo entro la distanza di disegno e si ferma davanti a muri e oggetti. Per disattivarli di nuovo: Preferenze › Camera › Comportamento, “Camera senza limiti” e “Disattiva le collisioni della camera”.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Preferenze della camera
 common-teleport-2 = Teleport
@@ -7860,7 +7854,6 @@ photo-section-resolution = Risoluzione
 photo-section-destination = Destinazione
 photo-section-in-image = Nell'immagine
 photo-section-camera = Camera
-photo-section-file = File e cartella
 photo-aspect-window = Finestra
 photo-resolution-window = Finestra
 photo-resolution-custom = Personalizzata
@@ -8337,7 +8330,6 @@ photo-vf-help-adjust = Regolare senza distogliere lo sguardo
 photo-vf-help-wheel = Rotellina
 photo-vf-help-wheel-text = Lo zoom della camera, come fuori dal mirino (Ctrl o Maiusc da soli mantengono le loro altezze della camera)
 photo-vf-help-alt-shift-wheel = Alt + Maiusc + rotellina
-photo-vf-help-alt-shift-wheel-text = Apertura (da f/1.4 a f/22)
 photo-vf-help-alt-wheel = Alt + rotellina
 photo-vf-help-alt-wheel-text = Il valore sottolineato della barra in basso (all'inizio la lunghezza focale). Un clic su un valore lo sottolinea, un trascinamento o la rotellina sopra di esso lo gira; la distanza passa alla messa a fuoco manuale
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + rotellina

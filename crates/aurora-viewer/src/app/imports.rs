@@ -127,17 +127,7 @@ impl App {
         } else {
             30
         };
-        for entry in &mut self.imports.entries {
-            if let Some(Source::Mesh(draft)) = &mut entry.source {
-                if !self.imports.confirm
-                    && !matches!(entry.status, crate::imports::Status::Uploading)
-                    && draft.quoted_at.is_some_and(|at| at.elapsed().as_secs() >= 300)
-                {
-                    draft.invalidate_quote();
-                }
-                self.imports.discarded_quotes.append(&mut draft.discarded_quotes);
-            }
-        }
+        self.imports.expire_quotes();
         let discarded: Vec<_> = std::mem::take(&mut self.imports.discarded_quotes);
         for token in discarded {
             self.send(NetCommand::DiscardMeshQuote(token));

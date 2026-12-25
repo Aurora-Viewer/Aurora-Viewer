@@ -4928,7 +4928,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Відк
 ui-profile-this-user-has-no-picks = У цього користувача немає добірок
 ui-profile-this-user-has-no-classified-listings = У цього користувача немає оголошень
 ui-inventory-controls-library = Бібліотека
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = Камера може виходити за межі дальності промальовування, опускатися під землю й наближатися до об'єктів
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Після телепорту в межах регіону камера повертається за ваш аватар. Якщо вимкнено, вона лишається на місці.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = Камера стежить за вашим аватаром із затримкою: більші значення рухають її плавніше й повільніше (за замовчуванням 1, 0 = без затримки)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = Камера стежить за об'єктом, на якому сфокусована, коли той рухається
@@ -6755,12 +6754,6 @@ appearance-xml-export-failed = Не вдалося зберегти файл з�
 appearance-xml-export-refused = Для експорту потрібен дозвіл на зміну цього предмета.
 appearance-xml-export-mine = Експортувати XML моєї зовнішності…
 appearance-xml-saved = Зовнішність збережено в { $file }.
-appearance-xml-left-out = { $count ->
-    [one] Пропущено { $count } вдягнутий предмет: для експорту потрібен дозвіл на його зміну.
-    [few] Пропущено { $count } вдягнуті предмети: для експорту потрібен дозвіл на їхню зміну.
-    [many] Пропущено { $count } вдягнутих предметів: для експорту потрібен дозвіл на їхню зміну.
-   *[other] Пропущено { $count } вдягнутого предмета: для експорту потрібен дозвіл на їхню зміну.
-    }
 common-unmute = Увімкнути звук
 ui-options-restore-default-shortcuts = Відновити комбінації клавіш за замовчуванням
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Відновлювати локальне середовище (вибрані небо, воду й добовий цикл) під час наступного входу
@@ -7632,7 +7625,6 @@ login-photo-quality-off = Минулого разу Aurora неочікуван�
 login-photo-quality-off-ok = OK
 login-photo-quality-off-back-on = Увімкнути знову
 login-camera-limits-title = Обмеження камери знову ввімкнено
-login-camera-limits = Як і в класичному переглядачі, камера знову тримається в межах дальності промальовування й зупиняється перед стінами та об'єктами. Щоб знову вимкнути це: Налаштування › Камера › Поведінка, «Камера без обмежень» і «Вимкнути зіткнення камери».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Налаштування камери
 common-teleport-2 = Телепорт
@@ -7991,7 +7983,6 @@ photo-section-resolution = Роздільна здатність
 photo-section-destination = Призначення
 photo-section-in-image = На зображенні
 photo-section-camera = Камера
-photo-section-file = Файл і папка
 photo-aspect-window = Вікно
 photo-resolution-window = Вікно
 photo-resolution-custom = Власна
@@ -8472,7 +8463,6 @@ photo-vf-help-adjust = Налаштування, не відводячи пог�
 photo-vf-help-wheel = Коліщатко
 photo-vf-help-wheel-text = Масштаб камери, як і поза видошукачем (Ctrl або Shift окремо зберігають свої висоти камери)
 photo-vf-help-alt-shift-wheel = Alt + Shift + коліщатко
-photo-vf-help-alt-shift-wheel-text = Діафрагма (від f/1.4 до f/22)
 photo-vf-help-alt-wheel = Alt + коліщатко
 photo-vf-help-alt-wheel-text = Підкреслене значення нижньої панелі (спершу фокусна відстань). Клацання по значенню підкреслює його, перетягування або коліщатко над ним змінює його; відстань перемикає на ручне фокусування
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + коліщатко
