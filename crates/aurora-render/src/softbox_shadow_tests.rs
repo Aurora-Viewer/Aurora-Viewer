@@ -391,3 +391,26 @@ fn a_softbox_shadow_keeps_its_edge_on_a_slanted_floor_gpu() {
         }
     });
 }
+
+/// A caster counts only where the light's size brings its shadow to the
+/// point: one far above, found by the search but too far to shade the point,
+/// does not widen the edge of one that touches.
+#[test]
+fn a_caster_far_above_does_not_blur_a_shadow_that_touches_gpu() {
+    on_gpu(|gpu| {
+        let mut casters = plate(0.1);
+        // a roof 1 m up, open over x and y within 0.25: the lamp sees its rim
+        // at 0.375 on the floor, within the 0.5 m searched but past, from the
+        // points read, the 0.25 m its shadow spreads. All round, so that
+        // enough of the samples find it to show in the width if it counted.
+        casters.extend(quad(Vec3::new(0.25, -10.0, 1.0), Vec3::X * 9.75, Vec3::Y * 20.0));
+        casters.extend(quad(Vec3::new(-10.0, -10.0, 1.0), Vec3::X * 9.75, Vec3::Y * 20.0));
+        casters.extend(quad(Vec3::new(-0.25, 0.25, 1.0), Vec3::X * 0.5, Vec3::Y * 9.75));
+        casters.extend(quad(Vec3::new(-0.25, -10.0, 1.0), Vec3::X * 0.5, Vec3::Y * 9.75));
+        let (dark, lit) = (gpu.mean_over_turns(&casters, -0.05), gpu.mean_over_turns(&casters, 0.05));
+        assert!(
+            dark < 0.05 && lit > 0.95,
+            "under a far caster: {dark} under the plate, {lit} beside it"
+        );
+    });
+}
