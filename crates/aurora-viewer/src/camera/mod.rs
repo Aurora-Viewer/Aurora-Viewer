@@ -1646,6 +1646,10 @@ impl Camera {
             if self.mode == CameraMode::Follow {
                 self.change_to_third_person(agent, s, true);
             }
+            // `reset_to_defaults` leaves them in Follow, which does not read
+            // them: an earlier orbit would turn the preset
+            self.orbit_yaw = 0.0;
+            self.pitch = 0.0;
         }
     }
 
@@ -5955,6 +5959,36 @@ mod tests {
             settle(&mut cam, &mut w, &s);
             assert!(cam.position.distance(before) > 1.0, "scripted {scripted}: the camera did not turn");
             assert!(shows_the_preset(&cam, &w, &s), "scripted {scripted}: with the seat");
+        }
+    }
+
+    /// Turning around the avatar, then Escape, then the preset again: the
+    /// preset, not turned nor tilted by what came before, whichever camera
+    /// the seat has.
+    #[test]
+    fn issue_6937_a_preset_chosen_again_forgets_the_orbit() {
+        for scripted in [false, true] {
+            let s = side_preset();
+            let (mut cam, mut w) = on_a_seat_with_its_camera(scripted, &s);
+            for escape in [true, false] {
+                cam.show_preset(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                cam.orbit_drag(120.0, 90.0, 1.0, &mut w.agent);
+                settle(&mut cam, &mut w, &s);
+                assert!(!shows_the_preset(&cam, &w, &s), "scripted {scripted}: the drag did nothing");
+                if escape {
+                    cam.handle_reset_view(&mut w.agent, &s);
+                    settle(&mut cam, &mut w, &s);
+                }
+                cam.show_preset(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(
+                    shows_the_preset(&cam, &w, &s),
+                    "scripted {scripted}, escape {escape}: orbit {:.2}, pitch {:.2}",
+                    cam.orbit_yaw,
+                    cam.pitch
+                );
+            }
         }
     }
 

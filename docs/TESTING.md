@@ -1360,8 +1360,8 @@ every part); the log gives `camera preset saved: …` with the parts kept and
 the camera's position. `apply` turns the camera away at 620 and applies
 "Plaza" at 660: the log gives the camera at 700 at the position it was saved
 at, and a capture from frame 720 shows the first view again (capture at 640
-for the view turned away). `object` applies "Bench" instead. `avatar` moves
-the camera to the avatar's side at 605, where "Close up" is then saved,
+for the view turned away). `object` applies "Bench" instead. `save-avatar`
+moves the camera to the avatar's side at 605, where "Close up" is then saved,
 resets it at 620 and applies "Close up" at 660. With
 `AURORA_DEMO_CAMERA=sit-stay` or `scripted-sit-stay` (a seat with a camera
 of its own, #6937), the log gives the seat's camera at 655 and the saved
