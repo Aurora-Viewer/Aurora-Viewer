@@ -2647,11 +2647,11 @@ ui-options-dlss-quality-help = اختر مقدار تصغير رسم العال�
 ui-options-dlss-dlaa = DLAA (100%)
 ui-options-dlss-fallback = لا يستطيع DLSS البدء، لذلك يقوم FSR بالرسم بدلاً من ذلك: { $why }
 ui-options-dlss-no-device = ملفات DLSS مثبّتة، لكن بطاقة الرسوميات هذه أو برنامج تشغيلها لم يفتح DLSS. يذكر السجل السبب.
-ui-options-dlss-failed = تعذر تشغيل DLSS على بطاقة الرسومات هذه أثناء تشغيل العارض: لم تقبلها مكتبة NVIDIA. السجل يوضح السبب.
+ui-options-dlss-failed = تعذر تشغيل DLSS على بطاقة الرسوميات هذه أثناء تشغيل العارض: لم تقبلها مكتبة NVIDIA. السجل يوضح السبب.
 ui-options-dlss-off = DLSS متوقف لهذا التشغيل (AURORA_DLSS=0).
 ui-options-metalfx = Apple MetalFX
 ui-options-metalfx-fallback = تعذّر العرض باستخدام MetalFX، فانتقل العارض إلى FSR. السبب: { $why }
-ui-options-metalfx-no-device = لا تدعم بطاقة الرسومات في هذا الـ Mac أو نسخة macOS المثبّتة رفع الدقة باستخدام MetalFX.
+ui-options-metalfx-no-device = لا تدعم بطاقة الرسوميات في هذا الـ Mac أو نسخة macOS المثبّتة رفع الدقة باستخدام MetalFX.
 ui-options-metalfx-failed = تعذّر على MetalFX رفع الدقة بحجم النافذة أو وضع الجودة الحالي. راجع السجل لمعرفة السبب.
 ui-options-dlss-model = نموذج DLSS
 ui-options-dlss-model-help = اختر الشبكة العصبية التي يرسم بها DLSS. «تلقائي» يترك لـ NVIDIA اختيار واحدة لكل وضع، وقد يغيرها تحديث برنامج التشغيل. K هو الأخف. L وM يعطيان صورة أكثر حدة وثباتاً بتكلفة أعلى، وهما الأفضل على بطاقات RTX 40 وما بعدها.
@@ -2661,7 +2661,7 @@ ui-options-dlss-model-l = L (الأكثر حدة)
 ui-options-dlss-model-m = M (حاد، أخف من L)
 ui-options-dlss = NVIDIA DLSS
 ui-options-dlss-vr = ملفات DLSS مثبّتة، لكن جهاز نظارة الواقع الافتراضي فُتح دون ما يحتاجه DLSS، لذلك يرسم FSR أثناء استخدام النظارة. يذكر السجل السبب.
-ui-options-dlss-busy = أعيد ضبط بطاقة الرسومات بينما كانت مكتبة NVIDIA لا تزال مشغولة عليها، لذلك DLSS متوقف حتى يعاد تشغيل العارض. السجل يوضح السبب.
+ui-options-dlss-busy = أعيد ضبط بطاقة الرسوميات بينما كانت مكتبة NVIDIA لا تزال مشغولة عليها، لذلك DLSS متوقف حتى يعاد تشغيل العارض. السجل يوضح السبب.
 ui-options-dlss-retry = إعادة تجربة DLSS
 ui-options-dlss-retry-help = يطلب من مكتبة NVIDIA بدء DLSS مرة أخرى، مثلاً بعد تحديث برنامج التشغيل أو عند تحرر ذاكرة الفيديو. يواصل FSR الرسم إذا رفضت مجدداً.
 ui-options-dlss-retry-button = حاول مرة أخرى
@@ -2832,7 +2832,7 @@ ui-context-multi-render-settings = إعدادات العرض
 ui-context-online-status-visible-to-selected-friends = حالة الاتصال ظاهرة للأصدقاء المحددين
 ui-context-invisible-to-all-friends = غير ظاهر لجميع الأصدقاء
 ui-call-in-progress = مكالمة جارية
-ui-call-ringing = المكالمة الواردة: الرد في الشريط تحت الرأس
+ui-call-ringing = مكالمة واردة: أجب من الشريط أسفل الرأس
 ui-call-volume-of = مستوى صوت { $name }
 ui-call-volume-reset = إعادة ضبط مستوى الصوت
 ui-call-voice-volume = مستوى صوت المكالمة
@@ -2840,10 +2840,10 @@ ui-context-voice-mute-for-everyone = كتم في الصوت القريب للج�
 ui-context-voice-unmute-for-everyone = إلغاء الكتم في الصوت القريب للجميع
 ui-context-voice-mute-everyone = كتم الجميع في الصوت القريب
 ui-context-voice-unmute-everyone = إلغاء كتم الجميع في الصوت القريب
-ui-call-mute-voice = كتم صوتهم
-ui-call-unmute-voice = إلغاء كتم صوتهم
-ui-call-mute-voice-linden = صوت (ليندن) لا يمكن أن يُكتم
-ui-call-calls-you = { $name } يتصل بك
+ui-call-mute-voice = كتم صوته
+ui-call-unmute-voice = إلغاء كتم صوته
+ui-call-mute-voice-linden = لا يمكن كتم صوت Linden
+ui-call-calls-you = يتصل بك { $name }
 ui-call-answer = الرد
 ui-chat-call-live = متصل
 ui-chat-call-reduce = تصغير
@@ -2851,11 +2851,11 @@ ui-chat-call-expand = توسيع
 ui-chat-call-alone = في انتظار الآخرين...
 ui-chat-call-private = مكالمة صوتية خاصة
 ui-chat-call-group = مكالمة صوتية جماعية
-ui-chat-call-ringing-banner = المكالمة الواردة: الإجابة فوق الرسائل
+ui-chat-call-ringing-banner = مكالمة واردة: أجب فوق الرسائل
 ui-chat-call-ringing-person = { $name } (رنين)
 ui-chat-call-mute-for-me = كتم بالنسبة لي
-ui-chat-call-speaks-one = { $name } يتكلم
-ui-chat-call-speaks-two = { $a } و{ $b } يتكلمان
+ui-chat-call-speaks-one = يتكلم { $name }
+ui-chat-call-speaks-two = يتكلم { $a } و{ $b }
 ui-chat-call-speaks-many = عدة متحدثين
 ui-chat-call-ongoing = مكالمة صوتية جارية
 ui-chat-call-started-now = بدأها { $name } للتو
@@ -2864,33 +2864,33 @@ ui-chat-call-started-by = بدأ { $name } مكالمة
 ui-chat-call-ignore = تجاهل
 ui-chat-call-private-short = مكالمة خاصة
 ui-chat-call-me = أنا
-ui-contacts-call-friend = اتصل بهذا الصديق
+ui-contacts-call-friend = الاتصال بهذا الصديق
 ui-contacts-call-conference = بدء مؤتمر صوتي مع الأصدقاء المختارين
 ui-options-account-visibility = الظهور
 ui-options-account-visibility-login = سجّل الدخول لتغيير هذه الإعدادات: تحتفظ بها الشبكة مع حسابك.
-ui-options-login-favorites = أظهر معالمي المفضلة عند الدخول
+ui-options-login-favorites = إظهار معالمي المفضلة عند تسجيل الدخول
 ui-options-login-favorites-hint = في قائمة البدء بشاشة تسجيل الدخول، لهذا الحساب. يمكن لأي شخص يستخدم هذا الحاسوب رؤيتها هناك.
 ui-options-login-favorites-login = يُحفظ لكل حساب: سجّل الدخول بحساب تتذكره شاشة تسجيل الدخول لتغييره.
-ui-options-show-me-in-search = أظهرني في نتائج البحث
-ui-options-show-me-in-search-hint = يظهر ملفك الشخصي في بحث المقيمين.
+ui-options-show-me-in-search = إظهاري في نتائج البحث
+ui-options-show-me-in-search-hint = إظهار ملفك الشخصي في بحث المقيمين.
 ui-options-online-friends-only = فقط الأصدقاء والمجموعات يعرفون أنني على الإنترنت
 ui-options-online-friends-only-hint = إخفاء حالة اتصالك عن المقيمين الآخرين، في البحث وفي ملفك الشخصي.
-ui-options-offline-im-email = أرسل إليّ الرسائل الخاصة بالبريد الإلكتروني عندما أكون غير متصل
-ui-options-offline-im-email-to = أرسل إليّ الرسائل الخاصة بالبريد الإلكتروني عندما أكون غير متصل ({ $email })
+ui-options-offline-im-email = إرسال الرسائل الخاصة إليّ بالبريد الإلكتروني عندما أكون غير متصل
+ui-options-offline-im-email-to = إرسال الرسائل الخاصة إليّ بالبريد الإلكتروني عندما أكون غير متصل ({ $email })
 ui-options-offline-im-email-hint = الرسائل الخاصة المستلمة وأنت غير متصل تُرسل إلى عنوان البريد الإلكتروني لحسابك.
 ui-options-offline-im-email-web-hint = تحتفظ Second Life بهذا الإعداد في صفحة حسابك على الويب.
 ui-options-offline-im-email-open = فتح إعدادات الإخطار بالبريد الإلكتروني
 ui-options-calls-and-messages = المكالمات والرسائل
 ui-options-calls-friends-only = الأصدقاء والمجموعات فقط يمكنهم الاتصال بي أو مراسلتي
-ui-options-calls-friends-only-hint = لن يعرف غير الأصدقاء أنك اخترت تجاهل مكالماتهم ورسائلهم الفورية
-ui-options-block-distant-object-messages = حجب رسائل المجسمات من الأماكن الأخرى
-ui-options-block-distant-object-messages-hint = يُسقط الرسائل الفورية من المجسمات الموجودة في منطقة أخرى (أو خارج قطعة أرضك، أدناه)، وما يقوله لك وحدك مجسم خارج قطعة أرضك. تصل رسائل مجسماتك الخاصة دائمًا. وتُحجب أيضًا المتاجر وأنظمة الإيجار وخوادم المجموعات التي تراسلك من بعيد.
-ui-options-object-messages-from = قبول المجسمات في
-ui-options-object-messages-from-hint = اختر مدى القرب الذي يجب أن يكون عليه المجسم حتى تصلك رسائله
+ui-options-calls-friends-only-hint = لن يعرف غير الأصدقاء أنك اخترت رفض مكالماتهم ورسائلهم الخاصة.
+ui-options-block-distant-object-messages = حظر رسائل المجسمات من الأماكن الأخرى
+ui-options-block-distant-object-messages-hint = يُسقط الرسائل الخاصة من المجسمات الموجودة في منطقة أخرى (أو خارج قطعة أرضك، أدناه)، وما يقوله لك وحدك مجسم خارج قطعة أرضك. تصل رسائل مجسماتك الخاصة دائمًا. وتُحظر أيضًا رسائل المتاجر وأنظمة الإيجار وخوادم المجموعات التي تراسلك من بعيد.
+ui-options-object-messages-from = قبول رسائل المجسمات في
+ui-options-object-messages-from-hint = اختر مدى القرب الذي يجب أن يكون عليه المجسم حتى تصلك رسائله.
 ui-options-object-messages-from-region = هذه المنطقة
 ui-options-object-messages-from-parcel = قطعة الأرض هذه
-ui-options-object-messages-allow-friends = قبول مجسمات أصدقائي دائمًا
-ui-options-object-messages-allow-friends-hint = تصلك رسائل المجسمات التي يملكها صديق أينما كانت
+ui-options-object-messages-allow-friends = قبول رسائل مجسمات أصدقائي دائمًا
+ui-options-object-messages-allow-friends-hint = تصلك رسائل المجسمات التي يملكها صديق أينما كانت.
 ui-options-reject-group-calls = رفض المكالمات الجماعية
 ui-options-reject-group-calls-hint = رفض جميع المكالمات الصوتية الواردة من المجموعات تلقائيًا.
 ui-options-reject-adhoc-calls = رفض المؤتمرات الصوتية
@@ -2898,9 +2898,9 @@ ui-options-reject-adhoc-calls-hint = رفض جميع المكالمات الصو
 ui-options-reject-p2p-calls = رفض المكالمات الخاصة
 ui-options-reject-p2p-calls-hint = رفض جميع المكالمات الصوتية الواردة من أحد المقيمين تلقائيا.
 ui-notifications-call-start-im = الرد بالنص
-world-calls-invite-p2p = { $name } يتصل بك.
+world-calls-invite-p2p = يتصل بك { $name }.
 world-calls-invite-group = بدأ { $name } مكالمة صوتية في المجموعة { $group }.
-world-calls-invite-adhoc = { $name } يدعوك إلى مؤتمر صوتي
+world-calls-invite-adhoc = يدعوك { $name } إلى مؤتمر صوتي.
 world-calls-participant-added = تمت دعوة { $name } إلى المحادثة.
 world-calls-participants-added = تمت دعوة { $names } إلى المحادثة.
 world-calls-generic-error = تعذر الانضمام إلى المكالمة الصوتية "{ $name }". يرجى المحاولة مرة أخرى لاحقًا.
@@ -2922,23 +2922,23 @@ demo-hud-back = إلى الوراء
 common-stop = إيقاف
 ui-minimap-stop-following = إزالة المنارة
 ui-bars-stop-flying = إيقاف الطيران
-stand-panel-stand-tip = انقر هنا للوقوف
+stand-panel-stand-tip = انهض من مقعدك.
 stand-panel-flycam = كاميرا طائرة
 ui-options-stand-fly-panel = إظهار زر الوقوف / إيقاف الطيران
-ui-options-stand-fly-panel-help = إظهار زر الوقوف وإيقاف الطيران وFlycam على الشاشة فوق العالم. لا تتأثر القوائم والاختصارات الخاصة بالوقوف أو الهبوط.
+ui-options-stand-fly-panel-help = إظهار زر الوقوف وإيقاف الطيران والكاميرا الطائرة على الشاشة فوق العالم. لا تتأثر القوائم والاختصارات الخاصة بالوقوف أو الهبوط.
 ui-bars-fly-override = تجاوز منع الطيران
 ui-bars-fly-override-on = تجاوز منع الطيران: مفعّل
 ui-bars-fly-override-off = تجاوز منع الطيران: متوقف
 ui-bars-fly-override-caution = استخدم تجاوز منع الطيران بمسؤولية! فالطيران به دون إذن مالك قطعة الأرض قد يؤدي إلى حظر أفاتارك من قطعة الأرض التي تطير فيها.
 ui-audio-stop-parcel-music = إيقاف موسيقى قطعة الأرض
 ui-media-stop-loading = إيقاف التحميل
-ui-context-stop-animations = إيقاف الرسوم المتحركة
+ui-context-stop-animations = إيقاف الحركات
 ui-context-stop-scripts = إيقاف السكربتات
 ui-land-options-arts-and-culture = الفنون والثقافة
 ui-options-triangle-edges-over-the-scene = حواف المثلثات فوق المشهد
 ui-bars-sitting = الجلوس
 app-chat-commands-sitting-on-object-with-key = { "الجلوس على المجسم ذي UUID " }{ $id }.
-ui-options-darkens-corners-and-contact-areas-ssao = تظليل الزاوية ومناطق الاتصال (SSAO)
+ui-options-darkens-corners-and-contact-areas-ssao = تظليل الزوايا ومناطق التلامس (SSAO).
 demo-place-wolf-s-workshop = ورشة وولف
 demo-map-clubs = النوادي
 demo-map-walks = المشي
@@ -2964,7 +2964,7 @@ ui-context-body-left-arm = الذراع اليسرى
 ui-context-body-left-leg = الساق اليسرى
 ui-context-body-torso = الجذع
 ui-context-body-right-leg = الساق اليمنى
-ui-context-body-enhanced-skeleton = الهيكل الأساسي المعزز
+ui-context-body-enhanced-skeleton = الهيكل العظمي المعزز
 common-attachment = المرفق
 app-inventory-wait-for-the-outfit-update-before-replacing-its-links = انتظر تحديث الزي قبل استبدال روابطه.
 ui-inventory-wait-for-the-current-change-to-finish = انتظر حتى ينتهي التغيير الحالي.
@@ -2973,21 +2973,21 @@ ui-context-think-before-clicking = فكّر قبل النقر
 ui-context-land = الأرض
 build-ui-mod-attributes = الخصائص
 build-ui-features-falloff = الانحدار
-ui-chat-to-local-chat = إلى الدردشة المحلية
+ui-chat-to-local-chat = إلى الدردشة القريبة
 ui-context-at-least-one-object-is-locked = يوجد مجسم واحد مقفل على الأقل.
 ui-context-at-least-one-object-is-no-copy = يوجد مجسم واحد غير قابل للنسخ على الأقل.
 ui-context-at-least-one-object-is-not-yours = يوجد مجسم واحد على الأقل ليس لك.
 ui-options-commands-on-the-ground = على الأرض
 ui-options-above-this-limit-the-avatar-also-appears-as-a = عند تجاوز هذا الحد، يظهر الأفاتار أيضًا كصورة ظلية (1000 m² كما في Legacy Viewer؛ 0 يعطّل هذا الحد؛ ويُتجاهل عندما يكون التعقيد غير محدود).
 ui-options-objects-beyond-this-distance-are-not-drawn-96-m = لا تُرسم المجسمات التي تتجاوز هذه المسافة. القيمة الافتراضية 96 m.
-ui-options-video-memory-the-textures-may-use = اضبط ميزانية ذاكرة الأنسجة؛ وعند تجاوزها تُخفَّض دقة الأنسجة، بدءًا بالأنسجة الخارجة عن مجال الرؤية.
+ui-options-video-memory-the-textures-may-use = اضبط ميزانية ذاكرة النسيج؛ وعند تجاوزها تُخفَّض دقة الأنسجة، بدءًا بالأنسجة الخارجة عن مجال الرؤية.
 ui-options-above-this-limit-the-avatar-appears-as-a-gray = فوق هذا الحد، يظهر الأفاتار كصورة ظلية رمادية دون مرفقات (كما في Legacy Viewer؛ أقصى اليمين: غير محدود).
 common-none = لا شيء
 ui-land-access-no-valid-uuid-found-in-the-file = لا يوجد UUID صحيح في الملف.
 ui-contacts-no-friends = لا أصدقاء
-ui-contacts-no-other-contact-sets = لا توجد مجموعات اتصال أخرى
+ui-contacts-no-other-contact-sets = لا توجد مجموعات جهات اتصال أخرى
 app-chat-commands-no-nearby-avatar-matches = لا توجد نتائج لـ "{ $name }" بين المقيمين القريبين.
-ui-contacts-no-contact-sets = لا توجد مجموعات اتصالات
+ui-contacts-no-contact-sets = لا توجد مجموعات جهات اتصال بعد
 ui-options-no-group-chats = لا توجد محادثات جماعية
 ui-environment-no-local-sky-to-edit = لا سماء محلية لتحريرها.
 ui-land-media-no-contents = لا توجد محتويات
@@ -3000,17 +3000,17 @@ ui-worldmap-no-landmarks-in-inventory = لا توجد معالم في المخز
 ui-inventory-no-results-in-the-loaded-folders = لا توجد نتائج في المجلدات المحملة.
 common-no-results = لا نتائج.
 ui-parcel-icons-no-scripts-are-running-in-this-region = لا توجد سكربتات قيد التشغيل في هذه المنطقة.
-ui-appearance-no-temporary-items = لا توجد ملحقات مؤقتة مستخدمة
-ui-object-actions-no-transferable-items = لا توجد بنود قابلة للتحويل.
+ui-appearance-no-temporary-items = لا توجد مرفقات مؤقتة مرتداة
+ui-object-actions-no-transferable-items = لا توجد عناصر قابلة لنقل الملكية.
 common-none-2 = لا شيء
 ui-bars-no-previous-destination = لا يوجد مقصد سابق
-ui-bars-no-next-destination = لا يوجد مقصد مقبل
+ui-bars-no-next-destination = لا يوجد مقصد تالٍ
 ui-bars-tp-list-heading = هذه الجلسة
 ui-bars-tp-list-here = أنت هنا
 ui-bars-tp-list-unknown = مكان مجهول
 ui-bars-tp-list-tip = اضغط مطولًا أو انقر بالزر الأيمن لرؤية الأماكن التي زرتها في هذه الجلسة.
 build-ui-texture-no-editable-face-selected = لم يتم اختيار وجه قابل للتحرير.
-world-profiles-no-payment-info-on-file = لا توجد معلومات عن المدفوعات في الملف
+world-profiles-no-payment-info-on-file = لا توجد معلومات دفع مسجلة
 ui-place-details-information-about-this-place-is-unavailable-please-try-again = المعلومات عن هذا المكان غير متاحة. يرجى المحاولة مرة أخرى لاحقًا.
 ui-notifications-no-notifications = لا توجد إخطارات
 ui-land-environment-no-parcel-is-selected-environment-settings-are-disabled = لم تُحدد قطعة أرض. إعدادات البيئة معطلة.
@@ -3034,27 +3034,27 @@ common-aurora-viewer = { "Aurora Viewer " }{ $value0 }
 app-aurora-viewer-unable-to-initialize-vulkan = { "Aurora Viewer: تعذر تهيئة Vulkan: " }{ $e }
 splash-starting = جارٍ البدء…
 splash-settings = جارٍ تحميل الإعدادات…
-splash-gpu = إعداد بطاقة الرسوميات...
-splash-shaders = تصريف المظللات ({ $done }/{ $total })…
+splash-gpu = جارٍ تجهيز بطاقة الرسوميات…
+splash-shaders = جارٍ تصريف المظللات ({ $done }/{ $total })…
 splash-interface = جارٍ تحميل الواجهة…
 splash-ready = جاهز
-splash-update-closing = إغلاق النسخة السابقة
+splash-update-closing = جارٍ إغلاق النسخة السابقة…
 splash-update-installing = جارٍ تثبيت التحديث…
 splash-update-cache = جارٍ مسح ذاكرة التخزين المؤقت…
-splash-update-launching = بدء تشغيل النسخة الجديدة…
+splash-update-launching = جارٍ بدء تشغيل النسخة الجديدة…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: تعذر تهيئة Metal: " }{ $e }
 app-graphics-start-memory-full-advice =
-    لم تعد في بطاقة الرسومات ذاكرة فيديو متاحة لـAurora Viewer: برنامج آخر يشغلها.
+    لم تعد في بطاقة الرسوميات ذاكرة فيديو متاحة لـAurora Viewer: برنامج آخر يشغلها.
 
     ما يمكنك تجربته:
-    • أغلق البرامج التي تستخدم بطاقة الرسومات (عارض آخر، أو لعبة، أو محرر فيديو أو ثلاثي الأبعاد)، ثم شغّل Aurora Viewer من جديد؛
+    • أغلق البرامج التي تستخدم بطاقة الرسوميات (عارض آخر، أو لعبة، أو محرر فيديو أو ثلاثي الأبعاد)، ثم شغّل Aurora Viewer من جديد؛
     • على حاسوب محمول ببطاقتي رسومات، تحقق من البطاقة التي يعمل عليها Aurora Viewer.
 app-graphics-start-failed-title = تعذر بدء Aurora Viewer
 app-graphics-start-failed-advice =
     تعذر على Aurora Viewer فتح بطاقة رسومات لرسم نافذته.
 
     ما يمكنك تجربته:
-    • حدّث برنامج تشغيل بطاقة الرسومات؛
+    • حدّث برنامج تشغيل بطاقة الرسوميات؛
     • على حاسوب ببطاقتي رسومات، تحقق من تفعيل كلتيهما في «إدارة الأجهزة»، ومن توصيل الشاشة بالبطاقة التي يجب أن ترسم؛
     • على حاسوب محمول برسومات AMD وNVIDIA، حدّث برنامج تشغيل AMD من موقع AMD، إضافةً إلى برنامج تشغيل NVIDIA؛
     • أعد تشغيل الحاسوب.
@@ -3098,7 +3098,7 @@ app-graphics-start-lacks-other =
     عثر Aurora Viewer على { $gpu }، لكنه لا يستطيع استخدامها: { $why }
 
     ما يمكنك تجربته:
-    • حدّث برنامج تشغيل الرسومات: على Linux، إصدار حديث من Mesa لبطاقات Intel وAMD، أو برنامج تشغيل NVIDIA الرسمي لبطاقة NVIDIA؛
+    • حدّث برنامج تشغيل الرسوميات: على Linux، إصدار حديث من Mesa لبطاقات Intel وAMD، أو برنامج تشغيل NVIDIA الرسمي لبطاقة NVIDIA؛
     • أعد تشغيل الحاسوب.
 
     إذا ظل أحدث برنامج تشغيل يفتقر إليه، فهذه البطاقة أقدم من أن تعمل مع Aurora Viewer.
@@ -3108,7 +3108,7 @@ app-graphics-start-lacks-dozen =
     في هذا التشغيل، لم يصل Vulkan إلى البطاقة إلا عبر طبقة التوافق في Windows (Dozen، من «OpenCL, OpenGL, and Vulkan Compatibility Pack» من Microsoft)، لا عبر برنامج تشغيل من الشركة المصنّعة للبطاقة، وتفتقر تلك الطبقة إلى ما يحتاجه Aurora Viewer.
 
     ما يمكنك تجربته:
-    • ثبّت برنامج تشغيل الرسومات من موقع الشركة المصنّعة للبطاقة (intel.com أو amd.com أو nvidia.com): قد يأتي برنامج التشغيل من الشركة المصنّعة للحاسوب أو من Windows Update بلا Vulkan؛
+    • ثبّت برنامج تشغيل الرسوميات من موقع الشركة المصنّعة للبطاقة (intel.com أو amd.com أو nvidia.com): قد يأتي برنامج التشغيل من الشركة المصنّعة للحاسوب أو من Windows Update بلا Vulkan؛
     • أعد تشغيل الحاسوب.
 app-graphics-start-lacks-dozen-beside =
     لا يستطيع Aurora Viewer استخدام { $gpu } عبر طبقة التوافق في Windows الخاصة بـVulkan (Dozen، من «OpenCL, OpenGL, and Vulkan Compatibility Pack» من Microsoft): { $why }
@@ -3118,9 +3118,9 @@ app-graphics-start-lacks-dozen-beside =
     ما يمكنك تجربته:
     • ثبّت أحدث برنامج تشغيل لهذه البطاقة من موقع الشركة المصنّعة لها (intel.com أو amd.com أو nvidia.com)؛
     • أعد تشغيل الحاسوب.
-app-gpu-stall-title = Aurora Viewer: البطاقة الرسومية لا تستجيب
+app-gpu-stall-title = Aurora Viewer: بطاقة الرسوميات لا تستجيب
 app-gpu-stall =
-    لم تُنهِ بطاقة الرسوميات أي صورة منذ { $seconds } ثانية. ما زال Aurora يعمل (العالم والصوت والدردشة مستمرة)، لكن لا يمكن رسم شيء حتى تستجيب البطاقة من جديد.
+    لم تُنهِ بطاقة الرسوميات أي صورة منذ { $seconds } ث. ما زال Aurora يعمل (العالم والصوت والدردشة مستمرة)، لكن لا يمكن رسم شيء حتى تستجيب البطاقة من جديد.
 
     ما يمكنك تجربته:
     • انتظر قليلًا: قد يستغرق برنامج تشغيل الرسوميات الذي يعيد ضبط نفسه عدة ثوانٍ؛
@@ -3135,8 +3135,8 @@ app-gpu-stall-software =
 
     ما يمكنك فعله:
     • انتظر قليلًا حتى تعود الصورة تدريجيًا.
-    • عند تشغيل Aurora مجددًا، اختر إعدادات الرسومات الآمنة التي يعرضها.
-    • لاستخدام بطاقة الرسومات مجددًا، راجع شاشة تسجيل الدخول أو التفضيلات › الرسومات › بطاقة الرسومات لمعرفة سبب عدم استخدامها.
+    • عند تشغيل Aurora مجددًا، اختر إعدادات الرسوميات الآمنة التي يعرضها.
+    • لاستخدام بطاقة الرسوميات مجددًا، راجع شاشة تسجيل الدخول أو التفضيلات › الرسوميات › بطاقة الرسوميات لمعرفة سبب عدم استخدامها.
 
     هل تريد متابعة الانتظار؟ اختر «نعم» للانتظار أو «لا» لتسجيل الخروج وإغلاق Aurora بصورة سليمة.
 app-gpu-stall-software-chosen =
@@ -3144,27 +3144,27 @@ app-gpu-stall-software-chosen =
 
     ما يمكنك فعله:
     • انتظر قليلًا حتى تعود الصورة تدريجيًا.
-    • لاستخدام بطاقة الرسومات عند التشغيل التالي، اختر «تلقائي» في التفضيلات › الرسومات › بطاقة الرسومات، وأزل متغير البيئة AURORA_GPU إن كان مضبوطًا.
+    • لاستخدام بطاقة الرسوميات عند التشغيل التالي، اختر «تلقائي» في التفضيلات › الرسوميات › بطاقة الرسوميات، وأزل متغير البيئة AURORA_GPU إن كان مضبوطًا.
 
     هل تريد متابعة الانتظار؟ اختر «نعم» للانتظار أو «لا» لتسجيل الخروج وإغلاق Aurora بصورة سليمة.
-app-gpu-software-title = يرسم المعالج الإطارات بدلًا من بطاقة الرسومات
+app-gpu-software-title = يرسم المعالج الإطارات بدلًا من بطاقة الرسوميات
 app-gpu-software-failed = تعذر على Aurora تشغيل { $gpu }، لذلك يتولى المعالج (CPU) رسم كل إطار. سيكون العارض بطيئًا جدًا وقد يتوقف عن الاستجابة. يظهر السبب أدناه. قد يساعد برنامج تشغيل أحدث، ما لم تكن البطاقة غير متوافقة مع Aurora.
-app-gpu-software-cannot-present = لا يمكن للبطاقة { $gpu } الرسم في نافذة العارض، لذلك يتولى المعالج (CPU) رسم كل إطار. سيكون العارض بطيئًا جدًا وقد يتوقف عن الاستجابة. وصّل شاشتك ببطاقة الرسومات بدلًا من اللوحة الأم.
-app-gpu-software-no-gpu = تعذّر على Vulkan العثور على بطاقة رسومات، لذا يرسم المعالج (CPU) كل الإطارات. سيصبح العارض بطيئًا جدًا وقد يتوقف عن الاستجابة. قد يكون برنامج تشغيل الرسومات غير مثبّت أو غير محمّل. أعد تثبيته ثم أعد تشغيل الحاسوب.
+app-gpu-software-cannot-present = لا يمكن للبطاقة { $gpu } الرسم في نافذة العارض، لذلك يتولى المعالج (CPU) رسم كل إطار. سيكون العارض بطيئًا جدًا وقد يتوقف عن الاستجابة. وصّل شاشتك ببطاقة الرسوميات بدلًا من اللوحة الأم.
+app-gpu-software-no-gpu = تعذّر على Vulkan العثور على بطاقة رسومات، لذا يرسم المعالج (CPU) كل الإطارات. سيصبح العارض بطيئًا جدًا وقد يتوقف عن الاستجابة. قد يكون برنامج تشغيل الرسوميات غير مثبّت أو غير محمّل. أعد تثبيته ثم أعد تشغيل الحاسوب.
 app-gpu-software-asked-gone = تعذر العثور على { $gpu }، وهي البطاقة المحددة في التفضيلات أو عبر AURORA_GPU. ولا يرى Vulkan بطاقة رسومات أخرى، لذلك يتولى المعالج (CPU) رسم كل إطار. سيكون العارض بطيئًا جدًا وقد يتوقف عن الاستجابة. ربما يكون برنامج تشغيل البطاقة مفقودًا أو لم يُحمّل. أعد تثبيته ثم أعد تشغيل الحاسوب.
-app-gpu-software-chosen = اخترت التصيير البرمجي هنا أو عبر AURORA_GPU، لذلك يتولى المعالج (CPU) رسم كل إطار ويعمل العارض ببطء شديد. لاستخدام بطاقة الرسومات عند التشغيل التالي، اختر «تلقائي» هنا وأزل متغير البيئة AURORA_GPU إن كان مضبوطًا.
+app-gpu-software-chosen = اخترت التصيير البرمجي هنا أو عبر AURORA_GPU، لذلك يتولى المعالج (CPU) رسم كل إطار ويعمل العارض ببطء شديد. لاستخدام بطاقة الرسوميات عند التشغيل التالي، اختر «تلقائي» هنا وأزل متغير البيئة AURORA_GPU إن كان مضبوطًا.
 app-gpu-software-reason = السبب: { $why }
-app-gpu-software-lacks-descriptor-indexing = لا يدعم برنامج تشغيل بطاقة الرسومات فهرسة الواصفات (مصفوفات ربط الإكساءات) التي يحتاج إليها Aurora.
-app-gpu-software-lacks-first-instance = لا يدعم برنامج تشغيل بطاقة الرسومات بدء أمر رسم غير مباشر من مثيل محدد (indirect first instance)، وهو ما يحتاج إليه Aurora.
-app-gpu-software-lacks-storage-buffers = يدعم برنامج تشغيل الرسومات { $found } من مخازن البيانات المؤقتة لكل مرحلة تظليل، ويحتاج Aurora إلى { $needed }.
+app-gpu-software-lacks-descriptor-indexing = لا يدعم برنامج تشغيل بطاقة الرسوميات فهرسة الواصفات (مصفوفات ربط الأنسجة) التي يحتاج إليها Aurora.
+app-gpu-software-lacks-first-instance = لا يدعم برنامج تشغيل بطاقة الرسوميات بدء أمر رسم غير مباشر من مثيل محدد (indirect first instance)، وهو ما يحتاج إليه Aurora.
+app-gpu-software-lacks-storage-buffers = يدعم برنامج تشغيل الرسوميات { $found } من مخازن البيانات المؤقتة لكل مرحلة تظليل، ويحتاج Aurora إلى { $needed }.
 app-gpu-software-dismiss = حسنًا
 app-gpu-recovered-title = أعيد ضبط بطاقة الرسوميات
 app-gpu-recovered = أعيد ضبط برنامج تشغيل بطاقة الرسوميات (استغرق رسم صورة وقتًا طويلًا جدًا، أو امتلأت ذاكرة الفيديو، أو استحوذ برنامج آخر على البطاقة). أعاد Aurora فتح نافذته على البطاقة مرة أخرى: بقيت مسجلًا الدخول، وسيُعاد تحميل العالم بعد لحظات.
 app-gpu-recovered-safe = أعيد ضبط برنامج تشغيل بطاقة الرسوميات مرة أخرى خلال دقائق قليلة. أعاد Aurora فتح نافذته بالرسوميات الآمنة (مستوى البطاطس) حتى لا يتكرر ذلك: بقيت مسجلًا الدخول. إعدادات الرسوميات الخاصة بك محفوظة، وتعرض شاشة تسجيل الدخول استعادتها.
-app-vr-runtime-closed-title = أُغلقت برامجيات الواقع الافتراضي
+app-vr-runtime-closed-title = أُغلق برنامج الواقع الافتراضي
 app-vr-runtime-closed = أُغلق برنامج الواقع الافتراضي لديك (SteamVR مثلًا). أعاد Aurora فتح نافذته بدونه: بقيت مسجلًا الدخول، وسيُعاد تحميل العالم بعد لحظات. يعود الواقع الافتراضي عند التشغيل التالي لـ Aurora.
-app-vr-runtime-closed-at-start = أُغلق برنامج الواقع الافتراضي لديك (SteamVR مثلًا). أعاد Aurora فتح نافذته بدونه: بقيت مسجلًا الدخول، وسيُعاد تحميل العالم بعد لحظات. يعود الواقع الافتراضي عند التشغيل التالي لـ Aurora. يحمّل Aurora برنامج الواقع الافتراضي عند كل تشغيل: لإيقاف ذلك، عطّل التفضيلات › الكاميرا › VR › إعداد VR عند بدء التشغيل.
-app-gpu-lost-title = Aurora Viewer: فقدت بطاقة الرسوميات
+app-vr-runtime-closed-at-start = أُغلق برنامج الواقع الافتراضي لديك (SteamVR مثلًا). أعاد Aurora فتح نافذته بدونه: بقيت مسجلًا الدخول، وسيُعاد تحميل العالم بعد لحظات. يعود الواقع الافتراضي عند التشغيل التالي لـ Aurora. يحمّل Aurora برنامج الواقع الافتراضي عند كل تشغيل: لإيقاف ذلك، عطّل «تهيئة الواقع الافتراضي عند بدء التشغيل» في التفضيلات › الكاميرا › VR.
+app-gpu-lost-title = Aurora Viewer: فُقد الاتصال ببطاقة الرسوميات
 app-gpu-lost =
     توقفت بطاقة الرسوميات عن العمل مع Aurora: أُعيد ضبط برنامج تشغيلها (استغرق رسم صورة وقتًا طويلًا، أو امتلأت ذاكرة الفيديو)، أو أزيلت البطاقة، أو استولى عليها برنامج آخر. لم يعد الرسم ممكنًا: سيُغلق Aurora عند الضغط على «موافق» (مع تسجيل خروجك بشكل صحيح).
 
@@ -3176,19 +3176,19 @@ app-gpu-lost =
 cmdline-mod-aurora-does-not-have-an-animation-overrider-ao-yet = لا يحتوي Aurora على مُبدِّل الحركات (AO) بعد.
 cmdline-mod-zoffset-usage = حدد ارتفاع تحليق أفاتارك (الاستخدام: /zoffset value أو +delta).
 ui-context-aurora-recommends-against-opening-this-link-if-it-asks = يوصي Aurora بعدم فتح هذا الرابط. فإذا طلب منك تسجيل الدخول أو الدفع، فمن المرجح جدًا أنه احتيال: لا تعطه أبدًا كلمة مرورك أو معلومات الدفع.
-demo-auto-blend = آلي: مزيج
+demo-auto-blend = تلقائي: مزيج
 demo-auto-mask = تلقائي: قناع
 ui-inventory-properties-permissions = الأذونات
-world-mod-requested-permissions = التصاريح المطلوبة
+world-mod-requested-permissions = الأذونات المطلوبة
 world-notifications-caution-title = تحذير: الوصول إلى حسابك
-world-notifications-caution-debit = المجسم “{ $object_name }” المملوك لـ { $owner_name } يريد وصولًا كاملًا إلى حسابك من L$. إذا سمحت له بالوصول، يمكنه سحب الأموال من حسابك في أي وقت، أو إفراغ حسابك بالكامل، بشكل مستمر دون تحذيرات إضافية.
+world-notifications-caution-debit = المجسم “{ $object_name }” المملوك لـ { $owner_name } يريد وصولًا كاملًا إلى حسابك بعملة L$. إذا سمحت له بالوصول، يمكنه سحب الأموال من حسابك في أي وقت، أو إفراغ حسابك بالكامل، بشكل مستمر دون تحذيرات إضافية.
 world-notifications-caution-land = المجسم “{ $object_name }” المملوك لـ { $owner_name } يريد وصولًا ذا امتيازات إلى أرضك. إذا سمحت له بالوصول، فقد يبيع أرضك دون تحذيرات إضافية.
-world-notifications-caution-advice = لا تسمح بالدخول إذا كنت لا تفهم تماما لماذا يريد الوصول إلى حسابك.
+world-notifications-caution-advice = لا تسمح بالوصول إذا كنت لا تفهم تمامًا لماذا يريد الوصول إلى حسابك.
 world-notifications-caution-also = إذا سمحت بالوصول إلى حسابك، فإنك ستسمح أيضًا للمجسم بما يلي:
 world-notifications-caution-granted = “{ $object_name }”، وهو مجسم يملكه { $owner_name } ويقع في { $region } عند { $position }، مُنح الإذن بما يلي: { $permissions }.
 world-notifications-caution-denied = “{ $object_name }”، وهو مجسم يملكه { $owner_name } ويقع في { $region } عند { $position }، رُفض منحه الإذن بما يلي: { $permissions }.
 world-notifications-caution-unknown-region = (منطقة غير معروفة)
-world-notifications-caution-unknown-position = )الموقع غير معروف(
+world-notifications-caution-unknown-position = (الموقع غير معروف)
 world-experiences-question-title = التجربة: { $name }
 world-experiences-question = { "'" }{ $object_name }{ "'، وهو مجسم يملكه '" }{ $owner_name }{ "'، يطلب مشاركتك في تجربة " }{ $scope }{ ":\u000A\u000A" }{ $experience }{ "\u000A\u000Aبمجرد منح الإذن لن ترى هذه الرسالة مرة أخرى لهذه التجربة ما لم يُسحب الإذن من ملف التجربة.\u000A\u000Aستتمكن السكربتات المرتبطة بهذه التجربة من فعل ما يلي في المناطق التي تكون فيها التجربة نشطة:\u000A• " }{ $questions }{ "\u000A\u000Aهل توافق على ذلك؟" }
 world-experiences-grid-scope = نطاق الشبكة
@@ -3206,15 +3206,15 @@ ui-experience-profile-owner = المالك
 ui-experience-profile-permission = إذنك
 ui-experience-profile-allowed = مسموح
 ui-experience-profile-blocked = محظور
-ui-experience-profile-unset = غير محددة: التجربة تسأل قبل العمل
+ui-experience-profile-unset = غير محدد: تسأل التجربة قبل أن تتصرف
 ui-experience-profile-checking = جارٍ التحقق…
 ui-experience-profile-allow = السماح
 ui-experience-profile-forget = نسيان
 ui-experience-profile-block = حظر
-ui-experience-profile-forget-tip = لا يُسمح ولا يُمنع: التجربة تطرح السؤال مرة أخرى في المرة القادمة
-ui-experience-profile-error = لا يمكن تغيير الإذن: { $error }
+ui-experience-profile-forget-tip = غير مسموح ولا محظور: تسأل التجربة مرة أخرى في المرة القادمة.
+ui-experience-profile-error = تعذر تغيير الإذن: { $error }
 ui-experience-profile-group = المجموعة
-ui-experience-profile-marketplace = السوق
+ui-experience-profile-marketplace = Marketplace
 ui-experience-profile-logo = شعار التجربة
 ui-experience-profile-no-logo = لا يوجد شعار
 ui-experience-profile-logo-tip = اختيار الشعار.
