@@ -5133,6 +5133,13 @@ impl App {
             if self.appearance_ui.pending.is_some_and(|(id, _)| id == request) {
                 let sync = self.appearance_ui.pending.take().is_some_and(|(_, sync)| sync);
                 let actor = std::mem::take(&mut self.appearance_ui.pending_actor);
+                // every answer, an error's too: another change may have
+                // moved the Current Outfit under the outfit batch's wear (one
+                // that edits saved outfits only moves nothing)
+                if !std::mem::take(&mut self.appearance_ui.pending_keeps_worn) {
+                    self.outfit_batch_answered(request, result.is_ok());
+                    self.outfit_portrait_answered(request, result.is_ok());
+                }
                 match result {
                     Ok(contents) => {
                         self.world.inventory.apply(contents);
@@ -13134,6 +13141,7 @@ impl App {
                     // Serialize COF writes with the same guard as interactive
                     // outfit changes, including inventory link replacement.
                     self.appearance_ui.pending = Some((*request, false));
+                    self.appearance_ui.pending_keeps_worn = false;
                 }
                 self.send(command);
             }
@@ -24131,7 +24139,7 @@ impl App {
                 let complexity = self.scene.avatar_complexity.get(&self.world.agent_id).copied().unwrap_or_default();
                 let mut open = self.panels.appearance;
                 self.appearance_ui.fill_previews = self.settings.appearance_fill_previews;
-                self.appearance_ui.showcase = !self.settings.classic_outfit_gallery;
+                self.appearance_ui.showcase = !ui::appearance::classic_gallery_override().unwrap_or(self.settings.classic_outfit_gallery);
                 self.appearance_ui.sort = self.settings.appearance_outfit_sort;
                 let appearance_actions = timed!(
                     "appearance::show",
@@ -27825,6 +27833,9 @@ impl ApplicationHandler for App {
                 if view == "take-off-folder" {
                     crate::world::appearance::seed_demo_take_off(&mut self.world.inventory, self.world.agent_id);
                 }
+                if view.starts_with("old-style") {
+                    crate::world::outfit_folders::seed_demo_old_style(&mut self.world.inventory, self.world.agent_id);
+                }
                 if matches!(view.as_str(), "gallery-fit" | "gallery-fill") {
                     ui::appearance::demo_previews(&self.egui_ctx, &mut self.world.inventory, &mut self.ui_images);
                     self.settings.appearance_fill_previews = view == "gallery-fill";
@@ -27861,6 +27872,7 @@ impl ApplicationHandler for App {
                         | "folders-many-outfits"
                         | "folders-deep-outfits"
                         | "wearables-outfits"
+                        | "old-style-outfits"
                         | "broken" => 1,
                         "worn" | "multi-worn" | "save" | "wearables" | "take-off-folder" => 2,
                         _ => 0,

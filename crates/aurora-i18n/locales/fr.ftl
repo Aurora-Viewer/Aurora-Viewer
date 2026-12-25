@@ -5751,6 +5751,7 @@ inventory-operations-the-selection-is-empty-or-too-large = La sélection est vid
 ui-inventory-dialogs-the-selection-can-no-longer-be-purged = La sélection ne peut plus être purgée.
 outfits-the-outfit-was-sent-but-could-not-be-read = La tenue a été envoyée, mais sa relecture a échoué. Actualisez avant de réessayer.
 world-appearance-the-current-outfit-cannot-be-deleted = La tenue actuelle ne peut pas être supprimée.
+world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted = Cette tenue contient des articles portés ou verrouillés et ne peut pas être supprimée.
 world-appearance-the-outfit-exceeds-the-38-attachment-limit = La tenue dépasse la limite de 38 attachements.
 world-appearance-the-outfit-exceeds-the-limit-of-60-layers-per = La tenue dépasse la limite de 60 calques par type de vêtement.
 world-appearance-clothing-layers-full = Les 60 couches de vêtements sont utilisées. Retirez une couche avant de porter cet article.
