@@ -32,6 +32,12 @@ impl App {
         login_wait::load(&self.login_key())
     }
 
+    /// Whether the updater refuses a login about to start: with what its
+    /// check has found up to now, read this frame or not (#4168).
+    pub(super) fn update_blocks_login(&mut self) -> bool {
+        update_blocks(&mut self.updater, &mut self.settings)
+    }
+
     /// What the login server is told of that session.
     pub(super) fn last_exec(&self) -> LastExec {
         login_wait::last_exec(self.previous_session().as_ref())
@@ -78,6 +84,10 @@ impl App {
     /// Each frame of the login screen: the countdown, Escape to cancel it,
     /// and the login once it is over.
     pub(super) fn poll_login_wait(&mut self, ctx: &egui::Context) {
+        if self.relogin.pending.is_none() {
+            return;
+        }
+        let update_blocks = self.update_blocks_login();
         let Some(pending) = &self.relogin.pending else {
             return;
         };
@@ -89,7 +99,7 @@ impl App {
         // a required update found while the login was held (its check may
         // end after the login's own wait, #4168) stops it: the form is back,
         // with the reason the update gives
-        match held_login(now >= pending.until, self.updater.required(), self.updater.blocks_login()) {
+        match held_login(now >= pending.until, self.updater.required(), update_blocks) {
             HeldLogin::Drop => {
                 log::info!("held login dropped: an update is required");
                 self.cancel_login_wait();
@@ -187,6 +197,11 @@ impl App {
     }
 }
 
+fn update_blocks(updater: &mut crate::updater::Updater, settings: &mut crate::settings::Settings) -> bool {
+    updater.read_required(settings);
+    updater.blocks_login()
+}
+
 /// What becomes of a login held back.
 #[derive(Debug, PartialEq)]
 enum HeldLogin {
@@ -196,8 +211,7 @@ enum HeldLogin {
 }
 
 /// `over`: its countdown has ended. It then starts as a click on Log In would:
-/// not while the update check holds logins (`Updater::blocks_login`), whose
-/// answer may be here and not read yet.
+/// not while the update check holds logins (`Updater::blocks_login`).
 fn held_login(over: bool, update_required: bool, update_blocks: bool) -> HeldLogin {
     if update_required {
         HeldLogin::Drop
@@ -262,6 +276,21 @@ mod tests {
         }
         assert_eq!(held_login(false, false, false), HeldLogin::Wait);
         assert_eq!(held_login(true, false, false), HeldLogin::Start);
+    }
+
+    /// The countdown over and the login's wait for the check too, with a
+    /// required update found that no frame has read: dropped, unless this
+    /// version may still sign in for a while.
+    #[test]
+    fn a_held_login_reads_the_required_update_just_found() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for (grace, becomes) in [(0, HeldLogin::Drop), (3600, HeldLogin::Start)] {
+            let mut updater = crate::updater::Updater::new(rt.handle(), aurora_updater::feed::Channel::Stable);
+            updater.find_required_for_test(Duration::from_secs(grace));
+            let mut settings = crate::settings::Settings::default();
+            let blocks = update_blocks(&mut updater, &mut settings);
+            assert_eq!(held_login(true, updater.required(), blocks), becomes);
+        }
     }
 
     /// #5035: a countdown cancelled before any refusal (the wait for a

@@ -19049,7 +19049,7 @@ impl App {
         // graphics' answers settle the card, before the next choice
         self.poll_safe_graphics();
         match a.login {
-            LoginAction::Login if !self.updater.blocks_login() && aurora_updater::test_environment().is_none() => self.start_login(),
+            LoginAction::Login if !self.update_blocks_login() && aurora_updater::test_environment().is_none() => self.start_login(),
             LoginAction::CheckUpdates => self.updater.check(self.net.runtime(), true),
             LoginAction::ReportBug => self.open_issue_chooser(),
             LoginAction::CopyVersion => self.copy_version(),

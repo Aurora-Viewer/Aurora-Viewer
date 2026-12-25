@@ -354,6 +354,10 @@ impl App {
             log::warn!("command line login: not possible ({reason})");
             return;
         }
+        if self.update_blocks_login() {
+            log::warn!("command line login: not possible (the update check)");
+            return;
+        }
         self.start_login();
     }
 }
