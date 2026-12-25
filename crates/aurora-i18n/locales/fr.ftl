@@ -17451,6 +17451,10 @@ ui-options-object-fade = Fondu d’apparition des objets
 ui-options-object-fade-help = Les objets qui entrent dans la distance d’affichage, ou en sortent, et ceux qui se chargent devant vous apparaissent et disparaissent progressivement au lieu d’un seul coup. Les avatars et ce qu’ils portent ne sont pas concernés. Plus doux avec TAA ou FSR. Diffère de Firestorm
 ui-options-ground-cover = Végétation du sol
 ui-options-ground-cover-help = De l’herbe, des fleurs, des petits buissons et des cailloux poussent sur le terrain autour de vous, à la couleur du sol, et se couchent un moment là où marchent les avatars. Vous seul les voyez. Désactivé, rien n’en est chargé. Sollicite davantage la carte graphique. Absent de Firestorm
+ui-options-ground-cover-density = Densité de la végétation
+ui-options-ground-cover-density-help = La quantité de plantes : 1 est l’aspect habituel. Plus il y en a, plus la carte graphique est sollicitée
+ui-options-ground-cover-distance = Distance de la végétation
+ui-options-ground-cover-distance-help = Jusqu’où elle pousse autour de la caméra. Plus court, la carte graphique est moins sollicitée
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-build-new-objects = Nouveaux objets

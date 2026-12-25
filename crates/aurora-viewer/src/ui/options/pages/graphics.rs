@@ -939,6 +939,23 @@ fn quality(cx: &mut Cx) {
                 tr!("ui-options-ground-cover-help"),
                 &field!(ground_cover),
             );
+        let bare = !cx.s.ground_cover;
+        cx.subs(bare, |cx| {
+            cx.keywords("grass flowers amount").slider(
+                tr!("ui-options-ground-cover-density"),
+                tr!("ui-options-ground-cover-density-help"),
+                &field!(ground_cover_density),
+                aurora_render::ground_cover::DENSITIES,
+                "×",
+            );
+            cx.keywords("grass flowers range").slider_whole(
+                tr!("ui-options-ground-cover-distance"),
+                tr!("ui-options-ground-cover-distance-help"),
+                &field!(ground_cover_distance),
+                aurora_render::ground_cover::DISTANCES,
+                " m",
+            );
+        });
         cx.row(
             tr!("common-particles"),
             tr!("ui-options-maximum-particles-0-disabled"),

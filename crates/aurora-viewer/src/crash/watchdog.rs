@@ -275,6 +275,8 @@ pub const OPTION_WORDS: &[&str] = &[
     "smooth-lod",
     "object-fade",
     "ground-cover",
+    "ground-density",
+    "ground-distance",
     "tex-auto",
     "tex-mb",
     "aniso",

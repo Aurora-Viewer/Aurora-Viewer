@@ -504,6 +504,8 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(s.smooth_lod, "smooth-lod", None);
     word(s.object_fade, "object-fade", None);
     word(s.ground_cover, "ground-cover", None);
+    word(s.ground_cover, "ground-density", Some(hundredths(s.ground_cover_density)));
+    word(s.ground_cover, "ground-distance", Some(whole(s.ground_cover_distance)));
     word(s.texture_budget_auto, "tex-auto", None);
     word(!s.texture_budget_auto, "tex-mb", Some(s.texture_budget_mb));
     word(true, "aniso", Some(u32::from(s.anisotropy)));

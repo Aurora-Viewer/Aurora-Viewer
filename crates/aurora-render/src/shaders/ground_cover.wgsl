@@ -17,7 +17,9 @@
 struct GroundCoverU {
     // the ground map's view-projection (the shelter map's as it was drawn)
     vp: mat4x4<f32>,
-    // x a cell's side (m), y reach (m), z density, w 1 when the map is drawn
+    // x a cell's side (m), y reach (m), z the share of the
+    // cells grown (1 at most: a density past it closes the cells up,
+    // ground_cover.rs `cells`), w 1 when the map is drawn
     grid: vec4<f32>,
     // xy the grid's first cell (cell index in region coordinates), z cells
     // a side, w how many `touches`

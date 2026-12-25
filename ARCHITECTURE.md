@@ -4282,7 +4282,8 @@ Blowing sand (`WeatherSettings::sand_blowing`, `RainLook::sand`) feeds the
 snow's memory, its lying snow drawn in the sand's colour (the drifts), and
 `sand_snakes` in `shaders/env.wgsl` draws wisps racing along the open ground.
 The ground cover (Preferences › Graphics "Ground cover",
-`Settings::ground_cover`, off by default; `AURORA_GROUND_COVER` over it) is
+`Settings::ground_cover`, off by default, with its density and distance;
+`AURORA_GROUND_COVER` over them) is
 `aurora-render`'s `ground_cover.rs` and `shaders/ground_cover.wgsl`, a shader
 module of its own that a worker compiles when it is turned on
 (`Backend::follow_ground_cover`); turned off, its pipelines, maps and prints

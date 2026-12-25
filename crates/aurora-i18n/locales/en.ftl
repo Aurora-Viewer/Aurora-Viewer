@@ -17433,6 +17433,10 @@ ui-options-object-fade = Fade objects in and out
 ui-options-object-fade-help = Objects that come within the draw distance, or go past it, and objects that load in front of you appear and vanish over a moment instead of all at once. Avatars and what they wear are not faded. Smoothest with TAA or FSR. Differs from Firestorm
 ui-options-ground-cover = Ground cover
 ui-options-ground-cover-help = Grass, flowers, small bushes and pebbles grow on the terrain around you, tinted by the ground under them, and lie flat for a moment where avatars walk. Only you see them. Off, nothing of it is loaded. Uses more of the graphics card. Firestorm does not have it
+ui-options-ground-cover-density = Ground cover density
+ui-options-ground-cover-density-help = How much grows: 1 is the usual look. More of it uses more of the graphics card
+ui-options-ground-cover-distance = Ground cover distance
+ui-options-ground-cover-distance-help = How far from the camera it grows. Shorter uses less of the graphics card
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-build-new-objects = New objects

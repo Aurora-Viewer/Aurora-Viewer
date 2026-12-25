@@ -15172,7 +15172,13 @@ impl App {
         // (`GRASS_SPRING`). Under lying snow it takes the snow's prints
         // only, so the Weather window's footprints switch still rules them.
         let snow_prints = self.weather_now.footprints_pressed(gfx.renderer.snow_lying());
-        let ground_cover = aurora_render::ground_cover::density(self.settings.ground_cover);
+        let ground_cover = aurora_render::ground_cover::look(
+            self.settings.ground_cover,
+            aurora_render::ground_cover::Look {
+                density: self.settings.ground_cover_density,
+                distance: self.settings.ground_cover_distance,
+            },
+        );
         self.scene
             .snow_trails
             .follow_grass(ground_cover.is_some(), snow_prints || gfx.renderer.snow_lying());

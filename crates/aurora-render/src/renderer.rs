@@ -20480,14 +20480,14 @@ impl Backend {
             draw(&mut pass, ground_map, rg.spot_terrain[k]);
         }
         let ground_cover_cells = match (&mut self.ground_cover, f.ground_cover) {
-            (Some(gc), Some(density)) if !f.cutout && !f.scene_paused => {
+            (Some(gc), Some(look)) if !f.cutout && !f.scene_paused => {
                 // no jiggle under lying snow: with none falling its counter
                 // stops, and the prints would never age
                 let lying = self.rain_wet.snow > RAIN_WET_DRY;
                 let touched = f.snow_prints.as_deref().filter(|_| !lying).map_or_else(Vec::new, |p| {
-                    crate::ground_cover::touches(p, f.snow_fallen, f.camera_pos, crate::ground_cover::REACH)
+                    crate::ground_cover::touches(p, f.snow_fallen, f.camera_pos, look.distance)
                 });
-                gc.prepare(&self.queue, f.camera_pos, density, &touched)
+                gc.prepare(&self.queue, f.camera_pos, look, &touched)
             }
             _ => 0,
         };
