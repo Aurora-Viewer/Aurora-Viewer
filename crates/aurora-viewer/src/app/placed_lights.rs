@@ -156,7 +156,7 @@ impl App {
         }
     }
 
-    /// `AURORA_DEMO_PLACED_LIGHTS=bulb|spot|four[:panel]`, with the
+    /// `AURORA_DEMO_PLACED_LIGHTS=bulb|spot|angled|four[:panel]`, with the
     /// viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`): at frame 640, a
     /// front light on our avatar, or a set of four; `panel` opens their page
     /// of the light panel.
@@ -184,6 +184,14 @@ impl App {
         let set: &[(PlacedLight, [f32; 3])] = &match scenario {
             "bulb" => vec![(front, [25.0, 15.0, 2.5])],
             "spot" => vec![(spot, [40.0, 25.0, 3.0])],
+            "angled" => vec![(
+                PlacedLight {
+                    tilt: -20.0,
+                    turn: 25.0,
+                    ..spot
+                },
+                [40.0, 25.0, 3.0],
+            )],
             "four" => vec![
                 (spot, [40.0, 25.0, 3.0]),
                 (
@@ -210,7 +218,7 @@ impl App {
                 ),
             ],
             _ => {
-                log::warn!("AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot or four, then :panel");
+                log::warn!("AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled or four, then :panel");
                 return;
             }
         };

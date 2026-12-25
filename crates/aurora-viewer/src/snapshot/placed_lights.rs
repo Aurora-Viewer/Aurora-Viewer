@@ -30,6 +30,9 @@ pub const KELVIN: RangeInclusive<f32> = 2000.0..=10000.0;
 pub const REACH: RangeInclusive<f32> = 1.0..=20.0;
 /// A spot's beam, edge to edge (degrees).
 pub const BEAM: RangeInclusive<f32> = 10.0..=120.0;
+/// A spot turned away from its subject, up or down and to either side
+/// (degrees).
+pub const ANGLE: RangeInclusive<f32> = -90.0..=90.0;
 /// From the subject to the light (m).
 pub const DISTANCE: RangeInclusive<f32> = 0.3..=20.0;
 /// Above or under the subject (degrees): short of straight up and down,
@@ -91,6 +94,10 @@ pub struct PlacedLight {
     pub tint: Tint,
     pub reach: f32,
     pub beam: f32,
+    /// How far a spot points above its subject (degrees), and to the right
+    /// of it seen from the light; 0 and 0, straight at it.
+    pub tilt: f32,
+    pub turn: f32,
     pub position: [f64; 3],
     /// What it is aimed at, and what it turns around.
     pub target: [f64; 3],
@@ -108,6 +115,8 @@ impl Default for PlacedLight {
             tint: Tint::default(),
             reach: 10.0,
             beam: 45.0,
+            tilt: 0.0,
+            turn: 0.0,
             position: [0.0; 3],
             target: [0.0; 3],
         }
@@ -195,6 +204,23 @@ impl PlacedLight {
         self.place(offset, offset.length());
     }
 
+    /// Point it straight at `subject`, from where it is.
+    pub fn aim_at(&mut self, subject: [f64; 3]) {
+        self.target = subject;
+        (self.tilt, self.turn) = (0.0, 0.0);
+    }
+
+    /// Where a spot points: its subject, then `turn` to the side and
+    /// `tilt` up from there.
+    fn aim(&self) -> Vec3 {
+        let ahead = (-self.offset()).as_vec3().try_normalize().unwrap_or(Vec3::NEG_Z);
+        // (straight up or down there is no side: any will do)
+        let right = ahead.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
+        let up = right.cross(ahead);
+        let (tilt, turn) = (self.tilt.to_radians(), self.turn.to_radians());
+        (ahead * turn.cos() + right * turn.sin()) * tilt.cos() + up * tilt.sin()
+    }
+
     /// The frame's light, the main region's corner at `origin` and the
     /// spots' round beam in texture slot `beam`; None for one that is off or
     /// gives no light. The arithmetic of a prim's light
@@ -208,11 +234,10 @@ impl PlacedLight {
         let position = from_global(origin, self.position);
         let radius = self.reach * 1.5;
         let projector = (self.kind == Kind::Spot).then(|| {
-            let aim = (-self.offset()).as_vec3().try_normalize().unwrap_or(Vec3::NEG_Z);
             // sharp all along: the image has its own soft edge, and a blurred
             // one would show the square of the frustum
             let params = Vec3::new(self.beam.to_radians(), radius * 2.0, 0.0);
-            let rotation = Quat::from_rotation_arc(Vec3::NEG_Z, aim);
+            let rotation = Quat::from_rotation_arc(Vec3::NEG_Z, self.aim().normalize());
             Projector::new(position, rotation, Vec3::splat(SPOT_FACE), radius, params, beam)
         });
         Some(PointLight {
@@ -299,6 +324,8 @@ pub fn sanitize(lights: &mut Vec<PlacedLight>) {
         l.brightness = within(l.brightness, BRIGHTNESS, fresh.brightness);
         l.reach = within(l.reach, REACH, fresh.reach);
         l.beam = within(l.beam, BEAM, fresh.beam);
+        l.tilt = within(l.tilt, ANGLE, fresh.tilt);
+        l.turn = within(l.turn, ANGLE, fresh.turn);
         if let Tint::Kelvin(k) = &mut l.tint {
             *k = within(*k, KELVIN, DAYLIGHT);
         }
@@ -506,6 +533,44 @@ mod tests {
     }
 
     #[test]
+    fn a_spot_points_off_its_subject_by_its_angles() {
+        // at the camera, west of the subject: ahead is east, right is south
+        let mut l = one();
+        l.kind = Kind::Spot;
+        let points = |l: &PlacedLight| l.point_light(ORIGIN, 7).unwrap().projector.unwrap().direction;
+        let (s, c) = 30f32.to_radians().sin_cos();
+        for (tilt, turn, expected) in [
+            (0.0, 0.0, Vec3::X),
+            (30.0, 0.0, Vec3::new(c, 0.0, s)),
+            (-90.0, 0.0, Vec3::NEG_Z),
+            (0.0, 30.0, Vec3::new(c, -s, 0.0)),
+            (0.0, -90.0, Vec3::Y),
+            (30.0, 30.0, Vec3::new(c * c, -s * c, s)),
+        ] {
+            (l.tilt, l.turn) = (tilt, turn);
+            assert!(points(&l).distance(expected) < 1e-4, "{tilt} {turn}: {}", points(&l));
+        }
+        // moved around, it keeps its angles; aimed at a subject, it drops them
+        l.set_orbit(
+            Orbit {
+                around: 90.0,
+                height: 0.0,
+                distance: 2.0,
+            },
+            EYE,
+        );
+        assert_eq!((l.tilt, l.turn), (30.0, 30.0));
+        let place = l.position;
+        l.aim_at(EYE);
+        assert_eq!((l.tilt, l.turn, l.position, l.target), (0.0, 0.0, place, EYE));
+        // over its subject, whatever the side: a direction still
+        l.position = [SUBJECT[0], SUBJECT[1], SUBJECT[2] + 2.0];
+        l.target = SUBJECT;
+        (l.tilt, l.turn) = (40.0, -70.0);
+        assert!((points(&l).length() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
     fn warm_is_red_and_cool_is_blue() {
         let [warm, white, cool] = [2000.0, 6500.0, 10000.0].map(|k| tint_linear(Tint::Kelvin(k)));
         assert!(warm.x == 1.0 && warm.x > warm.y && warm.y > warm.z, "{warm}");
@@ -528,6 +593,8 @@ mod tests {
             tint: Tint::Kelvin(f32::INFINITY),
             reach: 5000.0,
             beam: -3.0,
+            tilt: f32::NAN,
+            turn: 400.0,
             ..one()
         };
         let nowhere = PlacedLight {
@@ -540,6 +607,7 @@ mod tests {
         assert_eq!(lights.iter().map(|l| l.slot).collect::<Vec<_>>(), [0, 1, 2, 3]);
         let l = lights[0];
         assert_eq!((l.brightness, l.tint, l.reach, l.beam), (0.5, Tint::Kelvin(DAYLIGHT), 20.0, 10.0));
+        assert_eq!((l.tilt, l.turn), (0.0, 90.0));
         // a sound light is left as it is
         let mut lights = vec![one()];
         sanitize(&mut lights);

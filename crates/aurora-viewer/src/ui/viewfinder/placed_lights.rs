@@ -64,7 +64,7 @@ pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights,
                 .on_hover_text(tr!("photo-placed-aim-tip"))
                 .clicked()
             {
-                light.target = view.subject;
+                light.aim_at(view.subject);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 remove = widgets::icon_button(ui, p, "trash-filled", tr!("photo-placed-remove"), true);
@@ -148,6 +148,9 @@ fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Pl
     slider(ui, p, tr!("photo-placed-reach"), &mut light.reach, placed::REACH, " m", 1);
     if light.kind == Kind::Spot {
         slider(ui, p, tr!("photo-placed-beam"), &mut light.beam, placed::BEAM, "°", 0);
+        // (a bulb shines all round: it points nowhere)
+        slider(ui, p, tr!("photo-placed-tilt"), &mut light.tilt, placed::ANGLE, "°", 0);
+        slider(ui, p, tr!("photo-placed-turn"), &mut light.turn, placed::ANGLE, "°", 0);
     }
 }
 

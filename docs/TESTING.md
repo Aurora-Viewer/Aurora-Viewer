@@ -705,7 +705,7 @@ rate.
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
-| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|four[:panel]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel` |
+| `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|four[:panel]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: studio lights placed around our avatar, their page of the light panel open with `panel` |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
@@ -1081,7 +1081,8 @@ panel for the run.
 `AURORA_DEMO_PLACED_LIGHTS`, with one of the `viewfinder` scenarios: at
 frame 640, studio lights around our avatar's head: `bulb` a front light on the
 camera's right, `spot` a round beam from higher up (its shadow behind the
-avatar, also with the projectors' shadows off in Preferences), `four` a spot, a
+avatar, also with the projectors' shadows off in Preferences), `angled` the same
+spot pointed 20° down and 25° to its right of the head, `four` a spot, a
 weak warm bulb, a cool spot behind and a violet bulb; the log gives `studio
 lights demo: <n> placed, <n> spots` and `projector shadow maps active: <n>`.
 With `AURORA_DEMO_SUN` behind the avatar, the front lit against the sun is what
