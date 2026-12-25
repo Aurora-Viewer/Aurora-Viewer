@@ -90,7 +90,15 @@ pub(super) struct History {
     source_view: bool,
     failed: bool,
     write_failed: bool,
-    clear_failed: bool,
+    /// The scope whose last clear failed (in this session, or left
+    /// unfinished by an earlier exit): retained across window closes,
+    /// cleared only by a successful clear for that same scope.
+    clear_failed_scope: Option<Scope>,
+    /// A clear-incomplete marker being published on its own thread,
+    /// ahead of the clear it belongs to.
+    marker_pending: Option<(Scope, Receiver<io::Result<()>>)>,
+    /// A confirmed clear waiting for its marker to land first.
+    clear_after_marker: bool,
     restore_confirmation: Option<Uuid>,
     clear_confirmation: bool,
     preview: Preview,
@@ -128,7 +136,8 @@ impl History {
         self.list = None;
         self.generation_pending = None;
         self.last_generation_check = None;
-        self.clear_failed = false;
+        self.marker_pending = None;
+        self.clear_after_marker = false;
         self.restore_confirmation = None;
         self.preview = Preview::default();
     }
@@ -141,7 +150,9 @@ impl History {
         // A clear an earlier exit left unfinished stays visible until a
         // clear succeeds in this session; a failure already recorded in
         // this session is never overwritten by the stored marker.
-        self.clear_failed |= self.scope.as_ref().is_some_and(storage::clear_incomplete);
+        if self.scope.as_ref().is_some_and(storage::clear_incomplete) {
+            self.clear_failed_scope = self.scope.clone();
+        }
         self.selected = 0;
         self.restore_confirmation = None;
         widgets::open_floater(ctx, WINDOW, &mut self.open);
@@ -214,15 +225,37 @@ impl History {
     /// appends, because the user explicitly asked for those revisions to
     /// be gone (see `finish_writes`).
     pub(super) fn has_pending_clear(&self) -> bool {
-        self.writes.iter().any(|(_, target, _)| target.is_none())
+        self.marker_pending.is_some() || self.writes.iter().any(|(_, target, _)| target.is_none())
+    }
+
+    /// Whether the clear-failed notice belongs to the scope on show.
+    pub(super) fn clear_failed_visible(&self) -> bool {
+        self.clear_failed_scope.is_some() && self.clear_failed_scope.as_ref() == self.scope.as_ref()
     }
 
     /// The exit drain: wait for the writer queue, then collect every
     /// queued write's outcome — shutdown runs no later `poll`, so a
     /// failure here would otherwise pass unnoticed. True only when the
     /// queue drained and nothing failed.
-    pub(super) fn finish_writes(&mut self, limit: Duration) -> bool {
-        let drained = storage::flush(limit);
+    pub(super) fn finish_writes(&mut self, ctx: &Context, limit: Duration) -> bool {
+        let started = Instant::now();
+        let mut drained = storage::flush(limit);
+        // A marker still in flight gets the rest of the budget to land;
+        // if it does and a clear was waiting on it, queue that clear and
+        // drain again within the same overall bound.
+        if let Some((scope, rx)) = self.marker_pending.take() {
+            let remaining = limit.saturating_sub(started.elapsed());
+            match rx.recv_timeout(remaining.min(Duration::from_secs(2))) {
+                Ok(Ok(())) => {
+                    if std::mem::take(&mut self.clear_after_marker) {
+                        self.write(ctx, scope, None, storage::clear_grid);
+                        drained = storage::flush(limit.saturating_sub(started.elapsed())) && drained;
+                    }
+                }
+                Ok(Err(_)) => self.clear_failed_scope = Some(scope),
+                _ => {}
+            }
+        }
         let mut failed = 0;
         self.writes.retain(|(_, _, rx)| match rx.try_recv() {
             Ok(Ok(())) => false,
@@ -246,17 +279,35 @@ impl History {
         drained && failed == 0
     }
 
+    /// A published clear-intent marker releases the clear queued behind
+    /// it; a failed publication records the failure and queues nothing.
+    fn poll_marker(&mut self, ctx: &Context) {
+        let outcome = self.marker_pending.as_ref().map(|(_, rx)| rx.try_recv());
+        match outcome {
+            Some(Ok(Ok(()))) => {
+                let (scope, _) = self.marker_pending.take().expect("marker pending was checked");
+                if std::mem::take(&mut self.clear_after_marker) {
+                    self.write(ctx, scope, None, storage::clear_grid);
+                }
+            }
+            Some(Ok(Err(_))) | Some(Err(TryRecvError::Disconnected)) => {
+                let (scope, _) = self.marker_pending.take().expect("marker pending was checked");
+                self.clear_failed_scope = Some(scope);
+                self.clear_after_marker = false;
+            }
+            _ => {}
+        }
+    }
+
     fn poll(&mut self, ctx: &Context) {
+        self.poll_marker(ctx);
         let mut refresh = false;
         self.writes.retain(|(scope, target, rx)| {
             let relevant = Some(scope) == self.scope.as_ref();
             match rx.try_recv() {
                 Ok(Ok(())) => {
-                    if relevant && target.is_none() {
-                        // The worker already retired the marker inside
-                        // the clear; deleting it again here could erase
-                        // a newer unfinished clear's marker.
-                        self.clear_failed = false;
+                    if relevant && target.is_none() && self.clear_failed_scope.as_ref() == Some(scope) {
+                        self.clear_failed_scope = None;
                     }
                     refresh |= relevant && (target.is_none() || *target == self.target);
                     false
@@ -267,7 +318,7 @@ impl History {
                     if relevant && target.is_none() {
                         // A failed clear may have removed only some records:
                         // reload what is actually stored and say so.
-                        self.clear_failed = true;
+                        self.clear_failed_scope = Some(scope.clone());
                         refresh = true;
                     }
                     false
@@ -443,16 +494,16 @@ impl History {
         });
         if dialog.inner.0 {
             // The list stays until the clear lands (or fails and reloads):
-            // poll refreshes it either way. The incomplete marker rides
-            // the writer lane ahead of the clear itself, so even an exit
-            // that abandons the clear leaves the next launch showing the
-            // clear-failed notice; a successful clear removes it again.
-            let marker = self.target;
-            self.write(ctx, scope.clone(), marker, |scope| {
-                storage::note_clear_incomplete(scope);
-                Ok(())
-            });
-            self.write(ctx, scope, None, storage::clear_grid);
+            // poll refreshes it either way. The incomplete marker is
+            // published on its own thread first, and the clear is queued
+            // only once it lands: even an exit that abandons the clear
+            // leaves the next launch showing the clear-failed notice,
+            // and a successful clear removes the marker again.
+            self.clear_after_marker = true;
+            if self.marker_pending.is_none() {
+                let marker_scope = scope.clone();
+                self.marker_pending = Some((marker_scope.clone(), storage::spawn_clear_marker(marker_scope)));
+            }
         }
         if dialog.inner.0 || dialog.inner.1 || dialog.should_close() {
             self.clear_confirmation = false;
@@ -514,7 +565,7 @@ impl History {
         if !enabled {
             ui.label(RichText::new(tr!("script-history-disabled")).color(p.muted));
         }
-        if self.clear_failed {
+        if self.clear_failed_visible() {
             ui.label(RichText::new(tr!("script-history-clear-failed")).color(p.warn));
         }
         let has_revisions = self.list.as_ref().is_some_and(|list| !list.revisions.is_empty());
@@ -1267,14 +1318,39 @@ mod tests {
             ..History::default()
         };
         history.poll(&ctx);
-        assert!(history.clear_failed);
+        assert_eq!(history.clear_failed_scope, Some(scope.clone()));
+        assert!(history.clear_failed_visible());
         assert!(history.writes.is_empty());
 
         let (tx, rx) = crossbeam_channel::bounded(1);
         tx.send(Ok(())).unwrap();
         history.writes.push((scope.clone(), None, rx));
         history.poll(&ctx);
-        assert!(!history.clear_failed);
+        assert_eq!(history.clear_failed_scope, None);
+    }
+
+    #[test]
+    fn failed_clear_survives_close_and_reopen() {
+        let ctx = Context::default();
+        let scope = Scope::new(Uuid::new_v4(), "demo".into(), true);
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::new_v4(),
+        };
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.send(Err(io::Error::other("locked"))).unwrap();
+        let mut history = History {
+            scope: Some(scope.clone()),
+            writes: vec![(scope.clone(), None, rx)],
+            ..History::default()
+        };
+        history.poll(&ctx);
+        assert!(history.clear_failed_visible());
+        history.close();
+        assert!(history.clear_failed_visible(), "closing the window keeps this session's failure");
+        history.open(&ctx, target);
+        assert!(history.clear_failed_visible(), "reopening the same target still shows it");
+        storage::clear_grid(&scope).unwrap();
     }
 
     #[test]
