@@ -1387,6 +1387,14 @@ impl PageStore {
         self.fresh.iter().chain(sent).any(|f| f.slot == slot && f.placed == placed)
     }
 
+    /// Once a frame is answered (`lost_in_frame`), of the slots it could not
+    /// write those still to be sent again: one written whole into a new
+    /// layer by a later frame lost only what it held before (freed and
+    /// handed out again, or replaced).
+    fn still_lost(&self, lost: &mut Vec<u32>) {
+        lost.retain(|&slot| !self.unanswered(slot));
+    }
+
     /// The answer of frame `index`, with the slots whose texels it could
     /// not write (`lost`): each of them given a layer of its own by that
     /// frame shows what it showed before again ([`Fresh::back`]), not what
@@ -2223,6 +2231,12 @@ impl TextureTable {
     /// yet (`lost_in_frame`).
     pub fn unanswered(&self, slot: u32) -> bool {
         self.store.unanswered(slot)
+    }
+
+    /// Of the slots the frame just answered (`lost_in_frame`) could not
+    /// write, those no later frame writes whole.
+    pub fn still_lost(&self, lost: &mut Vec<u32>) {
+        self.store.still_lost(lost);
     }
 
     /// Reserve a smaller layer before the streamer counts the reduction.
@@ -3096,6 +3110,18 @@ mod tests {
         assert_eq!(store.create_placeholder(), Some(first));
         assert!(!store.unanswered(first));
         assert!(!store.unanswered(WHITE) && !store.unanswered(u32::MAX));
+        // frame 7 lost it, and frame 8 writes the slot's next texture: that
+        // one is not lost, unless frame 8 loses it too
+        written(&mut store, first);
+        store.writes_sent(8);
+        store.lost_in_frame(7, &[first, second]);
+        let mut lost = vec![first, second];
+        store.still_lost(&mut lost);
+        assert_eq!(lost, [second]);
+        store.lost_in_frame(8, &[first]);
+        let mut lost = vec![first];
+        store.still_lost(&mut lost);
+        assert_eq!(lost, [first]);
     }
 
     #[test]

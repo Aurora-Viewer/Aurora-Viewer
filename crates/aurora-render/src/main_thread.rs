@@ -1981,6 +1981,7 @@ impl Renderer {
         if back > 0 {
             log::debug!("{back} textures whose texels were not written show the loading placeholder until sent again");
         }
+        self.textures.still_lost(&mut r.lost_textures);
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
         self.rt_made = r.rt;
