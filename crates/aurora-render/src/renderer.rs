@@ -13504,6 +13504,13 @@ impl Backend {
         if self.fg_presenter_left.is_some() {
             return;
         }
+        // a headset is on and the window is its mirror's: the mirror puts
+        // its own mode back at its next present, and the mode reported
+        // (`Mirror::present_mode`) is this one until then
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if let Some(world) = &mut self.xr_world {
+            world.mirror.window_reconfigured();
+        }
         if self.first_configuration.configured() {
             crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
         } else {
@@ -14813,6 +14820,10 @@ impl Backend {
             mirror_ui.as_ref().filter(|_| !self.lost.get()),
             &self.lost,
         );
+        // the window is the mirror's while the headset is on: report the mode
+        // its swapchain has, not the eye backend's, so that the viewer's frame
+        // limiter and its frame rate target know whether the screen paces it
+        first.stats.present_mode = Some(world.mirror.present_mode(self.config.present_mode));
         if let Err(e) = world.session.end(grade) {
             log::error!("XR world submission failed: {e}");
             self.adopt_eye_workers(&mut world);
