@@ -8868,7 +8868,7 @@ impl App {
         let done = *update == aurora_render::DlssUpdate::Done;
         let in_world = self.in_world();
         let mut answer = None;
-        ui::widgets::Modal::new(egui::Id::unique("dlss-update")).show(ctx, |ui| {
+        ui::widgets::Modal::new(egui::Id::unique("dlss-update")).unasked().show(ctx, |ui| {
             ui.set_max_width(430.0);
             ui.heading(if done {
                 aurora_i18n::tr!("dlss-update-title")
@@ -23085,7 +23085,7 @@ impl App {
                     &self.lod_infos,
                 );
                 if self.vr_restart_offer {
-                    ui::widgets::Modal::new(egui::Id::unique("vr-restart")).show(&ctx, |ui| {
+                    ui::widgets::Modal::new(egui::Id::unique("vr-restart")).unasked().show(&ctx, |ui| {
                         ui.set_max_width(430.0);
                         let (title, body) = vr_start::restart_offer_text(self.vr_start_crashed, self.vr_set_up);
                         ui.heading(title);

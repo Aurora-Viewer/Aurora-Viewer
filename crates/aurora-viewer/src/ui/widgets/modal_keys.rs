@@ -27,14 +27,29 @@
 //! single-line field gives up its focus on Enter, a multi-line one keeps
 //! it), so the click lands on the next pass. A dialog that handles Enter
 //! itself consumes it (`widgets::enter_pressed`) and gets no second click.
+//!
+//! A dialog that opens by itself (`Modal::unasked`: an update that is ready)
+//! can come between the last letters of a chat line and its Enter. It takes no
+//! answer from Enter nor Space for its first half second, the
+//! `DEFAULT_BUTTON_DELAY` of `LLToastAlertPanel`. The dialogs the user opens
+//! have no such wait, unlike there: Delete then Enter, typed quickly, answers.
 
 use egui::{Context, Id, Key, LayerId};
+
+/// Seconds before a dialog that opened by itself answers to the keyboard
+/// (`DEFAULT_BUTTON_DELAY`, indra/newview/lltoastalertpanel.cpp).
+const ANSWER_DELAY: f64 = 0.5;
 
 /// What `Modal::show` keeps of a dialog between passes.
 #[derive(Clone, Copy, Default)]
 struct State {
     /// The pass the dialog was last shown on.
     last_pass: u64,
+    /// When it opened (`InputState::time`).
+    opened: f64,
+    /// No answer from the keyboard yet: `ANSWER_DELAY` is not over, or a key
+    /// pressed before its end is still down.
+    deaf: bool,
     /// The first text field still has to take the focus.
     focus_pending: bool,
     /// The button Enter clicks, and the pass it clicks it on.
@@ -109,13 +124,15 @@ pub(super) fn show_default_hint(ui: &egui::Ui) -> bool {
 }
 
 /// Before the dialog's body.
-pub(super) fn begin(ctx: &Context, layer: LayerId) -> Scope {
+pub(super) fn begin(ctx: &Context, layer: LayerId, unasked: bool) -> Scope {
     let id = layer.id;
     let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let mut state: State = ctx.data(|d| d.get_temp(state_id(id))).unwrap_or_default();
     if state.last_pass == 0 || state.last_pass + 1 < pass {
         // opening: not shown on the previous pass
         state = State {
+            opened: ctx.input(|i| i.time),
+            deaf: unasked,
             focus_pending: true,
             ..State::default()
         };
@@ -125,6 +142,33 @@ pub(super) fn begin(ctx: &Context, layer: LayerId) -> Scope {
     // the top modal of the previous pass: the Enter that opened the dialog
     // does not answer it
     let top = ctx.memory(|m| m.top_modal_layer()) == Some(layer);
+    let focused = ctx.memory(|m| m.focused());
+    if state.deaf {
+        let still_down = |i: &egui::InputState, asked: Key| {
+            i.key_down(asked)
+                && !i
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. } if *key == asked))
+        };
+        state.deaf = ctx.input(|i| i.time - state.opened < ANSWER_DELAY || still_down(i, Key::Enter) || still_down(i, Key::Space));
+    }
+    // the button the dialog gave the focus to would click itself; a widget
+    // behind that still has it keeps its key
+    if state.deaf && top && focused.is_none_or(|f| layer_of(ctx, f) == Some(layer)) {
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Key {
+                        key: Key::Enter | Key::Space,
+                        pressed: true,
+                        ..
+                    }
+                )
+            });
+        });
+    }
     let current = Current {
         layer,
         primary: None,
@@ -140,8 +184,8 @@ pub(super) fn begin(ctx: &Context, layer: LayerId) -> Scope {
         id,
         layer,
         state,
-        enter: top && plain_enter(ctx),
-        focused: ctx.memory(|m| m.focused()),
+        enter: top && !state.deaf && plain_enter(ctx),
+        focused,
         outer,
     }
 }
@@ -400,6 +444,49 @@ mod tests {
         assert!(!pass(&ctx, &mut d, vec![enter()]).main);
         for _ in 0..3 {
             assert!(!pass(&ctx, &mut d, vec![]).main);
+        }
+    }
+
+    /// The last letters of a chat line, and its Enter, as a dialog opens by
+    /// itself: its default button has the focus and would click itself.
+    #[test]
+    fn a_dialog_that_opened_by_itself_takes_no_answer_at_first() {
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let p = crate::theme::Theme::default().palette();
+        for asked in [Key::Enter, Key::Space] {
+            let ctx = egui::Context::default();
+            let show = |time: f64, events: Vec<Event>| {
+                let mut answered = false;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                    Modal::new(Id::unique("just_opened")).unasked().show(ui.ctx(), |ui| {
+                        answered |= widgets::default_button_sized(ui, &p, "Restart", egui::vec2(120.0, 28.0)).clicked();
+                    });
+                }));
+                answered
+            };
+            for time in [0.0, 0.05, 0.1] {
+                assert!(!show(time, vec![]));
+            }
+            assert!(!show(0.2, vec![key(asked, true)]), "{asked:?} pressed too early");
+            // held past the delay: still the key of the chat line
+            for time in [0.4, 0.6, 0.8] {
+                assert!(!show(time, vec![key(asked, true)]), "{asked:?} held at {time}");
+            }
+            assert!(!show(0.9, vec![key(asked, false)]));
+            let answered = show(1.0, vec![key(asked, true)]) | show(1.1, vec![]);
+            assert!(answered, "{asked:?} pressed once the dialog was read");
         }
     }
 
