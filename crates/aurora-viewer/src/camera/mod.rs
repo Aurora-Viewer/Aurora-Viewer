@@ -493,7 +493,9 @@ pub struct Camera {
     /// On the way from the shoulder to the eyes (`anim`).
     leaving_shoulder: bool,
     /// On the way from the shoulder back to the third person: the glide
-    /// (`anim`), then what the position smoothing still lags behind.
+    /// (`anim`), then what the position smoothing still lags behind. Back to
+    /// a script's follow camera, which starts from the shoulder's place: as
+    /// long as it has not come to rest.
     shoulder_to_third: bool,
     /// RLVa just ended the shoulder view: no glide this frame, whatever else
     /// starts one.
@@ -1245,6 +1247,7 @@ impl Camera {
             return;
         }
         let animate = !self.mouselook();
+        self.shoulder_to_third |= self.at_or_leaving_shoulder();
         self.last_mode = self.mode;
         self.mode = CameraMode::Follow;
         self.fov_zoom = 0.0;
@@ -1268,7 +1271,8 @@ impl Camera {
             // out of the shoulder view, or of the glide from it to the eyes,
             // the camera goes back from where it is, over the usual
             // transition (Megapahit's CAMERA_MODE_OTS is no mouselook here)
-            self.shoulder_to_third = self.at_or_leaving_shoulder();
+            // (a script's follow camera may still be on its way from there)
+            self.shoulder_to_third = self.at_or_leaving_shoulder() || self.mode == CameraMode::Follow && self.shoulder_to_third;
             if self.mode == CameraMode::Mouselook && !self.shoulder_to_third {
                 // zooms out of the head
                 self.current_distance = MIN_CAMERA_DISTANCE;
@@ -3148,6 +3152,11 @@ impl Camera {
         if std::mem::take(&mut self.cut_to_eyes) {
             self.anim = None;
         }
+        if self.track.is_some() || self.flycam.is_some() || self.free.is_some() {
+            // a view of their own, and the way back starts from it; only the
+            // follow camera waits where it was
+            self.shoulder_to_third &= self.mode == CameraMode::Follow;
+        }
         if let Some((pose, _)) = self.track {
             // the Director's track: its own view; the camera it took the
             // view from waits for its return (RLVa's limits still apply to
@@ -3236,6 +3245,7 @@ impl Camera {
 
         if !self.initialized {
             self.initialized = true;
+            self.shoulder_to_third = false;
             self.anim = None;
             self.last_mode = self.mode;
             self.lag = Vec3::ZERO;
@@ -3317,7 +3327,14 @@ impl Camera {
         self.smoothing_goal_agent = goal_agent;
         self.smoothing_stop = false;
         let lag = (global - goal_global).length();
-        self.shoulder_to_third &= self.anim.is_some() || lag > SMOOTHING_ARRIVED;
+        self.shoulder_to_third = self.shoulder_to_third
+            && (self.anim.is_some()
+                || lag > SMOOTHING_ARRIVED
+                || self.mode == CameraMode::Follow
+                    && world.scripted_camera.active().is_some_and(|params| {
+                        let left = self.follow.left(params, self.avatar.follow_root, self.follow_rotation(agent));
+                        f64::from(left) > SMOOTHING_ARRIVED
+                    }));
 
         self.current_fov_zoom += (self.fov_zoom - self.current_fov_zoom) * interpolant(FOV_ZOOM_HALF_LIFE, dt);
         self.position = camera;
@@ -8728,6 +8745,77 @@ mod tests {
         }
         assert!(trailing > 30, "{trailing}");
         assert!(!camera.placed_by_shoulder());
+    }
+
+    /// Back to a script's follow camera, the place is the shoulder's until
+    /// that camera rests, also when the script lets go of it on the way; a
+    /// free camera's view, and the way back from it, are not.
+    #[test]
+    fn a_scripts_camera_leaves_the_shoulder_when_it_rests() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            ..Default::default()
+        };
+        let source = Uuid::from_u128(123);
+        // out of the shoulder view, with the follow camera of `extra`
+        let out = |extra: &[(i32, f32)]| {
+            let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+            let mut camera = Camera::default();
+            let mut params = vec![(12, 1.0), (7, 12.0), (5, 1.0), (11, 0.0)];
+            params.extend_from_slice(extra);
+            script(&mut world, source, params);
+            settle(&mut camera, &mut world, &s);
+            assert!(camera.mode == CameraMode::Follow && !camera.placed_by_shoulder());
+            camera.toggle_mouselook(&mut world.agent, &s);
+            settle(&mut camera, &mut world, &s);
+            assert!(camera.shoulder_view());
+            let shoulder = camera.position;
+            camera.toggle_mouselook(&mut world.agent, &s);
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            assert!(camera.mode == CameraMode::Follow && camera.placed_by_shoulder());
+            (world, camera, shoulder)
+        };
+
+        let (mut world, mut camera, shoulder) = out(&[]);
+        for _ in 0..30 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        }
+        assert!(camera.placed_by_shoulder(), "half a second into a one second lag");
+        for _ in 0..3_000 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        }
+        assert!(!camera.placed_by_shoulder(), "at rest");
+        assert!(camera.position.distance(shoulder) > 1.0);
+
+        // held where it was, with no place of the script's own
+        let (mut world, mut camera, shoulder) = out(&[(21, 1.0)]);
+        settle(&mut camera, &mut world, &s);
+        assert!(camera.position.distance(shoulder) < 0.01 && camera.placed_by_shoulder());
+
+        // the script lets go: the glide to the third person starts there
+        let (mut world, mut camera, _) = out(&[]);
+        world.scripted_camera.deactivate(source);
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(camera.mode == CameraMode::ThirdPerson && camera.placed_by_shoulder());
+        settle(&mut camera, &mut world, &s);
+        assert!(!camera.placed_by_shoulder());
+
+        // a free camera on the way to the third person
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(camera.placed_by_shoulder());
+        camera.free = Some(FreeCamera::from_view(camera.position + Vec3::Z * 5.0, camera.target));
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(!camera.placed_by_shoulder(), "the free camera's own view");
+        camera.end_free(&s);
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(camera.anim.is_some() && !camera.placed_by_shoulder(), "the way back from it");
     }
 
     /// The avatar's own height counts from the frame it changes in.

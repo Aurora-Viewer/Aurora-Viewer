@@ -246,6 +246,18 @@ impl Simulation {
         clicks < 0.0 && distance < MIN_DISTANCE
     }
 
+    /// How far the eye still is from where it comes to rest around this
+    /// subject: infinite when the script holds it at the place `reset` gave.
+    pub fn left(&self, p: &Params, subject: Vec3, rotation: Quat) -> f32 {
+        if p.position_locked && p.position != Some(self.position) {
+            return f32::INFINITY;
+        }
+        // (every half-life is a few seconds at most: all of it at once)
+        let mut end = self.clone();
+        end.update(p, subject, rotation, 1.0e4);
+        end.eye.distance(self.eye)
+    }
+
     pub fn update(&mut self, p: &Params, subject: Vec3, rotation: Quat, dt: f32) {
         self.position_locked = p.position_locked;
         if p.distance != self.last_distance {
