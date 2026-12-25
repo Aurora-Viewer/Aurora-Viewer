@@ -225,7 +225,10 @@ Mirror (copies the joint to its counterpart) and Reset joint. The **Whole
 pose** group holds Flip, Left → right, Right → left, T-pose and Reset all.
 Mirror on the Side selector mirrors ongoing edits. The hand presets
 Relaxed, Fist, Open, Point and Pinch follow the Side selector. Undo/redo is independent per subject and retains 64 checkpoints;
-a continuous drag creates one checkpoint. The title bar's curved arrows undo
+a continuous drag creates one checkpoint. A number typed in a joint's
+Rotation, Position or Scale box is applied once, on Enter or when the box is
+left (to the joint it was typed for, when a click selects another), and is one
+checkpoint too; Escape gives it up. The title bar's curved arrows undo
 and redo, as do Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z), unless a text field has
 the keyboard or the build tools' window is in front of the poser's (their
 Undo then). Gestures bound to these keys wait while the poser is open. Reset joint / Reset all restore

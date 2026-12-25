@@ -25,7 +25,8 @@
 //!
 //! The window follows the view. With the photo window closed, a row changes
 //! the saved setting. While the photo window is open, the rows it
-//! overrides (the depth of field's switch, aperture and focus, the
+//! overrides (the depth of field's switch, aperture, largest blur, quality
+//! and focus, the
 //! exposure, the sky, water, day and time of day, the paused clouds, the
 //! worn lights, the shadow quality and the ambient occlusion) change the
 //! photo's values instead, under a banner that says so, until the window

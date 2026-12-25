@@ -707,11 +707,13 @@ impl Editor {
             };
             // the last load's answer goes with it (a refusal, a failure)
             self.poser.storage.message = None;
+            let mut replaced = false;
             match loaded {
                 storage::Loaded::Pose(document, mode) => {
                     if document.apply(&world.avatar_lib.rig, session, mode, model) {
                         self.poser.name = document.name;
                         self.poser.priority = document.priority;
+                        replaced = true;
                     } else {
                         // read well, but a value leaves the poser's bounds on
                         // this body: nothing changed, say so
@@ -720,7 +722,11 @@ impl Editor {
                 }
                 storage::Loaded::Animation(animation, mode) => {
                     load_animation(&world.avatar_lib.rig, session, animation, mode);
+                    replaced = true;
                 }
+            }
+            if replaced && subject == self.poser.subject {
+                controls::forget_typed(ctx);
             }
             self.refresh = true;
         }
