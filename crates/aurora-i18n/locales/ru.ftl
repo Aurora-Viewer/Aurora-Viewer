@@ -6451,7 +6451,6 @@ ui-inventory-context-replace-current-outfit = Заменить текущий к
 ui-land-media-replace-texture = Заменить текстуру:
 ui-appearance-gallery-replace-contents-with-what-you-are-currently-wearing = Заменить содержимое «{ $name }» предметами, которые на вас сейчас?
 common-replace-links = Заменить ссылки
-ui-inventory-dialogs-replace-links-to-with = Заменить ссылки на «{ $value0 }» ссылками на:
 ui-inventory-dialogs-replace-links-drop = Перетащите сюда предмет из окна инвентаря или выберите его ниже.
 ui-inventory-dialogs-replace-links-filter = Фильтр по названию предмета…
 ui-inventory-dialogs-replace-links-none = Подходящих предметов этого типа нет.

@@ -286,6 +286,16 @@ fn delete_needs_confirm(inv: &Inventory, old: Uuid) -> bool {
     inv.items.get(&old).is_some_and(|it| it.asset_type == 13)
 }
 
+/// A row of the window: its label in the left column, the rest of the row,
+/// returned, for the item. "Old:" and "New:" as in Firestorm's
+/// floater_linkreplace.xml.
+fn labelled_row(ui: &mut egui::Ui, p: &Palette, label: std::sync::Arc<egui::Galley>, column: f32) -> (egui::Rect, egui::Response) {
+    let (row, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), egui::Sense::hover());
+    ui.painter()
+        .galley(egui::pos2(row.min.x, row.center().y - label.size().y * 0.5), label, p.ink);
+    (row.with_min_x(row.min.x + column), response)
+}
+
 /// An item's icon, name and path in `rect`.
 #[allow(clippy::too_many_arguments)]
 fn paint_item(ui: &egui::Ui, p: &Palette, icons: &Icons, rect: egui::Rect, icon: &str, tint: egui::Color32, name: &str, path: &str) {
@@ -332,15 +342,15 @@ pub(super) fn show(
     Floater::new(
         &window_id,
         aurora_i18n::tr!("common-replace-links"),
-        ctx.content_rect().center() - egui::vec2(240.0, 230.0),
-        Vec2::new(480.0, 460.0),
+        ctx.content_rect().center() - egui::vec2(240.0, 260.0),
+        Vec2::new(480.0, 520.0),
     )
     .show(ctx, p, &mut open, |ui| {
         let old = rules::name(inv, picker.old).to_string();
         let header = if picker.delete_only {
             aurora_i18n::tr!("ui-inventory-dialogs-replace-links-delete-to", value0 = old)
         } else {
-            aurora_i18n::tr!("ui-inventory-dialogs-replace-links-to-with", value0 = old)
+            aurora_i18n::tr!("ui-inventory-dialogs-replace-links-direction").to_owned()
         };
         ui.add(egui::Label::new(header).truncate());
         // Firestorm draws the box under the target field and hides that
@@ -372,8 +382,45 @@ pub(super) fn show(
             return;
         }
 
+        // Firestorm's two rows: the item the links point to now, then the one
+        // they will point to
+        let [old_label, new_label] = [
+            aurora_i18n::tr!("ui-inventory-dialogs-replace-links-old"),
+            aurora_i18n::tr!("ui-inventory-dialogs-replace-links-new"),
+        ]
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), egui::FontId::proportional(13.0), p.ink)
+        });
+        let column = old_label.size().x.max(new_label.size().x) + 8.0;
+        let (current, _old_row) = labelled_row(ui, p, old_label, column);
+        if let Some(it) = inv.items.get(&picker.old) {
+            paint_item(
+                ui,
+                p,
+                icons,
+                current,
+                item_icon(it.asset_type, it.inv_type, it.flags),
+                item_icon_color(it.asset_type, it.inv_type, p),
+                &it.name,
+                &folder_path(inv, it.parent, None).unwrap_or_default(),
+            );
+        }
+        #[cfg(test)]
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_replace_links_old", st.ui_id)), current));
+        // from the old item's icon down to the new one's
+        let (gap, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), egui::Sense::hover());
+        if let Some(arrow) = icons.get("arrow-down") {
+            ui.painter().image(
+                arrow.id(),
+                egui::Rect::from_min_size(egui::pos2(gap.min.x + column + 6.0, gap.min.y), Vec2::splat(16.0)),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                p.violet_light,
+            );
+        }
+
         // the drop field of the Legacy Viewer, which shows the chosen target
-        let (zone, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), egui::Sense::hover());
+        let (zone, response) = labelled_row(ui, p, new_label, column);
         let hovered = response
             .dnd_hover_payload::<InvDrag>()
             .map(|drag| target(inv, picker.old, drag.0).is_some());
@@ -421,7 +468,7 @@ pub(super) fn show(
                         .size(12.0)
                         .color(p.muted),
                 )
-                .into_galley(ui, Some(egui::TextWrapMode::Truncate), zone.width() - 16.0, egui::TextStyle::Body);
+                .into_galley(ui, Some(egui::TextWrapMode::Wrap), zone.width() - 16.0, egui::TextStyle::Body);
                 ui.painter().galley(
                     egui::pos2(zone.min.x + 8.0, zone.center().y - galley.size().y * 0.5),
                     galley,
@@ -844,6 +891,8 @@ mod tests {
             frame(&mut st, Vec::new(), None);
         }
         let zone = rect("inventory_replace_links_drop").center();
+        let current = rect("inventory_replace_links_old");
+        assert!(current.max.y < zone.y, "the old item sits above the new one");
         let release = |pos| {
             vec![
                 egui::Event::PointerMoved(pos),
