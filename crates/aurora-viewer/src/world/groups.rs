@@ -951,7 +951,15 @@ impl World {
                 }
             }
             NetEvent::SessionError { session, event, error } => {
-                self.session_system(session, session_event_error(&event, &error));
+                // LLIMMgr::showSessionEventError, a notification there: with
+                // the chat closed meanwhile it is told in nearby chat, and
+                // opens none
+                let text = session_event_error(&event, &error);
+                if self.social.ims.iter().any(|s| s.other == session) {
+                    self.session_system(session, text);
+                } else {
+                    self.system_message(text);
+                }
             }
             // moderationActionCoro → showSessionEventError("mute", …): the
             // notice shows the event alone, its reason is left out
@@ -994,8 +1002,9 @@ impl World {
                     }
                     // chatterBoxInvitationCoro: only a 404 is shown
                     // (session_does_not_exist_error), any other failure is
-                    // logged and the chat goes on
-                    None if not_found => {
+                    // logged and the chat goes on. A chat left meanwhile
+                    // stays closed (LLIMMgr::showSessionStartError)
+                    None if not_found && self.groups.sessions.contains_key(&session) => {
                         self.session_system(
                             session,
                             aurora_i18n::tr!("world-groups-could-not-join-the-session-it-no-longer-exists"),
@@ -1007,7 +1016,9 @@ impl World {
                     None => {}
                 },
                 SessionMethod::FetchHistory => {
-                    if let Some(r) = result {
+                    // chatterBoxHistoryCoro: not for a chat closed meanwhile,
+                    // which would open again as a private one
+                    if let Some(r) = result.filter(|_| self.groups.sessions.contains_key(&session)) {
                         self.add_server_history(session, aurora_net::social::parse_history(&r));
                     }
                 }
@@ -1071,6 +1082,15 @@ impl World {
             // a session started by someone we blocked: not opened, not left
             // (other members' messages come back as a new invitation)
             if in_group && self.mutes.text_muted(&inv.from, &inv.from_name) {
+                return;
+            }
+            // A conference started by someone we blocked is left at once
+            // (LLIMMgr::addMessage, "Leaving IM session from initiating muted
+            // resident", then LLViewerChatterBoxInvitation returns before it
+            // accepts), or they would see us join it.
+            if !in_group && self.mutes.text_muted(&inv.from, &inv.from_name) && !crate::world::mutes::is_linden(&inv.from_name) {
+                log::info!("leaving the conference {session}: the resident who started it is blocked");
+                self.groups.im(inv.from, dialog::SESSION_LEAVE, session, String::new());
                 return;
             }
             // Communicate > Online status > Ad hoc conferences (FS:PP)
@@ -1555,6 +1575,21 @@ mod tests {
         w.on_session_invite(invite(7, Uuid::from_u128(9), "Oz Linden"));
         assert!(w.groups.sessions.contains_key(&Uuid::from_u128(7)));
         assert!(left(&mut w).is_empty());
+        // nor does one a blocked resident starts get us in it, with the
+        // option off
+        w.status.cfg.ignore_adhoc = false;
+        let blocked = Uuid::from_u128(11);
+        w.mutes
+            .on_server(aurora_net::MuteListSource::File(format!("1 {blocked} Jane Doe|0\n")), None);
+        w.groups.out.clear();
+        w.on_session_invite(invite(8, blocked, "Jane Doe"));
+        assert!(!w.groups.sessions.contains_key(&Uuid::from_u128(8)));
+        assert!(!w.social.ims.iter().any(|s| s.other == Uuid::from_u128(8)));
+        let out = std::mem::take(&mut w.groups.out);
+        assert!(
+            matches!(&out[..], [NetCommand::SendImDialog { dialog, id, .. }] if *dialog == dialog::SESSION_LEAVE && *id == Uuid::from_u128(8)),
+            "left, never accepted: {out:?}"
+        );
         // a group's chat is not a conference
         let group = Uuid::from_u128(10);
         w.groups.groups.push(aurora_net::GroupMembership {
@@ -1750,6 +1785,34 @@ mod tests {
         assert!(w.on_group_event(reply(true)).is_none());
         assert_eq!(lines(&w), Some(2), "the session no longer exists");
         assert!(w.groups.sessions[&group].closed);
+        // left before the answers came: none of them opens it again
+        w.leave_session(group);
+        let nearby = w.chat.len();
+        assert!(w.on_group_event(reply(true)).is_none());
+        let line = aurora_llsd::llsd_map! {
+            "from_id" => tess,
+            "from" => "Tess Touch",
+            "message" => "hi",
+            "time" => 1_700_000_000,
+        };
+        let mut history = aurora_llsd::Llsd::new_array();
+        history.push(line);
+        assert_eq!(aurora_net::social::parse_history(&history).len(), 1);
+        let answer = NetEvent::ChatSessionReply {
+            method: SessionMethod::FetchHistory,
+            session: group,
+            result: Some(history),
+            not_found: false,
+        };
+        assert!(w.on_group_event(answer).is_none());
+        let error = NetEvent::SessionError {
+            session: group,
+            event: "message".into(),
+            error: "generic".into(),
+        };
+        assert!(w.on_group_event(error).is_none());
+        assert_eq!(lines(&w), None);
+        assert_eq!(w.chat.len(), nearby + 1, "the error is told in nearby chat");
     }
 
     #[test]
