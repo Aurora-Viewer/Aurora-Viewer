@@ -222,8 +222,8 @@ pub struct Recorder {
     /// below it has aged out for good (a delayed repeat of it is
     /// dropped at recording time), while a merely out-of-order
     /// delayed key above it still joins its packet.
-    render_expired_before: (u64, u64),
-    gpu_expired_before: (u64, u64),
+    render_expired_before: Option<(u64, u64)>,
+    gpu_expired_before: Option<(u64, u64)>,
     /// Main-side scalars by (generation, index) with their recorded
     /// time (µs, for pruning): joined to the render sample at export.
     scalars: std::collections::HashMap<(u64, u64), (u64, PacketScalars)>,
@@ -300,8 +300,8 @@ impl Default for Recorder {
             seen_gpus: std::collections::HashSet::new(),
             seen_renders_order: std::collections::VecDeque::new(),
             seen_gpus_order: std::collections::VecDeque::new(),
-            render_expired_before: (0, 0),
-            gpu_expired_before: (0, 0),
+            render_expired_before: None,
+            gpu_expired_before: None,
             scalars: std::collections::HashMap::new(),
             scalars_order: std::collections::VecDeque::new(),
             event_estimate: 0,
@@ -1467,10 +1467,10 @@ impl Recorder {
             self.note_presentation(Instant::now(), stats.presented, index, stats.draws);
             return;
         };
-        // a packet whose dedupe key already aged out (below the
+        // a packet whose dedupe key already aged out (at or below the
         // expiry watermark, this is a late repeat of it) is gone
         // for good, not recorded a second time
-        if (stats.generation, index) < self.render_expired_before {
+        if self.render_expired_before.is_some_and(|w| (stats.generation, index) <= w) {
             return;
         }
         if !self.seen_renders.insert((stats.generation, index)) {
@@ -1709,11 +1709,11 @@ impl Recorder {
     }
 
     fn record_gpu_one(&mut self, generation: u64, index: u64, spans: &GpuSpans, at: Instant) {
-        // a readback whose dedupe key already aged out (below the
-        // expiry watermark, this is a delayed repeat of it) is
+        // a readback whose dedupe key already aged out (at or below
+        // the expiry watermark, this is a delayed repeat of it) is
         // gone for good, not recorded a second time; one merely
         // out of order above the watermark still joins its packet
-        if (generation, index) < self.gpu_expired_before {
+        if self.gpu_expired_before.is_some_and(|w| (generation, index) <= w) {
             return;
         }
         if !self.seen_gpus.insert((generation, index)) {
@@ -1917,20 +1917,39 @@ impl Recorder {
     fn expire_seen(
         order: &mut std::collections::VecDeque<(u64, u64)>,
         seen: &mut std::collections::HashSet<(u64, u64)>,
-        watermark: &mut (u64, u64),
+        watermark: &mut Option<(u64, u64)>,
         front: Option<(u64, u64)>,
     ) {
         let Some(front) = front else {
             return;
         };
-        *watermark = (*watermark).max(front);
+        // advance only to keys actually removed: the retained front's
+        // key must not raise the watermark past older keys that are
+        // still pending (a newer readback can be harvested before an
+        // older one, and the older must still record when it arrives)
+        let mut popped: Option<(u64, u64)> = None;
         while order.front().is_some_and(|key| *key < front) {
             let key = order.pop_front().expect("checked");
             seen.remove(&key);
+            popped = Some(popped.map_or(key, |max| max.max(key)));
         }
         if order.len() > 65_536 {
-            seen.retain(|key| *key >= front);
+            let mut removed: Option<(u64, u64)> = None;
+            seen.retain(|key| {
+                if *key < front {
+                    removed = Some(removed.map_or(*key, |max| max.max(*key)));
+                    false
+                } else {
+                    true
+                }
+            });
             order.retain(|key| *key >= front);
+            if let Some(key) = removed {
+                popped = Some(popped.map_or(key, |max| max.max(key)));
+            }
+        }
+        if let Some(key) = popped {
+            *watermark = Some(watermark.map_or(key, |max| max.max(key)));
         }
     }
 
@@ -1981,6 +2000,18 @@ impl Recorder {
             &mut self.gpu_expired_before,
             gpu_front,
         );
+        self.fit_event_cap();
+    }
+
+    /// Enforce the event cap after a frame's lane samples, scalars and
+    /// amended parts have joined it: the cap applies to those too, not
+    /// only to the frame record `record_main` pruned for. Keeps at
+    /// least the newest frame.
+    pub fn enforce_event_cap(&mut self) {
+        self.fit_event_cap();
+    }
+
+    fn fit_event_cap(&mut self) {
         // the event cap, beside the time window: drop the oldest
         // frames (and lane samples before them) until the retained
         // history fits, keeping at least the newest frame
@@ -3660,6 +3691,37 @@ mod tests {
     }
 
     #[test]
+    fn lane_samples_that_push_past_the_cap_evict_older_frames() {
+        // the frame record alone fits the cap; the lane samples and
+        // compiles that join it afterwards push the history over, so
+        // the cap must be enforced again after those final additions
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        rec.set_event_cap(1_000);
+        let (laps, cycles) = frame(1.0, 0.0);
+        for i in 0..2u64 {
+            rec.record_extras(vec![(0, "x".to_string(), 0.5); 400]);
+            rec.record_main(
+                t0 + Duration::from_millis(i),
+                &laps,
+                &cycles,
+                &Parts::default(),
+                FrameCounts::default(),
+                Vec::new(),
+            );
+        }
+        assert_eq!(rec.frame_count(), 2, "both frames fit before the lane samples join");
+        let compiles = (0..400u64)
+            .map(|i| (t0, t0 + Duration::from_millis(i), "make".to_string(), 0))
+            .collect();
+        rec.record_compiles(compiles);
+        rec.enforce_event_cap();
+        assert_eq!(rec.frame_count(), 1, "the cap dropped the older frame");
+        let json = rec.to_json();
+        assert!(json.contains("\"frame\":2"), "the newest frame stays: {json}");
+    }
+
+    #[test]
     fn fg_track_and_packed_steps_are_labelled() {
         let t0 = Instant::now();
         let mut rec = Recorder::default();
@@ -4770,6 +4832,39 @@ mod tests {
             json.contains("\"ts\":20000,\"pid\":1,\"args\":{\"gpu_ms\":5.000}"),
             "packet 42's total at its submission: {json}"
         );
+    }
+
+    #[test]
+    fn an_older_gpu_readback_still_records_after_a_newer_one_is_ready() {
+        // a newer readback can be harvested while an older packet is
+        // still pending: after pruning keeps the newer packet at the
+        // front, the watermark must not move to it, or the older
+        // readback would be rejected with its total and spans lost
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let mut spans = GpuSpans::default();
+        spans.spans[0] = aurora_render::GpuSpan {
+            element: 0,
+            start_ms: 0.0,
+            dur_ms: 1.0,
+        };
+        spans.total_ms = 1.0;
+        spans.len = 1;
+        let stats = |index: u64| RenderStats {
+            frame_index: index,
+            gpu_frame_index: Some(index),
+            gpu_spans: Some(spans),
+            ..Default::default()
+        };
+        rec.record_gpu(&stats(3), t0 + Duration::from_millis(30));
+        // prune with packet 3 at the front: nothing aged out
+        rec.record_main(t0 + Duration::from_secs(1), &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.record_gpu(&stats(2), t0 + Duration::from_millis(20));
+        let keys: Vec<(u64, u64)> = rec.gpus.iter().map(|g| (g.generation, g.index)).collect();
+        assert!(keys.contains(&(0, 3)), "the newer readback is recorded: {keys:?}");
+        assert!(keys.contains(&(0, 2)), "the older readback still records: {keys:?}");
     }
 
     #[test]

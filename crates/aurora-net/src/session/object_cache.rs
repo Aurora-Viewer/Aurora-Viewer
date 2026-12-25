@@ -514,7 +514,7 @@ mod tests {
 
         // a simulator that left while its file was being read gets nothing
         session.remove_sim(addrs[1]);
-        session.add_sim(addrs[1], 10, (256, 256), false);
+        session.add_sim(addrs[1], 10, (256, 256), false, false);
         session.on_region_handshake(addrs[1], handshake(cached));
         session.remove_sim(addrs[1]);
         session.on_object_cache_loaded(next(&mut files).await);

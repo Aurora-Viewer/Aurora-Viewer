@@ -4168,10 +4168,12 @@ impl TextureStreamer {
     /// lookup each. A texture is visited at each frame while it waits for a
     /// retry delay, a decode slot or its upload, as it was before the list.
     pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, parts: &mut Parts) {
+        // the timer starts before recovery can merge its records, so
+        // that cost is inside the first texture phase, not only `Stream`
+        let t = Instant::now();
         if !self.cache_writes.recovery_ready() {
             return;
         }
-        let t = Instant::now();
         self.update_legacy_bumps(jobs);
         if !self.waiting_reads.is_empty() {
             let upgrade =
@@ -4538,7 +4540,6 @@ impl TextureStreamer {
             log::info!("refreshing {} textures: downloaded again", forgotten.len());
             cache_writes.queue(jobs, cache_dir, forgotten.drain(..));
         }
-        parts.lap(Part::TexQueue, t);
         self.stats.total = self.entries.len();
         let Counts {
             loaded,
@@ -4564,6 +4565,9 @@ impl TextureStreamer {
         if let Some(r) = self.watch.step(now, busy, totals) {
             log::info!("{}", r.added.describe(r.took, !r.done, (loaded, self.entries.len())));
         }
+        // the last phase includes the loading-episode report above, so
+        // its formatting stays inside a texture phase and not only `Stream`
+        parts.lap(Part::TexQueue, t);
     }
 
     /// Begin limiting requests as soon as the destination is known, even

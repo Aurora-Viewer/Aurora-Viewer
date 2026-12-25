@@ -4850,10 +4850,11 @@ impl ProfileWindowApp {
             buffer.present().map_err(|e| anyhow::anyhow!("{e}"))?;
         }
         // both painters borrowed the delta (applied above, frees
-        // included on every path): consume it here, or dropping
+        // included on every path): clear it in place, or dropping
         // the output with a nonempty delta asserts in debug
-        // epaint builds when the font atlas first installs
-        output.textures_delta = Default::default();
+        // epaint builds when the font atlas first installs (and an
+        // assignment would drop the old, nonempty delta first)
+        output.textures_delta.clear();
         // name a frame that felt slow, so lag reports arrive with
         // numbers instead of impressions
         let total_ms = frame_start.elapsed().as_millis();

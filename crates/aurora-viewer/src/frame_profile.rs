@@ -234,8 +234,9 @@ pub enum Part {
     Geometry,
     /// Other finished jobs: decoded textures queued, cache reads (`Results`).
     Decoded,
-    /// `TextureStreamer::update`: the legacy bump textures brought
-    /// up to date, the dropped and moved fetches told apart.
+    /// `TextureStreamer::update`: the recovered cache records merged,
+    /// the legacy bump textures brought up to date, the dropped and
+    /// moved fetches told apart.
     TexBump,
     /// `TextureStreamer::update`: the periodic check that walks every
     /// texture (every thirtieth frame in check mode).
@@ -244,7 +245,8 @@ pub enum Part {
     /// visit, starting their fetches and decodes.
     TexWalk,
     /// `TextureStreamer::update`: the decode slots handed out after
-    /// the walk, the cache reads and cache removals queued.
+    /// the walk, the cache reads and cache removals queued, and the
+    /// loading-episode report logged.
     TexQueue,
     /// Mesh, animation, sound, material and settings streamers.
     Assets,
@@ -2657,6 +2659,9 @@ impl FrameProfile {
             // the merged stats' main-side scalars belong to the packet
             // this submission built, by its explicit key
             rec.record_scalars(render, now);
+            // the cap applies after these final additions too, not only
+            // to the frame record `record_main` just pruned for
+            rec.enforce_event_cap();
         }
         if self.enabled
             && let Some(median) = self.median

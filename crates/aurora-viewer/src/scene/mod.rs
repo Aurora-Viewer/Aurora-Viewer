@@ -4498,7 +4498,10 @@ impl Scene {
                         self.sets.backlog.remove(idx);
                         self.sync_object(renderer, world, idx, now, view, xf);
                         self.after_full_sync(world, idx, mat_gen);
-                        let took = started.elapsed().as_secs_f32() * 1000.0;
+                        // charge the budget before the profiler adds its
+                        // parts: that bookkeeping is not sync work
+                        let charge = started.elapsed();
+                        let took = charge.as_secs_f32() * 1000.0;
                         self.parts.add(Part::SyncFulls, took);
                         if avatar {
                             self.parts.add(Part::SyncAvatars, took);
@@ -4508,7 +4511,7 @@ impl Scene {
                             s.full(kind, idx, started);
                         }
                         if !now_or_never {
-                            budget.spend(started.elapsed());
+                            budget.spend(charge);
                         }
                         // (after the charge: profiler bookkeeping does
                         // not spend the sync budget; the sample ranks
@@ -4562,12 +4565,15 @@ impl Scene {
             self.sync_object(renderer, world, idx, now, view, None);
             self.after_full_sync(world, idx, mat_gen);
             synced.push(idx);
+            // charge the budget before the profiler adds its parts: that
+            // bookkeeping is not sync work
+            let charge = started.elapsed();
             if let Some(s) = &mut slow {
                 s.full(sync_slow::Full::Backlog, idx, started);
             }
-            let took = started.elapsed().as_secs_f32() * 1000.0;
+            let took = charge.as_secs_f32() * 1000.0;
             self.parts.add(Part::SyncBacklog, took);
-            budget.spend(started.elapsed());
+            budget.spend(charge);
             if crate::frame_profile::objects_active() {
                 self.note_slow_object_ms(world, idx, started, took);
             }
@@ -5082,25 +5088,33 @@ impl Scene {
         while !self.sets.arrivals.is_empty() && budget.allows_beyond(reserve) {
             // (the clock is read once for a few objects: a first sync that
             // only asks for a geometry takes a fraction of a microsecond)
+            let profiling = crate::frame_profile::objects_active();
             let started = Instant::now();
             // (the same boundary as the listed and backlog syncs: from
-            // the sync to after its follow-up; the cost is captured
-            // here but ranked after the batch charge below, so the
-            // profiler's formatting never spends the arrival budget)
+            // the sync to after its follow-up; with object sampling on,
+            // charge only the measured sync intervals, not the clock reads
+            // and samples collected around them)
             let mut timed: Vec<(usize, Instant, f32)> = Vec::new();
+            let mut charged = std::time::Duration::ZERO;
             for _ in 0..ARRIVALS_PER_CLOCK {
                 let Some(idx) = self.sets.arrivals.pop() else {
                     break;
                 };
-                let item = crate::frame_profile::objects_active().then(Instant::now);
+                let item = profiling.then(Instant::now);
                 self.sync_object(renderer, world, idx, now, view, None);
                 self.after_full_sync(world, idx, mat_gen);
                 if let Some(started) = item {
-                    timed.push((idx, started, started.elapsed().as_secs_f32() * 1000.0));
+                    let took = started.elapsed();
+                    charged += took;
+                    timed.push((idx, started, took.as_secs_f32() * 1000.0));
                 }
                 synced.push(idx);
             }
-            budget.spend(started.elapsed());
+            if profiling {
+                budget.spend(charged);
+            } else {
+                budget.spend(started.elapsed());
+            }
             for (idx, started, ms) in timed {
                 self.note_slow_object_ms(world, idx, started, ms);
             }

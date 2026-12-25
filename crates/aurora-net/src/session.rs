@@ -948,7 +948,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
         throttle::group(s.throttle.asked())[4]
     );
     let addr = SocketAddr::V4(SocketAddrV4::new(login.sim_ip, login.sim_port));
-    s.add_sim(addr, login.region_handle(), (login.region_size_x, login.region_size_y), true);
+    s.add_sim(addr, login.region_handle(), (login.region_size_x, login.region_size_y), true, true);
     s.set_main(addr, login.seed_capability.clone());
     s.complete_agent_movement(addr);
 
@@ -1173,7 +1173,7 @@ impl Session<'_> {
         }
     }
 
-    fn add_sim(&mut self, addr: SocketAddr, handle: RegionHandle, size: (u32, u32), login: bool) {
+    fn add_sim(&mut self, addr: SocketAddr, handle: RegionHandle, size: (u32, u32), login: bool, main: bool) {
         if self.sims.contains_key(&addr) {
             return;
         }
@@ -1191,7 +1191,10 @@ impl Session<'_> {
             sim.ucc_login = login;
         }
         transition::link(|| format!("UseCircuitCode sent to region {} ({addr})", transition::grid(handle)));
-        milestone(self.sh, NetMilestoneKind::CircuitStarted, None, None, login);
+        // `main` is the role the destination takes, separate from the
+        // login resend policy: a teleport destination is not a login,
+        // but its new circuit belongs to the agent's main region
+        milestone(self.sh, NetMilestoneKind::CircuitStarted, None, None, main);
         self.sh.stats.sim_count.store(self.sims.len() as u32, Ordering::Relaxed);
     }
 
@@ -5369,7 +5372,7 @@ impl Session<'_> {
                         }
                         self.use_circuit_again(addr, "EnableSimulator");
                     } else {
-                        self.add_sim(addr, handle, size, false);
+                        self.add_sim(addr, handle, size, false, false);
                     }
                 }
             }
@@ -5546,7 +5549,9 @@ impl Session<'_> {
         if teleport && self.sims.contains_key(&addr) {
             self.use_circuit_again(addr, "TeleportFinish");
         } else {
-            self.add_sim(addr, handle, size, false);
+            // the destination becomes the agent's region just below:
+            // its circuit is a main-region one, not a neighbour's
+            self.add_sim(addr, handle, size, false, true);
         }
         if let Some(sim) = self.sims.get_mut(&addr) {
             sim.handle = handle;
@@ -11300,6 +11305,30 @@ mod script_dialog_tests {
     }
 
     #[tokio::test]
+    async fn a_teleport_destinations_circuit_milestone_is_main() {
+        // a new teleport destination is not a login (its circuit keeps
+        // the non-login resend policy), but the region is the one the
+        // agent moves to: its CircuitStarted milestone must say main
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main_addr: SocketAddr = "127.0.0.1:13001".parse().expect("main address");
+        let dest: SocketAddr = "127.0.0.1:13002".parse().expect("destination address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(main_addr, Sim::new(main_addr, 10))].into();
+        let mut session = test_session(&sh, sock, sims, main_addr);
+        received.try_iter().for_each(drop);
+        session.switch_region(20, Some(Ipv4Addr::LOCALHOST), dest.port(), "http://127.0.0.1:9/seed".into(), (256, 256), false);
+        assert_eq!(session.main, Some(dest));
+        assert!(
+            received.try_iter().any(|(_, event)| matches!(
+                event,
+                NetEvent::NetworkMilestone(m) if m.kind == NetMilestoneKind::CircuitStarted && m.main
+            )),
+            "the destination's circuit is a main-region one"
+        );
+    }
+
+    #[tokio::test]
     async fn a_region_announced_on_a_new_host_replaces_the_old_one() {
         const HERE: RegionHandle = 10;
         const NEIGHBOUR: RegionHandle = 20;
@@ -11319,7 +11348,7 @@ mod script_dialog_tests {
         sock.writable().await.expect("socket ready");
 
         // the neighbour restarted on another host: one circuit for its handle
-        session.add_sim(new_addr, NEIGHBOUR, SIZE, false);
+        session.add_sim(new_addr, NEIGHBOUR, SIZE, false, false);
         assert!(!session.sims.contains_key(&old_addr), "the old host's circuit is closed");
         assert_eq!(session.sim_for_handle(NEIGHBOUR), Some(new_addr));
         assert!(
@@ -11329,7 +11358,7 @@ mod script_dialog_tests {
         );
 
         // the agent's own region is never closed this way
-        session.add_sim(other_addr, HERE, SIZE, false);
+        session.add_sim(other_addr, HERE, SIZE, false, false);
         assert!(session.sims.contains_key(&main_addr));
         assert_eq!(session.main, Some(main_addr));
     }

@@ -24150,7 +24150,9 @@ impl Backend {
         stats.frame_index = index;
         stats.generation = generation;
         stats.render_started = Some(t_acquire);
-        stats.gpu_frame_index = self.timer.as_ref().and_then(|t| t.last_elements.map(|_| t.last_frame));
+        // the index travels with either a pass-marked sample or a
+        // total-only one (`last_spans` is set on both paths)
+        stats.gpu_frame_index = self.timer.as_ref().and_then(|t| (t.last_elements.is_some() || t.last_spans.is_some()).then_some(t.last_frame));
         stats.gpu_spans = self.timer.as_ref().and_then(|t| t.last_spans);
         if let Some(t) = self.timer.as_mut() {
             let mut n = 0u8;
