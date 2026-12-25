@@ -185,6 +185,7 @@ impl Document {
         let mut pose = (*session.pose).clone();
         let mut lock = Vec::new();
         let mut released = vec![false; rig.len()];
+        let mut whole = vec![false; rig.len()];
         for joint in &self.joints {
             let Some(&bone) = rig.names.get(&joint.name) else { continue };
             if selective && session.edited(bone) {
@@ -209,6 +210,7 @@ impl Document {
                     Channels::LegacyAbsolute => (translation, scale),
                 };
                 pose.positions[bone] = position;
+                whole[bone] = self.channels == Channels::LegacyAbsolute;
                 // a scale the poser cannot keep leaves the joint's own, not
                 // the whole pose refused
                 pose.scales[bone] = if data::scale_valid(scale) { scale } else { base.1 };
@@ -224,7 +226,7 @@ impl Document {
         // a joint kept in a selective load keeps its lock, unless the file
         // now drives its chain (`Pose::forget_locks`)
         pose.forget_locks(rig, &released);
-        pose.keep_offsets(rig, &session.base);
+        pose.keep_offsets(rig, &session.base, &whole);
         let world = pose.matrices(rig, model);
         for bone in lock {
             pose.locks.insert(bone, model * world[bone]);

@@ -89,6 +89,16 @@ fn unpaced_order(immediate: bool) -> &'static [PresentMode] {
     }
 }
 
+/// The mode the window is really presented in, for the frame limiter, Help ›
+/// About and the bug reports: Fifo while sl-ngx's presenter has the window
+/// (`presenter`; Linux: DLSS frame generation, or Reflex alone), the only mode
+/// its swapchain has, else `configured`, the renderer's own. While the
+/// presenter runs for Reflex alone, `configured` stays the vsync setting's:
+/// the window gets it back when the presenter stops.
+pub(crate) fn presented(configured: PresentMode, presenter: bool) -> PresentMode {
+    if presenter { PresentMode::Fifo } else { configured }
+}
+
 /// AURORA_PRESENT_MODE value (diagnostics): `immediate`, `mailbox`, `fifo`
 /// or `fifo-relaxed`, whatever the case.
 pub(crate) fn parse(value: &str) -> Option<PresentMode> {
@@ -931,6 +941,21 @@ mod tests {
         }
         assert_eq!(timeouts.count(at(3699)), (11, 3602));
         assert!(timeouts.recent.len() <= 11);
+    }
+
+    /// Linux, Reflex without frame generation: the window waits for the screen
+    /// whatever the vsync setting, and is the setting's again afterwards.
+    #[test]
+    fn the_mode_reported_is_fifo_while_the_presenter_has_the_window() {
+        for configured in [
+            PresentMode::Mailbox,
+            PresentMode::Immediate,
+            PresentMode::FifoRelaxed,
+            PresentMode::Fifo,
+        ] {
+            assert_eq!(presented(configured, true), PresentMode::Fifo, "{configured:?}");
+            assert_eq!(presented(configured, false), configured);
+        }
     }
 
     #[test]
