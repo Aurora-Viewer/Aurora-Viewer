@@ -5161,13 +5161,6 @@ impl Scene {
         self.sets.synced(&world.objects, world.agent_id, idx, rigged);
     }
 
-    /// Note one timed full sync among this frame's costliest
-    /// (`AURORA_PROFILE_EXTRA=objects`).
-    fn note_slow_object(&mut self, world: &World, idx: usize, started: Instant) {
-        let local = world.objects.get(idx).map_or(0, |o| o.key.local_id);
-        crate::frame_profile::note_slow(&mut self.slow_syncs, format!("sync_obj {local}"), started);
-    }
-
     /// Note one synced object for the trace's slow-object samples,
     /// ranked by the duration its own branch measured at the
     /// sync's end (`ms`): re-reading the clock after the label is

@@ -419,7 +419,21 @@ impl ThreadBaseline {
             }
         }
         let groups = group_times(&self.cycles, now, main, cycles_per_ms);
-        self.prime(now, unread);
+        if unread.is_empty() {
+            // a complete reading: threads it no longer lists have ended
+            self.prime(now, unread);
+        } else {
+            // an incomplete reading says nothing of the threads it did not
+            // list: their baseline is kept (a living thread absent from one
+            // reading keeps counting from where it was, never from zero)
+            for t in now {
+                self.cycles.insert(t.id, t.cycles);
+            }
+            for &id in unread {
+                self.cycles.remove(&id);
+            }
+            self.unread = unread.iter().copied().collect();
+        }
         groups
     }
 }
@@ -1331,6 +1345,31 @@ mod tests {
         assert_eq!(jobs.ms, 300.0);
         let net = groups.iter().find(|g| g.group == "aurora-net").expect("net listed");
         assert_eq!(net.ms, 100.0);
+    }
+
+    #[test]
+    fn a_thread_absent_from_an_incomplete_reading_keeps_its_baseline() {
+        let t = |id, name: &str, cycles| ThreadTime {
+            id,
+            name: name.to_string(),
+            cycles,
+        };
+        let mut base = ThreadBaseline::default();
+        base.prime(&[t(1, "", 1000), t(2, "aurora-jobs-0", 500)], &[]);
+        // thread 2 is not listed at all, and the reading is incomplete
+        // (thread 3's counters could not be read): thread 2's baseline stays
+        let groups = base.groups(&[t(1, "", 1500), t(3, "aurora-net", 900)], &[3], 1, 1.0);
+        assert!(groups.iter().all(|g| g.group != "aurora-jobs"));
+        // thread 2 returns: only the work since its last baseline counts
+        let groups = base.groups(&[t(1, "", 2000), t(2, "aurora-jobs-0", 800), t(3, "aurora-net", 1200)], &[], 1, 1.0);
+        let jobs = groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
+        assert_eq!(jobs.ms, 300.0);
+        // a complete reading drops a thread that ended
+        let groups = base.groups(&[t(1, "", 2500), t(3, "aurora-net", 1500)], &[], 1, 1.0);
+        assert!(groups.iter().all(|g| g.group != "aurora-jobs"));
+        let groups = base.groups(&[t(1, "", 2600), t(3, "aurora-net", 1600), t(2, "aurora-jobs-0", 900)], &[], 1, 1.0);
+        let jobs = groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
+        assert_eq!(jobs.ms, 900.0, "a thread listed again after a complete reading counts as new");
     }
 
     #[test]

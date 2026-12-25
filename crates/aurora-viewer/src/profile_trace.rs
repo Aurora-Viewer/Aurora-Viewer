@@ -665,6 +665,34 @@ fn json_escape(text: &str) -> String {
     out
 }
 
+/// Which worker samples may publish CPU rates: a snapshot has to succeed
+/// once to set the baseline, and only later ones measure a delta. Until
+/// then the samples still go out for their memory and power readings, with
+/// no group rates (a first success after a failed start would otherwise
+/// count every thread's lifetime cycles as one interval's work).
+struct BaselineGate {
+    primed: bool,
+}
+
+impl BaselineGate {
+    fn new(startup_succeeded: bool) -> Self {
+        BaselineGate { primed: startup_succeeded }
+    }
+
+    /// The rates of `sample`, or None while no baseline is established
+    /// yet (a success here becomes the baseline).
+    fn publish<T>(&mut self, sample: Option<T>) -> Option<T> {
+        match sample {
+            Some(groups) if self.primed => Some(groups),
+            Some(_) => {
+                self.primed = true;
+                None
+            }
+            None => None,
+        }
+    }
+}
+
 impl Recorder {
     fn at(&self, t: Instant) -> u64 {
         self.epoch
@@ -684,7 +712,10 @@ impl Recorder {
         let stopping = stop.clone();
         let spawned = std::thread::Builder::new().name("aurora-trace-probe".to_string()).spawn(move || {
             let mut before = crate::sys_probe::ThreadBaseline::default();
-            let _ = crate::sys_probe::sample_group_times(main_id, &mut before);
+            // no CPU rate until a reading has established the baseline: a
+            // failed one here would make the next success count every
+            // thread's lifetime cycles as one interval's work
+            let mut gate = BaselineGate::new(crate::sys_probe::sample_group_times(main_id, &mut before).is_some());
             let mut at = Instant::now();
             let mut ok_at = at;
             while !stopping.load(Ordering::Relaxed) {
@@ -698,7 +729,11 @@ impl Recorder {
                 if stopping.load(Ordering::Relaxed) {
                     break;
                 }
-                let groups = crate::sys_probe::sample_group_times(main_id, &mut before);
+                let sample = crate::sys_probe::sample_group_times(main_id, &mut before);
+                let sampled = sample.is_some();
+                // the first success only sets the baseline (memory and
+                // power readings below still go out with this sample)
+                let groups = gate.publish(sample);
                 let memory = crate::sys_probe::process_memory();
                 // the real system state, not the limiter's timed-run
                 // view: a recording that heats up must say so
@@ -710,7 +745,7 @@ impl Recorder {
                 // snapshot (its CPU baseline kept on failure): a
                 // failed sample's time stays in the next span
                 let group_elapsed = now.duration_since(ok_at);
-                if groups.is_some() {
+                if sampled {
                     ok_at = now;
                 }
                 // full (nobody drains) or gone (recorder dropped):
@@ -2251,6 +2286,20 @@ mod tests {
         laps[Lap::Events as usize] = ms_events;
         laps[Lap::Ui as usize] = ms_ui;
         (laps, vec![0; Lap::ALL.len()])
+    }
+
+    #[test]
+    fn a_failed_startup_snapshot_keeps_cpu_rates_back_until_a_baseline_exists() {
+        // startup failed: the first success only sets the baseline, and
+        // the one after it reports rates
+        let mut gate = BaselineGate::new(false);
+        assert!(gate.publish(Some(vec![1])).is_none());
+        assert!(gate.publish(None::<Vec<i32>>).is_none());
+        assert_eq!(gate.publish(Some(vec![2])), Some(vec![2]));
+        // startup succeeded: the first poll already measures a delta
+        let mut gate = BaselineGate::new(true);
+        assert_eq!(gate.publish(Some(vec![3])), Some(vec![3]));
+        assert!(gate.publish(None::<Vec<i32>>).is_none());
     }
 
     #[test]
