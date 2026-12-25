@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The most lines of the call graph written to the log.
+/// The most lines of the call graph written to the log (`main_thread`).
 const LINES: usize = 120;
 /// How long `sample` is given: it reads for a second, then finds the names.
 #[cfg(target_os = "macos")]
@@ -21,7 +21,10 @@ const TOOL_WAIT: Duration = Duration::from_secs(60);
 /// Watches this start from a thread of its own, until `shown`.
 #[cfg(target_os = "macos")]
 pub fn watch(dir: &Path, after: Duration, shown: fn() -> bool) {
-    let file = dir.join("start-sample.txt");
+    // beside the sessions, under one name: what a viewer ended while the
+    // tool wrote it left there goes at the next start
+    let file = dir.with_file_name("start-sample.txt");
+    let _ = std::fs::remove_file(&file);
     let watch = move || {
         if !held(after, Duration::from_secs(1), shown) {
             return;
@@ -90,9 +93,10 @@ fn sample(tool: &Path, file: &Path, wait: Duration) -> Result<String, String> {
     main_thread(&String::from_utf8_lossy(&report)).ok_or_else(|| "no call graph in the report".into())
 }
 
-/// The first thread of a report's call graph, which is the main one, cut
-/// at [`LINES`]. The report's head, with the paths of the user's folders,
-/// is left out.
+/// The first thread of a report's call graph, which is the main one. Past
+/// [`LINES`], only its first branch, the one it was seen in most, and of
+/// that one its end: the call the thread is held in. The report's head,
+/// with the paths of the user's folders, is left out.
 fn main_thread(report: &str) -> Option<String> {
     let mut lines = report
         .lines()
@@ -100,8 +104,17 @@ fn main_thread(report: &str) -> Option<String> {
         .skip(1)
         .skip_while(|line| !line.contains("Thread_"));
     let first = lines.next()?;
-    let calls = lines.take_while(|line| !line.trim().is_empty() && !line.contains(" Thread_"));
-    Some(std::iter::once(first).chain(calls).take(LINES).collect::<Vec<_>>().join("\n"))
+    let mut calls: Vec<&str> = lines
+        .take_while(|line| !line.trim().is_empty() && !line.contains(" Thread_"))
+        .collect();
+    if calls.len() >= LINES {
+        // (a call stands further right than its caller)
+        let column = |line: &str| line.find(|c: char| c.is_ascii_digit());
+        let end = calls.windows(2).position(|pair| column(pair[1]) <= column(pair[0]));
+        calls.truncate(end.map_or(calls.len(), |at| at + 1));
+        calls.drain(..calls.len().saturating_sub(LINES - 1));
+    }
+    Some(std::iter::once(first).chain(calls).collect::<Vec<_>>().join("\n"))
 }
 
 #[cfg(test)]
@@ -133,9 +146,26 @@ mod tests {
     }
 
     #[test]
-    fn a_deep_call_graph_is_cut() {
-        let deep = format!("Call graph:\n    9 Thread_1\n{}", "    + 9 call\n".repeat(LINES * 2));
-        assert_eq!(main_thread(&deep).unwrap().lines().count(), LINES);
+    fn a_deep_call_graph_keeps_the_call_it_is_held_in() {
+        let deep = |calls: usize| -> String {
+            (0..calls)
+                .map(|depth| format!("    + {}9 call_{depth}\n", " ".repeat(depth)))
+                .collect()
+        };
+        let report = |branches: &str| format!("Call graph:\n    9 Thread_1\n{branches}\nBinary Images:\n");
+        // short: all of it, whatever its branches
+        let calls = main_thread(&report(&format!("{}    + 1 other\n", deep(10)))).unwrap();
+        assert_eq!(calls.lines().count(), 12);
+        // too long: the end of the first branch
+        let calls = main_thread(&report(&format!("{}    + 1 other\n", deep(LINES * 2)))).unwrap();
+        assert_eq!(calls.lines().count(), LINES);
+        assert!(
+            calls.starts_with("    9 Thread_1") && calls.ends_with(&format!("call_{}", LINES * 2 - 1)),
+            "{calls}"
+        );
+        // many short branches: the first one alone
+        let calls = main_thread(&report(&deep(3).repeat(LINES))).unwrap();
+        assert_eq!(calls.lines().count(), 4, "{calls}");
     }
 
     #[test]
