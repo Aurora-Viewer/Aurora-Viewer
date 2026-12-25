@@ -7,7 +7,8 @@
 //     Copyright (C) 2001-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kitty Barnett (RLVa:KB, mini-map colour under
-//     @shownames)
+//     @shownames), Kadah Coba (FS:KC, keyword colour) and Zi Ree (object IM
+//     colour)
 //     with changes by Ansariel Hiller (FS:Ansariel, name tag distance colours)
 //     and Cinder Roxley (FS:CR, friend and Linden colours)
 //   [Firestorm] newview/fsfloateraddtocontactset.cpp,

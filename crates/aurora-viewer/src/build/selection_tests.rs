@@ -3,6 +3,7 @@
 //   [Firestorm] newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (default build preferences of new objects)
 //   newview/llglsandbox.cpp, llprimitive/llprimitive.cpp,
 //   llprimitive/llprimitive.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/lltoolselect.cpp, newview/lltoolselect.h,

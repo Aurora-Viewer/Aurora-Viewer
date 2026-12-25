@@ -535,9 +535,14 @@ mod tests {
         }
     }
 
-    /// Whoever a file's notices name has a row in NOTICE.md's "Authors of
-    /// the ported code" with that file (AGENTS.md, section 2), and every name
-    /// there is one the lists have. It compares the two texts, and cannot see:
+    /// Whoever the notices a file opens with name (its first lines, from
+    /// "Original copyright notices of the code" on) has a row in NOTICE.md's
+    /// "Authors of the ported code" with that file (AGENTS.md, section 2), and
+    /// every name there is one the lists have. It compares the two texts, and
+    /// cannot see:
+    /// - a notice outside that block: one of another form, such as AMD's in
+    ///   `fsr.rs` and `shaders/fsr/` (NOTICE.md, "Bundled assets"), or one
+    ///   further down in the file;
     /// - a source or an author missing from both, or a file without notices;
     /// - which source a row is about: any row of the author that has the file,
     ///   or its folder, will do;

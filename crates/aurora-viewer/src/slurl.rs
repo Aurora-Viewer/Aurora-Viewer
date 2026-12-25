@@ -17,7 +17,9 @@
 //   newview/llslurl.h, llui/llurlentry.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Cinder Roxley (FS:CR, place links on OpenSim)
+//     with changes by Cinder Roxley (FS:CR, region-local positions in place links
+//     on OpenSim), Beq Janus (FIRE-10549, place links with the hypergrid address)
+//     and Kitty Barnett (RLVa:KB, hidden region under @showloc)
 //   newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
