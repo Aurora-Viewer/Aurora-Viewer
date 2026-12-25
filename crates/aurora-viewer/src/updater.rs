@@ -340,12 +340,22 @@ impl Updater {
     /// The login still waits for the check under way: for [`LOGIN_WAIT`] at
     /// most, as long as it waited before the check had more time (#4168). A
     /// result that comes later still applies: a required update found then
-    /// blocks a login not started yet.
+    /// blocks a login not started yet, one here but not read (`poll`) too.
     fn policy_waits(&self, now: Instant) -> bool {
         self.policy_pending
-            && self
-                .policy_since
-                .is_none_or(|since| now.saturating_duration_since(since) < LOGIN_WAIT)
+            && (!self.rx.is_empty()
+                || self
+                    .policy_since
+                    .is_none_or(|since| now.saturating_duration_since(since) < LOGIN_WAIT))
+    }
+
+    /// Another channel is followed: the release of the one left goes, unless
+    /// both require it, and so does the notice that tells of it.
+    fn follow_channel(&mut self, channel: Channel) {
+        self.channel = channel;
+        self.release = self.release.take().filter(required_everywhere);
+        let kept = self.release.as_ref().map(|r| &r.version);
+        self.notice = self.notice.take().filter(|n| Some(&n.version) == kept);
     }
 
     pub fn login_block_reason(&self) -> Option<&'static str> {
@@ -505,17 +515,15 @@ impl Updater {
         // fails would leave the login blocked by an update it required.
         // Only what both channels require stays (`required_everywhere`).
         if settings.update_channel != self.channel && matches!(self.state, State::Checking) {
-            self.channel = settings.update_channel;
+            self.follow_channel(settings.update_channel);
             let (manual, open, closed) = (self.manual, self.open, self.closed);
             self.state = State::Idle;
-            self.release = self.release.take().filter(required_everywhere);
             self.check(runtime, manual);
             self.open = open;
             self.closed = closed;
         }
         if settings.update_channel != self.channel && !self.busy() {
-            self.channel = settings.update_channel;
-            self.release = self.release.take().filter(required_everywhere);
+            self.follow_channel(settings.update_channel);
             if matches!(self.state, State::Offer | State::Ready) {
                 self.prepared.take();
                 self.state = State::Idle;
@@ -1094,6 +1102,7 @@ mod tests {
         updater.policy_since = Some(Instant::now() - LOGIN_WAIT);
         assert!(!updater.blocks_login() && updater.login_block_reason().is_none());
         checked(&updater, Ok(Some(release("v0.3.0", true))));
+        assert!(updater.blocks_login(), "an answer not read yet is read first");
         updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
         assert!(updater.required() && updater.blocks_login(), "a late required update still blocks");
     }
@@ -1282,6 +1291,33 @@ mod tests {
             checked(&updater, Err(Failure::Network));
             updater.poll(&mut settings, &mut info, rt.handle());
             assert_eq!(updater.required(), blocks, "{tag}, during {during}");
+        }
+    }
+
+    /// A notice held for later goes with the release of the channel left; one
+    /// of an update both channels require stays.
+    #[test]
+    fn a_channel_left_takes_its_notice_along() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for (during, required) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.enabled = true;
+            updater.state = State::Offer;
+            let found = release("v0.3.0", required);
+            updater.notice = Some(Notice {
+                version: found.version.clone(),
+                ready: false,
+            });
+            updater.release = Some(found);
+            if during {
+                updater.check(rt.handle(), false);
+            }
+            let mut settings = Settings {
+                update_channel: Channel::Beta,
+                ..Settings::default()
+            };
+            updater.poll(&mut settings, &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert_eq!(updater.take_notice().is_some(), required, "during {during}");
         }
     }
 
