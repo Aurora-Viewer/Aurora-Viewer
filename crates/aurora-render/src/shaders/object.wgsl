@@ -485,11 +485,16 @@ fn motion_clips(rec: DrawRecord, in: VsIn, rest: vec4<f32>, ep: vec4<f32>) -> ma
 // They had no fraction of a pixel to place a vertex on, so the shapes
 // trembled as the view moved; and they laid the textures without the
 // perspective, so those bent with the angle.
+//
+// A toy costs nothing to who leaves it off: without `RETRO_PATH`
+// (shader_paths.rs), which only a frame that draws the style asks for, the
+// scene's shaders run none of it.
 
 // A clip position with its place on the screen snapped to the grid through
 // `grid`. Its depth stays, and so does a vertex behind the near plane, whose
 // place means nothing.
 fn retro_snap(clip: vec4<f32>, grid: vec2<f32>) -> vec4<f32> {
+    if (!RETRO_PATH) { return clip; }
     let cell = frame.retro[0].zw;
     if (cell.x <= 0.0 || clip.w <= 0.0 || clip.z >= clip.w) { return clip; }
     let at = floor((clip.xy / clip.w - grid) / cell + vec2<f32>(0.5)) * cell + grid;
@@ -501,6 +506,7 @@ fn retro_snap(clip: vec4<f32>, grid: vec2<f32>) -> vec4<f32> {
 // the perspective as it is and 1 takes it away; between them, part of it.
 // Never near 0, for a floor that goes on behind the camera.
 fn retro_warp(clip_w: f32) -> f32 {
+    if (!RETRO_PATH) { return 1.0; }
     if (frame.retro[1].x <= 0.0) { return 1.0; }
     return pow(max(clip_w, 0.05), frame.retro[1].x);
 }
@@ -5531,7 +5537,7 @@ struct PickOut {
 
 // `unwarped`, for a click: it touches the texel drawn under the cursor.
 fn unwarped_pick(in: PickOut) -> PickOut {
-    if (frame.retro[1].x <= 0.0) { return in; }
+    if (!RETRO_PATH || frame.retro[1].x <= 0.0) { return in; }
     var out = in;
     out.uv = in.uv / in.warp;
     out.st = in.st / in.warp;

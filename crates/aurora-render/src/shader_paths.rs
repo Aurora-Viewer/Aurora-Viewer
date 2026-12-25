@@ -58,12 +58,15 @@ impl ShaderPaths {
     /// The soft shadows' mask and the projectors' filter (renderer.rs
     /// `soft_path`).
     pub(crate) const SOFT: Self = Self(1 << 8);
-    pub(crate) const ALL: Self = Self((1 << 9) - 1);
+    /// The retro style's shapes (`looks::Shapes`): a toy that most
+    /// people never turn on, so no vertex runs it for them.
+    pub(crate) const RETRO: Self = Self(1 << 9);
+    pub(crate) const ALL: Self = Self((1 << 10) - 1);
     /// The paths only the settings decide, never the frames' use.
     pub(crate) const SETTINGS: Self = Self(Self::SOFT.0 | Self::SHADOW.0 | Self::TRACED.0);
 
     /// Each path, its constant in common.wgsl and its name in the log.
-    const PATHS: [(Self, &'static str, &'static str); 9] = [
+    const PATHS: [(Self, &'static str, &'static str); 10] = [
         (Self::SOFT, "SOFT_PATH", "soft"),
         (Self::SHADOW, "SHADOW_PATH", "shadow"),
         (Self::SCREEN, "SCREEN_PATH", "screen"),
@@ -73,6 +76,7 @@ impl ShaderPaths {
         (Self::WATER_FX, "WATER_FX_PATH", "water_fx"),
         (Self::WEATHER, "WEATHER_PATH", "weather"),
         (Self::DEBUG, "DEBUG_PATH", "debug"),
+        (Self::RETRO, "RETRO_PATH", "retro"),
     ];
 
     pub(crate) fn contains(self, other: Self) -> bool {
@@ -257,7 +261,7 @@ fn hold_from_env() -> Option<Duration> {
 /// noted: they are held from the start only, and kept with the others
 /// (`keep_all`).
 pub(crate) struct PathUse {
-    last: [Option<Instant>; 9],
+    last: [Option<Instant>; ShaderPaths::PATHS.len()],
     hold: Duration,
 }
 
@@ -275,7 +279,10 @@ impl PathUse {
     }
 
     fn started_with(start: ShaderPaths, now: Instant, hold: Duration) -> Self {
-        let mut used = Self { last: [None; 9], hold };
+        let mut used = Self {
+            last: [None; ShaderPaths::PATHS.len()],
+            hold,
+        };
         used.note(start, now);
         used
     }

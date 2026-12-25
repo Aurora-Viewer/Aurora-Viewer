@@ -16546,7 +16546,11 @@ impl Backend {
         main.tex_lod[2] = self.taa_jitter.x;
         main.tex_lod[3] = self.taa_jitter.y;
         // the retro style's shapes, on the pixels its look draws over them
-        if let Some(shapes) = f.look.as_ref().and_then(|l| l.shapes((self.config.width, self.config.height))) {
+        // (once the scene's shaders have their code, which a frame that asks
+        // for them has compiled: every pass then snaps to the same grid)
+        let shapes = f.look.as_ref().and_then(|l| l.shapes((self.config.width, self.config.height)));
+        paths = paths.with(ShaderPaths::RETRO, shapes.is_some());
+        if let Some(shapes) = shapes.filter(|_| self.shader_paths.contains(ShaderPaths::RETRO)) {
             main.retro = shapes.uniform(clip_jitter);
         }
         // the objects fade at the edge of the draw distance: only where the

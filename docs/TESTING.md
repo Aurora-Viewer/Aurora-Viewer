@@ -18674,12 +18674,12 @@ What the inventory must show with these scenarios:
 - **`AURORA_SHADER_PATHS=all|<seconds>`**: the optional paths of the
   scene's shaders (`shader_paths.rs`; `SOFT_PATH`, `SHADOW_PATH`,
   `TRACE_PATH`, `SCREEN_PATH`, `PROBE_PATH`, `MIRROR_PATH`,
-  `WATER_FX_PATH`, `WEATHER_PATH` and `DEBUG_PATH` in
+  `WATER_FX_PATH`, `WEATHER_PATH`, `DEBUG_PATH` and `RETRO_PATH` in
   `shaders/common.wgsl`). The soft shadows', the sun shadows' and the ray
   tracer's paths follow the settings; the pipelines are compiled without
   the others once no frame has used them for 15 seconds (the screen-space
   effects, reflection probes, a mirror, the water effects, Aurora
-  Weather's fog, the debug views). While the photo window is open the
+  Weather's fog, the debug views, the retro style's shapes). While the photo window is open the
   mirror's path is compiled and kept without one in view, for the photo
   quality (`RenderSettings::photo_paths`; before its switch is on, not
   where the quality changes the anti-aliasing, as at Potato and Low, nor
@@ -18785,7 +18785,10 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_SNAPSHOT=save:<W>x<H>:png:<folder>`, the photo has the blocks
   of its own size, in one part or in tiles; the world filters
   (`AURORA_DEMO_WORLD_LOOK`) are drawn under it. A 360° snapshot does not
-  take it. Off, no pass is drawn for it. **Its shapes** (object.wgsl
+  take it. Off, no pass is drawn for it and the scene's shaders are
+  compiled without its code (`RETRO_PATH`, `AURORA_SHADER_PATHS`): turned
+  on, its pixels show at once and its shapes a moment later, once their
+  pipelines are there. **Its shapes** (object.wgsl
   `retro_snap`, `retro_warp`): `wobble` (0 to 4) is the grid the vertices
   snap to, in the style's pixels, and `warp` (0 to 100) how far the textures
   lose their perspective. With the camera still, nothing trembles, under any

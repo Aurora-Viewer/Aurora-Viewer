@@ -504,6 +504,7 @@ fn frame_tex_lod_x() -> f32 {
 
 // (whether the retro style bends the textures, object.wgsl `unwarped`)
 fn frame_retro_warps() -> bool {
+    if (!RETRO_PATH) { return false; }
     if ((FOLD_MORE & MORE_VALUES) != 0u) { return FOLD_RETRO_WARP != 0u; }
     return frame.retro[1].x > 0.0;
 }
@@ -2808,6 +2809,7 @@ const MIRROR_PATH: bool = true;   // the planar mirror
 const WATER_FX_PATH: bool = true; // water effects (caustics, the light under it)
 const WEATHER_PATH: bool = true;  // Aurora Weather's fog
 const DEBUG_PATH: bool = true;    // debug views, light tile and NaN checks
+const RETRO_PATH: bool = true;    // the retro style's shapes (object.wgsl `retro_snap`, `retro_warp`)
 
 // The sun's soft shadow at a pixel of the main view (soft_shadows.wgsl): the
 // light the mask lets through, or -1 where it does not hold for the surface

@@ -1195,7 +1195,8 @@ fn shapes_on_gpu(retro: [[f32; 4]; 2], clips: &[[f32; 4]]) -> Option<Vec<[f32; 4
         format!("{}\n}}\n", &object[start..end])
     };
     let source = format!(
-        "struct Frame {{ retro: array<vec4<f32>, 2> }};
+        "const RETRO_PATH: bool = true;
+        struct Frame {{ retro: array<vec4<f32>, 2> }};
         @group(0) @binding(0) var<uniform> frame: Frame;
         @group(0) @binding(1) var<storage, read_write> clips: array<vec4<f32>>;
         {}{}
