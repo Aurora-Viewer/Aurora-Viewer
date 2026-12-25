@@ -24902,15 +24902,25 @@ impl App {
                 };
                 let window_acts = self.place_ui.show(&ctx, &mut c, !self.settings.classic_places);
                 let mut open = self.panels.places;
-                // Aurora's look orders the favourites as the bar does
-                let places_env = (!classic_places).then(|| ui::places::aurora::Env {
-                    sort: self.settings.places_sort,
-                    favorites: &favorites_order,
-                });
                 let legacy_facts = std::cell::OnceCell::new();
                 let permission_facts = || {
                     legacy_facts.get_or_init(|| ui::inventory::Facts::permissions_only(&self.world, self.appearance_ui.pending.is_some()))
                 };
+                let can_delete = |id| {
+                    ui::places::legacy_inventory::can_delete(
+                        &self.world.inventory,
+                        &self.inventory_ui,
+                        &self.settings.inventory,
+                        permission_facts(),
+                        &[id],
+                    )
+                };
+                // Aurora's look orders the favourites as the bar does
+                let places_env = (!classic_places).then(|| ui::places::aurora::Env {
+                    sort: self.settings.places_sort,
+                    favorites: &favorites_order,
+                    can_delete: &can_delete,
+                });
                 let legacy_env = (open && classic_places).then_some(ui::places::legacy_inventory::Env {
                     state: &self.inventory_ui,
                     prefs: &self.settings.inventory,
@@ -24981,6 +24991,18 @@ impl App {
                                 &self.settings.inventory,
                                 &facts,
                                 request,
+                            ) {
+                                self.apply_inventory_action(action);
+                            }
+                        }
+                        PlacesAction::Delete(ids) => {
+                            let facts = ui::inventory::Facts::from_world(&self.world, self.appearance_ui.pending.is_some());
+                            for action in ui::places::legacy_inventory::delete(
+                                &self.world.inventory,
+                                &mut self.inventory_ui,
+                                &self.settings.inventory,
+                                &facts,
+                                ids,
                             ) {
                                 self.apply_inventory_action(action);
                             }
