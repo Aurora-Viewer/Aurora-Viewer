@@ -6137,6 +6137,20 @@ pub fn events() -> Vec<NetEvent> {
     for o in fog::objects() {
         add(o);
     }
+    // AURORA_DEMO_PLACED_LIGHTS=texture…: a pale wall behind our avatar, seen
+    // from the photo mode's camera, for a studio spot's texture to be seen on
+    if std::env::var("AURORA_DEMO_PLACED_LIGHTS").is_ok_and(|v| v.starts_with("texture")) {
+        add(prim(
+            9731,
+            Vec3::new(134.65, 127.32, height(cx, cy) + 2.6),
+            Quat::from_rotation_z(26.5f32.to_radians()),
+            Vec3::new(0.2, 8.0, 4.5),
+            boxp,
+            te([0.82, 0.82, 0.82, 1.0], 0, false, 0.0),
+            ExtraParams::default(),
+            "",
+        ));
+    }
     if let Ok(mode) = std::env::var("AURORA_DEMO_PROJECTOR") {
         let floor = height(cx, cy) + 0.35;
         let wall = [0.82, 0.82, 0.82, 1.0];

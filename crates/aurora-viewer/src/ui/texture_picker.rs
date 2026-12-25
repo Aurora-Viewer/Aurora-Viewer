@@ -228,6 +228,9 @@ pub struct TexturePicker {
     /// (LLFloaterTexturePicker::onBtnSetToDefault, onBtnBlank, onBtnNone:
     /// `setCanApply(true, true)` and the list's selection cleared).
     preset: bool,
+    /// Open over the photo mode's viewfinder (`open_items`): a window of its
+    /// own, kept where it is put there, over the viewfinder's controls.
+    over_photo: bool,
     pub(crate) generation: u64,
 }
 
@@ -384,6 +387,7 @@ impl TexturePicker {
         self.tentative = false;
         self.highlight_confirms = !current.is_nil();
         self.preset = false;
+        self.over_photo = false;
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -408,15 +412,16 @@ impl TexturePicker {
         self.extra_buttons = true;
     }
 
-    /// For a control that keeps what was chosen, not its asset (the photo
-    /// mode's light texture): the inventory's textures with the rights
-    /// `required`, the images of this PC, and "None". No other preset, no bake
-    /// and no UUID field: nothing without an item or a local image behind it.
+    /// For the photo mode's light texture, which keeps what was chosen, not
+    /// its asset: the inventory's textures with the rights `required`, the
+    /// images of this PC, and "None". No other preset, no bake and no UUID
+    /// field: nothing without an item or a local image behind it.
     pub(crate) fn open_items(&mut self, title: &str, current: Uuid, required: u32) {
         self.open(title, current);
         self.allow_none = true;
         self.allow_local = true;
         self.required_permissions = required;
+        self.over_photo = true;
     }
 
     /// PICK_MATERIAL: the inventory's materials, "Blank" = blank material.
@@ -691,17 +696,27 @@ impl TexturePicker {
         let size = Vec2::new(320.0, 720.0);
         // Adopt the portrait default once for layouts saved by the wider picker.
         // Later manual resizing remains part of the user's persisted layout.
-        let layout_id = egui::Id::unique("texture_picker").with("portrait_default");
+        // Over the viewfinder it starts at the left: the subject is in the
+        // middle, the light panel on the right.
+        let (window, corner) = if self.over_photo {
+            ("photo_light_texture", egui::pos2(24.0, screen.center().y - size.y * 0.5))
+        } else {
+            ("texture_picker", screen.center() - size * 0.5)
+        };
+        let layout_id = egui::Id::unique(window).with("portrait_default");
         let adopt_default = ctx.data_mut(|data| {
             let adopted = data.get_persisted::<bool>(layout_id).unwrap_or(false);
             data.insert_persisted(layout_id, true);
             !adopted
         });
         if adopt_default {
-            widgets::size_floater(ctx, "texture_picker", size);
+            widgets::size_floater(ctx, window, size);
         }
-        let mut floater = Floater::new("texture_picker", self.title.clone(), screen.center() - size * 0.5, size);
+        let mut floater = Floater::new(window, self.title.clone(), corner, size);
         floater.min_size = Vec2::new(320.0, 480.0);
+        if self.over_photo {
+            floater.order = egui::Order::Foreground;
+        }
         let preview_texture = self.preview_texture();
         floater.show(ctx, p, &mut open, |ui| {
             let radius = ui.visuals().window_corner_radius;

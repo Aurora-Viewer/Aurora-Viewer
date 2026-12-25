@@ -271,7 +271,7 @@ impl App {
             beam: 40.0,
             ..front
         };
-        // from above, on the avatar and the ground behind it
+        // on the avatar and the wall behind it (demo.rs)
         let textured = PlacedLight {
             beam: 60.0,
             texture: Some(LightTexture::Item(crate::demo::light_texture::WINDOW_ITEM)),
@@ -288,14 +288,14 @@ impl App {
                 },
                 [40.0, 25.0, 3.0],
             )],
-            "texture" => vec![(textured, [30.0, 40.0, 4.0])],
+            "texture" => vec![(textured, [25.0, 10.0, 3.0])],
             "texture-turned" => vec![(
                 PlacedLight {
                     roll: 30.0,
                     blur: 0.4,
                     ..textured
                 },
-                [30.0, 40.0, 4.0],
+                [25.0, 10.0, 3.0],
             )],
             "spots" => [40.0, -50.0, 155.0, -130.0].map(|around| (spot, [around, 25.0, 3.0])).to_vec(),
             "four" => vec![

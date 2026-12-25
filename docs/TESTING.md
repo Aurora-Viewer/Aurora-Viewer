@@ -1089,9 +1089,9 @@ spot pointed 20° down and 25° to its right of the head, `four` a spot, a
 weak warm bulb, a cool spot behind and a violet bulb, `spots` four spots (the
 cost of four shadow maps); the log gives `studio
 lights demo: <n> placed` and `projector shadow maps active: <n>`.
-`texture` projects a picture from above: an arched window on the avatar and
-the ground, its arch away from the light and its blue pane on the light's
-right (elsewhere, it is projected upside down or mirrored). `texture-turned`
+`texture` projects a picture on the avatar and a pale wall behind it: an
+arched window, its arch at the top and its blue panes on the right (elsewhere,
+it is projected upside down or mirrored). `texture-turned`
 turns it 30° clockwise seen from the light and blurs it, as much near as far.
 `:picker` opens the texture picker over the page: "Arched window (light)" is
 chosen, "Arched window (light, no copy)" is greyed out, and there is no
