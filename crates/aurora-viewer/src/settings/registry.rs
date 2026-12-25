@@ -567,6 +567,30 @@ mod tests {
         assert_eq!(s.to_saved().camera.fov, 1.0, "the file keeps the user's");
     }
 
+    /// The own view angle changed under the Director's lens (RLVa's last
+    /// limit lifted) is the one saved and gone back to, also with the photo
+    /// mode, whichever of the two opened first.
+    #[test]
+    fn an_own_view_angle_changed_under_the_director_is_kept() {
+        let (own, new, lens, photo) = (1.0, 1.2, 0.3, 0.5);
+        // (the photo mode's note, the angle the Director opened over)
+        for (photo_before, opened) in [(None, own), (Some(own), photo), (Some(lens), own)] {
+            let mut s = Settings {
+                photo_fov_before: photo_before,
+                director_fov_before: Some(own),
+                ..Settings::default()
+            };
+            s.camera.fov = lens;
+            *s.own_fov() = new;
+            assert_eq!(s.camera.fov, lens, "the lens stays");
+            assert_eq!(s.to_saved().camera.fov, new);
+            let back = s.end_director_fov(opened);
+            assert_eq!(back, if photo_before.is_some() { opened } else { new });
+            s.camera.fov = back;
+            assert_eq!(s.to_saved().camera.fov, new);
+        }
+    }
+
     #[test]
     fn rlva_locks_name_the_settings_they_hold() {
         let free = Locks::default();

@@ -8924,6 +8924,38 @@ mod event_queue_tests {
         );
     }
 
+    /// A day made for a region the agent has just left is not sent to the
+    /// one entered, also when the viewer has not heard of the crossing yet.
+    #[tokio::test]
+    async fn a_day_for_another_region_is_not_sent() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = "127.0.0.1:13001".parse().expect("simulator");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, "127.0.0.1:13002".parse().expect("neighbour"));
+        let here = session.handle_of(main);
+        let mut refusal = |region| {
+            session.on_command(NetCommand::Land(crate::land::LandCommand::EnvironmentApplyDay {
+                region,
+                local_id: -1,
+                track: None,
+                day: aurora_llsd::Llsd::Undef,
+                flags: 0,
+                day_length: 0,
+                day_offset: 0,
+            }));
+            received.try_iter().find_map(|(_, event)| match event {
+                NetEvent::Land(crate::land::LandEvent::Environment { result: Err(why), .. }) => Some(why),
+                _ => None,
+            })
+        };
+        let elsewhere = refusal(Some(here + 1)).expect("refused");
+        assert_eq!(elsewhere, aurora_i18n::tr!("ui-land-env-other-region"));
+        // (these go on to the capability, which this region does not have)
+        assert_ne!(refusal(Some(here)).expect("no capability"), elsewhere);
+        assert_ne!(refusal(None).expect("no capability"), elsewhere);
+    }
+
     #[tokio::test]
     async fn hypergrid_named_teleport_ignores_the_map_terminator() {
         let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));

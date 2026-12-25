@@ -479,6 +479,7 @@ impl App {
                     return;
                 };
                 LandCommand::EnvironmentApplyDay {
+                    region: self.world.main_region,
                     local_id: target.local_id(),
                     track: None,
                     day: day.to_llsd(),
@@ -523,6 +524,7 @@ impl App {
                 }
             }
             None => LandCommand::EnvironmentApplyDay {
+                region: self.world.main_region,
                 local_id: target.local_id(),
                 track: None,
                 day: doc.to_llsd(),
@@ -539,7 +541,7 @@ impl App {
     /// and offset.
     pub(super) fn day_editor_commit(&mut self) {
         let Some(doc) = self.day_editor.doc.clone() else { return };
-        let (context, timing) = (self.day_editor.context, self.day_editor.timing);
+        let (context, timing, region) = (self.day_editor.context, self.day_editor.timing, self.day_editor.parcel_region);
         // refused before the editor closes, so the edit is not lost; the
         // region was kept with the editor (About Land may be closed)
         if self.day_editor.land_elsewhere(self.world.main_region) {
@@ -565,6 +567,7 @@ impl App {
             return;
         }
         let cmd = LandCommand::EnvironmentApplyDay {
+            region,
             local_id: target.local_id(),
             track: None,
             flags: doc.flags(),

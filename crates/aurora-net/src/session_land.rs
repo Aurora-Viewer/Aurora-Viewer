@@ -479,7 +479,15 @@ impl Session<'_> {
                 let body = land::environment_apply_body(track.is_none(), asset, &name, flags, day_length, day_offset);
                 self.parcel_environment(local_id, track, EnvVerb::Put(body));
             }
+            LandCommand::EnvironmentApplyDay { region, local_id, .. }
+                if region.is_some_and(|region| self.main.is_none_or(|main| self.handle_of(main) != region)) =>
+            {
+                log::warn!("environment: the agent has left the region the day is for, not sent");
+                let result = Err(aurora_i18n::tr!("ui-land-env-other-region").to_owned());
+                emit(self.sh, NetEvent::Land(LandEvent::Environment { local_id, result }));
+            }
             LandCommand::EnvironmentApplyDay {
+                region: _,
                 local_id,
                 track,
                 day,

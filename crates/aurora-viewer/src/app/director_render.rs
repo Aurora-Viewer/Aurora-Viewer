@@ -72,6 +72,9 @@ pub(super) struct Films {
     to_mux: Option<SoundToMux>,
     /// The thread that puts the picture and its sound in one file.
     muxing: Option<Receiver<film_sound::Muxed>>,
+    /// The threads deleting the sound of films that could not be written,
+    /// once its writer has ended.
+    discarding: Vec<std::thread::JoinHandle<()>>,
     cards: Vec<Card>,
 }
 
@@ -114,6 +117,11 @@ impl App {
     /// A film's files are being finished (the render's, the sound added).
     pub(super) fn director_films_finishing(&self) -> bool {
         self.director.films.finishing.is_some() || self.director.films.muxing.is_some() || self.director.films.to_mux.is_some()
+    }
+
+    /// The sound of a film that could not be written is still being deleted.
+    pub(super) fn director_sound_discarding(&self) -> bool {
+        self.director.films.discarding.iter().any(|thread| !thread.is_finished())
     }
 
     /// At the start of a frame, during a render: the world's instant for it
@@ -383,11 +391,13 @@ impl App {
             }
             Err(why) => {
                 // (the sound of a film that could not be written goes too)
-                std::thread::spawn(move || {
+                let discarding = &mut self.director.films.discarding;
+                discarding.retain(|thread| !thread.is_finished());
+                discarding.push(std::thread::spawn(move || {
                     if let Ok((path, _)) = sound.sound.join() {
                         let _ = std::fs::remove_file(path);
                     }
-                });
+                }));
                 self.director.film = Some(Err(why));
             }
         }
