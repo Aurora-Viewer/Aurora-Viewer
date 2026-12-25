@@ -4459,21 +4459,76 @@ ui-options-toast-friends-seconds-hint = اضبط مدة ظهور الإشعار�
 ui-options-toast-friends-seconds-aurora = للإشعارات المنبثقة بالنمط التقليدي (التفضيلات › Aurora › الإخطارات): يحتفظ مركز إشعارات Aurora بتوقيته الخاص.
 ui-options-toast-gap = المسافة بين الإشعارات المنبثقة
 ui-options-toast-gap-hint = المسافة بين الإشعارات المنبثقة وبطاقات الإشعارات المتراكمة.
-ui-options-friend-request-prompt = عروض الصداقة في منتصف الشاشة
-ui-options-friend-request-prompt-hint = إظهار بطاقة كبيرة بصورة المقيم بدلًا من إشعار منبثق؛ وزر «لاحقًا» يترك العرض تحت الجرس.
-ui-friend-prompt-wants = يريد أن يكون صديقك
-ui-friend-prompt-note = ستكونون قادرين على رؤية حالة كل منكم على الإنترنت
 ui-friend-prompt-later = لاحقا
-ui-friend-prompt-later-hint = إبقاء العرض تحت الجرس والرد عليه لاحقًا.
-ui-friend-prompt-more =
-    { $count ->
-        [zero] لا توجد عروض صداقة أخرى في الانتظار
-        [one] عرض صداقة آخر في الانتظار
-        [two] عرضا صداقة آخران في الانتظار
-        [few] { $count } عروض صداقة أخرى في الانتظار
-        [many] { $count } عرض صداقة آخر في الانتظار
-       *[other] { $count } عرض صداقة آخر في الانتظار
+ui-moment-later-hint = يمكنك الرد لاحقًا، من تحت الجرس أو من محادثتك مع المرسل.
+ui-gift-moment-from = هدية من { $name }
+ui-gift-moment-from-several = { $count ->
+    [zero] { $count } هدية من { $name }
+    [one] هدية واحدة من { $name }
+    [two] هديتان من { $name }
+    [few] { $count } هدايا من { $name }
+    [many] { $count } هديةً من { $name }
+   *[other] { $count } هدية من { $name }
     }
+ui-gift-moment-accept-all = قبول الكل ({ $count })
+ui-gift-moment-made-by = من صنع
+ui-gift-moment-you-can = يمكنك
+ui-gift-moment-kept = في مخزونك
+ui-gift-moment-kept-more = { $count ->
+    [zero] { $name } و{ $count } عنصر آخر
+    [one] { $name } وعنصر آخر
+    [two] { $name } وعنصران آخران
+    [few] { $name } و{ $count } عناصر أخرى
+    [many] { $name } و{ $count } عنصرًا آخر
+   *[other] { $name } و{ $count } عنصر آخر
+    }
+ui-gift-moment-open-inventory = فتح المخزون
+ui-gift-moment-decline = هل تريد رفض هذه الهدية؟
+ui-teleport-moment-decline = هل تريد رفض عرض الانتقال الفوري هذا؟
+ui-options-prompts = الإشعارات الغامرة
+ui-options-prompts-gifts = الهدايا
+ui-options-prompts-gifts-hint = تظهر الهدايا من المقيمين الآخرين في منتصف الشاشة بدلًا من إشعار منبثق.
+ui-options-prompts-colors = مطابقة ألوان العنصر
+ui-options-prompts-colors-hint = يستخدم التأثير ألوان صورة العنصر.
+ui-options-prompts-teleports = عروض الانتقال الفوري
+ui-options-prompts-teleports-hint = تظهر عروض الانتقال الفوري في منتصف الشاشة، مع صورة للمكان، بدلًا من إشعار منبثق.
+ui-options-prompts-requests = طلبات الانتقال الفوري
+ui-options-prompts-requests-hint = تظهر طلبات الانضمام إليك في منتصف الشاشة بدلًا من إشعار منبثق.
+ui-options-prompts-friends = طلبات الصداقة
+ui-options-prompts-friends-hint = تظهر طلبات الصداقة من أي شخص في منتصف الشاشة بدلًا من إشعار منبثق.
+ui-options-prompts-from = إظهارها من
+ui-options-prompts-from-hint = تظهر الهدايا وعروض الانتقال الفوري وطلبات الانتقال الفوري من أي شخص آخر كإشعارات منبثقة.
+ui-options-prompts-sent = إظهار التأثير عند الإرسال
+ui-options-prompts-sent-hint = عند إرسالك هدية أو عرض انتقال فوري أو طلب صداقة، ينتقل ضوء من الأفاتار الخاص بك إلى المستلم، ثم يعود عند قبوله. لا يراه أحد غيرك.
+ui-options-prompts-light = إضاءة المجسمات القريبة
+ui-options-prompts-light-hint = يضيء التأثير أيضًا الأفاتارات والمجسمات المحيطة به. لا يراه أحد غيرك. يتطلب تفعيل الأضواء المحلية.
+ui-teleport-moment-invites = يدعوك { $name } إلى
+ui-teleport-moment-wants = يريد الانضمام إليك
+ui-teleport-moment-invite = دعوة
+ui-teleport-moment-coming = قادم إلى
+ui-teleport-moment-here = الموجودون هنا الآن
+ui-teleport-moment-place = موقع المقيم
+ui-teleport-moment-region = المنطقة
+ui-teleport-moment-there = الموجودون هناك الآن
+ui-teleport-moment-people = { $count ->
+    [zero] { $count } شخص
+    [one] شخص واحد
+    [two] شخصان
+    [few] { $count } أشخاص
+    [many] { $count } شخصًا
+   *[other] { $count } شخص
+}
+ui-teleport-moment-welcome = مرحبًا بك في
+ui-teleport-moment-near = { $name } على بعد { $distance } m
+ui-friend-moment-wants = يريد أن يكون صديقك
+ui-friend-moment-friends = قامت الآن صداقة بينك وبين
+ui-friend-moment-note = سيرى كل منكما متى يكون الآخر متصلًا
+ui-friend-moment-decline = هل تريد رفض طلب الصداقة هذا؟
+ui-friend-moment-joined = تاريخ الانضمام
+ui-friend-moment-joined-date = { $month } { $year }
+ui-friend-moment-now = الآن
+ui-friend-moment-away = على بعد { $distance } m
+ui-friend-moment-elsewhere = ليس بالقرب منك
 ui-options-region-message-prompt = رسائل المنطقة في منتصف الشاشة
 ui-options-region-message-prompt-hint = إظهار بطاقة تغلقها بـ OK بدلًا من إشعار منبثق؛ وتظل الرسالة تُكتب في الدردشة القريبة.
 ui-region-message-prompt-sent = أرسل رسالة إلى المنطقة
@@ -4637,6 +4692,8 @@ dev-toolbox-group-rendering-hint = يُرسم فوق المشهد
 dev-toolbox-group-objects = المجسمات والأفاتار
 dev-toolbox-group-objects-hint = إجراءات على الهدف
 dev-toolbox-group-network = الشبكة والأداء
+dev-toolbox-group-prompts = الإشعارات الغامرة
+dev-toolbox-group-prompts-hint = معاينات، لا يُرسل شيء
 dev-toolbox-j1 = بيانات التصحيح إلى السجل
 dev-toolbox-j2 = بيانات التصحيح إلى الحافظة
 dev-toolbox-j3 = نسخ التحذيرات
@@ -4685,6 +4742,13 @@ dev-toolbox-p6 = قياس الأداء في السجل
 dev-toolbox-m1 = تصحيح الوسائط
 dev-toolbox-t1 = الاختبار الذاتي RLVa
 dev-toolbox-t2 = إعادة تحميل برامج التظليل
+dev-toolbox-v1 = هدية
+dev-toolbox-v2 = ثلاث هدايا
+dev-toolbox-v3 = عرض انتقال فوري
+dev-toolbox-v4 = طلب انتقال فوري
+dev-toolbox-v5 = طلب صداقة
+dev-toolbox-v6 = ضوء هدية مرسلة
+dev-toolbox-preview-nobody = لا يوجد أحد في مجال الرؤية لاستقبال الضوء.
 dev-toolbox-shader-reload-started = جارٍ إعادة تحميل برامج التظليل من نسخة الشفرة المصدرية…
 dev-toolbox-shader-reload-done = أُعيد تحميل برامج التظليل خلال { $ms } مللي ثانية. الملفات المتغيّرة: { $files }
 dev-toolbox-shader-reload-failed = تعذّرت إعادة تحميل برامج التظليل. سيستمر استخدام البرامج الحالية. السبب: { $error }
@@ -7692,7 +7756,7 @@ camera-preset-lens-tip = الطول البؤري، الفتحة والتركيز
 camera-preset-looks = المرشحات
 camera-preset-looks-tip = مرشحات الصورة وإعداداتها
 camera-preset-light = الإضاءة
-camera-preset-light-tip = البيئة التي اخترتها (السماء، الماء، دورة النهار، الإضاءة الشخصية) ووقت النهار
+camera-preset-light-kept-tip = البيئة التي اخترتها (السماء، الماء، دورة النهار، الإضاءة الشخصية)، ووقت النهار، وأضواء الاستوديو الخاصة بوضع التصوير إن وضعت أيًا منها.
 camera-preset-save = حفظ الإعداد المسبق
 camera-preset-replace = استبدال الإعداد المسبق
 camera-preset-delete = حذف الإعداد المسبق
@@ -8991,6 +9055,9 @@ demo-toast-are-you-there = هل أنت هناك؟ تعال وانظر إلى ا�
 demo-toast-group-message = الاجتماع يبدأ بعد عشر دقائق على المسرح
 demo-toast-emote = يلوّح من عند النافورة 👋
 demo-toast-group-emote = يقوم بإعداد المسرح
+demo-gift-cardigan = كارديغان Thornknit
+demo-gift-rings = خواتم الختم
+demo-gift-shorts = سروال Briar القصير
 demo-friend-prompt-message = مرحباً، لقد التقينا في حفلة البحيرة الليلة الماضية هل تريد البقاء على اتصال؟
 demo-region-message-restart = ستُعاد تشغيل المنطقة بعد 10 دقائق للصيانة. ابحث عن مكان آمن أو انتقل فوريًا إلى البحيرة؛ سنعود قريبًا. شكرًا على صبرك!
 demo-region-message-event = حفل الرقص يبدأ في الميدان بعد 5 دقائق
@@ -9301,6 +9368,36 @@ photo-light-sun-azimuth-reset = العودة إلى سمت الشمس في بي�
 photo-light-sun-elevation-reset = عودة إلى ارتفاع الشمس في محيطك
 photo-light-keep = الإبقاء على هذه الإضاءة
 photo-light-keep-tip = الاحتفاظ بوقت اليوم والسماء والماء ودورة اليوم والشمس الخاصة بالصورة كبيئتك الخاصة بعد إغلاق هذه النافذة.
+photo-placed-title = أضواء الاستوديو
+photo-placed-none = أضواء خاصة بك، من أجل الصورة. لا يراها أحد غيرك، ولا يُظهر أي شيء في العالم.
+photo-placed-count = { $count } من { $most }
+photo-placed-add = إضافة ضوء
+photo-placed-add-tip = إضافة ضوء عند الكاميرا، على بعد 5 m من هدف التصوير على الأكثر. يُوجَّه نحو الهدف الذي تركز عليه الكاميرا، أو نحو الأفاتار الخاص بك إن لم يوجد هدف.
+photo-placed-full = أربعة أضواء على الأكثر. أزل واحدًا لإضافة آخر.
+photo-placed-number = الضوء { $number }
+photo-placed-on = مفعّل
+photo-placed-type = النوع
+photo-placed-bulb = مصباح
+photo-placed-bulb-tip = يضيء في كل الاتجاهات وعبر الجدران، دون ظل ما لم تكن المصابيح تعمل بتتبع الأشعة.
+photo-placed-spot = ضوء موجّه
+photo-placed-spot-tip = حزمة ضوء دائرية تلقي ظلالًا. الخيار الأفضل في الأماكن الداخلية.
+photo-placed-no-shadows = لا ظل: جودة ظلال الصورة متوقفة.
+photo-placed-brightness = السطوع
+photo-placed-color = اللون
+photo-placed-warmth = من الدافئ إلى البارد: { $kelvin } K
+photo-placed-color-tip = اختيار أي لون
+photo-placed-reach = المدى
+photo-placed-beam = عرض الحزمة
+photo-placed-tilt = الزاوية، أعلى/أسفل
+photo-placed-turn = الزاوية، يسار/يمين
+photo-placed-around = الدوران حول الهدف
+photo-placed-height = الارتفاع
+photo-placed-distance = المسافة
+photo-placed-to-camera = نقل إلى الكاميرا
+photo-placed-to-camera-tip = نقل الضوء إلى الكاميرا، على بعد 5 m من هدف التصوير على الأكثر، موجَّهًا نحو الهدف الذي تركز عليه الكاميرا، أو نحو الأفاتار الخاص بك إن لم يوجد هدف.
+photo-placed-aim = توجيه نحو الهدف
+photo-placed-aim-tip = توجيه الضوء مباشرة نحو الهدف الذي تركز عليه الكاميرا، أو نحو الأفاتار الخاص بك إن لم يوجد هدف. يبقى الضوء في مكانه، وتعود زواياه إلى 0.
+photo-placed-remove = إزالة هذا الضوء
 photo-dof-enable = عمق المجال
 photo-dof-enable-hint = أثناء فتح هذه النافذة؛ وتحتفظ التفضيلات › الرسومات بإعدادها الخاص.
 photo-dof-aperture = فتحة العدسة
