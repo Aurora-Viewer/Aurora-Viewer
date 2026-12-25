@@ -436,6 +436,7 @@ impl App {
             sel.env = EnvState::Loading;
         }
         self.env_applying = Some(Applying { target, sender });
+        self.day_sent = None;
         self.send(NetCommand::Land(cmd));
     }
 
@@ -538,7 +539,8 @@ impl App {
 
     /// doApplyCommit then onEditCommitted: the editor closes and the edit
     /// slot goes; a changed day is applied with the environment's day length
-    /// and offset.
+    /// and offset. Better than the reference, where a refused day is lost
+    /// with the window: it is kept until the answer (`env_apply_answers`).
     pub(super) fn day_editor_commit(&mut self) {
         let Some(doc) = self.day_editor.doc.clone() else { return };
         let (context, timing, region) = (self.day_editor.context, self.day_editor.timing, self.day_editor.parcel_region);
@@ -554,7 +556,7 @@ impl App {
         }
         let day = doc.to_llsd();
         let changed = self.day_editor.committed.as_ref() != Some(&day);
-        self.day_editor.close();
+        let sent = std::mem::take(&mut self.day_editor);
         self.day_fetch = None;
         self.world.eep.clear_edit();
         let target = match context {
@@ -576,6 +578,7 @@ impl App {
             day_offset: timing.1,
         };
         self.send_env_apply(target, cmd, Sender::Commit);
+        self.day_sent = Some(Box::new(sent));
     }
 
     /// The answers of the frame to an update an editor sent: "applied", or
@@ -586,6 +589,7 @@ impl App {
                 continue;
             };
             self.env_applying = None;
+            let sent = self.day_sent.take();
             let title = match applying.sender {
                 Sender::Fixed => self.fixed_title(),
                 _ => aurora_i18n::tr!("ui-day-editor-title"),
@@ -613,6 +617,13 @@ impl App {
             match applying.sender {
                 Sender::Fixed if self.env_editor.open => self.env_editor.message = Some(message),
                 Sender::Day if self.day_editor.open => self.day_editor.message = Some(message),
+                Sender::Commit if result.is_err() && !self.rlva_environment_windows_locked() => {
+                    if let Some(sent) = sent
+                        && self.day_editor.refused(*sent, message)
+                    {
+                        self.show_day_edit();
+                    }
+                }
                 _ => {}
             }
         }

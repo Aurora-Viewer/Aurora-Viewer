@@ -265,6 +265,20 @@ impl DayEditorUi {
         *self = DayEditorUi::default();
     }
 
+    /// The day of the commit that closed the editor was refused: the editor
+    /// is there again as it was `sent`, with why. False, the edit let go,
+    /// when another day has been opened meanwhile.
+    pub fn refused(&mut self, sent: DayEditorUi, message: (String, bool)) -> bool {
+        if self.open {
+            return false;
+        }
+        *self = sent;
+        self.message = Some(message);
+        // (what a save answered while it was closed is not known here)
+        self.saving = None;
+        true
+    }
+
     /// A parcel or region context whose region is not the agent's (left by a
     /// crossing or a teleport, About Land closed or not): its commit would
     /// change the parcel of that local id, or the whole environment, of the
@@ -1194,5 +1208,33 @@ mod parcel_region_tests {
         }
         editor.context = DayContext::Inventory;
         assert!(!editor.land_elsewhere(Some(8)));
+    }
+
+    /// A refused commit opens the editor again with its day, unless another
+    /// one was opened meanwhile.
+    #[test]
+    fn a_refused_day_comes_back_with_its_edit() {
+        let why = || ("Not applied".to_owned(), true);
+        let sent = || DayEditorUi {
+            open: true,
+            dirty: true,
+            context: DayContext::Parcel(4),
+            parcel_region: Some(7),
+            saving: Some(Uuid::from_u128(9)),
+            ..Default::default()
+        };
+        let mut editor = DayEditorUi::default();
+        assert!(editor.refused(sent(), why()));
+        assert!(editor.open && editor.dirty && editor.context == DayContext::Parcel(4));
+        assert_eq!((editor.parcel_region, editor.saving), (Some(7), None));
+        assert_eq!(editor.message, Some(why()));
+
+        let mut editor = DayEditorUi {
+            open: true,
+            context: DayContext::Region,
+            ..Default::default()
+        };
+        assert!(!editor.refused(sent(), why()));
+        assert!(editor.context == DayContext::Region && !editor.dirty);
     }
 }
