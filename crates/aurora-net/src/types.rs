@@ -54,6 +54,7 @@
 //   llmessage/mean_collision_data.h, llmath/xform.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Hecklezz (FS:TJ, STUN servers of an OpenSim region)
 //   [Firestorm] newview/fsfloateravataralign.cpp,
 //   newview/fsfloateravataralign.h
 //     Copyright (C) 2026, Ayane Lyla
@@ -503,6 +504,27 @@ pub struct OpenSimExtras {
     /// region (None: the usual 0.01 and 64 m).
     pub min_prim_scale: Option<f32>,
     pub max_prim_scale: Option<f32>,
+    /// The STUN servers of the region's voice ("stun-servers", beside
+    /// "OpenSimExtras" and not in it).
+    pub stun_servers: Vec<String>,
+}
+
+/// The most STUN servers taken from a region: each one is asked at every
+/// voice connection.
+const MAX_STUN_SERVERS: usize = 8;
+
+/// SimulatorFeatures' "stun-servers", split at the commas
+/// (LLViewerRegion::setSimulatorFeatures, Firestorm,
+/// indra/newview/llviewerregion.cpp, originally LGPL 2.1). What is not a
+/// STUN address is left out: it would fail the whole connection.
+pub fn stun_servers(list: &aurora_llsd::Llsd) -> Vec<String> {
+    list.to_string_value()
+        .split(',')
+        .map(str::trim)
+        .filter(|url| url.strip_prefix("stun:").is_some_and(|host| !host.is_empty()))
+        .take(MAX_STUN_SERVERS)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The largest chat range or prim size a region may give: the Legacy
@@ -547,6 +569,7 @@ impl OpenSimExtras {
             shout_range: figure("shout-range"),
             min_prim_scale: figure("MinPrimScale"),
             max_prim_scale: figure("MaxPrimScale"),
+            stun_servers: Vec::new(),
         }
     }
 }
@@ -2921,7 +2944,7 @@ impl NetEvent {
 
 #[cfg(test)]
 mod opensim_extras_tests {
-    use super::{MAX_REGION_FIGURE, OpenSimExtras};
+    use super::{MAX_REGION_FIGURE, MAX_STUN_SERVERS, OpenSimExtras, stun_servers};
     use aurora_llsd::Llsd;
 
     #[test]
@@ -2992,6 +3015,14 @@ mod opensim_extras_tests {
         // a huge but finite figure is capped, so a ring or a size stays drawable
         let huge = Llsd::Map([("say-range".to_owned(), Llsd::Real(1e38))].into_iter().collect());
         assert_eq!(OpenSimExtras::from_llsd(&huge).say_range, Some(MAX_REGION_FIGURE));
+        // the voice's STUN servers: stun: addresses alone, a few of them
+        let list = |text: &str| stun_servers(&Llsd::String(text.into()));
+        assert_eq!(
+            list("stun:one.example:3478, stun:two.example,,stun:,http://no.example"),
+            ["stun:one.example:3478", "stun:two.example"]
+        );
+        assert!(list("").is_empty() && stun_servers(&Llsd::Undef).is_empty());
+        assert_eq!(list(&"stun:a.example,".repeat(50)).len(), MAX_STUN_SERVERS);
         // Second Life: no OpenSimExtras at all
         assert_eq!(OpenSimExtras::from_llsd(&Llsd::Undef), OpenSimExtras::default());
     }

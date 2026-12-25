@@ -9549,8 +9549,9 @@ impl App {
         let cam_rot = crate::voice::listener_rotation(self.camera.view());
         let grid = match self.settings.grid {
             crate::settings::GridChoice::SecondLifeBeta => "aditi",
-            _ => "agni",
+            _ => crate::grids::typed_second_life(&self.settings).unwrap_or("agni"),
         };
+        let second_life = crate::login_accounts::second_life(&self.settings.grid, &self.settings.custom_login_uri);
         let transmit = self.talking();
         let regions: Vec<_> = self
             .world
@@ -9572,6 +9573,7 @@ impl App {
             http: &self.voice_http,
             agent_id: self.world.agent_id,
             grid,
+            stun_servers: (!second_life).then(|| main.map_or(&[][..], |r| &r.opensim.stun_servers)),
             region: self.world.main_region,
             region_flags: main.and_then(|r| r.info.as_ref()).map(|i| i.region_flags),
             caps: main.map(|r| &*r.caps),

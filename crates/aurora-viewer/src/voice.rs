@@ -9,6 +9,7 @@
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, only the agent's region)
+//     with changes by Hecklezz (FS:TJ, STUN servers of an OpenSim region)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -63,6 +64,10 @@ pub struct VoiceInputs<'a> {
     pub agent_id: Uuid,
     /// Grid id for the STUN servers ("agni" / "aditi").
     pub grid: &'a str,
+    /// The only STUN servers of another grid, those its region names, none
+    /// when it names none; None on Second Life, whose own are asked
+    /// (getConnectionOptions, Firestorm, indra/newview/llvoicewebrtc.cpp).
+    pub stun_servers: Option<&'a [String]>,
     pub region: Option<u64>,
     /// Current region permissions, unknown until its handshake arrives.
     pub region_flags: Option<u32>,
@@ -267,7 +272,7 @@ impl Voice {
                 // the neighbour's region-wide channel: no parcel id
                 channel: ChannelKind::Local { parcel_local_id: None },
                 grid: v.grid.to_owned(),
-                stun_servers: None,
+                stun_servers: v.stun_servers.map(<[String]>::to_vec),
             };
             let session = VoiceSession::connect(v.http.clone(), params, engine.voice_sink());
             session.set_primary(false);
@@ -499,7 +504,7 @@ impl Voice {
                             voice_server_type: v.voice_server.to_owned(),
                             channel,
                             grid: v.grid.to_owned(),
-                            stun_servers: None,
+                            stun_servers: v.stun_servers.map(<[String]>::to_vec),
                         };
                         let s = VoiceSession::connect(v.http.clone(), params, engine.voice_sink());
                         s.set_mic(self.mic.clone());
@@ -1016,6 +1021,7 @@ mod tests {
             http,
             agent_id: Uuid::from_u128(1),
             grid: "test",
+            stun_servers: Some(&[]),
             region: Some(7),
             region_flags: Some(aurora_net::region_flags::ALLOW_VOICE),
             caps: None,
