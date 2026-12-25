@@ -2828,6 +2828,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_BUILD_HANDLES=<percent>` | Size of the edit handles |
 | `AURORA_DEMO_BUILD_EDGE=<edge>` | Move to the edge, hold then release |
 | `AURORA_DEMO_BUILD_ECHO=<ms>` | The demo answers transform edits a round trip late |
+| `AURORA_DEMO_MATERIAL_DELAY=<seconds>` | With `AURORA_DEMO_BUILD_TAB=texture:bp-loading`, when the region gives the edited object's Blinn-Phong material (15 by default) |
 | `AURORA_DEMO_BUILD_TAB=<tab>` | Tab of the build window; `features:light-picker` opens the projector texture picker |
 | `AURORA_DEMO_BUILD_SIZE=<width>,<height>` | Initial dimensions of the construction window |
 | `AURORA_DEMO_BUILD_STYLE=aurora\|legacy` | Construction window presentation for this demo run |
@@ -2980,6 +2981,14 @@ channel, "Light wood" has none. The demo stores the Blinn-Phong materials it is
 sent, as a region does, so a face is drawn with the mode the tab shows. With
 `AURORA_DEMO_BUILD=move,object:118`: Normal, one step of Scale, then Diffuse,
 "Automatic: mask", OK. Alpha mode reads Alpha blending and the holes show.
+`texture:bp-loading` is the Blinn-Phong tab of an object whose material the
+region gives late, `AURORA_DEMO_MATERIAL_DELAY=<seconds>` (15 by default) after
+the window opens. With `AURORA_DEMO_BUILD=move,object:118`, in both styles
+(`AURORA_DEMO_BUILD_STYLE`): until then the Blinn-Phong settings are greyed and
+the window says that the material is loading; Color, Glow, Full bright and the
+texture's own Mapping stay usable. Then the bumps and the tiles of the specular
+map show, and one step of Scale keeps them: Normal still has its map with a
+scale of 2, Specular its map with a glossiness of 220.
 On General, click the object in the world, then the blank stretch in the
 label column to the left of the Name field: the whole name is selected and
 the next letters replace it. Click into Description, click the world, then
@@ -4249,7 +4258,7 @@ The demo also answers the build tools' Undo and Redo (Ctrl+Z, Ctrl+Y) like a
 simulator: each object keeps its placements before each edit, the updates of
 one drag (closer than 0.4 s) making one step.
 
-**`AURORA_DEMO_BUILD_TAB=general|rights|object|transform|shape|features|texture[:pbr|bp|bp-normal|bp-specular|media]|contents`**
+**`AURORA_DEMO_BUILD_TAB=general|rights|object|transform|shape|features|texture[:pbr|bp|bp-normal|bp-specular|bp-loading|media]|contents`**
 
 With `AURORA_DEMO_BUILD=move,object:mirror` and the Features tab, the
 plaza's existing mirror probe is selected. Check its four Probe update
