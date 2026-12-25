@@ -198,8 +198,7 @@ fn list_filter(st: &InventoryUi) -> egui::EventFilter {
 /// on the key (`select_keys::handle`, #7272). An open menu and a pending cut
 /// have their own Esc.
 pub(super) fn keep_escape(ui: &egui::Ui, st: &mut InventoryUi) {
-    st.takes_escape =
-        list_has_focus(ui, st) && st.rename.is_none() && !(st.cut || st.cut_cancelled) && (!st.selection.is_empty() || st.focus.is_some());
+    st.takes_escape = list_has_focus(ui, st) && st.rename.is_none() && select_keys::escape_deselects(st);
     if st.takes_escape {
         ui.memory_mut(|m| m.set_focus_lock_filter(focus_id(st), list_filter(st)));
     }
@@ -1620,7 +1619,18 @@ mod tests {
     /// the key.
     #[test]
     fn escape_selects_nothing_in_every_layout_and_lets_go_of_the_keyboard() {
-        for (classic, width) in [(true, 680.0), (false, 440.0), (false, 800.0), (false, 1180.0)] {
+        // `unselected`: Ctrl+click took the only selected row off, which
+        // stays the current one
+        for (classic, width, unselected) in [
+            (true, 680.0, false),
+            (true, 680.0, true),
+            (false, 440.0, false),
+            (false, 440.0, true),
+            (false, 800.0, false),
+            (false, 1180.0, false),
+            (false, 1180.0, true),
+        ] {
+            let case = format!("classic {classic}, width {width}, unselected {unselected}");
             let mut h = Harness::new();
             h.classic = classic;
             super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(width, 950.0));
@@ -1629,23 +1639,27 @@ mod tests {
                 h.frame(Vec::new());
             }
             h.select(id(8100), false);
+            if unselected {
+                h.select(id(8100), true);
+            }
             h.frame(Vec::new());
-            assert_eq!(h.st.selected, Some(id(8100)), "{classic}, {width}");
-            assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.st))), "{classic}, {width}");
+            assert_eq!(h.st.selected, Some(id(8100)), "{case}");
+            assert_eq!(h.st.selection.is_empty(), unselected, "{case}");
+            assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.st))), "{case}");
             h.frame(vec![rename_key(egui::Key::Escape)]);
-            assert_eq!(h.st.selected, None, "{classic}, {width}");
-            assert!(h.st.selection.is_empty(), "{classic}, {width}");
-            let inv = &h.world.inventory;
-            assert_eq!(
-                h.st.new_folder_target(inv, inv.root, Some(crate::ui::inventory::aurora::Layout::Compact)),
-                (inv.root, true),
-                "New folder goes to the top level: {classic}, {width}"
-            );
+            assert_eq!(h.st.selected, None, "{case}");
+            assert!(h.st.selection.is_empty(), "{case}");
+            // the wide layouts create in the folder shown, whatever is selected
+            if classic || width < 500.0 {
+                let inv = &h.world.inventory;
+                assert_eq!(
+                    h.st.new_folder_target(inv, inv.root, Some(crate::ui::inventory::aurora::Layout::Compact)),
+                    (inv.root, true),
+                    "New folder goes to the top level: {case}"
+                );
+            }
             h.frame(Vec::new());
-            assert!(
-                h.ctx.memory(|m| m.focused().is_none()),
-                "one Esc gives the keyboard back: {classic}, {width}"
-            );
+            assert!(h.ctx.memory(|m| m.focused().is_none()), "one Esc gives the keyboard back: {case}");
         }
     }
 
@@ -1707,7 +1721,7 @@ mod tests {
             selection: HashSet::from([id(5)]),
             ..Default::default()
         };
-        let mut frame = |st: &mut InventoryUi, events| {
+        let frame = |st: &mut InventoryUi, events| {
             crate::ui::login::test_output(ctx.run_ui(
                 egui::RawInput {
                     events,
