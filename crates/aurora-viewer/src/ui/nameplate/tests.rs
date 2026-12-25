@@ -1447,6 +1447,29 @@ fn a_friend_s_plate_takes_the_friends_color_unless_a_set_colors_it() {
 }
 
 #[test]
+fn a_dark_mark_is_made_readable_on_the_plain_plate() {
+    let ctx = egui::Context::default();
+    let p = Theme::default().palette();
+    let icons = crate::ui::icons::Icons::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let painter = ui.ctx().layer_painter(egui::LayerId::background());
+        let env = paint::Env::new(&painter, &p, &icons, 0.0);
+        // the menu's blue and red
+        for mark in [Color32::from_rgb(0, 0, 255), Color32::from_rgb(186, 0, 31)] {
+            let marked = Content {
+                avatar_mark: Some(mark),
+                ..content()
+            };
+            let drawn = paint::readable_display_name(&env, &marked, mark);
+            assert!(paint::contrast(drawn, env.tint) >= 4.5);
+            // without a mark the plain plate keeps the color it was given
+            assert_eq!(paint::readable_display_name(&env, &content(), mark), mark);
+        }
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
 fn the_distance_is_never_on_our_own_plate_and_is_rounded_to_its_figure() {
     assert_eq!(Distance::of(12.0, true, true, true), None, "our own");
     assert_eq!(Distance::of(12.0, false, false, false), None, "both options off");

@@ -381,6 +381,7 @@ pub fn preview(ui: &mut egui::Ui, p: &Palette, appearance: std::sync::Arc<crate:
         too_complex: false,
         render_never: false,
         blocked: false,
+        avatar_mark: None,
         mark: None,
         distance: None,
     };

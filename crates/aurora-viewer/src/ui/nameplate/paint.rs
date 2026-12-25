@@ -257,9 +257,8 @@ pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
     // FSTagShowDistanceColors: unless a contact set or the relation colors
     // the name (the Legacy Viewer's special_color_override)
     let band = c.distance.map(|d| crate::ui::colors::range_color(p, Some(d.meters)));
-    let color = name_color(p, &colors, c, band);
+    let color = readable_display_name(env, c, name_color(p, &colors, c, band));
     let readable = |color: Color32| surface_tint(env, c).map(|bg| readable_name(color, bg, p.ink)).unwrap_or(color);
-    let color = readable(color);
     let mut format = match level {
         // the far pill's name is a regular weight
         Level::Far => TextFormat::simple(FontId::proportional(m.name_pt), color),
@@ -320,12 +319,21 @@ pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
     }
 }
 
+/// The display name's `color` moved until it reads on the plate: on a
+/// tinted surface, and a mark's color on the plain one too (the menu's blue
+/// and red are too dark for it).
+pub(super) fn readable_display_name(env: &Env<'_>, c: &Content, color: Color32) -> Color32 {
+    surface_tint(env, c)
+        .or_else(|| c.avatar_mark.map(|_| env.tint))
+        .map_or(color, |background| readable_name(color, background, env.p.ink))
+}
+
 fn luminance(c: Color32) -> f32 {
     let v = egui::Rgba::from(c).to_array();
     0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
 }
 
-fn contrast(a: Color32, b: Color32) -> f32 {
+pub(super) fn contrast(a: Color32, b: Color32) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
