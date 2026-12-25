@@ -274,8 +274,12 @@ impl World {
             Rating::Allowed,
         );
         self.add_card(im, ChatKind::Invite(invite), with_message(&title));
-        // the service keeps the offer: its copy pairs with the card (#4891)
-        self.direct_offer_received(im, ChatKind::Invite(invite));
+        // the service keeps the offer: its copy pairs with the card (#4891),
+        // a kept one on the clock it was first received on
+        match &again {
+            Some(k) => self.direct_kept_offer_received(im, ChatKind::Invite(invite), k.received),
+            None => self.direct_offer_received(im, ChatKind::Invite(invite)),
+        }
         let entry = self.notifications.push(
             Kind::Friendship,
             title,

@@ -1227,6 +1227,41 @@ fn a_kept_offline_friendship_offer_still_pairs_with_its_service_row() {
     clean(&w, &root);
 }
 
+/// A friendship offer received online, kept and shown again at the next
+/// login, pairs with its service row recorded a few seconds after it came:
+/// it keeps its receipt time and the receipt clock's margin, not the exact
+/// match of a send time.
+#[test]
+fn a_kept_online_friendship_offer_pairs_with_a_row_recorded_after_it() {
+    let root = temp();
+    let received = grid_now() - 3600;
+    archive(
+        &root,
+        &[
+            row(1, "from the service"),
+            row_at(u64::from(received) + 3, "be my friend", d::FRIENDSHIP_OFFERED),
+        ],
+    );
+    let mut w = world(&root);
+    w.mutes.reset(ME);
+    w.mutes.on_server(aurora_net::MuteListSource::ServerEmpty, None);
+    w.friend_offers.carried = vec![crate::world::friend_offers::Kept {
+        from: JANE,
+        name: "Jane Doe".into(),
+        message: "be my friend".into(),
+        tx: Uuid::from_u128(0x7E58),
+        sent: received - 1,
+        raw: None,
+        received,
+    }];
+    w.record_notification_history();
+    settle(&mut w);
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::Invite(_))), "{live:?}");
+    clean(&w, &root);
+}
+
 #[test]
 fn our_teleport_offer_and_its_service_row_show_once() {
     let root = temp();

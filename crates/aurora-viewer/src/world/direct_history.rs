@@ -1212,6 +1212,18 @@ impl World {
     /// has nothing to pair with: its row then shows as a history line,
     /// worded as an offer (`chat_service::offers`).
     pub(super) fn direct_offer_received(&mut self, im: &aurora_net::InstantMessage, card: ChatKind) {
+        self.direct_offer_received_at(im, card, None);
+    }
+
+    /// A friendship offer kept from the last session, shown again as an
+    /// offline message: one received online then keeps its receipt time
+    /// `received` and the receipt clock's margin, so that its service row,
+    /// recorded a few seconds after it, still pairs with the card.
+    pub(super) fn direct_kept_offer_received(&mut self, im: &aurora_net::InstantMessage, card: ChatKind, received: u32) {
+        self.direct_offer_received_at(im, card, (received != 0).then_some(received));
+    }
+
+    fn direct_offer_received_at(&mut self, im: &aurora_net::InstantMessage, card: ChatKind, received: Option<u32>) {
         let from = im.from_agent_id;
         if !self.is_direct(&from) {
             return;
@@ -1221,9 +1233,17 @@ impl World {
         };
         // the body the server keeps, not an Omnifilter rule's replacement
         let raw = self.chat_service.unfiltered_body.take().unwrap_or_else(|| im.message.clone());
-        let context = incoming_context(im.offline.then_some(raw.as_str()), !im.offline);
-        let mut timestamp = if im.offline { im.timestamp } else { 0 };
-        let (now, provisional_receipt) = self.receipt_clock(im.offline);
+        let offline = im.offline && received.is_none();
+        let context = incoming_context(offline.then_some(raw.as_str()), !offline);
+        let mut timestamp = match received {
+            Some(t) => t,
+            None if im.offline => im.timestamp,
+            None => 0,
+        };
+        let (now, provisional_receipt) = match received {
+            Some(_) => (grid_now(), None),
+            None => self.receipt_clock(im.offline),
+        };
         let context = capture_live_message(&raw, &mut timestamp, &context, now);
         let timing = CaptureTiming {
             timestamp,
