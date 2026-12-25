@@ -31,8 +31,8 @@
 //!
 //! An account with no file yet takes those values once: the first account
 //! gets all of them, as the shared settings were before; the next ones get
-//! the texts only, with every mode off, like an account the Legacy Viewer
-//! has never seen.
+//! the texts only, with every mode off (the do not disturb response on), like
+//! an account Firestorm has never seen.
 use super::Settings;
 use crate::world::status::AutoResponse;
 use serde::{Deserialize, Serialize};

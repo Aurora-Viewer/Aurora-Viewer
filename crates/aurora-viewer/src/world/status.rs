@@ -13,7 +13,8 @@
 //     originally LGPL 2.1 only
 //     with changes by Arrehn Oberlander (FS:AO, quit or sit when away,
 //     invisible status), Ansariel Hiller (FS:Ansariel, sit on away fix,
-//     global online status, one auto reply per conversation), PanteraPolnocy
+//     global online status, one auto reply per conversation, empty auto
+//     replies not sent), PanteraPolnocy
 //     (FS:PP, teleport and friendship requests refused, away autoresponse,
 //     friends' offers kept, ad-hoc chats ignored) and Tonya Souther (FS:TS,
 //     separate autoresponses)
@@ -127,8 +128,10 @@ pub struct AutoResponse {
 
 /// A response text with nothing to say: it is never sent. Firestorm's
 /// LLIMProcessing::sendAutoresponseTextForAvatar (indra/newview/
-/// llimprocessing.cpp) stops at an empty text for the modes; here it holds for
-/// every automatic response, and for spaces alone.
+/// llimprocessing.cpp) stops at an empty text for the modes; the Second Life
+/// viewer and Alchemy send it, an empty message that tells its reader nothing.
+/// Visible difference: here it holds for every automatic response (refused
+/// offers and blocked residents too), and for spaces alone.
 pub(super) fn is_blank(text: &str) -> bool {
     text.trim().is_empty()
 }
