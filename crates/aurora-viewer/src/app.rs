@@ -68,7 +68,6 @@
 //   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
 //   newview/llmediactrl.cpp, newview/llmediactrl.h,
 //   llprimitive/llmediaentry.cpp, llprimitive/llmediaentry.h,
-//   llui/llmenugl.cpp, llui/llmenugl.h,
 //   newview/llmoveview.cpp, newview/llmoveview.h, newview/llnavigationbar.cpp,
 //   newview/llnavigationbar.h, newview/llnetmap.cpp, newview/llnetmap.h,
 //   newview/llnotificationofferhandler.cpp, newview/llpanelgroupbulkban.cpp,
@@ -4462,8 +4461,7 @@ impl App {
         self.options_ui.chat_log_share_offer = None;
         self.follow_ui = Default::default();
         self.portal_ui = Default::default();
-        // torn-off menus last for the session (LLTearOffMenu, Firestorm,
-        // indra/llui/llmenugl.cpp)
+        // torn-off menus last for the session (`ui/bars/torn.rs`)
         self.torn_menus.clear(&self.egui_ctx);
         // A preview can already own large buffered downloads.
         self.scene.jobs.discard(std::mem::take(&mut self.object_export_job));
@@ -22624,13 +22622,6 @@ impl App {
                     Some(t) => t,
                     None => self.settings.toolbar.get_or_insert_default(),
                 };
-                // the torn-off menus: windows, shown and hidden with the
-                // others, also while the top bar is not drawn; their
-                // entries ask for their command, run by `dispatch_menu`
-                if self.demo {
-                    ui::bars::torn::demo(&ctx, &mut self.torn_menus, self.frame_count);
-                }
-                ui::bars::torn::show(&ctx, &p, &mut self.torn_menus, &mut self.toolbar_ui, toolbar_settings);
                 // the dock leaves the Conversations button out of its default
                 let bar_layout = if classic_bars {
                     layout
@@ -22645,6 +22636,14 @@ impl App {
                 // the interface edited: its lock set aside for this frame,
                 // put back below before anything is saved
                 let lock_suspended = self.toolbar_ui.suspend_lock(&ctx, toolbar_settings);
+                // the torn-off menus: windows, shown and hidden with the
+                // others, also while the top bar is not drawn; their
+                // entries ask for their command, run by `dispatch_menu`
+                // (after the lock is set aside: edited as the menu itself)
+                if self.demo {
+                    ui::bars::torn::demo(&ctx, &mut self.torn_menus, self.frame_count);
+                }
+                ui::bars::torn::show(&ctx, &p, &mut self.torn_menus, &mut self.toolbar_ui, toolbar_settings);
                 let chat_edge = toolbar_settings.location("bar_chat", bar_layout);
                 if self.chat_ui.in_use() && chat_edge == Some(ui::toolbar::Bar::Top) {
                     chrome.top = true;

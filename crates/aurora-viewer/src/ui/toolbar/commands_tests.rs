@@ -6290,10 +6290,16 @@ fn undo_keeps_the_lock_and_takes_back_bars_replaced_while_editing() {
     assert_eq!(bench.settings.locked, !before.locked, "the lock still stays");
 }
 
-/// A torn-off window walks through the menus above its own to reach it: a
-/// drag finds one place to drop in it, its own menu, never one of those.
-#[test]
-fn a_torn_off_window_takes_drops_in_its_own_menu_only() {
+/// How many places to drop ("Drop here") the torn-off window of World shows
+/// during the drag `carry` starts.
+fn drops_in_a_torn_off_window(carry: impl Fn(&egui::Context)) -> usize {
+    fn count(shape: &egui::Shape, text: &str) -> usize {
+        match shape {
+            egui::Shape::Text(shape) => usize::from(shape.galley.text() == text),
+            egui::Shape::Vec(shapes) => shapes.iter().map(|shape| count(shape, text)).sum(),
+            _ => 0,
+        }
+    }
     let mut bench = Bench {
         menu_open: false,
         ..Default::default()
@@ -6311,25 +6317,36 @@ fn a_torn_off_window_takes_drops_in_its_own_menu_only() {
         ..Default::default()
     };
     let output = crate::ui::login::test_output(bench.ctx.clone().run_ui(input, |ui| {
+        carry(ui.ctx());
+        assert!(ToolbarUi::dragging(ui.ctx()));
+        found = crate::ui::menu::scoped(ui, &p, &target, |ui| commands::show(ui, &p, &mut bench.state, &bench.settings, ""));
+    }));
+    assert!(found, "World is not in the menu");
+    let label = aurora_i18n::tr!("toolbar-drop-here");
+    output.shapes.iter().map(|clipped| count(&clipped.shape, label)).sum()
+}
+
+/// A torn-off window walks through the menus above its own to reach it: a
+/// drag finds one place to drop in it, its own menu, never one of those.
+#[test]
+fn a_torn_off_window_takes_drops_in_its_own_menu_only() {
+    let drops = drops_in_a_torn_off_window(|ctx| {
         egui::DragAndDrop::set_payload(
-            ui.ctx(),
+            ctx,
             Drag {
                 button: tests::button("inventory"),
                 from: None,
                 members: Vec::new(),
             },
         );
-        found = crate::ui::menu::scoped(ui, &p, &target, |ui| commands::show(ui, &p, &mut bench.state, &bench.settings, ""));
-    }));
-    assert!(found, "World is not in the menu");
-    fn count(shape: &egui::Shape, text: &str) -> usize {
-        match shape {
-            egui::Shape::Text(shape) => usize::from(shape.galley.text() == text),
-            egui::Shape::Vec(shapes) => shapes.iter().map(|shape| count(shape, text)).sum(),
-            _ => 0,
-        }
-    }
-    let label = aurora_i18n::tr!("toolbar-drop-here");
-    let drops: usize = output.shapes.iter().map(|clipped| count(&clipped.shape, label)).sum();
+    });
     assert_eq!(drops, 1, "the window's own menu alone takes the drop");
+}
+
+/// An inventory item makes a button of the bars, never an entry of the menu:
+/// the menu offers it no place it would then refuse.
+#[test]
+fn the_menu_offers_no_drop_to_an_inventory_item() {
+    let drops = drops_in_a_torn_off_window(|ctx| items::carry(ctx, tests::button("inventory")));
+    assert_eq!(drops, 0, "the menu takes no inventory item");
 }
