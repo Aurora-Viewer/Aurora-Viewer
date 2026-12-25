@@ -439,11 +439,31 @@ pub(super) fn clear_incomplete(scope: &Scope) -> bool {
     scope.folder().join(CLEAR_INCOMPLETE).exists()
 }
 
-pub(super) fn note_clear_incomplete(scope: &Scope) {
+pub(super) fn note_clear_incomplete(scope: &Scope) -> io::Result<()> {
     let folder = scope.folder();
-    if fs::create_dir_all(&folder).is_ok() {
-        let _ = crate::atomic_file::write(&folder.join(CLEAR_INCOMPLETE), b"1");
+    fs::create_dir_all(&folder)?;
+    crate::atomic_file::write(&folder.join(CLEAR_INCOMPLETE), b"1")
+}
+
+/// Publish the clear-incomplete marker on a one-shot thread, off every
+/// lane that can stall (the writer queue included): the marker is the
+/// record that a confirmed clear is owed, and it must land even when an
+/// earlier write is blocked. The caller learns the outcome from the
+/// receiver; a thread that cannot start reports through it.
+pub(super) fn spawn_clear_marker(scope: Scope) -> crossbeam_channel::Receiver<io::Result<()>> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let job_tx = tx.clone();
+    match std::thread::Builder::new()
+        .name("aurora-script-history-marker".into())
+        .spawn(move || {
+            let _ = job_tx.send(note_clear_incomplete(&scope));
+        }) {
+        Ok(_) => {}
+        Err(_) => {
+            let _ = tx.send(Err(io::Error::other("script history marker thread unavailable")));
+        }
     }
+    rx
 }
 
 pub(super) fn clear_clear_incomplete(scope: &Scope) -> io::Result<()> {
@@ -464,7 +484,7 @@ pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
             match clear_clear_incomplete(scope) {
                 Ok(()) => Ok(()),
                 Err(error) => {
-                    note_clear_incomplete(scope);
+                    let _ = note_clear_incomplete(scope);
                     Err(error)
                 }
             }
@@ -473,7 +493,7 @@ pub(super) fn clear_grid(scope: &Scope) -> io::Result<()> {
             // Published here, on the writer thread and under the account
             // lock, in queue order: a partial failure stays visible on
             // the next launch, and a later successful clear retires it.
-            note_clear_incomplete(scope);
+            let _ = note_clear_incomplete(scope);
             Err(error)
         }
     }
@@ -681,7 +701,7 @@ mod tests {
         assert!(aurora_assets::sealed::is_sealed(&bytes));
         assert!(decode(&key, Uuid::nil(), &files[0]).is_err());
         assert!(!clear_incomplete(&scope));
-        note_clear_incomplete(&scope);
+        note_clear_incomplete(&scope).unwrap();
         assert!(clear_incomplete(&scope));
         clear_clear_incomplete(&scope).unwrap();
         assert!(!clear_incomplete(&scope));
