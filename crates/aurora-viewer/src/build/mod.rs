@@ -4457,12 +4457,13 @@ impl BuildTool {
         let limits = world.prim_limits();
         let scale = size.map(|v| limits.clamp3(v));
         // LLPanelObject::sendPosition / sendScale / sendRotation send only a
-        // value that differs. A spinner restating the live numbers (rounded to
-        // the field's decimals) is not a new edit: sending it as UPD_LINKED_SETS
-        // of the root would drop a one-axis stretch's undo batch and rescale
-        // the children uniformly.
-        let eps = 0.6 * 10f32.powi(-(i32::from(s.decimal_precision.min(7))));
-        let eps = eps.max(1e-5);
+        // value that differs. A spinner restating the live numbers is not a
+        // new edit: sending it as UPD_LINKED_SETS of the root would drop a
+        // one-axis stretch's undo batch and rescale the children uniformly.
+        // The threshold is fixed, not the field's decimals: Firestorm sends
+        // any size change from 0.00005 m (LLPanelObject::sendScale), and a
+        // small typed edit must not vanish when few decimals are shown.
+        let eps = 5e-5;
         if let Some(o) = world.objects.get(idx) {
             let pos_same = pos.is_none() || local_pos.abs_diff_eq(o.position, eps);
             // 0.1 degree moves a quaternion axis component by about 0.00087:

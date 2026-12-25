@@ -2181,7 +2181,14 @@ fn scale_target(d: &Drag, m: &Mover) -> (Vec3, Quat, Vec3) {
             let mut sc = m.scale;
             sc[k] = d.limits.clamp(m.scale[k] * d.factor[i]);
             let grown = (sc[k] - m.scale[k]) * m.visual_scale;
-            let pos = if (d.anchor - d.bounds.center).length_squared() < 1e-10 {
+            let pos = if linkset_stretch(d) {
+                // a linkset: the opposite face stays put, so the root moves
+                // about the anchor along the dragged axis by the factor, as
+                // the corner branch moves it about the anchor. Half its own
+                // growth only keeps that face still when the root spans the
+                // whole linkset along the axis.
+                m.pos + box_axis * (m.pos - d.anchor).dot(box_axis) * (d.factor[i] - 1.0)
+            } else if (d.anchor - d.bounds.center).length_squared() < 1e-10 {
                 m.pos
             } else {
                 // the anchored face stays: the center moves half the growth
@@ -2192,6 +2199,50 @@ fn scale_target(d: &Drag, m: &Mover) -> (Vec3, Quat, Vec3) {
         }
         _ => (m.pos, m.rot, m.scale),
     }
+}
+
+/// Factor bounds of a face stretch so every prim stays within the size
+/// limits: the root on its stretched axis and, for a linkset stretch, each
+/// child on the axes its size follows (`child_factors`: a child axis the
+/// stretch does not lengthen keeps its size and gives no bound). Same
+/// per-prim bound as `scale_corner`'s lo / hi loop.
+fn face_factor_bounds(d: &Drag, box_axis: Vec3) -> (f32, f32) {
+    let (mut lo, mut hi) = (0.0f32, f32::MAX);
+    let link = linkset_stretch(d);
+    for m in &d.movers {
+        let local = m.rot.inverse() * box_axis;
+        let k = if local.x.abs() >= local.y.abs() && local.x.abs() >= local.z.abs() {
+            0
+        } else if local.y.abs() >= local.z.abs() {
+            1
+        } else {
+            2
+        };
+        let mut bound = |size: f32, u2: f32| {
+            // size' = size * sqrt(1 + (f^2 - 1) u2)
+            if u2 <= 1e-12 {
+                return;
+            }
+            let ratio = |limit: f32| 1.0 + ((limit / size.max(1e-6)).powi(2) - 1.0) / u2;
+            hi = hi.min(ratio(d.limits.max).max(0.0).sqrt());
+            let low = ratio(d.limits.min);
+            if low > 0.0 {
+                lo = lo.max(low.sqrt());
+            }
+        };
+        bound(m.scale[k], 1.0);
+        if !link {
+            continue;
+        }
+        for c in &m.children {
+            let rel = m.rot.inverse() * c.world_rot;
+            for j in 0..3 {
+                let u = rel * unit(j);
+                bound(c.scale[j], u[k] * u[k]);
+            }
+        }
+    }
+    (lo, hi)
 }
 
 /// Is the mouse far enough from the stretch line to snap (5% of the screen width)?
@@ -2255,7 +2306,8 @@ fn scale_corner(d: &mut Drag, s: &BuildSettings, cam: &Cam, o: Vec3, dir: Vec3, 
 fn scale_face(d: &mut Drag, s: &BuildSettings, cam: &Cam, o: Vec3, dir: Vec3, cursor: (f32, f32), i: usize, pos: bool) {
     let b = d.bounds;
     let sgn = if pos { 1.0 } else { -1.0 };
-    let face = b.center + b.rotation * unit(i) * b.half[i] * sgn;
+    let box_axis = b.rotation * unit(i);
+    let face = b.center + box_axis * b.half[i] * sgn;
     let Some(t) = nearest_on_line(o, dir, b.center, face) else { return };
     let size = 2.0 * b.half[i];
     // distance the face moved
@@ -2270,9 +2322,12 @@ fn scale_face(d: &mut Drag, s: &BuildSettings, cam: &Cam, o: Vec3, dir: Vec3, cu
         d.in_snap = true;
         new_size = round_to(new_size, unit).max(unit);
     }
-    new_size = d.limits.clamp(new_size);
+    // every prim stays within the size limits, never the linkset's width by
+    // one prim's limit (scale_corner's lo / hi loop)
+    let (lo, hi) = face_factor_bounds(d, box_axis);
+    let factor = (new_size / size.max(1e-6)).clamp(lo, hi.max(lo));
     let mut f = Vec3::ONE;
-    f[i] = new_size / size.max(1e-6);
+    f[i] = factor;
     d.factor = f;
     let axis = (face - d.anchor).normalize_or_zero();
     let value_scale = if s.scale_uniform { 2.0 } else { 1.0 };
@@ -4041,6 +4096,137 @@ mod tests {
             assert!(!updates[1].linked && !updates[1].uniform);
             assert!(updates[1].scale.is_some() && updates[1].position.is_some());
         }
+    }
+
+    /// A linkset stretched from a face keeps its opposite face still when the
+    /// root is at one end of it, not only when the root spans the whole
+    /// linkset: the root moves about the anchor along the dragged axis, as the
+    /// corner branch does, and the dragged face follows the factor.
+    #[test]
+    fn a_linkset_face_stretch_keeps_the_opposite_face_with_an_off_centre_root() {
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.snap = false;
+        settings.stretch_linksets = true;
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+        let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+        {
+            let r = world.objects.get_mut(root).unwrap();
+            r.rotation = Quat::IDENTITY;
+            r.scale = Vec3::ONE;
+        }
+        {
+            let c = world.objects.get_mut(child).unwrap();
+            c.rotation = Quat::IDENTITY;
+            c.position = Vec3::new(-20.0, 0.0, 0.0);
+            c.scale = Vec3::new(2.0, 1.0, 1.0);
+        }
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let now = Instant::now();
+        let sel = tool.selection.clone();
+        let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
+        let drag = manip.drag.take().unwrap();
+        let mover = drag.movers[0].clone();
+        assert!(mover.children.len() == 1, "the linkset");
+        let axis = drag.bounds.rotation * unit(0);
+        let anchor = drag.anchor;
+        let far = drag.bounds.center + axis * drag.bounds.half[0];
+        let expect_root = mover.pos + axis * ((mover.pos - anchor).dot(axis)) * (2.0 - 1.0);
+        let targets: Vec<(Vec3, Quat, Vec3)> = drag.movers.iter().map(|m| scale_target(&drag, m)).collect();
+        apply(&mut world, &drag, &targets);
+        let o = world.objects.get(mover.idx).unwrap();
+        assert!(
+            o.position.abs_diff_eq(expect_root - mover.region_off, 1e-4),
+            "root at {:?}, want {:?}",
+            o.position,
+            expect_root - mover.region_off
+        );
+        let after = bounds_of(&world, &sel, false, now).unwrap();
+        let near = after.center - after.rotation * unit(0) * after.half[0];
+        let new_far = after.center + after.rotation * unit(0) * after.half[0];
+        assert!(near.abs_diff_eq(anchor, 1e-4), "the opposite face stays: {near:?} vs {anchor:?}");
+        assert!(
+            new_far.abs_diff_eq(anchor + (far - anchor) * 2.0, 1e-4),
+            "the dragged face follows the factor: {new_far:?}"
+        );
+    }
+
+    /// A linkset wider than one prim's limit (64 m) does not shrink when a
+    /// face handle is dragged: the factor is bounded by each prim's size, so
+    /// the linkset can still grow until a prim reaches the limit.
+    #[test]
+    fn a_wide_linkset_face_stretch_is_bounded_per_prim() {
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.snap = false;
+        settings.stretch_linksets = true;
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+        let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+        {
+            let r = world.objects.get_mut(root).unwrap();
+            r.rotation = Quat::IDENTITY;
+            r.scale = Vec3::new(30.0, 1.0, 1.0);
+        }
+        {
+            let c = world.objects.get_mut(child).unwrap();
+            c.rotation = Quat::IDENTITY;
+            c.position = Vec3::new(55.0, 0.0, 0.0);
+            c.scale = Vec3::new(10.0, 1.0, 1.0);
+        }
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let now = Instant::now();
+        let sel = tool.selection.clone();
+        let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
+        let mut drag = manip.drag.take().unwrap();
+        let b = drag.bounds;
+        let wide = 2.0 * b.half[0];
+        assert!(wide > super::super::MAX_PRIM_SCALE, "the linkset is wider than one prim: {wide} m");
+        let axis = b.rotation * unit(0);
+        let cam = drag.camera;
+        // Pointer at t along center -> +X face: the width becomes (1 + t) / 2 times.
+        let pointer = |t: f32| {
+            let target = b.center + b.half[0] * t * axis;
+            let dir = (axis + Vec3::new(0.0, 0.3, 0.0)).normalize();
+            (target - dir * 10.0, dir)
+        };
+        let (o, dir) = pointer(2.0);
+        scale_face(&mut drag, &settings, &cam, o, dir, (0.0, 0.0), 0, true);
+        assert!(
+            (drag.factor[0] - 1.5).abs() < 1e-4,
+            "the width past one prim's limit is kept, not shrunk: {}",
+            drag.factor[0]
+        );
+        let (o, dir) = pointer(100.0);
+        scale_face(&mut drag, &settings, &cam, o, dir, (0.0, 0.0), 0, true);
+        let hi = super::super::MAX_PRIM_SCALE / 30.0;
+        assert!(
+            (drag.factor[0] - hi).abs() < 1e-4,
+            "the largest prim bounds the factor: {} vs {hi}",
+            drag.factor[0]
+        );
+        let targets: Vec<(Vec3, Quat, Vec3)> = drag.movers.iter().map(|m| scale_target(&drag, m)).collect();
+        apply(&mut world, &drag, &targets);
+        assert!((world.objects.get(root).unwrap().scale.x - super::super::MAX_PRIM_SCALE).abs() < 1e-4);
+        assert!((world.objects.get(child).unwrap().scale.x - 10.0 * hi).abs() < 1e-3);
+    }
+
+    /// A typed size change of 1 mm still goes out with one decimal shown: the
+    /// "nothing changed" threshold is fixed (Firestorm's sendScale sends from
+    /// 0.00005 m), not the field's decimals.
+    #[test]
+    fn a_small_typed_size_change_sends_with_few_decimals_shown() {
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.decimal_precision = 1;
+        assert!(!settings.stretch_linksets);
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let before = world.objects.get(root).unwrap().scale;
+        let typed = before + Vec3::new(0.001, 0.0, 0.0);
+        tool.out.clear();
+        tool.set_transform(&mut world, &settings, None, Some(typed), None, true);
+        assert!(
+            matches!(tool.out.as_slice(), [aurora_net::NetCommand::Build(BuildCmd::Transform { updates, .. }) ] if updates[0].scale.is_some_and(|sc| sc.abs_diff_eq(typed, 1e-6))),
+            "a 1 mm typed change sends with one decimal shown: {:?}",
+            tool.out
+        );
     }
 
     /// A face stretch of a linkset records every prim it sent, and Ctrl+Z names
