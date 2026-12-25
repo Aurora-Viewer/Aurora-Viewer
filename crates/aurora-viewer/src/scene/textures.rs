@@ -2240,6 +2240,8 @@ pub struct TextureStreamer {
     background: texture_budget::Background,
     in_front: bool,
     minimized: bool,
+    /// The Director films the view (`texture_budget::Background::filmed`).
+    filming: bool,
     /// Gaming mode (app/gaming_mode.rs): the textures go back after a
     /// minimised window's second, the avatars' bakes too
     /// (`set_stepped_back`).
@@ -2845,6 +2847,7 @@ impl TextureStreamer {
             background: texture_budget::Background::default(),
             in_front: true,
             minimized: false,
+            filming: false,
             stepped_back: false,
             peers: Default::default(),
             video_usage: 0,
@@ -6670,10 +6673,11 @@ impl TextureStreamer {
 
     /// The window's state, each frame: whether it has the focus, whether it
     /// is minimised (`press` gives the textures back behind,
-    /// texture_budget::Background).
-    pub fn set_window_state(&mut self, in_front: bool, minimized: bool) {
+    /// texture_budget::Background), and whether the Director films its view.
+    pub fn set_window_state(&mut self, in_front: bool, minimized: bool, filming: bool) {
         self.in_front = in_front;
         self.minimized = minimized;
+        self.filming = filming;
     }
 
     /// Gaming mode is on (app/gaming_mode.rs): the world is not drawn, and
@@ -6791,9 +6795,10 @@ impl TextureStreamer {
         // again once in front (LLViewerTexture::updateClass,
         // texture_budget::Background)
         let crowded = video.is_some_and(|v| v.usage > v.budget);
+        let (in_front, minimized) = self.background.filmed(self.in_front, self.minimized, self.filming, crowded);
         // (gaming mode counts as minimised, `set_stepped_back`)
-        let minimized = self.minimized || self.stepped_back;
-        let away = self.background.update(now, self.in_front, minimized, crowded);
+        let minimized = minimized || self.stepped_back;
+        let away = self.background.update(now, in_front, minimized, crowded);
         if away && !was_away {
             let place = if self.stepped_back {
                 "in gaming mode"
@@ -6818,7 +6823,14 @@ impl TextureStreamer {
                 );
             }
         } else if !away && was_away {
-            log::info!("texture memory: the window is in front again, textures load as before");
+            log::info!(
+                "texture memory: the window is {}, textures load as before",
+                if self.in_front && !self.minimized {
+                    "in front again"
+                } else {
+                    "filmed"
+                }
+            );
         }
         // (the memory short now, not `Background::paused`: that stays set
         // until the window is in front, and a game starting under gaming

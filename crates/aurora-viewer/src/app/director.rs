@@ -514,7 +514,7 @@ impl App {
 
     /// Before the frame is drawn: Record pressed starts or stops the film;
     /// a film of the track ends with its playback (before the hold on the
-    /// last view), any film with the window; and when a frame of the film is
+    /// last view), any film with the window or the session; and when a frame of the film is
     /// due, this frame's view is asked of the renderer (unless something
     /// else captures it: that frame of the film is then the next one's).
     pub(super) fn director_record_frame(&mut self, renderer: &mut Renderer) {
@@ -534,7 +534,7 @@ impl App {
             return;
         };
         let playing = matches!(self.director.d.mode, Mode::Playing { hold: None, .. });
-        if recording.failed() || (*with_track && !playing) || !self.panels.director {
+        if recording.failed() || (*with_track && !playing) || !self.panels.director || !self.in_world() {
             self.director_record_stop();
             return;
         }
