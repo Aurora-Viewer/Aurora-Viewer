@@ -16817,6 +16817,18 @@ What the inventory must show with these scenarios:
     and no shadow on the top wherever a strand is seen before it (`back`).
   - `hair`: the traced shadows that an avatar's blended hair and clothes
     cast (rt_common.wgsl `strand_stops`), then none.
+  - `body`: a lamp's shadow that a body casts on itself (an avatar's
+    rigged meshes and what it wears, one body: rt_shadows.rs `body_of`)
+    keeps its history as a still shadow does, since what casts it and what
+    it falls on move together (rt_lights.wgsl `on_own_body`); then counted
+    as one that moves by how far what casts it went, as before, whatever
+    it falls on: under two lamps or more, a grain on an avatar that sways
+    in an idle animation, on its skin, hair and clothes, the room around it
+    clean (the demo under `AURORA_DEMO_LAMP_WALK=ring` with
+    `AURORA_DEMO_PHYSICS=rock` and `AURORA_LOCAL_LIGHTS=64`: streaks and
+    blotches on the back of the head, smooth with the rule). With
+    `AURORA_RT_NOISE=1`, the lamps' pixels whose history has just begun
+    are fewer in the first state.
   - `lift`, the one name whose first state is not a launch's: a traced ray
     started at the skin whatever waits, then where the pose's wait puts it
     (`AURORA_RT_LIFT`).

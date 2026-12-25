@@ -138,7 +138,9 @@ struct Params {
     // may send a frame (`sun_more_count`), 0 for none; w: the further rays
     // to the sun from a pixel the view just uncovered (rt_shadows.rs
     // `uncovered_rays`), and 16 more for the history read at its old place
-    // (rt_shadows.rs `ab_off`: the diagnosis `AURORA_RT_AB`).
+    // (rt_shadows.rs `ab_off`: the diagnosis `AURORA_RT_AB`), and 32 more
+    // for a body's own shadows counted as ones that move (`on_own_body`,
+    // rt_shadows.rs `ab_body_off`).
     tuning: vec4<f32>,
     // x: the most frames the history averages, 0 for HISTORY's (1 under
     // DLSS Ray Reconstruction's raw passes, which average them itself)
@@ -532,6 +534,56 @@ fn light_fresh(i: u32) -> f32 {
     return clamp(2.0 * lights[i].source.z / max(light_size(i), LIGHT_SIZE_MIN), 1.0 / HISTORY, 1.0);
 }
 
+// How far behind where a pixel's rays start the posed level's own surface
+// is looked for (m, `body_probe`): a level stands under the part of the
+// rays' lift that is along the normal (rt_shadows.rs `drift_allowed`), so
+// within twice the lift, a centimetre where a pose waits (rt_view.wgsl
+// `LIFT_LATE`). Nothing before the start counts: a body that stands near a
+// wall is no part of it.
+const BODY_REACH: f32 = 0.03;
+
+// Whether the pixel is part of the same body as the posed level's instance
+// `custom`, which stopped its ray: an avatar's rigged meshes and what it
+// wears (rt_common.wgsl `caster_body`). `under`: the posed level's instance
+// met by `body_probe`'s ray, the pixel's own surface, 0 where it met none
+// (a surface that stands, or one the level does not hold).
+//
+// What casts and what receives then move together: the shadow stays where
+// it is on the surface however far the body went in the world, and its
+// history is a still shadow's. `caster_shift` measures the caster alone,
+// as on a surface that stands: by it, every shadow an avatar that sways in
+// an idle animation casts on itself counted as one that moves, at the pace
+// of its fastest joint, and kept a frame or two of history. Under one lamp
+// the rays around a pixel agree and nothing shows; under several, each
+// frame's ray goes to another lamp, and with nothing to average them over
+// the lamps' share was a grain on the avatar's skin, hair and clothes,
+// worse the softer the shadows, the room around it clean (2026-12-24, grid
+// report: a room lit by 64 lamps, gone with one). A limb's shadow that
+// does cross the body it belongs to is averaged as a still one's, over
+// `HISTORY` frames at most.
+//
+// A shadow from another body, or on what stands, is told as before.
+fn on_own_body(custom: u32, under: u32) -> bool {
+    let body = caster_body(custom);
+    return body != 0u && under != 0u && caster_body(under) == body;
+}
+
+// Whether a shadow the posed level's instance `custom` casts is looked up
+// for the body it falls on: one that moves at all (`by`, `caster_shift`),
+// from a body (`caster_body`), and not with `AURORA_RT_AB`'s `body` taken
+// out.
+fn body_asked(custom: u32, by: f32) -> bool {
+    return by > 0.0 && caster_body(custom) != 0u && (u32(params.tuning.w) & 32u) == 0u;
+}
+
+// The ray that meets a pixel's own surface in the posed level, from where
+// its rays start (`origin`, off a surface turned `flat`) to `BODY_REACH`
+// behind: the first face it finds, any kind, either side.
+fn body_probe(origin: vec3<f32>, flat: vec3<f32>) -> RayDesc {
+    let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE;
+    return RayDesc(flags, 0xFFu, 0.0, BODY_REACH, origin, -flat);
+}
+
 // The shadow ray of a lamp (`light_ray`) from `origin`, a pixel of the
 // view, along `dir`: xyz what the glass on its way leaves of the light's
 // red, green and blue (rt_common.wgsl `glass_passes`, the rule of PR
@@ -560,7 +612,8 @@ fn light_fresh(i: u32) -> f32 {
 // shader holds, run or not. `shift`: raised to how far what stopped the ray
 // moved since last frame where the ray met it (m, rt_common.wgsl
 // `caster_shift`), where it is one of the posed level's (an avatar, what
-// it wears, a part that moves), left as it is otherwise; never in xyz,
+// it wears, a part that moves) and the pixel, turned `flat`, is no part of
+// the same body (`on_own_body`), left as it is otherwise; never in xyz,
 // which is light and nothing else.
 // Whether the lamp's rays meet what an avatar wears blended (`STRANDS`):
 // a projector's, as in the Second Life viewer's maps (pipeline.cpp
@@ -572,6 +625,7 @@ var<private> strands_cast: bool;
 fn lamp_trace(
     origin: vec3<f32>,
     dir: vec3<f32>,
+    flat: vec3<f32>,
     reach: f32,
     last: f32,
     past: bool,
@@ -616,7 +670,19 @@ fn lamp_trace(
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
             if (moves) {
-                *shift = max(*shift, caster_shift(hit.instance_custom_data, origin + dir * hit.t));
+                // how far the shadow moved on the pixel's surface: what
+                // casts it, or nothing on its own body (`on_own_body`)
+                var by = caster_shift(hit.instance_custom_data, origin + dir * hit.t);
+                if (body_asked(hit.instance_custom_data, by)) {
+                    rayQueryInitialize(&rq, posed_tlas, body_probe(origin, flat));
+                    while (rayQueryProceed(&rq)) {
+                    }
+                    let under = rayQueryGetCommittedIntersection(&rq);
+                    if (under.kind != RAY_QUERY_INTERSECTION_NONE && on_own_body(hit.instance_custom_data, under.instance_custom_data)) {
+                        by = 0.0;
+                    }
+                }
+                *shift = max(*shift, by);
             }
             if (counted) {
                 glass_tally(false);
@@ -648,7 +714,19 @@ fn lamp_trace(
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
             if (moves) {
-                *shift = max(*shift, caster_shift(hit.instance_custom_data, origin + dir * hit.t));
+                // how far the shadow moved on the pixel's surface: what
+                // casts it, or nothing on its own body (`on_own_body`)
+                var by = caster_shift(hit.instance_custom_data, origin + dir * hit.t);
+                if (body_asked(hit.instance_custom_data, by)) {
+                    rayQueryInitialize(&rq, posed_tlas, body_probe(origin, flat));
+                    while (rayQueryProceed(&rq)) {
+                    }
+                    let under = rayQueryGetCommittedIntersection(&rq);
+                    if (under.kind != RAY_QUERY_INTERSECTION_NONE && on_own_body(hit.instance_custom_data, under.instance_custom_data)) {
+                        by = 0.0;
+                    }
+                }
+                *shift = max(*shift, by);
             }
             if (counted) {
                 glass_tally(false);
@@ -812,7 +890,7 @@ fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, shift: pt
     let lying = lying_on(flat, dir, distance(origin, params.camera.xyz));
     var moved = 0.0;
     strands_cast = lt.source.y > 0.5;
-    let traced = lamp_trace(origin, dir, reach, last, past, posed, curved, own, lying, &moved);
+    let traced = lamp_trace(origin, dir, flat, reach, last, past, posed, curved, own, lying, &moved);
     if (traced.w < 0.0) {
         return traced;
     }
@@ -908,7 +986,7 @@ fn history_taps(pixel: vec2<i32>, depth: f32, world: vec3<f32>, dist: f32, n: ve
     let still = prev_pixel_through(params.prev_clip_from_clip, pixel, depth);
     var came = back_from(pixel, still, world, dist);
     // (`AURORA_RT_AB`'s `height` taken out)
-    if (params.tuning.w > 15.5) {
+    if ((u32(params.tuning.w) & 16u) != 0u) {
         came = back_of(pixel, world, dist);
     }
     if (params.mode.w < 0.5 || came.at.x < 0.0) {
