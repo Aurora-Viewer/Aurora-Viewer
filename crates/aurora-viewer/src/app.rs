@@ -4343,6 +4343,7 @@ impl App {
 
     fn back_to_login(&mut self, error: Option<String>) {
         self.vf_end_session();
+        self.attention.title.set_account(None);
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
@@ -5222,6 +5223,8 @@ impl App {
                 next_server,
                 unencrypted_server,
             } => {
+                // it can come after `LoggedIn` too: no socket for the region
+                self.attention.title.set_account(None);
                 // A refused login spends its code, whatever the reason: the next
                 // attempt sends none, so the server can ask for a new one
                 // (LLLoginInstance::constructAuthParams starts with an empty
@@ -5322,6 +5325,9 @@ impl App {
                 Err(_) => {}
             },
             NetEvent::LoggedIn(l) => {
+                self.attention
+                    .title
+                    .set_account(attention::account_label(&l.first_name, &l.last_name));
                 // a new session starts at the default angle: a relog with the
                 // camera zoomed sends its angle again (LLViewerCamera::setView
                 // sends each change, the login's setDefaultFOV included)
@@ -6155,7 +6161,7 @@ impl App {
                 Step::Fly => self.world.agent.flying = true,
                 Step::FollowEvents => {
                     if let Some(handle) = self.world.main_region {
-                        let events = if spec == "scripted-sit" {
+                        let events = if spec.starts_with("scripted-sit") {
                             crate::camera::demo::sit_follow_events(self.frame_count, handle, self.world.agent.position)
                         } else {
                             crate::camera::demo::follow_events(self.frame_count, handle, self.world.agent.position)

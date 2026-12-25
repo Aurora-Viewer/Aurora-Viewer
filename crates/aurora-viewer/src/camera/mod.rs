@@ -1957,8 +1957,9 @@ impl Camera {
     }
 
     /// A vehicle's sit camera or a scripted follow camera holds the view
-    /// (#5098). The photo mode must not replace it with the last shot:
-    /// that unlocks the vehicle's camera.
+    /// (#5098). The photo mode must not replace it with the last shot, which
+    /// unlocks the vehicle's camera, unless that shot was composed on the
+    /// same seat (#6937, `KeptView::restore`).
     pub fn photo_camera_locked(&self, scripted: bool) -> bool {
         scripted || self.sit_camera.is_some() || self.mode == CameraMode::Follow
     }
@@ -2041,6 +2042,12 @@ impl Camera {
     /// holds the displayed camera separately from the ordinary framing.
     pub(crate) fn photo_framing_external_view(&self) -> bool {
         self.track.is_some() || self.fixed_view.is_some()
+    }
+
+    /// The object our avatar sits on (the root of its linkset), as of the
+    /// last update.
+    pub fn seat(&self) -> Option<Uuid> {
+        self.avatar.seat_id
     }
 
     /// Whether a joystick flycam currently owns the photo mode's view.
@@ -5791,6 +5798,68 @@ mod tests {
         assert!(cam.sit_camera.is_none());
         assert!(cam.position.distance(locked) > 1.0);
         assert!(cam.view().is_finite());
+    }
+
+    /// #6937: on a seat with a camera of its own (a sit camera, then a
+    /// scripted follow camera), the photo mode's shot is shown when it is put
+    /// back, and Escape still returns the seat's camera.
+    #[test]
+    fn issue_6937_a_shot_put_back_on_a_seat_shows_and_escape_returns_its_camera() {
+        for scripted in [false, true] {
+            let s = CameraSettings::default();
+            let mut w = world_at(Vec3::new(132.0, 126.0, 32.9));
+            w.agent_id = crate::demo::DEMO_AGENT;
+            let mut cam = Camera::default();
+            settle(&mut cam, &mut w, &s);
+            assert_eq!(cam.seat(), None, "standing");
+            for at in [250, 300] {
+                for event in crate::demo::sit_events(at) {
+                    if let aurora_net::NetEvent::ObjectUpdates { handle, .. } = &event {
+                        w.main_region = Some(*handle);
+                    }
+                    if let Some(aurora_net::NetEvent::SitResponse {
+                        object,
+                        camera_eye,
+                        camera_at,
+                        force_mouselook,
+                        ..
+                    }) = w.apply(event)
+                    {
+                        cam.on_sit_response(object, camera_eye, camera_at, force_mouselook);
+                    }
+                }
+            }
+            if scripted {
+                for event in demo::sit_follow_events(320, w.main_region.expect("seat region"), w.agent.position) {
+                    w.apply(event);
+                }
+            }
+            settle(&mut cam, &mut w, &s);
+            let seat = cam.seat();
+            assert!(seat.is_some(), "seated");
+            assert_eq!(cam.mode == CameraMode::Follow, scripted);
+            assert!(cam.photo_camera_locked(w.scripted_camera.has_active()));
+            let own = (cam.position, cam.target);
+            let (eye, at) = (own.1 + Vec3::new(1.5, -2.0, 0.5), own.1 + Vec3::Z * 0.2);
+            for _ in 0..2 {
+                cam.set_view(eye, at, &mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(
+                    cam.position.distance(eye) < 0.01,
+                    "scripted {scripted}: the shot, not {:?}",
+                    cam.position
+                );
+                assert!(cam.target.distance(at) < 0.01);
+                assert_eq!(cam.seat(), seat, "still on the seat");
+                cam.handle_reset_view(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(
+                    cam.position.distance(own.0) < 0.05 && cam.target.distance(own.1) < 0.05,
+                    "scripted {scripted}: Escape gives the seat's camera back, not {:?}",
+                    cam.position
+                );
+            }
+        }
     }
 
     #[test]

@@ -44,6 +44,7 @@ impl super::snapshot::Snapshots {
             avatar: crate::camera::presets::to_global(origin, avatar),
             fov: camera.fov_y,
             free: camera.free().is_some(),
+            seat: camera.seat(),
         });
         self.roll_kept = camera.roll;
     }
@@ -180,8 +181,9 @@ impl App {
     /// holds the camera or forces its lens, nor past the draw distance (as
     /// for a place preset), nor once the avatar has moved away from where
     /// it stood (#4604, `vf::KEPT_VIEW_MOVE_MAX`), nor when a vehicle or
-    /// script locks the camera (#5098), or while Director or Avatar Studio owns the view.
-    /// Ordinary camera movement does not discard kept framing (#6239,
+    /// script locks the camera (#5098), unless the shot was composed on the
+    /// seat we are still on (#6937), or while Director or Avatar Studio owns
+    /// the view. Ordinary camera movement does not discard kept framing (#6239,
     /// #6185, #7051). The outfit's square viewfinder frames its own camera.
     /// Returns whether the view was restored (its tilt follows it:
     /// `vf::tilt_back`).
@@ -1526,7 +1528,8 @@ mod tests {
             let restored = snapshots.vf_saved_framing(false).expect("saved framing");
             let open = vf::OpenView {
                 locked: false,
-                flycam: false,
+                seat: None,
+                owned: false,
             };
             assert_eq!(restored.restore(origin, agent.position, 64.0, open), Some((eye, at)));
             assert_eq!(vf::tilt_back(true, camera.roll, snapshots.roll_kept), Some(roll));
