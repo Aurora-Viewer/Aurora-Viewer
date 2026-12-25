@@ -11544,11 +11544,12 @@ impl App {
             .main()
             .filter(|r| !r.caps.is_empty())
             .map(|r| r.caps.contains_key("GetDisplayNames"));
-        // a change of the name settings relabels the offers' givers at once:
+        // a change of the name settings relabels the offers' givers and owners at once:
         // the refresh after a name packet reads only the givers it names
         if self.world.social.avatar_names.options != options {
             self.world.social.avatar_names.options = options;
             self.world.refresh_all_inventory_offer_names();
+            self.world.refresh_link_offer_owners(None);
         }
         let s = &self.settings;
         let names = &mut self.world.social.avatar_names;
