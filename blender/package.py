@@ -18,4 +18,6 @@ with zipfile.ZipFile(args.output, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.write(source / "blender_manifest.toml", "blender_manifest.toml")
     archive.write(source.parents[1] / "crates/aurora-viewer/assets/character/avatar_skeleton.xml", prefix + "avatar_skeleton.xml")
     archive.write(source.parents[1] / "LICENSE", prefix + "LICENSE")
+    # The ported files' copyright blocks end with "See NOTICE.md": it travels with them.
+    archive.write(source.parents[1] / "NOTICE.md", prefix + "NOTICE.md")
 print(args.output.resolve())

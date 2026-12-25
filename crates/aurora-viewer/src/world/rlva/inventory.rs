@@ -337,6 +337,14 @@ fn visible(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.contains('/')
 }
 
+/// Partial match of RlvInventory::getSharedFolder (rlvinventory.cpp): a
+/// hidden folder is skipped, a `/` in the name is not. Old RLV kits named
+/// folders `/Fernis`; the command still says `Fernis`. `@findfolder` and
+/// `@getinv` keep hiding those names (`visible`).
+fn partial_folder(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.')
+}
+
 fn folded(name: &str, legacy: bool) -> bool {
     super::naming::folded(name, legacy)
 }
@@ -429,7 +437,7 @@ fn resolve(inv: &Inventory, name: &str) -> Option<Uuid> {
                         // boost::icontains (RlvInventory::getSharedFolder):
                         // the ASCII letters only (see `findfolder` below)
                         .is_some_and(|f| {
-                            visible(&f.info.name) && f.info.name.to_ascii_lowercase().contains(&component.to_ascii_lowercase())
+                            partial_folder(&f.info.name) && f.info.name.to_ascii_lowercase().contains(&component.to_ascii_lowercase())
                         })
                 })
             })?;

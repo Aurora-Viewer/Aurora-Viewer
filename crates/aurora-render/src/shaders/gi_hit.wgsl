@@ -46,7 +46,7 @@ fn gi_shade_hit(lit: HitLight, s: Surface, ray: vec3<f32>, base: vec3<f32>, snow
     let v = -normalize(ray);
     let grazing = 1.0 - max(dot(s.normal, v), 0.0);
     let along = reflect(-v, s.normal);
-    if ((flags & FLAG_PBR) != 0u) {
+    if (hit_uses_pbr(s.record, flags)) {
         let packed = pbr_packed(s.record, s.uv, lod);
         let metallic = packed.z * (1.0 - snow);
         let mirrored = sky_mirrored(lit, along, packed.y) * open + around;

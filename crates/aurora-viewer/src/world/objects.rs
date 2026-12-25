@@ -208,6 +208,12 @@ pub struct Object {
     /// not seen it yet (every update re-applies it, as LL does).
     pub sound: aurora_net::objects::AttachedSound,
     pub sound_update: bool,
+    /// When the current sound was asked for by its last AttachedSound
+    /// packet: full updates re-sending the snapshot leave it unchanged,
+    /// so a deferred restore of a one-shot can tell a stale request
+    /// from a fresh one, while a repeated packet (a second honk) does
+    /// restamp it.
+    pub sound_asked: Option<Instant>,
     /// MediaURL of the last update: "x-mv:<version>/<agent>" for media on
     /// a prim (the media data is fetched when the version grows).
     pub media_url: String,
@@ -388,6 +394,7 @@ impl Object {
             },
             sound: u.sound,
             sound_update: true,
+            sound_asked: Some(Instant::now()),
             media_url: u.media_url,
         }
     }
@@ -443,6 +450,9 @@ impl Object {
                 };
                 self.particle_update = Some(p.clone());
             }
+        }
+        if u.sound.id != self.sound.id || u.sound.flags != self.sound.flags {
+            self.sound_asked = Some(Instant::now());
         }
         self.sound = u.sound;
         self.sound_update = true;
@@ -900,6 +910,10 @@ pub struct ObjectStore {
     /// parent key -> child indices
     children: FastMap<ObjKey, Vec<usize>>,
     count: usize,
+    /// Insertions through full updates, and among them non-avatar roots.
+    /// Count here, not from packet totals (which include retransmissions)
+    /// or the size of the store (which also reflects departures).
+    additions: [u64; 2],
     /// Removed objects whose GPU resources must be released by the scene.
     pub graveyard: Vec<Object>,
     /// Their slot indices, in removal order (a slot may be reused since).
@@ -1559,6 +1573,10 @@ impl ObjectStore {
         self.count
     }
 
+    pub(crate) fn take_additions(&mut self) -> [u64; 2] {
+        std::mem::take(&mut self.additions)
+    }
+
     pub fn get(&self, idx: usize) -> Option<&Object> {
         self.slots.get(idx).and_then(|o| o.as_ref())
     }
@@ -2138,6 +2156,8 @@ impl ObjectStore {
             return old;
         }
         let mut obj = Object::from_update(region, u);
+        self.additions[0] += 1;
+        self.additions[1] += u64::from(obj.parent_id == 0 && !obj.is_avatar());
         if received.is_some() {
             obj.motion_time = self.report_clock(region, received);
         }
@@ -3081,6 +3101,18 @@ mod tests {
 
     fn key(region: RegionHandle, local_id: u32) -> ObjKey {
         ObjKey { region, local_id }
+    }
+
+    #[test]
+    fn additions_exclude_updates_and_renumbering_and_distinguish_scenery_roots() {
+        let (mut s, ..) = dressed();
+        assert_eq!(s.take_additions(), [3, 0]);
+        s.upsert(1, update(20, PRIM, ""));
+        s.upsert(1, update(20, PRIM, ""));
+        s.upsert(1, resent(21, 21, 20, PRIM));
+        s.upsert(2, resent(20, 42, 0, PRIM));
+        assert_eq!(s.take_additions(), [2, 1]);
+        assert_eq!(s.take_additions(), [0, 0]);
     }
 
     #[test]

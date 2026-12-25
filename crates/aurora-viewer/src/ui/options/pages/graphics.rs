@@ -691,6 +691,16 @@ fn frames_per_second(cx: &mut Cx) {
             tr!("ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing"),
             &field!(vsync),
         );
+        // (only where the driver has the slow path it leaves: elsewhere it
+        // would tear for nothing. Greyed with vsync, which wins)
+        cx.where_supported(cx.st.direct_present, |cx| {
+            cx.also_greyed(cx.s.vsync);
+            cx.experimental().wide().toggle(
+                tr!("ui-options-direct-present"),
+                tr!("ui-options-direct-present-tip"),
+                &field!(direct_present),
+            );
+        });
         cx.wide().toggle(
             tr!("ui-options-borderless-fullscreen"),
             tr!("ui-options-borderless-fullscreen-help"),
@@ -857,6 +867,11 @@ fn quality(cx: &mut Cx) {
         );
     });
     cx.group(tr!("ui-options-distance-and-detail"), |cx| {
+        cx.wide().keywords("PBR glTF material textures terrain").toggle(
+            tr!("ui-options-pbr-rendering"),
+            tr!("ui-options-pbr-rendering-hint"),
+            &field!(pbr_enabled),
+        );
         cx.slider(
             tr!("common-draw-distance"),
             tr!("ui-options-objects-beyond-this-distance-are-not-drawn-96-m"),
@@ -1004,10 +1019,26 @@ fn quality(cx: &mut Cx) {
             &field!(max_texture_resolution),
             &choices,
         );
+        cx.combo(
+            tr!("ui-options-adaptive-texture-loading"),
+            tr!("ui-options-adaptive-texture-loading-hint"),
+            &field!(adaptive_texture_loading),
+            &[
+                (0, tr!("ui-options-adaptive-texture-loading-auto")),
+                (1, tr!("common-always")),
+                (2, tr!("common-disabled")),
+            ],
+        );
+        cx.toggle(
+            tr!("ui-options-world-texture-priority"),
+            tr!("ui-options-world-texture-priority-hint"),
+            &field!(prioritize_world_textures),
+        );
     });
     // Aurora's own (scene/meshes.rs): the Second Life viewer, Firestorm and
-    // Alchemy draw every level of a mesh as uploaded. Marked experimental
-    // until it is validated on the grid (the human's request, 2026-12-09)
+    // Alchemy draw every level of a mesh as uploaded. Both are marked
+    // experimental (the human's request, 2026-12-09); the repair is off by
+    // default, the lighter versions are on (their request, 2026-12-22)
     cx.group(tr!("ui-options-mesh-optimization"), |cx| {
         cx.keywords("LOD mesh decimate simplify collapse optimization")
             .experimental()
@@ -1107,6 +1138,16 @@ fn quality(cx: &mut Cx) {
             &field!(complexity_notice_seconds),
             0..=60,
             " s",
+        );
+        cx.combo(
+            tr!("ui-options-avatar-loading-mode"),
+            tr!("ui-options-avatar-loading-display-hint"),
+            &field!(avatar_loading_mode),
+            &[
+                (0, tr!("ui-options-avatar-loading-progressive")),
+                (1, tr!("ui-options-avatar-loading-logo")),
+                (2, tr!("ui-options-avatar-loading-hide")),
+            ],
         );
         cx.stepped(
             tr!("ui-options-loading-avatars"),
@@ -1459,6 +1500,26 @@ fn reflections_and_water(cx: &mut Cx) {
                     .custom_parser(aurora_i18n::parse_number)
                     .step_by(16.0)
                     .suffix(" m")
+                    .trailing_fill(true),
+                )
+                .changed()
+            },
+        );
+        cx.row(
+            tr!("ui-options-probe-refresh"),
+            tr!("ui-options-probe-refresh-help"),
+            &field!(probe_refresh),
+            |ui, s| {
+                ui.add(
+                    egui::Slider::new(
+                        &mut s.probe_refresh,
+                        crate::settings::PROBE_REFRESH_MIN..=crate::settings::PROBE_REFRESH_MAX,
+                    )
+                    .custom_parser(aurora_i18n::parse_number)
+                    // one unit: the settings keep every rate in range, and
+                    // egui rounds the value to the step whenever it draws
+                    .step_by(1.0)
+                    .suffix(tr!("ui-options-probe-refresh-suffix"))
                     .trailing_fill(true),
                 )
                 .changed()
@@ -2143,7 +2204,7 @@ fn depth_of_field(cx: &mut Cx) {
                 tr!("ui-options-dof-max-blur"),
                 tr!("ui-options-dof-max-blur-help"),
                 &field!(dof.max_coc),
-                |ui, s| plain_slider(ui, &mut s.dof.max_coc, 1.0..=64.0, " px", 0),
+                |ui, s| plain_slider(ui, &mut s.dof.max_coc, crate::dof::MAX_COC, " px", 0),
             );
             cx.row(
                 tr!("ui-options-dof-transition"),
@@ -2155,7 +2216,7 @@ fn depth_of_field(cx: &mut Cx) {
                 tr!("ui-options-dof-quality"),
                 tr!("ui-options-dof-quality-help"),
                 &field!(dof.quality),
-                |ui, s| plain_slider(ui, &mut s.dof.quality, 0.25..=1.0, "", 2),
+                |ui, s| plain_slider(ui, &mut s.dof.quality, crate::dof::QUALITY, "", 2),
             );
         });
     });

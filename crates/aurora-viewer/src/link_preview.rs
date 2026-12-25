@@ -677,6 +677,30 @@ const REGION_DOMAINS: &[&str] = &[
     "casperdns.com",
 ];
 
+/// The address of a script (`llRequestURL`): a region's host, the scripts'
+/// ports, or a capability path on a Second Life host. The relay's own pages
+/// (`www.casperdns.com`) are CasperTech's; the names under it are scripts'.
+/// An ordinary link for `link_trust::classify`.
+pub fn leads_to_script(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase()) else {
+        return false;
+    };
+    if matches!(host.as_str(), "casperdns.com" | "www.casperdns.com") {
+        return false;
+    }
+    // `/cap/<id>`, not a page that has "cap" in its address
+    let path = crate::slapp::unescape(parsed.path());
+    let mut parts = path.split('/').filter(|part| !part.is_empty());
+    let capability = parts.any(|part| part.eq_ignore_ascii_case("cap")) && parts.next().is_some_and(|id| id.parse::<uuid::Uuid>().is_ok());
+    let simulator = host.split('.').any(|label| label.starts_with("simhost"));
+    REGION_DOMAINS.iter().any(|domain| in_domain(&host, domain))
+        || (crate::link_trust::second_life_host(&format!("https://{host}/"))
+            && (simulator || matches!(parsed.port(), Some(12043 | 12046)) || capability))
+}
+
 /// The link leads to a region rather than to a site: a host of
 /// `REGION_DOMAINS` or a `simhost` one, a port other than the scheme's
 /// (scripts' HTTP-in listen on 12043 and 12046), or a capability path

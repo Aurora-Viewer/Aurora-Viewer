@@ -28,7 +28,7 @@
 //     JogiTE Clip (patch provided, that option's checkbox), Zi Ree (FS:Zi,
 //     view reset turns the avatar; FIRE-360, camera kept on a click on
 //     oneself), Selo Jacobus (patch provided, mouselook
-//     instructions), Ayamo Nozaki (Exodus Viewer, mouselook combat),
+//     instructions), nya (Exodus Viewer, mouselook combat),
 //     Chalice Yao (NaCl viewer, mouselook zoom) and paperwork (FIRE-6004,
 //     Phototools camera smoothing)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -583,10 +583,13 @@ impl Default for CameraSettings {
             smoothing: 1.0,
             dynamic_strength: 2.0,
             // both off, as DisableCameraConstraints and
-            // FSIgnoreSimulatorCameraConstraints in the Legacy Viewer: the
-            // camera keeps within the draw distance and in front of walls.
-            // They were on from 2026-10-16; version 33 of the settings turns
-            // them off once (`Settings::sanitized`)
+            // FSIgnoreSimulatorCameraConstraints in the Second Life viewer
+            // and Firestorm: the camera stays above ground and a little
+            // away from objects, and stops in front of walls. A camera
+            // aimed at its own focus can still leave the draw-distance
+            // sphere around the avatar (deliberate; they do not). They were
+            // on from 2026-10-16; version 33 of the settings turns them off
+            // once (`Settings::sanitized`).
             disable_constraints: false,
             ignore_sim_constraints: false,
             disable_wheel_zoom: false,
@@ -637,6 +640,12 @@ pub struct CameraShot {
     pub looks: Option<super::presets::Looks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<super::presets::Light>,
+    /// The photo mode's studio lights, kept with the light, their positions
+    /// in the frame of what holds the camera (`presets::LightFrame`). None:
+    /// saved without the light, or with no studio light: applied, it leaves
+    /// those there are alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<Vec<crate::snapshot::placed_lights::PlacedLight>>,
 }
 
 fn avatar_anchor() -> Option<super::presets::Anchor> {
@@ -655,12 +664,13 @@ impl CameraShot {
             lens: None,
             looks: None,
             light: None,
+            placed: None,
         }
     }
 
     /// The preset keeps something to apply.
     pub fn has_any(&self) -> bool {
-        self.anchor.is_some() || self.lens.is_some() || self.looks.is_some() || self.light.is_some()
+        self.anchor.is_some() || self.lens.is_some() || self.looks.is_some() || self.light.is_some() || self.placed.is_some()
     }
 }
 

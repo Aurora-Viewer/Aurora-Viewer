@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
 //   llcharacter/llhandmotion.cpp, llcharacter/llhandmotion.h,
 //   llmath/llvolume.cpp, llmath/llvolume.h, llmath/llvolumemgr.cpp,
 //   llmath/v4color.cpp, llprimitive/llmaterial.cpp, llprimitive/llmaterial.h,
@@ -36,8 +36,18 @@
 //   [Firestorm] llappearance/llavatarappearance.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfetchedgltfmaterial.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llfetchedgltfmaterial.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/llfetchedgltfmaterial.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -75,6 +85,8 @@ pub(crate) mod flexible;
 mod fog_ground;
 mod foot_scope;
 mod foot_support;
+mod geometry_budget;
+mod geometry_cache;
 pub mod geometry_need;
 mod grounding;
 mod hand_ik;
@@ -88,10 +100,12 @@ pub(crate) mod joint_overrides;
 pub mod legacy_bump;
 pub mod legacy_mat;
 mod level_cache;
+pub mod light_beam;
 pub mod lights;
 mod list_index;
 pub(crate) mod live_morphs;
 pub mod loading;
+pub(crate) mod loading_logo;
 pub mod lod_fade;
 mod lod_hold;
 mod lod_watch;
@@ -142,6 +156,7 @@ pub mod texture_budget;
 pub(crate) mod texture_cache;
 pub mod texture_importance;
 mod texture_load;
+pub mod texture_loading;
 mod texture_ui;
 use terrain_surface::SurfaceGpu;
 pub mod textures;
@@ -164,6 +179,7 @@ use crate::world::objects::{Object, ObjectStore};
 use crate::world::terrain::{self, CHUNK_CELLS, Composition};
 use aurora_net::NetClient;
 use aurora_prim::te::TextureFace;
+use aurora_render::arena::MeshSpace;
 use aurora_render::gpu_cull::{CullFace, CullObject, FACE_FIRST, GpuCullView, NO_OBJECT, avatar_state, object_flags};
 use aurora_render::{DrawCmd, DrawLists, DrawRecord, MeshAlloc, OutlinePrims, Renderer, ShadowCaster, flags};
 use avatar::AvatarLibrary;
@@ -307,6 +323,9 @@ impl GpuGeom {
 enum GeomState {
     Pending,
     Ready(Arc<GpuGeom>),
+    /// Upload refused by the arena. Keep the loading substitute active
+    /// while there is no complete level, until the mesh can be retried.
+    Refused,
     Failed,
 }
 
@@ -314,7 +333,7 @@ struct GeomEntry {
     state: GeomState,
     refs: u32,
     /// Scene frame its last reference went away (or it was created):
-    /// unused for `GEOM_KEEP_FRAMES` frames, it is freed.
+    /// the cache can retire a previously bound level sooner under pressure.
     zero_since: u32,
 }
 
@@ -373,11 +392,9 @@ const POSES_GRAIN: Grain = Grain { chunk: 1, per_helper: 8 };
 /// A flexible prim simulated and meshed again: 50 µs or more.
 const FLEXIBLE_GRAIN: Grain = Grain { chunk: 1, per_helper: 2 };
 
-/// Seconds a cached rest skeleton is used before it is rebuilt anyway (the
-/// net under the events that rebuild it): 2 to 3 s, by owner. With the same
-/// 2 s for all, the avatars of a crowd that arrived together were rebuilt in
-/// the same frame from then on (40 avatars: one frame in two seconds 1.5 ms
-/// longer).
+/// Seconds between full attachment checks, staggered across owners.
+/// A check backs up the change notifications and renews the cached base
+/// when the inputs still match. The animation pose has its own cadence.
 fn skeleton_max_age(owner: &Uuid) -> f32 {
     // (the id's low bits spread over 0..1, also for ids that follow each other)
     2.0 + ((owner.as_u128() as u32).wrapping_mul(0x9E37_79B9) >> 22) as f32 / 1024.0
@@ -470,6 +487,8 @@ pub struct FaceDraw {
     pub bump_height_source: Uuid,
     pub te_alpha: f32,
     pub pbr_alpha: Option<u8>, // 0 opaque, 1 blend, 2 mask
+    /// Still using the temporary white glTF material on this face.
+    waiting_pbr: bool,
     /// Legacy material alpha mode (`legacy_mat::alpha_mode`).
     pub legacy_alpha: Option<u8>,
     /// Its legacy material has a glossiness or an environment intensity:
@@ -907,18 +926,25 @@ fn object_visibility(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FaceOwner {
+    Scenery,
+    Own,
+    Resident,
+}
+
 /// Texture usage of a face of an object whose textures are sized `px`
 /// (`texture_importance::texture_pixels`): its base texture and those of
 /// its material, all of the same size, lowered by the face's repeats as the
 /// Legacy Viewer does (id, pixels, in view).
-fn note_face_usage(usage: &mut Vec<(Uuid, f32, bool)>, f: &FaceDraw, px: f32, in_view: bool) {
+fn note_face_usage(usage: &mut Vec<(Uuid, f32, bool, FaceOwner)>, f: &FaceDraw, px: f32, in_view: bool, owner: FaceOwner) {
     let px = texture_importance::per_repeats(px, f.repeats);
-    usage.push((f.tex_id, px, in_view));
+    usage.push((f.tex_id, px, in_view, owner));
     for t in f.aux_tex.iter().filter(|t| !t.is_nil()) {
-        usage.push((*t, px, in_view));
+        usage.push((*t, px, in_view, owner));
     }
     if !f.bump_height_source.is_nil() {
-        usage.push((f.bump_height_source, px, in_view));
+        usage.push((f.bump_height_source, px, in_view, owner));
     }
 }
 
@@ -996,8 +1022,7 @@ pub struct SceneStats {
     pub flexies_held: usize,
     /// Objects that move by themselves placed from a mover (anchors.rs).
     pub movers: usize,
-    /// Skeletons built again this frame (a shape, an attachment or their
-    /// age changed), out of `posed` (AURORA_PROFILE).
+    /// Rest skeletons actually built this frame, excluding checks that reuse the base.
     pub skeletons_rebuilt: usize,
     /// How the avatars of the last lists are drawn.
     pub avatars: AvatarCounts,
@@ -1036,6 +1061,11 @@ pub struct AvatarCounts {
 /// every 10 s with AURORA_PROFILE by walking the objects.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct AvatarSample {
+    /// Objects with at least one prepared face, even when culled. Counted
+    /// on the same pass as attachments, including non-worn objects.
+    pub prepared: usize,
+    /// Objects waiting for geometry, including those showing a fallback.
+    pub geometry_wait: usize,
     /// Objects worn by avatars (HUDs left out), and those of the avatars
     /// drawn in full.
     pub attachments: usize,
@@ -1047,6 +1077,12 @@ pub struct AvatarSample {
     pub rigged_triangles_full: u64,
     /// Triangles of every worn object of the avatars drawn in full.
     pub worn_triangles_full: u64,
+    /// Camera target, without identifying it. Count the requested and
+    /// bound source levels separately so a fallback is visible in profiles.
+    pub focus_full: bool,
+    pub focus_meshes: usize,
+    pub focus_high_requested: usize,
+    pub focus_high_bound: usize,
     /// Rendering complexity: the sum over the avatars, the largest, and
     /// the avatars it is known for.
     pub complexity_total: u64,
@@ -1062,6 +1098,8 @@ pub struct Scene {
     pub snow_detail: snow_detail::SnowDetail,
     /// Enhanced water's foam texture (water_foam.rs).
     pub water_foam: water_foam::WaterFoam,
+    /// The round beam of the photo mode's studio spots (light_beam.rs).
+    pub light_beam: light_beam::LightBeam,
     /// Aurora Weather: the snow gathered on the avatars near the camera.
     pub avatar_snow: avatar_snow::AvatarSnow,
     /// Enhanced water: the avatars near the camera wet where they were in
@@ -1208,8 +1246,10 @@ pub struct Scene {
     /// When each material last changed: only its own users are rebuilt.
     pub(crate) mat_changes: mat_changes::MatChanges,
     mat_changed_tmp: Vec<Uuid>,
-    /// Geometries whose last reference went away, oldest first (key, frame).
+    /// New requests and ordinary releases, oldest first (key, frame).
     geom_zero: VecDeque<(GeomKey, u32)>,
+    /// Already drawn and now unbound, on cards with a smaller cache.
+    idle_geometry: geometry_cache::IdleGeometry,
     /// Geometries still being built or downloaded.
     geom_pending: usize,
     retired_preview_meshes: HashSet<Uuid>,
@@ -1242,6 +1282,17 @@ pub struct Scene {
     /// Exact picking tests done since the hover search last took them
     /// (profile).
     exact_tests: hover::ExactTests,
+    /// Depth of `AURORA_HOVER_CHECK` reference searches (hover.rs, picking.rs):
+    /// while above 0 their exact tests stay linear, every triangle in turn,
+    /// never through a hierarchy and never asking for one to be built.
+    linear_depth: std::sync::atomic::AtomicU32,
+    /// A demo benchmark asked for its pick build admission pause to end
+    /// when the current build release completes
+    /// (`request_restore_pick_slots`, picking.rs): whether one is
+    /// pending, and how many already-queued build releases complete
+    /// before the one it is tied to.
+    restore_pick_slots_pending: std::sync::atomic::AtomicBool,
+    restore_pick_slots_skip: std::sync::atomic::AtomicU32,
     /// Slots of removed objects whose GPU state is still to be released,
     /// oldest first, and whether a slot is among them.
     removals: VecDeque<usize>,
@@ -1327,6 +1378,7 @@ pub struct Scene {
     picture_check: (u64, u64, Option<Instant>),
     /// Avatars still loading (clouds).
     loading: loading::Loading,
+    loading_logos: loading_logo::LoadingLogos,
     /// The rez effect of objects and avatars appearing (rez.rs).
     pub rez: rez::Rez,
     /// The objects whose level of detail is fading (lod_fade.rs).
@@ -1377,9 +1429,9 @@ pub struct Scene {
     /// how many per frame (complexity.rs).
     complexity_round: Vec<(usize, Uuid)>,
     complexity_slice: usize,
-    /// Avatars drawn (the nearest ones; own avatar always).
+    /// Full avatars, including our own. Adaptive rendering favours those in view.
     pub max_avatars: usize,
-    /// While Autotune lowers `max_avatars`: the avatars (slots) the user
+    /// While Autotune limits the crowd: the avatars (slots) the user
     /// keeps in full, set to always render fully or friends when friends
     /// are always shown fully, drawn in full anyway among the nearest
     /// `avatar_keep_full_within` (the user's own limit). The Legacy Viewer's
@@ -1423,6 +1475,12 @@ pub struct Scene {
     last_sync: Option<Instant>,
     frame: u32,
     pub lod_factor: f32,
+    /// 0 for ordinary detail, 1 for modest hardware, 2 under VRAM pressure.
+    pub(crate) geometry_pressure: u8,
+    geometry_guard_until: Option<Instant>,
+    geometry_watch_distance: f32,
+    /// Keep glTF colour and coverage when its lighting and extra maps are off.
+    pub pbr_enabled: bool,
     /// The poor levels of detail of meshes are replaced by generated ones
     /// (the "Repair poor levels of detail" setting, `meshes.rs`), within
     /// an error sized for a screen of `screen_height` pixels. Changed with
@@ -1462,6 +1520,7 @@ pub struct Scene {
     /// Landmark asset fetches done, for `World::landmarks` (the app passes
     /// them on).
     pub landmark_results: Vec<aurora_net::FetchResult>,
+    pub(crate) export_originals: textures::ExportOriginals,
     palette_slots: FastMap<Uuid, u32>,
     palette_free: Vec<u32>,
     /// Once after a skeleton leaves, clear its weather marks if the
@@ -1496,6 +1555,8 @@ pub struct Scene {
     pub parts: crate::frame_profile::Parts,
     /// Rest skeleton (shape + joint offsets of worn meshes) per skeleton owner.
     skeletons: FastMap<Uuid, AvatarSkeleton>,
+    /// Scratch for comparing the current mesh IDs and skin revisions.
+    skeleton_bindings: Vec<(Uuid, u64)>,
     /// Rigged extents per joint of each animated object (anim_box.rs).
     rig_extents: FastMap<Uuid, anim_box::RigExtents>,
     /// This frame's animated box of each animated object, which the
@@ -1522,10 +1583,11 @@ pub struct Scene {
 /// What an object asks of its mesh's download (`MeshStreamer::need`).
 #[derive(Clone, Copy)]
 struct MeshNeed {
-    /// Its size on screen, in pixels (`CullView::pixel_size`).
+    /// Rank in pixels, discounted for scenery outside both views.
     px: f32,
     /// Worn by our avatar, or a HUD.
     own: bool,
+    high: meshes::HighView,
 }
 
 /// Camera data used for culling and LOD.
@@ -2124,6 +2186,44 @@ impl Scene {
         self.textures.leak_at_exit();
     }
 
+    /// Change the local rendering only. Rebuilding the records releases
+    /// old map references through the normal streamer. Re-evaluate the
+    /// system bodies too, since an attachment can use a bake in a map.
+    pub fn set_pbr_enabled(&mut self, world: &mut World, enabled: bool) {
+        if self.pbr_enabled == enabled {
+            return;
+        }
+        self.pbr_enabled = enabled;
+        for (idx, g) in self.gpu.iter_mut().enumerate() {
+            if let Some(o) = world.objects.get_mut_untracked(idx)
+                && (o.is_avatar() || !g.material_ids.is_empty())
+            {
+                if o.is_avatar() {
+                    self.bom_stale.insert(idx);
+                    g.tex_generation = u64::MAX;
+                }
+                o.render.needs_records = true;
+                o.material_dirty = true;
+                self.sets.dirty.insert(idx);
+            }
+        }
+    }
+
+    /// As in the depth-only path of LLFetchedGLTFMaterial::bind in the
+    /// Second Life viewer, Firestorm and Alchemy (newview/llfetchedgltfmaterial.cpp), keep the base map and
+    /// all its coverage data. Aurora also draws it with diffuse lighting.
+    /// Only the resolved copy is simplified, after overrides and previews.
+    fn display_material(&self, m: &mut aurora_assets::PbrMaterial) {
+        if !self.pbr_enabled {
+            m.normal_texture = None;
+            m.metallic_roughness_texture = None;
+            m.emissive_texture = None;
+            m.metallic_factor = 0.0;
+            m.roughness_factor = 1.0;
+            m.emissive_factor = [0.0; 3];
+        }
+    }
+
     /// LLViewHighlightTransparent / LLPipeline::rebuildDrawInfo: invisible
     /// faces need temporary records while the transparency overlay is on.
     /// See indra/newview/llviewermenu.cpp and pipeline.cpp (LGPL 2.1).
@@ -2317,6 +2417,7 @@ impl Scene {
         Scene {
             snow_detail: Default::default(),
             water_foam: Default::default(),
+            light_beam: Default::default(),
             avatar_snow: Default::default(),
             avatar_wet: Default::default(),
             snow_trails: Default::default(),
@@ -2395,6 +2496,7 @@ impl Scene {
             mat_changes: mat_changes::MatChanges::default(),
             mat_changed_tmp: Vec::new(),
             geom_zero: VecDeque::new(),
+            idle_geometry: geometry_cache::IdleGeometry::new(),
             geom_pending: 0,
             retired_preview_meshes: HashSet::new(),
             preview_appearances: HashMap::new(),
@@ -2409,6 +2511,9 @@ impl Scene {
             hover: Default::default(),
             hud_own: Vec::new(),
             exact_tests: Default::default(),
+            linear_depth: std::sync::atomic::AtomicU32::new(0),
+            restore_pick_slots_pending: std::sync::atomic::AtomicBool::new(false),
+            restore_pick_slots_skip: std::sync::atomic::AtomicU32::new(0),
             removals: VecDeque::new(),
             removal_pending: Vec::new(),
             system_bounds: Vec::new(),
@@ -2450,6 +2555,7 @@ impl Scene {
             posed_now: Default::default(),
             picture_check: (0, 0, None),
             loading: Default::default(),
+            loading_logos: Default::default(),
             rez: Default::default(),
             lod_fade: Default::default(),
             lod_hold: lod_hold::LodHold::new(),
@@ -2495,6 +2601,10 @@ impl Scene {
             last_sync: None,
             frame: 0,
             lod_factor: 2.0,
+            geometry_pressure: 0,
+            geometry_guard_until: None,
+            geometry_watch_distance: 0.0,
+            pbr_enabled: true,
             lod_repair: true,
             lod_lighten: true,
             worn_near: Some(WORN_NEAR),
@@ -2510,6 +2620,7 @@ impl Scene {
             sound_reverb: Default::default(),
             settings: settings::SettingsStreamer::new(cache_dir_anim.clone()),
             landmark_results: Vec::new(),
+            export_originals: textures::ExportOriginals::default(),
             anims,
             object_signals: Default::default(),
             palette_slots: Default::default(),
@@ -2530,6 +2641,7 @@ impl Scene {
             geom_delayed: VecDeque::new(),
             parts: Default::default(),
             skeletons: Default::default(),
+            skeleton_bindings: Vec::new(),
             rig_extents: Default::default(),
             anim_boxes: Default::default(),
             skeleton_member_of: Default::default(),
@@ -2561,9 +2673,11 @@ impl Scene {
 
     /// A second job can fail after the first one was uploaded (geom_drawn).
     /// Keep its live arena ranges and the corresponding picking geometry.
-    fn geometry_failed(&mut self, key: GeomKey) {
-        if let GeomKey::Mesh { id, lod, alt } = key {
-            self.meshes.on_geometry_done(&id, lod, alt);
+    fn geometry_failed(&mut self, key: GeomKey, build: u64) {
+        if let GeomKey::Mesh { id, lod, alt } = key
+            && !self.meshes.on_geometry_done(&id, lod, alt, build)
+        {
+            return;
         }
         if let Some(e) = self.geoms.get_mut(&key)
             && matches!(e.state, GeomState::Pending)
@@ -2578,6 +2692,12 @@ impl Scene {
 
     fn geom_ref(&mut self, key: GeomKey) {
         if let Some(e) = self.geoms.get_mut(&key) {
+            if e.refs == 0 && self.idle_geometry.reuse(&key) && e.zero_since != self.frame {
+                // A reference changing hands in this frame is not a
+                // return across a detail boundary. Keep the queue class
+                // stable for identical (key, zero_since) stamps.
+                self.meshes.note_reuse(key);
+            }
             e.refs += 1;
         }
     }
@@ -2587,9 +2707,15 @@ impl Scene {
             && e.refs > 0
         {
             e.refs -= 1;
-            if e.refs == 0 {
+            if e.refs == 0 && !matches!(e.state, GeomState::Refused) {
                 e.zero_since = self.frame;
-                self.geom_zero.push_back((key, self.frame));
+                if self.geometry_pressure > 0
+                    && let GeomState::Ready(g) = &e.state
+                {
+                    self.idle_geometry.keep(key, self.frame, g, self.meshes.level_history(&key));
+                } else {
+                    self.geom_zero.push_back((key, self.frame));
+                }
             }
         }
     }
@@ -2598,6 +2724,9 @@ impl Scene {
     fn geom_insert(&mut self, key: GeomKey, state: GeomState) {
         if matches!(state, GeomState::Pending) {
             self.geom_pending += 1;
+        }
+        if let GeomKey::Mesh { id, .. } = key {
+            self.meshes.enter_scene(&id);
         }
         let old = self.geoms.insert(
             key,
@@ -2614,55 +2743,86 @@ impl Scene {
     }
 
     fn geom_gc(&mut self, renderer: &mut Renderer) {
+        self.cancel_superseded_meshes();
         self.collect_preview_meshes(renderer);
-        self.collect_unused_geometry(|face| renderer.free_mesh(face));
+        let now = Instant::now();
+        let room = renderer.geometry.retry_room(now);
+        self.collect_geometry(now, room, |face| renderer.free_mesh(face));
     }
 
-    /// Free the geometries nobody used for `GEOM_KEEP_FRAMES` frames: only
-    /// the entries whose last reference went away that long ago are looked
-    /// at, not every geometry, and at most `GEOM_FREED_PER_FRAME` a frame
-    /// (those of a region left by teleport all come due in the same frame).
-    fn collect_unused_geometry(&mut self, mut free: impl FnMut(MeshAlloc)) {
-        let mut looked = 0;
-        while let Some(&(key, since)) = self.geom_zero.front() {
-            if self.frame.wrapping_sub(since) <= GEOM_KEEP_FRAMES || looked >= GEOM_FREED_PER_FRAME {
-                break;
+    #[cfg(test)]
+    fn collect_unused_geometry(&mut self, free: impl FnMut(MeshAlloc)) {
+        self.collect_geometry(Instant::now(), None, free);
+    }
+
+    fn remove_unused_geometry(&mut self, key: GeomKey, mut free: impl FnMut(MeshAlloc)) {
+        match self.geoms.remove(&key).map(|e| e.state) {
+            Some(GeomState::Ready(g)) => {
+                self.idle_geometry.retire(&key);
+                for f in g.faces.iter().flatten() {
+                    free(*f);
+                }
+                self.joint_boxes.release(&key);
+                self.geom_trash.push(g);
             }
-            looked += 1;
-            self.geom_zero.pop_front();
+            Some(GeomState::Pending) => self.geom_pending = self.geom_pending.saturating_sub(1),
+            _ => {}
+        }
+        // (what waited for it asks for it again)
+        self.sets.geometry_changed(sync_plan::wait_token(&key));
+        self.release_mesh_if_unused(key);
+    }
+
+    /// Both queues share the work limit. A teleport can release the
+    /// previous region's geometries in a single frame.
+    fn collect_geometry(&mut self, now: Instant, mut room: Option<MeshSpace>, mut free: impl FnMut(MeshAlloc)) {
+        for _ in 0..self.idle_geometry.remaining_checks() {
+            let retry = self.idle_geometry.retry_in_room(now, &mut room, &self.geoms);
+            let Some((key, since)) = retry
+                .or_else(|| {
+                    self.geom_zero
+                        .pop_front_if(|(_, since)| self.frame.wrapping_sub(*since) > GEOM_KEEP_FRAMES)
+                })
+                .or_else(|| self.idle_geometry.pop_due(self.frame, self.geometry_pressure))
+            else {
+                break;
+            };
             // referenced again since (or released again later: a later entry)
-            if !self.geoms.get(&key).is_some_and(|e| e.refs == 0 && e.zero_since == since) {
+            if retry.is_some()
+                && let GeomKey::Mesh { id, lod, alt } = key
+                && let Some(e) = self.geoms.get_mut(&key)
+                && e.zero_since == since
+                && e.refs > 0
+                && matches!(e.state, GeomState::Refused)
+            {
+                // An inspector or a foot support still holds this level.
+                // Resubmit in place so those references stay balanced.
+                e.state = GeomState::Pending;
+                self.geom_pending += 1;
+                self.meshes.want_variant(id, lod, alt);
                 continue;
             }
-            match self.geoms.remove(&key).map(|e| e.state) {
-                Some(GeomState::Ready(g)) => {
-                    for f in g.faces.iter().flatten() {
-                        free(*f);
-                    }
-                    self.joint_boxes.release(&key);
-                    self.geom_trash.push(g);
-                }
-                Some(GeomState::Pending) => self.geom_pending = self.geom_pending.saturating_sub(1),
-                _ => {}
-            }
-            // (what waited for it asks for it again)
-            self.sets.geometry_changed(sync_plan::wait_token(&key));
-            // the skin bindings go with the last detail level of the mesh:
-            // an object drawn with them holds one of its geometries
-            if let GeomKey::Mesh { id, .. } = key
-                && !(0..4 * (HIGH_BANDS + 1)).any(|i| {
-                    self.geoms.contains_key(&GeomKey::Mesh {
-                        id,
-                        lod: i & 3,
-                        alt: i >> 2,
-                    })
-                })
+            if !self
+                .geoms
+                .get(&key)
+                .is_some_and(|e| e.refs == 0 && e.zero_since == since && matches!(e.state, GeomState::Refused) == retry.is_some())
             {
-                self.skin_binds.release(&id);
-                // no object wants it any more: a download still waiting goes
-                self.meshes.unwant(&id);
+                continue;
             }
+            // A cold download or a queued build can outlast the grace
+            // period. No draw reference exists until the first bind.
+            if self.idle_geometry.wanted(&key)
+                && let Some(e) = self.geoms.get_mut(&key)
+                && matches!(e.state, GeomState::Pending)
+                && self.meshes.level_pending(&key)
+            {
+                e.zero_since = self.frame;
+                self.geom_zero.push_back((key, self.frame));
+                continue;
+            }
+            self.remove_unused_geometry(key, &mut free);
         }
+        self.idle_geometry.report(self.geometry_pressure);
         self.geom_trash.empty(&self.jobs);
         debug_assert!(
             !self.frame.is_multiple_of(600)
@@ -2671,17 +2831,56 @@ impl Scene {
         );
     }
 
+    // Skin bindings belong to the whole mesh, shared by every level.
+    fn release_mesh_if_unused(&mut self, key: GeomKey) {
+        if let GeomKey::Mesh { id, .. } = key
+            && !(0..4 * (HIGH_BANDS + 1)).any(|i| {
+                self.geoms.contains_key(&GeomKey::Mesh {
+                    id,
+                    lod: i & 3,
+                    alt: i >> 2,
+                })
+            })
+        {
+            self.skin_binds.release(&id);
+            self.meshes.leave_scene(&id);
+        }
+    }
+
+    fn update_mesh_demand(&mut self, idx: usize, wanted: Option<GeomKey>, stand_in: Option<GeomKey>) {
+        let g = &mut self.gpu[idx];
+        // A refused level becomes pending again on retry. Its previous
+        // complete fallback still counts as shown until the new bind.
+        let stand_in = stand_in.or_else(|| {
+            if g.wanted_geom == wanted
+                && g.stands_in()
+                && let (Some(key @ GeomKey::Mesh { id, .. }), Some(shown @ GeomKey::Mesh { id: other, .. })) = (wanted, g.geom)
+                && id == other
+                && matches!(self.geoms.get(&key).map(|e| &e.state), Some(GeomState::Pending))
+                && matches!(self.geoms.get(&shown).map(|e| &e.state), Some(GeomState::Ready(_)))
+            {
+                return Some(shown);
+            }
+            None
+        });
+        let previous = std::mem::replace(&mut g.wanted_geom, wanted);
+        let fallback = std::mem::replace(&mut g.stand_in, stand_in);
+        self.mesh_demand_changed(previous, wanted);
+        self.mesh_demand_changed(fallback, stand_in);
+    }
+
     /// Ensure a geometry is (being) built. Returns true when ready.
-    fn request_geom(&mut self, key: GeomKey, obj: &Object, need: MeshNeed) -> bool {
+    fn request_geom(&mut self, key: GeomKey, obj: &Object, need: impl FnOnce() -> MeshNeed) -> bool {
         if let Some(e) = self.geoms.get(&key) {
-            if let (GeomKey::Mesh { id, .. }, GeomState::Pending) = (key, &e.state) {
+            if let (GeomKey::Mesh { id, lod, alt }, GeomState::Pending) = (key, &e.state) {
                 // (another user of a mesh still downloading: it may be nearer)
-                self.meshes.need(id, need.px, need.own);
+                let need = need();
+                self.meshes.need_for_view(id, lod, alt, need);
             }
             return matches!(e.state, GeomState::Ready(_));
         }
         // (a failed build is a geometry that failed: drawn without it)
-        let failed = move || JobResult::GeometryFailed { key };
+        let failed = move || JobResult::GeometryFailed { key, build: 0 };
         match key {
             GeomKey::Prim { lod, .. } => {
                 let params = obj.volume;
@@ -2755,7 +2954,8 @@ impl Scene {
             }
             GeomKey::Mesh { id, lod, alt } => {
                 self.meshes.want_variant(id, lod, alt);
-                self.meshes.need(id, need.px, need.own);
+                let need = need();
+                self.meshes.need_for_view(id, lod, alt, need);
             }
             GeomKey::Tree { species, lod } => {
                 let pool = self.staging.clone();
@@ -2793,9 +2993,9 @@ impl Scene {
                         let (face, min, max) = morph::morphed(p, &w);
                         JobResult::geometry(key, (vec![Some(face)], min, max), (1.0, 0.0), pool.as_deref())
                     }
-                    None => JobResult::GeometryFailed { key },
+                    None => JobResult::GeometryFailed { key, build: 0 },
                 },
-                move || JobResult::GeometryFailed { key },
+                move || JobResult::GeometryFailed { key, build: 0 },
             );
             self.geom_insert(key, GeomState::Pending);
         }
@@ -2809,17 +3009,51 @@ impl Scene {
             log::debug!("{key:?} built twice: the copy is dropped, the geometry drawn stays");
             return;
         }
-        let gfaces = geom
-            .faces
-            .into_iter()
-            .map(|f| match f? {
-                jobs::FaceUpload::Staged(staged) => renderer.upload_mesh_staged(&staged),
+        let streamed = self.geometry_pressure > 0
+            && matches!(key, GeomKey::Mesh { .. })
+            && self.geoms.get(&key).is_some_and(|e| matches!(e.state, GeomState::Pending));
+        let mut gfaces = Vec::with_capacity(geom.faces.len());
+        // Only these meshes can give back a partial upload and resubmit
+        // it. One-shot geometry still needs the exact-size fallback.
+        renderer.geometry.set_retryable(streamed);
+        let mut refused = false;
+        for face in &geom.faces {
+            let Some(face) = face else {
+                gfaces.push(None);
+                continue;
+            };
+            if streamed && self.idle_geometry.can_reclaim() {
+                let (vertices, indices) = face.counts();
+                if let Some(need) = renderer.geometry.missing_for_face(vertices, indices) {
+                    self.reclaim_geometry(need, |f| renderer.free_mesh(f));
+                }
+            }
+            let allocation = match face {
+                jobs::FaceUpload::Staged(staged) => renderer.upload_mesh_staged(staged),
+                jobs::FaceUpload::Memory(g) if g.vertices.is_empty() || g.indices.is_empty() => {
+                    gfaces.push(None);
+                    continue;
+                }
                 jobs::FaceUpload::Memory(g) => match &g.skin {
                     Some(sk) => renderer.upload_skinned_mesh(&g.vertices, sk, &g.indices),
                     None => renderer.upload_mesh(&g.vertices, &g.indices),
                 },
-            })
-            .collect();
+            };
+            if streamed && allocation.is_none() {
+                refused = true;
+                break;
+            }
+            gfaces.push(allocation);
+        }
+        renderer.geometry.set_retryable(false);
+        if refused {
+            // Never replace a complete level with half a garment. Keep
+            // its previous level, return the ranges acquired so far and
+            // retry from the mesh cache without pinning a staging chunk.
+            let space = MeshSpace::from_faces(geom.faces.iter().flatten().map(jobs::FaceUpload::counts));
+            self.refuse_mesh(key, gfaces, space, |face| renderer.cancel_mesh_upload(face));
+            return;
+        }
         let g = Arc::new(GpuGeom {
             faces: gfaces,
             min: geom.min,
@@ -2827,10 +3061,21 @@ impl Scene {
             joint_bounds: geom.joint_bounds,
             pick_faces: geom.pick_faces,
         });
+        self.install_uploaded_geometry(key, g);
+    }
+
+    fn install_uploaded_geometry(&mut self, key: GeomKey, g: Arc<GpuGeom>) {
         match self.geoms.get_mut(&key) {
             Some(e) => {
                 if matches!(std::mem::replace(&mut e.state, GeomState::Ready(g)), GeomState::Pending) {
                     self.geom_pending = self.geom_pending.saturating_sub(1);
+                    // A long download can finish just before collection.
+                    // Give the sync backlog a chance to bind this result
+                    // once, without pinning unused ready levels forever.
+                    if e.refs == 0 && self.frame.wrapping_sub(e.zero_since) >= GEOM_KEEP_FRAMES - 120 && self.idle_geometry.wanted(&key) {
+                        e.zero_since = self.frame;
+                        self.geom_zero.push_back((key, self.frame));
+                    }
                 }
             }
             None => self.geom_insert(key, GeomState::Ready(g)),
@@ -2922,7 +3167,7 @@ impl Scene {
             if kind == textures::FETCH_KIND_TEXTURE {
                 self.textures.on_fetch(r);
             } else if kind == meshes::FETCH_KIND_MESH {
-                self.meshes.on_fetch(r, &self.jobs);
+                self.meshes.on_mesh_reply(r, &self.jobs, &self.avatar_lib.rig);
             } else if kind == meshes::FETCH_KIND_MATERIAL {
                 self.materials.on_fetch(r, &self.jobs);
             } else if kind == anim::FETCH_KIND_ANIM {
@@ -2934,6 +3179,10 @@ impl Scene {
                 self.settings.on_fetch(r, &self.jobs);
             } else if kind == crate::world::landmarks::FETCH_KIND_LANDMARK {
                 self.landmark_results.push(r);
+            } else if kind == textures::FETCH_KIND_EXPORT
+                && let Some(unused) = self.export_originals.on_fetch(r)
+            {
+                self.jobs.discard(unused);
             }
         }
         let mut t = self.parts.lap(Part::Fetched, t);
@@ -2963,9 +3212,9 @@ impl Scene {
                     }
                     self.finish_geometry(renderer, key, geom, area)
                 }
-                JobResult::GeometryFailed { key } => self.geometry_failed(key),
-                JobResult::GeometrySame { key } => self.geometry_same(key),
-                JobResult::GeometryNotKept { key } => self.geometry_not_kept(key),
+                JobResult::GeometryFailed { key, build } => self.geometry_failed(key, build),
+                JobResult::GeometrySame { key, build } => self.geometry_same(key, build),
+                JobResult::GeometryNotKept { key, build } => self.geometry_not_kept(key, build),
                 JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),
                 JobResult::Material { id, material } => self.materials.on_material(id, material),
@@ -2996,8 +3245,21 @@ impl Scene {
 
     /// Put a geometry whose staged data is copyable in the arena.
     fn place_geometry(&mut self, renderer: &mut Renderer, key: GeomKey, geom: jobs::PreparedGeom, area: f32) {
+        let mut key = key;
         if let GeomKey::Mesh { id, lod, alt } = key {
-            self.meshes.on_geometry_done(&id, lod, alt);
+            if geom.first_high != 0 {
+                let Some(light) = self.accept_cached_high(id, geom.first_high, geom.mesh_build) else {
+                    return;
+                };
+                key = light;
+            } else if !self.meshes.on_level_prepared(&id, lod, alt, geom.mesh_build) {
+                return;
+            }
+            if self.geometry_pressure > 0 && !self.geoms.get(&key).is_some_and(|e| matches!(e.state, GeomState::Pending)) {
+                // Expired or duplicate result. In particular do not grow the
+                // arena again for a request which was collected in transit.
+                return;
+            }
         }
         if matches!(key, GeomKey::Sculpt { .. }) {
             self.sculpt_area.insert(key, area);
@@ -3072,8 +3334,8 @@ impl Scene {
             self.geom_unref(k);
         }
         g.morph_pending = false;
-        g.wanted_geom = None;
-        g.stand_in = None;
+        self.mesh_demand_changed(g.wanted_geom.take(), None);
+        self.mesh_demand_changed(g.stand_in.take(), None);
         g.material_ids.clear();
     }
 
@@ -3206,6 +3468,11 @@ impl Scene {
         self.list_index.remove(i);
         self.bom_stale.remove(&i);
         if let Some(mut g) = self.gpu.get_mut(i).map(std::mem::take) {
+            if g.is_avatar {
+                self.impostors.forget(i);
+                self.avatar_keep_full.remove(&i);
+                self.far_avatars.remove(&i);
+            }
             // (something worn left: its wearer's bake slots)
             if let Some(wearer) = g.owner_avatar {
                 self.bom_stale.insert(wearer);
@@ -3217,21 +3484,25 @@ impl Scene {
 
     /// Slots whose texels the renderer could not stage (app/lost_textures.rs):
     /// the streamer's textures and the scene's own are sent again. Returns
-    /// the slots none of them holds; the streamer's and the snow detail's
-    /// sent again that video memory refused a layer for go to `refused`.
+    /// the slots none of them holds. Slots refused a layer on retry go
+    /// to `refused`.
     pub fn send_lost_textures(&mut self, slots: &[u32], renderer: &mut Renderer, refused: &mut Vec<u32>) -> Vec<u32> {
         let mut left = self.textures.send_again(slots, renderer, refused, &mut 0);
         // (each of these holds two slots, lost together or not)
         self.banlines.texture_lost(&mut left, renderer);
         self.snow_detail.texture_lost(&mut left, renderer, refused);
         self.water_foam.texture_lost(&mut left, renderer, refused);
+        self.light_beam.texture_lost(&mut left, renderer, refused);
         self.spinning_cat.texture_lost(&mut left, renderer);
+        self.loading_logos
+            .texture_lost(&mut left, refused, |slot, levels| renderer.replace_texture(slot, levels));
         left.retain(|&slot| !self.land_overlays.texture_lost(slot));
         left
     }
 
     /// Release everything (logout / teleport cleanup).
     pub fn clear(&mut self, renderer: &mut Renderer) {
+        self.geometry_guard_until = None;
         self.remote_soles = Default::default();
         self.foot_scope.clear();
         self.release_foot_support();
@@ -3259,6 +3530,7 @@ impl Scene {
         }
         self.water.clear(renderer);
         self.studio_stage.clear(renderer);
+        self.loading_logos.clear(renderer);
         // (their meshes and records are this renderer's: a recovery or a
         // relog makes them again)
         self.tumbleweeds.clear(renderer);
@@ -3318,6 +3590,7 @@ impl Scene {
         // renderer)
         self.snow_detail.forget_gpu();
         self.water_foam.forget_gpu();
+        self.light_beam.forget_gpu();
         self.clear(old);
         // every GpuGeom holds allocations of the lost device's arena. The
         // tables go to the trash thread whole (`Jobs::discard`), as the
@@ -3334,6 +3607,7 @@ impl Scene {
         ));
         self.geom_trash.empty(&self.jobs);
         self.geom_zero.clear();
+        self.idle_geometry = geometry_cache::IdleGeometry::new();
         self.geom_pending = 0;
         self.geom_waiting_spare.clear();
         self.joint_boxes = Default::default();
@@ -3984,6 +4258,8 @@ impl Scene {
         }
         self.collect_garbage(renderer, &mut world.objects, self.sync_budget / 2);
         step(&mut slow, "garbage");
+        // Classify our own bakes before the first acquire at login.
+        self.textures.set_agent(&world.agent_id);
         self.update_shown_bakes(world);
         // settings assets the environment waits for (the default day, the
         // environment selector's items)
@@ -4073,6 +4349,7 @@ impl Scene {
         let events = !sync_sets::slice_mode();
         let dt = self.last_sync.replace(now).map_or(0.0, |last| (now - last).as_secs_f32());
         let camera_moved = self.sets.lod.advance(view.eye, self.lod_factor, self.fov_y, self.tree_lod_factor);
+        self.check_focus_band(world, view.eye, now);
         if events {
             self.note_hud_changes(world);
         }
@@ -4624,7 +4901,11 @@ impl Scene {
                 .objects
                 .get(idx)
                 .and_then(|o| plants::plant_slack(o, distance, self.tree_lod_factor, self.lod_factor));
-            let slack = plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y, self.lod_fade.enabled));
+            let mut slack =
+                plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y, self.lod_fade.enabled));
+            if self.geometry_pressure > 0 && world.objects.get(idx).is_some_and(|o| o.visual_volume().is_mesh()) {
+                slack = slack.min((distance - geometry_budget::far_edge(self.draw_distance, radius)).abs());
+            }
             self.sets.lod.watch(idx, slack);
         }
     }
@@ -4798,6 +5079,16 @@ impl Scene {
         self.sets.synced(&world.objects, world.agent_id, idx, rigged);
     }
 
+    /// Where a full sync places the object (`xf` when it was planned), its
+    /// light listed with it. None while its parent is not known: its light
+    /// is not listed yet, or it would be at the zero of a centre never
+    /// written, the corner of the region.
+    fn sync_transform(&mut self, world: &World, idx: usize, now: Instant, xf: Option<Xf>) -> Option<Xf> {
+        let xf = xf.or_else(|| Self::object_transform_in(world, idx, now, 0, Some(&self.xf_cache)))?;
+        self.note_light(world, idx);
+        Some(xf)
+    }
+
     fn sync_object(&mut self, renderer: &mut Renderer, world: &mut World, idx: usize, now: Instant, view: &CullView, xf: Option<Xf>) {
         let parcel_visibility = world.parcel_object_visibility(idx);
         if parcel_visibility != Some(true) {
@@ -4821,8 +5112,7 @@ impl Scene {
         if let Some(g) = self.gpu.get_mut(idx) {
             g.parcel_hidden = false;
         }
-        self.note_light(world, idx);
-        let Some((pos, rot, hud)) = xf.or_else(|| Self::object_transform_in(world, idx, now, 0, Some(&self.xf_cache))) else {
+        let Some((pos, rot, hud)) = self.sync_transform(world, idx, now, xf) else {
             return;
         };
         let Some(o) = world.objects.get(idx) else {
@@ -4853,11 +5143,12 @@ impl Scene {
         }
 
         // ---- geometry / LOD
-        let (lod_radius, lod_dist, worn) = if hud {
-            (0.0, 0.0, false)
+        let metrics = if hud {
+            sync_plan::LodFrame::default()
         } else {
             self.sync_ctx(world, &renderer.records, view.eye, now).lod_frame(idx, o, pos)
         };
+        let (lod_radius, lod_dist) = (metrics.radius, metrics.level_distance);
         let lod = mesh_inspection::display_lod(
             &self.mesh_lod_overrides,
             o,
@@ -4875,11 +5166,12 @@ impl Scene {
             o,
             self.lod_lighten,
             lod,
-            self.sync_ctx(world, &renderer.records, view.eye, now)
-                .band_for(idx, lod_radius, lod_dist, worn),
+            self.sync_ctx(world, &renderer.records, view.eye, now).band_for(idx, metrics),
         );
         let key = Self::object_geom_key(o, lod);
-        if worn && let Some(GeomKey::Mesh { id, .. }) = key {
+        if metrics.worn_at.is_some()
+            && let Some(GeomKey::Mesh { id, .. }) = key
+        {
             // (before its levels are built: their error is the avatar's)
             self.meshes.mark_worn(&id);
         }
@@ -4894,16 +5186,42 @@ impl Scene {
         }
         let wearer = Self::wearer_avatar(world, idx);
         let owner_avatar = wearer.map(|(_, i)| i);
+        // Before the skin arrives the mesh might be either rigid or
+        // worn. Never select a worn cache entry with its object's size.
+        let high = if !hud
+            && self.lod_lighten
+            && self.meshes.after_load
+            && let Some(k @ GeomKey::Mesh { lod: 3, alt: 0, .. }) = wanted
+            && self.geoms.get(&k).is_none_or(|e| matches!(e.state, GeomState::Pending))
+        {
+            let probe = |frame| mesh_inspection::high_lightened(&self.mesh_lod_overrides, o, true, lod, self.first_high_band(frame));
+            let object = probe(metrics);
+            let worn = if metrics.worn_at.is_some() {
+                object
+            } else if let Some(owner) = owner_avatar
+                && Self::skeleton_owner(world, idx).is_some_and(|(_, i)| i == owner)
+                && let Some((at, _, _)) = Self::object_transform(world, owner, now, 0)
+            {
+                probe(sync_plan::LodFrame::worn(at.distance(view.eye), false))
+            } else {
+                0
+            };
+            meshes::HighView { object, worn }
+        } else {
+            meshes::HighView::default()
+        };
         let first_person_hidden = Self::attachment_first_person_hidden(world, idx);
-        // what its mesh is asked for at: its size on screen, and ours first
-        let rank_radius = sync_plan::mesh_rank_radius(lod_radius, wearer.is_some());
-        let need = MeshNeed {
+        // Only a new or pending mesh needs a frustum test for its queue
+        // position. Keep the much more frequent resident path free of it.
+        let own = hud || wearer.is_some_and(|(id, _)| id == world.agent_id);
+        let need = || MeshNeed {
+            high,
             px: if hud {
                 f32::MAX
             } else {
-                rank_radius / lod_dist.max(0.1) * view.screen_height / view.tan_half_fov.max(1e-6)
+                sync_plan::mesh_rank_pixels(view, pos, radius, lod_radius, lod_dist, wearer.is_some())
             },
-            own: hud || wearer.is_some_and(|(id, _)| id == world.agent_id),
+            own,
         };
         // FLAGS_USE_PHYSICS, moving now or a while ago (`moves_for_shelter`):
         // the snow is laid where it stands from the ground's memory, so on
@@ -4923,10 +5241,6 @@ impl Scene {
             } else {
                 self.mirror_objects.remove(&idx);
             }
-        }
-        let shape_dirty = o.shape_dirty;
-        if wanted != g.wanted_geom || shape_dirty {
-            g.wanted_geom = wanted;
         }
         let mut sculpt_wait = None;
         if let Some(GeomKey::Sculpt { .. }) = wanted
@@ -4962,7 +5276,7 @@ impl Scene {
                 // fall back to any other LOD already loaded
             }
         }
-        self.gpu[idx].stand_in = stand_in;
+        self.update_mesh_demand(idx, wanted, stand_in);
         if let Some(st) = sculpt_wait {
             // sculpt textures are fetched at full resolution and kept on the CPU
             if !self.gpu[idx].tex_ids.contains(&st) {
@@ -5300,6 +5614,7 @@ impl Scene {
                 rec.flags[0] |= flags::FULLBRIGHT;
             }
             let mut pbr_alpha = None;
+            let mut waiting_pbr = false;
             let mut aux_tex = [Uuid::nil(); 3];
             // texture streaming: the face's repeats, the texture entry's
             // smaller scale for every map (LLViewerTextureList::
@@ -5326,10 +5641,13 @@ impl Scene {
                     .filter(|_| o.takes_simulator_override(fi));
                 // (`rlva_pbr_snapshot`: the shared material, no override)
                 rlva_pbr_covered = ov.is_none() && self.rlva_pbr_covered.contains(&mid);
-                let mut m = meshes::render_material(&self.materials.resolve(&mid), ov);
+                let material = self.materials.resolve(&mid);
+                waiting_pbr = matches!(material, meshes::MaterialStatus::Pending);
+                let mut m = meshes::render_material(&material, ov);
                 if let Some(appearance) = o.local_appearance(fi) {
                     appearance.apply_pbr(&mut m);
                 }
+                self.display_material(&mut m);
                 // glTF materials replace the legacy shininess
                 rec.flags[0] &= !flags::LEGACY_MAT;
                 rec.flags[0] |= flags::PBR;
@@ -5349,7 +5667,9 @@ impl Scene {
                 rec.mat_uv = so(tn);
                 rec.spec_uv = so(tmr);
                 rec.spec_color = so(te_);
-                rec.legacy = [tn.rotation, tmr.rotation, te_.rotation, 0.0];
+                // FLAG_PBR still identifies glTF UVs, linear tint, alpha
+                // and picking. The unused fourth component selects lighting.
+                rec.legacy = [tn.rotation, tmr.rotation, te_.rotation, if self.pbr_enabled { 0.0 } else { -1.0 }];
                 base_tex = m.base_color_texture.unwrap_or(Uuid::nil());
                 let mut slot_of = |id: Option<Uuid>, default: u32, g: &mut ObjGpu, s: &mut Self| -> (Uuid, u32) {
                     match id {
@@ -5574,6 +5894,7 @@ impl Scene {
                 bump_height_source,
                 te_alpha: if invisible { 0.0 } else { rec.base_color[3] },
                 pbr_alpha,
+                waiting_pbr,
                 legacy_alpha,
                 legacy_glare,
                 two_sided,
@@ -5835,6 +6156,7 @@ impl Scene {
                     if let Some(appearance) = appearance {
                         appearance.apply_pbr(&mut m);
                     }
+                    self.display_material(&mut m);
                     for id in [
                         m.base_color_texture,
                         m.normal_texture,
@@ -6053,6 +6375,7 @@ impl Scene {
                     bump_height_source: Uuid::nil(),
                     te_alpha: if hidden { 0.0 } else { 1.0 },
                     pbr_alpha: None,
+                    waiting_pbr: false,
                     legacy_alpha: None,
                     legacy_glare: false,
                     two_sided: false,
@@ -6462,8 +6785,8 @@ impl Scene {
                 .extend(self.water.draws(view, self.water_effects.geometry, self.planet_radius));
         }
 
-        // nearest avatars in full (own avatar always), the others as
-        // impostors (RenderAvatarMaxNonImpostors)
+        // Full avatars (our own first), then impostors. Adaptive mode
+        // prioritises the camera's subjects within RenderAvatarMaxNonImpostors.
         let index_mode = list_index::mode();
         // (a thirtieth of the frames: the check walks every object)
         if index_mode == list_index::Mode::Check && self.frame.is_multiple_of(30) {
@@ -6494,13 +6817,7 @@ impl Scene {
                 .collect()
         };
         avatars.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let mut avatar_ok = impostors::in_full(
-            &avatars,
-            self.gpu.len(),
-            self.max_avatars,
-            &self.avatar_keep_full,
-            self.avatar_keep_full_within,
-        );
+        let mut avatar_ok = self.full_avatars(&avatars, view);
         for &index in self.portals.planes.keys() {
             avatar_ok[index] = true;
         }
@@ -6512,9 +6829,14 @@ impl Scene {
             .filter(|(_, index)| !self.portals.planes.contains_key(index))
             .filter_map(|&(d, i)| {
                 let g = self.gpu.get(i)?;
-                let loading = self.hide_loading && self.loading.indices.contains(&i);
+                let loading = self.loading.blocks(i, self.hide_loading);
                 (d < dd && !g.faces.is_empty() && !loading).then(|| impostors::Far {
                     idx: i,
+                    record: if self.geometry_pressure > 0 && self.ready_for_focus(i) {
+                        g.faces[0].record
+                    } else {
+                        u32::MAX
+                    },
                     center: g.center,
                     distance: d,
                     in_view: view.sphere_visible(g.center, 1.6),
@@ -6568,39 +6890,59 @@ impl Scene {
         // and the grid's viewer statistics read these too
         self.stats.avatars = AvatarCounts {
             total: avatars.len(),
-            full: avatars.iter().filter(|(_, i)| avatar_ok[*i]).count(),
-            full_in_view: avatars
-                .iter()
-                .filter(|(_, i)| avatar_ok[*i] && self.gpu.get(*i).is_some_and(|g| view.sphere_visible(g.center, 1.6)))
-                .count(),
+            full: 0,
+            full_in_view: 0,
             impostors: imp_avatars.len(),
             impostors_in_view: imp_avatars.iter().filter(|a| a.in_view).count(),
             pictured: plan.capture.len(),
-            silhouettes: avatars.iter().filter(|(_, i)| self.too_complex.contains(i)).count(),
-            loading: if self.hide_loading {
-                avatars.iter().filter(|(_, i)| self.loading.indices.contains(i)).count()
-            } else {
-                0
-            },
+            silhouettes: 0,
+            loading: 0,
         };
-        // avatar states of the GPU object table (few avatars: every frame)
-        for &(_, i) in &avatars {
+        // A newly full wearer may have used preview levels for the card.
+        // Recheck the outfit at the next sync even if the camera is still.
+        let mut promoted = FastSet::default();
+        // Reuse the view test and distances needed for the avatar counts.
+        for &(distance, i) in &avatars {
             let mut st = 0;
-            if avatar_ok[i] {
-                st |= avatar_state::FULL;
-            }
             if self.too_complex.contains(&i) {
+                self.stats.avatars.silhouettes += 1;
                 st |= avatar_state::TOO_COMPLEX;
             }
-            if self.hide_loading && self.loading.indices.contains(&i) {
+            if self.loading.blocks(i, self.hide_loading) {
+                self.stats.avatars.loading += 1;
                 st |= avatar_state::LOADING;
             }
+            if avatar_ok[i] {
+                self.stats.avatars.full += 1;
+                st |= avatar_state::FULL;
+                if view.sphere_visible(self.gpu[i].center, 1.6) {
+                    self.stats.avatars.full_in_view += 1;
+                    if st == avatar_state::FULL && self.lod_lighten && self.impostors.focus != Some(i) {
+                        // Our own avatar sorts first at a synthetic distance of -1.
+                        let d = if distance < 0. {
+                            self.gpu[i].center.distance(view.eye)
+                        } else {
+                            distance
+                        };
+                        self.check_worn_band(i, d);
+                    }
+                }
+            }
             if self.gpu[i].cull_state != st {
+                if self.geometry_pressure >= 2 && st & avatar_state::FULL != 0 && self.gpu[i].cull_state & avatar_state::FULL == 0 {
+                    promoted.insert(i);
+                }
                 self.gpu[i].cull_state = st;
                 renderer.cull.objects.set(i, self.gpu[i].cull_object(i, self.anchors.of(i)));
             }
         }
-        let hidden_loading = if self.hide_loading { Some(&self.loading.indices) } else { None };
+        if !promoted.is_empty() {
+            for (idx, _) in self.list_index.with(list_index::AVATAR_PART) {
+                if self.gpu[idx].owner_avatar.is_some_and(|i| promoted.contains(&i)) {
+                    self.sets.dirty.insert(idx);
+                }
+            }
+        }
         let reflections = self.reflections;
         let refl_dist = dd.min(128.0);
 
@@ -6781,7 +7123,7 @@ impl Scene {
             refl_blend: Vec<blend_order::BlendEntry>,
             probe: Vec<ShadowCaster>,
             visible: usize,
-            usage: Vec<(Uuid, f32, bool)>,
+            usage: Vec<(Uuid, f32, bool, FaceOwner)>,
         }
         let new_local = || Local {
             water_exclusion: Vec::new(),
@@ -6825,6 +7167,11 @@ impl Scene {
             if g.faces.is_empty() || g.hud {
                 return;
             }
+            let face_owner = match g.avatar(idx) {
+                None => FaceOwner::Scenery,
+                Some(i) if Some(i) == self.agent_idx => FaceOwner::Own,
+                Some(_) => FaceOwner::Resident,
+            };
             if g.hidden {
                 // left out of the photo, not of the scene: its textures held
                 // as out of view, so that memory pressure lowers them like
@@ -6834,7 +7181,7 @@ impl Scene {
                 if usage {
                     let px = texture_importance::texture_pixels(view, g.center, g.radius, false);
                     for f in g.faces.iter().filter(|f| f.pass != Pass::Hidden) {
-                        note_face_usage(&mut l.usage, f, px, false);
+                        note_face_usage(&mut l.usage, f, px, false, face_owner);
                     }
                 }
                 return;
@@ -6921,7 +7268,7 @@ impl Scene {
                     let in_view = view.sphere_visible(sc, sr);
                     let px = view.pixel_size(g.center, g.radius).min(impostors::picture_pixels(g.radius));
                     for f in g.faces.iter().filter(|f| f.pass != Pass::Hidden) {
-                        note_face_usage(&mut l.usage, f, px, in_view);
+                        note_face_usage(&mut l.usage, f, px, in_view, face_owner);
                     }
                 }
                 return;
@@ -6939,7 +7286,7 @@ impl Scene {
                 &ctx,
                 |a| avatar_ok.get(a).copied().unwrap_or(true),
                 |a| self.too_complex.contains(&a),
-                |a| hidden_loading.is_some_and(|h| h.contains(&a)),
+                |a| self.loading.blocks(a, self.hide_loading),
             )
             else {
                 return;
@@ -7141,7 +7488,7 @@ impl Scene {
                 if let Some(px) = px {
                     // (out of view too: what memory pressure may not
                     // lower a texture under, see `note_usage_away`)
-                    note_face_usage(&mut l.usage, f, px, in_view);
+                    note_face_usage(&mut l.usage, f, px, in_view, face_owner);
                 }
                 if !in_view {
                     continue;
@@ -7259,10 +7606,18 @@ impl Scene {
         }
         self.visit_tmp = visit;
         self.lists.opaque = result.opaque;
+        let positions = avatars.iter().filter_map(|&(distance, idx)| {
+            if self.loading.mode != 1 || distance >= dd || !self.loading.deferred.contains(&idx) {
+                return None;
+            }
+            let g = &self.gpu[idx];
+            (!g.hidden && !g.unseen && !g.parcel_hidden && !g.rlva_hidden && !g.first_person_hidden).then_some(g.center)
+        });
         self.lists.water_exclusion = result.water_exclusion;
         self.lists.opaque_two_sided = result.opaque2;
         self.lists.mask = result.mask;
         self.lists.mask_two_sided = result.mask2;
+        self.loading_logos.append(renderer, &mut self.lists, view, positions);
         self.blend_tmp = result.blend;
         self.blend_tmp.extend(
             [
@@ -7370,11 +7725,12 @@ impl Scene {
 
         // texture usage: a thirtieth of the objects each frame, wants
         // recomputed once all were seen
-        for (id, px, in_view) in result.usage {
-            if in_view {
-                self.textures.note_usage(&id, px);
-            } else {
-                self.textures.note_usage_away(&id, px);
+        for (id, px, in_view, owner) in result.usage {
+            match (in_view, owner) {
+                (false, _) => self.textures.note_usage_away(&id, px),
+                (true, FaceOwner::Scenery) => self.textures.note_scenery_usage(&id, px),
+                (true, FaceOwner::Own) => self.textures.note_usage(&id, px),
+                (true, FaceOwner::Resident) => self.textures.note_remote_usage(&id, px),
             }
         }
         if usage_phase == 0 {
@@ -7411,7 +7767,10 @@ impl Scene {
         let t = Instant::now();
         let va = world.viewer_asset_url();
         let va = va.as_deref();
-        self.textures.set_agent(&world.agent_id);
+        // Sample before submitting this frame's requests. A continuous
+        // supply of short texture jobs otherwise hides spare time on small pools.
+        let spare_before =
+            self.lod_lighten && self.meshes.after_load && self.meshes.held() > 0 && self.jobs.idle_workers() > 1 && self.job_rx.is_empty();
         self.textures.update(&self.jobs, &net.fetcher, va);
         let t = self.parts.lap(Part::TexUpdate, t);
         let rig = self.avatar_lib.rig.clone();
@@ -7427,7 +7786,7 @@ impl Scene {
         self.legacy_mats.update(net.runtime(), &net.caps_http());
         self.note_material_changes();
         // All the asset streamers get first use of the job pool.
-        self.hold_generated_levels(Instant::now(), || renderer.settings_applied());
+        self.hold_generated_levels(Instant::now(), spare_before, || renderer.settings_applied());
         let t = self.parts.lap(Part::Assets, t);
         let dirty = self.skin_binds.take_dirty();
         renderer.set_skin_binds(self.skin_binds.list(), &dirty);
@@ -7436,7 +7795,7 @@ impl Scene {
         self.textures.upload(renderer, &self.jobs, textures::UploadBudget::for_frame(frame));
         self.parts.add(Part::Pages, renderer.textures.page_create_ms() - pages_before);
         let t = self.parts.lap(Part::Upload, t);
-        self.textures.maintain(renderer, &self.jobs, texture_budget, frame);
+        self.textures.maintain(renderer, &self.jobs, texture_budget);
         let t = self.parts.lap(Part::Maintain, t);
         if self.last_diag.elapsed() > std::time::Duration::from_secs(30) {
             self.last_diag = std::time::Instant::now();
@@ -7506,16 +7865,37 @@ impl Scene {
     /// What the avatars wear and play (`avatar summary`, AURORA_PROFILE):
     /// one walk over the objects, every 10 s.
     pub fn avatar_sample(&self) -> AvatarSample {
-        let mut s = AvatarSample::default();
+        self.textures.log_loading_sample(self.loading.mode, self.loading.deferred.len());
+        let mut s = AvatarSample {
+            geometry_wait: self.sets.pending.len() + self.sets.parked_len(),
+            ..AvatarSample::default()
+        };
         let drawn_in_full = |owner: usize| {
             self.gpu
                 .get(owner)
                 .is_some_and(|a| a.cull_state & avatar_state::FULL != 0 && a.cull_state & avatar_state::TOO_COMPLEX == 0)
         };
+        s.focus_full = self
+            .impostors
+            .focus
+            .is_some_and(|i| drawn_in_full(i) && !self.loading.blocks(i, self.hide_loading));
         for g in &self.gpu {
+            s.prepared += usize::from(!g.faces.is_empty());
             let Some(owner) = g.owner_avatar.filter(|_| !g.hud && !g.is_avatar) else {
                 continue;
             };
+            if Some(owner) == self.impostors.focus
+                && let Some(GeomKey::Mesh { id, .. }) = g.wanted_geom
+            {
+                let source = Some(GeomKey::Mesh {
+                    id,
+                    lod: 3,
+                    alt: self.meshes.variant_wanted(&id, 3, 0),
+                });
+                s.focus_meshes += 1;
+                s.focus_high_requested += usize::from(g.wanted_geom == source);
+                s.focus_high_bound += usize::from(g.geom == source);
+            }
             let triangles: u64 = g.faces.iter().map(|f| u64::from(f.cmd.index_count / 3)).sum();
             let full = drawn_in_full(owner);
             s.attachments += 1;
@@ -7543,11 +7923,18 @@ impl Scene {
         s
     }
 
+    /// Shared by the pose pass and the next frame's first-pose budget.
+    fn can_pose_remote(&self, owner: &Uuid, idx: usize, eye: Vec3) -> bool {
+        (!self.drawing_paused && self.gpu.get(idx).is_none_or(|g| g.center.distance(eye) < self.draw_distance + 32.0))
+            || self.watched.contains(owner)
+    }
+
     /// Evaluate skeleton poses of every palette owner near the camera; the
     /// sync of the same frame uploads their joint palettes
     /// (`update_anchors`). Only our avatar reports timed animation stops
     /// to the simulator (LLVOAvatarSelf::requestStopMotion).
     pub fn update_poses(&mut self, world: &mut World, eye: Vec3, now: Instant) -> Vec<Uuid> {
+        self.loading.pose_eye = eye;
         let mut completed = Vec::new();
         // free palettes of owners that disappeared
         if self.last_palette_gc.elapsed().as_secs_f32() > 2.0 {
@@ -7577,6 +7964,7 @@ impl Scene {
         self.foot_scope.support_frames = 0;
         self.stats.skeletons_rebuilt = 0;
         let n = self.palette_count as usize * anim::PALETTE_JOINTS;
+        self.posed_now.clear();
         if n == 0 {
             // Sync can consume attachment changes before palettes return.
             for skeleton in self.skeletons.values_mut() {
@@ -7594,7 +7982,6 @@ impl Scene {
         let mut work = std::mem::take(&mut self.pose_work);
         let mut shape_dz: Vec<(Uuid, f32)> = Vec::new();
         let mut posed: Vec<(Uuid, usize)> = Vec::new();
-        self.posed_now.clear();
         // Only a held impostor without a cached skeleton needs an
         // exception when retaining poses by the owners with a height.
         let mut held_without_shape = Vec::new();
@@ -7609,11 +7996,10 @@ impl Scene {
             if Self::skeleton_owner(world, idx).is_none_or(|p| p.0 != owner) {
                 continue;
             }
-            let near = self
-                .gpu
-                .get(idx)
-                .map(|g| g.center.distance(eye) < self.draw_distance + 32.0)
-                .unwrap_or(true);
+            // A loading logo needs neither a pose nor a motion
+            // controller. This includes animated meshes worn by the avatar.
+            let deferred =
+                !self.loading.deferred.is_empty() && Self::wearer_avatar(world, idx).is_some_and(|(id, a)| self.loading.skips_pose(&id, a));
             // Our animation stops drive simulator state even when the camera
             // is looking elsewhere (in particular the pre-jump -> jump).
             // While the drawing is paused, the others wait as the far ones
@@ -7626,7 +8012,7 @@ impl Scene {
                 || self.paused_skeletons.contains(&owner)
                 || (owner == world.agent_id && self.ik_edit.active)
                 || self.ik_edit_others.get(&owner).is_some_and(|edit| edit.active);
-            if (!near || self.drawing_paused) && owner != world.agent_id && !self.watched.contains(&owner) {
+            if deferred || (owner != world.agent_id && !self.can_pose_remote(&owner, idx, eye)) {
                 // a pause that starts or ends while it is not posed (an Inspect
                 // window closed after the camera left it) takes effect now, so
                 // that the time after the release is not counted as paused.
@@ -7814,26 +8200,16 @@ impl Scene {
                 // interpolation. mark_changed_skeletons already checked
                 // both owners of each touched object and every new skin.
                 // Keep the original deadline for the next full traversal.
-                Some(s)
-                    if !control
-                        && s.signature.is_some()
-                        && s.members.first() == Some(&idx)
-                        && world.shape_tweens.shown(&owner).is_some() =>
-                {
+                Some(s) if !control && s.members.first() == Some(&idx) && world.shape_tweens.shown(&owner).is_some() => {
                     let inputs = SkeletonInputs {
-                        signature: s.signature,
                         at: s.at,
                         members: std::mem::take(&mut s.members),
-                        mesh_ids: std::mem::take(&mut s.mesh_ids),
+                        bindings: std::mem::take(&mut s.bindings),
                         overrides: std::mem::take(&mut s.overrides),
                     };
-                    self.stats.skeletons_rebuilt += 1;
                     self.rebuild_shape(world, owner, idx, world.appearance_generation(&owner), inputs)
                 }
-                _ => {
-                    self.stats.skeletons_rebuilt += 1;
-                    self.skeleton_of(world, owner, idx, now)
-                }
+                _ => self.skeleton_of(world, owner, idx, now),
             };
             // A standing root follows the body measured at the last
             // animation change, animated leg joints included (#6044): a
@@ -8159,6 +8535,19 @@ impl Scene {
         Some(position + rotation * (posed - world.avatar_lib.pelvis))
     }
 
+    /// How a resident stands now, from their posed bones (shape, mesh
+    /// overrides, hover and animation included); None out of the scene.
+    pub fn stance(&self, world: &World, id: &Uuid, now: Instant) -> Option<Stance> {
+        let at = |name| self.joint_world(world, id, name, now);
+        Some(Stance::of(
+            at("mPelvis")?,
+            at("mChest")?,
+            at("mNeck")?,
+            at("mSkull")?,
+            [at("mAnkleLeft")?, at("mAnkleRight")?],
+        ))
+    }
+
     pub fn preview_pose(&self, avatar: &Uuid) -> (Vec<Quat>, Vec<Vec3>) {
         self.motions.get(avatar).map(|motion| motion.preview_pose()).unwrap_or_default()
     }
@@ -8222,57 +8611,52 @@ impl Scene {
     /// Joint overrides never cross a control-avatar boundary. Rebuild when
     /// topology, skin metadata or appearance changes, including late assets.
     fn skeleton_of(&mut self, world: &World, owner: Uuid, owner_idx: usize, now: Instant) -> (Arc<anim::SkeletonBase>, f32) {
-        use std::hash::{Hash, Hasher};
         let members = animesh::members(&world.objects, owner_idx);
-        let mut signature = std::collections::hash_map::DefaultHasher::new();
-        for &i in &members {
-            if let Some(o) = world.objects.get(i) {
-                (o.full_id, o.pcode, o.parent_id, o.extra.extended_mesh_flags).hash(&mut signature);
-                if let Some(s) = o.visual_volume().sculpt.filter(|s| s.is_mesh()) {
-                    s.texture.hash(&mut signature);
-                    if let Some(skin) = self.meshes.skin(&s.texture) {
-                        std::ptr::from_ref(skin).hash(&mut signature);
-                    }
-                }
-            }
-        }
-        let signature = signature.finish();
-        let generation = world.appearance_generation(&owner);
         self.note_skeleton_members(owner, &members);
-        let rig = &self.avatar_lib.rig;
+        let generation = world.appearance_generation(&owner);
+        // Keep the IDs of missing skins too. An object can arrive several
+        // frames before its mesh header. Link order and duplicate copies
+        // do not affect the priority of a joint override.
+        let bindings = &mut self.skeleton_bindings;
+        bindings.clear();
+        bindings.extend(members.iter().filter_map(|&i| {
+            let mesh = world.objects.get(i)?.visual_volume().sculpt.filter(|s| s.is_mesh())?;
+            Some((mesh.texture, self.meshes.skin_revision(&mesh.texture)))
+        }));
+        bindings.sort_unstable();
+        bindings.dedup();
+
+        let mut verified = now;
         let mut overrides = joint_overrides::Resolved::default();
-        let mut mesh_ids = Vec::new();
-        let mut verified = None;
-        if let Some(s) = self.skeletons.get_mut(&owner) {
-            if s.signature == Some(signature) && now.duration_since(s.at).as_secs_f32() < skeleton_max_age(&owner) {
-                if s.appearance_gen == generation {
+        let mut same_bindings = false;
+        let bindings = if let Some(s) = self.skeletons.get_mut(&owner) {
+            same_bindings = s.bindings == *bindings;
+            if same_bindings {
+                // Checking a shape edit early must not postpone the
+                // periodic walk. On expiry renew only the verification.
+                if now.duration_since(s.at).as_secs_f32() < skeleton_max_age(&owner) {
+                    verified = s.at;
+                }
+                let (seated, values) = skeleton_shape(world, owner, owner_idx);
+                if s.seated == seated && s.values == values {
                     if s.members != members {
                         s.members = members;
                     }
+                    s.at = verified;
+                    s.appearance_gen = generation;
                     s.recheck = false;
                     return (s.base.clone(), s.shape_dz);
                 }
-                // The signature includes every mesh and skin. Keep the
-                // original deadline even during continuous shape editing.
-                verified = Some(s.at);
             }
             overrides = std::mem::take(&mut s.overrides);
-            mesh_ids = std::mem::take(&mut s.mesh_ids);
-        }
-        if verified.is_none() {
-            mesh_ids.clear();
-            // Record the dependency before the skin is available. The
-            // first header may arrive several frames after the object.
-            mesh_ids.extend(members.iter().filter_map(|&i| {
-                let mesh = world.objects.get(i)?.visual_volume().sculpt.filter(|s| s.is_mesh())?;
-                Some(mesh.texture)
-            }));
-            mesh_ids.sort_unstable();
-            mesh_ids.dedup();
-            // All copies of an asset have the same override and priority.
-            // Scale locks accumulate across distinct assets independently.
+            std::mem::replace(bindings, std::mem::take(&mut s.bindings))
+        } else {
+            std::mem::take(bindings)
+        };
+        if !same_bindings {
+            let rig = &self.avatar_lib.rig;
             let mut candidates = joint_overrides::JointOverrides::new(rig);
-            for &mesh in &mesh_ids {
+            for &(mesh, _) in &bindings {
                 if let Some(skin) = self.meshes.skin(&mesh) {
                     candidates.add(rig, mesh, skin);
                 }
@@ -8280,10 +8664,9 @@ impl Scene {
             overrides.update(rig, &candidates);
         }
         let inputs = SkeletonInputs {
-            signature: Some(signature),
-            at: verified.unwrap_or(now),
+            at: verified,
             members,
-            mesh_ids,
+            bindings,
             overrides,
         };
         self.rebuild_shape(world, owner, owner_idx, generation, inputs)
@@ -8297,19 +8680,18 @@ impl Scene {
         generation: u64,
         inputs: SkeletonInputs,
     ) -> (Arc<anim::SkeletonBase>, f32) {
+        self.stats.skeletons_rebuilt += 1;
         let SkeletonInputs {
-            signature,
             at,
             members,
-            mesh_ids,
+            bindings,
             overrides,
         } = inputs;
         let rig = &self.avatar_lib.rig;
-        let seated = world.objects.get(owner_idx).is_some_and(|o| o.is_avatar() && o.parent_id != 0);
-        let avatar = world.objects.get(owner_idx).is_some_and(|o| o.is_avatar());
+        let (seated, values) = skeleton_shape(world, owner, owner_idx);
+        let avatar = seated.is_some();
         let mut physics = None;
         let (mut local_pos, mut scale, hover) = if avatar {
-            let values = world.visual_params(&owner).unwrap_or(&[]);
             let params = &self.avatar_lib.shape_params;
             let (s, effective) = params.shape_and_weights(values, rig);
             if let Some(physics_rig) = &self.physics_rig {
@@ -8330,7 +8712,7 @@ impl Scene {
             // frame, including arbitrary mesh pelvis translations. Seating
             // changes only the live rendered root, never this standing model.
             (
-                if seated { 0.0 } else { standing },
+                if seated == Some(true) { 0.0 } else { standing },
                 local_pos[rig.pelvis].z - standing,
                 pelvis_to_foot,
             )
@@ -8338,13 +8720,22 @@ impl Scene {
             (overrides.pelvis_fixup, 0.0, 0.0)
         };
         let base = Arc::new(anim::SkeletonBase { local_pos, scale });
+        // The scheduled skeleton refresh may coincide with a zoom. Keep
+        // the size from the previous view, even across a shape tween.
+        let (worn_band, mut saved) = self
+            .skeletons
+            .get_mut(&owner)
+            .map(|s| (s.worn_band, std::mem::take(&mut s.values)))
+            .unwrap_or_default();
+        values.clone_into(&mut saved);
         self.skeletons.insert(
             owner,
             AvatarSkeleton {
                 at,
                 appearance_gen: generation,
-                signature,
-                mesh_ids,
+                seated,
+                values: saved,
+                bindings,
                 overrides,
                 recheck: false,
                 reindex: false,
@@ -8355,6 +8746,7 @@ impl Scene {
                 pelvis_to_foot,
                 neutral_shape_hover: hover,
                 neutral_joints: std::sync::OnceLock::new(),
+                worn_band,
                 members,
                 physics,
             },
@@ -8483,23 +8875,18 @@ impl Scene {
     /// Poses run before the sync takes the object changes. Keep each
     /// invalidation until the next evaluation, even if an impostor holds
     /// its pose for several frames. Unrelated mesh arrivals need no walk
-    /// of the attachment trees and no hashing of their members.
+    /// of the attachment trees.
     fn mark_changed_skeletons(&mut self, world: &World) {
         let changed = &mut self.meshes.changed_meta;
         if !changed.is_empty() {
-            for s in self.skeletons.values_mut().filter(|s| s.signature.is_some()) {
-                let affected = if changed.len() < s.mesh_ids.len() {
-                    changed.iter().any(|id| s.mesh_ids.binary_search(id).is_ok())
+            for s in self.skeletons.values_mut().filter(|s| !s.recheck) {
+                s.recheck = if changed.len() < s.bindings.len() {
+                    changed
+                        .iter()
+                        .any(|id| s.bindings.binary_search_by_key(id, |&(mesh, _)| mesh).is_ok())
                 } else {
-                    s.mesh_ids.iter().any(|id| changed.contains(id))
+                    s.bindings.iter().any(|(id, _)| changed.contains(id))
                 };
-                if affected {
-                    // A local replacement can reuse both the UUID and the
-                    // allocation of its skin. A pending object check alone
-                    // would then accept the old signature, even after a hold.
-                    s.signature = None;
-                    s.recheck = true;
-                }
             }
             changed.clear();
         }
@@ -8564,21 +8951,32 @@ impl PhysicsJob {
     }
 }
 
+/// Only real avatars have appearance parameters and a seated offset.
+/// The parameters may come from an edit, mannequin or interpolation.
+fn skeleton_shape(world: &World, owner: Uuid, owner_idx: usize) -> (Option<bool>, &[u8]) {
+    match world.objects.get(owner_idx).filter(|o| o.is_avatar()) {
+        Some(o) => (Some(o.parent_id != 0), world.visual_params(&owner).unwrap_or(&[])),
+        None => (None, &[]),
+    }
+}
+
 /// The attachment inputs to one rest skeleton, unchanged between
 /// interpolation steps until a dependency changes or expires.
 struct SkeletonInputs {
-    signature: Option<u64>,
     at: Instant,
     members: Vec<usize>,
-    mesh_ids: Vec<Uuid>,
+    bindings: Vec<(Uuid, u64)>,
     overrides: joint_overrides::Resolved,
 }
 
 /// Cached rest skeleton of one skeleton owner.
 struct AvatarSkeleton {
-    signature: Option<u64>,
-    /// Sorted unique mesh IDs, including skins that have not arrived.
-    mesh_ids: Vec<Uuid>,
+    /// Sorted unique mesh IDs with skin revisions, including pending skins.
+    bindings: Vec<(Uuid, u64)>,
+    /// None for a control avatar, otherwise whether attached to a seat.
+    seated: Option<bool>,
+    /// Actual appearance bytes used by shape, hover and body physics.
+    values: Vec<u8>,
     overrides: joint_overrides::Resolved,
     recheck: bool,
     /// A different skeleton claimed at least one of our object slots.
@@ -8599,6 +8997,8 @@ struct AvatarSkeleton {
     /// the third-person body-part camera (`Scene::joint_offset`), so it is
     /// computed once per shape or mesh-override change, not every frame.
     neutral_joints: std::sync::OnceLock<Vec<Vec3>>,
+    /// Last projected size band of the rigged outfit, shared by its parts.
+    worn_band: Option<u8>,
     /// Objects whose shape or meshes went into it (see `skeleton_member_of`).
     members: Vec<usize>,
     /// Body physics its appearance asks for (body_physics.rs).
@@ -8686,6 +9086,72 @@ fn classify(f: &FaceDraw, tex_alpha: AlphaKind) -> Pass {
             }
         }
         AlphaKind::Blend => Pass::Blend,
+    }
+}
+
+/// Where a resident's body is ([`Scene::stance`]), in the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stance {
+    /// The middle of their chest.
+    pub chest: Vec3,
+    /// Under them, as low as their lowest foot.
+    pub feet: Vec3,
+    /// From there to the top of their head (m).
+    pub height: f32,
+}
+
+impl Stance {
+    fn of(pelvis: Vec3, chest: Vec3, neck: Vec3, skull: Vec3, ankles: [Vec3; 2]) -> Stance {
+        // (against the default skeleton, whose ankle is 7 cm over its sole
+        // and whose chest bone is at the foot of the ribs, 25 cm under the
+        // neck's)
+        let scale = (chest.distance(neck) / 0.25).clamp(0.2, 5.0);
+        let sole = ankles[0].z.min(ankles[1].z) - 0.07 * scale;
+        let top = skull.z.max(neck.z) + 0.12 * scale;
+        Stance {
+            chest: chest.lerp(neck, 0.5),
+            feet: pelvis.with_z(sole),
+            // (lying down: something to go round still)
+            height: (top - sole).max(0.5 * scale),
+        }
+    }
+}
+
+#[cfg(test)]
+mod stance_tests {
+    use super::*;
+
+    #[test]
+    fn the_chest_follows_the_bones_and_the_feet_the_lowest_foot() {
+        // the default skeleton, a metre up and leaning forward
+        let up = Vec3::Z;
+        let stand = |lean: f32| {
+            let at = |x: f32, z: f32| Vec3::new(10.0 + x, 20.0, z) + up;
+            Stance::of(
+                at(0.0, 1.067),
+                at(lean, 1.356),
+                at(lean * 2.0, 1.607),
+                at(lean * 2.0, 1.762),
+                [at(0.0, 0.067), at(0.3, 0.4)],
+            )
+        };
+        let s = stand(0.0);
+        assert!((s.chest - Vec3::new(10.0, 20.0, 2.48)).length() < 0.01, "{s:?}");
+        assert!(
+            (s.feet - Vec3::new(10.0, 20.0, 1.0)).length() < 0.01 && (s.height - 1.88).abs() < 0.02,
+            "{s:?}"
+        );
+        assert!((stand(0.2).chest.x - 10.3).abs() < 1e-4);
+        // lying on the ground
+        let flat = Vec3::new(1.0, 2.0, 0.2);
+        let lying = Stance::of(
+            flat,
+            flat + Vec3::X * 0.3,
+            flat + Vec3::X * 0.55,
+            flat + Vec3::X * 0.7,
+            [flat - Vec3::X; 2],
+        );
+        assert!(lying.height >= 0.5 && lying.chest.z == 0.2);
     }
 }
 
@@ -9255,16 +9721,16 @@ mod tests {
         assert!(!scene.geom_drawn(&key));
         scene.geom_insert(GeomKey::Tree { species: 2, lod: 1 }, GeomState::Pending);
         let other_pending = scene.geom_pending;
-        scene.geometry_failed(key);
+        scene.geometry_failed(key, 0);
         assert!(!scene.geoms.contains_key(&key));
         scene.geom_insert(key, GeomState::Pending);
         assert!(!scene.geom_drawn(&key));
         assert_eq!(scene.geom_pending, other_pending + 1);
-        scene.geometry_failed(key);
+        scene.geometry_failed(key, 0);
         assert!(scene.geom_failed(&key));
         assert!(!scene.geom_drawn(&key));
         assert_eq!(scene.geom_pending, other_pending);
-        scene.geometry_failed(key);
+        scene.geometry_failed(key, 0);
         assert_eq!(scene.geom_pending, other_pending);
         // the second job's copy is dropped: the objects bound to the first
         // one draw from its arena ranges, which must stay theirs
@@ -9286,7 +9752,7 @@ mod tests {
         );
         assert!(scene.geom_drawn(&key));
         let ready = scene.geom_ready(&key).unwrap();
-        scene.geometry_failed(key);
+        scene.geometry_failed(key, 0);
         assert_eq!(scene.geom_pending, other_pending);
         let kept = scene.geom_ready(&key).expect("the geometry drawn stays");
         assert!(Arc::ptr_eq(&ready, &kept));
@@ -9326,6 +9792,41 @@ mod tests {
     }
 
     #[test]
+    fn simplified_material_keeps_base_colour_and_coverage() {
+        let mut scene = Scene::new(std::env::temp_dir(), Arc::new(AvatarLibrary::load()));
+        let mut original = aurora_assets::PbrMaterial {
+            base_color_texture: Some(Uuid::from_u128(1)),
+            base_color_factor: [0.1, 0.2, 0.3, 0.4],
+            normal_texture: Some(Uuid::from_u128(2)),
+            metallic_roughness_texture: Some(Uuid::from_u128(3)),
+            emissive_texture: Some(Uuid::from_u128(4)),
+            emissive_factor: [0.2; 3],
+            alpha_mode: aurora_assets::AlphaMode::Mask,
+            alpha_cutoff: 0.31,
+            double_sided: true,
+            ..Default::default()
+        };
+        original.transforms[0].rotation = 0.3;
+        let mut displayed = original.clone();
+        scene.display_material(&mut displayed);
+        assert_eq!(displayed, original);
+        scene.pbr_enabled = false;
+        scene.display_material(&mut displayed);
+        assert_eq!(
+            displayed,
+            aurora_assets::PbrMaterial {
+                normal_texture: None,
+                metallic_roughness_texture: None,
+                emissive_texture: None,
+                emissive_factor: [0.0; 3],
+                metallic_factor: 0.0,
+                roughness_factor: 1.0,
+                ..original
+            }
+        );
+    }
+
+    #[test]
     fn pbr_bom_mask_uses_material_maps_and_face_overrides() {
         let avatars = Arc::new(AvatarLibrary::load());
         let mut world = World::new(avatars.clone());
@@ -9357,6 +9858,21 @@ mod tests {
         );
         let legacy_mask = 1u64 << avatar::BAKES[3].0;
         let expected = maps.iter().fold(legacy_mask, |mask, (slot, _, _)| mask | (1u64 << slot));
+        assert_eq!(scene.bom_mask(&world, avatar), expected);
+        scene.gpu.resize_with(world.objects.slots.len(), ObjGpu::default);
+        scene.gpu[att].material_ids.push(asset);
+        scene.gpu[avatar].is_avatar = true;
+        let object = world.objects.get_mut_untracked(att).unwrap();
+        object.material_dirty = false;
+        object.render.needs_records = false;
+        scene.set_pbr_enabled(&mut world, false);
+        assert!(scene.bom_stale.remove(&avatar));
+        let object = world.objects.get(att).unwrap();
+        assert!(object.material_dirty);
+        assert!(object.render.needs_records);
+        assert_eq!(scene.bom_mask(&world, avatar), legacy_mask | (1u64 << maps[0].0));
+        scene.set_pbr_enabled(&mut world, true);
+        assert!(scene.bom_stale.remove(&avatar));
         assert_eq!(scene.bom_mask(&world, avatar), expected);
         let override_ = aurora_assets::material::PbrOverride {
             textures: [aurora_assets::material::OVERRIDE_NULL_UUID; 4],
@@ -9610,6 +10126,7 @@ mod tests {
                 idx,
                 impostors::Far {
                     idx,
+                    record: u32::MAX,
                     center: Vec3::ZERO,
                     distance: 50.0,
                     in_view: false,
@@ -9732,6 +10249,7 @@ mod tests {
             idx,
             impostors::Far {
                 idx,
+                record: u32::MAX,
                 center: Vec3::ZERO,
                 distance: 50.0,
                 in_view: false,
@@ -9808,6 +10326,7 @@ mod tests {
                 idx,
                 impostors::Far {
                     idx,
+                    record: u32::MAX,
                     center: Vec3::ZERO,
                     distance: 60.0,
                     in_view: false,
@@ -9892,7 +10411,7 @@ mod tests {
         world.objects.get_mut(child).unwrap().volume.sculpt = None;
         let changed = pose(&mut scene, &mut world, 230);
         assert_ne!(changed.1, replacement);
-        assert!(!scene.skeletons[&id].mesh_ids.contains(&texture));
+        assert!(!scene.skeletons[&id].bindings.iter().any(|&(mesh, _)| mesh == texture));
         world.shape_tweens.start(id, b, a, start + Duration::from_secs(4));
         assert_eq!(pose(&mut scene, &mut world, 4080).0, start + Duration::from_millis(4080));
     }
@@ -10699,6 +11218,69 @@ mod tests {
     }
 
     #[test]
+    fn periodic_checks_keep_an_unchanged_base_and_the_cached_camera_joints() {
+        let (mut world, [idx, _, child]) = posed_attachment();
+        let owner = world.objects.get(idx).unwrap().full_id;
+        let mut scene = Scene::new(Default::default(), world.avatar_lib.clone());
+        let start = Instant::now();
+        let (original, dz) = scene.skeleton_of(&world, owner, idx, start);
+        scene.joint_offset(&world, &owner, "mHead").unwrap();
+        let neutral = scene.skeletons[&owner].neutral_joints.get().unwrap().as_ptr();
+        // An appearance update that only changes textures must not
+        // discard the neutral joints or extend the verification deadline.
+        world.refresh_bakes(&owner);
+        let (again, _) = scene.skeleton_of(&world, owner, idx, start + std::time::Duration::from_secs(1));
+        assert!(Arc::ptr_eq(&original, &again));
+        assert_eq!(scene.skeletons[&owner].appearance_gen, world.appearance_generation(&owner));
+        assert_eq!(scene.skeletons[&owner].at, start);
+        // Keep the membership index current even if there is no
+        // difference in the meshes that contribute joint overrides.
+        world.objects.remove_idx(child);
+        for seconds in [4, 8, 12] {
+            let at = start + std::time::Duration::from_secs(seconds);
+            let (after, offset) = scene.skeleton_of(&world, owner, idx, at);
+            let s = &scene.skeletons[&owner];
+            assert_eq!(s.at, at);
+            assert!(Arc::ptr_eq(&original, &after));
+            assert_eq!(offset.to_bits(), dz.to_bits());
+            assert_eq!(s.neutral_joints.get().unwrap().as_ptr(), neutral);
+            assert!(!s.members.contains(&child));
+            assert!(!scene.skeleton_member_of.contains_key(&child));
+        }
+        assert_eq!(scene.stats.skeletons_rebuilt, 1);
+    }
+
+    #[test]
+    fn periodic_checks_recover_missed_shape_and_seat_changes() {
+        let (mut world, [idx, _, _]) = posed_attachment();
+        let owner = world.objects.get(idx).unwrap().full_id;
+        world.agent_id = owner;
+        let mut scene = Scene::new(Default::default(), world.avatar_lib.clone());
+        let start = Instant::now();
+        world.preview_shape(Some(world.avatar_lib.shape_params.values_with(&[(33, 0.1)])));
+        let (original, _) = scene.skeleton_of(&world, owner, idx, start);
+        world.preview_shape(Some(world.avatar_lib.shape_params.values_with(&[(33, 0.9)])));
+        // Simulate a missed invalidation by giving both shapes the same generation.
+        scene.skeletons.get_mut(&owner).unwrap().appearance_gen = world.appearance_generation(&owner);
+        let (after, dz) = scene.skeleton_of(&world, owner, idx, start + std::time::Duration::from_secs(4));
+        assert!(!Arc::ptr_eq(&original, &after));
+        let expected = world
+            .avatar_lib
+            .shape_params
+            .shape(world.visual_params(&owner).unwrap(), &world.avatar_lib.rig);
+        assert_eq!(after.scale, expected.scale);
+        assert_eq!(after.local_pos, expected.local_pos);
+        for (seconds, parent, offset) in [(8, 8100, 0.0), (12, 0, dz)] {
+            world.objects.get_mut(idx).unwrap().parent_id = parent;
+            let (base, actual) = scene.skeleton_of(&world, owner, idx, start + std::time::Duration::from_secs(seconds));
+            assert_eq!(actual.to_bits(), offset.to_bits());
+            assert_eq!(base.local_pos, after.local_pos);
+            assert_eq!(base.scale, after.scale);
+        }
+        assert_eq!(scene.stats.skeletons_rebuilt, 4);
+    }
+
+    #[test]
     fn skeletons_are_checked_again_only_when_their_objects_change() {
         let (mut world, [avatar, hat, child]) = posed_attachment();
         let lib = world.avatar_lib.clone();
@@ -10739,7 +11321,7 @@ mod tests {
         assert!(changed(&mut scene, &world));
         world.objects.take_touched(&mut drained);
         // The next pose can be several frames away. Only checking the
-        // signature clears the pending invalidation.
+        // inputs clears the pending invalidation.
         assert!(changed(&mut scene, &world));
         scene.skeleton_of(&world, avatar_id, avatar, now);
         assert!(!changed(&mut scene, &world));
@@ -10852,7 +11434,7 @@ mod tests {
         }
         world.objects.take_touched(&mut Vec::new());
         let pending = |scene: &Scene| owners.map(|id| scene.skeletons[&id].recheck);
-        assert_eq!(scene.skeletons[&owners[0]].mesh_ids.len(), 2);
+        assert_eq!(scene.skeletons[&owners[0]].bindings.len(), 2);
         scene.meshes.insert_demo_skin(shared, aurora_assets::SkinInfo::default());
         scene.mark_changed_skeletons(&world);
         assert_eq!(pending(&scene), [true, true, false]);
@@ -10885,6 +11467,7 @@ mod tests {
             bump_height_source: Uuid::nil(),
             te_alpha: 1.0,
             pbr_alpha: None,
+            waiting_pbr: false,
             legacy_alpha: None,
             legacy_glare: false,
             two_sided: false,
@@ -10931,8 +11514,8 @@ mod tests {
         face.bump_height_source = source;
         face.repeats = 2.0;
         let mut usage = Vec::new();
-        note_face_usage(&mut usage, &face, 256.0, true);
-        assert!(usage.contains(&(source, texture_importance::per_repeats(256.0, 2.0), true)));
+        note_face_usage(&mut usage, &face, 256.0, true, FaceOwner::Resident);
+        assert!(usage.contains(&(source, texture_importance::per_repeats(256.0, 2.0), true, FaceOwner::Resident)));
     }
 
     /// #4517: an emissive mask on a transparent face blends like any
