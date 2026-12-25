@@ -1,0 +1,372 @@
+//! The softbox's shadow filter (shaders/softbox_shadow.wgsl), run on the GPU
+//! over casters drawn into a projector's map as the viewer draws them, but
+//! without a depth bias: the filter must hold with its own margins.
+
+use crate::pipeline_cache::CachedPipelines;
+use glam::{Mat4, Quat, Vec3};
+
+/// Side of the map, in texels, and of the atlas that holds it. The map is not
+/// the atlas's first square, so that a read at the wrong place shows.
+const SIDE: u32 = 2048;
+const ATLAS: u32 = 4096;
+/// The softbox's radius (m): a metre from edge to edge.
+const LIGHT: f32 = 0.5;
+/// How many turns of the samples a point is read under.
+const TURNS: usize = 64;
+
+const HARNESS: &str = "
+struct Lamp { m: mat4x4<f32>, n: vec4<f32>, map: vec4<f32> }
+@group(0) @binding(0) var<uniform> lamp: Lamp;
+@group(0) @binding(1) var map: texture_depth_2d;
+@group(0) @binding(2) var compare: sampler_comparison;
+@group(0) @binding(3) var<storage, read> points: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> light: array<f32>;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= arrayLength(&points)) { return; }
+    let p = points[id.x];
+    light[id.x] = softbox_light(map, compare, lamp.m, p.xyz, lamp.n.xyz, lamp.map.xy, lamp.map.z, lamp.map.w, p.w);
+}
+";
+
+const CASTERS: &str = "
+@group(0) @binding(0) var<storage, read> corners: array<vec4<f32>>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> { return corners[i]; }
+";
+
+/// The four corners of a parallelogram as two triangles.
+fn quad(corner: Vec3, a: Vec3, b: Vec3) -> [Vec3; 6] {
+    [corner, corner + a, corner + a + b, corner, corner + a + b, corner + b]
+}
+
+/// The matrix of the lamp's map: a softbox 3 m up that shines straight down,
+/// its beam 90 degrees wide, reaching 15 m.
+fn lamp() -> Mat4 {
+    let fov = std::f32::consts::FRAC_PI_2;
+    crate::Projector::new(
+        Vec3::new(0.0, 0.0, 3.0),
+        Quat::IDENTITY,
+        Vec3::splat(0.1),
+        15.0,
+        Vec3::new(fov, 30.0, 0.0),
+        0,
+    )
+    .shadow_matrix
+}
+
+/// The floor z = 0 and, over it, a caster `h` metres up between `left` and
+/// `right` in x.
+fn strip(h: f32, left: f32, right: f32) -> Vec<Vec3> {
+    let mut casters = quad(Vec3::new(-10.0, -10.0, 0.0), Vec3::X * 20.0, Vec3::Y * 20.0).to_vec();
+    casters.extend(quad(Vec3::new(left, -10.0, h), Vec3::X * (right - left), Vec3::Y * 20.0));
+    casters
+}
+
+/// A plate `h` metres up over the half of the floor where x < 0.
+fn plate(h: f32) -> Vec<Vec3> {
+    strip(h, -10.0, 0.0)
+}
+
+/// A pole `width` metres across, `h` metres up, over x = 0.
+fn pole(width: f32, h: f32) -> Vec<Vec3> {
+    strip(h, -0.5 * width, 0.5 * width)
+}
+
+struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Gpu {
+    fn new() -> Option<Self> {
+        let lock = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("softbox shadow GPU device");
+        Some(Gpu {
+            device,
+            queue,
+            _lock: lock,
+        })
+    }
+
+    fn buffer(&self, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("softbox shadow test"),
+            size: bytes.len() as u64,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buffer, 0, bytes);
+        buffer
+    }
+
+    /// The light (1 lit, 0 in the shadow) each of `points` takes under the
+    /// lamp, among `casters`, all on a surface of normal `n`. A point is its
+    /// place and the turn of its samples.
+    fn light(&self, casters: &[Vec3], n: Vec3, points: &[(Vec3, f32)]) -> Vec<f32> {
+        let (device, queue) = (&self.device, &self.queue);
+        let m = lamp();
+        let map = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("softbox shadow test atlas"),
+            size: wgpu::Extent3d {
+                width: ATLAS,
+                height: ATLAS,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let map_view = map.create_view(&Default::default());
+        let corners: Vec<[f32; 4]> = casters.iter().map(|c| (m * c.extend(1.0)).to_array()).collect();
+        let corners = self.buffer(bytemuck::cast_slice(&corners), wgpu::BufferUsages::STORAGE);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("softbox shadow test casters"),
+            source: wgpu::ShaderSource::Wgsl(CASTERS.into()),
+        });
+        let draw = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some("softbox shadow test casters"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        let drawn = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &draw.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: corners.as_entire_binding(),
+            }],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("softbox shadow test filter"),
+            source: wgpu::ShaderSource::Wgsl(format!("{HARNESS}\n{}", crate::softbox_shadow_wgsl()).into()),
+        });
+        let read = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("softbox shadow test filter"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let mut lamp: Vec<f32> = m.to_cols_array().to_vec();
+        lamp.extend(n.extend(0.0).to_array());
+        // the map's square, the last of the atlas, and the light's radius
+        lamp.extend([(ATLAS - SIDE) as f32, (ATLAS - SIDE) as f32, SIDE as f32, LIGHT]);
+        let lamp = self.buffer(bytemuck::cast_slice(&lamp), wgpu::BufferUsages::UNIFORM);
+        let at: Vec<[f32; 4]> = points.iter().map(|(p, turn)| p.extend(*turn).to_array()).collect();
+        let at = self.buffer(bytemuck::cast_slice(&at), wgpu::BufferUsages::STORAGE);
+        let size = 4 * points.len() as u64;
+        let out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("softbox shadow test light"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("softbox shadow test readback"),
+            size: crate::readback::readback_size(size),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        // the filter and the comparison of the renderer's `shadow_sampler`
+        let compare = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &read.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: lamp.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&map_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&compare),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: at.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: out.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &map_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let corner = ATLAS - SIDE;
+            pass.set_viewport(corner as f32, corner as f32, SIDE as f32, SIDE as f32, 0.0, 1.0);
+            pass.set_scissor_rect(corner, corner, SIDE, SIDE);
+            pass.set_pipeline(&draw);
+            pass.set_bind_group(0, &drawn, &[]);
+            pass.draw(0..casters.len() as u32, 0..1);
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&read);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups((points.len() as u32).div_ceil(64), 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&out, 0, &readback, 0, size);
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..size);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().expect("the light is mapped");
+        bytemuck::cast_slice(&data).to_vec()
+    }
+
+    /// The light the floor takes at (x, 0, 0) under each of the turns.
+    fn over_turns(&self, casters: &[Vec3], x: f32) -> Vec<f32> {
+        let points: Vec<(Vec3, f32)> = (0..TURNS).map(|i| (Vec3::new(x, 0.0, 0.0), i as f32 / TURNS as f32)).collect();
+        self.light(casters, Vec3::Z, &points)
+    }
+
+    fn mean_over_turns(&self, casters: &[Vec3], x: f32) -> f32 {
+        self.over_turns(casters, x).iter().sum::<f32>() / TURNS as f32
+    }
+
+    /// The standard deviation of the light over the turns: the grain.
+    fn deviation_over_turns(&self, casters: &[Vec3], x: f32) -> f32 {
+        let lit = self.over_turns(casters, x);
+        let mean = lit.iter().sum::<f32>() / TURNS as f32;
+        (lit.iter().map(|l| (l - mean) * (l - mean)).sum::<f32>() / TURNS as f32).sqrt()
+    }
+
+    /// The light on the floor every `step` metres of x from `from` to `to`,
+    /// the samples not turned.
+    fn across(&self, casters: &[Vec3], from: f32, to: f32, step: f32) -> Vec<f32> {
+        let count = ((to - from) / step).round() as u32;
+        let points: Vec<(Vec3, f32)> = (0..=count).map(|i| (Vec3::new(from + i as f32 * step, 0.0, 0.0), 0.0)).collect();
+        self.light(casters, Vec3::Z, &points)
+    }
+
+    /// The light over a floor tilted by `degrees`, alone in its map, each
+    /// point under a turn of its own.
+    fn tilted_floor(&self, degrees: f32) -> Vec<f32> {
+        // about an axis of no texel row
+        let tilt = Quat::from_axis_angle(Vec3::new(0.4, 1.0, 0.0).normalize(), degrees.to_radians());
+        let (a, b, n) = (tilt * Vec3::X, tilt * Vec3::Y, tilt * Vec3::Z);
+        let casters = quad(-3.0 * a - 3.0 * b, 6.0 * a, 6.0 * b);
+        // steps that share nothing with the texels
+        let points: Vec<(Vec3, f32)> = (0..4000)
+            .map(|i| {
+                let i = i as f32;
+                let at = a * ((i * 0.754_877_7).fract() * 2.0 - 1.0) + b * ((i * 0.569_840_3).fract() * 2.0 - 1.0);
+                (at, (i * 0.618_034).fract())
+            })
+            .collect();
+        self.light(&casters, n, &points)
+    }
+}
+
+/// Runs `test` where there is a GPU.
+fn on_gpu(test: impl FnOnce(&Gpu)) {
+    match Gpu::new() {
+        Some(gpu) => test(&gpu),
+        None => eprintln!("no GPU adapter: skipped"),
+    }
+}
+
+/// The penumbra has the width the light's size gives it, and the light a
+/// round source leaves across it: a plate 1 m up, seen from 2 m above it,
+/// spreads its edge over 0.5 x 1 / 2 = 25 cm each way on the floor.
+#[test]
+fn a_softbox_shadow_is_as_wide_as_its_light_makes_it_gpu() {
+    on_gpu(|gpu| {
+        for (x, expected) in [(-0.35, 0.0), (0.0, 0.5), (0.125, 0.80), (-0.125, 0.20), (0.35, 1.0)] {
+            let lit = gpu.mean_over_turns(&plate(1.0), x);
+            assert!((lit - expected).abs() < 0.05, "at {x}: {lit}, not {expected}");
+        }
+    });
+}
+
+#[test]
+fn a_softbox_shadow_is_crisp_where_things_touch_gpu() {
+    on_gpu(|gpu| {
+        // 10 cm up: a penumbra under 2 cm each way
+        let (dark, lit) = (gpu.mean_over_turns(&plate(0.1), -0.05), gpu.mean_over_turns(&plate(0.1), 0.05));
+        assert!(dark < 0.05 && lit > 0.95, "10 cm up: {dark} under the plate, {lit} beside it");
+        // 3 cm up, a nose over a cheek: still a shadow
+        let dark = gpu.mean_over_turns(&plate(0.03), -0.05);
+        assert!(dark < 0.05, "3 cm up: {dark}");
+    });
+}
+
+#[test]
+fn a_softbox_shadow_has_no_bands_and_little_grain_gpu() {
+    on_gpu(|gpu| {
+        // across the penumbra, a point every 2 mm, the samples not turned
+        for pair in gpu.across(&plate(1.0), -0.3, 0.3, 0.002).windows(2) {
+            assert!((pair[1] - pair[0]).abs() < 0.04, "a step: {pair:?}");
+        }
+        // the same point under 64 turns
+        let grain = gpu.deviation_over_turns(&plate(1.0), 0.0);
+        assert!(grain < 0.03, "grain in the penumbra: {grain}");
+        // a pole 5 cm wide, 1 m up: about a fifth of the light, without breaks
+        let lit = gpu.mean_over_turns(&pole(0.05, 1.0), 0.0);
+        assert!((lit - 0.81).abs() < 0.06, "under the pole: {lit}");
+        let grain = gpu.deviation_over_turns(&pole(0.05, 1.0), 0.15);
+        assert!(grain < 0.05, "grain beside the pole: {grain}");
+    });
+}
+
+/// A surface does not shadow itself, however it is slanted to the light,
+/// though the casters have no bias.
+#[test]
+fn a_surface_alone_is_lit_whole_by_a_softbox_gpu() {
+    on_gpu(|gpu| {
+        for degrees in [0.0, 30.0, 60.0, 75.0_f32] {
+            let darkest = gpu.tilted_floor(degrees).into_iter().fold(1.0f32, f32::min);
+            assert!(darkest > 0.999, "tilted by {degrees} degrees: {darkest}");
+        }
+    });
+}

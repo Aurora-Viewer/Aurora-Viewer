@@ -50,6 +50,8 @@ pub mod curvature;
 mod cutout;
 #[cfg(test)]
 mod shadow_plane_tests;
+#[cfg(test)]
+mod softbox_shadow_tests;
 // (Vulkan only: Metal textures stay with wgpu's allocator)
 mod debris;
 #[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]
@@ -475,6 +477,10 @@ pub const BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
 static COMMON_WGSL: &str = include_str!("shaders/common.wgsl");
 static SHADOW_PLANE_WGSL: &str = include_str!("shaders/shadow_plane.wgsl");
 static WATER_SPECTRUM_WGSL: &str = include_str!("shaders/water_spectrum.wgsl");
+/// The softbox's shadow filter, a file of its own for the frames that have
+/// none to leave out; only its tests read it until the common shader takes it.
+#[cfg(test)]
+static SOFTBOX_SHADOW_WGSL: &str = include_str!("shaders/softbox_shadow.wgsl");
 
 /// common.wgsl alone, from its one copy above.
 #[inline(never)]
@@ -486,6 +492,13 @@ pub(crate) fn common_wgsl() -> &'static str {
 #[inline(never)]
 pub(crate) fn shadow_plane_wgsl() -> &'static str {
     SHADOW_PLANE_WGSL
+}
+
+/// softbox_shadow.wgsl alone, from its one copy above.
+#[cfg(test)]
+#[inline(never)]
+pub(crate) fn softbox_shadow_wgsl() -> &'static str {
+    SOFTBOX_SHADOW_WGSL
 }
 
 /// water_spectrum.wgsl alone, from its one copy above.
