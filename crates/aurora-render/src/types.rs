@@ -1853,7 +1853,25 @@ pub enum DlssNrStatus {
     /// Active at `width` x `height`.
     Running { width: u32, height: u32 },
     /// Disabled after a runtime error.
-    Failed(String),
+    Failed(DlssNrError),
+}
+
+/// Structured reason DLSS 5 Neural Rendering stopped, translated in Preferences
+/// (full technical details are written to the log).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DlssNrError {
+    /// Loading the forwarder DLL or looking up its required symbols failed.
+    DllLoad,
+    /// Video memory allocation for working textures was refused.
+    OutOfVideoMemory,
+    /// Creating Vulkan compute pipelines or sync objects failed.
+    VulkanSetup,
+    /// Initializing NVIDIA NGX Feature 18 on the Vulkan device failed.
+    RuntimeInit,
+    /// Creating the NGX Feature 18 instance failed.
+    FeatureCreate,
+    /// Evaluating NGX Feature 18 on a frame failed.
+    Evaluate,
 }
 
 /// Why Streamline said DLSS frame generation cannot run on this device

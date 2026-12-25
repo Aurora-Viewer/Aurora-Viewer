@@ -18603,6 +18603,12 @@ ui-options-dlss-nr-no-files = Copiez nvngx_dlssnr.dll et nvngx.dll_dlssnr.dll da
 ui-options-dlss-nr-off = Désactivé pour cette session par AURORA_DLSS_NR=0.
 ui-options-dlss-nr-active = Actif en { $width }×{ $height }.
 ui-options-dlss-nr-failed = Inactif : { $why }
+ui-options-dlss-nr-err-dll = impossible de charger les bibliothèques DLSS 5 (voir le journal).
+ui-options-dlss-nr-err-vram = mémoire vidéo insuffisante pour les textures de travail (voir le journal).
+ui-options-dlss-nr-err-vulkan = impossible de préparer la passe de calcul Vulkan (voir le journal).
+ui-options-dlss-nr-err-init = NVIDIA NGX n’a pas pu démarrer sur cette carte graphique (voir le journal).
+ui-options-dlss-nr-err-create = NVIDIA NGX n’a pas pu créer Feature 18 (voir le journal).
+ui-options-dlss-nr-err-evaluate = NVIDIA NGX a refusé une image en cours d’exécution (voir le journal).
 ui-options-dlss-nr-idle = Prêt ; démarre à la prochaine image DLSS.
 ui-options-dlss-nr-retry = Réessayer le rendu neuronal
 ui-options-dlss-nr-retry-help = Demande à NVIDIA NGX de créer à nouveau Feature 18.

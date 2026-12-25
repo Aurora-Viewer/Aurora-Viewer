@@ -275,6 +275,12 @@ fn cs_resolve(@builtin(global_invocation_id) id: vec3<u32>) {
         result = clamp_gamut(from_oklab(vec3<f32>(lab.x, lab.yz * u.colour_strength)));
     }
 
+    let res_luma = dot(max(result, vec3<f32>(0.0)), LUMA);
+    let max_luma = orig_luma * guard;
+    if (res_luma > max_luma && res_luma > 1e-6) {
+        result *= max_luma / res_luma;
+    }
+
     result = max(sanitize_vec3(result * wp, orig_sample.rgb), vec3<f32>(0.0));
     textureStore(out_tex, p, vec4<f32>(result, orig_sample.a));
 }

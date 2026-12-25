@@ -1873,7 +1873,7 @@ fn image(cx: &mut Cx) {
         // DLSS 5 Neural Rendering (dlss_nr.rs), experimental, Windows Vulkan:
         // right alongside Ray Reconstruction, Frame generation and Reflex.
         cx.conditional(dlss && cfg!(windows), |cx| {
-            use aurora_render::DlssNrStatus;
+            use aurora_render::{DlssNrError, DlssNrStatus};
             let nr_before = cx.s.dlss_nr;
             let p = cx.p;
             let status = aurora_render::dlss_nr_status();
@@ -1921,7 +1921,15 @@ fn image(cx: &mut Cx) {
                     cx.note(tr!("ui-options-dlss-nr-off"));
                 }
                 DlssNrStatus::Failed(why) => {
-                    cx.note(&tr!("ui-options-dlss-nr-failed", why = why.as_str()));
+                    let reason = match why {
+                        DlssNrError::DllLoad => tr!("ui-options-dlss-nr-err-dll"),
+                        DlssNrError::OutOfVideoMemory => tr!("ui-options-dlss-nr-err-vram"),
+                        DlssNrError::VulkanSetup => tr!("ui-options-dlss-nr-err-vulkan"),
+                        DlssNrError::RuntimeInit => tr!("ui-options-dlss-nr-err-init"),
+                        DlssNrError::FeatureCreate => tr!("ui-options-dlss-nr-err-create"),
+                        DlssNrError::Evaluate => tr!("ui-options-dlss-nr-err-evaluate"),
+                    };
+                    cx.note(&tr!("ui-options-dlss-nr-failed", why = reason));
                     let p = cx.p;
                     cx.row_with(
                         tr!("ui-options-dlss-nr-retry"),
@@ -2045,7 +2053,13 @@ fn image(cx: &mut Cx) {
                                 egui::Slider::new(&mut shown, -0.05..=2.0)
                                     .custom_parser(aurora_i18n::parse_number)
                                     .step_by(0.05)
-                                    .custom_formatter(|v, _| if v < 0.0 { skin_auto.to_owned() } else { format!("{v:.2}") })
+                                    .custom_formatter(|v, _| {
+                                        if v < 0.0 {
+                                            skin_auto.to_owned()
+                                        } else {
+                                            aurora_i18n::number_text(&format!("{v:.2}"))
+                                        }
+                                    })
                                     .trailing_fill(true),
                             );
                             if s_resp.changed() {

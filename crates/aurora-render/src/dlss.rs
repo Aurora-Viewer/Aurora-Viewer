@@ -6063,7 +6063,7 @@ mod imp {
         fg_win: FgWin,
         /// Windows: optional DLSS 5 Neural Rendering pass (NGX Feature 18)
         #[cfg(windows)]
-        nr: Option<super::dlss_nr::Pass>,
+        nr: Option<super::dlss_nr::Slot>,
         /// Linux: this frame's token from sl-ngx's presenter
         /// ([`Presenter::begin`]), the one Reflex's markers name
         #[cfg(target_os = "linux")]
@@ -6757,9 +6757,7 @@ mod imp {
             });
             active(&shape, &made);
             #[cfg(windows)]
-            let nr = (!snapshot)
-                .then(|| super::dlss_nr::Pass::new(&lib.dir, device, queue, lost, display, &output, inputs.exposure))
-                .flatten();
+            let nr = (!snapshot).then(|| super::dlss_nr::Slot::new(&lib.dir, device, queue, lost, display, &output, inputs.exposure));
             Some(Self {
                 lib,
                 viewport: made.viewport,
@@ -7068,7 +7066,7 @@ mod imp {
             // which may have stopped before Streamline's, leaves the next
             // counted)
             #[cfg(windows)]
-            if let Some(nr) = &self.nr {
+            if let Some(nr) = &mut self.nr {
                 nr.prepare(queue, encoder);
             }
             let commands = self.evaluate(encoder, f);

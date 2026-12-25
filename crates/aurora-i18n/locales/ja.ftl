@@ -18279,6 +18279,12 @@ ui-options-dlss-nr-no-files = ニューラルレンダリングを有効にす�
 ui-options-dlss-nr-off = この実行ではニューラルレンダリングはオフです（AURORA_DLSS_NR=0）。
 ui-options-dlss-nr-active = { $width }×{ $height }で動作中です。
 ui-options-dlss-nr-failed = 実行されていません：{ $why }
+ui-options-dlss-nr-err-dll = ＤＬＳＳ ５ライブラリを読み込めませんでした（詳細はログにあります）。
+ui-options-dlss-nr-err-vram = 作業用テクスチャのビデオメモリが不足しています（詳細はログにあります）。
+ui-options-dlss-nr-err-vulkan = Vulkanコンピュートパスを構築できませんでした（詳細はログにあります）。
+ui-options-dlss-nr-err-init = このグラフィックカードでＮＶＩＤＩＡ ＮＧＸを開始できませんでした（詳細はログにあります）。
+ui-options-dlss-nr-err-create = ＮＶＩＤＩＡ ＮＧＸが機能１８を作成できませんでした（詳細はログにあります）。
+ui-options-dlss-nr-err-evaluate = 実行中にＮＶＩＤＩＡ ＮＧＸがフレームを拒否しました（詳細はログにあります）。
 ui-options-dlss-nr-idle = 準備完了です。次のＤＬＳＳフレームから開始されます。
 ui-options-dlss-nr-retry = ニューラルレンダリングを再試行
 ui-options-dlss-nr-retry-help = ＮＶＩＤＩＡ ＮＧＸに機能１８の再作成を要求します。

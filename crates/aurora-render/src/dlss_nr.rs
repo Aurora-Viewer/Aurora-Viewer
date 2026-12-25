@@ -27,7 +27,7 @@
 //! after a short settle delay; composition parameters update every frame.
 
 use crate::device_lost::DeviceLost;
-use crate::{DlssNrConfig, DlssNrStatus};
+use crate::{DlssNrConfig, DlssNrError, DlssNrStatus};
 use ash::vk;
 use ash::vk::Handle as _;
 use std::ffi::{CStr, c_char, c_void};
@@ -37,6 +37,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use wgpu::hal::api::Vulkan;
+use windows_sys::Win32::Foundation::FreeLibrary;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
 
 const FORWARDER_DLL: &str = "nvngx.dll_dlssnr.dll";
@@ -189,49 +190,69 @@ unsafe fn sym<F: Copy>(module: *mut c_void, name: &CStr) -> Option<F> {
     Some(unsafe { std::mem::transmute_copy(&p) })
 }
 
-static FORWARDER: std::sync::OnceLock<Option<Forwarder>> = std::sync::OnceLock::new();
+enum ForwarderLoad {
+    Loaded(&'static Forwarder),
+    NoFiles,
+    Failed,
+}
 
-fn forwarder(dir: &Path) -> Option<&'static Forwarder> {
-    FORWARDER
-        .get_or_init(|| unsafe {
-            let fwd_path = std::path::absolute(dir.join(FORWARDER_DLL)).ok()?;
-            let snippet_path = std::path::absolute(dir.join(SNIPPET_DLL)).ok()?;
-            if !fwd_path.is_file() || !snippet_path.is_file() {
-                return None;
-            }
-            let fwd_w = wide_path(&fwd_path);
-            let handle = LoadLibraryExW(fwd_w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
-            if handle.is_null() {
-                log::error!(
-                    "DLSS-NR: failed to load {}: {}",
-                    fwd_path.display(),
-                    std::io::Error::last_os_error()
-                );
-                return None;
-            }
-            let probe = sym(handle, c"dlssnr_vk_probe")?;
-            let init = sym(handle, c"dlssnr_vk_init")?;
-            let create = sym(handle, c"dlssnr_vk_create")?;
-            let evaluate = sym(handle, c"dlssnr_vk_evaluate_v2")?;
-            let release = sym(handle, c"dlssnr_vk_release")?;
-            let data_dir = std::env::temp_dir().join("aurora-dlss-nr");
-            let _ = std::fs::create_dir_all(&data_dir);
-            log::info!("DLSS-NR: loaded {} with {}", fwd_path.display(), snippet_path.display());
-            Some(Forwarder {
-                probe,
-                init,
-                create,
-                evaluate,
-                release,
-                shutdown: sym(handle, c"dlssnr_vk_shutdown"),
-                forget: sym(handle, c"dlssnr_vk_forget"),
-                set_float_slot: sym(handle, c"dlssnr_call_set_float_slot"),
-                probe_float: sym(handle, c"dlssnr_call_probe_float"),
-                snippet_wide: wide_path(&snippet_path),
-                data_wide: wide_path(&data_dir),
-            })
-        })
-        .as_ref()
+static FORWARDER: Mutex<Option<&'static Forwarder>> = Mutex::new(None);
+
+fn forwarder(dir: &Path) -> ForwarderLoad {
+    let mut cached = FORWARDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(fwd) = *cached {
+        return ForwarderLoad::Loaded(fwd);
+    }
+    let Ok(fwd_path) = std::path::absolute(dir.join(FORWARDER_DLL)) else {
+        return ForwarderLoad::NoFiles;
+    };
+    let Ok(snippet_path) = std::path::absolute(dir.join(SNIPPET_DLL)) else {
+        return ForwarderLoad::NoFiles;
+    };
+    if !fwd_path.is_file() || !snippet_path.is_file() {
+        return ForwarderLoad::NoFiles;
+    }
+    unsafe {
+        let fwd_w = wide_path(&fwd_path);
+        let handle = LoadLibraryExW(fwd_w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
+        if handle.is_null() {
+            log::error!(
+                "DLSS-NR: failed to load {}: {}",
+                fwd_path.display(),
+                std::io::Error::last_os_error()
+            );
+            return ForwarderLoad::Failed;
+        }
+        let (Some(probe), Some(init), Some(create), Some(evaluate), Some(release)) = (
+            sym(handle, c"dlssnr_vk_probe"),
+            sym(handle, c"dlssnr_vk_init"),
+            sym(handle, c"dlssnr_vk_create"),
+            sym(handle, c"dlssnr_vk_evaluate_v2"),
+            sym(handle, c"dlssnr_vk_release"),
+        ) else {
+            log::error!("DLSS-NR: {} is missing required Vulkan forwarder exports", fwd_path.display());
+            FreeLibrary(handle);
+            return ForwarderLoad::Failed;
+        };
+        let data_dir = std::env::temp_dir().join("aurora-dlss-nr");
+        let _ = std::fs::create_dir_all(&data_dir);
+        log::info!("DLSS-NR: loaded {} with {}", fwd_path.display(), snippet_path.display());
+        let fwd: &'static Forwarder = Box::leak(Box::new(Forwarder {
+            probe,
+            init,
+            create,
+            evaluate,
+            release,
+            shutdown: sym(handle, c"dlssnr_vk_shutdown"),
+            forget: sym(handle, c"dlssnr_vk_forget"),
+            set_float_slot: sym(handle, c"dlssnr_call_set_float_slot"),
+            probe_float: sym(handle, c"dlssnr_call_probe_float"),
+            snippet_wide: wide_path(&snippet_path),
+            data_wide: wide_path(&data_dir),
+        }));
+        *cached = Some(fwd);
+        ForwarderLoad::Loaded(fwd)
+    }
 }
 
 // --- Live configuration, env overrides & status ------------------------------
@@ -321,11 +342,15 @@ pub(crate) fn status() -> DlssNrStatus {
     if env_forced() == Some(false) {
         return DlssNrStatus::EnvDisabled;
     }
-    let s = STATUS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if *s == DlssNrStatus::Unavailable {
+    let mut s = STATUS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if matches!(*s, DlssNrStatus::Unavailable | DlssNrStatus::NoFiles) {
         if let Some(dir) = super::imp::folder_named() {
             let dir = Path::new(&dir);
             if dir.join(FORWARDER_DLL).is_file() && dir.join(SNIPPET_DLL).is_file() {
+                if *s == DlssNrStatus::NoFiles {
+                    *s = DlssNrStatus::Idle;
+                    RETRIES.fetch_add(1, Ordering::Relaxed);
+                }
                 return DlssNrStatus::Idle;
             }
         }
@@ -575,7 +600,7 @@ pub(crate) fn shutdown_device(device: &wgpu::Device) {
         rt.params = std::ptr::null_mut();
         rt.destroy_params = None;
     }
-    if let Some(fwd) = FORWARDER.get().and_then(Option::as_ref) {
+    if let Some(fwd) = *FORWARDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
         if let Some(shutdown) = fwd.shutdown {
             let _ = unsafe { shutdown(rt.device as *mut c_void) };
         }
@@ -592,7 +617,7 @@ pub(crate) fn shutdown_device(device: &wgpu::Device) {
 /// Forget handles after device loss (called from `imp::abandon`).
 pub(crate) fn forget_device() {
     let mut rt = RUNTIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(fwd) = FORWARDER.get().and_then(Option::as_ref)
+    if let Some(fwd) = *FORWARDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
         && let Some(forget) = fwd.forget
     {
         unsafe { forget() };
@@ -701,9 +726,16 @@ impl Pass {
             set_status(DlssNrStatus::EnvDisabled);
             return None;
         }
-        let Some(fwd) = forwarder(dir) else {
-            set_status(DlssNrStatus::NoFiles);
-            return None;
+        let fwd = match forwarder(dir) {
+            ForwarderLoad::Loaded(fwd) => fwd,
+            ForwarderLoad::NoFiles => {
+                set_status(DlssNrStatus::NoFiles);
+                return None;
+            }
+            ForwarderLoad::Failed => {
+                set_status(DlssNrStatus::Failed(DlssNrError::DllLoad));
+                return None;
+            }
         };
 
         let make_tex = |label, size: (u32, u32), format, usage| {
@@ -747,7 +779,7 @@ impl Pass {
         });
         if refused {
             log::warn!("DLSS-NR: VRAM refused working textures; running DLSS SR/RR without NR");
-            set_status(DlssNrStatus::Failed(String::from("video memory refused its textures")));
+            set_status(DlssNrStatus::Failed(DlssNrError::OutOfVideoMemory));
             return None;
         }
 
@@ -778,7 +810,7 @@ impl Pass {
             Ok(objs) => objs,
             Err(e) => {
                 log::error!("DLSS-NR: failed to build Vulkan compute pass: {e}");
-                set_status(DlssNrStatus::Failed(e));
+                set_status(DlssNrStatus::Failed(DlssNrError::VulkanSetup));
                 return None;
             }
         };
@@ -1214,7 +1246,7 @@ impl Pass {
                 Err(e) => {
                     let msg = format!("creation event failed: {e}");
                     log::error!("DLSS-NR: {msg}");
-                    set_status(DlssNrStatus::Failed(msg));
+                    set_status(DlssNrStatus::Failed(DlssNrError::FeatureCreate));
                     self.creation_pending = false;
                     self.failed = true;
                     return;
@@ -1287,7 +1319,7 @@ impl Pass {
             Ok(p) => p,
             Err(e) => {
                 log::error!("DLSS-NR: disabled: {e}");
-                set_status(DlssNrStatus::Failed(e));
+                set_status(DlssNrStatus::Failed(DlssNrError::RuntimeInit));
                 self.failed = true;
                 return;
             }
@@ -1313,7 +1345,7 @@ impl Pass {
             if feature.is_null() {
                 let msg = String::from("dlssnr_vk_create returned null");
                 log::error!("DLSS-NR: {msg}; running DLSS SR/RR without NR");
-                set_status(DlssNrStatus::Failed(msg));
+                set_status(DlssNrStatus::Failed(DlssNrError::FeatureCreate));
                 self.failed = true;
                 return;
             }
@@ -1488,7 +1520,7 @@ impl Pass {
                     &[],
                     &restore,
                 );
-                set_status(DlssNrStatus::Failed(msg));
+                set_status(DlssNrStatus::Failed(DlssNrError::Evaluate));
                 self.failed = true;
                 return;
             }
@@ -1607,5 +1639,116 @@ impl Drop for Pass {
             }
             drop(held);
         });
+    }
+}
+
+/// Lazy owner of [`Pass`] held by `Dlss` on Windows.
+///
+/// Allocates no working textures or Vulkan pipelines while Neural Rendering is
+/// disabled; constructs [`Pass`] on the first enabled frame, retries
+/// construction when requested after a failure, and drops [`Pass`] when
+/// disabled (which defers releasing GPU resources until submitted work finishes
+/// via `Queue::on_submitted_work_done`).
+pub(crate) struct Slot {
+    dir: std::path::PathBuf,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    lost: DeviceLost,
+    display: (u32, u32),
+    output_view: wgpu::TextureView,
+    exposure_buf: wgpu::Buffer,
+    pass: Option<Pass>,
+    retry_seen: u64,
+    construct_failed: bool,
+}
+
+impl Slot {
+    pub(crate) fn new(
+        dir: &Path,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lost: &DeviceLost,
+        display: (u32, u32),
+        output_view: &wgpu::TextureView,
+        exposure_buf: &wgpu::Buffer,
+    ) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            device: device.clone(),
+            queue: queue.clone(),
+            lost: lost.clone(),
+            display,
+            output_view: output_view.clone(),
+            exposure_buf: exposure_buf.clone(),
+            pass: None,
+            retry_seen: RETRIES.load(Ordering::Relaxed),
+            construct_failed: false,
+        }
+    }
+
+    pub(crate) fn rebind(&mut self, exposure_buf: &wgpu::Buffer) {
+        self.exposure_buf = exposure_buf.clone();
+        if let Some(pass) = &mut self.pass {
+            pass.rebind(exposure_buf);
+        }
+    }
+
+    pub(crate) fn prepare(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) {
+        let retries = RETRIES.load(Ordering::Relaxed);
+        if retries != self.retry_seen {
+            self.retry_seen = retries;
+            self.construct_failed = false;
+        }
+        let cfg = effective_config();
+        if !cfg.enabled {
+            if self.pass.take().is_some() {
+                set_status(if env_forced() == Some(false) {
+                    DlssNrStatus::EnvDisabled
+                } else {
+                    DlssNrStatus::Idle
+                });
+            }
+            if self.construct_failed {
+                self.construct_failed = false;
+                set_status(if env_forced() == Some(false) {
+                    DlssNrStatus::EnvDisabled
+                } else {
+                    DlssNrStatus::Unavailable
+                });
+            }
+            return;
+        }
+        if self.pass.is_none() && !self.construct_failed {
+            self.pass = Pass::new(
+                &self.dir,
+                &self.device,
+                &self.queue,
+                &self.lost,
+                self.display,
+                &self.output_view,
+                &self.exposure_buf,
+            );
+            if self.pass.is_none() {
+                self.construct_failed = true;
+            }
+        }
+        if let Some(pass) = &self.pass {
+            pass.prepare(queue, encoder);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        adapter: &wgpu::Adapter,
+        depth: &wgpu::TextureView,
+        motion: &wgpu::TextureView,
+        render: (u32, u32),
+        reset: bool,
+    ) {
+        if let Some(pass) = &mut self.pass {
+            pass.record(cmd, adapter, depth, motion, render, reset);
+        }
     }
 }
