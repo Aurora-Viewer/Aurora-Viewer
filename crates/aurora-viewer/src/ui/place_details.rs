@@ -15,6 +15,10 @@
 //     originally LGPL 2.1 only
 //     with changes by Ansariel Hiller (FS:Ansariel, place traffic and area) and
 //     Kitty Barnett (RLVa:KB, @showloc hidden region)
+//   [Firestorm] newview/skins/default/xui/en/menu_landmark.xml,
+//   newview/skins/default/xui/en/menu_place.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
