@@ -882,7 +882,7 @@ pub struct Settings {
     /// The world look (Preferences › Graphics › Image): a stack of looks of
     /// its own on the 3D view, apart from the photos' (`snapshot::looks`).
     pub world_look: crate::snapshot::looks::WorldLook,
-    /// The retro style (Preferences › Graphics › Image), Aurora's own.
+    /// The retro style (Preferences › Just for fun), Aurora's own.
     pub retro: crate::retro::Settings,
     /// Depth of field (Preferences › Graphics).
     pub dof: crate::dof::Settings,

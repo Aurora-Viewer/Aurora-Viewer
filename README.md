@@ -615,9 +615,10 @@ are planned or in progress: they are not in the viewer yet.
   Credential Manager, as a hash only.
 - **Try it without an account**: an offline demo mode simulates a server
   locally, with no grid connection.
-- **Just for fun**: name tags that jiggle like jelly under the pointer, and a
-  click combo counter that bursts into northern lights. Both off by default,
-  in Preferences › Just for fun.
+- **Just for fun**: name tags that jiggle like jelly under the pointer, a
+  click combo counter that bursts into northern lights, and a retro style that
+  draws the world like a late-1990s console, large pixels, trembling corners
+  and all. All off by default, in Preferences › Just for fun.
 
 ### Open
 

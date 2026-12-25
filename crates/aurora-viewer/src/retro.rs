@@ -28,7 +28,7 @@ pub const WOBBLE: RangeInclusive<f32> = 0.0..=4.0;
 /// Levels of red, green and blue the setting offers (256: all of them).
 pub const LEVELS: [u32; 6] = [4, 8, 16, 32, 64, 256];
 
-/// Preferences › Graphics › Image › Retro style.
+/// Preferences › Just for fun › Retro style.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {

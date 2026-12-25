@@ -18771,8 +18771,8 @@ What the inventory must show with these scenarios:
   cut-out frames, nor the first frame after a teleport. Off, nothing of it
   is made and the frame is drawn as before.
 - **`AURORA_RETRO=<lines>[:<levels>][:plain][:wobble=<px>][:warp=<%>]`**: the retro style
-  (Preferences › Graphics › Image, off by default;
-  `AURORA_DEMO_OPTIONS=graphics:retro` opens its group) for this launch,
+  (Preferences › Just for fun, off by default;
+  `AURORA_DEMO_OPTIONS=fun:retro` opens its group) for this launch,
   without changing the saved setting: `240` as Preferences first gives it, `160:8`
   with larger pixels and fewer colors, `240:32:plain` without the dithering,
   `240:wobble=0:warp=0` without the shapes' part;
