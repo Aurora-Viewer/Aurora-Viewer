@@ -59,6 +59,18 @@ fn component(bytes: &[u8], ty: usize, normalized: bool) -> Result<f32, AssetErro
 /// its sparse ones): no data in the file vouches for their number.
 const MAX_UNBACKED: usize = 1 << 22;
 
+/// An accessor without a buffer view, before any memory is taken for it: its
+/// values come from its sparse data, and are not too many.
+fn check_unbacked(accessor: &Value, count: usize) -> Result<(), AssetError> {
+    if accessor.get("sparse").is_none() {
+        return Err(AssetError::invalid("accessor has neither view nor sparse data"));
+    }
+    if count > MAX_UNBACKED {
+        return Err(AssetError::TooLarge("glTF accessor"));
+    }
+    Ok(())
+}
+
 pub fn attribute<const N: usize>(doc: &Document, index: usize) -> Result<Vec<[f32; N]>, AssetError> {
     let accessor = doc.json["accessors"]
         .get(index)
@@ -98,6 +110,10 @@ pub fn attribute<const N: usize>(doc: &Document, index: usize) -> Result<Vec<[f3
         let stride = doc.json["bufferViews"][view as usize]["byteStride"]
             .as_u64()
             .unwrap_or((N * width) as u64) as usize;
+        // (a stride of 0 would let any number of values fit the data)
+        if stride < N * width || !stride.is_multiple_of(width) {
+            return Err(AssetError::invalid("accessor stride"));
+        }
         let offset = accessor["byteOffset"].as_u64().unwrap_or(0) as usize;
         let end = count
             .saturating_sub(1)
@@ -107,8 +123,8 @@ pub fn attribute<const N: usize>(doc: &Document, index: usize) -> Result<Vec<[f3
         if count > 0 && end.is_none_or(|n| n > data.len()) {
             return Err(AssetError::Truncated("accessor values"));
         }
-    } else if count > MAX_UNBACKED {
-        return Err(AssetError::TooLarge("glTF accessor"));
+    } else {
+        check_unbacked(accessor, count)?;
     }
     let mut values = super::allocate(count, [0.0; N], "glTF accessor memory")?;
     let read = |data: &[u8], offset: usize, stride: usize, values: &mut [[f32; N]]| -> Result<(), AssetError> {
@@ -235,6 +251,7 @@ pub(super) fn indices(doc: &Document, index: usize) -> Result<Vec<u32>, AssetErr
         }
         Some((bytes, offset, stride))
     } else {
+        check_unbacked(accessor, count)?;
         None
     };
     let mut values = super::allocate(count, 0u32, "index accessor memory")?;
@@ -242,8 +259,6 @@ pub(super) fn indices(doc: &Document, index: usize) -> Result<Vec<u32>, AssetErr
         for (row, value) in values.iter_mut().enumerate() {
             *value = unsigned(source_bytes(bytes, offset + row * stride, 4)?);
         }
-    } else if accessor.get("sparse").is_none() {
-        return Err(AssetError::invalid("index accessor has no data"));
     }
     if let Some(sparse) = accessor.get("sparse") {
         let count_sparse = integer(&sparse["count"], "sparse count")?;

@@ -50,6 +50,23 @@ fn gltf_interleaved_vertices_instance_transforms_and_sparse_positions() {
     huge["accessors"][0]["count"] = json!(2_000_000_000u32);
     let huge = Document::parse(&serde_json::to_vec(&huge).expect("JSON"), |_| Ok(sparse_bytes.clone())).expect("sparse document");
     assert!(matches!(gltf::attribute::<3>(&huge, 0), Err(crate::AssetError::TooLarge(_))));
+    // nor with 32-bit indices, or a stride that counts the same bytes again
+    let sparse = json!({"count": 1, "indices": {"bufferView": 0, "componentType": 5125}, "values": {"bufferView": 0}});
+    let count = 2_000_000_000u32;
+    let refused = json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": "mesh.bin", "byteLength": 12}],
+        "bufferViews": [{"buffer": 0, "byteLength": 12}, {"buffer": 0, "byteLength": 12, "byteStride": 0}],
+        "accessors": [
+            {"componentType": 5125, "type": "SCALAR", "count": count, "sparse": sparse},
+            {"componentType": 5125, "type": "SCALAR", "count": count},
+            {"bufferView": 1, "componentType": 5126, "type": "VEC3", "count": count},
+        ],
+    });
+    let refused = Document::parse(&serde_json::to_vec(&refused).expect("JSON"), |_| Ok(vec![0; 12])).expect("document");
+    assert!(matches!(gltf::indices(&refused, 0), Err(crate::AssetError::TooLarge(_))));
+    assert!(gltf::indices(&refused, 1).is_err());
+    assert!(gltf::attribute::<3>(&refused, 2).is_err());
 }
 
 pub(super) const DAE: &[u8] = br##"<COLLADA><asset><unit meter="0.01"/><up_axis>Z_UP</up_axis></asset><library_geometries><geometry id="geo"><mesh>
