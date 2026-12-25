@@ -2043,10 +2043,10 @@ impl BuildTool {
             // A move after an undone stretch: the simulator cleared that redo
             // on the moved prims, so the stretch branch they were in is gone.
             self.stretch_redo.retain(|step| !shares_prims(step.prims(), &keys));
-            self.stretch_sent = sent;
+            self.remember_stretch_sent(&sent);
             return;
         }
-        self.stretch_sent = sent.clone();
+        self.remember_stretch_sent(&sent);
         let touched: Vec<ObjKey> = markers.iter().flat_map(|(_, prims, _)| prims.clone()).collect();
         self.stretch_redo
             .retain(|step| !shares_prims(step.prims(), &touched) && !shares_prims(step.prims(), &keys));
@@ -2112,6 +2112,31 @@ impl BuildTool {
             }
         }
         self.stretch_stack.extend(added);
+    }
+
+    /// Record what the last Transform sent, keeping the fields of prims a
+    /// partial update (a root-only move) did not send: a later face drag back
+    /// to the same pose then restates the whole linkset and is not a stretch.
+    fn remember_stretch_sent(&mut self, sent: &[StretchSent]) {
+        for s in sent {
+            if let Some(old) = self
+                .stretch_sent
+                .iter_mut()
+                .find(|e| e.region == s.region && e.local_id == s.local_id)
+            {
+                if s.position.is_some() {
+                    old.position = s.position;
+                }
+                if s.rotation.is_some() {
+                    old.rotation = s.rotation;
+                }
+                if s.scale.is_some() {
+                    old.scale = s.scale;
+                }
+            } else {
+                self.stretch_sent.push(s.clone());
+            }
+        }
     }
 
     fn restates_stretch(&self, handle: RegionHandle, updates: &[TransformUpdate]) -> bool {
@@ -3487,6 +3512,18 @@ impl BuildTool {
                 // Each linkset's part of a shared step is its own redo branch:
                 // clearing the redo of one linkset must keep the other's.
                 to.extend(split_step_by_linkset(step, world));
+            }
+        }
+        // History traversal closes every edit: the simulator clears its edit
+        // grouping on Undo and Redo, so a move after them must not merge into
+        // a restored Later marker. The sent poses stay for restatement checks.
+        if !affected.is_empty() {
+            for stack in [&mut self.stretch_stack, &mut self.stretch_redo] {
+                for step in stack {
+                    if let StretchStep::Later { times, .. } = step {
+                        times.retain(|(k, _)| !affected.contains(k));
+                    }
+                }
             }
         }
         for (handle, ids) in by_region {

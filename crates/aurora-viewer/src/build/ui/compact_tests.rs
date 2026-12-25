@@ -1043,6 +1043,118 @@ fn object_history_names_the_stretch_children_on_the_second_undo_after_a_later_mo
     ));
 }
 
+#[test]
+fn a_face_release_back_to_the_moved_stretch_pose_is_not_another_stretch() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let ctx = egui::Context::default();
+    let (root_key, root_id, child_key, child_id) = linked_child(&mut world, &tool);
+    tool.selection = vec![root_key];
+    stretch_linkset(&mut tool, root_key, child_key, Vec3::splat(2.0));
+    // A root-only move: the sent pose now names only the root's new position.
+    tool.send(aurora_net::build::BuildCmd::Transform {
+        handle: root_key.region,
+        updates: vec![TransformUpdate {
+            local_id: root_key.local_id,
+            position: Some(Vec3::Y),
+            rotation: None,
+            scale: None,
+            linked: true,
+            uniform: false,
+        }],
+    });
+    // A face drag that comes back to the same pose sends both prims again.
+    let both = |position_root: Vec3, position_child: Vec3| aurora_net::build::BuildCmd::Transform {
+        handle: root_key.region,
+        updates: vec![
+            TransformUpdate {
+                local_id: root_key.local_id,
+                position: Some(position_root),
+                rotation: None,
+                scale: Some(Vec3::splat(2.0)),
+                linked: false,
+                uniform: false,
+            },
+            TransformUpdate {
+                local_id: child_key.local_id,
+                position: Some(position_child),
+                rotation: None,
+                scale: Some(Vec3::splat(2.0)),
+                linked: false,
+                uniform: false,
+            },
+        ],
+    };
+    tool.send(both(Vec3::Y, Vec3::X));
+    assert_eq!(
+        history_ids(&ctx, &mut world, &mut tool, &mut settings, false),
+        vec![root_id],
+        "the first undo is the root move alone; the unchanged face release is no stretch"
+    );
+    assert_eq!(
+        history_ids(&ctx, &mut world, &mut tool, &mut settings, false),
+        vec![root_id, child_id]
+    );
+}
+
+#[test]
+fn a_move_after_undo_and_redo_stays_a_step_of_its_own() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let ctx = egui::Context::default();
+    let (root_key, root_id, child_key, child_id) = linked_child(&mut world, &tool);
+    tool.selection = vec![root_key];
+    let move_root = |position: Vec3| aurora_net::build::BuildCmd::Transform {
+        handle: root_key.region,
+        updates: vec![TransformUpdate {
+            local_id: root_key.local_id,
+            position: Some(position),
+            rotation: None,
+            scale: None,
+            linked: true,
+            uniform: false,
+        }],
+    };
+    stretch_linkset(&mut tool, root_key, child_key, Vec3::splat(2.0));
+    tool.send(move_root(Vec3::Y));
+    assert_eq!(history_ids(&ctx, &mut world, &mut tool, &mut settings, false), vec![root_id]);
+    assert_eq!(history_ids(&ctx, &mut world, &mut tool, &mut settings, true), vec![root_id]);
+    // Well inside the 400 ms window of the restored marker: history traversal
+    // closed that edit, so this move is a new step, not a merge into it.
+    tool.send(move_root(Vec3::Z));
+    for want in [vec![root_id], vec![root_id], vec![root_id, child_id]] {
+        assert_eq!(history_ids(&ctx, &mut world, &mut tool, &mut settings, false), want);
+    }
+}
+
+#[test]
+fn object_history_stays_inactive_under_a_modal() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let ctx = egui::Context::default();
+    let (root_key, _root_id, child_key, _child_id) = linked_child(&mut world, &tool);
+    tool.selection = vec![root_key];
+    stretch_linkset(&mut tool, root_key, child_key, Vec3::splat(2.0));
+    tool.out.clear();
+    let run = |events: Vec<egui::Event>, world: &mut World, tool: &mut BuildTool, settings: &mut BuildSettings| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                crate::ui::widgets::Modal::new(egui::Id::unique("test-history-modal")).show(ui.ctx(), |ui| {
+                    ui.label("question");
+                });
+                super::super::shortcuts(ui.ctx(), tool, world, settings);
+            },
+        );
+        output.textures_delta.clear();
+    };
+    // The modal registers its layer in memory on the first frame it shows.
+    run(vec![], &mut world, &mut tool, &mut settings);
+    run(vec![history_key(egui::Key::Z, false, false)], &mut world, &mut tool, &mut settings);
+    assert!(tool.out.is_empty(), "a modal owns Ctrl+Z and Ctrl+Y: {:?}", tool.out);
+}
+
 fn linked_child(
     world: &mut World,
     tool: &BuildTool,

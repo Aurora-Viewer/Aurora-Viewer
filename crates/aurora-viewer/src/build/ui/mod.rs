@@ -577,9 +577,10 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
             if wants_keyboard && !matches!(command, Shortcut::History(_)) {
                 continue;
             }
-            // Nor does Delete reach the world under another question, the
-            // menu's own Delete one first of all: the modal has the keys.
-            if command == Shortcut::Delete && ctx.memory(|m| m.top_modal_layer()).is_some() {
+            // Nor do Delete or history reach the world under another
+            // question, the menu's own Delete one first of all: the modal has
+            // the keys.
+            if matches!(command, Shortcut::Delete | Shortcut::History(_)) && ctx.memory(|m| m.top_modal_layer()).is_some() {
                 continue;
             }
             if !repeat || matches!(command, Shortcut::History(_)) {

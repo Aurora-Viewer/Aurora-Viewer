@@ -2663,7 +2663,9 @@ included, and a handle can be grabbed anywhere on its larger shape.
 our prims in the air in front of the agent (a box and a plank turned 90 degrees
 that sticks out of it), selects
 it, turns "Stretch linksets on one axis" on and drags the +X face handle 60 px,
-held for the capture. The six face handles are on the linkset box only with
+held for the capture at `AURORA_CAPTURE_FRAMES=800` (the completed drag is held
+from frame 755 to 854; the default frame 240 is before the drag). The six face
+handles are on the linkset box only with
 that setting; the plank grows in the axis that faces the stretch (its own Y,
 its width), keeps its length and moves out with the box, and the box follows
 with the same factor. `AURORA_DEMO_BUILD_TAB=general+settings` shows the
