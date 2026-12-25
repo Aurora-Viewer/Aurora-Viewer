@@ -251,6 +251,49 @@ fn a_kept_offer_from_a_resident_muted_since_is_not_brought_back() {
     assert!(w.kept_friend_offers().is_empty());
 }
 
+/// A kept offer that first came while we were offline, from a resident
+/// blocked since: declined on the offline path its session would have
+/// answered it on, not with a transaction it may not have.
+#[test]
+fn a_kept_offline_offer_from_a_resident_muted_since_is_declined_offline() {
+    let mut w = world();
+    w.block(JIN, "Jin Ichibara", MuteType::Agent).expect("blocked");
+    let _ = w.take_social_commands();
+    w.friend_offers.carried = vec![kept(0, now() - 60)];
+    w.record_notification_history();
+    assert!(cards(&w).is_empty());
+    let out = w.take_social_commands();
+    assert!(
+        out.iter()
+            .any(|c| matches!(c, NetCommand::AnswerOfflineFriendship { from, accept: false, .. } if *from == JIN)),
+        "{out:?}"
+    );
+    assert!(!out.iter().any(|c| matches!(c, NetCommand::DeclineFriendship { .. })), "{out:?}");
+}
+
+/// An older offline offer of the same resident that arrives while the
+/// world loads, before the kept one is shown: the kept one, newer, still
+/// comes back, and accepting either card answers it.
+#[test]
+fn a_kept_offer_is_not_dropped_for_an_older_one_arriving_first() {
+    let mut w = world();
+    w.mutes.reset(ME);
+    let now = now();
+    w.friend_offers.carried = vec![Kept {
+        received: now - 60,
+        ..kept(0x20, now - 61)
+    }];
+    offline_offer(&mut w, 0x10, now - 3600);
+    assert_eq!(cards(&w).len(), 1, "the older one only, the block list not there yet");
+    w.mutes.on_server(aurora_net::MuteListSource::ServerEmpty, None);
+    w.record_notification_history();
+    let ids = cards(&w);
+    assert_eq!(ids.len(), 2, "the kept offer comes back too");
+    assert_eq!(w.kept_friend_offers()[0].tx, Uuid::from_u128(0x20));
+    let out = w.answer_teleport_invite(ids[0], true);
+    assert!(accepts(&out, 0x20), "{out:?}");
+}
+
 /// Blocked after their offer came, before the save: not kept for the next
 /// login, and it does not hold the exit.
 #[test]

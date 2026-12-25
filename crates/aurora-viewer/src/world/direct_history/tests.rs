@@ -1271,6 +1271,27 @@ fn a_kept_online_friendship_offer_pairs_with_a_row_recorded_after_it() {
     let kept = w.kept_friend_offers();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0].received, received + 7);
+    // an offer of hers dated between its first receipt time and the refined
+    // one, arriving later from the offline store, is the older one:
+    // accepting it answers the kept offer, by the refined time
+    w.on_im(InstantMessage {
+        from_agent_id: JANE,
+        from_name: "Jane Doe".into(),
+        to_agent_id: ME,
+        dialog: d::FRIENDSHIP_OFFERED,
+        session_id: Uuid::from_u128(0x99),
+        message: "be my friend again".into(),
+        offline: true,
+        from_group: false,
+        binary_bucket: Vec::new(),
+        timestamp: received + 5,
+    });
+    let late = w.teleport_invites.list.last().expect("card").id;
+    let out = w.answer_teleport_invite(late, true);
+    assert!(
+        matches!(&out[..], [NetCommand::AcceptFriendship { transaction, .. }] if *transaction == Uuid::from_u128(0x7E58)),
+        "{out:?}"
+    );
     clean(&w, &root);
 }
 

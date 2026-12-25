@@ -162,6 +162,13 @@ pub fn load(path: &Path) -> Vec<Kept> {
             Vec::new()
         }
     };
+    fresh(kept)
+}
+
+/// `kept` without the offers too old to show again, or dated ahead of the
+/// clock: what [`load`] gives, for a list this process saved itself (read
+/// from that save rather than its file, `App::friend_offers_saved`).
+pub fn fresh(kept: Vec<Kept>) -> Vec<Kept> {
     let now = unix_now();
     kept.into_iter()
         .filter(|k| {
@@ -345,10 +352,22 @@ impl World {
     pub(super) fn newest_friend_offer(&self, from: Uuid) -> Option<&Invite> {
         self.pending_friend_offers()
             .filter(|v| v.from == from)
-            .max_by_key(|v| match &v.kind {
-                InviteKind::Friendship { stamp, .. } => made_at(stamp.sent, stamp.received),
-                _ => 0,
-            })
+            .max_by_key(|v| self.offer_made_at(v))
+    }
+
+    /// When the offer of the card `v` was made, on the grid's clock: its
+    /// receipt time as the login clock refined it since
+    /// (`refine_direct_receipts` moves the capture, not the stamp), else its
+    /// own date. The same for choosing the offer to answer and the one to
+    /// keep.
+    fn offer_made_at(&self, v: &Invite) -> u32 {
+        match &v.kind {
+            InviteKind::Friendship { stamp, .. } => match stamp.received {
+                0 => stamp.sent,
+                r => self.offer_capture_time(v.from, ChatKind::Invite(v.id)).unwrap_or(r),
+            },
+            _ => 0,
+        }
     }
 
     /// The offers still waiting for an answer, in the order they came.
@@ -396,10 +415,19 @@ impl World {
                 continue;
             }
             if self.mutes.text_muted(&k.from, &k.name) {
-                self.groups.out.push(NetCommand::DeclineFriendship { transaction: k.tx });
+                // on the path it would have been answered on: one first
+                // received offline may have no transaction (module comment)
+                let folder = self.calling_card_folder();
+                let decline = self.notifications.friend_answer(k.from, k.tx, k.received == 0, false, folder);
+                self.groups.out.push(decline);
                 continue;
             }
-            if self.newest_friend_offer(k.from).is_some() {
+            // an offer of theirs that came during the loading: the kept one
+            // is skipped only when that one is at least as new (an older
+            // offline one can arrive first), else both wait and accepting
+            // answers the newest
+            let kept_at = made_at(k.sent, k.received);
+            if self.newest_friend_offer(k.from).is_some_and(|v| self.offer_made_at(v) >= kept_at) {
                 continue;
             }
             log::info!("friendship offer kept from the last session shown again");
@@ -453,7 +481,7 @@ impl World {
                 // on, as the login clock refined it since
                 received: match stamp.received {
                     0 => 0,
-                    r => self.offer_capture_time(v.from, ChatKind::Invite(v.id)).unwrap_or(r),
+                    _ => self.offer_made_at(v),
                 },
             }),
             _ => None,

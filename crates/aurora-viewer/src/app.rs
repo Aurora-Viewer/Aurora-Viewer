@@ -1028,10 +1028,13 @@ pub struct App {
     /// Friendship offers still waiting hold a quit or a logout until the
     /// user answers them or chooses to leave (`ui/friend_exit.rs`).
     friend_exit: ui::friend_exit::FriendExit,
-    /// The friendship offers last sent to their file in this session, with
-    /// whether they were written, and when they were last compared: a crash
-    /// keeps them too (`autosave_friend_offers`).
-    friend_offers_saved: Option<FriendOffersSave>,
+    /// The friendship offers last sent to each file by this process, with
+    /// whether they were written, and when the session's were last compared:
+    /// a crash keeps them too (`autosave_friend_offers`). Kept across
+    /// sessions: a relog reads its offers from here, not from a file whose
+    /// save may still wait (or have failed), and a failed write is tried
+    /// again from the login screen.
+    friend_offers_saved: std::collections::HashMap<std::path::PathBuf, FriendOffersSave>,
     friend_offers_checked: Option<Instant>,
     /// The spinning cat behind the Konami code (`crate::oiia`).
     oiia: crate::oiia::Oiia,
@@ -2714,7 +2717,7 @@ impl App {
             quit_at: None,
             exit_prompt: Default::default(),
             friend_exit: Default::default(),
-            friend_offers_saved: None,
+            friend_offers_saved: Default::default(),
             friend_offers_checked: None,
             oiia: Default::default(),
             layout_autosave: Default::default(),
@@ -5504,11 +5507,16 @@ impl App {
                 // on the grid of the login (the demo's own name in the demo)
                 // (the demo reads it in `kept` mode only: not the leftovers of
                 // an earlier run into another scenario)
+                // (a file this process saved is read from that save: what it
+                // holds or will hold, with no wait for its write and nothing
+                // lost if the write failed)
                 self.world.friend_offers.carried = if !self.demo || crate::demo::friend_prompt::mode().as_deref() == Some("kept") {
                     let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo);
-                    crate::world::friend_offers::load(
-                        &crate::settings::account_dir(&l.agent_id).join(crate::world::friend_offers::file_name(&grid)),
-                    )
+                    let path = crate::settings::account_dir(&l.agent_id).join(crate::world::friend_offers::file_name(&grid));
+                    match self.friend_offers_saved.get(&path) {
+                        Some(last) => crate::world::friend_offers::fresh(last.kept.clone()),
+                        None => crate::world::friend_offers::load(&path),
+                    }
                 } else {
                     Vec::new()
                 };
@@ -9161,11 +9169,20 @@ impl App {
         }
         // the friendship offers still waiting come back at the next login
         // (world/friend_offers.rs; AURORA_DEMO_FRIEND_PROMPT keeps the demo's)
+        // (a failed write is tried again from the login screen, and the next
+        // login of the account reads them from here: `friend_offers_saved`)
         if self.in_world() && (!self.demo || crate::demo::friend_prompt::mode().is_some()) {
-            crate::world::friend_offers::save(&self.friend_offers_path(), self.world.kept_friend_offers());
+            let (path, kept) = (self.friend_offers_path(), self.world.kept_friend_offers());
+            let written = crate::world::friend_offers::save(&path, kept.clone());
+            self.friend_offers_saved.insert(
+                path,
+                FriendOffersSave {
+                    kept,
+                    written,
+                    at: Instant::now(),
+                },
+            );
         }
-        // the next session compares with its own file
-        self.friend_offers_saved = None;
         self.friend_offers_checked = None;
     }
 
@@ -9181,7 +9198,18 @@ impl App {
     /// crash or a killed viewer keeps them for the next login too, and an
     /// offer answered meanwhile does not come back.
     fn autosave_friend_offers(&mut self, now: Instant) {
-        if !matches!(self.screen, Screen::World) || (self.demo && crate::demo::friend_prompt::mode().is_none()) {
+        if !matches!(self.screen, Screen::World) {
+            // out of the world: a write that failed (the one at the end of
+            // the session) is tried again, every 30 s
+            for (path, last) in &mut self.friend_offers_saved {
+                if last.written.get() == Some(&false) && now.duration_since(last.at) >= Duration::from_secs(30) {
+                    last.written = crate::world::friend_offers::save(path, last.kept.clone());
+                    last.at = now;
+                }
+            }
+            return;
+        }
+        if self.demo && crate::demo::friend_prompt::mode().is_none() {
             return;
         }
         if self
@@ -9194,7 +9222,8 @@ impl App {
         let kept = self.world.kept_friend_offers();
         // the same list again only if its write failed, and after a failure
         // not before a while
-        if let Some(last) = &self.friend_offers_saved {
+        let path = self.friend_offers_path();
+        if let Some(last) = self.friend_offers_saved.get(&path) {
             if last.written.get() == Some(&false) {
                 if now.duration_since(last.at) < Duration::from_secs(30) {
                     return;
@@ -9203,8 +9232,8 @@ impl App {
                 return;
             }
         }
-        let written = crate::world::friend_offers::save(&self.friend_offers_path(), kept.clone());
-        self.friend_offers_saved = Some(FriendOffersSave { kept, written, at: now });
+        let written = crate::world::friend_offers::save(&path, kept.clone());
+        self.friend_offers_saved.insert(path, FriendOffersSave { kept, written, at: now });
     }
 
     /// Remember the normal (not maximized / minimized) window size and
