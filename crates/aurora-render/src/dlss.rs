@@ -7178,7 +7178,11 @@ mod imp {
             self.shape.render
         }
 
-        fn evaluate(&mut self, encoder: &mut wgpu::CommandEncoder, f: &Frame) -> Result<(wgpu::CommandBuffer, usize, sl::Constants), String> {
+        fn evaluate(
+            &mut self,
+            encoder: &mut wgpu::CommandEncoder,
+            f: &Frame,
+        ) -> Result<(wgpu::CommandBuffer, usize, sl::Constants), String> {
             if fails(EVALUATES.fetch_add(1, Ordering::Relaxed) + 1) {
                 return Err(String::from("AURORA_DLSS_FAIL"));
             }
@@ -9596,11 +9600,10 @@ fn scaled(room: i64, pixels: u64, of: u64) -> i64 {
 pub(crate) use imp::{
     Dlss, closing, default_folder, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory,
     fg_wanted, folder_named, hooks_swapchains, instance, left_behind, nr_retry, nr_set_config, nr_status, nr_wanted, optimal_size,
-    reflex_ready, reflex_restart, reflex_wanted,
-    refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on,
-    rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_begins,
-    snapshot_draws, snapshot_ends, snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, snapshot_rr_waits, support,
-    support_on, wanted,
+    reflex_ready, reflex_restart, reflex_wanted, refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device,
+    rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex,
+    set_reflex_at_start, snapshot_begins, snapshot_draws, snapshot_ends, snapshot_rr_refused, snapshot_rr_refused_here,
+    snapshot_rr_targets_refused, snapshot_rr_waits, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};

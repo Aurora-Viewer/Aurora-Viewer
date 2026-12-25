@@ -36,9 +36,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use wgpu::hal::api::Vulkan;
-use windows_sys::Win32::System::LibraryLoader::{
-    GetModuleHandleW, GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
-};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
 
 const FORWARDER_DLL: &str = "nvngx.dll_dlssnr.dll";
 const SNIPPET_DLL: &str = "nvngx_dlssnr.dll";
@@ -122,20 +120,7 @@ impl NgxResourceVk {
 
 type PfnVkProbe = unsafe extern "C" fn(*const u16) -> i32;
 type PfnVkInit = unsafe extern "C" fn(*const u16, *const u16, *mut c_void, *mut c_void, *mut c_void, i32) -> i32;
-type PfnVkCreate = unsafe extern "C" fn(
-    *mut c_void,
-    *mut c_void,
-    u32,
-    u32,
-    i32,
-    f32,
-    i32,
-    f32,
-    f32,
-    f32,
-    i32,
-    i32,
-) -> *mut c_void;
+type PfnVkCreate = unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32, i32, f32, i32, f32, f32, f32, i32, i32) -> *mut c_void;
 type PfnVkEvaluate = unsafe extern "C" fn(
     *mut c_void,
     *mut c_void,
@@ -402,11 +387,7 @@ impl ResolvedConfig {
     }
 
     fn ngx_skin_structure(&self) -> f32 {
-        if self.skin_structure < 0.0 {
-            -1.0
-        } else {
-            self.skin_structure
-        }
+        if self.skin_structure < 0.0 { -1.0 } else { self.skin_structure }
     }
 }
 
@@ -559,10 +540,7 @@ fn ensure_runtime(fwd: &Forwarder, device: &wgpu::Device) -> Result<*mut c_void,
 }
 
 /// Device extensions to append in `imp::request_device`.
-pub(crate) fn device_extensions(
-    adapter: &wgpu::hal::vulkan::Adapter,
-    wanted: &[&'static CStr],
-) -> Option<Vec<&'static CStr>> {
+pub(crate) fn device_extensions(adapter: &wgpu::hal::vulkan::Adapter, wanted: &[&'static CStr]) -> Option<Vec<&'static CStr>> {
     if env_forced() == Some(false) {
         return None;
     }
@@ -648,14 +626,10 @@ struct ShaderParams {
 fn compile_spv() -> Result<Vec<u32>, String> {
     let src = include_str!("shaders/dlss_nr.wgsl");
     let module = naga::front::wgsl::parse_str(src).map_err(|e| e.emit_to_string(src))?;
-    let info = naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
-    )
-    .validate(&module)
-    .map_err(|e| format!("{e}"))?;
-    naga::back::spv::write_vec(&module, &info, &naga::back::spv::Options::default(), None)
-        .map_err(|e| format!("{e}"))
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+        .validate(&module)
+        .map_err(|e| format!("{e}"))?;
+    naga::back::spv::write_vec(&module, &info, &naga::back::spv::Options::default(), None).map_err(|e| format!("{e}"))
 }
 
 struct VkPassObjects {
@@ -749,30 +723,27 @@ impl Pass {
                 })
                 .create_view(&Default::default())
         };
-        let rw = wgpu::TextureUsages::STORAGE_BINDING
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let ((proxy, answer, keep, exposure_tex, dummy, params_buf), refused) =
-            crate::gpu_alloc::scoped(device, || {
-                (
-                    make_tex("DLSS-NR proxy", display, wgpu::TextureFormat::Rgba16Float, rw),
-                    make_tex("DLSS-NR answer", display, wgpu::TextureFormat::Rgba16Float, rw),
-                    make_tex("DLSS-NR keep", display, wgpu::TextureFormat::Rgba16Float, rw),
-                    make_tex(
-                        "DLSS-NR exposure",
-                        (1, 1),
-                        wgpu::TextureFormat::R32Float,
-                        wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                    ),
-                    make_tex("DLSS-NR dummy", (1, 1), wgpu::TextureFormat::Rgba16Float, rw),
-                    device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("DLSS-NR params"),
-                        size: std::mem::size_of::<ShaderParams>() as u64,
-                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    }),
-                )
-            });
+        let rw = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let ((proxy, answer, keep, exposure_tex, dummy, params_buf), refused) = crate::gpu_alloc::scoped(device, || {
+            (
+                make_tex("DLSS-NR proxy", display, wgpu::TextureFormat::Rgba16Float, rw),
+                make_tex("DLSS-NR answer", display, wgpu::TextureFormat::Rgba16Float, rw),
+                make_tex("DLSS-NR keep", display, wgpu::TextureFormat::Rgba16Float, rw),
+                make_tex(
+                    "DLSS-NR exposure",
+                    (1, 1),
+                    wgpu::TextureFormat::R32Float,
+                    wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                ),
+                make_tex("DLSS-NR dummy", (1, 1), wgpu::TextureFormat::Rgba16Float, rw),
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("DLSS-NR params"),
+                    size: std::mem::size_of::<ShaderParams>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+            )
+        });
         if refused {
             log::warn!("DLSS-NR: VRAM refused working textures; running DLSS SR/RR without NR");
             set_status(DlssNrStatus::Failed(String::from("video memory refused its textures")));
@@ -802,16 +773,7 @@ impl Pass {
             crate::device_lost::submit_tracked(lost, queue, lost.last_frame(), [enc.finish()]);
         }
 
-        let vk_objs = match Self::build_vk_objects(
-            device,
-            output_view,
-            &proxy,
-            &answer,
-            &keep,
-            &exposure_tex,
-            &dummy,
-            &params_buf,
-        ) {
+        let vk_objs = match Self::build_vk_objects(device, output_view, &proxy, &answer, &keep, &exposure_tex, &dummy, &params_buf) {
             Ok(objs) => objs,
             Err(e) => {
                 log::error!("DLSS-NR: failed to build Vulkan compute pass: {e}");
@@ -996,12 +958,7 @@ impl Pass {
                     .descriptor_count(4),
             ];
             g.pool = vk
-                .create_descriptor_pool(
-                    &vk::DescriptorPoolCreateInfo::default()
-                        .max_sets(2)
-                        .pool_sizes(&pool_sizes),
-                    None,
-                )
+                .create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(2).pool_sizes(&pool_sizes), None)
                 .map_err(|e| format!("create_descriptor_pool: {e}"))?;
 
             let set_layouts = [g.set_layout, g.set_layout];
@@ -1018,11 +975,7 @@ impl Pass {
                 .buffer(raw_params)
                 .offset(0)
                 .range(std::mem::size_of::<ShaderParams>() as u64)];
-            let img = |view, layout| {
-                [vk::DescriptorImageInfo::default()
-                    .image_view(view)
-                    .image_layout(layout)]
-            };
+            let img = |view, layout| [vk::DescriptorImageInfo::default().image_view(view).image_layout(layout)];
 
             let e_src = img(raw_output, vk::ImageLayout::GENERAL);
             let e_dum = img(raw_dummy, vk::ImageLayout::GENERAL);
@@ -1366,7 +1319,8 @@ impl Pass {
             self.feature = feature;
             self.built_key = Some(want_key);
             unsafe {
-                objs.vk.cmd_set_event(cmd, objs.creation_ready, vk::PipelineStageFlags::ALL_COMMANDS);
+                objs.vk
+                    .cmd_set_event(cmd, objs.creation_ready, vk::PipelineStageFlags::ALL_COMMANDS);
             }
             self.creation_pending = true;
             log::info!(
@@ -1557,7 +1511,8 @@ impl Pass {
             );
 
             // 6. Resolve: proxy + answer + keep -> self.output (HDR, GENERAL).
-            objs.vk.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, objs.resolve_pipeline);
+            objs.vk
+                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, objs.resolve_pipeline);
             objs.vk.cmd_bind_descriptor_sets(
                 cmd,
                 vk::PipelineBindPoint::COMPUTE,
