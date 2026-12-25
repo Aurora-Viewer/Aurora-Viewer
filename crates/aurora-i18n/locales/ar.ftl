@@ -14123,20 +14123,20 @@ region-xp-ask-add-blocked = حظر تجربة
 region-xp-ask-remove-trusted = إلغاء الثقة بتجربة
 region-xp-ask-remove-allowed = حذف تجربة مسموح بها
 region-xp-ask-remove-blocked = إزالة الحظر عن تجربة
-region-xp-ask-add = { $name } سيضاف إلى القائمة { $list }.
-region-xp-ask-remove = { $name } سيُحذف من القائمة { $list }.
+region-xp-ask-add = سيُضاف { $name } إلى قائمة { $list }.
+region-xp-ask-remove = سيُحذف { $name } من قائمة { $list }.
 region-cov-reset = إعادة ضبط…
 region-cov-why = يظهر على كل قطع الأرض في العقار. أفلت بطاقة ملاحظات من المخزون لاستبداله؛ ثم يظهر تأكيد.
-region-cov-none = لا عهد
-region-cov-of = عهد { $estate }
+region-cov-none = لا يوجد ميثاق
+region-cov-of = ميثاق { $estate }
 region-cov-read-all = قراءة الكل
-region-cov-read-less = أظهر أقل
-region-cov-drop = أفلت بطاقة ملاحظات هنا لاستبدال العهد
+region-cov-read-less = عرض أقل
+region-cov-drop = أفلت بطاقة ملاحظات هنا لاستبدال الميثاق
 region-cov-choose = اختيار بطاقة ملاحظات…
-region-cov-choose-title = اختيار بطاقة ملاحظات للعهد
-region-cov-no-notecard = لا توجد بطاقة ملاحظة في المخزون
+region-cov-choose-title = اختيار بطاقة ملاحظات للميثاق
+region-cov-no-notecard = لا توجد بطاقة ملاحظات في المخزون.
 region-health = صحة المحاكي
-region-top-scripts-link = أعلى السكربتات ›
+region-top-scripts-link = أكثر السكربتات استهلاكًا ›
 region-time-dilation = التمدد الزمني
 region-frames = معدل الإطارات
 region-frames-value = { $fps } · الفيزياء { $physics }
@@ -14150,7 +14150,7 @@ region-script-time-value =
         [many] { $count } سكربتًا نشطًا
        *[other] { $count } سكربت نشط
     }
-region-spare-time = وقت الفراغ
+region-spare-time = الوقت الفائض
 region-spare-time-value = { $spare } مللي ثانية من { $frame }
 region-type = النوع
 region-type-unknown = غير معروف
@@ -14201,35 +14201,35 @@ ui-land-picker-experience-title = اختيار تجربة
 ui-land-picker-experience-hint = اسم التجربة
 ui-land-picker-experience-rating = حتى
 ui-land-picker-experience-start = اكتب اسمًا، ثم اضغط «البحث».
-ui-land-picker-experience-failed = فشل البحث، حاول مرة أخرى لاحقاً.
+ui-land-picker-experience-failed = تعذّر إكمال البحث. حاول مرة أخرى لاحقًا.
 ui-land-picker-experience-untitled = (تجربة بلا عنوان)
 ui-land-picker-environment-title = اختيار بيئة
-ui-land-picker-environment-none = لا يوجد بند من بنود الإعدادات من هذا النوع في المخزون.
+ui-land-picker-environment-none = لا يوجد عنصر إعدادات من هذا النوع في المخزون.
 ui-land-picker-environment-apply = تطبيق
 ui-land-power-options = إدارة خيارات قطعة الأرض
 ui-land-power-manage-allowed = إدارة قائمة الدخول
 ui-land-power-manage-banned = إدارة قائمة الحظر
-ui-land-power-landing-point = تعيين نقطة الوصول
-ui-land-power-edit = تحرير الأرض
+ui-land-power-landing-point = تعيين نقطة الهبوط
+ui-land-power-edit = تعديل الأرض
 ui-land-power-find-places = إظهار قطعة الأرض في البحث
 ui-land-power-identity = تغيير الاسم والوصف والصورة
-ui-land-power-media = تغيير الموسيقى ووسائط الإعلام
+ui-land-power-media = تغيير الموسيقى والوسائط
 ui-land-power-environment = تغيير البيئة
 ui-land-power-sale = عرض الأرض للبيع
 ui-land-power-deed = نقل ملكية الأرض
 ui-land-power-release = التخلي عن الأرض
 ui-land-power-return = إرجاع المجسمات
-ui-land-manage-lock-preview = أنت تنظر إلى قطعة الأرض كزائر: لا يمكن تغيير أي شيء. ارجع من «العرض كـ» لتغيير الإعدادات.
-ui-land-manage-lock-public = ترى الإعدادات دون أن تتمكن من تغييرها: الأراضي العامة تدار من قبل مختبر ليندن.
+ui-land-manage-lock-preview = أنت ترى قطعة الأرض بصفة زائر: لا يمكن تغيير أي شيء. أعد «العرض بصفة» إلى وضعه السابق لتغيير الإعدادات.
+ui-land-manage-lock-public = ترى الإعدادات دون أن تتمكن من تغييرها: تدير Linden Lab الأراضي العامة.
 ui-land-manage-lock-group = ترى الإعدادات دون أن تتمكن من تغييرها: لا يستطيع ذلك إلا مسؤولو { $group } الذين لديهم الصلاحيات المناسبة.
 ui-land-manage-lock-owner = ترى الإعدادات دون أن تتمكن من تغييرها: مالك قطعة الأرض وحده يستطيع ذلك.
 ui-land-manage-missing-power = للقراءة فقط: يتطلب هذا صلاحية المجموعة «{ $power }».
 ui-land-manage-access-estate = لا يسمح العقار لقطع الأرض بتقييد الوصول إليها.
 ui-land-manage-set-by-estate = يشترطه العقار.
 ui-land-manage-see-in-region = عرض في المنطقة/العقار ›
-ui-land-manage-age = يجب أن يكون عمره 18 سنة أو أكثر
+ui-land-manage-age = يُشترط أن يكون العمر 18 سنة أو أكثر
 ui-land-manage-age-desc = وهو إعداد للعقار أيضًا: يمكن لمالك العقار أن يشترطه.
-ui-land-manage-payment = معلومات المدفوعات في الملف
+ui-land-manage-payment = معلومات دفع مسجّلة
 ui-land-manage-routing = توجيه الانتقال الفوري
 ui-land-manage-landing-point = نقطة الهبوط
 ui-land-manage-clear = مسح
@@ -14237,17 +14237,17 @@ ui-land-manage-object-entry = إدخال المجسمات
 ui-land-manage-run-scripts = تشغيل السكربتات
 ui-land-manage-safe = لا ضرر (آمن)
 ui-land-manage-push-desc = لا يمكن لسكربتات الآخرين دفعك.
-ui-land-manage-push-region = قواعد المنطقة تأخذ الأسبقية
+ui-land-manage-push-region = لقواعد المنطقة الأولوية.
 ui-land-manage-see-avatars = الرؤية والتحدث من قطع الأرض المجاورة
 ui-land-manage-auto-return = الإرجاع التلقائي لمجسمات المقيمين الآخرين
 ui-land-manage-show-tip = تمييز هذه المجسمات في العالم.
 ui-land-people-show-tip = تمييز مجسمات هذا المالك في العالم.
 ui-land-manage-search-desc = L${ $fee } أسبوعيًا. تُستخدم الفئة والتصنيف والصورة والوصف في النتائج.
 ui-land-manage-picture-desc = يظهر في البحث وفي العنوان.
-ui-land-manage-env-region = خلفية المنطقة
+ui-land-manage-env-region = بيئة المنطقة
 ui-land-manage-env-inventory = من المخزون
 ui-land-manage-env-custom = مخصص
-ui-land-manage-environment-advanced = متقدمة: طول النهار والانحراف، وارتفاعات السماء
+ui-land-manage-environment-advanced = متقدم: طول اليوم والإزاحة، وارتفاعات السماء
 ui-land-manage-experiences-count =
     { $allowed ->
         [zero] المسموح بها: { $allowed }
@@ -14264,7 +14264,7 @@ ui-land-manage-experiences-count =
         [many] المحظورة: { $blocked }
        *[other] المحظورة: { $blocked }
     }
-ui-land-people-allowed = مسموح به دائما
+ui-land-people-allowed = مسموح له دائمًا
 ui-land-people-banned = محظور
 ui-land-people-left = المتبقي: { $left }
 ui-land-people-allowed-hint = يدخلون حتى عندما يكون الوصول مقيدًا.
@@ -14292,7 +14292,7 @@ ui-land-people-owners-count =
         [zero] { $owners } مالك
         [one] مالك واحد
         [two] مالكان
-        [few] { $owners } مالكين
+        [few] { $owners } ملّاك
         [many] { $owners } مالكًا
        *[other] { $owners } مالك
     }
@@ -14326,34 +14326,34 @@ ui-group-profile-invite = دعوة
 ui-group-profile-call = اتصال
 ui-group-profile-join = الانضمام
 ui-group-profile-join-fee = الانضمام مقابل L${ $fee }
-ui-group-profile-join-title = انضم إلى المجموعة
+ui-group-profile-join-title = الانضمام إلى المجموعة
 ui-group-profile-join-cost = الانضمام إلى هذه المجموعة مقابل L${ $cost }؟
 ui-group-profile-join-free = الانضمام إلى المجموعة { $name }؟
 ui-group-profile-join-cannot-afford = تكلفة الانضمام إلى هذه المجموعة L${ $cost }. ليس لديك ما يكفي من L$ للانضمام إليها.
-ui-group-profile-too-many-groups = لقد وصلت إلى العدد الأقصى للمجموعات. رجاء ترك بعض المجموعات قبل الانضمام أو إنشاء مجموعة جديدة.
+ui-group-profile-too-many-groups = بلغت الحد الأقصى لعدد المجموعات. غادر إحدى المجموعات قبل الانضمام إلى مجموعة أخرى أو إنشائها.
 ui-group-create-title = إنشاء مجموعة
 ui-group-create-classic-title = إنشاء المجموعة
 ui-group-create-name-hint = اكتب اسم المجموعة الجديدة هنا
-ui-group-create-name-rule = من { $min } إلى { $max } حرفًا، دون حركات أو علامات تشكيل لاتينية
+ui-group-create-name-rule = من { $min } إلى { $max } حرفًا، دون أحرف ذات علامات (مثل é)
 ui-group-create-name-length = يجب أن يتراوح طول اسم المجموعة بين { $min } و{ $max } حرفًا.
 ui-group-create-create = إنشاء مجموعة
 ui-group-create-create-for = إنشاء المجموعة مقابل L${ $cost }
-ui-group-create-create-tip = إنشاء مجموعة جديدة
+ui-group-create-create-tip = إنشاء مجموعة جديدة.
 ui-group-create-creating = جارٍ الإنشاء…
-ui-group-create-insignia-tip = اختيار صورة.
-ui-group-create-rating = المحتويات
+ui-group-create-insignia-tip = اختر صورة.
+ui-group-create-rating = المحتوى
 ui-group-create-rating-to-choose = التصنيف بانتظار الاختيار
 ui-group-create-you-owner = أنت، المالك
-ui-group-create-moderate-question = هل تحتوي هذه المجموعة على محتوى من تصنيف «متوسط»؟
+ui-group-create-moderate-question = هل تحتوي هذه المجموعة على محتوى من تصنيف «معتدل»؟
 ui-group-create-cost =
     تبلغ تكلفة إنشاء هذه المجموعة L${ $cost }.
-    تحتاج المجموعة إلى أكثر من عضو واحد كي لا تُحذف نهائيًا.
+    تحتاج المجموعة إلى أكثر من عضو واحد، وإلا حُذفت نهائيًا.
     ادعُ أعضاءً خلال 48 ساعة.
-ui-group-create-refused = لا يمكن إنشاء المجموعة.
+ui-group-create-refused = تعذّر إنشاء المجموعة.
 ui-group-create-fee-title = رسم الإنشاء
 ui-group-create-fee-line = تكلفة إنشاء مجموعة L${ $cost }.
 ui-group-create-amount = L$ { $cost }
-ui-group-create-fee-info = ويستند رسم إنشاء مجموعة إلى مستوى عضويتك.
+ui-group-create-fee-info = يستند رسم إنشاء المجموعة إلى مستوى عضويتك.
 ui-group-create-more-info = المزيد من المعلومات
 ui-group-create-your-membership = (عضويتك)
 ui-group-create-level-base = أساسي
@@ -14365,11 +14365,11 @@ ui-group-create-members-note = تُحَل تلقائيًا المجموعة ال
 ui-group-create-classic-name = اسم المجموعة
 ui-group-create-charter-hint = ميثاق المجموعة
 ui-group-create-anyone-can-join = يمكن لأي شخص الانضمام
-ui-group-create-anyone-can-join-tip = تحدد ما إذا كانت هذه المجموعة تسمح للأعضاء الجدد بالانضمام دون دعوة.
+ui-group-create-anyone-can-join-tip = اختر ما إذا كان يمكن للأعضاء الجدد الانضمام دون دعوة.
 ui-group-create-cost-to-join = تكلفة الانضمام
-ui-group-create-cost-to-join-tip = يحدد ما إذا كان يتعين دفع رسوم للانضمام إلى المجموعة
+ui-group-create-cost-to-join-tip = اختر ما إذا كان يتعين على الأعضاء الجدد دفع رسم انضمام.
 ui-group-create-select-rating = - اختر تصنيف النضج -
-ui-group-create-rating-tip = تصنيفات النضج تحدد نوع المحتوى والسلوك المسموح به في مجموعة
+ui-group-create-rating-tip = تحدد تصنيفات النضج نوع المحتوى والسلوك المسموح بهما في المجموعة.
 ui-group-create-classic-note = ملاحظة: أي مجموعة تضم أقل من عضوين لمدة 48 ساعة يتم حلها تلقائيا!
 ui-group-profile-founded-by = أسسها
 ui-group-profile-members =
@@ -14381,7 +14381,7 @@ ui-group-profile-members =
         [many] { $shown } عضوًا
        *[other] { $shown } عضو
     }
-ui-group-profile-online = { $shown } متصلون
+ui-group-profile-online = المتصلون: { $shown }
 ui-group-profile-general-content = محتوى عام
 ui-group-profile-moderate-content = المحتوى المعتدل
 ui-group-profile-open-enrollment = التسجيل المفتوح
@@ -14392,7 +14392,7 @@ ui-group-profile-member = عضو
 ui-group-profile-member-as = عضو · { $title }
 ui-group-profile-active = المجموعة النشطة
 ui-group-profile-see-in-people = العرض في الأشخاص
-ui-group-profile-home = البيت
+ui-group-profile-home = الرئيسية
 ui-group-profile-members-tab = الأعضاء
 ui-group-profile-notices = الإشعارات
 ui-group-profile-land = الأرض وL$
@@ -14403,16 +14403,16 @@ ui-group-land-contributed = مساهم بها
 ui-group-land-my-contribution = مساهمتي
 ui-group-land-of-max = m² / { $max }
 ui-group-land-contribution-tip = الأرض التي تمنحها للمجموعة، من 0 إلى { $max } م² (ما تمنحه لها بالفعل وما تبقى لديك من أرض). اضغط Enter للتطبيق.
-ui-group-land-contribution-error = لا يمكن تحديد مساهمة الأرض الخاصة بك
+ui-group-land-contribution-error = تعذر تحديد مساهمتك من الأرض.
 ui-group-land-over-limit = يلزم مزيد من أرصدة الأرض لتغطية الأرض المستخدمة.
 ui-group-land-col-parcel = قطعة الأرض
 ui-group-land-col-region = المنطقة
 ui-group-land-col-type = النوع
 ui-group-land-col-area = المساحة
-ui-group-land-no-parcels = ولا تمتلك المجموعة أي قطعة أرض.
+ui-group-land-no-parcels = لا تمتلك المجموعة أي قطعة أرض.
 ui-group-land-type-unknown = غير معروف
 ui-group-land-billable-of = { $billable } / { $area }
-ui-group-land-money = L$ المجموعة
+ui-group-land-money = أموال المجموعة (L$)
 ui-group-land-week-of = أسبوع من { $date }
 ui-group-land-earlier = الأسبوع السابق
 ui-group-land-later = الأسبوع المقبل
@@ -14421,17 +14421,17 @@ ui-group-land-details = التفاصيل
 ui-group-land-sales = المبيعات
 ui-group-land-lindens = L$ { $amount }
 ui-group-land-balance = الرصيد
-ui-group-land-credits = الأرصدة الدائنة
-ui-group-land-debits = الحسابات المدينة
+ui-group-land-credits = الإيرادات
+ui-group-land-debits = المصروفات
 ui-group-land-total = المجموع
 ui-group-land-next-stipend = يوم المخصص التالي هو { $date }
-ui-group-land-none = لا معاملة هذا الأسبوع.
+ui-group-land-none = لا توجد معاملات هذا الأسبوع.
 ui-group-land-bought = اشترى
 ui-group-land-paid-you = دفع لك
 ui-group-land-paid-into = دفع إلى
 ui-group-land-bought-pass = اشترى تصريح دخول إلى
-ui-group-land-paid-event-fee = رسوم مدفوعة للحدث
-ui-group-land-paid-event-prize = جائزة مدفوعة عن الحدث
+ui-group-land-paid-event-fee = دفع رسوم الحدث
+ui-group-land-paid-event-prize = دفع جائزة الحدث
 ui-group-profile-experiences = التجارب
 ui-group-experiences-loading = جارٍ تحميل التجارب…
 ui-group-experiences-none = لا تملك هذه المجموعة أي تجربة.
@@ -14450,7 +14450,7 @@ ui-group-profile-all-members = الأعضاء ›
 ui-group-profile-nobody-online = لا يوجد أعضاء متصلون الآن.
 ui-group-profile-me = أنا في هذه المجموعة
 ui-group-profile-my-settings = إعدادات المجموعة الخاصة بي
-ui-group-profile-title-shown = اللقب معروض
+ui-group-profile-title-shown = اللقب المعروض
 ui-group-profile-receive-notices = تلقي الإشعارات
 ui-group-profile-receive-chat = تلقي الدردشة
 ui-group-profile-show-in-profile = إظهار في ملفي الشخصي
@@ -14458,18 +14458,18 @@ ui-group-profile-role-everyone = الجميع
 ui-group-profile-role-officers = المشرفون
 ui-group-profile-role-owners = المالكون
 ui-group-profile-status-online = متصل
-ui-group-profile-days-ago = قبل { $count } أيام
+ui-group-profile-days-ago = منذ { $count } من الأيام
 ui-group-profile-filter-members = تصفية الأعضاء…
 ui-group-profile-online-filter = المتصلون
 ui-group-profile-by-role = حسب الدور
 ui-group-profile-col-member = عضو
-ui-group-profile-col-title = العنوان
+ui-group-profile-col-title = اللقب
 ui-group-profile-col-roles = الأدوار
 ui-group-profile-col-status = الحالة
 ui-group-profile-col-donation = الهبة
 ui-group-profile-area = { $area } m²
-ui-group-profile-no-member-found = لا يوجد عضو.
-ui-group-profile-one-selected = تم تحديد 1
+ui-group-profile-no-member-found = لم يُعثر على أي عضو.
+ui-group-profile-one-selected = المحدد: 1
 ui-group-profile-shown =
     { $count ->
         [zero] { $shown } عضو معروض
@@ -14498,9 +14498,9 @@ ui-group-notices-drop = اسحب عنصرًا أو معلمًا من المخز�
 ui-group-notices-not-attachable = لا يمكن إرفاق هذا العنصر: يجب أن يكون قابلًا للنسخ ونقل الملكية، وغير مرتدى.
 ui-group-notices-remove-attachment = إزالة المرفق
 ui-group-notices-copy-tip = انسخ هذا الإشعار إلى مجموعات أخرى يمكنك إرسال إشعارات إليها: يُفتح كل منها في نافذة خاصة، جاهزًا للإرسال.
-ui-group-notices-copy-to = نسخة من هذا الإشعار إلى
+ui-group-notices-copy-to = نسخ هذا الإشعار إلى
 ui-group-notices-copy-replaces = { $group } (يحل محل الإشعار المكتوب)
-ui-group-notices-copy-limit = حتى { $count } مجموعة في المرة الواحدة: انسخ مرة أخرى للمزيد.
+ui-group-notices-copy-limit = الحد الأقصى للمجموعات في المرة الواحدة: { $count }. انسخ مرة أخرى للمزيد.
 ui-group-notices-copy-tick-pinned = حدد المجموعات المثبتة
 ui-group-notices-copy-others = مجموعات أخرى
 ui-group-notices-copy-copied = { $group } (نُسخ)
@@ -14525,25 +14525,25 @@ ui-group-notices-send =
        *[other] إرسال إلى { $shown } عضو
     }
 ui-group-invite-title = الدعوة إلى { $group }
-ui-group-invite-help = يمكنك أن تختار عدة مقيمين لدعوتهم إلى المجموعة: اخترهم باختيار المقيمين.
+ui-group-invite-help = يمكنك أن تختار عدة مقيمين لدعوتهم إلى المجموعة: اخترهم باستخدام أداة اختيار المقيمين.
 ui-group-invite-choose = فتح أداة اختيار المقيمين
 ui-group-invite-empty = لم يتم اختيار أي مقيم بعد.
-ui-group-invite-remove = حذف من القائمة
+ui-group-invite-remove = إزالة من القائمة
 ui-group-invite-role = اختر دورًا لإسناده
 ui-group-invite-send = إرسال الدعوات
 ui-group-invite-owner = دعوة مالكين جدد؟ لا يمكن التراجع عن ذلك.
-ui-group-invite-already = بعض المقيمين الذين اخترتهم موجودون بالفعل في المجموعة، وبالتالي لم ترسل دعوة لهم.
+ui-group-invite-already = بعض المقيمين الذين اخترتهم موجودون بالفعل في المجموعة، ولم تُرسل إليهم دعوة.
 ui-group-invite-too-many = تعذر إرسال دعوات المجموعة: حُدد عدد كبير جدًا من المقيمين. يمكنك دعوة 100 مقيم على الأكثر في الطلب الواحد.
 ui-group-invite-pick = اختيار مجموعة
-ui-group-invite-pick-none = لا أحد من مجموعاتك يسمح لك بدعوة المقيمين
+ui-group-invite-pick-none = لا تسمح لك أي من مجموعاتك بدعوة المقيمين.
 ui-group-admin-eject = إخراج
 ui-group-admin-ban = حظر
 ui-group-admin-eject-one = إخراج { $name } من المجموعة؟
-ui-group-admin-eject-many = إخراج { $count } أعضاء من المجموعة؟
+ui-group-admin-eject-many = إخراج الأعضاء المحددين ({ $count }) من المجموعة؟
 ui-group-admin-ban-one = حظر { $name } من المجموعة؟
-ui-group-admin-ban-many = حظر { $count } أعضاء من المجموعة؟
+ui-group-admin-ban-many = حظر الأعضاء المحددين ({ $count }) من المجموعة؟
 ui-group-admin-add-owners = إضافة أعضاء المجموعة إلى دور { $role }؟ لا يمكن إزالة الأعضاء من هذا الدور؛ بل عليهم الاستقالة منه بأنفسهم.
-ui-group-admin-ejected = أنت طردت { $name } من المجموعة { $group }.
+ui-group-admin-ejected = أخرجت { $name } من المجموعة { $group }.
 ui-group-admin-export = تصدير قائمة الأعضاء
 ui-group-admin-selected =
     { $count ->
@@ -14554,7 +14554,7 @@ ui-group-admin-selected =
         [many] المحدد: { $count }
        *[other] المحدد: { $count }
     }
-ui-group-admin-roles-of-many = { $count } أعضاء · الأدوار
+ui-group-admin-roles-of-many = الأعضاء: { $count } · الأدوار
 ui-group-admin-save = حفظ
 ui-group-admin-can-do =
     { $count ->
@@ -14565,19 +14565,19 @@ ui-group-admin-can-do =
         [many] ما يمكنهم فعله · { $shown }
        *[other] ما يمكنهم فعله · { $shown }
     }
-ui-group-admin-abilities-note = يتم تحديد التفاصيل في إدارة › الأدوار.
-ui-group-admin-tab = الإدارة العامة
+ui-group-admin-abilities-note = يتم تحديد التفاصيل في الإدارة › الأدوار.
+ui-group-admin-tab = الإدارة
 ui-group-admin-roles = الأدوار
 ui-group-admin-identity = هوية المجموعة
 ui-group-admin-abilities = القدرات
 ui-group-admin-bans = المقيمون المحظورون
 ui-group-admin-invitations = الدعوات
 ui-group-admin-new-role = جديد
-ui-group-admin-copy-role = نسخة
+ui-group-admin-copy-role = نسخ
 ui-group-admin-delete-role = حذف الدور
-ui-group-admin-max-roles = تضم المجموعة { $count } أدوار على الأكثر.
+ui-group-admin-max-roles = الحد الأقصى لعدد الأدوار في المجموعة: { $count }.
 ui-group-admin-role-name = الاسم
-ui-group-admin-role-title = العنوان
+ui-group-admin-role-title = اللقب
 ui-group-admin-role-description = الوصف
 ui-group-admin-role-visible = الأعضاء الظاهرون خارج المجموعة
 ui-group-admin-role-abilities = القدرات · { $count } من { $total }
