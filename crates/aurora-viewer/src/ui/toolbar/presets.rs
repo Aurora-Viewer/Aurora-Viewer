@@ -214,6 +214,7 @@ mod tests {
         chosen.interface_colors.accent = Some([1, 2, 3, 255]);
         chosen.interface_colors.surface = Some([4, 5, 6, 255]);
         chosen.interface_colors.text = Some([7, 8, 9, 255]);
+        chosen.interface_colors.teal = Some([13, 14, 15, 255]);
         chosen.colors.chat_direct = [10, 11, 12, 255];
         chosen.color_blindness_strength = 0.5;
         chosen.window_opacity_active = 0.5;
