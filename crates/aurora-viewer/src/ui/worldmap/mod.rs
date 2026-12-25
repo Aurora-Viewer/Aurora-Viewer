@@ -57,6 +57,8 @@ const DRAW_SIMINFO_THRESHOLD: u32 = 3;
 /// Zoom slider: log2(scale / 256), up to 4096 px per region.
 const ZOOM_MAX: f32 = 4.0;
 const ZOOM_MIN: f32 = -8.0;
+/// The steps of the side panel's zoom slider.
+const ZOOM_SLIDER_STEP: f32 = 0.2;
 /// Zoom animation (MAP_ZOOM_ACCELERATION_TIME / MAP_ZOOM_MAX_INTERP).
 const ZOOM_TIME: f32 = 0.3;
 const ZOOM_MAX_INTERP: f32 = 0.5;
@@ -744,11 +746,10 @@ impl WorldMapUi {
                 let v = g.view(rect, self.zoom);
                 g.drag(&v, self.fling * dt);
             }
-            if self.demo_scale.is_none() {
-                // the zoom a flight lands at, not the one of the moment: the
-                // map may be closed before it does
-                let kept = g.landing_zoom().map_or(scale, |z| 256.0 * z.exp2());
-                opts.world_scale = kept.max(256.0 * zoom_min.exp2());
+            // not during a flight: a map closed before it lands opens again,
+            // on our position, at the zoom it had before
+            if self.demo_scale.is_none() && g.landing_zoom().is_none() {
+                opts.world_scale = scale.max(256.0 * zoom_min.exp2());
             }
         } else {
             if scale != old_scale {
@@ -1568,21 +1569,22 @@ impl WorldMapUi {
         }
 
         heading(ui, aurora_i18n::tr!("common-zoom"));
-        let mut z = self.target_zoom;
+        // The slider rounds its value to its steps, and says it changed, at
+        // every frame the zoom is not on one of them (a flight, the wheel's
+        // small moves): given the nearest step, only the user moves it.
+        let step = (self.target_zoom.clamp(ZOOM_MIN, ZOOM_MAX) / ZOOM_SLIDER_STEP).round() * ZOOM_SLIDER_STEP;
+        let mut z = step;
         let slider = ui.add(
             egui::Slider::new(&mut z, ZOOM_MIN..=ZOOM_MAX)
                 .custom_parser(aurora_i18n::parse_number)
-                .step_by(0.2)
+                .step_by(ZOOM_SLIDER_STEP.into())
                 .show_value(false),
         );
-        // dragged, it takes over from a flight like the wheel; not on any
-        // change: it rounds the zoom to its steps at every frame of a flight
-        if slider.dragged()
-            && let Some(g) = &mut self.globe
-        {
-            g.cancel_flight();
-        }
-        if slider.changed() {
+        // moved, it takes over from a flight like the wheel
+        if slider.dragged() || (z - step).abs() > ZOOM_SLIDER_STEP / 2.0 {
+            if let Some(g) = &mut self.globe {
+                g.cancel_flight();
+            }
             self.target_zoom = z;
             self.zoom_pivot = None;
         }
@@ -3185,27 +3187,92 @@ mod focus_tests {
         }
     }
 
-    /// A map closed during a flight opens again at the zoom that flight was
-    /// heading for, not at the zoomed-out one of the moment (#7222); once
-    /// the user has cut the flight short, at the zoom they left it at.
+    fn searched_region() -> aurora_net::MapBlock {
+        aurora_net::MapBlock {
+            x: 1200,
+            y: 1100,
+            name: "Searched Region".into(),
+            access: 13,
+            region_flags: 0,
+            water_height: 20,
+            agents: 0,
+            map_image_id: Uuid::nil(),
+            size_x: 256,
+            size_y: 256,
+        }
+    }
+
+    /// A map closed during a flight opens again at the zoom it had before,
+    /// not at the zoomed-out one of the moment, nor at the closer one of a
+    /// region search that never landed (#7222); once the user has cut the
+    /// flight short, at the zoom they left it at.
     #[test]
-    fn a_map_closed_during_a_flight_opens_again_at_the_zoom_of_that_flight() {
+    fn a_map_closed_during_a_flight_opens_again_at_the_zoom_it_had_before() {
         for style in [WorldMapStyle::Legacy, WorldMapStyle::Aurora] {
-            for cut_short in [false, true] {
-                let what = format!("{style:?}, cut short {cut_short}");
-                let mut bench = on_the_globe(style, -1.0);
-                half_way(&mut bench);
-                let mut expected = -1.0;
-                if cut_short {
-                    bench.map.zoom_step(0.2);
-                    land(&mut bench);
-                    expected = bench.map.zoom;
-                    assert!(expected < -2.0, "{what}: at {expected}");
+            for before in [-3.0, -1.0, 1.0] {
+                for cut_short in [false, true] {
+                    let what = format!("{style:?}, from {before}, cut short {cut_short}");
+                    let mut bench = on_the_globe(style, before);
+                    bench.world.map.apply_blocks(vec![searched_region()]);
+                    bench.map.select_region(&mut bench.world, &bench.camera, (1200, 1100));
+                    for _ in 0..8 {
+                        bench.frame(true, vec![]);
+                    }
+                    assert!(bench.map.zoom < before - 0.5, "{what}: under way");
+                    let mut expected = before;
+                    if cut_short {
+                        bench.map.zoom_step(0.2);
+                        land(&mut bench);
+                        expected = bench.map.zoom;
+                        assert!(expected < before - 0.5, "{what}: at {expected}");
+                    }
+                    bench.frame(false, vec![]);
+                    bench.frame(true, vec![]);
+                    assert!(bench.map.globe.is_some(), "{what}: the globe is shown");
+                    assert_zoom(&bench, expected, &what);
                 }
-                bench.frame(false, vec![]);
-                bench.frame(true, vec![]);
-                assert!(bench.map.globe.is_some(), "{what}: the globe is shown");
-                assert_zoom(&bench, expected, &what);
+            }
+        }
+    }
+
+    /// The wheel zooms by the same amount in both layouts, at the frame rate
+    /// of a real screen: the side panel's slider, which rounds the zoom to
+    /// its steps, does not take the wheel's small moves back.
+    #[test]
+    fn the_wheel_zooms_alike_in_both_layouts() {
+        for globe in [true, false] {
+            for notches in [1.0, 3.0, -3.0] {
+                let mut zooms = vec![];
+                for style in [WorldMapStyle::Legacy, WorldMapStyle::Aurora] {
+                    let mut bench = on_the_globe(style, -1.0);
+                    bench.settings.world_globe = globe;
+                    let quick = |bench: &mut Bench, events| {
+                        // 100 frames a second
+                        bench.time -= 0.09;
+                        bench.frame(true, events);
+                    };
+                    for _ in 0..50 {
+                        quick(&mut bench, vec![]);
+                    }
+                    quick(&mut bench, vec![egui::Event::PointerMoved(pos2(400.0, 500.0))]);
+                    quick(
+                        &mut bench,
+                        vec![egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Line,
+                            delta: vec2(0.0, notches),
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Unknown,
+                            modifiers: Default::default(),
+                        }],
+                    );
+                    for _ in 0..200 {
+                        quick(&mut bench, vec![]);
+                    }
+                    zooms.push(bench.map.zoom);
+                }
+                let what = format!("globe {globe}, {notches} notches: {zooms:?}");
+                assert!((zooms[0] - zooms[1]).abs() < 0.01, "{what}");
+                assert!((zooms[1] + 1.0) * notches > 0.2, "{what}: it zooms");
             }
         }
     }
@@ -3219,18 +3286,7 @@ mod focus_tests {
             for (left_from, flying, expected) in [(-7.0, false, -1.0), (-5.0, true, -1.0), (0.0, true, 0.0)] {
                 let what = format!("{style:?}, from {left_from}, flying {flying}");
                 let mut bench = on_the_globe(style, left_from);
-                bench.world.map.apply_blocks(vec![aurora_net::MapBlock {
-                    x: 1200,
-                    y: 1100,
-                    name: "Searched Region".into(),
-                    access: 13,
-                    region_flags: 0,
-                    water_height: 20,
-                    agents: 0,
-                    map_image_id: Uuid::nil(),
-                    size_x: 256,
-                    size_y: 256,
-                }]);
+                bench.world.map.apply_blocks(vec![searched_region()]);
                 if flying {
                     centre_on(&mut bench, middle_of(1900, 1000));
                     for _ in 0..8 {
@@ -3278,26 +3334,57 @@ mod focus_tests {
         }
     }
 
-    /// The side panel's zoom slider takes over from a flight when it is
-    /// dragged, and only then: it rounds the zoom to its steps at every
-    /// frame of a flight, which is no move of the user's.
-    #[test]
-    fn the_zoom_slider_takes_over_from_a_flight_when_dragged() {
-        let mut bench = on_the_globe(WorldMapStyle::Legacy, -1.0);
-        bench.ctx.enable_accesskit();
-        half_way(&mut bench);
-        let platform = bench.frame(true, vec![]);
-        let slider = platform
+    /// The side panel's zoom slider as shown now: its node and its middle.
+    fn zoom_slider(bench: &mut Bench) -> (egui::accesskit::NodeId, Pos2) {
+        bench
+            .frame(true, vec![])
             .accesskit_update
             .as_ref()
             .and_then(|update| {
-                update.nodes.iter().find_map(|(_, n)| {
+                update.nodes.iter().find_map(|(id, n)| {
                     let b = n.bounds().filter(|_| n.role() == egui::accesskit::Role::Slider)?;
-                    Some(pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+                    let middle = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+                    Some((*id, middle))
                 })
             })
-            .expect("the zoom slider is shown");
-        assert!(bench.map.globe.as_ref().is_some_and(|g| g.landing_zoom().is_some()), "still flying");
+            .expect("the zoom slider is shown")
+    }
+
+    /// The right arrow key pressed with the keyboard on the zoom slider.
+    fn slider_right(bench: &mut Bench) {
+        let (target_node, _) = zoom_slider(bench);
+        bench.frame(
+            true,
+            vec![egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Focus,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            })],
+        );
+        bench.frame(
+            true,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+    }
+
+    /// The side panel's zoom slider takes over from a flight when the
+    /// user moves it, and only then: it rounds the zoom to its steps at every
+    /// frame of a flight, which is no move of theirs.
+    #[test]
+    fn the_zoom_slider_takes_over_from_a_flight_when_moved() {
+        let flying = |bench: &Bench| bench.map.globe.as_ref().is_some_and(|g| g.landing_zoom().is_some());
+        let mut bench = on_the_globe(WorldMapStyle::Legacy, -1.0);
+        bench.ctx.enable_accesskit();
+        half_way(&mut bench);
+        let (_, slider) = zoom_slider(&mut bench);
+        assert!(flying(&bench), "still flying");
         let press = |pressed| egui::Event::PointerButton {
             pos: slider,
             button: egui::PointerButton::Primary,
@@ -3307,13 +3394,20 @@ mod focus_tests {
         bench.frame(true, vec![egui::Event::PointerMoved(slider)]);
         bench.frame(true, vec![press(true)]);
         bench.frame(true, vec![press(false)]);
-        assert!(
-            bench.map.globe.as_ref().is_some_and(|g| g.landing_zoom().is_none()),
-            "the flight has ended"
-        );
+        assert!(!flying(&bench), "the mouse has ended the flight");
         land(&mut bench);
         // the middle of the slider
-        assert!((bench.map.zoom - (ZOOM_MIN + ZOOM_MAX) / 2.0).abs() < 0.3, "at {}", bench.map.zoom);
+        let middle = bench.map.zoom;
+        assert!((middle - (ZOOM_MIN + ZOOM_MAX) / 2.0).abs() < 0.3, "at {middle}");
+        // an arrow key moves it by a step
+        slider_right(&mut bench);
+        land(&mut bench);
+        assert_zoom(&bench, middle + ZOOM_SLIDER_STEP, "one step");
+        // and takes over from a flight
+        half_way(&mut bench);
+        assert!(flying(&bench), "flying again");
+        slider_right(&mut bench);
+        assert!(!flying(&bench), "the keyboard has ended the flight");
     }
 
     #[test]
