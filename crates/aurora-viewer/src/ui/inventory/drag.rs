@@ -1,6 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterimsession.cpp, newview/llfloaterimsession.h,
+//   [Second Life viewer] newview/llinventorybridge.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llfloaterimsession.cpp, newview/llfloaterimsession.h,
 //   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
 //   llui/llfolderviewitem.h, newview/llgiveinventory.cpp,
 //   newview/llgiveinventory.h, llui/llui.h
@@ -270,7 +273,8 @@ struct Cached {
 struct Cache(Option<Cached>);
 
 /// What a drop does. A plain drag moves, as in the Legacy Viewer
-/// (LLFolderBridge::dragOrDrop); held keys copy or link as Windows
+/// (LLFolderBridge::dragOrDrop), except on the Favorites folder
+/// (`DropMode::Favorite`); held keys copy or link as Windows
 /// Explorer and Dolphin do: Ctrl copies, Alt or Ctrl+Shift makes links
 /// (on a Mac, Finder's Option copies and Cmd+Option makes links). Aurora
 /// difference. The Second Life rules still decide: a no-copy item is not

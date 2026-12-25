@@ -6,6 +6,9 @@
 //   [Second Life viewer] newview/llinventoryfunctions.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/lltooldraganddrop.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Translated to Rust and modified by the Aurora Viewer contributors from
 // October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
 // here under GPL-3.0-or-later.
@@ -15,34 +18,37 @@
 //! LLFolderBridge::dragItemIntoFolder and dropToFavorites
 //! (indra/newview/llinventorybridge.cpp) and can_move_to_landmarks
 //! (indra/newview/llinventoryfunctions.cpp, both originally LGPL 2.1), the
-//! same in the Second Life viewer, Firestorm and Alchemy: a landmark, or the
-//! landmark a link points to, is copied into Favorites and the original stays
-//! where it is; anything else is refused. Only the folder itself does this:
-//! its sub-folders take a drop as any folder does.
+//! same in the Second Life viewer, Firestorm and Alchemy: a landmark, or a
+//! link to one, is copied into Favorites and the original stays where it is;
+//! anything else is refused, a folder too
+//! (LLFolderBridge::dragCategoryIntoFolder). Only the folder itself does
+//! this: its sub-folders take a drop as any folder does.
 //!
 //! Differences. The reference viewers ask for the copy of a no-copy landmark
 //! all the same and the server refuses it: here the drop is refused. They
 //! copy a landmark once more when its copy is a favorite already: here it is
-//! left out. They also copy one dragged up from a sub-folder of Favorites:
-//! here it moves, as it is a favorite already.
+//! left out, so Favorites must be loaded. One kept in a sub-folder of
+//! Favorites is a favorite already too: it moves up, where they copy it. For
+//! a link they ask for the copy of the link itself: here for the copy of its
+//! landmark, whose rights and folder locks then decide.
 
-use super::{Inventory, actions as rules};
+use super::{FetchState, Inventory, actions as rules};
+use crate::world::favorites::FOLDER_FAVORITES;
 use crate::world::landmarks::inventory_item;
 use aurora_net::inventory::operations::Mutation;
 use std::collections::HashSet;
 use uuid::Uuid;
 
-/// LLFolderType::FT_FAVORITE
-const FT_FAVORITE: i32 = 23;
-
 /// Whether `folder` is the Favorites folder itself.
 pub fn is_favorites(inv: &Inventory, folder: Uuid) -> bool {
-    rules::system(inv, FT_FAVORITE) == Some(folder)
+    rules::system(inv, FOLDER_FAVORITES) == Some(folder)
 }
 
 /// The change a plain drop of `ids` on `favorites`, the Favorites folder,
-/// makes. All or nothing, as LLToolDragAndDrop does with a selection: one
-/// entry that cannot be taken refuses the drop.
+/// makes: copies, or moves, never both, so that one undo takes it back
+/// (`undo::draft`). All or nothing, as LLToolDragAndDrop::dragOrDrop
+/// (indra/newview/lltooldraganddrop.cpp) does with a selection: one entry
+/// that cannot be taken refuses the drop.
 pub fn drop_on(
     inv: &Inventory,
     ids: &[Uuid],
@@ -50,20 +56,35 @@ pub fn drop_on(
     protected: &HashSet<Uuid>,
     worn: &HashSet<Uuid>,
 ) -> Result<Mutation, String> {
-    let (inside, outside): (Vec<_>, Vec<_>) = rules::roots(inv, ids).into_iter().partition(|id| rules::under(inv, *id, favorites));
-    // refuses the destination too, when it takes nothing
-    let mut change = rules::move_selection(inv, &inside, favorites, protected, worn)?;
-    let mut known = landmarks_under(inv, favorites);
-    for id in &outside {
-        let mark = inventory_item(inv, *id)
+    // refuses a destination that takes nothing
+    rules::move_selection(inv, &[], favorites, protected, worn)?;
+    if inv.folders.get(&favorites).is_none_or(|f| f.state != FetchState::Fetched) {
+        return Err(aurora_i18n::tr!("ui-inventory-loading-folder").into());
+    }
+    let (mut below, mut marks) = (Vec::new(), Vec::new());
+    for id in rules::roots(inv, ids) {
+        let mark = inventory_item(inv, id)
             .ok_or_else(|| aurora_i18n::tr!("world-inventory-actions-this-folder-cannot-receive-the-selection").to_string())?;
+        if rules::under(inv, id, favorites) {
+            below.push(id);
+        } else {
+            marks.push(mark);
+        }
+    }
+    let mut change = Mutation::default();
+    let mut known = landmarks_under(inv, favorites);
+    for mark in &marks {
         // a landmark picked with its link, or twice the same place, too
         let new = known.insert(mark.id) && (mark.asset_id.is_nil() || known.insert(mark.asset_id));
         if new {
             rules::copy_one(inv, mark.id, favorites, &mut change, &mut HashSet::new())?;
         }
     }
-    if !outside.is_empty() && change.operations.is_empty() && change.copies.is_empty() {
+    if !change.copies.is_empty() {
+        return Ok(change);
+    }
+    let change = rules::move_selection(inv, &below, favorites, protected, worn)?;
+    if !marks.is_empty() && change.operations.is_empty() {
         return Err(aurora_i18n::tr!("inventory-favorites-already").into());
     }
     Ok(change)
@@ -185,6 +206,7 @@ mod tests {
     fn refusal(key: &str) -> Result<(Vec<Uuid>, Vec<Uuid>), String> {
         Err(match key {
             "no copy" => aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-no-copy-item"),
+            "loading" => aurora_i18n::tr!("ui-inventory-loading-folder"),
             "known" => aurora_i18n::tr!("inventory-favorites-already"),
             _ => aurora_i18n::tr!("world-inventory-actions-this-folder-cannot-receive-the-selection"),
         }
@@ -233,12 +255,35 @@ mod tests {
     }
 
     #[test]
-    fn what_is_below_favorites_moves_up() {
-        let inv = world();
+    fn a_landmark_below_favorites_moves_up_and_nothing_else_does() {
+        let mut inv = world();
         assert_eq!(take(&inv, &[11]), Ok((vec![], vec![id(11)])));
-        assert_eq!(take(&inv, &[7]), Ok((vec![], vec![id(7)])));
-        assert_eq!(take(&inv, &[6]), Ok((vec![], vec![])), "already there");
-        assert_eq!(take(&inv, &[11, 20]), Ok((vec![id(20)], vec![id(11)])));
+        assert_eq!(take(&inv, &[11, 23]), Ok((vec![], vec![id(11)])), "with one known already");
+        assert_eq!(take(&inv, &[6]), refusal("a folder"));
+        assert_eq!(take(&inv, &[7]), refusal("a folder below"));
+        inv.items.get_mut(&id(11)).expect("landmark").asset_type = 7;
+        assert_eq!(take(&inv, &[11]), refusal("a notecard"));
+    }
+
+    /// Copies or moves, never both: the undo history keeps no such mix.
+    #[test]
+    fn a_drop_is_one_step_of_the_undo_history() {
+        let inv = world();
+        assert_eq!(take(&inv, &[11, 20]), Ok((vec![id(20)], vec![])), "the favorite stays below");
+        for cargo in [&[id(11)][..], &[id(20)], &[id(11), id(20)]] {
+            let change = drop_on(&inv, cargo, id(2), &HashSet::new(), &HashSet::new()).expect("taken");
+            assert!(super::super::undo::draft(&inv, &change).is_some(), "{cargo:?}");
+        }
+    }
+
+    /// What it holds is not known yet: a copy could be a second one.
+    #[test]
+    fn favorites_take_nothing_until_they_are_loaded() {
+        let mut inv = world();
+        inv.folders.get_mut(&id(2)).expect("Favorites").state = FetchState::Unknown;
+        for n in [20, 23] {
+            assert_eq!(take(&inv, &[n]), refusal("loading"), "{n}");
+        }
     }
 
     #[test]

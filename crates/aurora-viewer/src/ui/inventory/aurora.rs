@@ -1743,7 +1743,7 @@ mod tests {
     }
 
     /// The Favorites folder and a landmark at the top of the inventory.
-    fn favorites_and_landmark() -> (Harness, Uuid, Uuid) {
+    fn favorites_and_landmark(owner_mask: u32) -> (Harness, Uuid, Uuid) {
         let (favorites, mark) = (Uuid::from_u128(8900), Uuid::from_u128(8901));
         let mut h = Harness::new(WIDE_SIZE);
         let root = h.inv.root;
@@ -1761,7 +1761,7 @@ mod tests {
             asset_id: Uuid::from_u128(8902),
             name: "Landmark".into(),
             owner: h.inv.owner,
-            owner_mask: rules::FULL,
+            owner_mask,
             ..Default::default()
         }]);
         assert_eq!(rules::system(&h.inv, 23), Some(favorites));
@@ -1772,7 +1772,7 @@ mod tests {
 
     #[test]
     fn a_landmark_dropped_on_favorites_is_copied_and_stays() {
-        let (mut h, favorites, mark) = favorites_and_landmark();
+        let (mut h, favorites, mark) = favorites_and_landmark(rules::FULL);
         let name = |row: Rect| egui::pos2(row.left() + 40.0, row.center().y);
         let (from, to) = (name(h.row(mark.as_u128())), name(h.row(favorites.as_u128())));
         assert!(press_and_move(&mut h, from, to), "the landmark is carried");
@@ -1788,6 +1788,47 @@ mod tests {
             .map(|c| (c.item, c.parent))
             .collect();
         assert_eq!(copies, [(mark, favorites)]);
+    }
+
+    #[test]
+    fn favorites_refuse_a_no_copy_landmark_and_what_is_no_landmark() {
+        let name = |row: Rect| egui::pos2(row.left() + 40.0, row.center().y);
+        for (owner_mask, kind) in [(rules::TRANSFER, 3), (rules::FULL, 7)] {
+            let (mut h, favorites, mark) = favorites_and_landmark(owner_mask);
+            h.inv.items.get_mut(&mark).expect("landmark").asset_type = kind;
+            h.inv.generation += 1;
+            h.frames(2);
+            let (from, to) = (name(h.row(mark.as_u128())), name(h.row(favorites.as_u128())));
+            assert!(press_and_move(&mut h, from, to), "it is carried");
+            assert!(!h.actions.iter().any(|a| matches!(a, InvAction::Drop(_))), "asset type {kind}");
+            assert!(!h.st.message.is_empty(), "asset type {kind}: the reason is said");
+        }
+    }
+
+    /// The right button asks: its "Move here" is a move, even of a no-copy
+    /// landmark, so Favorites offers it.
+    #[test]
+    fn a_right_button_drop_on_favorites_offers_the_move() {
+        let (mut h, favorites, mark) = favorites_and_landmark(rules::TRANSFER);
+        let name = |row: Rect| egui::pos2(row.left() + 40.0, row.center().y);
+        let (from, to) = (name(h.row(mark.as_u128())), name(h.row(favorites.as_u128())));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.run(vec![egui::Event::PointerMoved(from)]);
+        h.run(vec![button(from, true)]);
+        for step in 1..=6 {
+            h.run(vec![egui::Event::PointerMoved(from.lerp(to, step as f32 / 6.0))]);
+        }
+        h.run(vec![button(to, false)]);
+        assert!(h.st.drop_menu.is_some(), "the menu of a right-button drop");
+        assert!(
+            !h.actions.iter().any(|a| matches!(a, InvAction::Drop(_))),
+            "nothing before the choice"
+        );
     }
 
     #[test]

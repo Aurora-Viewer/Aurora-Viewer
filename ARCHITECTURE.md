@@ -818,10 +818,6 @@ session for every inventory window: `App::submit_inventory_edit` records the
 user's change (a draft of its step), `App::inventory_result` keeps it once
 the server accepts it (`Inventory::changed`), and an undo is planned through
 the same `actions` rules and sent back through `submit_inventory_edit`.
-`world/inventory/favorites_drop.rs` is the rule of a plain drop on the
-Favorites folder in the inventory window (`ui/inventory/drag.rs`,
-`DropMode::Favorite`): landmarks are copied there and the originals stay, where
-every other folder moves what it is given.
 `world/inventory/trash_origins.rs` notes the folder each Trash entry came
 from, in a per-account file written by its own thread, for "Restore to
 <folder>".
@@ -3251,7 +3247,10 @@ already visible rows; offscreen folders scroll only to the nearest edge,
 with the virtual row pitch matching the actual layout.
 
 `ui/inventory/drag.rs` snapshots the full Ctrl/Shift selection at drag start
-and moves it through `world/inventory/actions.rs::move_selection`. A separate
+and moves it through `world/inventory/actions.rs::move_selection`. The
+Favorites folder is the exception (`DropMode::Favorite`): landmarks are copied
+there and the originals stay, by the rule of
+`world/inventory/favorites_drop.rs`. A separate
 batch payload prevents single-item world, attachment and editor targets from
 silently taking only the first item; existing single-item/folder cargo stays
 compatible. Rows claim drops before the enclosing inventory surface, including
