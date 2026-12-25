@@ -16564,6 +16564,8 @@ object-export-gltf-png = Un fichier glTF contient ses textures, en PNG.
 object-export-object-info = Informations de l'objet
 object-export-prims = Prims exportables : { $count }/{ $total }
 object-export-textures = Textures exportables : { $count }/{ $total }
+object-export-materials = Matériaux PBR exportables : { $count }/{ $total }
+object-export-materials-gltf-only = Seul le format glTF enregistre les matériaux PBR ; les autres gardent la texture de chaque face, ou sa couleur quand la texture n'est pas enregistrée.
 object-export-waiting = Lecture des propriétés et des formes des objets…
 object-export-nothing = Aucune de ces prims ne peut être enregistrée : seules les prims qui vous appartiennent et que vous avez créées le peuvent (avec un mesh ou une sculpt map importés par vous).
 object-export-options = Options
@@ -16590,6 +16592,10 @@ object-export-shapes-missing = { $count ->
 object-export-textures-missing = { $count ->
     [one] { $count } texture n'a pas pu être enregistrée.
    *[other] { $count } textures n'ont pas pu être enregistrées.
+    }
+object-export-materials-missing = { $count ->
+    [one] { $count } matériau PBR n'a pas pu être lu.
+   *[other] { $count } matériaux PBR n'ont pas pu être lus.
     }
 particle-editor-title = Éditeur de particules
 particle-editor-menu-tip = Sélectionnez un objet qui vous appartient pour régler ses particules.
