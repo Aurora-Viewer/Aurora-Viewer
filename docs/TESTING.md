@@ -16699,7 +16699,7 @@ What the inventory must show with these scenarios:
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
 | `AURORA_GPU_VALIDATION=1` or `gpu` | Vulkan validation layer with its synchronization checks; `gpu`: its GPU-assisted checks too (see Details) |
 | `AURORA_GPU_DEVICE_FAULT=0` | Opens the graphics card without the driver's fault report (`VK_EXT_device_fault`) |
-| `AURORA_GPU_MARKERS=1` / `=0` | Writes a marker after each render pass, to name the pass a GPU device loss stopped in (`VK_AMD_buffer_marker`); `=0` never, not even after a loss. Unset, on after a loss |
+| `AURORA_GPU_MARKERS=1` / `=0` | Writes a marker after each render pass, to name the pass a GPU device loss stopped in (`VK_AMD_buffer_marker`); `=0` never, not even after a loss. Unset, on after a loss until one is recorded |
 | `AURORA_VULKAN_LAYERS=keep` | Loads the third-party Vulkan layers the viewer keeps out (Overwolf's, and the other overlays' unless allowed in Preferences) |
 | `AURORA_VULKAN_DRIVERS=keep` | Loads Dozen (Vulkan on Direct3D 12) when installed, which the viewer keeps out |
 | `AURORA_GPU=<number>`, `<name>` or `auto` | The GPU to draw with for this launch, over Preferences › Graphics |
@@ -17563,8 +17563,8 @@ What the inventory must show with these scenarios:
   The loss of a device that recorded by itself turns them off again, for the
   session and the next starts (`GPU pass markers: off again, this loss was
   recorded with them`): markers that made a driver lose the card would
-  otherwise do so at every start. The next confirmed loss, on a device without
-  them, turns them on again.
+  otherwise do so at every start. The next confirmed loss, on a device not
+  recording by itself, turns them on again.
   They do not turn themselves on for a device opened while the PC has less
   than 4 GB of memory free, or on Windows less than 4 GB left under its commit
   limit (they take up to a quarter of a gigabyte; the log says `not turned on

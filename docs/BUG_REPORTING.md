@@ -302,14 +302,15 @@ What each part tells the one who fixes it:
   values no frame sent). Shown when the card was lost.
 - **GPU pass at a later loss**: the same for a loss after the session's first,
   on the device the recovery opened: `loss 2: the ray-traced passes
-  [ray-traced]`. A first loss that Vulkan confirmed turns the recording on,
-  and the loss recorded that way turns it off again, so a report with this row
-  and not the one above comes from a viewer that was not recording at its
-  first loss; with neither, it was not recording at all, or never lost its
-  card again. Of several later losses it is the first whose markers say where
-  the card stopped (a loss soon after it runs with the safe graphics), else
-  the newest. The number counts every loss since the viewer started; the GPU
-  work row's counts only losses less than five minutes apart.
+  [ray-traced]`. A first loss that Vulkan confirmed, on a device not recording
+  by itself, turns the recording on, and the loss recorded that way turns it
+  off again, so a report with this row and not the one above comes from a
+  viewer that was not recording at its first loss; with neither, it was not
+  recording at all, or never lost its card again. Of several later losses it
+  is the first whose markers say where the card stopped (a loss soon after it
+  runs with the safe graphics), else the newest. The number counts every loss
+  since the viewer started; the GPU work row's counts only losses less than
+  five minutes apart.
 - **Photo**, **Photo cost** and **Photo video memory (MB)**: the photo under
   way (or waiting for the paused 3D drawing) when the card was lost or the
   session ended, or one that ended less than 2 minutes before. What it was for (to disk, freeze frame, inventory, profile,
