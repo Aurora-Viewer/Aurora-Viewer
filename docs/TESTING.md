@@ -14537,11 +14537,12 @@ not completed, to compare (`app/worn_complete.rs`). Otherwise the avatars
 within the draw distance, in view or not, are compared once a second with
 what the region lists for them. A region sends the nearest avatars first,
 from where the camera is when it starts, and in a crowd it stops before the
-farthest. So nothing is asked while it sends (what it sends, known already or
-not, has been under half of its best since the mode last changed for 5 s,
-counted over 10 s, and few of the missing objects still come; one that never
-looks done is asked after 90 s in which it dressed nobody). Then its region
-alone is asked for everything once:
+farthest. Each region is followed apart from its neighbours. Nothing is asked
+of one while it sends: it has done once what it sends, known already or not,
+has been under half of its best since its mode last changed for 5 s, counted
+over 10 s, and few of the missing objects still come (one that never looks
+done is asked after 90 s in which it dressed nobody). Then that region alone
+is asked for everything once:
 
 - an avatar has missed as many objects for 10 s (25 s when others are still
   arriving);
@@ -14550,13 +14551,16 @@ alone is asked for everything once:
   within 1 m for 3 s. An avatar that came since is compared with the nearest
   one left out. Where the avatars wear fewer than 12,000 prims in all, the
   region did not stop short: one request is made without coming closer;
-- no region was asked, nor told the usual mode again, within 10 m of there in
-  the last 5 minutes. Away from those spots, there is no other wait.
+- no such request to that region started or ended within 10 m of there in the
+  last 5 minutes (closing Area Search or the 360° photo does not count). Away
+  from those spots, there is no other wait.
 
 The request lasts until none is missing and their prims have stopped coming
-for 5 s, or until the region has done (not before 45 s when nothing new came;
-5 minutes at most). What did not come to an avatar the sending went as far as
-is asked for again three times at most. Meanwhile an avatar of which less
+for 5 s, or until the region has done (not before 45 s when nothing new came).
+It also ends when its avatars are gone, when nothing new came for 90 s, and
+after 5 minutes at most. What did not come to an avatar the sending went as
+far as is asked for again three times at most; a request the region never
+answered is made again the same way, without coming closer. Meanwhile an avatar of which less
 than three quarters has come stays a cloud or the rez effect's grid, past the
 60 s limit, until three requests failed for it or 5 minutes have passed. The
 log says it in lines opening with `avatars without what they wear`: `left to

@@ -25,17 +25,17 @@
 //!   what the viewer has again.
 //!
 //! So, once a second, the avatars within the draw distance, on every side,
-//! are compared with their lists, which asks nothing of anyone. While the
-//! regions send ([`Flow`]), they are left to it. Once they have done, some
-//! still missing something, a region is asked for everything only when the
-//! camera has come well closer to one of them than it was when the last
-//! sending started ([`CLOSER`], [`STEP`]), and has stopped there
-//! ([`STANDS`]). A place too small for the region to have stopped short
+//! are compared with their lists, which asks nothing of anyone. Each region
+//! is followed apart ([`Sender`]). While it sends ([`Flow`]), it is left to
+//! it. Once it has done, some still missing something, it is asked for
+//! everything only when the camera has come well closer to one of them than
+//! it was when that sending started ([`CLOSER`], [`STEP`]), and has stopped
+//! there ([`STANDS`]). A place too small for the region to have stopped short
 //! ([`FULL`]) is asked once without that: what is missing there was lost.
-//! However the camera moves, none is made again around a spot the regions
-//! were told a mode from ([`SPOT`]). Away from those there is no other wait:
-//! the regions having done, the usual mode's own sending included, already
-//! keeps two requests a minute or two apart in a crowd.
+//! However the camera moves, none is made again around a spot the region was
+//! asked from, or told the usual mode again ([`SPOT`]). Away from those there
+//! is no other wait: the region having done, the usual mode's own sending
+//! included, already keeps two requests a minute or two apart in a crowd.
 //!
 //! The request lasts until nothing is missing and their prims have stopped
 //! coming ([`SETTLED`]), or until the region has nothing more to send; then it
@@ -85,8 +85,8 @@ const UNANSWERED: Duration = Duration::from_secs(45);
 const PATIENCE: Duration = Duration::from_secs(90);
 /// A request lasts no longer, should the region never be quiet.
 const LONGEST: Duration = Duration::from_secs(300);
-/// No request is made this near (m) to where the regions were told a mode, for that
-/// long: they would send the same avatars again.
+/// A region is not asked this near (m) to where it was told a mode, for that
+/// long: it would send the same avatars again.
 const SPOT: f32 = 10.0;
 const SPOT_KEPT: Duration = Duration::from_secs(300);
 /// An avatar left out is well closer at this share of the distance it was at
@@ -146,20 +146,20 @@ struct Wanting<'a> {
 }
 
 /// What a look is told besides the avatars.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Now {
     at: Instant,
-    /// The objects received in full since the login, known already or not
-    /// (`Stats::objects_full`: not those found in the object cache, which
-    /// come much faster than any region sends).
-    received: u64,
+    /// The objects each region sent in full since the login, known already
+    /// or not (`NetStats::objects_full_of`: not those found in the object
+    /// cache, which come much faster than any region sends).
+    received: HashMap<RegionHandle, u64>,
     /// A window already asks for everything.
     everything: bool,
     /// Where the camera is.
     eye: glam::Vec3,
 }
 
-/// Whether the regions are still going through what they have to send.
+/// Whether a region is still going through what it has to send.
 ///
 /// The measure is relative, as connections differ: a pass keeps its pace,
 /// new objects or not, and drops to a third of it or less once done, to what
@@ -180,37 +180,38 @@ struct Flow {
     missed: HashMap<Uuid, usize>,
     /// Enough of them came for more to be on their way.
     dressing: bool,
-    /// The last look that found the regions at their pace, or the last
-    /// change of mode.
+    /// The last look that found the region at its pace, or the last change
+    /// of mode.
     sending: Option<Instant>,
     turned: Option<Instant>,
 }
 
 impl Flow {
-    /// `missing`: the objects the avatars wait for, those given up apart.
-    fn see(&mut self, near: &[Near], missing: usize, now: Now) {
-        let gained: usize = near
+    /// `here`: its avatars; `missing`: the objects they wait for, those
+    /// given up apart; `received`: what it has sent.
+    fn see(&mut self, here: &[&Near], missing: usize, received: u64, now: Instant) {
+        let gained: usize = here
             .iter()
             .filter_map(|a| Some(self.missed.get(&a.id)?.saturating_sub(a.missing.len())))
             .sum();
         self.gained += gained;
-        self.missed = near.iter().map(|a| (a.id, a.missing.len())).collect();
-        self.seen.push_back((now.at, now.received, self.gained));
-        while self.seen.get(1).is_some_and(|(t, ..)| now.at.saturating_duration_since(*t) >= SPAN) {
+        self.missed = here.iter().map(|a| (a.id, a.missing.len())).collect();
+        self.seen.push_back((now, received, self.gained));
+        while self.seen.get(1).is_some_and(|(t, ..)| now.saturating_duration_since(*t) >= SPAN) {
             self.seen.pop_front();
         }
-        if let Some((_, received, gained)) = self.seen.front() {
-            (self.rate, self.gaining) = (now.received.saturating_sub(*received), self.gained - gained);
+        if let Some((_, before, gained)) = self.seen.front() {
+            (self.rate, self.gaining) = (received.saturating_sub(*before), self.gained - gained);
         }
         self.pass = self.pass.max(self.rate);
         if self.rate >= TRICKLE as u64 && self.rate * 2 >= self.pass {
-            self.sending = Some(now.at);
+            self.sending = Some(now);
         }
         // (one in twenty in that time: a few strays do not count)
         self.dressing = self.gaining > 0 && self.gaining * 20 >= missing;
     }
 
-    /// The regions were told another mode: they start all over again.
+    /// The region was told another mode: it starts all over again.
     fn starts_again(&mut self, now: Instant) {
         self.seen.drain(..self.seen.len().saturating_sub(1));
         (self.rate, self.gaining, self.pass, self.dressing) = (0, 0, 0, false);
@@ -221,10 +222,28 @@ impl Flow {
         self.dressing || self.sending.is_some_and(|t| now.saturating_duration_since(t) < LULL)
     }
 
-    /// They have been long enough in this mode to have gone through it all.
+    /// It has been long enough in this mode to have gone through it all.
     fn had_its_time(&self, now: Instant) -> bool {
         self.turned.is_none_or(|t| now.saturating_duration_since(t) >= PATIENCE)
     }
+
+    /// It sent something since: the change of mode reached it.
+    fn heard(&self) -> bool {
+        self.pass >= TRICKLE as u64
+    }
+}
+
+/// One region: neighbours are told their modes apart, and send apart.
+#[derive(Debug, Default)]
+struct Sender {
+    flow: Flow,
+    /// Whether it may have stopped short, once it has done.
+    full: Option<bool>,
+    /// From where it was told a mode, and when.
+    spots: Vec<(glam::Vec3, Instant)>,
+    /// [`Change::LeftToIt`] and [`Change::TooFar`] were told.
+    left_to_it: bool,
+    too_far: bool,
 }
 
 #[derive(Debug)]
@@ -273,7 +292,7 @@ impl Request {
         }
     }
 
-    /// `at_work`: the regions are (`Flow::at_work`).
+    /// `at_work`: one of the regions asked is (`Flow::at_work`).
     fn over(&self, missing: usize, at_work: bool, now: Instant) -> bool {
         let since = |t: Instant| now.saturating_duration_since(t);
         let settled = missing == 0 && since(self.came) >= SETTLED;
@@ -294,14 +313,14 @@ enum Change {
         missing: usize,
         closer: usize,
     },
-    /// Some have waited long enough, but the regions are at work (told once
+    /// Some have waited long enough, but their region is at work (told once
     /// until the mode changes).
     LeftToIt {
         avatars: usize,
         missing: usize,
         received: u64,
     },
-    /// The regions have done, and nobody left out is near enough to ask
+    /// Their region has done, and nobody left out is near enough to ask
     /// again (told once until the mode changes).
     TooFar {
         avatars: usize,
@@ -320,7 +339,13 @@ fn stopped_short(near: &[Near], prims: impl Fn(&Uuid) -> usize, region: RegionHa
     near.iter().filter(|a| a.region == region).map(|a| prims(&a.id)).sum::<usize>() >= FULL
 }
 
-/// What was asked for and did not come, though its avatar was near.
+/// The camera is well closer to an avatar than it was.
+fn well_closer(from: f32, distance: f32) -> bool {
+    distance <= from * CLOSER && from - distance >= STEP
+}
+
+/// What was asked for and did not come, though its avatar was near (the
+/// objects: of a region that answered, or the last time).
 #[derive(Debug, Default)]
 struct GivenUp {
     objects: HashSet<Uuid>,
@@ -334,27 +359,20 @@ pub(super) struct WornComplete {
     pub(super) missing_roots: Option<usize>,
     /// How many objects each incomplete avatar misses, since when.
     watched: HashMap<Uuid, (usize, Instant)>,
-    /// What the regions send, and whether [`Change::LeftToIt`] and
-    /// [`Change::TooFar`] were told.
-    flow: Flow,
-    left_to_it: bool,
-    too_far: bool,
+    /// Every region that sent something.
+    senders: HashMap<RegionHandle, Sender>,
     /// A window asked for everything at the last look.
     everything: bool,
     /// What was asked for and did not come, by avatar.
     asked: HashMap<Uuid, GivenUp>,
-    /// How far each avatar was when the regions last started sending, or
-    /// when it came.
-    from: HashMap<Uuid, f32>,
-    /// Whether a region that has done may have stopped short.
-    full: HashMap<RegionHandle, bool>,
+    /// How far each avatar was when its region last started sending, or
+    /// when it came there.
+    from: HashMap<Uuid, (RegionHandle, f32)>,
     /// Where the camera is, since when.
     eye: Option<(glam::Vec3, Instant)>,
     /// When each avatar first missed something.
     first: HashMap<Uuid, Instant>,
     request: Option<Request>,
-    /// From where the regions were told a mode, and when.
-    spots: Vec<(glam::Vec3, Instant)>,
     /// The longest look of the current request, for the log.
     slowest: Duration,
 }
@@ -377,49 +395,59 @@ impl WornComplete {
     /// "Reload avatar": the same request, whatever is known to be missing.
     pub(super) fn reload(&mut self, id: Uuid, region: RegionHandle, now: Instant) {
         self.asked.remove(&id);
+        let told = self.regions().contains(&region);
         let (mut avatars, mut aimed) = self.request.take().map(|r| (r.avatars, r.aimed)).unwrap_or_default();
         avatars.insert(id, region);
         aimed.insert(id);
         self.request = Some(Request::new(avatars, aimed, RELOADED, now));
-        self.starts_again(&[], now);
+        if !told {
+            self.starts_again(&[region], self.eye.map(|(at, _)| at), now);
+        }
     }
 
-    /// A border crossing changed what positions are relative to.
-    pub(super) fn shift(&mut self, delta: glam::Vec3) {
+    /// A border crossing changed what positions are relative to. The camera
+    /// looks go by is only made again later in the frame: the next one
+    /// waits its turn.
+    pub(super) fn shift(&mut self, delta: glam::Vec3, now: Instant) {
+        self.looked = Some(now);
         let eye = self.eye.iter_mut().map(|(at, _)| at);
-        for at in self.spots.iter_mut().map(|(at, _)| at).chain(eye) {
+        for at in self.senders.values_mut().flat_map(|s| &mut s.spots).map(|(at, _)| at).chain(eye) {
             *at += delta;
         }
     }
 
-    /// The regions start their sending again, from where the camera is.
-    fn starts_again(&mut self, near: &[Near], now: Instant) {
-        self.flow.starts_again(now);
-        (self.left_to_it, self.too_far) = (false, false);
-        self.full.clear();
-        self.from = near.iter().map(|a| (a.id, a.distance)).collect();
+    /// These regions start their sending again, from where the camera is;
+    /// `asked`: there, for what an avatar misses. The others do not. (Their
+    /// avatars count from where the next look finds them.)
+    fn starts_again(&mut self, regions: &[RegionHandle], asked: Option<glam::Vec3>, now: Instant) {
+        for region in regions {
+            let s = self.senders.entry(*region).or_default();
+            s.flow.starts_again(now);
+            (s.left_to_it, s.too_far, s.full) = (false, false, None);
+            s.spots.extend(asked.map(|at| (at, now)));
+        }
+        self.from.retain(|_, (region, _)| !regions.contains(region));
+    }
+
+    fn at_work(&self, region: RegionHandle, now: Instant) -> bool {
+        self.senders.get(&region).is_some_and(|s| s.flow.at_work(now))
     }
 
     /// Where those that came since the last sending started count from. Once
     /// it is over, they are compared with the nearest one it left out: the
     /// region mostly dresses a newcomer by itself, and one closer than that
     /// is within its reach.
-    fn newcomers(&mut self, near: &[Near], wanting: &[Wanting], at_work: bool) {
+    fn newcomers(&mut self, near: &[Near], wanting: &[Wanting], now: Instant) {
         for a in near.iter().filter(|a| !a.distance.is_nan()) {
-            if self.from.contains_key(&a.id) {
+            let from = |id: &Uuid| self.from.get(id).filter(|(region, _)| *region == a.region).map(|(_, d)| *d);
+            if from(&a.id).is_some() {
                 continue;
             }
+            let at_work = self.at_work(a.region, now);
             let left = wanting.iter().filter(|w| !at_work && w.avatar.region == a.region);
-            let nearest = left.filter_map(|w| self.from.get(&w.avatar.id)).copied().reduce(f32::min);
-            self.from.insert(a.id, nearest.unwrap_or(0.0).max(a.distance));
+            let nearest = left.filter_map(|w| from(&w.avatar.id)).reduce(f32::min);
+            self.from.insert(a.id, (a.region, nearest.unwrap_or(0.0).max(a.distance)));
         }
-    }
-
-    /// The camera is well closer to it than when the last sending started.
-    fn came_closer(&self, a: &Near) -> bool {
-        self.from
-            .get(&a.id)
-            .is_some_and(|from| a.distance <= from * CLOSER && from - a.distance >= STEP)
     }
 
     /// Every [`LOOK`]. `near`: the avatars within the draw distance; `here`:
@@ -434,9 +462,14 @@ impl WornComplete {
         told: Now,
     ) -> Option<Change> {
         let now = told.at;
+        let around = near.iter().map(|a| &a.region).chain(told.received.keys());
+        for region in around {
+            self.senders.entry(*region).or_default();
+        }
         if self.everything != told.everything {
             self.everything = told.everything;
-            self.starts_again(near, now);
+            let all: Vec<RegionHandle> = self.senders.keys().copied().collect();
+            self.starts_again(&all, None, now);
         }
         if self.eye.is_none_or(|(at, _)| at.distance(told.eye) > STANDING) {
             self.eye = Some((told.eye, now));
@@ -457,14 +490,18 @@ impl WornComplete {
             })
             .filter(|w| w.missing > 0)
             .collect();
-        self.flow.see(near, wanting.iter().map(|w| w.missing).sum(), told);
-        let at_work = self.flow.at_work(now);
-        self.newcomers(near, &wanting, at_work);
-        if at_work {
-            // (counted again as it changes, then kept once they have done)
-            self.full.clear();
+        for (region, s) in &mut self.senders {
+            let there: Vec<&Near> = near.iter().filter(|a| a.region == *region).collect();
+            let missing = wanting.iter().filter(|w| w.avatar.region == *region).map(|w| w.missing).sum();
+            s.flow.see(&there, missing, told.received.get(region).copied().unwrap_or(0), now);
+            if s.flow.at_work(now) {
+                // (counted again as it changes, then kept once it has done)
+                s.full = None;
+            }
         }
+        self.newcomers(near, &wanting, now);
         let regions = self.regions();
+        let at_work = regions.iter().any(|r| self.at_work(*r, now));
         if let Some(r) = &mut self.request {
             r.avatars.retain(|id, _| near.iter().any(|a| a.id == *id));
             // (those that came since are being sent as well)
@@ -478,7 +515,7 @@ impl WornComplete {
             // The nearest come first: how far the sending went is told by those
             // it dressed. One beyond them was not refused anything, unless the
             // region did not stop short.
-            let from = |a: &Near| self.from.get(&a.id).copied().unwrap_or(f32::MAX);
+            let from = |a: &Near| self.from.get(&a.id).map_or(f32::MAX, |(_, d)| *d);
             let asked = || near.iter().filter(|a| r.avatars.contains_key(&a.id));
             let within = |region: RegionHandle| {
                 if !stopped_short(near, &prims, region) {
@@ -492,18 +529,20 @@ impl WornComplete {
             let refused = |a: &&Near| !a.missing.is_empty() && reached.get(&a.region).is_some_and(|d| from(a) <= *d);
             for a in asked().filter(|a| r.aimed.contains(&a.id)).filter(refused) {
                 let g = self.asked.entry(a.id).or_default();
-                g.objects.extend(&a.missing);
                 g.requests += 1;
+                // (a request the region did not get says nothing of them)
+                if self.senders.get(&a.region).is_some_and(|s| s.flow.heard()) || g.requests >= TRIES {
+                    g.objects.extend(&a.missing);
+                }
             }
             let change = Change::Ended {
                 avatars: r.avatars.len(),
                 missing,
                 prims: r.prims,
             };
+            self.watched.retain(|id, _| !r.avatars.contains_key(id));
             self.request = None;
-            self.watched.clear();
-            self.spots.push((told.eye, now));
-            self.starts_again(near, now);
+            self.starts_again(&regions, Some(told.eye), now);
             return Some(change);
         }
         self.watched.retain(|id, _| wanting.iter().any(|w| w.avatar.id == *id));
@@ -513,63 +552,79 @@ impl WornComplete {
                 *seen = (w.missing, now);
             }
         }
-        let waits = |d: Duration| {
-            self.watched
-                .values()
-                .filter(move |(_, t)| now.saturating_duration_since(*t) >= d)
-                .count()
-        };
-        let stuck = waits(STUCK);
         let since = |t: Instant| now.saturating_duration_since(t);
-        let stands = self.eye.is_some_and(|(_, t)| since(t) >= STANDS);
-        let too_long = waits(PATIENCE) > 0 && self.flow.had_its_time(now) && !self.flow.dressing;
-        let wait = at_work && !too_long;
-        if told.everything || !stands || stuck == 0 || (stuck < wanting.len() && waits(STUCK_LONG) == 0) || (wait && self.left_to_it) {
+        if told.everything || !self.eye.is_some_and(|(_, t)| since(t) >= STANDS) {
             return None;
         }
-        self.spots.retain(|(_, t)| since(*t) < SPOT_KEPT);
-        let elsewhere = self.spots.iter().all(|(at, _)| at.distance(told.eye) >= SPOT);
-        let (mut aimed, mut regions, mut closer) = (HashSet::new(), HashSet::new(), 0);
-        for w in &wanting {
-            let a = w.avatar;
-            if !elsewhere || !self.watched.get(&a.id).is_some_and(|(_, t)| since(*t) >= STUCK) {
+        let waited = |w: &Wanting, d: Duration| self.watched.get(&w.avatar.id).is_some_and(|(_, t)| since(*t) >= d);
+        let mut places: Vec<RegionHandle> = wanting.iter().map(|w| w.avatar.region).collect();
+        places.sort_unstable();
+        places.dedup();
+        let (mut aimed, mut regions, mut closer) = (HashSet::new(), Vec::new(), 0);
+        // (what there is to say of a region that is not asked)
+        let mut note = None;
+        for region in places {
+            let Some(s) = self.senders.get_mut(&region) else { continue };
+            let there: Vec<&Wanting> = wanting.iter().filter(|w| w.avatar.region == region).collect();
+            let waits = |d: Duration| there.iter().filter(|w| waited(w, d)).count();
+            let too_long = waits(PATIENCE) > 0 && s.flow.had_its_time(now) && !s.flow.dressing;
+            let wait = s.flow.at_work(now) && !too_long;
+            let stuck = waits(STUCK);
+            if stuck == 0 || (stuck < there.len() && waits(STUCK_LONG) == 0) || (wait && s.left_to_it) {
                 continue;
             }
-            let came_closer = self.came_closer(a);
-            let mut full = || *self.full.entry(a.region).or_insert_with(|| stopped_short(near, &prims, a.region));
-            if came_closer || (w.never && !full()) {
-                aimed.insert(a.id);
-                regions.insert(a.region);
-                closer += usize::from(came_closer);
+            s.spots.retain(|(_, t)| since(*t) < SPOT_KEPT);
+            let elsewhere = s.spots.iter().all(|(at, _)| at.distance(told.eye) >= SPOT);
+            let (mut those, mut came) = (Vec::new(), 0);
+            for w in there.iter().filter(|w| elsewhere && waited(w, STUCK)) {
+                let came_closer = self
+                    .from
+                    .get(&w.avatar.id)
+                    .is_some_and(|(_, from)| well_closer(*from, w.avatar.distance));
+                let mut full = || *s.full.get_or_insert_with(|| stopped_short(near, &prims, region));
+                if came_closer || (w.never && !full()) {
+                    those.push(w.avatar.id);
+                    came += usize::from(came_closer);
+                }
+            }
+            let (avatars, missing) = (there.len(), there.iter().map(|w| w.missing).sum());
+            if those.is_empty() {
+                if !wait && !s.too_far {
+                    note = note.or(Some((region, Change::TooFar { avatars, missing })));
+                }
+            } else if !wait {
+                aimed.extend(those);
+                regions.push(region);
+                closer += came;
+            } else {
+                let received = s.flow.rate;
+                let left = Change::LeftToIt {
+                    avatars,
+                    missing,
+                    received,
+                };
+                note = note.or(Some((region, left)));
             }
         }
         if aimed.is_empty() {
-            let first = !wait && !std::mem::replace(&mut self.too_far, true);
-            return first.then(|| Change::TooFar {
-                avatars: wanting.len(),
-                missing: wanting.iter().map(|w| w.missing).sum(),
-            });
+            let (region, note) = note?;
+            let s = self.senders.entry(region).or_default();
+            (s.left_to_it, s.too_far) = match note {
+                Change::LeftToIt { .. } => (true, s.too_far),
+                _ => (s.left_to_it, true),
+            };
+            return Some(note);
         }
         // (those still arriving, or too far, as well: the region is asked anyway)
         let asked = || wanting.iter().filter(|w| regions.contains(&w.avatar.region));
         let avatars: HashMap<Uuid, RegionHandle> = asked().map(|w| (w.avatar.id, w.avatar.region)).collect();
-        let missing: usize = asked().map(|w| w.missing).sum();
-        if wait {
-            self.left_to_it = true;
-            return Some(Change::LeftToIt {
-                avatars: avatars.len(),
-                missing,
-                received: self.flow.rate,
-            });
-        }
         let change = Change::Started {
             avatars: avatars.len(),
-            missing,
+            missing: asked().map(|w| w.missing).sum(),
             closer,
         };
         self.request = Some(Request::new(avatars, aimed, Duration::ZERO, now));
-        self.spots.push((told.eye, now));
-        self.starts_again(near, now);
+        self.starts_again(&regions, Some(told.eye), now);
         Some(change)
     }
 
@@ -683,7 +738,7 @@ impl App {
             |regions| self.objects_of(regions),
             Now {
                 at: now,
-                received: self.net.stats.objects_full.load(std::sync::atomic::Ordering::Relaxed),
+                received: self.net.stats.objects_full_of.lock().clone(),
                 everything: self.interest_list.everything(),
                 eye: self.build.cam.eye,
             },
@@ -812,7 +867,7 @@ mod tests {
     fn told(at: Instant, received: u64) -> Now {
         Now {
             at,
-            received,
+            received: [(7, received), (9, received)].into(),
             everything: false,
             eye: glam::Vec3::ZERO,
         }
@@ -832,6 +887,38 @@ mod tests {
                 *t += SECOND;
                 w.look(near, |_| true, |_| prims, |_| 1000, Now { eye, ..told(*t, 1000) })
                     .map(|c| (s, c))
+            })
+            .collect()
+    }
+
+    /// ...the region sending what it has again, known already, at each
+    /// request.
+    fn looks_answered(
+        w: &mut WornComplete,
+        x: f32,
+        near: &[Near],
+        prims: usize,
+        (t, received): (&mut Instant, &mut u64),
+        seconds: u32,
+    ) -> Vec<(u32, Change)> {
+        let eye = glam::Vec3::new(x, 0.0, 0.0);
+        (1..=seconds)
+            .filter_map(|s| {
+                if w.request.as_ref().is_some_and(|r| r.since == *t) {
+                    *received += 40;
+                }
+                *t += SECOND;
+                w.look(
+                    near,
+                    |_| true,
+                    |_| prims,
+                    |_| 1000,
+                    Now {
+                        eye,
+                        ..told(*t, *received)
+                    },
+                )
+                .map(|c| (s, c))
             })
             .collect()
     }
@@ -890,14 +977,14 @@ mod tests {
 
     #[test]
     fn what_did_not_come_is_asked_for_four_times_at_most_while_its_avatar_stays() {
-        let (mut w, mut t) = (WornComplete::default(), Instant::now());
+        let (mut w, mut t, mut received) = (WornComplete::default(), Instant::now(), 1000);
         // (it stands 90 m from where the camera arrives)
         let mut from = |w: &mut WornComplete, x: f32, missing: u128, seconds: u32| {
             let all = [Near {
                 distance: 90.0 - x,
                 ..near(1, 7, 0..missing)
             }];
-            looks_from(w, x, &all, 4, &mut t, seconds)
+            looks_answered(w, x, &all, 4, (&mut t, &mut received), seconds)
         };
         let ended = Change::Ended {
             avatars: 1,
@@ -924,6 +1011,20 @@ mod tests {
         // gone, then back: asked again
         w.look(&[], |_| false, |_| 0, |_| 0, told(Instant::now(), 1000));
         assert!(w.asked.is_empty() && w.from.is_empty());
+    }
+
+    /// The change of mode was lost on its way: nothing was refused, and the
+    /// request is made again, 5 minutes later from the same place.
+    #[test]
+    fn a_region_that_did_not_get_the_request_is_asked_again() {
+        let (mut w, mut t) = (WornComplete::default(), Instant::now());
+        let log = looks(&mut w, &[near(1, 7, 0..2)], 4, &mut t, 7200);
+        let at: Vec<u32> = log
+            .iter()
+            .filter(|(_, c)| matches!(c, Change::Started { .. }))
+            .map(|(s, _)| *s)
+            .collect();
+        assert_eq!(at, [11, 356, 701, 1046], "four times at most as well");
     }
 
     /// The arrival whose request ended before the region answered
@@ -1067,28 +1168,22 @@ mod tests {
 
     #[test]
     fn those_arriving_are_waited_for_a_while() {
-        let (mut w, mut t) = (WornComplete::default(), Instant::now());
-        let mut started = None;
-        for s in 0..60 {
-            // (the second one gets an object now and then)
-            let all = [near(1, 7, 0..5), near(2, 8, 0..(100 - s / 8))];
-            if let Some((_, c)) = looks(&mut w, &all, 4, &mut t, 1).pop() {
-                started = Some((s, c));
-                break;
-            }
+        // (the second one gets an object now and then; in a neighbour, it is
+        // no reason to wait)
+        for (region, at, avatars, missing) in [(7, 25, 2, 102), (8, 10, 1, 5)] {
+            let (mut w, mut t) = (WornComplete::default(), Instant::now());
+            let started = (0..60).find_map(|s| {
+                let all = [near(1, 7, 0..5), near(2, region, 0..(100 - s / 8))];
+                looks(&mut w, &all, 4, &mut t, 1).pop().map(|(_, c)| (s, c))
+            });
+            let asked = Change::Started {
+                avatars,
+                missing,
+                closer: 0,
+            };
+            assert_eq!(started, Some((at, asked)));
+            assert_eq!(w.regions(), [7]);
         }
-        assert_eq!(
-            started,
-            Some((
-                25,
-                Change::Started {
-                    avatars: 1,
-                    missing: 5,
-                    closer: 0
-                }
-            ))
-        );
-        assert_eq!(w.regions(), [7], "the other region still sends to its own");
     }
 
     #[test]
@@ -1110,7 +1205,8 @@ mod tests {
             let (mut w, mut t) = (WornComplete::default(), Instant::now());
             looks(&mut w, &[near(1, 7, 0..1)], 4, &mut t, 11);
             looks(&mut w, &[near(1, 7, 0..0)], 4, &mut t, 6);
-            w.shift(glam::Vec3::X * 256.0);
+            w.shift(glam::Vec3::X * 256.0, t);
+            assert_eq!(w.looked, Some(t), "the camera of this frame is not made yet");
             assert_eq!(w.eye.map(|(at, _)| at), Some(glam::Vec3::X * 256.0));
             let log = looks_from(&mut w, x, &other, 4, &mut t, 400);
             let asked = log.iter().find(|(_, c)| matches!(c, Change::Started { .. })).map(|(s, _)| s + 17);
@@ -1154,6 +1250,9 @@ mod tests {
         // another meanwhile: both, and the wait starts again
         w.reload(id(2), 9, t);
         assert_eq!(w.regions(), [7, 9]);
+        w.reload(id(1), 7, t);
+        let spots = |region: RegionHandle| w.senders[&region].spots.len();
+        assert_eq!((spots(7), spots(9)), (1, 1), "a region already told is not told again");
         assert!(looks(&mut w, &all, 17, &mut t, 19).is_empty());
         assert_eq!(looks(&mut w, &all, 17, &mut t, 1).len(), 1);
         // what had been given up is asked for again
@@ -1168,6 +1267,7 @@ mod tests {
     /// avatars the nearest to the camera at that moment wear. Then it sends
     /// what changes only.
     struct Region {
+        handle: RegionHandle,
         now: Instant,
         reach: usize,
         eye: f32,
@@ -1192,6 +1292,7 @@ mod tests {
 
         fn busy(reach: usize) -> Region {
             let mut r = Region {
+                handle: 7,
                 now: Instant::now(),
                 reach,
                 eye: 0.0,
@@ -1247,16 +1348,20 @@ mod tests {
             }
         }
 
+        fn id(&self, n: usize) -> u128 {
+            self.handle as u128 * 100_000_000 + n as u128
+        }
+
         fn near(&self) -> Vec<Near> {
             let mut all: Vec<Near> = (0..Region::AVATARS)
                 .map(|a| Near {
                     distance: self.distance(a),
-                    ..near(a as u128 + 1, 7, 0..0)
+                    ..near(self.id(a) + 1, self.handle, 0..0)
                 })
                 .collect();
             for o in (0..Region::OBJECTS).filter(|o| !self.known[*o]) {
                 if let Some(a) = Region::wearer(o) {
-                    all[a].missing.push(id(1_000_000 + o as u128));
+                    all[a].missing.push(id(1_000_000 + self.id(o)));
                 }
             }
             all.extend(self.stale.map(|x| Near {
@@ -1264,6 +1369,11 @@ mod tests {
                 ..near(500, 7, 0..20)
             }));
             all
+        }
+
+        fn prims(near: &[Near], id: &Uuid) -> usize {
+            // (300 each, in proportion to the objects that came)
+            300 - near.iter().find(|a| a.id == *id).map_or(300, |a| a.missing.len() * 15)
         }
 
         /// `seconds` of it, told what `w` asks: the changes, and when every
@@ -1276,8 +1386,7 @@ mod tests {
                 if dressed.is_none() && near.iter().all(|a| a.missing.is_empty()) {
                     dressed = Some(s);
                 }
-                // (300 prims each, in proportion to the objects that came)
-                let prims = |id: &Uuid| 300 - near.iter().find(|a| a.id == *id).map_or(300, |a| a.missing.len() * 15);
+                let prims = |id: &Uuid| Region::prims(&near, id);
                 let now = Now {
                     eye: glam::Vec3::new(self.eye, 0.0, 0.0),
                     ..told(self.now, self.received)
@@ -1291,6 +1400,27 @@ mod tests {
         fn undressed(&self) -> usize {
             self.near().iter().filter(|a| !a.missing.is_empty()).count()
         }
+    }
+
+    /// `seconds` of two neighbours seen from the same place: the changes, and
+    /// the regions asked after each.
+    fn both(a: &mut Region, b: &mut Region, w: &mut WornComplete, seconds: u32) -> Vec<(u32, Change, Vec<RegionHandle>)> {
+        let mut log = Vec::new();
+        for s in 1..=seconds {
+            let asked = w.regions();
+            a.second(asked.contains(&a.handle));
+            b.second(asked.contains(&b.handle));
+            let near = [a.near(), b.near()].concat();
+            let now = Now {
+                received: [(a.handle, a.received), (b.handle, b.received)].into(),
+                eye: glam::Vec3::new(a.eye, 0.0, 0.0),
+                ..told(a.now, 0)
+            };
+            let objects = |of: &[RegionHandle]| [&*a, &*b].iter().filter(|r| of.contains(&r.handle)).map(|r| r.count).sum();
+            let change = w.look(&near, |_| true, |id| Region::prims(&near, id), objects, now);
+            log.extend(change.map(|c| (s, c, w.regions())));
+        }
+        log
     }
 
     fn requests(log: &[(u32, Change)]) -> Vec<(u32, Change)> {
@@ -1405,13 +1535,7 @@ mod tests {
             (12.0, 7.0, true),
             (4.0, 0.0, false),
         ] {
-            let mut w = WornComplete::default();
-            w.from.insert(id(1), from);
-            let a = Near {
-                distance,
-                ..near(1, 7, 0..1)
-            };
-            assert_eq!(w.came_closer(&a), closer, "from {from} m to {distance} m");
+            assert_eq!(well_closer(from, distance), closer, "from {from} m to {distance} m");
         }
     }
 
@@ -1502,7 +1626,7 @@ mod tests {
 
     #[test]
     fn a_quiet_place_is_asked_once_for_all_whose_lists_are_wrong() {
-        let (mut w, mut t) = (WornComplete::default(), Instant::now());
+        let (mut w, mut t, mut received) = (WornComplete::default(), Instant::now(), 1000);
         let mut started = 0;
         for x in [0.0, 12.0, 24.0, 36.0, 48.0] {
             let all: Vec<Near> = (0..5)
@@ -1511,10 +1635,64 @@ mod tests {
                     ..near(a + 1, 7, 0..2)
                 })
                 .collect();
-            let log = looks_from(&mut w, x, &all, 40, &mut t, 100);
+            let log = looks_answered(&mut w, x, &all, 40, (&mut t, &mut received), 100);
             started += log.iter().filter(|(_, c)| matches!(c, Change::Started { .. })).count();
         }
         assert_eq!(started, 1);
+    }
+
+    /// Two crowds side by side. The camera came closer to both while the
+    /// slow one was still sending: the other one is asked without waiting
+    /// for it, and it is asked in its turn once it has done, from there.
+    #[test]
+    fn neighbours_are_asked_each_in_its_time() {
+        let (mut a, mut b) = (Region::busy(45), Region::busy(45));
+        (b.handle, b.pace) = (9, [120; 3]);
+        let mut w = WornComplete::default();
+        let log = both(&mut a, &mut b, &mut w, 90);
+        assert!(!log.iter().any(|(_, c, _)| matches!(c, Change::Started { .. })), "{log:?}");
+        (a.eye, b.eye) = (18.0, 18.0);
+        let log = both(&mut a, &mut b, &mut w, 400);
+        let started: Vec<_> = log.iter().filter(|(_, c, _)| matches!(c, Change::Started { .. })).collect();
+        assert!(
+            matches!(started[..], [(s, _, one), (then, _, other)] if *s <= 5 && *one == [7] && *then <= 200 && *other == [9]),
+            "{started:?}"
+        );
+    }
+
+    /// One that walked into the neighbour counts from there: that region
+    /// sends it by itself.
+    #[test]
+    fn an_avatar_that_changed_regions_did_not_come_closer() {
+        let mut t = Instant::now();
+        for (region, asked) in [(7, true), (9, false)] {
+            let mut w = WornComplete::default();
+            let at = |distance, region| Near {
+                distance,
+                ..near(1, region, 0..1)
+            };
+            assert!(looks(&mut w, &[at(60.0, 7)], FULL, &mut t, 5).is_empty());
+            let log = looks(&mut w, &[at(20.0, region)], FULL, &mut t, 60);
+            let started = log.iter().any(|(_, c)| matches!(c, Change::Started { .. }));
+            assert_eq!(started, asked, "seen last in region {region}");
+        }
+    }
+
+    /// A neighbour that stops sending says nothing of the region asked, which
+    /// goes on: ended there, its avatars were left without the rest.
+    #[test]
+    fn a_neighbour_that_stops_does_not_end_the_request() {
+        let (mut a, mut b) = (Region::busy(45), Region::busy(100));
+        (b.handle, b.pace) = (9, [1500; 3]);
+        let mut w = WornComplete::default();
+        both(&mut a, &mut b, &mut w, 120);
+        (a.eye, b.eye) = (18.0, 18.0);
+        let started = both(&mut a, &mut b, &mut w, 4);
+        assert!(matches!(started[..], [(4, Change::Started { .. }, _)]), "{started:?}");
+        b.start_pass();
+        let log = both(&mut a, &mut b, &mut w, 200);
+        let ended = log.iter().find(|(_, c, _)| matches!(c, Change::Ended { .. })).map(|(s, ..)| *s);
+        assert!(ended.is_some_and(|s| s >= 60), "its pass takes 60 s or more: {ended:?}");
     }
 
     /// The camera came closer to avatars of one region: the other is left
