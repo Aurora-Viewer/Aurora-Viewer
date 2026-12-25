@@ -430,7 +430,7 @@ impl Updater {
             self.blocked = self
                 .blocked
                 .or_else(|| blocked_without_probe(self.packaged, aurora_updater::installs_here()))
-                .or_else(|| PROBE.answer.borrow().flatten());
+                .or_else(|| PROBE.known());
         }
         offered
     }
@@ -950,8 +950,9 @@ fn install_folder() -> Result<std::path::PathBuf, Failure> {
     Ok(parent.to_owned())
 }
 
-/// The probe of the installation folder (`spawn_check`), once per run: it
-/// writes beside the installation, and periodic checks come every few minutes.
+/// The probe of the installation folder (`spawn_check`), once per run when it
+/// finds nothing against an update: it writes beside the installation, and
+/// periodic checks come every few minutes.
 static PROBE: std::sync::LazyLock<FolderProbe> = std::sync::LazyLock::new(FolderProbe::default);
 
 #[derive(Default)]
@@ -959,13 +960,26 @@ struct FolderProbe {
     started: AtomicBool,
     /// Set once answered: why this installation cannot be updated, if so.
     answer: tokio::sync::watch::Sender<Option<Option<Failure>>>,
+    /// The refusal a check was last given, if any.
+    refusal: parking_lot::Mutex<Option<Failure>>,
 }
 
 impl FolderProbe {
     /// Its answer: `look` runs on a thread of its own for the first check that
     /// asks, and the others wait for it too. None as well when it does not
-    /// come within `wait`.
+    /// come within `wait`. After a refusal the next check looks again (the
+    /// folder may have been made writable since); the refusal stands until
+    /// that answer comes.
     async fn ask(&'static self, look: fn() -> Option<Failure>, wait: Duration) -> Option<Failure> {
+        let told = self.refusal.lock().is_some();
+        self.answer.send_if_modified(|answer| {
+            let again = told && matches!(answer, Some(Some(_)));
+            if again {
+                *answer = None;
+                self.started.store(false, Ordering::Release);
+            }
+            again
+        });
         let mut answer = self.answer.subscribe();
         if !self.started.swap(true, Ordering::AcqRel) {
             let spawned = std::thread::Builder::new().name("update-probe".into()).spawn(move || {
@@ -974,16 +988,22 @@ impl FolderProbe {
             if let Err(e) = spawned {
                 log::warn!("update probe: {e}");
                 self.started.store(false, Ordering::Release);
-                return None;
+                return self.known();
             }
         }
-        match tokio::time::timeout(wait, answer.wait_for(Option::is_some)).await {
-            Ok(found) => found.ok().and_then(|found| *found).flatten(),
-            Err(_) => {
-                log::warn!("update: the installation folder did not answer in time");
-                None
-            }
+        if tokio::time::timeout(wait, answer.wait_for(Option::is_some)).await.is_err() {
+            log::warn!("update: the installation folder did not answer in time");
         }
+        let found = self.known();
+        *self.refusal.lock() = found;
+        found
+    }
+
+    /// What is known now, without waiting: the last answer, or the refusal
+    /// before it while the folder is looked at again.
+    fn known(&self) -> Option<Failure> {
+        let answer = *self.answer.borrow();
+        answer.unwrap_or_else(|| *self.refusal.lock())
     }
 }
 
@@ -1830,12 +1850,41 @@ mod tests {
                 "not answered in time"
             );
             ANSWERS.store(true, Ordering::Release);
-            for _ in 0..2 {
-                let found = probe.ask(protected, Duration::from_secs(30)).await;
-                assert!(matches!(found, Some(Failure::Protected)));
-            }
+            let found = probe.ask(protected, Duration::from_secs(30)).await;
+            assert!(matches!(found, Some(Failure::Protected)));
         });
         assert_eq!(LOOKS.load(Ordering::Acquire), 1);
+    }
+
+    /// A folder made writable after a refusal is found so by the next check;
+    /// the refusal stands while that look has not answered. One that takes an
+    /// update is not looked at again.
+    #[test]
+    fn a_refused_folder_is_looked_at_again_by_the_next_check() {
+        static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static ANSWERS: AtomicBool = AtomicBool::new(false);
+        fn look() -> Option<Failure> {
+            if LOOKS.fetch_add(1, Ordering::AcqRel) == 0 {
+                return Some(Failure::Protected);
+            }
+            while !ANSWERS.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            None
+        }
+        let probe: &'static FolderProbe = Box::leak(Box::default());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        rt.block_on(async {
+            let wait = Duration::from_secs(30);
+            assert!(matches!(probe.ask(look, wait).await, Some(Failure::Protected)));
+            let slow = probe.ask(look, Duration::from_millis(1)).await;
+            assert!(matches!(slow, Some(Failure::Protected)), "not answered in time");
+            ANSWERS.store(true, Ordering::Release);
+            for _ in 0..2 {
+                assert!(probe.ask(look, wait).await.is_none());
+            }
+        });
+        assert_eq!(LOOKS.load(Ordering::Acquire), 2);
     }
 
     /// Two checks that wait together (a channel changed twice) share one
