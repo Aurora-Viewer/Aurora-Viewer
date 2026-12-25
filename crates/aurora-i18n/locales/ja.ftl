@@ -4147,7 +4147,7 @@ ui-options-toast-gap = トースト通知の間隔
 ui-options-toast-gap-hint = 重なったトースト通知や通知カードの間の間隔です。
 ui-friend-prompt-later = 後で
 ui-moment-later-hint = 後でベルの下、または相手との会話で返答します。
-ui-moment-later-hint-kept = 後でベルの下、または相手との会話で返答します。返答する前にログアウトした場合は、30日以内であれば、このコンピューターで次にログインしたときにもう一度表示されます。
+ui-moment-later-hint-kept = 後でベルの下、または相手との会話で返答します。返答する前にログアウトした場合は、申請から30日以内であれば、このコンピューターで次にログインしたときにもう一度表示されます。
 ui-gift-moment-from = { $name }さんからのギフト
 ui-gift-moment-from-several = { $count ->
    *[other] { $name }さんからのギフト{ $count }件

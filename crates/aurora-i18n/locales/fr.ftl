@@ -4242,7 +4242,7 @@ ui-options-toast-gap = Écart entre les toasts
 ui-options-toast-gap-hint = L'espace entre deux toasts ou cartes de notification empilés
 ui-friend-prompt-later = Plus tard
 ui-moment-later-hint = Répondre plus tard, sous la cloche ou dans votre conversation avec la personne
-ui-moment-later-hint-kept = Répondre plus tard, sous la cloche ou dans votre conversation avec la personne. Si vous vous déconnectez avant, la demande revient à votre prochaine connexion sur cet ordinateur, dans les 30 jours.
+ui-moment-later-hint-kept = Répondre plus tard, sous la cloche ou dans votre conversation avec la personne. Si vous vous déconnectez avant, la demande revient à votre prochaine connexion sur cet ordinateur, dans les 30 jours suivant son envoi.
 ui-gift-moment-from = Un cadeau de { $name }
 ui-gift-moment-from-several = { $count ->
     [one] { $count } cadeau de { $name }

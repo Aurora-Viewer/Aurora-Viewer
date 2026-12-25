@@ -4236,7 +4236,7 @@ ui-options-toast-gap = Gap between toasts
 ui-options-toast-gap-hint = The space between two stacked toasts and notification cards.
 ui-friend-prompt-later = Later
 ui-moment-later-hint = Answer it later, under the bell or in your conversation with them.
-ui-moment-later-hint-kept = Answer it later, under the bell or in your conversation with them. If you log out first, it comes back at your next login on this computer, within 30 days.
+ui-moment-later-hint-kept = Answer it later, under the bell or in your conversation with them. If you log out first, it comes back at your next login on this computer, within 30 days of it being sent.
 ui-gift-moment-from = A gift from { $name }
 ui-gift-moment-from-several = { $count ->
     [one] { $count } gift from { $name }
