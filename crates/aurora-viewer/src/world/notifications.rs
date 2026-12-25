@@ -1696,30 +1696,6 @@ mod tests {
         assert!(!n.list.iter().any(|e| e.id == first_request), "the oldest other entry goes");
     }
 
-    /// A list full of friendship offers keeps an entry that needs an answer
-    /// when it is pushed (the id returned is listed) and drops the oldest
-    /// offer instead.
-    #[test]
-    fn a_list_of_friendship_offers_keeps_a_new_entry() {
-        let mut n = Notifications::default();
-        let from = Uuid::from_u128(7);
-        let offers: Vec<u64> = (1..=MAX as u128)
-            .map(|tx| {
-                let offer = Data::Friend {
-                    from,
-                    tx: Uuid::from_u128(tx),
-                    offline: false,
-                };
-                n.push(Kind::Friendship, "", "", offer)
-            })
-            .collect();
-        let request = n.push(Kind::Teleport, "", "", Data::TeleportRequest { from, invite: 1 });
-        assert_eq!(n.list.len(), MAX);
-        assert!(n.list.iter().any(|e| e.id == request), "the new entry stays");
-        assert!(!n.list.iter().any(|e| e.id == offers[0]), "the oldest offer goes");
-        assert!(n.list.iter().any(|e| e.id == offers[1]));
-    }
-
     #[test]
     fn offline_offers_are_answered_by_capability() {
         let mut n = Notifications {

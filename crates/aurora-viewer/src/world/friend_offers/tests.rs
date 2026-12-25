@@ -228,7 +228,8 @@ fn a_kept_offer_from_a_friend_now_is_not_shown_again() {
     assert!(w.kept_friend_offers().is_empty());
 }
 
-/// Blocked since: not brought back, and nothing is sent.
+/// Blocked since: not brought back, and declined with its transaction, as a
+/// live offer from a blocked resident is.
 #[test]
 fn a_kept_offer_from_a_resident_muted_since_is_not_brought_back() {
     let mut w = world();
@@ -239,7 +240,24 @@ fn a_kept_offer_from_a_resident_muted_since_is_not_brought_back() {
     assert!(cards(&w).is_empty());
     assert!(w.notifications.list.is_empty());
     let out = w.take_social_commands();
-    assert!(!out.iter().any(|c| matches!(c, NetCommand::DeclineFriendship { .. })), "{out:?}");
+    assert!(
+        out.iter()
+            .any(|c| matches!(c, NetCommand::DeclineFriendship { transaction } if *transaction == Uuid::from_u128(0x10))),
+        "{out:?}"
+    );
+    assert!(w.kept_friend_offers().is_empty());
+}
+
+/// Blocked after their offer came, before the save: not kept for the next
+/// login, and it does not hold the exit.
+#[test]
+fn an_offer_from_a_resident_muted_after_it_is_not_kept() {
+    let mut w = world();
+    offer(&mut w, 0x10);
+    assert_eq!(w.waiting_friend_offers(), vec![JIN]);
+    w.block(JIN, "Jin Ichibara", MuteType::Agent).expect("blocked");
+    assert!(w.waiting_friend_offers().is_empty());
+    assert!(w.kept_friend_offers().is_empty());
 }
 
 /// The block list is asked for after the arrival: until it is there a

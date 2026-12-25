@@ -46,6 +46,7 @@ use super::{ChatKind, UiSound, World};
 use aurora_net::{InstantMessage, NetCommand};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -201,8 +202,12 @@ pub fn save(path: &Path, kept: Vec<Kept>) -> Arc<OnceLock<bool>> {
                 crate::atomic_file::write(&path, &bytes)
             })
         };
-        if let Err(e) = &result {
-            log::warn!("cannot keep the friendship offers still waiting: {e}");
+        // once, until a write succeeds again: the autosave tries again
+        static FAILING: AtomicBool = AtomicBool::new(false);
+        match &result {
+            Ok(()) => FAILING.store(false, Ordering::Relaxed),
+            Err(e) if !FAILING.swap(true, Ordering::Relaxed) => log::warn!("cannot keep the friendship offers still waiting: {e}"),
+            Err(_) => {}
         }
         let _ = done.set(result.is_ok());
     });
@@ -301,10 +306,7 @@ impl World {
         };
         // accepting any offer of a resident answers their newest, whose
         // transaction the server waits on; declining stays per offer
-        let v = match self.newest_friend_offer(v.from).filter(|_| accept) {
-            Some(newest) => newest,
-            None => v,
-        };
+        let v = self.newest_friend_offer(v.from).filter(|_| accept).unwrap_or(v);
         let InviteKind::Friendship { tx, offline, .. } = v.kind else {
             return Vec::new();
         };
@@ -374,9 +376,10 @@ impl World {
     }
 
     /// Each frame: the offers kept by the last session come back as an offer
-    /// does (entry, card), unless the resident offers again meanwhile, is a
-    /// friend by now (answered in another viewer) or is blocked since
-    /// (nothing is sent for those). They wait for the block list, asked for
+    /// does (entry, card), unless the resident offers again meanwhile or is a
+    /// friend by now (answered in another viewer). One from a resident
+    /// blocked since is declined, as a live one is (forceResponse
+    /// "OfferFriendship" 1, `World::im_blocked`). They wait for the block list, asked for
     /// only once the movement is complete (a list that never comes counts as
     /// loaded after its timeout).
     pub(super) fn bring_back_friend_offers(&mut self) {
@@ -385,7 +388,14 @@ impl World {
         }
         let me = self.agent_id;
         for k in std::mem::take(&mut self.friend_offers.carried) {
-            if self.newest_friend_offer(k.from).is_some() || self.social.is_friend(&k.from) || self.mutes.text_muted(&k.from, &k.name) {
+            if self.social.is_friend(&k.from) {
+                continue;
+            }
+            if self.mutes.text_muted(&k.from, &k.name) {
+                self.groups.out.push(NetCommand::DeclineFriendship { transaction: k.tx });
+                continue;
+            }
+            if self.newest_friend_offer(k.from).is_some() {
                 continue;
             }
             log::info!("friendship offer kept from the last session shown again");
@@ -424,7 +434,8 @@ impl World {
     /// The offers still waiting, to show again at the next login
     /// ([`file_name`]), with those of the last session not shown again yet
     /// (a loading cancelled before the world). One per resident: the newest,
-    /// whose transaction the server waits on.
+    /// whose transaction the server waits on. None from a resident blocked
+    /// since.
     pub fn kept_friend_offers(&self) -> Vec<Kept> {
         let waiting = self.pending_friend_offers().filter_map(|v| match &v.kind {
             InviteKind::Friendship { tx, stamp, .. } => Some(Kept {
@@ -440,8 +451,8 @@ impl World {
         });
         let mut newest: Vec<Kept> = Vec::new();
         for k in waiting.chain(self.friend_offers.carried.iter().cloned()) {
-            // a friend by now: nothing left to ask
-            if self.social.is_friend(&k.from) {
+            // a friend by now, or blocked: nothing left to ask
+            if self.social.is_friend(&k.from) || self.mutes.text_muted(&k.from, &k.name) {
                 continue;
             }
             match newest.iter_mut().find(|n| n.from == k.from) {
@@ -460,7 +471,11 @@ impl World {
         let mut residents = Vec::new();
         for v in self.pending_friend_offers() {
             // two offers from one resident name them once
-            if !self.social.is_friend(&v.from) && !residents.contains(&v.from) {
+            let InviteKind::Friendship { stamp, .. } = &v.kind else {
+                continue;
+            };
+            // a resident blocked since holds no exit
+            if !self.social.is_friend(&v.from) && !self.mutes.text_muted(&v.from, &stamp.name) && !residents.contains(&v.from) {
                 residents.push(v.from);
             }
         }
