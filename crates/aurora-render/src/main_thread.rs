@@ -1897,6 +1897,13 @@ impl Renderer {
         std::mem::take(&mut self.lost_textures)
     }
 
+    /// Whether the texels `create_texture` gave this slot may still be lost:
+    /// the frame that writes them is not answered yet, or its answer named
+    /// the slot and `take_lost_textures` was not asked since.
+    pub fn texture_pending(&self, slot: u32) -> bool {
+        self.textures.unanswered(slot) || self.lost_textures.contains(&slot)
+    }
+
     /// A lost slot of the renderer's own (`take_lost_textures`): white, the
     /// flat normal, the placeholders, the terrain ramp. They are written at
     /// start-up, before anything else is on the GPU, and sent again here.

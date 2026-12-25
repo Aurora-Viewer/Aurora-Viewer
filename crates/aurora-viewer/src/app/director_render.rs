@@ -45,23 +45,56 @@ struct CardTexture {
     size: (u32, u32),
     /// The height of the picture it was drawn for.
     height: u32,
+    texels: Texels,
+}
+
+/// Whether a card's texels are in its texture: the frame after the one that
+/// writes them knows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Texels {
+    /// On their way: there for the frame that draws the card first, unless
+    /// video memory refuses their staging.
+    Sent,
+    Written,
+    /// Refused: the slot shows the loading placeholder.
+    Lost,
 }
 
 impl Card {
     /// The texture it shows and the part of a frame of `frame` it covers
     /// (`director_titles::card_rect`): placed by the height that texture was
-    /// drawn for, not by the one asked since.
+    /// drawn for, not by the one asked since. Nothing while its texels are
+    /// lost.
     fn placed(&self, place: Place, picture: [f32; 4], frame: (f32, f32)) -> Option<(u32, [f32; 2], [f32; 2])> {
-        let CardTexture { slot, size, height } = self.texture?;
+        let CardTexture { slot, size, height, .. } = self.texture.filter(|t| t.texels != Texels::Lost)?;
         let (min, max) = director_titles::card_rect(place, size, height, picture, frame);
         Some((slot, min, max))
     }
 
-    /// Nothing more comes of its last drawing: its texture is made, or it
-    /// draws nothing. (Its texels refused later, `director_card_lost`: that
-    /// is not known yet.)
+    /// Nothing more comes of its last drawing: its texels are in its
+    /// texture, or it draws nothing.
     fn settled(&self) -> bool {
-        self.key.is_some() && self.drawing.is_none() && self.unplaced.is_none()
+        self.key.is_some() && self.drawing.is_none() && self.unplaced.is_none() && self.texture.is_none_or(|t| t.texels == Texels::Written)
+    }
+
+    /// The renderer's word on its texture: `pending` while its texels may
+    /// still be lost (`Renderer::texture_pending`).
+    fn answered(&mut self, pending: bool) {
+        if let Some(t) = &mut self.texture
+            && t.texels == Texels::Sent
+            && !pending
+        {
+            t.texels = Texels::Written;
+        }
+    }
+
+    /// The renderer could not write the texels of `slot`: not shown until it
+    /// is drawn again. `pending`: this card's are still on their way, those
+    /// lost were an earlier texture's of the same slot.
+    fn not_written(&mut self, slot: u32, pending: bool) {
+        if let Some(t) = self.texture.as_mut().filter(|t| t.slot == slot && !pending) {
+            t.texels = Texels::Lost;
+        }
     }
 }
 
@@ -611,6 +644,7 @@ impl App {
                         slot,
                         size: (w, h),
                         height: drawn_for,
+                        texels: Texels::Sent,
                     });
                     card.unplaced = None;
                 }
@@ -622,7 +656,13 @@ impl App {
             }
         }
         // (a texture made here has its texels before the next frame draws,
-        // unless video memory refuses their staging: `director_card_lost`)
+        // unless video memory refuses their staging: a render waits for the
+        // answer)
+        for card in &mut self.director.films.cards {
+            if let Some(slot) = card.texture.map(|t| t.slot) {
+                card.answered(renderer.texture_pending(slot));
+            }
+        }
         if self.director.films.cards.iter().all(Card::settled)
             && let Some(waited) = self.director.films.job.as_mut().and_then(RenderJob::titles_drawn)
         {
@@ -642,8 +682,20 @@ impl App {
         self.director.films.cards.clear();
     }
 
-    /// The renderer could not stage this slot's texels: the title card
-    /// holding it is drawn again (`director_cards`).
+    /// The slots whose texels the renderer could not stage, as soon as it
+    /// says so: a title card holding one is not shown, and a render that has
+    /// not begun waits, until it is drawn again (`director_card_lost`).
+    pub(super) fn director_cards_not_written(&mut self, lost: &[u32], renderer: &Renderer) {
+        for &slot in lost {
+            for card in &mut self.director.films.cards {
+                card.not_written(slot, renderer.texture_pending(slot));
+            }
+        }
+    }
+
+    /// The renderer could not stage this slot's texels, and the wait after
+    /// that is over: the title card holding it is drawn again
+    /// (`director_cards`).
     pub(super) fn director_card_lost(&mut self, slot: u32) -> bool {
         let Some(card) = self
             .director
@@ -802,6 +854,7 @@ mod tests {
                 slot: 7,
                 size: (885, 177),
                 height: 1771,
+                texels: Texels::Written,
             }),
             ..Default::default()
         };
@@ -836,6 +889,43 @@ mod tests {
         assert_eq!(blank.placed(Place::Centre, [0.0, 0.0, 16.0, 9.0], (16.0, 9.0)), None);
         // not looked at yet, or its texels lost: drawn first
         assert!(!Card::default().settled());
+    }
+
+    #[test]
+    fn a_title_is_there_for_a_render_once_its_texels_are_written() {
+        let card = |texels| Card {
+            key: Some(CardKey {
+                lines: vec!["Aurora".to_owned()],
+                size: 0.06f32.to_bits(),
+                place: Place::Centre,
+                height: 1440,
+            }),
+            texture: Some(CardTexture {
+                slot: 7,
+                size: (720, 144),
+                height: 1440,
+                texels,
+            }),
+            ..Default::default()
+        };
+        let shown = |card: &Card| card.placed(Place::Centre, [0.0, 0.0, 2560.0, 1440.0], (2560.0, 1440.0)).is_some();
+        // made this frame: the window shows it, a render waits for the
+        // answer of the frame that writes it
+        let mut sent = card(Texels::Sent);
+        sent.answered(true);
+        assert!(shown(&sent) && !sent.settled());
+        // an earlier texture of its slot was lost, or another's: not this one
+        sent.not_written(7, true);
+        sent.not_written(8, false);
+        assert!(shown(&sent) && !sent.settled());
+        sent.answered(false);
+        assert!(shown(&sent) && sent.settled());
+        // refused: neither shown, in the window nor a film, nor begun with
+        let mut refused = card(Texels::Sent);
+        refused.not_written(7, false);
+        assert!(!shown(&refused) && !refused.settled());
+        refused.answered(false);
+        assert!(!shown(&refused) && !refused.settled(), "until it is drawn again");
     }
 
     #[test]
