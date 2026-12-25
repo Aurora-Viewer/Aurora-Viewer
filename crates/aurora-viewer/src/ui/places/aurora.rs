@@ -483,9 +483,9 @@ impl PlacesUi {
         {
             self.aurora.selected = None;
         }
-        // a folder of the rail that went away
+        // a folder of the rail that went away (in the Trash it still exists)
         if let Source::Folder(f) = self.aurora.source
-            && !world.inventory.folders.contains_key(&f)
+            && !system_folder(&world.inventory, model::FOLDER_LANDMARKS).is_some_and(|root| actions::under(&world.inventory, f, root))
         {
             self.aurora.source = Source::All;
         }
