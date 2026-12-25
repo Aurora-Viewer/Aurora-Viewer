@@ -284,6 +284,20 @@ impl Gpu {
         deviation(&self.over_turns(casters, x))
     }
 
+    /// The mean light over the turns on the floor under `casters`, every 2 mm
+    /// along the line [`ALONG`], under a softbox of radius `radius`. The scene
+    /// and the line are turned by `angle` about the lamp's axis, which changes
+    /// what the texels and the samples meet, but not the light.
+    fn along(&self, radius: f32, casters: &[Vec3], angle: f32) -> Vec<f32> {
+        let turned = Quat::from_rotation_z(angle);
+        let casters: Vec<Vec3> = casters.iter().map(|c| turned * *c).collect();
+        let points: Vec<(Vec3, f32)> = ALONG
+            .flat_map(|i| (0..TURNS).map(move |turn| (turned * along(i), turn as f32 / TURNS as f32)))
+            .collect();
+        let lit = self.light_of(radius, &casters, Vec3::Z, &points);
+        lit.chunks(TURNS).map(|lit| lit.iter().sum::<f32>() / TURNS as f32).collect()
+    }
+
     /// The largest grain (the standard deviation over the turns) on the floor
     /// every centimetre from 60 cm before x = 0 to 60 cm past it, and where,
     /// under a softbox of radius `radius`. The casters, and the points with
@@ -329,6 +343,106 @@ impl Gpu {
             .collect();
         self.light(&casters, n, &points)
     }
+}
+
+/// Where the light is read under two casters: every 2 mm of x, in steps, from
+/// 40 cm before x = 0 to a metre past it.
+const ALONG: std::ops::RangeInclusive<i32> = -200..=500;
+
+fn along(step: i32) -> Vec3 {
+    Vec3::new(step as f32 * 0.002, 0.0, 0.0)
+}
+
+/// The share of the light's disc (radius `radius`, about the lamp, square to
+/// its axis) that the floor sees past the casters at `at`: the exact light,
+/// from 4096 rays spread evenly over the disc. The rays start 1 cm above the
+/// floor, where the filter lifts its points to.
+fn exact(radius: f32, casters: &[Vec3], at: Vec3) -> f32 {
+    const RAYS: usize = 4096;
+    let from = at + Vec3::Z * 0.01;
+    let free = (0..RAYS).filter(|&i| {
+        let (sin, cos) = (2.399_963_2 * i as f32).sin_cos();
+        let away = radius * ((i as f32 + 0.5) / RAYS as f32).sqrt();
+        let ray = Vec3::new(away * cos, away * sin, 3.0) - from;
+        !casters.chunks(3).any(|t| crosses(from, ray, [t[0], t[1], t[2]]))
+    });
+    free.count() as f32 / RAYS as f32
+}
+
+/// Whether the way from `from` to `from + ray` crosses the triangle `t`
+/// (Möller and Trumbore, "Fast, Minimum Storage Ray/Triangle Intersection",
+/// 1997).
+fn crosses(from: Vec3, ray: Vec3, t: [Vec3; 3]) -> bool {
+    let (a, b) = (t[1] - t[0], t[2] - t[0]);
+    let p = ray.cross(b);
+    let det = a.dot(p);
+    if det.abs() < 1e-9 {
+        return false;
+    }
+    let s = (from - t[0]) / det;
+    let u = s.dot(p);
+    let q = s.cross(a);
+    let v = ray.dot(q);
+    let far = b.dot(q);
+    u >= 0.0 && v >= 0.0 && u + v <= 1.0 && far > 0.0 && far < 1.0
+}
+
+/// Two casters of different heights under a softbox.
+struct TwoCasters {
+    name: String,
+    radius: f32,
+    casters: Vec<Vec3>,
+    /// Up to where the near one, if it touches, is over the floor (x).
+    touched: Option<f32>,
+    /// The exact light along the line ([`ALONG`]).
+    exact: Vec<f32>,
+}
+
+/// The line between two texels of the map nearest to `x`, `h` metres up. An
+/// edge laid on it is drawn where it is. Elsewhere the map holds it up to
+/// half a texel off (1.5 mm), a good part of the penumbra of a caster that
+/// touches: the exact light would then not be that of the map.
+fn on_texel(x: f32, h: f32) -> f32 {
+    let texel = 2.0 * (3.0 - h) / SIDE as f32;
+    (x / texel).round() * texel
+}
+
+/// Two casters whose penumbras overlap a little, meet, or nearly meet, under
+/// softboxes of 1 m and 2 m: side by side, and the far one over the near one,
+/// which goes on past its edge. (Where the far one hides the near one's edge
+/// too, the map is that of the far one alone: no filter can tell.)
+fn two_casters() -> Vec<TwoCasters> {
+    use rayon::prelude::*;
+    let mut scenes = Vec::new();
+    for radius in [0.5, 1.0_f32] {
+        for (near, far) in [(0.05, 1.0), (0.2, 1.0), (0.2, 1.5), (0.5, 2.0_f32)] {
+            for share in [0.7, 1.0, 1.3_f32] {
+                // the far one's edge, over the floor, where its penumbra just
+                // reaches x = 0
+                let edge = share * radius * far / 3.0;
+                let mut beside = plate(near);
+                beside.extend(quad(Vec3::new(on_texel(edge, far), -10.0, far), Vec3::X * 9.0, Vec3::Y * 20.0));
+                let mut over = strip(near, -10.0, on_texel(edge, near));
+                over.extend(quad(Vec3::new(-10.0, -10.0, far), Vec3::X * 10.0, Vec3::Y * 20.0));
+                for (how, casters, until) in [("beside", beside, 0.0), ("over", over, edge)] {
+                    scenes.push(TwoCasters {
+                        name: format!("radius {radius}, {near} m up, one {far} m up {how} it, edges {edge} m apart"),
+                        radius,
+                        casters,
+                        touched: (near < 0.1).then_some(until),
+                        exact: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+    scenes.par_iter_mut().for_each(|scene| {
+        scene.exact = ALONG
+            .into_par_iter()
+            .map(|i| exact(scene.radius, &scene.casters, along(i)))
+            .collect();
+    });
+    scenes
 }
 
 /// The standard deviation of `lit`.
@@ -524,6 +638,96 @@ fn a_softbox_shadow_has_little_grain_under_two_casters_gpu() {
                             "radius {radius}, {near} m and {far} m up, {gap}, turned {angle}: grain {grain} at {x}"
                         );
                     }
+                }
+            }
+        }
+    });
+}
+
+/// The exact light the two tests below measure against, first on a plate
+/// alone: its penumbra is worked out by hand (a chord of the light's disc).
+#[test]
+fn the_exact_light_of_a_plate_is_a_part_of_the_disc() {
+    for (x, expected) in [(-0.35, 0.0), (0.0, 0.5), (0.125, 0.80), (-0.125, 0.20), (0.35, 1.0)] {
+        let lit = exact(LIGHT, &plate(1.0), Vec3::new(x, 0.0, 0.0));
+        assert!((lit - expected).abs() < 0.01, "at {x}: {lit}, not {expected}");
+    }
+}
+
+/// Where a second caster comes within the light's reach, the light must not
+/// jump: from one point to the next, 2 mm on, it changes as the exact light
+/// does.
+#[test]
+fn a_softbox_shadow_has_no_step_where_a_second_caster_comes_in_gpu() {
+    on_gpu(|gpu| {
+        let mut worst = (0.0f32, String::new());
+        for scene in two_casters() {
+            for angle in [0.0, 2.5] {
+                let lit = gpu.along(scene.radius, &scene.casters, angle);
+                for (i, (lit, exact)) in ALONG.zip(lit.windows(2).zip(scene.exact.windows(2))) {
+                    let step = (lit[1] - lit[0]).abs() - (exact[1] - exact[0]).abs();
+                    if step > worst.0 {
+                        let x = along(i).x;
+                        worst = (step, format!("{}, turned {angle}, at {x}: {lit:?}, exactly {exact:?}", scene.name));
+                    }
+                }
+            }
+        }
+        assert!(worst.0 < 0.04, "a step of {}: {}", worst.0, worst.1);
+    });
+}
+
+/// Under two casters the light is near the exact one, and none leaks under a
+/// caster that touches beside the edge of a far one.
+#[test]
+fn a_softbox_shadow_stays_near_the_real_one_under_two_casters_gpu() {
+    on_gpu(|gpu| {
+        let (mut worst, mut leak, mut sum, mut count) = ((0.0f32, String::new()), (0.0f32, String::new()), 0.0f32, 0);
+        for scene in two_casters() {
+            for angle in [0.0, 2.5] {
+                let lit = gpu.along(scene.radius, &scene.casters, angle);
+                for (i, (lit, exact)) in ALONG.zip(lit.iter().zip(&scene.exact)) {
+                    let (x, error) = (along(i).x, (lit - exact).abs());
+                    sum += error;
+                    count += 1;
+                    let at = || format!("{}, turned {angle}, at {x}: {lit}, exactly {exact}", scene.name);
+                    if error > worst.0 {
+                        worst = (error, at());
+                    }
+                    if scene.touched.is_some_and(|until| x < until) && lit - exact > leak.0 {
+                        leak = (lit - exact, at());
+                    }
+                }
+            }
+        }
+        let mean = sum / count as f32;
+        assert!(worst.0 < 0.05, "an error of {}: {}", worst.0, worst.1);
+        assert!(mean < 0.003, "a mean error of {mean}");
+        assert!(leak.0 < 0.03, "a leak of {}: {}", leak.0, leak.1);
+    });
+}
+
+/// A low caster beside the point and out of its reach, a fold of the surface
+/// itself, blocks nothing. So narrow that the search misses it, it is met by
+/// the first read of a few pixels alone, in reads spaced for a far caster: it
+/// must not dot the penumbra.
+#[test]
+fn a_low_caster_out_of_reach_leaves_no_dots_gpu() {
+    on_gpu(|gpu| {
+        for radius in [0.5, 1.0] {
+            for away in [0.03, 0.06, 0.12] {
+                // 2 cm wide, 3 cm up, beside the edge of a far one's shadow
+                let mut casters = strip(0.03, -away - 0.02, -away);
+                casters.extend(quad(Vec3::new(0.35, -10.0, 1.0), Vec3::X * 9.0, Vec3::Y * 20.0));
+                let points: Vec<(Vec3, f32)> = (0..=10)
+                    .flat_map(|x| (0..TURNS).map(move |i| (Vec3::new(x as f32 * 0.01, 0.0, 0.0), i as f32 / TURNS as f32)))
+                    .collect();
+                let lit = gpu.light_of(radius, &casters, Vec3::Z, &points);
+                for (at, lit) in points.chunks(TURNS).zip(lit.chunks(TURNS)) {
+                    let mean = lit.iter().sum::<f32>() / TURNS as f32;
+                    let dot = lit.iter().map(|l| (l - mean).abs()).fold(0.0, f32::max);
+                    let x = at[0].0.x;
+                    assert!(dot < 0.05, "radius {radius}, {away} m away, at {x}: a dot of {dot} in {mean}");
                 }
             }
         }
