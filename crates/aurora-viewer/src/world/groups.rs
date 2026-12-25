@@ -1087,10 +1087,14 @@ impl World {
             // A conference started by someone we blocked is left at once
             // (LLIMMgr::addMessage, "Leaving IM session from initiating muted
             // resident", then LLViewerChatterBoxInvitation returns before it
-            // accepts), or they would see us join it.
+            // accepts), or they would see us join it. Before our groups are
+            // known it may be a group's chat, which leaving would silence: it
+            // is only not opened.
             if !in_group && self.mutes.text_muted(&inv.from, &inv.from_name) && !crate::world::mutes::is_linden(&inv.from_name) {
-                log::info!("leaving the conference {session}: the resident who started it is blocked");
-                self.groups.im(inv.from, dialog::SESSION_LEAVE, session, String::new());
+                if self.groups.list_received {
+                    log::info!("leaving the conference {session}: the resident who started it is blocked");
+                    self.groups.im(inv.from, dialog::SESSION_LEAVE, session, String::new());
+                }
                 return;
             }
             // Communicate > Online status > Ad hoc conferences (FS:PP)
@@ -1582,6 +1586,10 @@ mod tests {
         w.mutes
             .on_server(aurora_net::MuteListSource::File(format!("1 {blocked} Jane Doe|0\n")), None);
         w.groups.out.clear();
+        // our groups not known yet: it may be one's chat
+        w.on_session_invite(invite(8, blocked, "Jane Doe"));
+        assert!(w.groups.out.is_empty() && !w.groups.sessions.contains_key(&Uuid::from_u128(8)));
+        w.groups.list_received = true;
         w.on_session_invite(invite(8, blocked, "Jane Doe"));
         assert!(!w.groups.sessions.contains_key(&Uuid::from_u128(8)));
         assert!(!w.social.ims.iter().any(|s| s.other == Uuid::from_u128(8)));
