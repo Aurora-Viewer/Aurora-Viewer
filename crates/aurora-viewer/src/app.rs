@@ -618,6 +618,14 @@ fn login_portrait_is_full(width: u32, height: u32, target_w: u32, target_h: u32)
     width >= target_w && height >= target_h
 }
 
+/// A write of the waiting friendship offers asked of the save thread.
+struct FriendOffersSave {
+    kept: Vec<crate::world::friend_offers::Kept>,
+    /// Set once written, `false` when it could not be.
+    written: Arc<std::sync::OnceLock<bool>>,
+    at: Instant,
+}
+
 pub struct App {
     settings: Settings,
     disk_cache: crate::cache::DiskCache,
@@ -1023,7 +1031,7 @@ pub struct App {
     /// The friendship offers last sent to their file in this session, with
     /// whether they were written, and when they were last compared: a crash
     /// keeps them too (`autosave_friend_offers`).
-    friend_offers_saved: Option<(Vec<crate::world::friend_offers::Kept>, Arc<std::sync::OnceLock<bool>>)>,
+    friend_offers_saved: Option<FriendOffersSave>,
     friend_offers_checked: Option<Instant>,
     /// The spinning cat behind the Konami code (`crate::oiia`).
     oiia: crate::oiia::Oiia,
@@ -5481,7 +5489,9 @@ impl App {
                 // the friendship offers still waiting at the last logout,
                 // shown again once in the world (world/friend_offers.rs)
                 // on the grid of the login (the demo's own name in the demo)
-                self.world.friend_offers.carried = if !self.demo || crate::demo::friend_prompt::mode().is_some() {
+                // (the demo reads it in `kept` mode only: not the leftovers of
+                // an earlier run into another scenario)
+                self.world.friend_offers.carried = if !self.demo || crate::demo::friend_prompt::mode().as_deref() == Some("kept") {
                     let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo);
                     crate::world::friend_offers::load(
                         &crate::settings::account_dir(&l.agent_id).join(crate::world::friend_offers::file_name(&grid)),
@@ -8820,6 +8830,8 @@ impl App {
                 self.exit_prompt.request();
                 exit = Some(held.action);
             }
+            // Escape or the backdrop: the exit is dropped, nothing else moves
+            Some(ui::friend_exit::Choice::Stay) => {}
             Some(ui::friend_exit::Choice::Answer) => {
                 // the world alone shows no bell nor conversation: the
                 // interface comes back first
@@ -9157,16 +9169,19 @@ impl App {
         }
         self.friend_offers_checked = Some(now);
         let kept = self.world.kept_friend_offers();
-        // the same list again only if its write failed
-        if self
-            .friend_offers_saved
-            .as_ref()
-            .is_some_and(|(saved, written)| *saved == kept && written.get() != Some(&false))
-        {
-            return;
+        // the same list again only if its write failed, and after a failure
+        // not before a while
+        if let Some(last) = &self.friend_offers_saved {
+            if last.written.get() == Some(&false) {
+                if now.duration_since(last.at) < Duration::from_secs(30) {
+                    return;
+                }
+            } else if last.kept == kept {
+                return;
+            }
         }
         let written = crate::world::friend_offers::save(&self.friend_offers_path(), kept.clone());
-        self.friend_offers_saved = Some((kept, written));
+        self.friend_offers_saved = Some(FriendOffersSave { kept, written, at: now });
     }
 
     /// Remember the normal (not maximized / minimized) window size and
@@ -17603,7 +17618,7 @@ impl App {
             && let Some((w, h, px)) = gfx.renderer.captured.take()
         {
             self.scene_capture_pending = false;
-            let wait = self.quit_at.is_some() || self.exit_prompt.open;
+            let wait = self.quit_at.is_some() || self.exit_asked();
             let pixels = std::sync::Arc::new(px);
             if let Some((account, region)) = self.scene_capture_place.take() {
                 self.login_form.places.capture(account, region, w, h, pixels.clone());
@@ -21738,12 +21753,13 @@ impl App {
         let beacon_hovered = !self.interface_under_cursor() && !ctx.egui_wants_pointer_input() && self.beacon_hover();
         self.beacon_hit = None;
         let mut t = Instant::now();
-        if self.exit_prompt.open {
+        if self.exit_asked() {
             ui.disable();
-            ctx.memory_mut(|m| m.set_modal_layer(egui::Modal::default_area(egui::Id::unique("viewer_exit")).layer()));
+            let dialog = if self.exit_prompt.open { "viewer_exit" } else { "friend_exit" };
+            ctx.memory_mut(|m| m.set_modal_layer(egui::Modal::default_area(egui::Id::unique(dialog)).layer()));
         }
         // the update card is interface too (Ctrl+Alt+F1)
-        a.update_quit = !self.exit_prompt.open
+        a.update_quit = !self.exit_asked()
             && !self.interface.ui_off
             && ui::update::show_real(
                 &ctx,
@@ -29593,7 +29609,7 @@ impl ApplicationHandler for App {
                 Ime::Commit(_) | Ime::Disabled => self.ime_preedit = false,
                 Ime::Enabled => {}
             }
-            if self.exit_prompt.open {
+            if self.exit_asked() {
                 return;
             }
         }

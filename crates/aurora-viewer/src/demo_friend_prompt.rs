@@ -15,8 +15,8 @@
 //! and `decline` Nova and Tess, who are elsewhere, ask after them. `sent`: we
 //! ask Orion instead, who accepts. `card`: the first is put off, then the
 //! conversation opens on its card. The offers still waiting at the end of the
-//! run are kept for the next one, which shows them again
-//! (`world/friend_offers.rs`); `kept` sends no new offer, to see only those.
+//! run are kept, and a `kept` run shows them again
+//! (`world/friend_offers.rs`), with no new offer, to see only those.
 
 use aurora_net::NetEvent;
 use uuid::Uuid;

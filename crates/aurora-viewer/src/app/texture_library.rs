@@ -882,7 +882,7 @@ impl App {
 
     pub(super) fn texture_library_drag_input(&mut self, ctx: &egui::Context, renderer: &mut Renderer) -> Option<Drop> {
         self.library_drag.highlighted.clear();
-        if !matches!(self.screen, Screen::World) || self.world.teleporting || self.exit_prompt.open {
+        if !matches!(self.screen, Screen::World) || self.world.teleporting || self.exit_asked() {
             return None;
         }
         let Some(drag) = ui::inventory::world_drag(ctx) else {

@@ -8817,7 +8817,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_NOTIF_WIDTH=<px>` | Aurora's notification center widened to that width for the run, nothing saved |
 | `AURORA_DEMO_DELIVERY=1\|several\|open\|history` | A Marketplace delivery arriving in Received items: its card under the bell, several at once, "Show in inventory", its history entry |
 | `AURORA_DEMO_PRESENCE=<place>` | Friends' online / offline toasts at one of their six places, waiting under the bell's cards and list |
-| `AURORA_DEMO_FRIEND_PROMPT=1\|plain\|look\|queue\|accept\|next\|later\|decline\|sent\|card\|kept` | Friendship offers in the middle of the view (#465), with others joining the line, without pictures, and each answer; those left waiting come back at the next run |
+| `AURORA_DEMO_FRIEND_PROMPT=1\|plain\|look\|queue\|accept\|next\|later\|decline\|sent\|card\|kept` | Friendship offers in the middle of the view (#465), with others joining the line, without pictures, and each answer; those left waiting come back in a `kept` run |
 | `AURORA_DEMO_GIFT=1\|several\|far\|plain\|plain-light\|accept\|later\|decline\|all\|look\|sent\|sent-again` | A resident's gift in the middle of the view, with others joining it, without a picture, and each answer |
 | `AURORA_DEMO_TELEPORT_OFFER=1\|plain\|wide\|near\|two\|look\|accept\|local\|fail\|cancel\|later\|decline\|request\|request-plain\|request-look\|request-invite\|request-decline` | A resident's teleport offer in the middle of the view, with a picture of the place, or their request to join us, and what follows each answer |
 | `AURORA_DEMO_REGION_MESSAGE=1` | Messages to the whole region in the middle of the screen (#1404), one waiting behind the other |
@@ -10420,10 +10420,10 @@ Viewer's upload window.
   leaves it still.
   The offers still waiting when the run ends are kept in the demo account's
   folder (`waiting_friend_offers-demo.json`; on a grid the file is
-  `waiting_friend_offers-<grid>.json`), and the next run with this variable
-  shows them again once in the world (entry, card in the middle, card in the
-  conversation); `kept` sends no new offer, to see only those. Without the
-  variable the demo neither reads nor writes that file. With
+  `waiting_friend_offers-<grid>.json`). Only a run in `kept` mode reads it
+  and shows them again once in the world (entry, card in the middle, card in
+  the conversation), with no new offer; the other modes start without them.
+  Without the variable the demo neither reads nor writes that file. With
   `AURORA_DEMO_EXIT=quit` as well, the quit at frame 800 is held by the
   dialog naming the offers still waiting (`quit-anyway`: the quit goes on,
   as "Quit anyway").
@@ -10755,7 +10755,7 @@ Viewer's upload window.
   `AURORA_DEMO_LOGIN=empty` for the login screen: Log out is
   disabled. The choices are simulated offline, with no login request.
   `quit-anyway` quits as "Quit anyway" does when friendship offers wait
-  (with `AURORA_DEMO_FRIEND_PROMPT`: the offers are kept for the next run).
+  (with `AURORA_DEMO_FRIEND_PROMPT`: the offers are kept for a `kept` run).
   `mouselook` enters mouselook at frame 600, then quits at 800, so that with
   `AURORA_DEMO_FRIEND_PROMPT=1` (or `kept`) the friendship offers' dialog
   opens in mouselook; `mouselook-answer` then answers it as "Answer now" at

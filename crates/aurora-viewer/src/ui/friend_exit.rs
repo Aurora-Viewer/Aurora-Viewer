@@ -4,7 +4,8 @@
 //! resident waits meanwhile. Before a quit, a logout or a restart goes
 //! ahead, this dialog names
 //! the residents waiting for an answer: "Answer now" stays in world with
-//! the notification centre open, "Quit anyway" / "Log out anyway" goes on
+//! the notification centre open (Escape or the backdrop just stays, the exit
+//! cancelled), "Quit anyway" / "Log out anyway" goes on
 //! with the same exit (its restart included). An unattended quit (away for
 //! too long) does not ask.
 
@@ -27,6 +28,8 @@ pub struct Held {
 pub enum Choice {
     /// Stay: the offers are answered first.
     Answer,
+    /// Escape or the backdrop: stay, the exit cancelled, nothing else.
+    Stay,
     /// Go on with the exit: the offers come back at the next login.
     Leave(Held),
 }
@@ -161,15 +164,18 @@ impl FriendExit {
             }
         });
         // the backdrop or Escape: stay, never the destructive answer
-        if choice.is_none() && (modal.should_close() || std::mem::take(&mut self.answer_next)) {
+        if choice.is_none() && std::mem::take(&mut self.answer_next) {
             choice = Some(Choice::Answer);
+        }
+        if choice.is_none() && modal.should_close() {
+            choice = Some(Choice::Stay);
         }
         match choice {
             Some(Choice::Leave(_)) => {
                 self.held = None;
                 self.pass = true;
             }
-            Some(Choice::Answer) => self.held = None,
+            Some(Choice::Answer | Choice::Stay) => self.held = None,
             None => {}
         }
         choice
@@ -294,6 +300,50 @@ mod tests {
             Some(Choice::Leave(QUIT))
         );
         assert!(!f.holds(Action::Quit, 1), "the exit goes on");
+    }
+
+    /// Escape and a click beside the dialog stay in world, the exit
+    /// cancelled: not "Answer now".
+    #[test]
+    fn escape_and_the_backdrop_only_stay() {
+        let names = vec!["Jin Ichibara".to_owned()];
+        let button = |pressed| egui::Event::PointerButton {
+            pos: egui::pos2(5.0, 5.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let ways = [
+            vec![vec![escape]],
+            vec![
+                vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0))],
+                vec![button(true)],
+                vec![button(false)],
+            ],
+        ];
+        for way in ways {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let mut f = FriendExit::default();
+            f.hold(QUIT);
+            for _ in 0..4 {
+                assert_eq!(frame(&ctx, &mut f, &names, vec![]).0, None);
+            }
+            let mut choice = None;
+            for events in way {
+                choice = choice.or(frame(&ctx, &mut f, &names, events).0);
+            }
+            assert_eq!(choice, Some(Choice::Stay));
+            assert!(!f.open());
+            assert!(f.holds(Action::Quit, 1), "staying lets nothing through");
+        }
     }
 
     /// Offers answered while the dialog is up: the exit goes on by itself.
