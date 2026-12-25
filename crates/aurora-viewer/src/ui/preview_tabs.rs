@@ -4,6 +4,9 @@
 //   newview/llinventoryfunctions.cpp, newview/llpreview.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -130,6 +133,10 @@ impl Hosts {
                 && let Some(id) = group.keys.first()
             {
                 group.selected = *id;
+                // the tab carrying the close on is another group's now, its
+                // save still under way perhaps: should it fail, only its new
+                // group hears of it, so the close stops here
+                group.closing = false;
             }
         }
         self.remove_groups(|group| group.keys.len() < 2 && taken.contains(&group.id));
@@ -589,6 +596,33 @@ mod tests {
         hosts.save_failed(keys[1]);
         assert!(hosts.view(keys[1]).unwrap().active());
         hosts.save_failed(Uuid::from_u128(9));
+    }
+    /// The tab whose save a close waits for, opened again in another group:
+    /// the group left keeps its other tabs.
+    #[test]
+    fn a_close_stops_when_the_tab_carrying_it_moves_to_another_group() {
+        let mut hosts = Hosts::default();
+        let keys = [1, 2, 3, 4].map(Uuid::from_u128);
+        hosts.group(KIND, keys[..3].to_vec());
+        hosts.update([1, 2, 3, 4].map(member));
+        let mut first = hosts.view(keys[0]).unwrap();
+        first.closing(&mut false);
+        hosts.report(&mut first);
+        // a tab waiting its turn leaves: the close goes on
+        hosts.group("other", vec![keys[1], keys[3]]);
+        assert!(hosts.view(keys[0]).unwrap().closing);
+        let mut hosts = Hosts::default();
+        hosts.group(KIND, keys[..3].to_vec());
+        hosts.update([1, 2, 3, 4].map(member));
+        let mut first = hosts.view(keys[0]).unwrap();
+        first.closing(&mut false);
+        hosts.report(&mut first);
+        hosts.group(KIND, vec![keys[0], keys[3]]);
+        hosts.save_failed(keys[0]);
+        for key in [keys[1], keys[2]] {
+            assert!(!hosts.view(key).unwrap().closing, "the tabs left stay open");
+        }
+        assert!(!hosts.view(keys[0]).unwrap().closing);
     }
     #[test]
     fn a_cancelled_close_or_failed_save_never_hides_another_tabs_question() {
