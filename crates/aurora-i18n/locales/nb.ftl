@@ -3646,16 +3646,7 @@ ui-options-toast-friends-seconds-hint = Hvor lenge popup-varslene som i Legacy V
 ui-options-toast-friends-seconds-aurora = For popup-varslene som i Legacy Viewer (Innstillinger › Aurora › Varsler): varslingssenteret i Aurora har sin egen tidsstyring
 ui-options-toast-gap = Avstand mellom popup-varsler
 ui-options-toast-gap-hint = Mellomrommet mellom to stablede popup-varsler og varslingskort
-ui-options-friend-request-prompt = Venneforespørsler midt på skjermen
-ui-options-friend-request-prompt-hint = Et stort kort med bildet av beboeren i stedet for et popup-varsel; Senere legger forespørselen under bjellen
-ui-friend-prompt-wants = vil bli venn med deg
-ui-friend-prompt-note = Dere kommer til å kunne se hverandres påloggingsstatus.
 ui-friend-prompt-later = Senere
-ui-friend-prompt-later-hint = Behold forespørselen under bjellen og svar på den senere
-ui-friend-prompt-more = { $count ->
-    [one] Én venneforespørsel til venter
-   *[other] { $count } venneforespørsler til venter
-    }
 ui-options-region-message-prompt = Regionmeldinger midt på skjermen
 ui-options-region-message-prompt-hint = Et kort du lukker med OK i stedet for et popup-varsel; meldingen skrives fortsatt i chat i nærheten
 ui-region-message-prompt-sent = sendte en melding til regionen
@@ -6399,7 +6390,6 @@ camera-preset-lens-tip = Brennvidde, blenderåpning og fokus, eksponering, tilt
 camera-preset-looks = Filtre
 camera-preset-looks-tip = Filtrene til fotoet og innstillingene deres
 camera-preset-light = Lys
-camera-preset-light-tip = Omgivelsene du valgte (himmel, vann, døgnsyklus, personlig belysning) og tiden på døgnet
 camera-preset-save = Lagre forhåndsvalget
 camera-preset-replace = Erstatt forhåndsvalget
 camera-preset-delete = Slett forhåndsvalget
@@ -8332,7 +8322,6 @@ photo-vf-help-adjust = Juster uten å se bort
 photo-vf-help-wheel = Hjul
 photo-vf-help-wheel-text = Kamerazoom, som utenfor søkeren (Ctrl eller Shift alene beholder kamerahøydene sine)
 photo-vf-help-alt-shift-wheel = Alt + Shift + hjul
-photo-vf-help-alt-shift-wheel-text = Blenderåpning (f/1,4 til f/22)
 photo-vf-help-alt-wheel = Alt + hjul
 photo-vf-help-alt-wheel-text = Den understrekede verdien i den nederste linjen (først brennvidden). Et klikk på en verdi understreker den, dra eller bruk hjulet over den for å endre den; avstanden bytter til manuell fokus
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + hjul

@@ -3676,17 +3676,7 @@ ui-options-toast-friends-seconds-hint = Por quanto tempo os avisos do Legacy Vie
 ui-options-toast-friends-seconds-aurora = Aplica-se aos avisos do Legacy Viewer (Preferências › Aurora › Notificações). A central de notificações do Aurora usa seu próprio tempo.
 ui-options-toast-gap = Espaço entre avisos
 ui-options-toast-gap-hint = Espaço entre dois avisos ou cartões de notificação empilhados.
-ui-options-friend-request-prompt = Ofertas de amizade no meio da tela
-ui-options-friend-request-prompt-hint = Cartão grande com foto do residente em vez de um aviso; Mais tarde deixa a oferta sob o sino
-ui-friend-prompt-wants = quer ser seu amigo
-ui-friend-prompt-note = Vocês poderão ver o status online um do outro.
 ui-friend-prompt-later = Mais tarde
-ui-friend-prompt-later-hint = Mantenha a oferta sob o sino e responda mais tarde
-ui-friend-prompt-more =
-    { $count ->
-        [one] Mais uma oferta de amizade está esperando
-       *[other] Mais { $count } ofertas de amizade estão esperando
-    }
 ui-options-region-message-prompt = Mensagens de região no meio da tela
 ui-options-region-message-prompt-hint = Um cartão que você fecha com OK em vez de uma notificação; a mensagem continua sendo escrita no chat local
 ui-region-message-prompt-sent = enviou uma mensagem para a região
@@ -6455,7 +6445,6 @@ camera-preset-lens-tip = Distância focal, abertura, foco, exposição e inclina
 camera-preset-looks = Filtros
 camera-preset-looks-tip = Os filtros da foto e suas configurações
 camera-preset-light = Luz
-camera-preset-light-tip = O ambiente que você escolheu (céu, água, ciclo diurno, iluminação pessoal) e a hora do dia
 camera-preset-save = Salvar a predefinição
 camera-preset-replace = Substituir a predefinição
 camera-preset-delete = Excluir a predefinição
@@ -8398,7 +8387,6 @@ photo-vf-help-adjust = Ajuste sem desviar o olhar
 photo-vf-help-wheel = Roda
 photo-vf-help-wheel-text = O zoom da câmera, como fora do visor (Ctrl ou Shift sozinhos mantêm a altura da câmera)
 photo-vf-help-alt-shift-wheel = Alt + Shift + roda
-photo-vf-help-alt-shift-wheel-text = Abertura (f/1.4 a f/22)
 photo-vf-help-alt-wheel = Alt + roda
 photo-vf-help-alt-wheel-text = O valor sublinhado da barra inferior (primeiro a distância focal). Um clique em um valor o sublinha, um arrasto ou a roda sobre ele o gira; a distância muda para foco manual
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + roda

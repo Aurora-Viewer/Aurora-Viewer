@@ -640,6 +640,12 @@ pub struct CameraShot {
     pub looks: Option<super::presets::Looks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<super::presets::Light>,
+    /// The photo mode's studio lights, kept with the light, their positions
+    /// in the frame of what holds the camera (`presets::LightFrame`). None:
+    /// saved without the light, or with no studio light: applied, it leaves
+    /// those there are alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<Vec<crate::snapshot::placed_lights::PlacedLight>>,
 }
 
 fn avatar_anchor() -> Option<super::presets::Anchor> {
@@ -658,12 +664,13 @@ impl CameraShot {
             lens: None,
             looks: None,
             light: None,
+            placed: None,
         }
     }
 
     /// The preset keeps something to apply.
     pub fn has_any(&self) -> bool {
-        self.anchor.is_some() || self.lens.is_some() || self.looks.is_some() || self.light.is_some()
+        self.anchor.is_some() || self.lens.is_some() || self.looks.is_some() || self.light.is_some() || self.placed.is_some()
     }
 }
 

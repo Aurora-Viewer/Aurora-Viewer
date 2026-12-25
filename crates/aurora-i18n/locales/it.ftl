@@ -3645,16 +3645,7 @@ ui-options-toast-friends-seconds-hint = Per quanto tempo le notifiche del Legacy
 ui-options-toast-friends-seconds-aurora = Per le notifiche del Legacy Viewer (Preferenze › Aurora › Notifiche): il centro notifiche di Aurora mantiene i suoi tempi
 ui-options-toast-gap = Spazio tra le notifiche
 ui-options-toast-gap-hint = Lo spazio tra le notifiche e le schede di notifica quando sono impilate.
-ui-options-friend-request-prompt = Offerte di amicizia al centro dello schermo
-ui-options-friend-request-prompt-hint = Una grande scheda con l'immagine del residente al posto di una notifica; Più tardi lascia l'offerta sotto la campanella
-ui-friend-prompt-wants = vuole stringere amicizia
-ui-friend-prompt-note = Ciascuno potrà vedere lo stato online dell'altro.
 ui-friend-prompt-later = Più tardi
-ui-friend-prompt-later-hint = Tenere l'offerta sotto la campanella e rispondere più tardi
-ui-friend-prompt-more = { $count ->
-    [one] C'è un'altra offerta di amicizia in attesa
-   *[other] Ci sono altre { $count } offerte di amicizia in attesa
-    }
 ui-options-region-message-prompt = Messaggi della regione al centro dello schermo
 ui-options-region-message-prompt-hint = Una scheda da chiudere con OK al posto di una notifica; il messaggio viene comunque scritto nella chat locale
 ui-region-message-prompt-sent = ha inviato un messaggio alla regione
@@ -6398,7 +6389,6 @@ camera-preset-lens-tip = Lunghezza focale, apertura e fuoco, esposizione, inclin
 camera-preset-looks = Filtri
 camera-preset-looks-tip = I filtri della foto e le loro impostazioni
 camera-preset-light = Luce
-camera-preset-light-tip = L'ambiente scelto (cielo, acqua, ciclo giornata, illuminazione personale) e l'ora del giorno
 camera-preset-save = Salva il preset
 camera-preset-replace = Sostituisci il preset
 camera-preset-delete = Elimina il preset
@@ -8331,7 +8321,6 @@ photo-vf-help-adjust = Regolare senza distogliere lo sguardo
 photo-vf-help-wheel = Rotellina
 photo-vf-help-wheel-text = Lo zoom della camera, come fuori dal mirino (Ctrl o Maiusc da soli mantengono le loro altezze della camera)
 photo-vf-help-alt-shift-wheel = Alt + Maiusc + rotellina
-photo-vf-help-alt-shift-wheel-text = Apertura (da f/1.4 a f/22)
 photo-vf-help-alt-wheel = Alt + rotellina
 photo-vf-help-alt-wheel-text = Il valore sottolineato della barra in basso (all'inizio la lunghezza focale). Un clic su un valore lo sottolinea, un trascinamento o la rotellina sopra di esso lo gira; la distanza passa alla messa a fuoco manuale
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + rotellina
