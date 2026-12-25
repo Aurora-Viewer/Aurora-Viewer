@@ -12895,7 +12895,9 @@ impl App {
             }
         }
         // (a teleport too, which moves nothing above)
-        self.director.follow_region(self.world.main_origin());
+        if self.director.follow_region(self.world.main_origin()) {
+            crate::ui::director_drag::end_drag(&self.egui_ctx);
+        }
         self.world.poll_inventory_cache();
         let receipts = std::mem::take(&mut self.world.received_items.receipts);
         let deliveries = self.inventory_ui.update_received(&mut self.world.inventory, receipts);

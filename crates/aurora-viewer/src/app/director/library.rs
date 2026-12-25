@@ -57,7 +57,7 @@ pub(in crate::app) struct DirectorLibrary {
     /// The saved tracks are to be read again (the folder changed).
     pub(in crate::app) stale: bool,
     listing: bool,
-    thumbs: Thumbs<egui::TextureHandle>,
+    pub(super) thumbs: Thumbs<egui::TextureHandle>,
     /// A thumbnail to ask of the renderer with the next frame.
     thumb_request: Option<u64>,
     pack: PackDownload,
@@ -84,6 +84,9 @@ impl DirectorLibrary {
     /// What is listed belongs to an account that leaves: read again for the
     /// next one. Its montage goes too, as its shots are saved tracks.
     pub(super) fn forget_lists(&mut self) {
+        // what a thread still reads of the account's files answers no one
+        (self.tx, self.rx) = std::sync::mpsc::channel();
+        self.listing = false;
         self.ui.infos.clear();
         self.ui.firsts.clear();
         self.ui.montages.clear();
@@ -94,6 +97,13 @@ impl DirectorLibrary {
         self.ui.deleting = None;
         self.ui.note = None;
         self.stale = true;
+    }
+
+    /// Answers as a thread started now would: true while someone listens.
+    #[cfg(test)]
+    pub(super) fn answers_to(&self) -> impl Fn() -> bool + use<> {
+        let tx = self.tx.clone();
+        move || tx.send(finished(Ok(String::new()), true)).is_ok()
     }
 }
 

@@ -155,11 +155,14 @@ impl DirectorState {
     /// are measured from. When it changed, by a border crossing, a teleport
     /// or another login, the track, its steps to undo and the montage move
     /// the other way: the path stays where it was laid in the world, and
-    /// that is the place a save writes (`Track::to_file`).
-    pub(super) fn follow_region(&mut self, origin: Option<(u32, u32)>) {
-        let Some(new) = origin else { return };
+    /// that is the place a save writes (`Track::to_file`). A drag of the
+    /// keyframes ends there (true: `ui::director_drag::end_drag`), as it
+    /// started from the places before.
+    #[must_use]
+    pub(super) fn follow_region(&mut self, origin: Option<(u32, u32)>) -> bool {
+        let Some(new) = origin else { return false };
         let Some(old) = self.origin.replace(new).filter(|old| *old != new) else {
-            return;
+            return false;
         };
         let delta = Vec3::new(
             (f64::from(old.0) - f64::from(new.0)) as f32,
@@ -174,8 +177,11 @@ impl DirectorState {
         for point in self.aim.iter_mut().chain(self.aims.values_mut()) {
             *point += delta;
         }
+        self.gizmo.cancel();
+        self.library.thumbs.shift(delta);
         // the first views it lists are places too
         self.library.stale = true;
+        true
     }
 
     /// A logout: the saved tracks and montages listed are the account's
@@ -1345,7 +1351,7 @@ mod tests {
         let key = |x: f32| Pose::from_view(Vec3::new(x, 0.0, 20.0), Vec3::X, Vec3::Z, 1.0);
         let (here, there) = ((256_000, 256_000), (258_048, 255_744));
         let mut state = DirectorState::default();
-        state.follow_region(Some(here));
+        assert!(!state.follow_region(Some(here)));
         for x in [0.0, 10.0] {
             state.history.observe(&state.d, true);
             state.d.add_key(key(x));
@@ -1353,8 +1359,8 @@ mod tests {
         state.history.observe(&state.d, true);
         let saved = state.d.track.to_file(here);
         // no region between two sessions moves nothing
-        state.follow_region(None);
-        state.follow_region(Some(there));
+        assert!(!state.follow_region(None));
+        assert!(state.follow_region(Some(there)));
         assert_eq!(state.d.track.keys()[1].pose.position, Vec3::new(-2038.0, 256.0, 20.0));
         assert_eq!(state.d.track.to_file(there), saved, "saved from there, the path is still here");
         // the move is no step of its own, and the step before it is moved too
@@ -1363,7 +1369,7 @@ mod tests {
         assert_eq!(state.d.track.len(), 1);
         assert_eq!(state.d.track.keys()[0].pose.position, Vec3::new(-2048.0, 256.0, 20.0));
         assert!(state.history.redo(&mut state.d));
-        state.follow_region(Some(here));
+        assert!(state.follow_region(Some(here)));
         assert_eq!(state.d.track.to_file(here), saved);
     }
 
@@ -1382,10 +1388,10 @@ mod tests {
             track
         };
         let mut state = DirectorState::default();
-        state.follow_region(Some((256_000, 256_000)));
+        let _ = state.follow_region(Some((256_000, 256_000)));
         state.d.track = track(100.0);
         state.library.player = MontagePlayer::start(&mut state.d, vec![("A".into(), track(0.0)), ("B".into(), track(20.0))]);
-        state.follow_region(Some((256_256, 256_000)));
+        let _ = state.follow_region(Some((256_256, 256_000)));
         assert_eq!(state.d.track, track(-256.0));
         let player = state.library.player.take().expect("a montage");
         player.finish(&mut state.d);
@@ -1403,7 +1409,10 @@ mod tests {
         state
             .d
             .add_key(crate::camera::track::Pose::from_view(Vec3::ZERO, Vec3::X, Vec3::Z, 1.0));
+        let answers = state.library.answers_to();
+        assert!(answers());
         state.session_ended();
+        assert!(!answers(), "a file read for the account that left answers no one");
         assert!(state.tracks.is_none() && state.library.ui.montages.is_empty());
         assert!(state.library.stale, "listed again for the next account");
         assert_eq!(state.d.track.len(), 1);

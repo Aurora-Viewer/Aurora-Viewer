@@ -93,6 +93,25 @@ impl<T> Default for Thumbs<T> {
 }
 
 impl<T: Clone> Thumbs<T> {
+    /// The places are measured from another corner (`Track::shift`): each
+    /// picture goes with its view.
+    pub fn shift(&mut self, delta: glam::Vec3) {
+        let by = [delta.x, delta.y, delta.z].map(|d| (f64::from(d) * 1e3).round() as i64);
+        let moved = |mut key: PoseKey| {
+            for (at, by) in key.0.iter_mut().zip(by) {
+                *at = at.saturating_add(by);
+            }
+            key
+        };
+        self.pictures = self.pictures.drain().map(|(key, picture)| (moved(key), picture)).collect();
+        for key in self.order.iter_mut().chain(self.pending.values_mut()) {
+            *key = moved(*key);
+        }
+        if let Some(refresh) = &mut self.refresh {
+            refresh.pose.position += delta;
+        }
+    }
+
     /// A picture of the live view is wanted for the keyframe of `pose`: the
     /// tag to ask the renderer for.
     pub fn request(&mut self, pose: &Pose) -> u64 {
@@ -323,5 +342,20 @@ mod tests {
             assert_eq!(thumbs.refresh_due(&target), None);
         }
         assert_eq!(thumbs.refresh_due(&far), None, "given up");
+    }
+
+    #[test]
+    fn a_picture_goes_with_its_view_when_the_corner_changes() {
+        let at = |x: f32| Pose::from_view(Vec3::new(x, 12.345, 20.0), Vec3::X, Vec3::Z, 1.0);
+        let mut thumbs: Thumbs<u32> = Thumbs::default();
+        let first = thumbs.request(&at(10.5));
+        thumbs.arrived(first, 1);
+        let second = thumbs.request(&at(20.25));
+        thumbs.shift(Vec3::new(-256.0, 0.0, 0.0));
+        assert_eq!(thumbs.slot(&at(-245.5)), Slot::Picture(1));
+        assert_eq!(thumbs.slot(&at(10.5)), Slot::Missing);
+        // one still on its way too
+        assert!(thumbs.arrived(second, 2));
+        assert_eq!(thumbs.slot(&at(-235.75)), Slot::Picture(2));
     }
 }
