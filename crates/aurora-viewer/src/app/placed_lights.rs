@@ -157,19 +157,40 @@ impl App {
     }
 
     /// `AURORA_DEMO_PLACED_LIGHTS=bulb|spot|angled|four[:panel]`, with the
-    /// viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`): at frame 640, a
+    /// viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`): at frame 605, a
     /// front light on our avatar, or a set of four; `panel` opens their page
-    /// of the light panel.
+    /// of the light panel. With `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or
+    /// `save-object`), the presets saved at 610 keep them, they are taken
+    /// away at 650 and the preset applied at 660 brings them back: the log
+    /// gives where they are at 605 and 700.
     fn placed_demo(&mut self) {
-        if !self.demo || self.frame_count != 640 || !self.viewfinder_on() {
+        if !self.demo || !matches!(self.frame_count, 605 | 650 | 700) || !self.viewfinder_on() {
             return;
         }
         let Ok(asked) = std::env::var("AURORA_DEMO_PLACED_LIGHTS") else {
             return;
         };
+        match self.frame_count {
+            650 if std::env::var_os("AURORA_DEMO_CAMERA_PRESETS").is_some() => self.placed_reset(),
+            605 => self.placed_demo_add(&asked),
+            _ => {}
+        }
+        let places: Vec<_> = self
+            .snapshots
+            .ui
+            .placed
+            .lights
+            .iter()
+            .map(|l| (l.slot, l.position, l.target))
+            .collect();
+        log::info!("studio lights demo: frame {}, {places:.2?}", self.frame_count);
+    }
+
+    /// The lights `asked` for, added (`placed_demo`).
+    fn placed_demo_add(&mut self, asked: &str) {
         let (scenario, panel) = match asked.split_once(':') {
             Some((scenario, word)) => (scenario, word == "panel"),
-            None => (asked.as_str(), false),
+            None => (asked, false),
         };
         let front = PlacedLight {
             brightness: 0.8,

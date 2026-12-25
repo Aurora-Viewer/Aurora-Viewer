@@ -1079,7 +1079,7 @@ the zone kept sharp on the scale and the beep's moment; the hunt is
 between frames 702 and 722. The other scenarios below keep the photo
 panel for the run.
 `AURORA_DEMO_PLACED_LIGHTS`, with one of the `viewfinder` scenarios: at
-frame 640, studio lights around our avatar's head: `bulb` a front light on the
+frame 605, studio lights around our avatar's head: `bulb` a front light on the
 camera's right, `spot` a round beam from higher up (its shadow behind the
 avatar, also with the projectors' shadows off in Preferences), `angled` the same
 spot pointed 20° down and 25° to its right of the head, `four` a spot, a
@@ -1088,7 +1088,10 @@ lights demo: <n> placed, <n> spots` and `projector shadow maps active: <n>`.
 With `AURORA_DEMO_SUN` behind the avatar, the front lit against the sun is what
 they are for. `:panel` opens their page of the light panel, with the bulbs and the move
 handles over the scene; add `shoot` to the viewfinder's words: the saved photo
-has the lights and neither the bulbs nor the handles.
+has the lights and neither the bulbs nor the handles. With
+`AURORA_DEMO_CAMERA_PRESETS=save-apply` (a place) or `save-object`, the presets
+keep the lights: taken away at frame 650, they come back with the preset, and
+the `studio lights demo: frame` lines of 605 and 700 give the same places.
 `open` shows the photo window at frame 600;
 `full` the full-frame view, `full-4x5` (or `full-16x9`, `full-9x16`…) with
 those proportions, to see the mask and the guide; `save:<W>x<H>[:png|jpg|bmp][:<folder>]`
