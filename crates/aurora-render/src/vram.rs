@@ -79,6 +79,9 @@ pub struct VideoMemory {
     /// The integrated GPU's host-visible system-heap budget, if separate
     /// from its device-local heap. Zero for discrete GPUs.
     pub shared_budget: u64,
+    /// Of `usage`, what goes back in a moment: the meshes that were there twice
+    /// when the driver was asked (geometry_memory.rs).
+    pub passing: u64,
 }
 
 /// The memories of an integrated GPU apart, as the driver gave them at
@@ -390,6 +393,8 @@ struct Sample {
     /// wgpu's bytes allocated as that query ran ([`baseline`]), for frame
     /// generation's gate; None where not read (builds without DLSS)
     allocated: Option<u64>,
+    /// as [`VideoMemory::passing`]
+    passing: u64,
 }
 
 /// wgpu's bytes allocated as a driver query ran, from those read just
@@ -407,11 +412,12 @@ fn baseline(before: Option<u64>, after: Option<u64>) -> Option<u64> {
 
 /// The bytes of textures and buffers the process holds now: wgpu's
 /// counters (a few atomics, no lock; every buffer counts, those in system
-/// memory too, a few hundred MB at most) and the texture pages in memory
-/// of their own, which are not in them.
+/// memory too, a few hundred MB at most), and the texture pages in memory
+/// of their own and the blocks of the geometry, which are not in them.
 pub fn allocated(device: &wgpu::Device) -> u64 {
     let live = device.get_internal_counters().hal;
-    (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + crate::dedicated::bytes()
+    let ours = crate::dedicated::bytes() + crate::geometry_memory::bytes();
+    (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + ours
 }
 
 /// The driver can block even a physical-device memory query (#1992: the
@@ -519,7 +525,10 @@ impl BudgetSampler {
                     c.phase = Phase::Querying;
                 }
                 let began = std::time::Instant::now();
+                let passing = crate::geometry_memory::passing();
                 let reading = query();
+                // (the lesser, as for `baseline`: the usage has it for sure)
+                let passing = passing.min(crate::geometry_memory::passing());
                 {
                     let mut c = lock.lock();
                     if c.phase == Phase::Abandoned {
@@ -557,6 +566,7 @@ impl BudgetSampler {
                         reading,
                         began,
                         allocated,
+                        passing,
                     });
                     if logged.is_none_or(|last| budget.abs_diff(last) >= BUDGET_LOG_STEP) {
                         logged = Some(budget);
@@ -599,14 +609,11 @@ impl BudgetSampler {
 
     #[cfg(test)]
     fn read(&self) -> Option<(u64, u64, u64)> {
-        self.read_began()
-            .map(|(budget, usage, shared_budget, _, _)| (budget, usage, shared_budget))
+        self.sample().map(|s| (s.budget, s.usage, s.shared_budget))
     }
 
-    fn read_began(&self) -> Option<(u64, u64, u64, std::time::Instant, Option<u64>)> {
-        self.latest
-            .lock()
-            .map(|s| (s.budget, s.usage, s.shared_budget, s.began, s.allocated))
+    fn sample(&self) -> Option<Sample> {
+        *self.latest.lock()
     }
 
     fn headroom(&self) -> Option<i64> {
@@ -720,12 +727,13 @@ impl VideoMemoryProbe {
     /// quarter second. A blocked query keeps the previous conservative
     /// budget; None until the first reading or when none is available.
     pub fn read(&self, device: &wgpu::Device) -> Option<VideoMemory> {
-        let (budget, usage, shared_budget, _, _) = self.sampler.read_began()?;
+        let sample = self.sampler.sample()?;
         Some(VideoMemory {
-            budget: forced_budget().unwrap_or(budget),
-            usage,
+            budget: forced_budget().unwrap_or(sample.budget),
+            usage: sample.usage,
             allocated: allocated(device),
-            shared_budget,
+            shared_budget: sample.shared_budget,
+            passing: sample.passing,
         })
     }
 
@@ -733,8 +741,9 @@ impl VideoMemoryProbe {
     /// budget (`gate_budget`), and when its driver query began. No driver
     /// call.
     pub fn free(&self) -> Option<(i64, std::time::Instant)> {
-        let (budget, usage, _, began, _) = self.sampler.read_began()?;
-        Some((gate_budget(forced_budget(), budget) as i64 - usage as i64, began))
+        let sample = self.sampler.sample()?;
+        let budget = gate_budget(forced_budget(), sample.budget);
+        Some((budget as i64 - sample.usage as i64, sample.began))
     }
 
     /// Frame generation's gate's reading (dlss.rs `fg_memory`): the budget
@@ -742,8 +751,9 @@ impl VideoMemoryProbe {
     /// began and wgpu's bytes allocated as it ran (None without them: a
     /// build without DLSS). No driver call.
     pub fn fg_reading(&self) -> Option<(u64, u64, std::time::Instant, u64)> {
-        let (budget, usage, _, began, then) = self.sampler.read_began()?;
-        Some((gate_budget(forced_budget(), budget), usage, began, then?))
+        let sample = self.sampler.sample()?;
+        let budget = gate_budget(forced_budget(), sample.budget);
+        Some((budget, sample.usage, sample.began, sample.allocated?))
     }
 
     /// The tightest headroom of the last [`BUDGET_WINDOW`], in bytes: the
@@ -1056,12 +1066,12 @@ mod tests {
             Duration::from_secs(60),
         );
         let start = Instant::now();
-        while sampler.read_began().is_none() && start.elapsed() < Duration::from_secs(5) {
+        while sampler.sample().is_none() && start.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        let (budget, usage, _, began, allocated) = sampler.read_began().expect("a reading");
-        assert_eq!((budget, usage, allocated), (8_000 * MB, 1_000 * MB, Some(1_500 * MB)));
-        assert!(began >= before && began <= Instant::now());
+        let s = sampler.sample().expect("a reading");
+        assert_eq!((s.budget, s.usage, s.allocated), (8_000 * MB, 1_000 * MB, Some(1_500 * MB)));
+        assert!(s.began >= before && s.began <= Instant::now());
     }
 
     #[test]

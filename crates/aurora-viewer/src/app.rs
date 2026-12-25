@@ -239,6 +239,7 @@ mod busy_pause;
 mod gaming_mode;
 mod movelock;
 mod object_export;
+mod partial_blocks;
 mod particle_editor;
 mod portals;
 mod poser;
@@ -4110,6 +4111,11 @@ impl App {
         matches!(self.screen, Screen::World | Screen::Loading { .. })
     }
 
+    /// What the textures may take of this card (`Settings::texture_budget`).
+    fn texture_budget_bytes(&self, card: &aurora_render::GpuInfo) -> u64 {
+        self.settings.texture_budget(card.dedicated_mb, card.shared_mb, card.integrated) << 20
+    }
+
     /// The interface's windows are drawn at this frame of the world
     /// (`draw_ui`): not where it shows the world alone, with "UI off", the
     /// Director's playback or the full-frame photo view.
@@ -5154,6 +5160,13 @@ impl App {
             if self.appearance_ui.pending.is_some_and(|(id, _)| id == request) {
                 let sync = self.appearance_ui.pending.take().is_some_and(|(_, sync)| sync);
                 let actor = std::mem::take(&mut self.appearance_ui.pending_actor);
+                // every answer, an error's too: another change may have
+                // moved the Current Outfit under the outfit batch's wear (one
+                // that edits saved outfits only moves nothing)
+                if !std::mem::take(&mut self.appearance_ui.pending_keeps_worn) {
+                    self.outfit_batch_answered(request, result.is_ok());
+                    self.outfit_portrait_answered(request, result.is_ok());
+                }
                 match result {
                     Ok(contents) => {
                         self.world.inventory.apply(contents);
@@ -5815,7 +5828,9 @@ impl App {
             } => {
                 if self.world.sound_blocked(&object, &owner)
                     || self.world.sound_blacklisted(sound, object, owner)
-                    || (!parent.is_nil() && self.world.sound_blocked(&parent, &uuid::Uuid::nil()))
+                    // (with the owner: a resident as the parent is read
+                    // for their sounds part, as an emitter is)
+                    || (!parent.is_nil() && self.world.sound_blocked(&parent, &owner))
                 {
                     return;
                 }
@@ -13341,6 +13356,12 @@ impl App {
         // every frame, not in the social poll: a changed limit applies to
         // the next block at once
         self.world.mutes.set_limit(self.settings.mute_list_limit);
+        // the residents whose particles a local filter hides, for the
+        // world to list them with the block list
+        self.world.follow_local_blocks(&self.settings.particle_filters);
+        if self.demo {
+            self.demo_local_blocks();
+        }
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
@@ -13391,6 +13412,7 @@ impl App {
                     // Serialize COF writes with the same guard as interactive
                     // outfit changes, including inventory link replacement.
                     self.appearance_ui.pending = Some((*request, false));
+                    self.appearance_ui.pending_keeps_worn = false;
                 }
                 self.send(command);
             }
@@ -14933,14 +14955,13 @@ impl App {
                 self.scene.log_attachments_near(&self.world, 10.0, &gfx.renderer, &ids);
             }
             self.finish_describe(&gfx.renderer);
-            let texture_budget = self.settings.texture_budget(
-                gfx.renderer.info.dedicated_mb,
-                gfx.renderer.info.shared_mb,
-                gfx.renderer.info.integrated,
-            );
+            let texture_budget = self.texture_budget_bytes(&gfx.renderer.info);
             self.scene
-                .stream(&mut gfx.renderer, &self.net, &self.world, texture_budget * 1024 * 1024, frame_time);
+                .stream(&mut gfx.renderer, &self.net, &self.world, texture_budget, frame_time);
             texture_frame = Some(frame_time);
+        } else {
+            let texture_budget = self.texture_budget_bytes(&gfx.renderer.info);
+            self.scene.rest(&mut gfx.renderer, texture_budget);
         }
         self.perf.update_ms = t_up.elapsed().as_secs_f32() * 1000.0;
         self.frame_profile.lap(Lap::Stream);
@@ -19406,9 +19427,6 @@ impl App {
         let (scene, render, net) = (&self.scene, &self.last_render, &self.net);
         self.deep_profile.end_frame(frame, || {
             let tex = &scene.textures.stats;
-            let geometry_used = render.vertex_used
-                * (std::mem::size_of::<aurora_render::Vertex>() + std::mem::size_of::<aurora_render::SkinVertex>()) as u64
-                + render.index_used * 2;
             crate::deep_profile::PeriodSample {
                 avatars: scene.avatar_sample(),
                 added: self.world.objects.take_additions(),
@@ -19423,7 +19441,7 @@ impl App {
                     pages: render.texture_pages,
                     page_bytes: render.texture_page_bytes,
                     geometry_bytes: render.geometry_bytes,
-                    geometry_used,
+                    geometry_used: render.geometry_used,
                     texture_target: tex.target_bytes,
                     pressure: tex.pressure,
                 },
@@ -19662,6 +19680,9 @@ impl App {
             if self.world.mutes.is_muted_id(&to) {
                 let name = self.world.legacy_name(&to).unwrap_or_else(|| self.world.social.name_of(&to));
                 self.world.unblock(to, &name, 0);
+                // the blocks kept on this PC go too, as after any other
+                // Unblock: the notice says that they are unblocked
+                self.clear_local_blocks(to);
                 self.world.system_notice(
                     aurora_i18n::tr!("app-was-unblocked-because-you-sent-them-an-im", name = name.to_string()),
                     crate::world::notice_topics::Topic::People,
@@ -24275,7 +24296,11 @@ impl App {
                         ui::people::PeopleAction::ConversationLog => {
                             ui::widgets::toggle_floater(&ctx, ui::conversation_log::WINDOW, &mut self.panels.conversation_log)
                         }
-                        ui::people::PeopleAction::Unblock(id, name) => self.world.unblock(id, &name, 0),
+                        ui::people::PeopleAction::Unblock(id, name) => {
+                            self.world.unblock_row(id, &name);
+                            self.clear_local_blocks(id);
+                        }
+                        ui::people::PeopleAction::PartBlock { id, part, on } => self.set_partial_block(id, part, on),
                         ui::people::PeopleAction::BlockByName(name) => {
                             if let Err(e) = self.world.block(uuid::Uuid::nil(), &name, crate::world::mutes::MuteType::ByName) {
                                 self.world.system_message(e);
@@ -24400,7 +24425,7 @@ impl App {
                 let complexity = self.scene.avatar_complexity.get(&self.world.agent_id).copied().unwrap_or_default();
                 let mut open = self.panels.appearance;
                 self.appearance_ui.fill_previews = self.settings.appearance_fill_previews;
-                self.appearance_ui.showcase = !self.settings.classic_outfit_gallery;
+                self.appearance_ui.showcase = !ui::appearance::classic_gallery_override().unwrap_or(self.settings.classic_outfit_gallery);
                 self.appearance_ui.sort = self.settings.appearance_outfit_sort;
                 let appearance_actions = timed!(
                     "appearance::show",
@@ -28094,6 +28119,9 @@ impl ApplicationHandler for App {
                 if view == "take-off-folder" {
                     crate::world::appearance::seed_demo_take_off(&mut self.world.inventory, self.world.agent_id);
                 }
+                if view.starts_with("old-style") {
+                    crate::world::outfit_folders::seed_demo_old_style(&mut self.world.inventory, self.world.agent_id);
+                }
                 if matches!(view.as_str(), "gallery-fit" | "gallery-fill") {
                     ui::appearance::demo_previews(&self.egui_ctx, &mut self.world.inventory, &mut self.ui_images);
                     self.settings.appearance_fill_previews = view == "gallery-fill";
@@ -28130,6 +28158,7 @@ impl ApplicationHandler for App {
                         | "folders-many-outfits"
                         | "folders-deep-outfits"
                         | "wearables-outfits"
+                        | "old-style-outfits"
                         | "broken" => 1,
                         "worn" | "multi-worn" | "save" | "wearables" | "take-off-folder" => 2,
                         _ => 0,
