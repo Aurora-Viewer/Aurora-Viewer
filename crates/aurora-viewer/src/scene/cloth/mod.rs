@@ -21,6 +21,10 @@
 //!    or the outfit's body changes; the cloth keeps its old weights while
 //!    only the body changes.
 //!
+//! The meshes that swing are drawn from their level as uploaded, never from a
+//! version the viewer generated (`GeomKey::Mesh::alt`): the weights are those
+//! of the uploaded vertices (`Cloth::draws_uploaded`).
+//!
 //! At each frame the cloth is simulated in world space (sim.rs) from the
 //! skeleton as posed for the GPU, against the fitted volumes; each vertex's
 //! offset from its skinned place, taken back to the mesh's bind space, goes
@@ -489,8 +493,11 @@ pub struct Cloth {
     /// Slots given back, and when: the faces of an old level of detail, or of
     /// an object leaving, still read them for a moment (lod_fade.rs, rez.rs).
     retired: Vec<(Instant, std::ops::Range<u32>)>,
-    /// Objects a portal no longer cuts, whose records lost their cloth.
-    uncut: Vec<usize>,
+    /// Objects to record again at the next update: one a portal no longer
+    /// cuts (its records lost their cloth), one to draw from another variant.
+    again: Vec<usize>,
+    /// The objects drawn from their level as uploaded, because they swing.
+    uploaded: HashSet<usize>,
     /// Groups the budget holds rigid (`budget`; diagnostics).
     held: usize,
 }
@@ -515,7 +522,8 @@ impl Default for Cloth {
             last: None,
             logged: None,
             retired: Vec::new(),
-            uncut: Vec::new(),
+            again: Vec::new(),
+            uploaded: HashSet::new(),
             held: 0,
             tails: HashMap::new(),
             config: Config::default(),
@@ -535,14 +543,32 @@ impl Cloth {
         self.fits.clear();
         self.simulated.clear();
         self.retired.clear();
-        self.uncut.clear();
+        self.again.clear();
+        self.uploaded.clear();
         self.last = None;
     }
 
     /// A portal stopped cutting object `idx` (portals.rs).
     pub(super) fn portal_left(&mut self, idx: usize) {
         if self.worn.contains_key(&idx) {
-            self.uncut.push(idx);
+            self.again.push(idx);
+        }
+    }
+
+    /// Object `idx` swings: its mesh is to be drawn as uploaded.
+    pub(super) fn draws_uploaded(&self, idx: usize) -> bool {
+        self.uploaded.contains(&idx)
+    }
+
+    /// Object `idx` starts or stops being drawn as uploaded.
+    fn set_uploaded(&mut self, idx: usize, on: bool) {
+        let changed = if on {
+            self.uploaded.insert(idx)
+        } else {
+            self.uploaded.remove(&idx)
+        };
+        if changed {
+            self.again.push(idx);
         }
     }
 }
@@ -1016,7 +1042,7 @@ impl Scene {
         if mode == Mode::Off || (owner != world.agent_id && mode != Mode::All) {
             return None;
         }
-        let Some(GeomKey::Mesh { id, lod }) = geom else {
+        let Some(GeomKey::Mesh { id, lod, alt }) = geom else {
             return None;
         };
         let object = world.objects.get(idx)?;
@@ -1030,6 +1056,7 @@ impl Scene {
         self.cloth.outfit.insert(idx, (object.full_id, owner, key));
         if !self.cloth.simulated.contains(&owner) && owner != world.agent_id {
             self.release_cloth(idx);
+            self.cloth.set_uploaded(idx, false);
             return None;
         }
         // step 1
@@ -1057,8 +1084,10 @@ impl Scene {
         // what it is, and whether the preferences let it swing
         let Some(kind) = Kind::of(&rest).filter(|k| k.wanted(&self.cloth.config)) else {
             self.release_cloth(idx);
+            self.cloth.set_uploaded(idx, false);
             return None;
         };
+        self.cloth.set_uploaded(idx, true);
         // its palette slots: one vector per vertex, four per palette matrix,
         // in whole consecutive slots taken at the end (whatever its group)
         let keep = self
@@ -1105,6 +1134,10 @@ impl Scene {
         // simulated once its group is (update_cloth records it again then)
         let group = self.cloth.groups.get(&group_slot(owner, kind, idx))?;
         if !group.members.contains(&(idx, key)) {
+            return None;
+        }
+        // rigid until the uploaded vertices, those weighed, are drawn
+        if alt != self.meshes.variant_wanted(&id, lod, 0) {
             return None;
         }
         let worn = self.cloth.worn.get(&idx)?;
@@ -1285,7 +1318,7 @@ impl Scene {
             }
             drawn
         });
-        for idx in std::mem::take(&mut self.cloth.uncut) {
+        for idx in std::mem::take(&mut self.cloth.again) {
             self.cloth_rerecord(world, idx);
         }
         if std::mem::take(&mut self.cloth.config_changed) {
@@ -1310,6 +1343,7 @@ impl Scene {
             if self.cloth.config.mode == Mode::Off {
                 self.cloth.outfit.clear();
                 self.cloth.simulated.clear();
+                self.cloth.uploaded.clear();
             }
             for idx in all {
                 self.cloth_rerecord(world, idx);
@@ -1336,7 +1370,7 @@ impl Scene {
         // gone or changed: forgotten
         let gone = |idx: usize, id: Uuid, key: Key, gpu: &[super::ObjGpu]| {
             world.objects.get(idx).is_none_or(|o| {
-                o.full_id != id || !matches!(gpu.get(idx).and_then(|g| g.geom), Some(GeomKey::Mesh { id, lod }) if (id, lod) == key)
+                o.full_id != id || !matches!(gpu.get(idx).and_then(|g| g.geom), Some(GeomKey::Mesh { id, lod, .. }) if (id, lod) == key)
             })
         };
         let stale: Vec<usize> = self
@@ -1351,6 +1385,8 @@ impl Scene {
         }
         let gpu = &self.gpu;
         self.cloth.outfit.retain(|idx, (id, _, key)| !gone(*idx, *id, *key, gpu));
+        let outfit = &self.cloth.outfit;
+        self.cloth.uploaded.retain(|idx| outfit.contains_key(idx));
         self.update_cloth_avatars(world);
         self.update_cloth_fits(world);
 

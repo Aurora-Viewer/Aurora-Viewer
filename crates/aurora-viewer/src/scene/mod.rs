@@ -5180,7 +5180,10 @@ impl Scene {
             // (before its levels are built: their error is the avatar's)
             self.meshes.mark_worn(&id);
         }
-        let wanted = Self::mesh_variant(&self.meshes, self.lod_repair, lightened, key);
+        // (a cloth that swings: its level as uploaded, cloth/mod.rs)
+        let as_uploaded = self.cloth.draws_uploaded(idx);
+        let lightened = if as_uploaded { 0 } else { lightened };
+        let wanted = Self::mesh_variant(&self.meshes, self.lod_repair && !as_uploaded, lightened, key);
         // a plant the trees' detail stops (tree_detail.rs), or a large
         // surface the protection hides (surface_area.rs): its drawing goes,
         // as for a parcel that hides it, but it stays watched and synced so
@@ -5196,6 +5199,7 @@ impl Scene {
         let high = if !hud
             && self.lod_lighten
             && self.meshes.after_load
+            && !as_uploaded
             && let Some(k @ GeomKey::Mesh { lod: 3, alt: 0, .. }) = wanted
             && self.geoms.get(&k).is_none_or(|e| matches!(e.state, GeomState::Pending))
         {
