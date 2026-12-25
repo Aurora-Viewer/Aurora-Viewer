@@ -1188,7 +1188,10 @@ settings keep the user's own values (`draw_distance` unchanged in
 `settings.json` after the run); a photo taken then logs
 `photo quality: details loaded in … ms` and is drawn at twice its size
 (`photo: reduced to …`); `save-quality:<W>x<H>…` takes such a photo like
-`save`.
+`save`. A photo is as blurred as its view, whatever its size: with
+`AURORA_DEMO_DOF=8:10.6`, `AURORA_WINDOW_SIZE=1280,681` and `AURORA_AA=3`,
+the own avatar, a little in front of the sharp range, is sharp in the
+capture and in a `save-quality:2880x1533` photo of the same moment.
 `quality-tight[:<MB>[:<MB later>]]` opens it the same on a card short of
 video memory: the photo quality reads the driver's budget as what the
 viewer held when it came on plus `<MB>` (900 by default), then plus
@@ -4384,7 +4387,7 @@ object receives commands, and list/radial menus share visibility and ordering.
 Show Textures on an avatar or attachment opens the same grid;
 changing avatars replaces the inspected bakes without exposing full asset UUIDs.
 
-**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|take-locked|take-locked-yes|take-other|take-separate|take-separate-yes|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
+**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|take-locked|take-locked-yes|take-other|take-separate|take-separate-yes|delete-key|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
 `take-locked` locks the bell and opens Take's mandatory OK/Cancel warning at
 frame 740. `take-other` makes the bell another resident's modifiable and
 transferable object and warns about next-owner permissions. `take-separate`
@@ -4412,6 +4415,12 @@ open. The original selection policy still applies when the confirmation is answe
 property replies while Area Search is active and through cache trimming.
 For a reachable clicked surface, verify that the delayed Take respects the
 original menu selection policy and revalidates it at confirmation.
+`delete-key` opens the build tools on the bell, locks it and asks at frame 740
+what the Delete key asks: the question warns that at least one object is
+locked, and the bell stays, selected, until it is answered yes. Capture at
+frame 780. Then answer Cancel and try the key itself, in this order: Delete
+asks again about the bell (Cancel), a selection of the bell and the crate asks
+once (Cancel), and the unlocked crate selected alone goes at once.
 
 `profile` opens the bell's actual demo ObjectProperties in the directly editable
 General form: name/description, group and share/deed, everyone/next-owner rights,
@@ -10392,7 +10401,7 @@ Viewer's upload window.
   to have come: a light gathers at them (capture at
   `1000,1125,1150,1180,1290,1335,1380`). `request-decline` closes the line without
   a question.
-- **The prompts in the middle of the view together** (`AURORA_DEMO_GIFT`,
+- **The immersive notifications together** (`AURORA_DEMO_GIFT`,
   `AURORA_DEMO_TELEPORT_OFFER` and `AURORA_DEMO_FRIEND_PROMPT` in one run):
   one at a time, the teleport offer first, then the friendship offer, then
   the gift, 0.6 s apart. One nobody answers goes under the bell after 30 s
@@ -11799,9 +11808,10 @@ Viewer's upload window.
   `| Startup step | before the renderer |` and a `### Stack` section that
   opens with "Where the start stood, the window never shown (Startup step
   row)." This holds on Windows and Linux only: the macOS build has no
-  watchdog (`watchdog::start` does nothing there), and the watchdog writes
+  such watchdog, and the watchdog writes
   the sign of life these rows and stacks come from, so a macOS report has
-  none of the three. `oom`
+  none of the three (a real start held there for 90 s writes the main
+  thread's calls in the log instead, `crash/mac_start.rs`). `oom`
   asks for 64 TB at start: the allocator's failure path writes `oom.txt`
   and the process fails fast (`0xC0000409`); the report says
   `| Crash | Out of memory (70368744177664 bytes) |` with the allocation's
