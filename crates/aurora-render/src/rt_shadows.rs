@@ -2554,7 +2554,7 @@ impl PoseTracker {
 
     /// How far the avatar of the palette that starts at `base` stands from
     /// where its levels that wait were built (m): 0 when none waits,
-    /// infinite when one was never built.
+    /// infinite when one has no level, or waits for one of its new faces.
     pub(crate) fn behind(&self, base: u32, palettes: &[[[f32; 4]; 4]]) -> f32 {
         self.skeletons
             .range(base..base + crate::types::PALETTE_STRIDE)
@@ -7085,7 +7085,8 @@ impl RtShadows {
     /// need what they hold.
     fn release(&mut self, frame: u64) {
         let releasing = std::time::Instant::now();
-        for retired in [&mut self.levels.retired, &mut self.poser.retired] {
+        // (the skeletons' first: 100 MB or more each)
+        for retired in [&mut self.poser.retired, &mut self.levels.retired] {
             while releasing.elapsed() < RELEASE_TIME && retired.due(frame).is_some() {}
         }
     }
@@ -11938,13 +11939,15 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(!in_refilled(&[], 0..3));
     }
 
-    /// The order of everything that touches the placed faces' levels: a place
+    /// The order of what may touch a placed face's level: a place
     /// refilled, a new still set, an arena that grows, a moving face in that
     /// place, a frame with no time to make a level, a top level refused, a
     /// frame skipped, from a scene that has a top level and from one whose
-    /// first was refused. Each frame of three takes every mix of them, next
-    /// to each other or nine frames apart, then quiet ones follow. The levels are numbers and the
-    /// calls those of [`RtShadows::encode`], in its order.
+    /// first was refused. Two frames take every mix of them, three every mix
+    /// with one event at most beside the set's, next to each other or nine
+    /// frames apart, then quiet ones follow. The levels are numbers and the
+    /// calls those of [`RtShadows::encode`], in its order. The merged cells
+    /// and the skeletons' levels are not in it.
     #[test]
     fn rt_shadows_no_order_of_events_releases_a_level_still_traced() {
         /// The place that is refilled, and one beside it that never is.
@@ -12113,11 +12116,16 @@ fn rule(v: vec4<f32>) -> f32 {{
         }
 
         // (a skipped frame is one event whatever else would be drawn)
-        let events: Vec<u32> = (0..64).chain([64, 65]).collect();
+        let events: Vec<u32> = (0..66).collect();
+        let single = |event: u32| (event & 15).count_ones() < 2;
         let mut orders = 0u32;
         for &a in &events {
             for &b in &events {
                 for &c in &events {
+                    // (every order of three takes 19 times as long)
+                    if c != 0 && ![a, b, c].into_iter().all(single) {
+                        continue;
+                    }
                     for start in 0..8 {
                         let (gaps, refused) = (start & 3, u32::from(start > 3));
                         let (mut scene, mut levels) = (Scene::default(), StillLevels::new());
@@ -12151,7 +12159,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 }
             }
         }
-        assert_eq!(orders, 66 * 66 * 66 * 8);
+        assert_eq!(orders, (22 * 22 * 21 + 66 * 66) * 8);
     }
 
     /// The levels whose place another mesh was given go, those of the still

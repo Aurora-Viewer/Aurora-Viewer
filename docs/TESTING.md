@@ -17544,7 +17544,7 @@ What the inventory must show with these scenarios:
     (`AURORA_DEMO_PERF=monitor-memory`) shows the budget in the warning
     colour and the overview the warning "Video memory over the driver's
     budget".
-- **`AURORA_VRAM_FILL_MB=<n>`**: the renderer takes n MB of video memory
+- **`AURORA_VRAM_FILL_MB=<n>`**: each renderer (a second camera has its own) takes n MB of video memory
   in buffers of 256 MB (`aurora-render/src/vram_fill.rs`) and uses each of
   them every frame, so that the driver must keep them resident: a large
   card plays one near its budget, which `AURORA_VRAM_BUDGET_MB` does not
