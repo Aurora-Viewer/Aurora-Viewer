@@ -197,9 +197,12 @@ impl BuildTool {
             if scene.textures.is_unavailable(&te.texture) {
                 continue;
             }
+            // (a material just sent stands in for the face's own only until
+            // the region gives the face another one)
+            let sent = self.ui.legacy_pending.get(&(object, face));
             let material_loading = !te.material_id.is_nil()
                 && scene.legacy_mats.peek(&te.material_id).is_none()
-                && !self.ui.legacy_pending.contains_key(&(object, face));
+                && !sent.is_some_and(|(id, _)| *id == te.material_id);
             let Some(has_alpha) = scene.textures.picture_alpha(&te.texture).filter(|_| !material_loading) else {
                 self.ui.new_pictures.insert((object, face), new);
                 continue;

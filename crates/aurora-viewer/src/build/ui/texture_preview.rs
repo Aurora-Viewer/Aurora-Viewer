@@ -2352,6 +2352,44 @@ mod tests {
         }
     }
 
+    /// The region gave the face a material that is not loaded yet, after an
+    /// edit made here: the picture waits for it, not for the edit's.
+    #[test]
+    fn the_alpha_mode_waits_for_a_material_changed_elsewhere_after_an_edit() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        for dropped in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                let edited = LegacyMaterial {
+                    normal_st: [5.0, 1.0, 0.0, 0.0],
+                    ..Default::default()
+                };
+                tool.legacy_put(world, vec![(prims[0], 0, Some(edited))]);
+                modes_sent(tool);
+                let elsewhere = Uuid::from_u128(750);
+                let o = world.objects.get_mut(prims[0]).unwrap();
+                Arc::make_mut(o.te.as_mut().unwrap()).faces[0].material_id = elsewhere;
+                choose(tool, world, env, prims[0], dropped);
+                assert_eq!(modes_sent(tool), [], "dropped: {dropped}");
+                let changed = LegacyMaterial {
+                    normal_st: [7.0, 1.0, 0.0, 0.0],
+                    diffuse_alpha_mode: NONE,
+                    ..Default::default()
+                };
+                env.scene.legacy_mats.insert(elsewhere, changed.clone());
+                update(tool, world, env);
+                assert_eq!(modes_sent(tool), [Some(i32::from(BLEND))], "dropped: {dropped}");
+                let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                let followed = LegacyMaterial {
+                    diffuse_alpha_mode: BLEND,
+                    ..changed
+                };
+                assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), Some(followed), "dropped: {dropped}");
+            });
+        }
+    }
+
     /// The picture with holes, dropped on the face or confirmed in the picker.
     fn choose(tool: &mut BuildTool, world: &mut World, env: &mut Env, idx: usize, dropped: bool) {
         if dropped {
