@@ -121,6 +121,12 @@ fn select(lights: &mut Vec<Candidate>, max: usize) {
     lights.truncate(max.min(MAX_LIGHTS));
 }
 
+/// Whether a candidate's `idx` is a studio light's
+/// (`select_with_placed`): they count down from the top, objects up from 0.
+fn placed_idx(idx: usize) -> bool {
+    idx > usize::MAX / 2
+}
+
 /// The studio lights put before the `lights` kept, over the user's maximum
 /// (`max`) and within the shaders' list: the last lights of the world make
 /// room for them. Their `idx` is no object's: it follows them from a frame to
@@ -212,6 +218,18 @@ impl SpotShadowSlots {
 
     fn clear(&mut self) {
         *self = SpotShadowSlots::default();
+    }
+
+    /// The projectors' shadows are off, with a studio spot lit: the world's
+    /// give their maps back at once, as `clear` does without one. Kept to
+    /// fade out, they would shadow for a second more, and could hold the map
+    /// the spot waits for.
+    fn clear_world(&mut self) {
+        for (light, fade) in self.lights.iter_mut().zip(&mut self.fade) {
+            if light.is_some_and(|idx| !placed_idx(idx)) {
+                (*light, *fade) = (None, 0.0);
+            }
+        }
     }
 }
 
@@ -318,6 +336,9 @@ impl Scene {
                 .filter_map(|c| Some((shadow_weight(&c.light, view)?, c.idx)))
                 .collect();
             let limit = usize::from(view.projector_shadow_limit).min(MAX_PROJECTOR_SHADOWS);
+            if !view.projector_shadows {
+                self.spot_shadows.clear_world();
+            }
             let targets = self.spot_shadows.targets(&mut ranked, limit);
             self.spot_shadows.update(&targets[..limit], eye, view.dt);
             if std::env::var_os("AURORA_PROJECTOR_TRACE").is_some() {
@@ -673,6 +694,23 @@ mod tests {
             with.iter().map(|c| c.idx).collect::<Vec<_>>(),
             without.iter().map(|c| c.idx).collect::<Vec<_>>()
         );
+    }
+
+    /// The projectors' shadows turned off while a studio spot has its own:
+    /// the world's go at once, the spot's stays as it is.
+    #[test]
+    fn the_worlds_projectors_give_their_maps_back_at_once() {
+        let view = camera(Vec3::ZERO, Vec3::X);
+        let spot = usize::MAX - placed(&view, 1, 1)[0].source_id as usize;
+        assert!(placed_idx(spot) && !placed_idx(0) && !placed_idx(1 << 24));
+        let mut slots = SpotShadowSlots {
+            lights: vec![Some(3), Some(spot), None, Some(9)],
+            fade: vec![1.0, 0.6, 0.0, 0.3],
+            ..Default::default()
+        };
+        slots.clear_world();
+        assert_eq!(slots.lights, [None, Some(spot), None, None]);
+        assert_eq!(slots.fade, [0.0, 0.6, 0.0, 0.0]);
     }
 
     /// A studio spot takes a shadow map before the world's projectors, from

@@ -334,6 +334,9 @@ impl App {
             && let Some(answer) = renderer.take_pick(ticket)
         {
             self.snapshots.vf.pick = None;
+            // (asked in another region: a border crossed meanwhile)
+            let asked = self.snapshots.vf.pick_origin.zip(self.world.main_origin());
+            let answer = answer.map(|p| p + asked.map_or(glam::Vec3::ZERO, |(from, to)| vf::origin_shift(from, to)));
             let avatar = answer
                 .filter(|_| self.settings.snapshot.viewfinder.area == AfArea::Avatar)
                 .and_then(|hit| self.vf_avatar_at(hit));
@@ -349,7 +352,6 @@ impl App {
                 let mut target = answer.map_or(vf::FAR, |p| dof::distance_along(eye, at, p));
                 self.snapshots.vf.subjects.clear();
                 self.snapshots.vf.last_point = answer;
-                self.snapshots.vf.last_point_origin = self.world.main_origin();
                 if let Some((id, head)) = avatar {
                     self.snapshots.vf.subjects.push(Subject::Avatar(id));
                     self.snapshots.vf.last_point = None;
@@ -594,6 +596,7 @@ impl App {
             renderer.forget_pick(old);
         }
         self.snapshots.vf.pick = Some(renderer.request_pick(x, y));
+        self.snapshots.vf.pick_origin = self.world.main_origin();
         self.snapshots.vf.recheck = false;
         self.snapshots.vf.adding = false;
         self.snapshots.vf.hinted = true;

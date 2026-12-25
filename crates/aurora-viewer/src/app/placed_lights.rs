@@ -40,15 +40,13 @@ impl App {
 
     /// What a light is aimed at: the avatar or the point in focus (the first
     /// of a group), else our avatar's head, else what the camera looks at.
-    fn placed_subject(&self, origin: (u32, u32)) -> Vec3 {
+    fn placed_subject(&self) -> Vec3 {
         let now = Instant::now();
         let v = &self.snapshots.vf;
-        // a click on anything but an avatar leaves its point there, in the
-        // metres of the region of then
-        let clicked = || {
-            let at = from_global(origin, to_global(v.last_point_origin?, v.last_point?));
-            (at.distance(self.camera.position) < self.settings.draw_distance).then_some(at)
-        };
+        // a click on anything but an avatar leaves its point there (not one
+        // left behind by a teleport)
+        let near = |p: &Vec3| p.distance(self.camera.position) < self.settings.draw_distance;
+        let clicked = || v.last_point.filter(near);
         v.subjects
             .first()
             .and_then(|s| self.vf_subject_at(s, now))
@@ -66,7 +64,7 @@ impl App {
         let origin = self.world.main_origin()?;
         Some(PlacedView {
             eye: to_global(origin, self.camera.position),
-            subject: to_global(origin, self.placed_subject(origin)),
+            subject: to_global(origin, self.placed_subject()),
             locked: self.placed_locked(),
             shadows: self.photo_shadow_quality() > 0,
         })
@@ -157,8 +155,14 @@ impl App {
     /// (a probe keeps the light it was captured in until its next turn).
     pub(super) fn placed_update(&mut self) {
         self.placed_demo();
-        // closed with a handle held: Escape has nothing to put back
-        if !self.viewfinder_on() {
+        // closed with a handle held: Escape has nothing to put back. Nor may
+        // a drag go on into another region: it counts in the metres of the
+        // one it began in
+        let crossed = self
+            .world
+            .main_origin()
+            .is_some_and(|origin| self.snapshots.vf.follow_origin(origin));
+        if crossed || !self.viewfinder_on() {
             self.snapshots.placed_gizmo.cancel();
             self.snapshots.placed_from = None;
         }
@@ -301,11 +305,11 @@ impl App {
     /// The frame's studio lights (the beam's image is made with the first
     /// spot).
     pub(super) fn placed_lights_frame(&mut self, renderer: &mut Renderer) -> Vec<PointLight> {
-        let beam = if self.snapshots.ui.light.placed_spots > 0 {
-            self.scene.light_beam.slot(renderer)
-        } else {
-            0
-        };
+        let lights = self.placed_point_lights(0);
+        if lights.iter().all(|l| l.projector.is_none()) {
+            return lights;
+        }
+        let beam = self.scene.light_beam.slot(renderer);
         self.placed_point_lights(beam)
     }
 }

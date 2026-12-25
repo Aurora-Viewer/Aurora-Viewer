@@ -75,8 +75,11 @@ pub struct Viewfinder {
     /// The point a click alone focused on, the first of a group Shift +
     /// click starts from there.
     pub last_point: Option<glam::Vec3>,
-    /// The corner of the main region `last_point` was taken in.
-    pub last_point_origin: Option<(u32, u32)>,
+    /// The corner of the main region the points of `subjects` and
+    /// `last_point` are in the metres of (`follow_origin`), and the one the
+    /// depth asked (`pick`) will come back in.
+    pub points_origin: Option<(u32, u32)>,
+    pub pick_origin: Option<(u32, u32)>,
     /// The zone the group keeps sharp (None for one subject).
     pub zone: Option<vf::Zone>,
     /// The depth under the AF point asked of the renderer.
@@ -548,6 +551,25 @@ fn on_off(on: bool, yes: &'static str, no: &'static str) -> &'static str {
 }
 
 impl Viewfinder {
+    /// The main region is at `origin` now: the points in focus stay where
+    /// they are in the world, in its metres. True when it changed (a border
+    /// crossed, a teleport).
+    pub fn follow_origin(&mut self, origin: (u32, u32)) -> bool {
+        let Some(from) = self.points_origin.replace(origin).filter(|from| *from != origin) else {
+            return false;
+        };
+        let shift = vf::origin_shift(from, origin);
+        for s in &mut self.subjects {
+            if let vf::Subject::Point(p) = s {
+                *p += shift;
+            }
+        }
+        if let Some(p) = &mut self.last_point {
+            *p += shift;
+        }
+        true
+    }
+
     /// The line at the top for a few seconds.
     pub fn say(&mut self, text: impl Into<String>, error: bool, now: f64) {
         let until = now + 2.6;
@@ -2759,6 +2781,34 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
         Box::new(move |_, _| Some(Out::FirstPerson(!first))),
     ));
     v
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+    use glam::Vec3;
+
+    #[test]
+    fn the_points_in_focus_stay_in_place_when_the_region_changes() {
+        let who = uuid::Uuid::from_u128(7);
+        let p = Vec3::new(250.0, 100.0, 25.0);
+        let mut v = Viewfinder {
+            subjects: vec![vf::Subject::Avatar(who), vf::Subject::Point(p)],
+            last_point: Some(p),
+            ..Default::default()
+        };
+        // the first region known: nothing to move
+        assert!(!v.follow_origin((256_000, 256_000)));
+        assert_eq!(v.last_point, Some(p));
+        // into the region to the east, then back
+        assert!(v.follow_origin((256_256, 256_000)));
+        let east = p - Vec3::X * 256.0;
+        assert_eq!(v.last_point, Some(east));
+        assert_eq!(v.subjects, [vf::Subject::Avatar(who), vf::Subject::Point(east)]);
+        assert!(!v.follow_origin((256_256, 256_000)), "the same one again");
+        assert!(v.follow_origin((256_000, 256_000)));
+        assert_eq!(v.last_point, Some(p));
+    }
 }
 
 #[cfg(test)]
