@@ -50,6 +50,12 @@ impl ModelVertex {
             color,
         }
     }
+
+    /// Where it is, from its region's corner (m).
+    fn place(&self) -> Vec3 {
+        let [x, y] = self.xy.map(|v| f32::from(v) / 65535.0 * SPAN + LOWEST);
+        Vec3::new(x, y, self.z)
+    }
 }
 
 /// One region's objects. Built off the frame.
@@ -103,6 +109,16 @@ impl FarModel {
         (self.vertices.len() * size_of::<ModelVertex>() + self.indices.len() * 4 + self.objects.len() * 16) as u64
     }
 
+    /// Whether a triangle of the object `k` is within `near` (m) of `p`
+    /// (from the region's corner).
+    fn touches(&self, k: usize, p: Vec3, near: f32) -> bool {
+        let start = k.checked_sub(1).map_or(0, |before| self.ends[before] as usize);
+        let triangles = self.indices[start..self.ends[k] as usize].as_chunks::<3>().0;
+        triangles
+            .iter()
+            .any(|t| from_triangle(p, t.map(|i| self.vertices[i as usize].place())) <= near)
+    }
+
     /// How many indices to draw: those of the objects at least `radius` (m).
     fn until(&self, radius: f32) -> u32 {
         match self.objects.partition_point(|o| o[3] >= radius) {
@@ -127,20 +143,47 @@ impl FarModelDraw {
         Vec3::new(self.origin[0], self.origin[1], 0.0)
     }
 
-    /// Whether one of its objects that is drawn is around `p`.
+    /// Whether `p`, read from the depth, is on one of its objects that is
+    /// drawn: on its surface, not only in the sphere around it. A landscape
+    /// in one piece is hundreds of metres across, and its sphere holds the
+    /// camera and all that is near it: nothing there could be pointed at,
+    /// and the photo mode focused at infinity (#7170).
     pub(crate) fn covers(&self, eye: Vec3, p: Vec3, draw_distance: f32) -> bool {
-        let at = p - self.corner();
-        if at.cmplt(self.model.min).any() || at.cmpgt(self.model.max).any() {
+        let (at, eye) = (p - self.corner(), eye - self.corner());
+        // (an object drawn farther than it is, `PUSH`, is read past it)
+        let near = NEAR + eye.distance(at) * PUSH;
+        if at.cmplt(self.model.min - near).any() || at.cmpgt(self.model.max + near).any() {
             return false;
         }
-        let eye = eye - self.corner();
-        self.model.objects.iter().any(|o| {
+        self.model.objects.iter().enumerate().any(|(k, o)| {
             let c = Vec3::new(o[0], o[1], o[2]);
             let shown = !self.loaded || eye.distance(c) - o[3] > draw_distance;
-            shown && at.distance(c) <= o[3] + 0.5
+            shown && at.distance(c) <= o[3] + near && self.model.touches(k, at, near)
         })
     }
 }
+
+/// How far `p` is from a triangle (from its sides when it has no area).
+fn from_triangle(p: Vec3, [a, b, c]: [Vec3; 3]) -> f32 {
+    let normal = (b - a).cross(c - a);
+    let inside = |from: Vec3, to: Vec3| (to - from).cross(p - from).dot(normal) >= 0.0;
+    if let Some(n) = normal.try_normalize()
+        && inside(a, b)
+        && inside(b, c)
+        && inside(c, a)
+    {
+        return (p - a).dot(n).abs();
+    }
+    let side = |from: Vec3, to: Vec3| {
+        let along = to - from;
+        let share = (p - from).dot(along) / along.length_squared().max(1e-12);
+        p.distance(from + along * share.clamp(0.0, 1.0))
+    };
+    side(a, b).min(side(b, c)).min(side(c, a))
+}
+
+/// How near its surface a point read from the depth is a light object's (m).
+const NEAR: f32 = 0.5;
 
 /// How much farther a light object is drawn where the scene's own may be
 /// too: 1 m at 250 m, enough that the real one wins the depth test.
@@ -387,11 +430,24 @@ mod tests {
         ModelVertex::new(Vec3::new(10.0, 20.0, 30.0), object, [255; 4])
     }
 
+    /// A triangle facing west, through the centre of an object and as large
+    /// as its sphere.
+    fn wall([x, y, z, r]: [f32; 4], object: u32) -> [ModelVertex; 3] {
+        [(-0.8, -0.6), (0.8, -0.6), (0.0, 1.0)]
+            .map(|(across, up)| ModelVertex::new(Vec3::new(x, y + across * r, z + up * r), object, [255; 4]))
+    }
+
+    /// Objects of one wall each, the biggest first.
+    fn walls(objects: Vec<[f32; 4]>) -> FarModel {
+        let vertices: Vec<_> = objects.iter().zip(0..).flat_map(|(o, k)| wall(*o, k)).collect();
+        let ends = (1..=objects.len() as u32).map(|n| n * 3).collect();
+        let indices = (0..vertices.len() as u32).collect();
+        FarModel::new(1, objects, ends, vertices, indices).expect("model")
+    }
+
     /// Two objects of one triangle each.
     fn model() -> FarModel {
-        let objects = vec![[100.0, 100.0, 30.0, 20.0], [50.0, 50.0, 30.0, 2.0]];
-        let vertices = vec![vertex(0), vertex(0), vertex(0), vertex(1), vertex(1), vertex(1)];
-        FarModel::new(1, objects, vec![3, 6], vertices, vec![0, 1, 2, 3, 4, 5]).expect("model")
+        walls(vec![[100.0, 100.0, 30.0, 20.0], [50.0, 50.0, 30.0, 2.0]])
     }
 
     fn draw(origin: [f32; 2], loaded: bool) -> FarModelDraw {
@@ -480,6 +536,7 @@ mod tests {
         let v = ModelVertex::new(Vec3::new(-12.5, 300.0, 4000.0), 7, [1, 2, 3, 4]);
         assert!((back(v.xy[0]) + 12.5).abs() < 0.01 && (back(v.xy[1]) - 300.0).abs() < 0.01);
         assert_eq!((v.z, v.object, v.color), (4000.0, 7, [1, 2, 3, 4]));
+        assert!(v.place().distance(Vec3::new(-12.5, 300.0, 4000.0)) < 0.02);
         assert_eq!(size_of::<ModelVertex>(), 16);
         assert_eq!(size_of::<Place>(), 16);
     }
@@ -500,10 +557,59 @@ mod tests {
     #[test]
     fn a_loaded_region_s_objects_start_where_the_scene_s_end() {
         let eye = Vec3::new(0.0, 0.0, 30.0);
-        let on_it = Vec3::new(110.0, 100.0, 35.0);
+        let on_it = Vec3::new(100.0, 105.0, 35.0);
         assert!(draw([0.0, 0.0], false).covers(eye, on_it, 128.0));
         assert!(!draw([0.0, 0.0], true).covers(eye, on_it, 128.0), "the scene draws it");
         assert!(draw([0.0, 0.0], true).covers(eye, on_it, 64.0));
         assert!(!draw([0.0, 0.0], false).covers(eye, Vec3::new(10.0, 100.0, 35.0), 64.0));
+    }
+
+    /// #7170: a landscape in one piece on a region that has not come. The
+    /// sphere around it holds the camera and all that is near it, and every
+    /// point clicked there was taken for the landscape's: the photo mode
+    /// focused at infinity.
+    #[test]
+    fn a_huge_object_covers_its_surface_not_all_that_its_sphere_holds() {
+        let huge = FarModelDraw {
+            model: Arc::new(walls(vec![[128.0, 128.0, 30.0, 180.0], [128.0, 10.0, 30.0, 3.0]])),
+            origin: [0.0, 0.0],
+            loaded: false,
+        };
+        let eye = Vec3::new(-20.0, 128.0, 40.0);
+        let avatar = eye + Vec3::new(3.0, 0.0, 0.0);
+        assert!(avatar.distance(Vec3::new(128.0, 128.0, 30.0)) < 180.0, "in its sphere");
+        assert!(
+            !huge.covers(eye, avatar, 350.0),
+            "three metres from the camera, 145 m from the rock"
+        );
+        assert!(huge.covers(eye, Vec3::new(128.0, 140.0, 60.0), 350.0), "the rock");
+        assert!(huge.covers(eye, Vec3::new(128.0, 10.0, 30.0), 350.0), "the small one beside it");
+    }
+
+    #[test]
+    fn a_triangle_is_as_far_as_its_nearest_point() {
+        let t = [Vec3::ZERO, Vec3::new(4.0, 0.0, 0.0), Vec3::new(0.0, 4.0, 0.0)];
+        let far = |x: f32, y: f32, z: f32| from_triangle(Vec3::new(x, y, z), t);
+        assert!((far(1.0, 1.0, 3.0) - 3.0).abs() < 1e-5, "over its face");
+        assert!((far(1.0, 1.0, -3.0) - 3.0).abs() < 1e-5, "under it");
+        assert!((far(2.0, -5.0, 0.0) - 5.0).abs() < 1e-5, "beside a side");
+        assert!((far(-3.0, -4.0, 0.0) - 5.0).abs() < 1e-5, "past a corner");
+        assert!((far(4.0, 4.0, 0.0) - 8.0f32.sqrt()).abs() < 1e-5, "past the long side");
+        // no area: the line it is, and a point
+        let line = [Vec3::ZERO, Vec3::X, Vec3::new(2.0, 0.0, 0.0)];
+        assert!((from_triangle(Vec3::new(1.5, 2.0, 0.0), line) - 2.0).abs() < 1e-5);
+        assert!((from_triangle(Vec3::Z, [Vec3::ZERO; 3]) - 1.0).abs() < 1e-5);
+    }
+
+    /// A light object behind the scene's own is drawn a little farther than
+    /// it is (`PUSH`): the point read there is still its.
+    #[test]
+    fn a_point_of_an_object_drawn_farther_is_still_its() {
+        let far = draw([0.0, 0.0], true);
+        let eye = Vec3::new(-900.0, 100.0, 35.0);
+        let on_it = Vec3::new(100.0, 105.0, 35.0);
+        let read = eye + (on_it - eye) * (1.0 + PUSH);
+        assert!(far.covers(eye, read, 128.0));
+        assert!(!far.covers(eye, on_it + Vec3::new(9.0, 0.0, 0.0), 128.0), "9 m behind it");
     }
 }

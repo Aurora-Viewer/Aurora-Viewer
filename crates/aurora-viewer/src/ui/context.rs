@@ -285,10 +285,7 @@ impl ObjectFacts {
             take_copy: has(root, flags::OBJECT_COPY),
             pay: has(clicked, flags::TAKES_MONEY) || has(parent, flags::TAKES_MONEY),
             buy: for_sale && !you_own && has(root, flags::OBJECT_ANY_OWNER),
-            // you can delete what you own or may modify, or what no one owns
-            delete: family
-                .iter()
-                .any(|&f| has(f, flags::OBJECT_MODIFY) || has(f, flags::OBJECT_YOU_OWNER) || !has(f, flags::OBJECT_ANY_OWNER)),
+            delete: family.iter().any(|&f| deletable(f)),
             unlink: family.len() > 1 && has(root, flags::OBJECT_MODIFY),
             ..ObjectFacts::default()
         }
@@ -720,6 +717,11 @@ pub enum CtxAction {
     /// Web link clicked in a text: opened at once when trusted, else after
     /// the external link warning.
     OpenUrl(String),
+    /// A web link whose text names another site, `says`: asked first.
+    OpenNamedLink {
+        url: String,
+        says: String,
+    },
     /// An "Open in browser" button (LLWeb::loadURLExternal): the system
     /// browser whatever the browser choice, after the same link checks.
     OpenUrlExternal(String),
@@ -735,6 +737,12 @@ pub enum CtxAction {
     },
     /// A `secondlife:///app/...` command clicked in a text (`slapp.rs`).
     AppLink(crate::slapp::AppLink),
+    /// A line a web page wants said on a channel in the user's name: asked
+    /// first (`App::page_chat_question`).
+    PageChat {
+        channel: i32,
+        text: String,
+    },
     TeleportToPlace(String, glam::Vec3),
     TeleportToPlaceConfirmed(String, glam::Vec3),
     /// Rights given to a friend (GrantUserRights).
@@ -1837,34 +1845,67 @@ impl TakeWarning {
     }
 }
 
-/// LLSelectMgr::selectDelete: deleting something locked, not copyable or
-/// not ours asks first (ConfirmObjectDelete* of notifications.xml, French
-/// skin). `flags`: the update flags of every prim deleted.
-pub fn delete_warning(flags: &[u32]) -> Option<String> {
-    let locked = flags.iter().any(|f| f & flags::OBJECT_MOVE == 0);
-    let no_copy = flags.iter().any(|f| f & flags::OBJECT_COPY == 0);
-    let not_ours = flags.iter().any(|f| f & flags::OBJECT_YOU_OWNER == 0);
-    let mut lines = Vec::new();
-    if locked {
-        lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"));
+/// You can delete what you own or may modify, or what no one owns
+/// (LLObjectSelection::getFirstDeleteableObject,
+/// indra/newview/llselectmgr.cpp).
+pub fn deletable(flags: u32) -> bool {
+    flags & (flags::OBJECT_MODIFY | flags::OBJECT_YOU_OWNER) != 0 || flags & flags::OBJECT_ANY_OWNER == 0
+}
+
+/// What LLSelectMgr::selectDelete asks about before deleting: something
+/// locked, not copyable or not ours (ConfirmObjectDelete* of
+/// notifications.xml, French skin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeleteWarning {
+    locked: bool,
+    no_copy: bool,
+    not_ours: bool,
+}
+
+impl DeleteWarning {
+    /// None: nothing to ask about, the delete goes on at once.
+    pub fn from_flags(flags: impl IntoIterator<Item = u32>) -> Option<Self> {
+        let mut warning = Self {
+            locked: false,
+            no_copy: false,
+            not_ours: false,
+        };
+        for f in flags {
+            warning.locked |= f & flags::OBJECT_MOVE == 0;
+            warning.no_copy |= f & flags::OBJECT_COPY == 0;
+            warning.not_ours |= f & flags::OBJECT_YOU_OWNER == 0;
+        }
+        (warning.locked || warning.no_copy || warning.not_ours).then_some(warning)
     }
-    if no_copy {
-        lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-no-copy"));
+
+    /// Whether a yes to this question also answers `other`: it names
+    /// everything `other` warns about.
+    pub fn covers(self, other: Self) -> bool {
+        (self.locked || !other.locked) && (self.no_copy || !other.no_copy) && (self.not_ours || !other.not_ours)
     }
-    if not_ours {
-        lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-not-yours"));
-    }
-    (!lines.is_empty()).then(|| {
+
+    pub fn text(self) -> String {
+        let mut lines = Vec::new();
+        if self.locked {
+            lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"));
+        }
+        if self.no_copy {
+            lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-no-copy"));
+        }
+        if self.not_ours {
+            lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-not-yours"));
+        }
         aurora_i18n::tr!(
             "ui-context-are-you-sure-you-want-to-delete-these-objects",
-            value0 = lines
-                .join(
-                    "
-"
-                )
-                .to_string()
+            value0 = lines.join("\n")
         )
-    })
+    }
+}
+
+/// The question of the menus' Delete. `flags`: the update flags of every
+/// prim deleted.
+pub fn delete_warning(flags: &[u32]) -> Option<String> {
+    DeleteWarning::from_flags(flags.iter().copied()).map(DeleteWarning::text)
 }
 
 /// The delete confirmation; Some(true) to delete, Some(false) to cancel.
@@ -2173,6 +2214,8 @@ pub fn teleport_failed(ctx: &egui::Context, p: &Palette, world: &World, reason: 
 /// opened in a new window, Firestorm's WebLaunchExternalTarget
 /// (notifications.xml, LLWeb::loadURLExternal): asked every time, without
 /// the "Do not warn me again" box.
+///
+/// `says`: the other site the link's text names, asked every time too.
 pub fn external_link_confirm(
     ctx: &egui::Context,
     p: &Palette,
@@ -2180,9 +2223,12 @@ pub fn external_link_confirm(
     dont_warn: &mut bool,
     danger: Option<&str>,
     launch: bool,
+    says: Option<&str>,
 ) -> Option<bool> {
     use egui::RichText;
     let mut answer = None;
+    // asked every time too: no "Do not warn me again" box
+    let script = crate::link_preview::leads_to_script(url);
     let modal = crate::ui::widgets::Modal::new(egui::Id::unique("external_link_confirm")).show(ctx, |ui| {
         ui.set_width(380.0);
         // the link status icons of docs/BRANDING.md, the question before the
@@ -2213,7 +2259,19 @@ pub fn external_link_confirm(
             ui.label(RichText::new(why).size(12.5).strong().color(p.danger));
             ui.add_space(4.0);
         }
-        for line in external_link_lines(danger.is_some(), launch) {
+        if let Some(says) = says {
+            ui.label(
+                RichText::new(super::chat::other_site_words(url, says))
+                    .size(12.5)
+                    .strong()
+                    .color(p.amber),
+            );
+            ui.add_space(4.0);
+        }
+        for line in external_link_lines(danger.is_some(), launch)
+            .iter()
+            .filter(|_| says.is_none() || danger.is_some())
+        {
             crate::ui::widgets::dialog_text(ui, RichText::new(line.text()).size(12.5).color(p.muted));
         }
         ui.add_space(6.0);
@@ -2222,8 +2280,17 @@ pub fn external_link_confirm(
                 .wrap()
                 .selectable(true),
         );
+        if script {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(aurora_i18n::tr!("ui-context-link-to-a-script"))
+                    .size(12.5)
+                    .strong()
+                    .color(p.amber),
+            );
+        }
         ui.add_space(8.0);
-        if danger.is_none() && !launch {
+        if danger.is_none() && !launch && says.is_none() && !script {
             super::widgets::checkbox(
                 ui,
                 p,
@@ -2241,7 +2308,11 @@ pub fn external_link_confirm(
             } else {
                 aurora_i18n::tr!("ui-context-visit-link")
             };
-            if super::widgets::default_button(super::widgets::flat_button(ui, p, visit)).clicked() {
+            let visit = super::widgets::flat_button(ui, p, visit);
+            // the question of a page's new window comes while the page has the
+            // keyboard: it is answered with the pointer
+            let visit = if launch { visit } else { super::widgets::default_button(visit) };
+            if visit.clicked() {
                 answer = Some(true);
             }
             if super::widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
@@ -2386,6 +2457,40 @@ mod tests {
         assert_eq!(external_link_lines(true, false), [LinkLine::Danger]);
         assert_eq!(external_link_lines(false, true), [LinkLine::Launch]);
         assert_eq!(external_link_lines(false, false), [LinkLine::Unknown]);
+    }
+
+    /// The answer Enter gives to the link warning of `url`, once it is open.
+    fn enter_answers(url: &str, launch: bool) -> Option<bool> {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut answer = None;
+        // the button is clicked on the pass after the key
+        for events in [vec![], vec![], vec![], vec![enter], vec![], vec![]] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                if answer.is_none() {
+                    answer = external_link_confirm(ui.ctx(), &p, url, &mut false, None, launch, None);
+                }
+            }));
+        }
+        answer
+    }
+
+    #[test]
+    fn enter_answers_a_links_question_and_not_a_new_windows() {
+        assert_eq!(enter_answers("https://example.org", false), Some(true), "a link the user clicked");
+        assert_eq!(enter_answers("https://example.org", true), None, "the page has the keyboard");
     }
 
     /// What has the keyboard focus when Delete is pressed.

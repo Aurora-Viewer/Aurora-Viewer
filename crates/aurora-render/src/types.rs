@@ -2659,6 +2659,11 @@ pub struct FrameParams {
     /// the viewfinder's in a photo. The screen-space effects measured in
     /// pixels (the contact shadows) keep their size in the image with it.
     pub photo_scale: f32,
+    /// How many times its size the photo is drawn, to be reduced once
+    /// complete (the photo quality's supersampling); 1 otherwise. The
+    /// sharpening reads the neighbours of the reduced photo's pixels: one
+    /// pixel apart, the reduction averaged most of it away.
+    pub photo_reduced: u32,
     /// The whole photo's depth around the tiles (`PhotoContext`).
     pub photo_context: PhotoContext,
     /// A photo is being drawn in parts (the viewer's photo job, from its
@@ -2813,6 +2818,9 @@ pub struct FrameParams {
     pub fog: Option<FogLook>,
     /// Aurora Weather's debris (debris.rs); None: none, at no cost.
     pub debris: Option<DebrisLook>,
+    /// The light of gifts around who receives them (gift_light.rs), the
+    /// latest first; empty: none, at no cost.
+    pub gift_lights: Vec<crate::gift_light::GiftLight>,
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,
@@ -2862,6 +2870,11 @@ pub struct DepthOfField {
     /// Largest circle (pixels of the image; CameraMaxCoF at the window's
     /// height).
     pub max_coc: f32,
+    /// Pixels of the image for each of the window's its rows cover: 1 in
+    /// the window, more in a photo, never less. The circles too small to
+    /// be drawn are told in the window's pixels: told in the image's, a
+    /// photo blurred what its viewfinder had shown sharp.
+    pub pixel: f32,
     /// Samples of the blur's gather.
     pub samples: u32,
     /// Debug: near field red, far field blue, sharp grey.

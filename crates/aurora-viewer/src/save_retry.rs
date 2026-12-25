@@ -140,7 +140,9 @@ impl Retrying {
                         backoff.succeeded();
                     }
                     Err(error) => {
-                        let wait = backoff.failed(now);
+                        // counted from here: a write can take longer to fail
+                        // than the wait itself
+                        let wait = backoff.failed(Instant::now());
                         log::warn!("{what} not saved ({error}); tried again in {} s", wait.as_secs());
                     }
                 }
@@ -249,7 +251,9 @@ fn write_latest_with<T>(
                 backoff.succeeded();
             }
             Err(error) => {
-                let wait = backoff.failed(now);
+                // counted from here: a write can take longer to fail than
+                // the wait itself
+                let wait = backoff.failed(Instant::now());
                 log::warn!("{what} not saved ({error}); tried again in {} s", wait.as_secs());
             }
         }
@@ -463,6 +467,33 @@ mod tests {
         drop(send);
         worker.join().unwrap();
         assert_eq!(*written.lock(), [2]);
+    }
+
+    /// A write that takes longer to fail than the wait is not tried again at
+    /// once: the wait starts when it fails.
+    #[test]
+    fn the_wait_starts_when_the_write_fails() {
+        const WAIT: Duration = Duration::from_millis(30);
+        let (send, received) = crossbeam_channel::unbounded::<u32>();
+        let (waited, gap) = crossbeam_channel::bounded(1);
+        let worker = std::thread::spawn(move || {
+            let mut failed: Option<Instant> = None;
+            write_latest_with("test state", &received, Backoff::new(WAIT, WAIT), move |_| match failed {
+                None => {
+                    std::thread::sleep(WAIT * 2);
+                    failed = Some(Instant::now());
+                    Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                }
+                Some(failed) => {
+                    let _ = waited.send(failed.elapsed());
+                    Ok(())
+                }
+            })
+        });
+        send.send(1).unwrap();
+        assert!(gap.recv_timeout(Duration::from_secs(60)).expect("tried again") >= WAIT);
+        drop(send);
+        worker.join().unwrap();
     }
 
     /// A state still refused when the channel closes is tried once more.
