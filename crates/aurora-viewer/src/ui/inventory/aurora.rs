@@ -2891,11 +2891,32 @@ mod tests {
 
     /// The window made narrow or wide while the received folder is still
     /// empty: its items, landing afterwards, do not take it out of sight, in
-    /// the new layout or back in the first one.
+    /// the new layout or back in the first one. Grouped by date with the
+    /// folders by name, they move it to another group only.
     #[test]
     fn a_received_folder_stays_in_sight_through_a_change_of_layout() {
-        for (from, to) in [(800.0, DEFAULT_SIZE.x), (DEFAULT_SIZE.x, 800.0)] {
-            let mut h = dated_folders_harness(from, 0, false);
+        for (from, to, grouped) in [
+            (800.0, DEFAULT_SIZE.x, false),
+            (DEFAULT_SIZE.x, 800.0, false),
+            (800.0, DEFAULT_SIZE.x, true),
+        ] {
+            let mut h = dated_folders_harness(from, 0, grouped);
+            if grouped {
+                // the first by name: from the list's foot ("No date") to its top
+                let root = h.inv.root;
+                h.inv.server_updated(
+                    vec![aurora_net::inventory::InvFolder {
+                        id: COPIED,
+                        parent: root,
+                        name: "A received object".into(),
+                        type_default: -1,
+                        ..Default::default()
+                    }],
+                    vec![],
+                );
+                h.prefs.explorer.group_by = groups::GroupBy::Date;
+                h.frames(4);
+            }
             h.st.show_received(&h.inv, &h.prefs, COPIED);
             h.frames(20);
             for (step, width) in [("empty", to), ("filled", to), ("back", from)] {
@@ -2904,7 +2925,7 @@ mod tests {
                 }
                 widgets::size_floater(&h.ctx, "aurora_inventory_test", egui::vec2(width, 720.0));
                 h.frames(20);
-                assert!(h.st.visible.contains(&COPIED), "from {from} px, {step}");
+                assert!(h.st.visible.contains(&COPIED), "from {from} px, grouped {grouped}, {step}");
             }
         }
     }
@@ -2930,7 +2951,7 @@ mod tests {
         h.frames(20);
         assert!(h.st.visible.contains(&COPIED), "today");
         assert_eq!(h.st.selected, Some(COPIED));
-        h.st.flat.toggle_group(&aurora_i18n::tr!("inventory-group-today"));
+        h.st.flat.toggle_group(aurora_i18n::tr!("inventory-group-today"));
         h.frames(4);
         copied_batch(&mut h, 2, view::now());
         h.frames(4);

@@ -1651,8 +1651,9 @@ impl InventoryUi {
     /// selection. The other one reveals it now. A search or a filter lists
     /// its results in both. The explorer comes back as it was, in the folder
     /// and at the place the user had taken it to, unless something else was
-    /// chosen in the tree or the selection moved meanwhile; one inside the
-    /// selected folder stays.
+    /// chosen in the tree, the selection moved meanwhile or the list still
+    /// follows it (`follows`: its items can take it to another group without
+    /// changing its place); one inside the selected folder stays.
     fn reveal_in_new_layout(&mut self, inv: &Inventory, compact: bool) {
         let left = self.explorer_left.take();
         if self.result_view() {
@@ -1661,6 +1662,7 @@ impl InventoryUi {
         if !compact
             && let Some((id, place)) = left
             && self.selected == Some(id)
+            && !self.follows(id)
             && self.place_in_explorer(inv, id) == place
         {
             if self.reveal == Some(id) {
