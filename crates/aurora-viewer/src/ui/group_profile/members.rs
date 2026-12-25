@@ -1,12 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llgroupmgr.cpp, newview/llgroupmgr.h
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llgroupmgr.cpp, newview/llgroupmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/llpanelgrouproles.cpp
+//   [Firestorm] newview/llpanelgrouproles.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Cinder Roxley (FS:CR, member list export)
+//   [Firestorm] newview/skins/default/xui/en/panel_group_roles.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
