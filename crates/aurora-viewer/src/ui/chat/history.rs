@@ -5,6 +5,7 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//   newview/llchathistory.cpp, newview/llchathistory.h,
 //   newview/llfloaterconversationpreview.cpp,
 //   newview/llfloaterconversationpreview.h, newview/lllogchat.cpp,
 //   newview/lllogchat.h

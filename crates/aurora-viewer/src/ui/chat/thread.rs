@@ -613,7 +613,9 @@ fn picture(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, name: &str, wh
         super::line_object_sender(cube.on_hover_text(name), p, env.world, line, env.menu);
         return;
     }
-    if !who.avatar.is_nil() {
+    // asked for once in sight, not while the row is only measured
+    // (`draw_line`)
+    if !who.avatar.is_nil() && ui.is_visible() {
         env.wanted.insert(who.avatar);
     }
     crate::ui::widgets::avatar_disc(ui, p, rect, env.pics.get(&who.avatar), name, who.logged);
