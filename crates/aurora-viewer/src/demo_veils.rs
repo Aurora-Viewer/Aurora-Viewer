@@ -58,7 +58,7 @@ fn parse(v: &str) -> Option<(u32, u32, f32, bool)> {
     Some((curtains, strings, gap, glow))
 }
 
-/// The tint, the alpha and the glow of the glowing sheets (`glow`).
+/// The alpha and the glow of the glowing sheets (`glow`).
 const SHEET_ALPHA: f32 = 0.12;
 const SHEET_GLOW: f32 = 0.2;
 

@@ -6921,7 +6921,10 @@ fn blend_diag_name(diag: u32) -> &'static str {
     }
 }
 
-/// The diagnostic of this frame's pass: bit 0 unlit, bit 1 unfiled.
+/// The diagnostic of this frame's pass, in the bits `AURORA_BLEND_DIAG`
+/// names: 1 unlit (`noshade`), 2 unfiled (`nostore`), 4 no pages
+/// (`nopages`), 8 no wait for a page (`nowait`), 16 glow by atomic OR
+/// (`glowor`).
 fn blend_diag_now(now: std::time::SystemTime) -> u32 {
     blend_diag_at(
         blend_diag_mode(),
@@ -25182,7 +25185,10 @@ mod tests {
         // Apple GPUs: the marks inside passes are not written. A stochastic
         // frame writes the exact order's empty marks, then its own, as the
         // scene pass B of `render` does; each stochastic pass keeps its time
-        assert!(MARK_ORDER.windows(MARK_EX_ALL.len()).any(|w| w == MARK_EX_ALL), "the order's marks as MARK_ORDER has them");
+        assert!(
+            MARK_ORDER.windows(MARK_EX_ALL.len()).any(|w| w == MARK_EX_ALL),
+            "the order's marks as MARK_ORDER has them"
+        );
         let mut ts = [u64::MAX; GPU_TIMESTAMPS as usize];
         let mut written = 0u64;
         let mut now = 1000u64;

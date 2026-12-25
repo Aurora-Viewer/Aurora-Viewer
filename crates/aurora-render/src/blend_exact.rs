@@ -368,6 +368,8 @@ pub(crate) struct Lists {
     info: wgpu::Buffer,
     /// `Info::faint` as the uniform holds it.
     faint: std::sync::atomic::AtomicU32,
+    /// `Info::diag` as the uniform holds it.
+    diag: std::sync::atomic::AtomicU32,
     /// The view, its pool, and what the views take of it.
     size: (u32, u32),
     pages: u64,
@@ -486,7 +488,9 @@ impl Lists {
     /// `BlendOrderInfo::diag` of object.wgsl. All but bit 4 change the
     /// picture.
     pub fn set_diag(&self, queue: &wgpu::Queue, diag: u32) {
-        queue.write_buffer(&self.info, 28, bytemuck::bytes_of(&diag));
+        if self.diag.swap(diag, std::sync::atomic::Ordering::Relaxed) != diag {
+            queue.write_buffer(&self.info, 28, bytemuck::bytes_of(&diag));
+        }
     }
 
     /// As `new`, with a pool of `pages`.
@@ -591,6 +595,7 @@ impl Lists {
             fronts,
             info,
             faint: std::sync::atomic::AtomicU32::new(crate::BlendPrecision::default().faint()),
+            diag: std::sync::atomic::AtomicU32::new(0),
             size,
             pages,
             watch: std::sync::Mutex::new(watch),
