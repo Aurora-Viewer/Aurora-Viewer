@@ -47,10 +47,17 @@ const MAP_BLOCK_RES: u32 = 1024;
 /// Regions of one MapBlockRequest at most (MAX_REQUEST_REGIONS, "Server side
 /// enforced limit", LLWorldMap::updateRegions).
 const MAX_REQUEST_REGIONS: u32 = 64;
+/// The requests a block takes: strips of 16 x 4 regions, the southern first.
+const STRIPS: usize = (MAP_BLOCK_SIZE * MAP_BLOCK_SIZE / MAX_REQUEST_REGIONS) as usize;
+const STRIP_HEIGHT: u32 = MAP_BLOCK_SIZE / STRIPS as u32;
 /// The far terrain's blocks: one at most this often, each once an hour. Far
 /// under what the open map asks (every block in view, each minute).
 const AROUND_EVERY: Duration = Duration::from_secs(1);
 const AROUND_UPDATE: Duration = Duration::from_secs(3600);
+/// A strip no region came back for is asked again after the first of these,
+/// then after the second, then waits for the hourly refresh: open sea has no
+/// region to answer with, and looks the same as a request that was lost.
+const AROUND_RETRY: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(30)];
 /// A block is asked again after this long (BLOCK_UPDATE_TIMER).
 const BLOCK_UPDATE: Duration = Duration::from_secs(60);
 /// Agent counts of a region are refreshed this often (AGENTS_UPDATE_TIMER).
@@ -541,6 +548,39 @@ impl Sims {
     }
 }
 
+/// The last request for a strip of a block, the far terrain's or the map's.
+#[derive(Debug, Clone, Copy)]
+struct StripAsked {
+    at: Instant,
+    /// Times asked since the last refresh.
+    tries: usize,
+    /// A region of it came.
+    answered: bool,
+}
+
+/// Why the far terrain asks for a strip, the most urgent first: a retry never
+/// holds up land not asked yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Due {
+    New,
+    Retry,
+    Refresh,
+}
+
+impl StripAsked {
+    fn due(strip: Option<Self>, now: Instant) -> Option<Due> {
+        let Some(strip) = strip else {
+            return Some(Due::New);
+        };
+        let since = now.duration_since(strip.at);
+        if since >= AROUND_UPDATE {
+            return Some(Due::Refresh);
+        }
+        let wait = AROUND_RETRY.get(strip.tries.saturating_sub(1))?;
+        (!strip.answered && since >= *wait).then_some(Due::Retry)
+    }
+}
+
 #[derive(Default)]
 pub struct WorldMap {
     /// By grid position of the region's south-west corner (region units).
@@ -552,6 +592,8 @@ pub struct WorldMap {
     /// The last block asked for the far terrain.
     around_asked: Option<Instant>,
     blocks: HashMap<(u32, u32), Instant>,
+    /// The requests of each block, for the far terrain.
+    strips: HashMap<(u32, u32), [Option<StripAsked>; STRIPS]>,
     /// Grid-wide items by type (telehubs/infohubs, land for sale, events).
     pub items: HashMap<u32, Vec<MapItem>>,
     items_loaded: Option<Instant>,
@@ -804,6 +846,11 @@ impl WorldMap {
                 continue;
             }
             self.null_sims.remove(&key);
+            if let Some(strips) = self.strips.get_mut(&(key.0 / MAP_BLOCK_SIZE, key.1 / MAP_BLOCK_SIZE))
+                && let Some(strip) = &mut strips[(key.1 % MAP_BLOCK_SIZE / STRIP_HEIGHT) as usize]
+            {
+                strip.answered = true;
+            }
             self.ratings.learn(&b.name, b.access);
             self.sims.insert(
                 key,
@@ -922,26 +969,33 @@ impl WorldMap {
 
     /// LLWorldMap::updateRegions: one block, in requests the server takes
     /// whole (MAX_REQUEST_REGIONS).
-    fn ask_block(&mut self, (bx, by): (u32, u32), now: Instant) {
-        self.blocks.insert((bx, by), now);
-        let (x, y) = (bx * MAP_BLOCK_SIZE, by * MAP_BLOCK_SIZE);
-        let width = MAP_BLOCK_SIZE.min(MAX_REQUEST_REGIONS);
-        let height = MAX_REQUEST_REGIONS / width;
-        for dy in (0..MAP_BLOCK_SIZE).step_by(height as usize) {
-            for dx in (0..MAP_BLOCK_SIZE).step_by(width as usize) {
-                self.out.push(NetCommand::MapBlockRequest {
-                    min_x: (x + dx) as u16,
-                    min_y: (y + dy) as u16,
-                    max_x: (x + (dx + width - 1).min(MAP_BLOCK_SIZE - 1)) as u16,
-                    max_y: (y + (dy + height - 1).min(MAP_BLOCK_SIZE - 1)) as u16,
-                    null_sims: false,
-                });
-            }
+    fn ask_block(&mut self, block: (u32, u32), now: Instant) {
+        self.blocks.insert(block, now);
+        for strip in 0..STRIPS {
+            self.ask_strip(block, strip, now);
         }
     }
 
+    fn ask_strip(&mut self, block: (u32, u32), strip: usize, now: Instant) {
+        let asked = &mut self.strips.entry(block).or_default()[strip];
+        let (tries, answered) = match *asked {
+            Some(last) if now.duration_since(last.at) < AROUND_UPDATE => (last.tries.saturating_add(1), last.answered),
+            _ => (1, false),
+        };
+        *asked = Some(StripAsked { at: now, tries, answered });
+        let (x, y) = (block.0 * MAP_BLOCK_SIZE, block.1 * MAP_BLOCK_SIZE + strip as u32 * STRIP_HEIGHT);
+        self.out.push(NetCommand::MapBlockRequest {
+            min_x: x as u16,
+            min_y: y as u16,
+            max_x: (x + MAP_BLOCK_SIZE - 1) as u16,
+            max_y: (y + STRIP_HEIGHT - 1) as u16,
+            null_sims: false,
+        });
+    }
+
     /// The regions within `reach` (regions) of `centre`, for the far terrain:
-    /// the nearest block not known yet, one at a time (`AROUND_EVERY`).
+    /// one block at a time (`AROUND_EVERY`), the nearest not asked yet, then
+    /// the nearest with strips to retry (`AROUND_RETRY`), those alone.
     pub fn want_around(&mut self, centre: (u32, u32), reach: f32, now: Instant) {
         if self.around_asked.is_some_and(|t| now.duration_since(t) < AROUND_EVERY) {
             return;
@@ -963,12 +1017,24 @@ impl WorldMap {
         };
         let next = (y0..=y1)
             .flat_map(|by| (x0..=x1).map(move |bx| (bx, by)))
-            .filter(|b| self.blocks.get(b).is_none_or(|t| now.duration_since(*t) >= AROUND_UPDATE))
             .filter(|b| distance(*b) <= reach)
-            .min_by(|a, b| distance(*a).total_cmp(&distance(*b)));
-        if let Some(block) = next {
-            self.around_asked = Some(now);
+            .filter_map(|b| {
+                let strips = self.strips.get(&b).copied().unwrap_or_default();
+                let due = strips.map(|s| StripAsked::due(s, now));
+                Some((due.into_iter().flatten().min()?, b, due))
+            })
+            .min_by(|a, b| a.0.cmp(&b.0).then_with(|| distance(a.1).total_cmp(&distance(b.1))));
+        let Some((first, block, due)) = next else {
+            return;
+        };
+        self.around_asked = Some(now);
+        if first == Due::New {
             self.ask_block(block, now);
+            return;
+        }
+        // (`blocks` stays: the open map still asks the whole block in its time)
+        for strip in (0..STRIPS).filter(|&i| due[i] == Some(first)) {
+            self.ask_strip(block, strip, now);
         }
     }
 
@@ -2697,35 +2763,123 @@ mod request_tests {
         assert!(sent(&mut map).is_empty(), "once a minute");
     }
 
+    /// The answer to a request: one region at its corner.
+    fn answer(map: &mut WorldMap, (x, y, ..): (u16, u16, u16, u16)) {
+        map.apply_blocks(vec![MapBlock {
+            x,
+            y,
+            name: format!("Region {x} {y}"),
+            access: SIM_ACCESS_PG,
+            region_flags: 0,
+            water_height: 20,
+            agents: 0,
+            map_image_id: Uuid::nil(),
+            size_x: 256,
+            size_y: 256,
+        }]);
+    }
+
+    /// Every request sent for the regions around over `seconds`, looked at
+    /// twice a second: (second, request). `answered`: which get an answer.
+    fn run(
+        map: &mut WorldMap,
+        start: Instant,
+        seconds: std::ops::Range<u64>,
+        reach: f32,
+        answered: impl Fn((u16, u16, u16, u16)) -> bool,
+    ) -> Vec<(u64, (u16, u16, u16, u16))> {
+        let mut all = Vec::new();
+        for half in seconds.start * 2..seconds.end * 2 {
+            map.want_around((1000, 1000), reach, start + Duration::from_millis(half * 500));
+            for request in sent(map) {
+                all.push((half / 2, request));
+                if answered(request) {
+                    answer(map, request);
+                }
+            }
+        }
+        all
+    }
+
+    /// The strips of the block of (1000, 1000).
+    const OURS: [(u16, u16, u16, u16); 4] = [(992, 992, 16, 4), (992, 996, 16, 4), (992, 1000, 16, 4), (992, 1004, 16, 4)];
+
+    fn at(second: u64, strips: &[(u16, u16, u16, u16)]) -> Vec<(u64, (u16, u16, u16, u16))> {
+        strips.iter().map(|s| (second, *s)).collect()
+    }
+
     #[test]
     fn the_regions_around_are_asked_slowly_the_nearest_first_and_once() {
         let mut map = WorldMap::default();
         let start = Instant::now();
-        map.want_around((1000, 1000), 32.0, start);
-        assert!(sent(&mut map).iter().all(|b| b.0 / 16 == 62 && b.1 / 16 == 62), "our own block");
-        map.want_around((1000, 1000), 32.0, start + Duration::from_millis(900));
-        assert!(sent(&mut map).is_empty(), "too soon");
-        let (mut blocks, mut last) = (1, 0.0f64);
-        for k in 1..200u64 {
-            map.want_around((1000, 1000), 32.0, start + AROUND_EVERY * k as u32);
-            let asked = sent(&mut map);
-            if let Some((x, y, ..)) = asked.first() {
-                blocks += 1;
-                let off = |v: u16| {
-                    let lo = f64::from(v / 16 * 16);
-                    (lo - 1000.0).max(1000.0 - lo - 16.0).max(0.0)
-                };
-                let d = off(*x).hypot(off(*y));
-                assert!(d >= last && d <= 32.0, "{d} after {last}");
-                last = d;
-            }
+        let asked = run(&mut map, start, 0..200, 32.0, |_| true);
+        assert_eq!(asked[..4], at(0, &OURS), "our own block");
+        let mut last = 0.0f64;
+        for (k, block) in asked.chunks(4).enumerate() {
+            assert!(block.iter().all(|(second, _)| *second == k as u64), "one block a second");
+            let (x, y, ..) = block[0].1;
+            let off = |v: u16| {
+                let lo = f64::from(v / 16 * 16);
+                (lo - 1000.0).max(1000.0 - lo - 16.0).max(0.0)
+            };
+            let d = off(x).hypot(off(y));
+            assert!(d >= last && d <= 32.0, "{d} after {last}");
+            last = d;
         }
-        // 5 x 5 blocks without the corners out of reach
-        assert!((21..=25).contains(&blocks), "{blocks}");
+        // 5 x 5 blocks without the corners out of reach, each once
+        assert!((21 * 4..=25 * 4).contains(&asked.len()), "{}", asked.len());
+        assert_eq!(asked.iter().map(|(_, r)| r).collect::<HashSet<_>>().len(), asked.len());
         // not again within the hour, then again
-        map.want_around((1000, 1000), 1.0, start + Duration::from_secs(1800));
-        assert!(sent(&mut map).is_empty());
-        map.want_around((1000, 1000), 1.0, start + AROUND_UPDATE + Duration::from_secs(60));
-        assert!(!sent(&mut map).is_empty());
+        assert!(run(&mut map, start, 200..3600, 1.0, |_| true).is_empty());
+        assert_eq!(run(&mut map, start, 3600..3700, 1.0, |_| true), at(3600, &OURS));
+    }
+
+    #[test]
+    fn an_unanswered_request_is_retried_twice_then_waits_for_the_hour() {
+        let mut map = WorldMap::default();
+        let start = Instant::now();
+        let asked = run(&mut map, start, 0..3700, 1.0, |_| false);
+        // (the hour counts from the last request)
+        let expected = [0, 10, 40, 3640, 3650, 3680].map(|second| at(second, &OURS)).concat();
+        assert_eq!(asked, expected);
+    }
+
+    #[test]
+    fn only_the_missing_request_of_a_block_is_asked_again() {
+        let mut map = WorldMap::default();
+        let start = Instant::now();
+        let asked = run(&mut map, start, 0..12, 1.0, |r| r != OURS[2]);
+        assert_eq!(asked, [at(0, &OURS), at(10, &OURS[2..3])].concat());
+        // answered at last: nothing more
+        answer(&mut map, OURS[2]);
+        assert!(run(&mut map, start, 12..3600, 1.0, |_| true).is_empty());
+    }
+
+    #[test]
+    fn retries_do_not_hold_up_the_blocks_not_asked_yet() {
+        let mut map = WorldMap::default();
+        let start = Instant::now();
+        let asked = run(&mut map, start, 0..60, 32.0, |_| false);
+        let new = asked.iter().map(|(_, r)| r).collect::<HashSet<_>>().len();
+        assert!(new / 4 > 20, "more blocks than the first retry's wait");
+        let first: HashSet<_> = asked[..new].iter().map(|(_, r)| r).collect();
+        assert_eq!(first.len(), new, "every block once before any retry");
+        assert_eq!(asked[new - 1].0, new as u64 / 4 - 1, "at one a second");
+        assert_eq!(asked[new..new + 4], at(new as u64 / 4, &OURS), "then the nearest again");
+    }
+
+    /// A block the map asked in vain is the far terrain's to retry, and those
+    /// retries leave the map's own minute alone.
+    #[test]
+    fn the_maps_requests_are_retried_and_its_refresh_stays() {
+        let mut map = WorldMap::default();
+        map.want_regions(1000, 1000, 1000, 1000);
+        assert_eq!(sent(&mut map).len(), 4);
+        let asked = map.blocks[&(62, 62)];
+        map.want_around((1000, 1000), 1.0, asked + Duration::from_secs(5));
+        assert!(sent(&mut map).is_empty(), "too soon");
+        map.want_around((1000, 1000), 1.0, asked + AROUND_RETRY[0]);
+        assert_eq!(sent(&mut map), OURS);
+        assert_eq!(map.blocks[&(62, 62)], asked);
     }
 }
