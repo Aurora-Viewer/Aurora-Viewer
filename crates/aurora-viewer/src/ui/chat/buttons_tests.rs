@@ -783,7 +783,7 @@ fn the_head_acts() {
             let ok = match wanted {
                 "teleport" => has(&actions, |a| matches!(a, ConvAction::OfferTeleport(id) if *id == BOB)),
                 "sysinfo" => has(&actions, |a| matches!(a, ConvAction::SendSysinfo(id) if *id == BOB)),
-                "give" => has(&actions, |a| matches!(a, ConvAction::OpenInventory)),
+                "give" => has(&actions, |a| matches!(a, ConvAction::OpenInventory(id) if *id == BOB)),
                 "add" => has(&actions, |a| matches!(a, ConvAction::PickPeople(id) if *id == BOB)),
                 _ => has(&actions, |a| matches!(a, ConvAction::ToggleBlock(id) if *id == BOB)),
             };
@@ -3177,7 +3177,7 @@ fn the_more_menu_adds_people_befriends_and_gives_in_every_style() {
         more(&mut h, style);
         h.press_text(give);
         assert!(
-            has(&h.take(), |a| matches!(a, ConvAction::OpenInventory)),
+            has(&h.take(), |a| matches!(a, ConvAction::OpenInventory(id) if *id == BOB)),
             "{style:?}: give from the inventory"
         );
         more(&mut h, style);

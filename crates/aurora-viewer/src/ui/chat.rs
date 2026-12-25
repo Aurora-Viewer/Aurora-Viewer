@@ -2089,8 +2089,8 @@ pub enum ConvAction {
         to: uuid::Uuid,
         items: Vec<uuid::Uuid>,
     },
-    /// Open the inventory, to drag what to give from it.
-    OpenInventory,
+    /// Open the inventory, to drag from it what to give to this resident.
+    OpenInventory(uuid::Uuid),
     /// The audio output of the call ("" = the system's default).
     SetOutputDevice(String),
     /// List the audio outputs again (their menu opens).

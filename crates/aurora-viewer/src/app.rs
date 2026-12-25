@@ -23709,10 +23709,14 @@ impl App {
                         }
                         // shown and in front even when already open
                         // (LLAvatarActions::share → showInstance), else the
-                        // menu entry seems to do nothing (#627), never past
-                        // @showinv
-                        ui::chat::ConvAction::OpenInventory if self.world.rlva.has("showinv") => {}
-                        ui::chat::ConvAction::OpenInventory => {
+                        // menu entry seems to do nothing (#627). RLVa @share
+                        // refuses it first, and says so, then @showinv
+                        ui::chat::ConvAction::OpenInventory(to) if !self.world.rlva.allows("share", &to.to_string()) => {
+                            self.world
+                                .system_notice(aurora_i18n::tr!("rlva-blocked"), crate::world::notice_topics::Topic::Warning);
+                        }
+                        ui::chat::ConvAction::OpenInventory(_) if self.world.rlva.has("showinv") => {}
+                        ui::chat::ConvAction::OpenInventory(_) => {
                             ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                             self.egui_ctx
                                 .move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("inventory")));

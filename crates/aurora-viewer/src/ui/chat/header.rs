@@ -436,7 +436,7 @@ pub(super) fn more_items(
                     crate::ui::context::request(ui.ctx(), CtxAction::AddFriend(other));
                 }
                 if menu::item(ui, p, "gift-filled", aurora_i18n::tr!("ui-chat-give-from-inventory")) {
-                    actions.push(ConvAction::OpenInventory);
+                    actions.push(ConvAction::OpenInventory(other));
                 }
                 if menu::item_if(
                     ui,
