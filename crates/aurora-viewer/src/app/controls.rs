@@ -190,7 +190,7 @@ impl App {
                     light: false,
                 };
                 match self.save_camera_preset(name, include, None) {
-                    Ok(()) => self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera),
+                    Ok(()) => self.show_camera_preset(),
                     Err(text) => self.camera_preset_message(text),
                 }
             }

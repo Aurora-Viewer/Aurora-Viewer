@@ -54,6 +54,8 @@ const FOCAL_PRESETS: [f32; 5] = [24.0, 35.0, 50.0, 85.0, 135.0];
 
 #[derive(Default)]
 pub struct SnapshotUi {
+    /// The settings scroll to the depth of field once (the demo's).
+    pub reveal_dof: bool,
     /// The full-frame view instead of the interface.
     pub full_frame: bool,
     /// The photo is taken and shown still until saved or released.
@@ -244,6 +246,8 @@ pub struct View<'a> {
     pub hdr: bool,
     /// Preferences' shadow softness and intensity, under the photo's own.
     pub shadows: ShadowView,
+    /// Preferences' largest blur and quality, under the photo's own.
+    pub lens: LensView,
     pub env: EnvView<'a>,
     /// The key that brings the free camera back (Escape by default).
     pub back_key: Option<crate::keybinds::Binding>,
@@ -272,6 +276,14 @@ pub struct ShadowView {
     pub softness: f32,
     pub intensity: f32,
     pub soft: bool,
+}
+
+/// What the depth of field's rows show of Preferences' lens until the photo
+/// has its own (`PhotoDof::max_coc`, `quality`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LensView {
+    pub max_coc: f32,
+    pub quality: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1001,8 +1013,12 @@ impl SnapshotUi {
             widgets::switch(ui, p, &mut s.sound);
         });
 
+        let dof = ui.cursor();
         section(ui, p, "focus-centered", aurora_i18n::tr!("photo-section-dof"));
-        ui.add_enabled_ui(!self.pano, |ui| dof_rows(ui, p, &mut s.dof));
+        ui.add_enabled_ui(!self.pano, |ui| dof_rows(ui, p, &mut s.dof, view.lens));
+        if std::mem::take(&mut self.reveal_dof) {
+            ui.scroll_to_rect(dof.with_max_y(ui.cursor().top()), Some(egui::Align::Center));
+        }
         // (the photo's light: the viewfinder dock's sun button, `light_only`)
 
         let filter = ui.cursor();
@@ -1292,10 +1308,83 @@ fn resolutions(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View) {
     });
 }
 
-/// The window's depth of field (the mockup's card): on, aperture, focus by
-/// click, pointer or a distance set by hand. It drives the view's effect
-/// while the window is open; Preferences › Graphics keeps its own.
-fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof) {
+/// The photo's aperture on a slider, the same here and in Phototools: by
+/// hundredths under f/1, where a tenth is half a stop.
+pub(crate) fn aperture_slider(f: &mut f32) -> egui::Slider<'_> {
+    let decimals = if *f < 1.0 { 2 } else { 1 };
+    egui::Slider::new(f, crate::dof::PHOTO_F_NUMBER)
+        .logarithmic(true)
+        .prefix("f/")
+        .fixed_decimals(decimals)
+        .clamping(egui::SliderClamping::Edits)
+        .custom_parser(aurora_i18n::parse_number)
+}
+
+/// The photo's largest blur (pixels at the window's height) on a slider.
+pub(crate) fn largest_blur_slider(px: &mut f32) -> egui::Slider<'_> {
+    egui::Slider::new(px, crate::dof::MAX_COC)
+        .suffix(" px")
+        .fixed_decimals(1)
+        .clamping(egui::SliderClamping::Edits)
+        .custom_parser(aurora_i18n::parse_number)
+}
+
+/// The quality of the photo's blur on a slider.
+pub(crate) fn blur_quality_slider(quality: &mut f32) -> egui::Slider<'_> {
+    egui::Slider::new(quality, crate::dof::QUALITY)
+        .fixed_decimals(2)
+        .clamping(egui::SliderClamping::Edits)
+        .custom_parser(aurora_i18n::parse_number)
+}
+
+/// A value that is the photo's own once moved (`own`), Preferences'
+/// (`base`) until then: its slider, and the button that gives Preferences'
+/// back.
+pub(crate) fn own_slider(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    own: &mut Option<f32>,
+    base: f32,
+    reset: &str,
+    slider: impl for<'a> FnOnce(&'a mut f32) -> egui::Slider<'a>,
+) {
+    // (shown, Preferences' value must not turn into the photo's own)
+    let mut value = own.unwrap_or(base);
+    if ui.add(slider(&mut value)).changed() {
+        *own = Some(value);
+    }
+    if widgets::icon_button(ui, p, "restore", reset, own.is_some()) {
+        *own = None;
+    }
+}
+
+/// A row of the lens: its label (`tip` on hover), then its slider, as wide
+/// as the rest of the line allows with `after` points kept for what
+/// follows it: the wider it is, the finer the aperture turns.
+fn lens_row(ui: &mut egui::Ui, p: &Palette, label: &str, tip: &str, after: f32, control: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        let label_w = ui.available_width() * 0.32;
+        let left = ui.cursor().left();
+        let text = widgets::elided_label(ui, RichText::new(label).color(p.ink), label_w);
+        let shown = ui.add(text);
+        if !tip.is_empty() {
+            shown.on_hover_text(tip);
+        }
+        ui.add_space((left + label_w - ui.cursor().left()).max(0.0));
+        // (the value's box, as wide on every row, then what follows)
+        ui.spacing_mut().interact_size.x = 70.0;
+        ui.spacing_mut().slider_width = (ui.available_width() - 82.0 - after).max(60.0);
+        control(ui);
+    });
+}
+
+/// The window's depth of field (the mockup's card): on, aperture, largest
+/// blur and quality, focus by click, pointer or a distance set by hand. It
+/// drives the view's effect while the window is open; Preferences ›
+/// Graphics keeps its own. The largest blur (CameraMaxCoF, "Circle of
+/// Confusion" in Black Dragon) and the quality (CameraDoFResScale) are
+/// Preferences' (`base`) until moved here.
+fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof, base: LensView) {
     use crate::dof::PhotoFocus;
     row(
         ui,
@@ -1307,20 +1396,27 @@ fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof) {
         },
     );
     ui.add_enabled_ui(d.enabled, |ui| {
-        row(ui, p, aurora_i18n::tr!("photo-dof-aperture"), None, |ui| {
-            // the slider, then its value, like the focal length's
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.spacing_mut().slider_width = (ui.available_width() - 72.0).max(60.0);
-                ui.add(
-                    egui::Slider::new(&mut d.f_number, 1.0..=22.0)
-                        .logarithmic(true)
-                        .prefix("f/")
-                        .fixed_decimals(1)
-                        .clamping(egui::SliderClamping::Edits)
-                        .custom_parser(aurora_i18n::parse_number),
-                );
-            });
+        lens_row(ui, p, aurora_i18n::tr!("photo-dof-aperture"), "", 0.0, |ui| {
+            ui.add(aperture_slider(&mut d.f_number));
         });
+        const RESET_W: f32 = 30.0;
+        let reset = aurora_i18n::tr!("photo-light-shadow-reset");
+        lens_row(
+            ui,
+            p,
+            aurora_i18n::tr!("ui-options-dof-max-blur"),
+            aurora_i18n::tr!("ui-options-dof-max-blur-help"),
+            RESET_W,
+            |ui| own_slider(ui, p, &mut d.max_coc, base.max_coc, reset, largest_blur_slider),
+        );
+        lens_row(
+            ui,
+            p,
+            aurora_i18n::tr!("ui-options-dof-quality"),
+            aurora_i18n::tr!("ui-options-dof-quality-help"),
+            RESET_W,
+            |ui| own_slider(ui, p, &mut d.quality, base.quality, reset, blur_quality_slider),
+        );
         row(ui, p, aurora_i18n::tr!("photo-dof-focus"), None, |ui| {
             let modes = [PhotoFocus::Click, PhotoFocus::Pointer, PhotoFocus::Manual];
             let mut i = modes.iter().position(|m| *m == d.focus).unwrap_or(0);
@@ -1334,18 +1430,15 @@ fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof) {
             }
         });
         if d.focus == PhotoFocus::Manual {
-            row(ui, p, aurora_i18n::tr!("photo-dof-distance"), None, |ui| {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().slider_width = (ui.available_width() - 72.0).max(60.0);
-                    ui.add(
-                        egui::Slider::new(&mut d.distance, 0.3..=200.0)
-                            .logarithmic(true)
-                            .suffix(" m")
-                            .fixed_decimals(1)
-                            .clamping(egui::SliderClamping::Edits)
-                            .custom_parser(aurora_i18n::parse_number),
-                    );
-                });
+            lens_row(ui, p, aurora_i18n::tr!("photo-dof-distance"), "", 0.0, |ui| {
+                ui.add(
+                    egui::Slider::new(&mut d.distance, 0.3..=200.0)
+                        .logarithmic(true)
+                        .suffix(" m")
+                        .fixed_decimals(1)
+                        .clamping(egui::SliderClamping::Edits)
+                        .custom_parser(aurora_i18n::parse_number),
+                );
             });
         }
     });
@@ -1509,17 +1602,12 @@ fn light_rows(
 fn shadow_slider(ui: &mut egui::Ui, p: &Palette, own: &mut Option<f32>, base: f32, range: std::ops::RangeInclusive<f32>, reset: &str) {
     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(40.0);
-        let mut value = own.unwrap_or(base);
-        let slider = egui::Slider::new(&mut value, range)
-            .fixed_decimals(2)
-            .clamping(egui::SliderClamping::Edits)
-            .custom_parser(aurora_i18n::parse_number);
-        if ui.add(slider).changed() {
-            *own = Some(value);
-        }
-        if widgets::icon_button(ui, p, "restore", reset, own.is_some()) {
-            *own = None;
-        }
+        own_slider(ui, p, own, base, reset, |value| {
+            egui::Slider::new(value, range)
+                .fixed_decimals(2)
+                .clamping(egui::SliderClamping::Edits)
+                .custom_parser(aurora_i18n::parse_number)
+        });
     });
 }
 
@@ -1669,12 +1757,14 @@ fn strip_aperture(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof) 
     }
     ui.add_enabled_ui(d.enabled, |ui| {
         ui.label(RichText::new(aurora_i18n::tr!("photo-dof-aperture")).size(12.0).color(p.muted));
+        // (a hundredth of the value a point: as fine wide open as closed)
+        let (speed, decimals) = (d.f_number * 0.01, if d.f_number < 1.0 { 2 } else { 1 });
         ui.add(
             egui::DragValue::new(&mut d.f_number)
-                .range(1.0..=22.0)
-                .speed(0.05)
+                .range(crate::dof::PHOTO_F_NUMBER)
+                .speed(speed)
                 .prefix("f/")
-                .fixed_decimals(1),
+                .fixed_decimals(decimals),
         );
     });
 }
@@ -2179,6 +2269,10 @@ mod tests {
                 intensity: 1.0,
                 soft: false,
             },
+            lens: LensView {
+                max_coc: 10.0,
+                quality: 0.7,
+            },
             env: EnvView {
                 catalog,
                 own: crate::world::eep_env::LocalView::SHARED,
@@ -2222,6 +2316,129 @@ mod tests {
                     });
             },
         );
+    }
+
+    /// The first place along the row labelled `label` where a click changes
+    /// `start`, and what it makes of it (None: nowhere).
+    fn click_along(label: &str, start: &crate::dof::PhotoDof, base: LensView) -> Option<crate::dof::PhotoDof> {
+        clicks_along(label, start, base).into_iter().find(|d| d != start)
+    }
+
+    /// What a click makes of `start` at each place along the row labelled
+    /// `label` of the depth of field's rows.
+    fn clicks_along(label: &str, start: &crate::dof::PhotoDof, base: LensView) -> Vec<crate::dof::PhotoDof> {
+        use crate::ui::widgets::elide_tests::Frames;
+        let p = crate::theme::Theme::default().palette();
+        let mut out = Vec::new();
+        for x in (8..(WIDTH as i32 - 36)).step_by(6) {
+            let mut d = start.clone();
+            let mut frames = Frames::new();
+            let mut draw = |ui: &mut egui::Ui| {
+                ui.set_width(WIDTH - 36.0);
+                dof_rows(ui, &p, &mut d, base);
+            };
+            frames.run(Vec::new(), &mut draw);
+            let texts = frames.run(Vec::new(), &mut draw);
+            let Some(row) = texts.iter().find(|t| t.source == label).map(|t| t.rect) else {
+                panic!("no row labelled {label}");
+            };
+            frames.click(egui::pos2(x as f32, row.center().y), &mut draw);
+            out.push(d);
+        }
+        out
+    }
+
+    /// The photo window's depth of field has the largest blur and the
+    /// quality: Preferences' until moved, then the photo's own, and
+    /// Preferences' again from the button beside each.
+    #[test]
+    fn the_largest_blur_and_the_quality_are_the_photos_once_moved() {
+        use crate::dof::PhotoDof;
+        let base = LensView {
+            max_coc: 10.0,
+            quality: 0.7,
+        };
+        let start = PhotoDof::default();
+        let blur = aurora_i18n::tr!("ui-options-dof-max-blur");
+        let moved = click_along(blur, &start, base).expect("the largest blur is changed by a click on its row");
+        let own = moved.max_coc.expect("the photo's own blur");
+        assert!((1.0..=64.0).contains(&own) && own != base.max_coc);
+        assert_eq!(
+            PhotoDof {
+                max_coc: None,
+                ..moved.clone()
+            },
+            start,
+            "only the largest blur"
+        );
+        assert!(
+            clicks_along(blur, &moved, base).contains(&start),
+            "a button gives Preferences' blur back"
+        );
+
+        let quality = aurora_i18n::tr!("ui-options-dof-quality");
+        let moved = click_along(quality, &start, base).expect("the quality is changed by a click on its row");
+        let own = moved.quality.expect("the photo's own quality");
+        assert!((0.25..=1.0).contains(&own) && own != base.quality);
+        assert_eq!(
+            PhotoDof {
+                quality: None,
+                ..moved.clone()
+            },
+            start,
+            "only the quality"
+        );
+        assert!(
+            clicks_along(quality, &moved, base).contains(&start),
+            "a button gives Preferences' quality back"
+        );
+    }
+
+    /// The aperture's slider reaches the whole lens, f/0.5 to f/128.
+    #[test]
+    fn the_aperture_slider_reaches_both_ends_of_the_lens() {
+        let base = LensView {
+            max_coc: 10.0,
+            quality: 0.7,
+        };
+        let start = crate::dof::PhotoDof::default();
+        let all: Vec<f32> = clicks_along(aurora_i18n::tr!("photo-dof-aperture"), &start, base)
+            .iter()
+            .map(|d| d.f_number)
+            .collect();
+        assert!(all.iter().any(|f| *f < 0.7), "wide open: {all:?}");
+        assert!(all.iter().any(|f| *f > 90.0), "closed down: {all:?}");
+    }
+
+    /// Showing the lens changes none of its values, whatever they are (a
+    /// slider rounds only what the user moves).
+    #[test]
+    fn showing_the_lens_leaves_it_alone() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let p = crate::theme::Theme::default().palette();
+        let odd = crate::dof::PhotoDof {
+            f_number: 0.5637,
+            distance: 3.3333,
+            focus: crate::dof::PhotoFocus::Manual,
+            max_coc: Some(33.337),
+            quality: Some(0.3333),
+            ..Default::default()
+        };
+        for start in [odd, Default::default()] {
+            let mut d = start.clone();
+            let mut frames = Frames::new();
+            for _ in 0..3 {
+                frames.run(Vec::new(), |ui| {
+                    ui.set_width(WIDTH - 36.0);
+                    let base = LensView {
+                        max_coc: 12.345,
+                        quality: 0.6789,
+                    };
+                    dof_rows(ui, &p, &mut d, base);
+                });
+            }
+            assert_eq!(d, start);
+        }
     }
 
     /// The photo window in its 360° format keeps its size at every scale, in

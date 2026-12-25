@@ -30,6 +30,7 @@ mod files;
 pub(crate) use files::live_folder;
 mod focus;
 mod folding;
+mod graphemes;
 mod indent;
 mod preprocessor;
 pub mod recovery;
@@ -38,7 +39,8 @@ pub mod settings;
 mod syntax;
 mod view;
 pub use focus::editor_focused;
-pub(crate) use indent::edit_scoped as edit_code;
+pub(crate) use graphemes::align as align_to_character;
+pub(crate) use indent::{edit_scoped as edit_code, read_only as show_code};
 pub(crate) use syntax::highlight as highlight_lsl;
 
 pub enum Action {
