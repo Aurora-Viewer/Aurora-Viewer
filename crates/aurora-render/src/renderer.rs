@@ -13352,6 +13352,16 @@ impl Backend {
         crate::present::choose_for(&self.present_modes, self.vsync, self.direct, forced)
     }
 
+    /// The mode the window is presented in (`present::presented`): the
+    /// `config`'s, or the Fifo of sl-ngx's presenter while it runs.
+    fn presented_mode(&self) -> wgpu::PresentMode {
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let presenter = self.fg_presenter.is_some();
+        #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+        let presenter = false;
+        crate::present::presented(self.config.present_mode, presenter)
+    }
+
     /// The window showed one more frame, the interface alone included:
     /// counted while direct presentation's first frames are shown with vsync.
     fn vsync_first_shown(&mut self) {
@@ -13493,6 +13503,13 @@ impl Backend {
         #[cfg(all(feature = "dlss", target_os = "linux"))]
         if self.fg_presenter_left.is_some() {
             return;
+        }
+        // a headset is on and the window is its mirror's: the mirror puts
+        // its own mode back at its next present, and the mode reported
+        // (`Mirror::present_mode`) is this one until then
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if let Some(world) = &mut self.xr_world {
+            world.mirror.window_reconfigured();
         }
         if self.first_configuration.configured() {
             crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
@@ -14803,6 +14820,10 @@ impl Backend {
             mirror_ui.as_ref().filter(|_| !self.lost.get()),
             &self.lost,
         );
+        // the window is the mirror's while the headset is on: report the mode
+        // its swapchain has, not the eye backend's, so that the viewer's frame
+        // limiter and its frame rate target know whether the screen paces it
+        first.stats.present_mode = Some(world.mirror.present_mode(self.config.present_mode));
         if let Err(e) = world.session.end(grade) {
             log::error!("XR world submission failed: {e}");
             self.adopt_eye_workers(&mut world);
@@ -15346,7 +15367,7 @@ impl Backend {
             self.rlva_resolution_divisor = params.rlva_resolution_divisor;
             self.rebuild_targets();
         }
-        stats.present_mode = Some(self.config.present_mode);
+        stats.present_mode = Some(self.presented_mode());
         // (and at each frame while their pipelines compile: a set for another
         // G-buffer format leaves the settings as asked, with nothing held
         // back to tell the frames apart, `apply_settings`. Streamline refusing
@@ -15583,9 +15604,9 @@ impl Backend {
                 }
             }
             self.set_presentation(self.vsync, self.direct, cfg!(target_os = "linux") && self.fg_on());
-            // (again: `end_vsync_first` and the line above may have changed
-            // it since, and the frame limiter follows it)
-            stats.present_mode = Some(self.config.present_mode);
+            // (again: `end_vsync_first`, sl-ngx's presenter and the line above
+            // may have changed it since, and the frame limiter follows it)
+            stats.present_mode = Some(self.presented_mode());
             // Windows' frame generation, or Reflex alone: the frame's token
             // and its first markers, before the acquire (Reflex's sleep is
             // the main thread's, before it reads the next frame's input:
