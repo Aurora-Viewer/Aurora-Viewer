@@ -13327,6 +13327,7 @@ impl App {
         let aspect = photo.as_ref().map_or(window_aspect, |f| f.aspect);
         let photo_tile = photo.as_ref().map_or(glam::Mat4::IDENTITY, |f| f.tile);
         let photo_scale = photo.as_ref().map_or(1.0, |f| f.scale);
+        let photo_reduced = photo.as_ref().map_or(1, |f| f.reduced);
         let photo_context = photo.as_ref().map_or(aurora_render::PhotoContext::None, |f| f.context);
         let photo_job = self.photo_job_open();
         let lod_height = photo.as_ref().map_or(h, |f| f.height);
@@ -15304,6 +15305,7 @@ impl App {
             proj,
             photo_tile,
             photo_scale,
+            photo_reduced,
             photo_context,
             photo_job,
             film_job: self.director_film_job(),
