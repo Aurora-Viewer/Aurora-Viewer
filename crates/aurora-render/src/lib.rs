@@ -470,16 +470,16 @@ pub const BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
     wgpu::Backends::VULKAN
 };
 
-/// common.wgsl, shadow_plane.wgsl and water_spectrum.wgsl, included once
-/// each here and read through their accessors (never inlined): a const or a
-/// static read from many modules is emitted in every codegen unit that
-/// touches it, and the files were in the binary two and three times.
+/// common.wgsl, shadow_plane.wgsl, softbox_shadow.wgsl and
+/// water_spectrum.wgsl, included once each here and read through their
+/// accessors (never inlined): a const or a static read from many modules is
+/// emitted in every codegen unit that touches it, and the files were in the
+/// binary two and three times.
 static COMMON_WGSL: &str = include_str!("shaders/common.wgsl");
 static SHADOW_PLANE_WGSL: &str = include_str!("shaders/shadow_plane.wgsl");
 static WATER_SPECTRUM_WGSL: &str = include_str!("shaders/water_spectrum.wgsl");
-/// The softbox's shadow filter, a file of its own for the frames that have
-/// none to leave out; only its tests read it until the common shader takes it.
-#[cfg(test)]
+/// The softbox's shadow filter, a file of its own: the frames without a light
+/// with a size leave it out (`ShaderPaths::SOFTBOX`).
 static SOFTBOX_SHADOW_WGSL: &str = include_str!("shaders/softbox_shadow.wgsl");
 
 /// common.wgsl alone, from its one copy above.
@@ -495,7 +495,6 @@ pub(crate) fn shadow_plane_wgsl() -> &'static str {
 }
 
 /// softbox_shadow.wgsl alone, from its one copy above.
-#[cfg(test)]
 #[inline(never)]
 pub(crate) fn softbox_shadow_wgsl() -> &'static str {
     SOFTBOX_SHADOW_WGSL
@@ -507,12 +506,19 @@ pub(crate) fn water_spectrum_wgsl() -> &'static str {
     WATER_SPECTRUM_WGSL
 }
 
-/// common.wgsl + shadow_plane.wgsl + water_spectrum.wgsl together, as the
-/// scene module takes them: built once from the copies above, so the binary
-/// holds each file once and only this text (280 KB) exists twice, in
+/// common.wgsl + shadow_plane.wgsl + softbox_shadow.wgsl +
+/// water_spectrum.wgsl together, as the scene module takes them: built once
+/// from the copies above, so the binary holds each file once and only this text (280 KB) exists twice, in
 /// memory.
-static COMMON_SHADER: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| [crate::common_wgsl(), crate::shadow_plane_wgsl(), crate::water_spectrum_wgsl()].join("\n"));
+static COMMON_SHADER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    [
+        crate::common_wgsl(),
+        crate::shadow_plane_wgsl(),
+        crate::softbox_shadow_wgsl(),
+        crate::water_spectrum_wgsl(),
+    ]
+    .join("\n")
+});
 
 /// The combined common shader, built once (see [`COMMON_SHADER`]).
 #[inline(never)]
@@ -565,11 +571,14 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     source.into()
 }
 
-/// common.wgsl, shadow_plane.wgsl and water_spectrum.wgsl as they are, the
-/// tests of the optional shader paths in (shader_paths.rs): the scene's pipelines take
-/// it through `ShaderPaths::apply` (`renderer::common_shader_for`).
+/// common.wgsl, shadow_plane.wgsl, softbox_shadow.wgsl and water_spectrum.wgsl
+/// as they are, the tests of the optional shader paths in (shader_paths.rs):
+/// the scene's pipelines take it through `ShaderPaths::apply` (`renderer::common_shader_for`).
 pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
-    water_shader_source(&["common.wgsl", "shadow_plane.wgsl", "water_spectrum.wgsl"], crate::common_shader())
+    water_shader_source(
+        &["common.wgsl", "shadow_plane.wgsl", "softbox_shadow.wgsl", "water_spectrum.wgsl"],
+        crate::common_shader(),
+    )
 }
 
 /// The common shader of the modules that compile every optional path

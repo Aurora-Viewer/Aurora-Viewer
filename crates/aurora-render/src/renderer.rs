@@ -213,7 +213,7 @@ struct ProjectorU {
     origin: [f32; 4],
     /// Direction, depth of the frustum.
     dir: [f32; 4],
-    /// Near distance, ambiance.
+    /// Near distance, ambiance, the light's radius (0: no size).
     params: [f32; 4],
     /// Texture slot.
     tex: [u32; 4],
@@ -4750,6 +4750,12 @@ fn paths_used(u: &FrameU) -> ShaderPaths {
         .with(ShaderPaths::WEATHER, (u.fog_look[2][3] as u32) & 3 != 0)
         // debug_view, light_tiles_checked, LEGACY_NAN_CHECK
         .with(ShaderPaths::DEBUG, mode[2] & 0xff != 0 || mode[1] != 0 || mode[2] & 0x40_0000 != 0)
+        // projector_shadow: a light with a size (params.z) and a shadow map
+        // (tex.y)
+        .with(
+            ShaderPaths::SOFTBOX,
+            u.projectors.iter().any(|p| p.params[2] > 0.0 && p.tex[1] != 0),
+        )
 }
 
 /// The common shader with the optional `paths` compiled in, the others'
@@ -14540,7 +14546,7 @@ impl Backend {
                     matrix: p.matrix.to_cols_array_2d(),
                     origin: p.origin.extend(p.focus).to_array(),
                     dir: p.direction.extend(p.range).to_array(),
-                    params: [p.near, p.ambiance, 0.0, 0.0],
+                    params: [p.near, p.ambiance, p.light_radius, 0.0],
                     tex: [p.texture, 0, 0, 0],
                 };
                 u.light_projectors[i / 32] |= 1 << (i % 32);
@@ -24945,6 +24951,13 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(with(&|u| u.light_sets.mode[3] = 0x100), ShaderPaths::NONE);
         // a reflection pass (misc.w) with nothing on takes none
         assert_eq!(with(&|u| u.misc = [0.0, 0.0, 0.0, 1.0]), ShaderPaths::NONE);
+        // a softbox: a projector with a size and a shadow map
+        let sized = |u: &mut FrameU| (u.projectors[3].params[2], u.projectors[3].tex[1]) = (0.5, 1);
+        assert_eq!(with(&sized), ShaderPaths::SOFTBOX);
+        // without a shadow map there is nothing to soften
+        assert_eq!(with(&|u| u.projectors[3].params[2] = 0.5), ShaderPaths::NONE);
+        // a lamp without a size casts as before
+        assert_eq!(with(&|u| u.projectors[3].tex[1] = 1), ShaderPaths::NONE);
     }
 
     /// The traced bits of the frame are read through the switch only: a

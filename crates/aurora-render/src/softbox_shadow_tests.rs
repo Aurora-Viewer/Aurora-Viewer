@@ -414,3 +414,45 @@ fn a_caster_far_above_does_not_blur_a_shadow_that_touches_gpu() {
         );
     });
 }
+
+/// The samples turn with the pixel of the whole photo, so that the grain of
+/// two tiles is that of the photo drawn in one.
+#[test]
+fn a_photo_tile_turns_its_samples_as_the_whole_photo_gpu() {
+    use crate::blend_tests::{evaluate, frame_accessors, shader_function};
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let source = String::from("struct Frame{photo:vec4<f32>,screen:vec4<f32>}\nvar<private> frame:Frame;\n")
+        + &frame_accessors(&common, &["frame_photo"])
+        + &shader_function(&common, "photo_pixel", &[])
+        + "fn rule(v:vec4<f32>)->f32 {frame.photo=vec4<f32>(v.x); frame.screen=vec4<f32>(640.0,360.0,1.0/640.0,1.0/360.0);
+let p=photo_pixel(vec2<f32>(10.5,20.5)); return select(p.x,p.y,v.y>0.0);}";
+    // the middle tile of nine, then no tile
+    let third = 1.0 / 3.0;
+    let inputs = [
+        [third, 0.0, 0.0, 0.0],
+        [third, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+    ];
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    assert_eq!(values, [650.5, 380.5, 10.5, 20.5]);
+}
+
+/// The softbox's filter takes the normal of the face the fragment is on,
+/// turned to the side of the shading normal, and the shading normal where the
+/// face is not known.
+#[test]
+fn a_softbox_shadow_takes_the_face_on_the_side_of_the_normal_gpu() {
+    use crate::blend_tests::{evaluate, shader_function};
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let source = String::from("var<private> shadow_face:vec3<f32>;\n")
+        + &shader_function(&common, "softbox_face", &[])
+        + "fn rule(v:vec4<f32>)->f32 {shadow_face=v.xyz; return dot(softbox_face(vec3<f32>(0.0,0.0,1.0)),vec3<f32>(100.0,10.0,1.0));}";
+    // not known; on the normal's side; away from it (`shadow_face` points
+    // from the camera)
+    let inputs = [[0.0, 0.0, 0.0, 0.0], [0.6, 0.0, 0.8, 0.0], [-0.6, 0.0, -0.8, 0.0]];
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    for (value, expected) in values.iter().zip([1.0, 60.8, 60.8]) {
+        assert!((value - expected).abs() < 1e-3, "{values:?}");
+    }
+}
