@@ -97,6 +97,9 @@ struct PostParams {
     // how much it bends the view (heights; 0: no wave), the image's width
     // over its height, seconds since it left, what is left of it (0 to 1)
     ripple_look: vec4<f32>,
+    // x: the pixels between the sharpening's taps, 1, or as many as a photo
+    // is drawn times its size before it is reduced (FrameParams::photo_reduced)
+    sharpen_step: vec4<f32>,
 };
 @group(0) @binding(2) var<uniform> post: PostParams;
 // Blurred glow (512x512, display space), see glow.wgsl.
@@ -292,8 +295,13 @@ fn cas_tap(uv: vec2<f32>, o: vec2<f32>, texel: vec2<f32>) -> vec3<f32> {
     return linear_to_srgb(tap_linear(uv + o * texel));
 }
 
+// A photo drawn at twice its size is reduced afterwards, each of its pixels
+// the mean of four: the taps are then two pixels apart, on the neighbours of
+// the reduced photo. The mean of what this gives is the sharpening of the
+// mean. One pixel apart, it sharpened what the reduction then averaged away,
+// and the photo came out softer than its viewfinder.
 fn cas(uv: vec2<f32>) -> vec3<f32> {
-    let texel = 1.0 / vec2<f32>(textureDimensions(hdr));
+    let texel = max(post.sharpen_step.x, 1.0) / vec2<f32>(textureDimensions(hdr));
     let a = cas_tap(uv, vec2<f32>(-1.0, -1.0), texel);
     let b = cas_tap(uv, vec2<f32>(0.0, -1.0), texel);
     let c = cas_tap(uv, vec2<f32>(1.0, -1.0), texel);

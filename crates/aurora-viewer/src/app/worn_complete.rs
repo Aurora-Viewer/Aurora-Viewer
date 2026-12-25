@@ -392,9 +392,11 @@ fn well_closer(from: f32, distance: f32) -> bool {
 }
 
 /// What was asked for and did not come, though its avatar was near (the
-/// objects: of a region that answered, or the last time).
+/// objects: of a region that answered, or the last time). Another region
+/// was not asked.
 #[derive(Debug, Default)]
 struct GivenUp {
+    region: RegionHandle,
     objects: HashSet<Uuid>,
     requests: u32,
 }
@@ -406,7 +408,7 @@ pub(super) struct WornComplete {
     pub(super) missing_roots: Option<usize>,
     /// How many objects each incomplete avatar misses, since when.
     watched: HashMap<Uuid, (usize, Instant)>,
-    /// Every region that sent something.
+    /// The regions around that sent something.
     senders: HashMap<RegionHandle, Sender>,
     /// A window asked for everything at the last look.
     everything: bool,
@@ -507,6 +509,9 @@ impl WornComplete {
                 ..Default::default()
             });
         }
+        // (one we left starts all over again if we come back)
+        let around = |r: &RegionHandle| told.received.contains_key(r) || near.iter().any(|a| a.region == *r);
+        self.senders.retain(|region, _| around(region));
         if self.everything != told.everything {
             self.everything = told.everything;
             let all: Vec<RegionHandle> = self.senders.keys().copied().collect();
@@ -515,7 +520,8 @@ impl WornComplete {
         if self.eye.is_none_or(|(at, _)| at.distance(told.eye) > STANDING) {
             self.eye = Some((told.eye, now));
         }
-        self.asked.retain(|id, _| here(id));
+        self.asked
+            .retain(|id, g| here(id) && !near.iter().any(|a| a.id == *id && a.region != g.region));
         self.from.retain(|id, _| here(id));
         let wanting: Vec<Wanting> = near
             .iter()
@@ -578,6 +584,7 @@ impl WornComplete {
             let refused = |a: &&Near| !a.missing.is_empty() && reached.get(&a.region).is_some_and(|d| from(a) <= *d);
             for a in asked().filter(|a| r.aimed.contains(&a.id)).filter(refused) {
                 let g = self.asked.entry(a.id).or_default();
+                g.region = a.region;
                 g.requests += 1;
                 // (a request the region did not get says nothing of them)
                 if self.senders.get(&a.region).is_some_and(|s| s.flow.heard()) || g.requests >= TRIES {
@@ -794,7 +801,14 @@ impl App {
             |regions| self.objects_of(regions),
             Now {
                 at: now,
-                received: self.net.stats.objects_full_of.lock().clone(),
+                // (every region since the login is counted there)
+                received: {
+                    let of = self.net.stats.objects_full_of.lock();
+                    of.iter()
+                        .filter(|(r, _)| self.world.regions.contains_key(r))
+                        .map(|(r, n)| (*r, *n))
+                        .collect()
+                },
                 everything: self.interest_list.everything(),
                 eye: self.camera.position,
             },
@@ -1796,6 +1810,42 @@ mod tests {
         // (300 s after the start: 45 s are left)
         let log = from(&mut w, 26.0, 200);
         assert!(matches!(requests(&log)[0], (45, Change::Started { .. })), "{log:?}");
+    }
+
+    /// A region that did not send what an avatar misses says nothing of the
+    /// next one it walks into.
+    #[test]
+    fn what_one_region_did_not_send_is_asked_of_the_next() {
+        let (mut w, mut t, mut received) = (WornComplete::default(), Instant::now(), 1000);
+        let mut asked = |region| {
+            let log = looks_answered(&mut w, 0.0, &[near(1, region, 0..3)], 4, (&mut t, &mut received), 100);
+            let given_up = w.asked.get(&id(1)).map(|g| (g.region, g.requests, g.objects.len()));
+            (requests(&log).len(), given_up)
+        };
+        // (asked, then over: they are given up)
+        assert_eq!(asked(7), (2, Some((7, 1, 3))));
+        assert_eq!(asked(7), (0, Some((7, 1, 3))));
+        assert_eq!(asked(9), (2, Some((9, 1, 3))));
+        assert_eq!(asked(9), (0, Some((9, 1, 3))));
+    }
+
+    #[test]
+    fn a_region_we_left_is_forgotten() {
+        let (mut w, t) = (WornComplete::default(), Instant::now());
+        let mut look = |s, near: &[Near], of: &[RegionHandle]| {
+            let now = Now {
+                received: of.iter().map(|r| (*r, 1000)).collect(),
+                ..told(t + SECOND * s, 0)
+            };
+            w.look(near, |_| true, |_| 4, |_| 1000, now);
+            let mut known: Vec<RegionHandle> = w.senders.keys().copied().collect();
+            known.sort_unstable();
+            known
+        };
+        assert_eq!(look(0, &[], &[7, 9]), [7, 9]);
+        assert_eq!(look(1, &[], &[9, 11]), [9, 11]);
+        // (someone still there)
+        assert_eq!(look(2, &[near(1, 9, 0..1)], &[11]), [9, 11]);
     }
 
     /// What positions are relative to changes, the camera stays where it is.
