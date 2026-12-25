@@ -476,6 +476,10 @@ build-ui-floaters-unit-meters = Unit (metres)
 
 demo-teleport-access-neighbour = Adult neighbour (demo)
 
+photo-placed-color = Colour
+
+photo-placed-color-tip = Choose any colour
+
 photo-look-colors-1970 = 1970s colours
 
 photo-look-focus = Centre Focus

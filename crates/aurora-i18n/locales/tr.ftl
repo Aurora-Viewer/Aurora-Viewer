@@ -6398,7 +6398,6 @@ camera-preset-lens-tip = Odak uzaklığı, diyafram ve odak, pozlama, eğim
 camera-preset-looks = Filtreler
 camera-preset-looks-tip = Fotoğrafın filtreleri ve ayarları
 camera-preset-light = Işık
-camera-preset-light-tip = Seçtiğiniz ortam (gökyüzü, su, gün döngüsü, kişisel aydınlatma) ve günün saati
 camera-preset-save = Ön ayarı kaydet
 camera-preset-replace = Ön ayarın yerine yaz
 camera-preset-delete = Ön ayarı sil
