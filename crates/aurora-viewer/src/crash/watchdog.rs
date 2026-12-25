@@ -24,7 +24,8 @@
 //! still tells it, with the stacks of what held the window.
 //! Until the window first answers, the sign of life also tells how far the
 //! renderer's start went, and a start that shows no window for
-//! `START_STACKS_AFTER` saves the same stacks in `start.txt`.
+//! `START_STACKS_AFTER` saves the same stacks in `start.txt` (on a Mac,
+//! which has no such stacks, the log gets the main thread's: mac_start.rs).
 //! Legacy Viewer reference: llwatchdog.cpp (LLWatchdogTimeout), which ends
 //! a frozen viewer itself; this one only observes, the user decides.
 
@@ -33,7 +34,7 @@ use std::sync::Mutex;
 #[cfg(target_os = "linux")]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use std::sync::atomic::Ordering;
 #[cfg(any(windows, target_os = "linux"))]
 use std::time::Instant;
@@ -61,7 +62,7 @@ const THREADS: &[&str] = &["aurora-render"];
 /// while it waits, say where it stayed. The file is no record of the
 /// viewer's own (`super::own_record`): a start the helper ended stays
 /// unreported (`super::ended_by_update`).
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 const START_STACKS_AFTER: Duration = Duration::from_secs(90);
 /// The stacks of a start that showed no window, removed once it shows one:
 /// the report gives them only when the window was never shown.
@@ -505,6 +506,8 @@ pub fn watch_window(window: &winit::window::Window) {
     if let Some(path) = START_FILE.get() {
         let _ = std::fs::remove_file(path);
     }
+    #[cfg(target_os = "macos")]
+    WINDOW.store(1, Ordering::SeqCst);
     #[cfg(not(any(windows, target_os = "linux")))]
     let _ = window;
 }
@@ -548,7 +551,9 @@ pub fn start(dir: &Path) {
             eprintln!("crash watchdog not started: {error}");
         }
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    super::mac_start::watch(dir, START_STACKS_AFTER, || WINDOW.load(Ordering::SeqCst) != 0);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let _ = dir;
 }
 
