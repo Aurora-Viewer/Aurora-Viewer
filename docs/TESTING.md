@@ -17552,22 +17552,28 @@ What the inventory must show with these scenarios:
   passes possibly overlapping it (`after the frame's last pass, or at the next
   frame's start` for work between frames, as `AURORA_DEMO_GPU_HANG`'s, which
   runs outside the frame). It costs a little every frame.
-  Unset, nothing is written until a GPU loss that Vulkan confirms. The
-  devices the viewer opens after that are asked for the markers, all but the
+  Unset, nothing is written until a GPU loss that Vulkan confirms. The devices
+  the viewer opens after that are asked for the markers, all but the
   headset's, for the rest of the session and at the starts of the next seven
-  days (`gpu-lost-at` in the crash folder, the time of the last loss; a demo
-  run keeps it only in a folder of its own, `AURORA_DEMO_CRASH_DIR`). A loss
-  after the session's first gets a row of its own, **GPU pass at a later
+  days (`gpu-lost-at` in the crash folder, the time of the last such loss; a
+  demo run keeps it only in a folder of its own, `AURORA_DEMO_CRASH_DIR`). A
+  loss after the session's first gets a row of its own, **GPU pass at a later
   loss** (`loss 2: …`): the first later loss whose markers say where the card
   stopped, else the newest.
+  The loss of a device that recorded by itself turns them off again, for the
+  session and the next starts (`GPU pass markers: off again, this loss was
+  recorded with them`): markers that made a driver lose the card would
+  otherwise do so at every start. The next confirmed loss, on a device without
+  them, turns them on again.
   They do not turn themselves on for a device opened while the PC has less
-  than 4 GB of memory free (they take up to a quarter of a gigabyte; the log
-  says `not turned on after a GPU loss, the PC is short of memory`). A device
-  lost without Vulkan losing it (wgpu says so when memory runs out, which the
-  markers' extra command pools can bring about) turns nothing on. Where the
-  markers had turned themselves on, it turns them off for the session and the
-  next starts, and a device opened before Vulkan was asked, up to two seconds
-  after such a loss, has none either.
+  than 4 GB of memory free, or on Windows less than 4 GB left under its commit
+  limit (they take up to a quarter of a gigabyte; the log says `not turned on
+  after a GPU loss, the PC is short of memory`). A device lost without Vulkan
+  losing it (wgpu says so when memory runs out, which the markers' extra
+  command pools can bring about) turns nothing on. Where the markers had
+  turned themselves on, it turns them off until the viewer ends, whatever loss
+  follows, and for the next starts, and a device opened before Vulkan has
+  answered, up to two seconds after such a loss, has none either.
   `=0` never writes them, not even after a loss: for a measurement on a PC
   that lost its card lately. To see it: `AURORA_DEMO=1` with
   `AURORA_DEMO_GPU_HANG=600,600` and `AURORA_GPU_RECOVERY=1`. The log says at

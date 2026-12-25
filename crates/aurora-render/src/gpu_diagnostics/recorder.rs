@@ -317,13 +317,15 @@ fn read(job: Job) {
     let lost = job.confirmed && job.recorder.vulkan_lost(job.recorder.loss_wait(job.later.is_none()));
     // before anything that can wait: the recovery opens the next device
     // meanwhile, and asks whether to record on it
-    if job.confirmed
-        && let Some(remember) = after_loss::checked(lost, job.recorder.by_itself)
-    {
-        if remember == Remember::Nothing {
+    let mut remember = job.confirmed.then(|| after_loss::checked(lost, job.recorder.by_itself)).flatten();
+    if remember == Some(Remember::Nothing) {
+        if lost {
+            log::info!("GPU pass markers: off again, this loss was recorded with them");
+        } else {
             log::warn!("GPU pass markers: off from now on, the device was lost without Vulkan losing it");
         }
-        note(LossNote::Remember(remember));
+    } else if let Some(loss) = remember.take() {
+        note(LossNote::Remember(loss));
     }
     // the markers first, and saved before the driver's report is asked
     // for: a driver stuck in that call leaves only its own row pending
@@ -341,13 +343,19 @@ fn read(job: Job) {
                 Some(number) => log::info!("GPU pass at loss {number}: {pass}"),
             }
         }
-        if job.later.is_none() && job.recorder.native.is_some() {
+        if job.later.is_none() {
             publish(&report, &[]);
         }
     }
     if let Some(number) = job.later {
         keep_later(LATER_LOSS.lock().ok(), number, &report);
         note(LossNote::Later);
+    }
+    // the next starts stop recording only once this loss's row is written
+    if let Some(nothing) = remember {
+        note(LossNote::Remember(nothing));
+    }
+    if job.later.is_some() {
         drop_recorder(job.recorder, job.confirmed);
         return;
     }
@@ -420,8 +428,11 @@ mod tests {
         set_loss_sink(move |loss| match loss {
             LossNote::Later => {
                 let _ = wait.lock().unwrap().recv();
+                let _ = note.send(None);
             }
-            LossNote::Remember(what) => note.send(what).unwrap(),
+            LossNote::Remember(what) => {
+                let _ = note.send(Some(what));
+            }
         });
         let (first, second) = (recorder(), recorder());
         first.lost(false);
@@ -438,17 +449,22 @@ mod tests {
 
         // a device recording by itself is lost, and the next one opens
         // before Vulkan was asked: not recording
+        after_loss::set_room_check(|| true);
         after_loss::after_earlier_loss();
-        assert_eq!(after_loss::asked(), (true, true));
+        assert_eq!(after_loss::asked_with(None), (true, true));
         recorder().lost(true);
-        assert_eq!(after_loss::asked(), (false, false));
+        assert_eq!(after_loss::asked_with(None), (false, false));
         // more losses than the reader has room for are let go without a wait
         for _ in 0..2 * JOBS {
             recorder().lost(false);
         }
         // the reader goes on: Vulkan had not lost it (there is none here)
         drop(go);
-        assert_eq!(noted.recv_timeout(std::time::Duration::from_secs(20)), Ok(Remember::Nothing));
-        assert_eq!(after_loss::asked(), (false, false));
+        // and forgotten for the next starts only behind its own row
+        // (`None`; the one before it is the second loss's)
+        for expected in [None, None, Some(Remember::Nothing)] {
+            assert_eq!(noted.recv_timeout(std::time::Duration::from_secs(20)), Ok(expected));
+        }
+        assert_eq!(after_loss::asked_with(None), (false, false));
     }
 }

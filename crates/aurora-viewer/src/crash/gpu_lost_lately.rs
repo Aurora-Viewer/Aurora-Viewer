@@ -1,12 +1,14 @@
 //! When this PC last lost its GPU device, kept in the crash root for the
 //! next starts: for some days after it they write the GPU pass markers
 //! (aurora-render's gpu_diagnostics/after_loss.rs), so that a repeat loss
-//! names the pass it stopped in. Every viewer of the PC reads and writes the
-//! same file, which holds only a time.
+//! can name the pass it stopped in. That loss removes the time again. Every
+//! viewer of the PC reads and writes the same file, which holds only a time.
+use crate::sys_probe::SystemMemory;
 use aurora_render::gpu_diagnostics::Remember;
 use std::path::{Path, PathBuf};
 
-/// The time of the last loss, in Unix seconds.
+/// The time of the last loss on a device that did not record by itself, in
+/// Unix seconds.
 const FILE: &str = "gpu-lost-at";
 
 /// How long after a loss the starts record. The markers cost a little every
@@ -16,7 +18,8 @@ const KEPT_S: u64 = 7 * 24 * 60 * 60;
 
 /// The memory the PC must have free for the markers to turn themselves on:
 /// they take up to a quarter of a gigabyte, and a scene still to load takes
-/// two or more.
+/// two or more. On Windows under the commit limit too, where the allocations
+/// fail whatever memory is free (`SystemMemory`).
 const ROOM: u64 = 4 << 30;
 
 /// The folder of the file. A demo run keeps it only in a folder of its own
@@ -32,14 +35,15 @@ fn own_folder() -> Option<PathBuf> {
 
 /// Before the first renderer: a recent loss turns the markers on.
 pub(super) fn at_start() {
-    aurora_render::gpu_diagnostics::set_room_check(|| {
-        use sysinfo::{MemoryRefreshKind, RefreshKind, System};
-        let memory = RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram());
-        System::new_with_specifics(memory).available_memory() >= ROOM
-    });
+    aurora_render::gpu_diagnostics::set_room_check(|| room(crate::sys_probe::system_memory()));
     if own_folder().is_some_and(|root| recent(&root, super::unix_now())) {
         aurora_render::gpu_diagnostics::after_earlier_loss();
     }
+}
+
+/// `ROOM` is free.
+fn room(memory: Option<SystemMemory>) -> bool {
+    memory.is_some_and(|m| m.available >= ROOM && (m.commit_limit == 0 || m.commit_limit.saturating_sub(m.committed) >= ROOM))
 }
 
 /// From the thread that reads a loss.
@@ -92,10 +96,31 @@ mod tests {
         // a later loss counts from its own time
         keep(root, Remember::Loss, at + 86_400);
         assert!(recent(root, at + 8 * 86_400));
-        // the recording lost the device itself: forgotten
+        // a device that recorded by itself was lost: forgotten
         keep(root, Remember::Nothing, at + 86_400);
         assert!(!recent(root, at + 86_400));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_markers_need_room_in_the_memory_and_under_windows_commit_limit() {
+        let gb = 1 << 30;
+        let pc = |available, committed, commit_limit| {
+            Some(SystemMemory {
+                total: 16 * gb,
+                available,
+                committed,
+                commit_limit,
+            })
+        };
+        // no commit limit (0) on Linux
+        assert!(room(pc(4 * gb, 0, 0)));
+        assert!(!room(pc(4 * gb - 1, 0, 0)));
+        assert!(room(pc(8 * gb, 20 * gb, 24 * gb)));
+        // memory free, all but promised to the programs: pools are refused
+        assert!(!room(pc(8 * gb, 21 * gb, 24 * gb)));
+        assert!(!room(pc(8 * gb, 25 * gb, 24 * gb)));
+        assert!(!room(None), "not known");
     }
 
     #[test]

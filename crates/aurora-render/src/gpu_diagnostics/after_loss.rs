@@ -2,7 +2,10 @@
 //! asks for them, `=0` never does; unset, they turn themselves on after a
 //! GPU loss that Vulkan confirmed, for the rest of the session and for the
 //! next starts (aurora-viewer's crash/gpu_lost_lately.rs remembers it), so
-//! that a repeat loss names its pass. A session with no such loss before it
+//! that a repeat loss can name its pass. That loss turns them off again,
+//! for the session and the next starts: it has its row, and markers that
+//! made a driver lose the device must not do so for ever. The next loss
+//! without them turns them on again. A session with no loss before it
 //! records nothing.
 //!
 //! The markers need more command pools than the frame has without them
@@ -22,9 +25,10 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum State {
-    /// No loss that Vulkan confirmed.
+    /// No loss that Vulkan confirmed, or the last one was recorded.
     Idle,
-    /// One, in this session or lately.
+    /// One, in this session or lately, on a device that did not record by
+    /// itself.
     On,
     /// Off until the viewer ends: a device that recorded by itself was
     /// lost without Vulkan losing it.
@@ -38,7 +42,7 @@ static STATE: AtomicU8 = AtomicU8::new(State::Idle as u8);
 pub enum Remember {
     /// Vulkan lost the device: the next starts record.
     Loss,
-    /// The recording is off until the viewer ends: nor do the next starts.
+    /// A device that recorded by itself was lost: the next starts do not.
     Nothing,
 }
 
@@ -56,6 +60,7 @@ impl State {
     fn after(self, confirmed: bool, by_itself: bool) -> (Self, Option<Remember>) {
         match (self, confirmed) {
             (Self::Barred, _) => (Self::Barred, None),
+            (_, true) if by_itself => (Self::Idle, Some(Remember::Nothing)),
             (_, true) => (Self::On, Some(Remember::Loss)),
             (_, false) if by_itself => (Self::Barred, Some(Remember::Nothing)),
             (state, false) => (state, None),
@@ -73,7 +78,8 @@ static ROOM: OnceLock<fn() -> bool> = OnceLock::new();
 
 /// Whether the PC has the memory to spare for the markers, asked before
 /// they turn themselves on for a device. Set once by the crash reporter,
-/// before any device opens; not set, there is room.
+/// before any device opens; not set (the reporter did not start), nobody
+/// knows, and there is no room.
 pub fn set_room_check(room: fn() -> bool) {
     let _ = ROOM.set(room);
 }
@@ -103,19 +109,28 @@ pub(super) fn checked(confirmed: bool, by_itself: bool) -> Option<Remember> {
 
 /// Whether the next device is asked for the markers, and whether by itself.
 pub(super) fn asked() -> (bool, bool) {
+    asked_with(std::env::var("AURORA_GPU_MARKERS").ok().as_deref())
+}
+
+/// [`asked`], with the value of `AURORA_GPU_MARKERS`.
+pub(super) fn asked_with(variable: Option<&str>) -> (bool, bool) {
     // before the state: `checked` writes it first
     let in_doubt = IN_DOUBT.load(Ordering::Acquire) > 0;
-    asked_of(std::env::var("AURORA_GPU_MARKERS").ok().as_deref(), State::load(), || {
+    asked_of(variable, State::load(), || {
         if in_doubt {
             log::info!("GPU pass markers: not turned on, Vulkan has not confirmed the last GPU loss yet");
             return false;
         }
-        let room = ROOM.get().is_none_or(|room| room());
+        let room = has_room(ROOM.get());
         if !room {
             log::info!("GPU pass markers: not turned on after a GPU loss, the PC is short of memory");
         }
         room
     })
+}
+
+fn has_room(check: Option<&fn() -> bool>) -> bool {
+    check.is_some_and(|room| room())
 }
 
 fn asked_of(variable: Option<&str>, state: State, room: impl FnOnce() -> bool) -> (bool, bool) {
@@ -141,8 +156,37 @@ mod tests {
         assert_eq!(State::Idle.after(false, false), (State::Idle, None));
         assert_eq!(State::Idle.after(true, false), (State::On, Some(Remember::Loss)));
         assert_eq!(asked_of(None, State::On, || true), (true, true));
-        // the rest of the session, a later loss included
-        assert_eq!(State::On.after(true, true), (State::On, Some(Remember::Loss)));
+        // the rest of the session, also after a loss on a device without
+        // them (the PC was short of memory when it opened)
+        assert_eq!(State::On.after(true, false), (State::On, Some(Remember::Loss)));
+    }
+
+    #[test]
+    fn a_loss_recorded_by_itself_ends_the_recording_until_the_next_one() {
+        // loss 1, on a device without the markers: they turn on
+        let (state, kept) = State::Idle.after(true, false);
+        assert_eq!((state, kept), (State::On, Some(Remember::Loss)));
+        assert_eq!(asked_of(None, state, || true), (true, true));
+        // loss 2, on the device that records: it has its pass, and the
+        // markers are off for the session and the next starts
+        let (state, kept) = state.after(true, true);
+        assert_eq!((state, kept), (State::Idle, Some(Remember::Nothing)));
+        assert_eq!(asked_of(None, state, || unreachable!()), (false, false));
+        // loss 3, on a device without them: on again
+        let (state, kept) = state.after(true, false);
+        assert_eq!((state, kept), (State::On, Some(Remember::Loss)));
+        assert_eq!(asked_of(None, state, || true), (true, true));
+        // asked for by the variable, a loss is not the markers' to answer for
+        assert_eq!(asked_of(Some("1"), State::Idle, || true), (true, false));
+        assert_eq!(State::On.after(true, false), (State::On, Some(Remember::Loss)));
+    }
+
+    #[test]
+    fn a_pc_whose_memory_was_never_checked_has_no_room() {
+        assert!(!has_room(None));
+        let (short, free): (fn() -> bool, fn() -> bool) = (|| false, || true);
+        assert!(!has_room(Some(&short)));
+        assert!(has_room(Some(&free)));
     }
 
     #[test]
