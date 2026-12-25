@@ -19,7 +19,9 @@
 //! conversation; with a management ability, the ticks, Eject, Ban and the
 //! roles of the chosen. In a narrow window (the classic group profile, as
 //! the Legacy Viewer's 333-pixel panel) the cards go under the list and the
-//! list keeps the Legacy columns: name, status, donation.
+//! list keeps the Legacy columns: name, status, donation; the classic window
+//! shows the title instead to those who do not manage members, whose list
+//! has no donation.
 
 use super::GroupAction;
 use super::admin_members::{self, Me};
@@ -106,12 +108,6 @@ const COMPACT: f32 = 520.0;
 
 /// The list's share of the height when the cards are under it.
 const STACKED_LIST: f32 = 0.55;
-
-/// Whether we may manage the group's members: the management of the list
-/// (ticks, Eject, Ban, the roles of the chosen), shown in the classic look.
-pub fn manages(v: &View) -> bool {
-    v.member.is_some() && v.can(MANAGE)
-}
 
 /// Abilities that manage members: with one of them, the list also shows
 /// the roles and the donations (as the management columns of the mockup).
@@ -520,9 +516,12 @@ fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &Vie
     }
 
     // the columns: name, title, (roles), status, (donation), left of the
-    // list's scroll bar; compact: the Legacy panel's name, status, donation
+    // list's scroll bar; compact: the Legacy panel's name, status, donation,
+    // or in the classic window without the donation its name, title, status
     let width = widgets::scrolled_width(ui);
-    let show_title = !compact;
+    let show_title = !compact || (env.classic && !manage);
+    // a date's width beside the title, which needs the room at 320 points
+    let status_w = if compact && show_title { 88.0 } else { 110.0 };
     let show_roles = manage && !compact;
     // (label, sort, fixed width, or share of the rest when the width is 0)
     let mut cols: Vec<(&str, Option<Sort>, f32, f32)> = vec![(aurora_i18n::tr!("ui-group-profile-col-member"), Some(Sort::Name), 0.0, 1.5)];
@@ -532,7 +531,7 @@ fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &Vie
     if show_roles {
         cols.push((aurora_i18n::tr!("ui-group-profile-col-roles"), None, 0.0, 1.3));
     }
-    cols.push((aurora_i18n::tr!("ui-group-profile-col-status"), Some(Sort::Status), 110.0, 0.0));
+    cols.push((aurora_i18n::tr!("ui-group-profile-col-status"), Some(Sort::Status), status_w, 0.0));
     if manage {
         cols.push((aurora_i18n::tr!("ui-group-profile-col-donation"), Some(Sort::Donation), 80.0, 0.0));
     }
@@ -1075,93 +1074,4 @@ fn abilities_card(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View
                 .color(p.muted_dim),
         );
     });
-}
-
-/// The classic list's least height: what it always had.
-const CLASSIC_LIST_MIN_H: f32 = 260.0;
-
-/// The members in the classic look: name, title, status, as the members
-/// list of Firestorm's "Members and roles", in `fit` of height at the most.
-pub fn classic_list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, fit: f32) {
-    let p = c.p;
-    let top = ui.cursor().top();
-    widgets::search_field(
-        ui,
-        p,
-        &mut st.members.filter,
-        aurora_i18n::tr!("ui-group-profile-filter-members"),
-        ui.available_width(),
-    );
-    ui.add_space(4.0);
-    let Some(d) = v.data else {
-        ui.label(egui::RichText::new(aurora_i18n::tr!("common-loading-2")).size(12.0).color(p.muted));
-        return;
-    };
-    let world = c.world;
-    let rows = rows(
-        v,
-        &|id| world.social.display_name_in(NameScope::Roster, id),
-        &st.members.filter,
-        Show::All,
-        Sort::Status,
-        false,
-    );
-    for id in rows
-        .iter()
-        .map(|(id, _)| id)
-        .filter(|id| world.social.display_name_in(NameScope::Roster, id) == "…")
-    {
-        c.want_names.insert(*id);
-    }
-    let today = today();
-    let width = widgets::scrolled_width(ui);
-    // what the filter and the headings above it took
-    let fit = (fit - (ui.cursor().top() - top)).max(CLASSIC_LIST_MIN_H);
-    crate::ui::scroll_area::ScrollArea::vertical()
-        .id_salt("group_members_classic")
-        // the window's height, as the managed list has (`part(ui, fit)`) and
-        // as panel_group_roles.xml's member_list follows its panel; it stopped
-        // at 260 px for a group one does not manage
-        .max_height(fit)
-        .auto_shrink([false, true])
-        .show_rows(ui, 22.0, rows.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (id, name) in &rows[range] {
-                let Some(m) = d.members.get(id) else { continue };
-                let (row, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(row, 0.0, p.raised.gamma_multiply(0.35));
-                }
-                if resp.double_clicked() {
-                    context::request(ui.ctx(), CtxAction::RosterProfile(*id));
-                }
-                let third = row.width() / 3.0;
-                widgets::paint_elided(
-                    ui,
-                    name,
-                    Pos2::new(row.left() + 4.0, row.center().y),
-                    third - 8.0,
-                    FontId::proportional(12.0),
-                    p.ink,
-                );
-                widgets::paint_elided(
-                    ui,
-                    &m.title,
-                    Pos2::new(row.left() + third, row.center().y),
-                    third - 8.0,
-                    FontId::proportional(12.0),
-                    p.muted,
-                );
-                let online = m.last_seen == LastSeen::Online;
-                let color = if online { p.success } else { p.muted };
-                widgets::paint_elided(
-                    ui,
-                    &status_text(&m.last_seen, today),
-                    Pos2::new(row.left() + 2.0 * third, row.center().y),
-                    third - 8.0,
-                    FontId::proportional(12.0),
-                    color,
-                );
-            }
-        });
 }

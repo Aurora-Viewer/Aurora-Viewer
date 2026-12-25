@@ -13761,9 +13761,12 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `owner:identity:classic`, the "Administration" section shows its parts
   as pills (Roles, Group identity, Abilities, Banned residents,
   Invitations), the role list above the role being edited. A plain member
-  (`member:members:classic`) keeps the read-only list and has no
-  Administration section; an officer (`officer:admin:classic`) sees only
-  the parts their abilities allow.
+  (`member:members:classic`) gets the same list to read, with the title
+  where the managers have the donation, and no Administration section; an
+  officer (`officer:admin:classic`) sees only the parts their abilities
+  allow. `member:classic` shows the general pane: Call and Leave where a
+  guest has "Join group", and the active group's switch at the top of "My
+  Group Settings".
   `:second` then opens the profile of another group (Northern Wolves,
   where we get the same abilities as in Aurora Builders; Aurora Builders
   for `guest`) in a window of its own, stacked 32 px below and to the

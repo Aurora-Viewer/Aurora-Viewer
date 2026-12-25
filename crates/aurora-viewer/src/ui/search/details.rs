@@ -1,12 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
+//   [Firestorm] newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
 //     Copyright (C) 2012, Cinder Roxley
 //     originally LGPL 2.1 only
-//   newview/lleventnotifier.cpp, newview/lleventnotifier.h,
+//   [Firestorm] newview/lleventnotifier.cpp, newview/lleventnotifier.h,
 //   newview/llgroupactions.cpp, newview/llgroupactions.h,
 //   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h,
 //   newview/llslurl.cpp, newview/llslurl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpanelgroup.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -75,8 +78,20 @@ impl<'a> Btn<'a> {
         self
     }
 
+    fn soft_danger(mut self) -> Self {
+        self.kind = ActionKind::SoftDanger;
+        self
+    }
+
     pub(super) fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;
+        self
+    }
+
+    /// Greyed unless `on`, with a tooltip saying why.
+    fn enabled_or(mut self, on: bool, why_not: &'a str) -> Self {
+        self.enabled = on;
+        self.tip = (!on).then_some(why_not);
         self
     }
 
@@ -407,22 +422,66 @@ fn person(
     }
 }
 
+/// What a button under a group's details does.
+#[derive(Clone, Copy)]
+enum GroupButton {
+    Refresh,
+    Chat,
+    Call,
+    Join,
+    Leave,
+    ShowProfile,
+}
+
 /// A group: the details of the groups tab, and the body of the group
 /// profile window (`standalone`), which the last button opens from the tab.
+/// The window has LLPanelGroup's buttons for a member (`LLPanelGroup::
+/// update`): Call, and Leave where the others have Join.
 pub(super) fn group(ui: &mut egui::Ui, c: &mut Ctx, id: Uuid, row_name: &str, standalone: bool, actions: &mut Vec<SearchAction>) {
     let (p, world) = (c.p, c.world);
     let data = world.search.groups.get(&id);
     let member = world.groups.is_member(&id);
     let name = data.map_or(row_name, |g| g.name.as_str()).to_owned();
-    let mut buttons = vec![
-        Btn::new("refresh", aurora_i18n::tr!("search-refresh")),
+    let (mut does, mut buttons) = (Vec::new(), Vec::new());
+    let mut add = |what: GroupButton, button: Btn<'static>| {
+        does.push(what);
+        buttons.push(button);
+    };
+    add(GroupButton::Refresh, Btn::new("refresh", aurora_i18n::tr!("search-refresh")));
+    add(
+        GroupButton::Chat,
         Btn::new("messages-filled", aurora_i18n::tr!("search-group-chat")).enabled(member),
+    );
+    if standalone && member {
+        // LLGroupActions::startCall, greyed while voice is off. RLVa
+        // @startim refuses the call with its notice, as it does the chat.
+        add(
+            GroupButton::Call,
+            Btn::new("phone-filled", aurora_i18n::tr!("ui-group-profile-call"))
+                .enabled_or(world.calls.voice_enabled, aurora_i18n::tr!("ui-call-voice-off")),
+        );
+        // LLGroupActions::leave, confirmed by the shared dialog; the active
+        // group is not left while RLVa @setgroup holds it. The references'
+        // button does nothing then; it is greyed here, like their lists' menu.
+        add(
+            GroupButton::Leave,
+            Btn::new("door-exit", aurora_i18n::tr!("ui-group-profile-leave"))
+                .soft_danger()
+                .enabled(world.rlva_can_leave_group(id)),
+        );
+    } else {
         // LLGroupActions::join: fee confirmation and JoinGroupRequest
-        Btn::new("users-plus", aurora_i18n::tr!("search-group-join")).enabled(!member && data.is_some_and(|g| g.open_enrollment)),
-    ];
+        add(
+            GroupButton::Join,
+            Btn::new("users-plus", aurora_i18n::tr!("search-group-join")).enabled(!member && data.is_some_and(|g| g.open_enrollment)),
+        );
+    }
     if !standalone {
         // LLGroupActions::show
-        buttons.push(Btn::new("users-group", aurora_i18n::tr!("search-show-profile")).primary());
+        add(
+            GroupButton::ShowProfile,
+            Btn::new("users-group", aurora_i18n::tr!("search-show-profile")).primary(),
+        );
     }
     let mut body = |ui: &mut egui::Ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -505,12 +564,14 @@ pub(super) fn group(ui: &mut egui::Ui, c: &mut Ctx, id: Uuid, row_name: &str, st
     } else {
         pane(ui, p, ("search-group", Key::Id(id)), &buttons, body)
     };
-    match clicked {
-        Some(0) => actions.push(SearchAction::RefreshGroup(id)),
-        Some(1) => context::request(ui.ctx(), CtxAction::GroupChat(id)),
-        Some(2) => actions.push(SearchAction::JoinGroup(id)),
-        Some(3) => crate::ui::group_profile::request_open(ui.ctx(), id),
-        _ => {}
+    match clicked.map(|i| does[i]) {
+        Some(GroupButton::Refresh) => actions.push(SearchAction::RefreshGroup(id)),
+        Some(GroupButton::Chat) => context::request(ui.ctx(), CtxAction::GroupChat(id)),
+        Some(GroupButton::Call) => context::request(ui.ctx(), CtxAction::Call(id)),
+        Some(GroupButton::Join) => actions.push(SearchAction::JoinGroup(id)),
+        Some(GroupButton::Leave) => context::request(ui.ctx(), CtxAction::LeaveGroup(id)),
+        Some(GroupButton::ShowProfile) => crate::ui::group_profile::request_open(ui.ctx(), id),
+        None => {}
     }
 }
 

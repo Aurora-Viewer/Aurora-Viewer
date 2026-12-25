@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   [Second Life viewer] newview/llpanelgroup.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Firestorm] newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
 //     Copyright (C) 2012 Katharine Berry
 //     originally LGPL 2.1 only
@@ -275,15 +278,18 @@ fn profile_title_choices(titles: &[aurora_net::groups::GroupTitle]) -> impl Iter
 /// Our settings in the group (LLPanelGroupGeneral's "My group settings"
 /// and LLGroupActions::activate, exoGroupMuteList for the chat). `classic`
 /// is the classic window's General pane: Firestorm's block as it stands in
-/// panel_group_general.xml (in its order, without the active group, which
-/// the Legacy contact list sets). Firestorm followed over Alchemy, whose
-/// "Me" block (its panel_group_general.xml) has the same four settings in
-/// another order (title, group IMs, notices, profile) with an Activate
-/// button, like the Second Life viewer: Firestorm's heading and order put
-/// the listing and the notices first, and the Legacy lists already set the
-/// active group. Visible difference: Firestorm keeps the
-/// boxes until "Apply"; here, as in the Aurora window, each one applies at
-/// once. Its notices row takes Firestorm's "Receive group notices" there.
+/// panel_group_general.xml, in its order, under the active group. Firestorm
+/// followed over Alchemy, whose "Me" block (its panel_group_general.xml) has
+/// the same four settings in another order (title, group IMs, notices,
+/// profile), like the Second Life viewer: Firestorm's heading and order put
+/// the listing and the notices first. The three viewers set the active group
+/// with an Activate button for the members, greyed for the active group
+/// (`LLPanelGroup::onBtnActivate`). Visible differences: here it is the
+/// switch of the Aurora window, which also shows the active group and lets
+/// go of it, greyed while RLVa @setgroup holds it (their button does nothing
+/// then); and Firestorm keeps the boxes until "Apply", where each setting
+/// applies at once, as in the Aurora window. Its notices row takes
+/// Firestorm's "Receive group notices" there.
 pub(super) fn me(ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>, classic: bool) {
     let p = c.p;
     let Some(m) = v.member else { return };
@@ -301,6 +307,10 @@ pub(super) fn me(ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<Gro
         };
         let active = |ui: &mut egui::Ui, actions: &mut Vec<GroupAction>| {
             setting_row(ui, p, "star-filled", aurora_i18n::tr!("ui-group-profile-active"), |ui| {
+                // LLGroupActions::activate returns under @setgroup
+                if classic && !c.world.rlva_can_change_group() {
+                    ui.disable();
+                }
                 let mut on = v.active;
                 if widgets::switch(ui, p, &mut on).changed() {
                     actions.push(GroupAction::Activate(if on { v.id } else { uuid::Uuid::nil() }));
@@ -358,6 +368,7 @@ pub(super) fn me(ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<Gro
             });
         };
         if classic {
+            active(ui, actions);
             profile(ui, actions);
             notices(ui, actions);
             chat(ui);
