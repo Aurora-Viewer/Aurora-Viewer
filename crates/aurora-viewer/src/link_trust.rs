@@ -132,6 +132,10 @@ pub fn second_life_host(url: &str) -> bool {
 const TRUSTED: &[&str] = &[
     // Second Life and Linden Lab
     "secondlife.com",
+    // Linden Lab's own short links (#7128), not a public shortener: they lead
+    // to Second Life's pages and its accounts on other sites. Unlisted, the
+    // name reads as an imitation of "secondlife"
+    "second.life",
     "lindenlab.com",
     "tilia-inc.com",
     // CasperTech (CasperVend, CasperLet), a Linden Lab company since 2022
@@ -638,6 +642,9 @@ mod tests {
             "https://www.casperdns.com/",
             "https://www.casperpanel.com/",
             "https://casperlet.com/",
+            // Linden Lab's short links (#7128)
+            "https://second.life/",
+            "https://second.life/scripted-agents",
             "https://aurora-viewer.org",
             "https://www.aurora-viewer.org/downloads",
             "https://github.com/Aurora-Viewer/Aurora-Viewer/pulls",
@@ -691,6 +698,11 @@ mod tests {
             "https://secondlife.com.evil.example/x",
             "https://evilsecondlife.com",
             "https://second-life-login.example",
+            // names that borrow the short links' domain (#7128)
+            "https://second.life.evil.example/x",
+            "https://second.life@evil.example/x",
+            "https://my-second.life",
+            "https://second-life.example",
             "https://firestorm-viewer.download",
             "https://auroraviewer.com",
             "https://aurora-viewer.org.evil.example",

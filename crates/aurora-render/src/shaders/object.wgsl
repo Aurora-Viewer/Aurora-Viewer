@@ -2579,6 +2579,7 @@ fn eval_material(in: VsOut, front: bool) -> Material {
 }
 
 fn eval_material_base(in: VsOut, front: bool) -> Material {
+    set_shadow_surface(in.clip, in.world_pos, in.normal);
     portal_clip(records[in.record], in.world_pos);
     rez_fw = fwidth(in.world_pos);
     let rec = records[in.record];
@@ -5528,36 +5529,78 @@ struct ShadowParams {
     anim_clock: vec4<u32>,  // the animation clocks, as Frame's
     // x: 1 for the rain prototype's shelter map; y: the shore map's lowest
     // height (f32 bits, fs_shore); z: 1 where a one-sided face casts from
-    // its side turned to the light only (shadow_cull::path::SIDES)
+    // its side turned to the light only (shadow_cull::path::SIDES); w: how
+    // far a face with alpha is pushed away from the light, as a depth (f32
+    // bits; 0 but in the sun's cascades: `layer_push`)
     kind: vec4<u32>,
 };
 
 @group(3) @binding(0) var<uniform> shadow_params: ShadowParams;
 @group(3) @binding(1) var shadow_clamp: sampler;
 
+// How far, as a depth, a masked or blended face is drawn behind its place in
+// the sun's cascades: the margins the shadow lookup had for every surface
+// before it knew the receiver's plane (shadow_cull.rs `layer_push`), wider
+// where the light comes in along the face. A thin layer lying on a surface,
+// the foam of a sea on its sand or a lace on the skin, so casts nothing on
+// what it lies on, as in the Second Life viewer (RenderShadowOffset and
+// RenderShadowBias) and as the traced sun's rays leave it out (rt_view.wgsl
+// `lying_on`).
+fn layer_push(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> f32 {
+    if (shadow_params.kind.w == 0u || (rec.flags.x & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u) {
+        return 0.0;
+    }
+    let vp = shadow_params.vp;
+    let along = vec3<f32>(vp[0].z, vp[1].z, vp[2].z);
+    let n = cofactor(model) * vertex_normal(rec, in, vec3<f32>(0.0));
+    let facing = abs(dot(n, along)) * inverseSqrt(max(dot(n, n) * dot(along, along), 1e-30));
+    return bitcast<f32>(shadow_params.kind.w) / max(facing, 0.1);
+}
+
 @vertex
 fn vs_shadow(in: VsIn) -> ShadowOut {
     let rec = records[in.instance];
-    let wp = skinned_model(rec, in) * vec4<f32>(vertex_position(rec, in), 1.0);
+    let model = skinned_model(rec, in);
+    let wp = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: ShadowOut;
     out.clip = shadow_params.vp * wp;
+    out.clip.z += layer_push(rec, in, model);
     out.uv = diffuse_uv(face_st(in, rec), rec, shadow_params.anim_clock.zw);
     out.record = in.instance;
     out.world_pos = wp.xyz;
     return out;
 }
 
-// Transparent texels cast no shadow; semi-transparent texels use alternating
-// shadow-map columns. Opaque material modes ignore the texture alpha.
-// Blended faces (a blended face that is also alpha-tested casts like a
-// blended one), as LLPipeline::renderAlphaObjects (pipeline.cpp, LGPL 2.1)
-// draws them:
-// - static: shadowAlphaMaskF.glsl with ALPHA_BLEND_CUTOFF, the texture alpha
-//   first (a pane under 0.598 casts nothing, its opaque frame does), then
-//   times the face alpha: none under 0.05, dithered under 0.88;
+// Whether a texel of a blended face casts in the shadow maps (a blended face
+// that is also alpha-tested casts like a blended one): `tex_alpha` its
+// texture's opacity, `alpha` that times the face's, `hole` where the
+// chessboard of `fs_shadow` leaves a semi-transparent texel out. As
+// LLPipeline::renderAlphaObjects (pipeline.cpp, LGPL 2.1) draws them, rigged
+// or not:
+// - shadowAlphaMaskF.glsl with ALPHA_BLEND_CUTOFF, the texture alpha first (a
+//   pane under 0.598 casts nothing, its opaque frame does; nor do the nearly
+//   clear parts of a hair's cards, which drew their whole shape on the face,
+//   AV-2880), then times the face alpha: none under 0.05, dithered under 0.88;
 // - glTF: pbrShadowAlphaBlendF.glsl, the same without the texture test;
-// - rigged and avatars: dithered under 0.598, as avatarAlphaShadowF.glsl
+// - the system avatar's own parts, the only skinned faces that are no
+//   object's: dithered under 0.598, as avatarAlphaShadowF.glsl
 //   (LLDrawPoolAvatar::renderShadow).
+fn blend_casts(flags: vec4<u32>, tex_alpha: f32, alpha: f32, hole: bool) -> bool {
+    let pbr = (flags.x & FLAG_PBR) != 0u;
+    let system_avatar = (flags.x & FLAG_SKINNED) != 0u && (flags.w & FLAG_OBJECT_MASK_PICK) == 0u;
+    if (!pbr && !system_avatar && tex_alpha < 0.598) { return false; }
+    if (alpha < 0.05) { return false; }
+    let cutoff = select(0.88, 0.598, system_avatar);
+    return !hole || alpha >= cutoff;
+}
+
+// Transparent texels cast no shadow; semi-transparent texels take one texel
+// of the shadow map in two, as the squares of a chessboard. The Second Life
+// viewer takes one column in two and blurs its shadows on the screen; the
+// filter of `cascade_shadow` leaves a quarter of such columns, seen as
+// stripes in the shadow of a glass railing, and next to nothing of the
+// squares. Opaque material modes ignore the texture alpha; blended faces
+// follow `blend_casts`.
 @fragment
 fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
     let rec = records[in.record];
@@ -5598,12 +5641,8 @@ fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
         if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u) {
             if (alpha < rec.params.w) { discard; }
         } else {
-            let pbr = (rec.flags.x & FLAG_PBR) != 0u;
-            let skinned = (rec.flags.x & FLAG_SKINNED) != 0u;
-            if (!pbr && !skinned && tex_alpha < 0.598) { discard; }
-            if (alpha < 0.05) { discard; }
-            let cutoff = select(0.88, 0.598, skinned && !pbr);
-            if (alpha < cutoff && (u32(in.clip.x) % 2u) == 0u) { discard; }
+            let hole = ((u32(in.clip.x) + u32(in.clip.y)) % 2u) == 0u;
+            if (!blend_casts(rec.flags, tex_alpha, alpha, hole)) { discard; }
         }
     }
 }

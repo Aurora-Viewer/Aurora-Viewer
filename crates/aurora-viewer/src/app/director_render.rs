@@ -187,6 +187,7 @@ impl App {
             huds: job.huds,
             photo: job.size,
             cube: None,
+            id: 0,
         });
         Some(PhotoFrame {
             aspect: width as f32 / height.max(1) as f32,

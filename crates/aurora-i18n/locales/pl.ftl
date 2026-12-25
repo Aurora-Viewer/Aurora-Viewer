@@ -1373,7 +1373,6 @@ inventory-tile-small = Małe
 inventory-tile-medium = Średnie
 inventory-tile-large = Duże
 inventory-folder-empty = Folder jest pusty.
-inventory-column-modified = Zmodyfikowano
 inventory-pill-link = Link
 inventory-pill-protected = Zablokowane
 inventory-take-off = Zdejmij
@@ -3254,7 +3253,6 @@ ui-options-script-errors-to-channel = Wypowiadaj je też na kanale czatu
 ui-options-script-errors-to-channel-hint = Każdy błąd skryptu jest też wypowiadany na kanale poniżej, jako „Obiekt: błąd”, dla skryptu, który go nasłuchuje. Najwyżej kilka na sekundę.
 ui-options-script-errors-channel-hint = Dowolny kanał, także ujemny. 0 to czat publiczny: słyszą je wszyscy w pobliżu.
 ui-options-compact-automated-chat = Kompaktowe wiadomości, które nie pochodzą od osób
-ui-options-compact-automated-chat-hint = To, co mówią obiekty i skrypty, oraz powiadomienia przeglądarki zajmują jeden mały wiersz z ikoną swojego rodzaju; tylko wiadomości od osób zachowują pełny rozmiar. Nie liczą się już jako nieprzeczytane i nie wywołują alertów (dźwięk słowa kluczowego, mignięcie, powiadomienie systemowe): robią to tylko wiadomości od osób.
 ui-options-compact-im-system-lines = Kompaktuj też systemowe wiersze rozmów
 ui-options-compact-im-system-lines-hint = Wiersze przeglądarki w rozmowie (rozpoczęte lub zakończone połączenie, wysłana automatyczna odpowiedź) zajmują ten sam mały wiersz, ze swoją ikoną.
 ui-options-blocked-chat = Czat zablokowanych rezydentów
@@ -3709,18 +3707,7 @@ ui-options-toast-friends-seconds-hint = Jak długo tosty Legacy Viewer pokazują
 ui-options-toast-friends-seconds-aurora = Dla tostów Legacy Viewer (Ustawienia › Aurora › Powiadomienia): centrum powiadomień Aurora ma własny czas
 ui-options-toast-gap = Odstęp między tostami
 ui-options-toast-gap-hint = Odstęp między dwoma ułożonymi w stos tostami i kartami powiadomień
-ui-options-friend-request-prompt = Propozycje znajomości na środku ekranu
-ui-options-friend-request-prompt-hint = Duża karta ze zdjęciem rezydenta zamiast tostu; Później zostawia propozycję pod dzwonkiem
-ui-friend-prompt-wants = proponuje znajomość
-ui-friend-prompt-note = Obie strony będą widzieć nawzajem swój status online.
 ui-friend-prompt-later = Później
-ui-friend-prompt-later-hint = Zostawia propozycję pod dzwonkiem, aby odpowiedzieć później
-ui-friend-prompt-more = { $count ->
-    [one] Czeka jeszcze jedna propozycja znajomości
-    [few] Czekają jeszcze { $count } propozycje znajomości
-    [many] Czeka jeszcze { $count } propozycji znajomości
-   *[other] Czeka jeszcze { $count } propozycji znajomości
-    }
 ui-options-region-message-prompt = Wiadomości regionu na środku ekranu
 ui-options-region-message-prompt-hint = Karta zamykana przyciskiem OK zamiast tostu; wiadomość nadal trafia do czatu w pobliżu
 ui-region-message-prompt-sent = przesyła wiadomość do regionu
@@ -4853,7 +4840,6 @@ media-plugins-page-waiting = Pobieranie wtyczek multimedialnych: { $percent }%
 media-plugins-page-failed = Nie udało się jeszcze pobrać wtyczek multimedialnych (Ustawienia › Dźwięk i głos › Media)
 media-plugins-page-offer = Strony WWW i media wymagają obsługi WWW i mediów przeglądarki Aurora (ok. { $size } MB).
 media-plugins-consent-title = Pobrać obsługę WWW i mediów?
-media-plugins-consent = Strony WWW (profile, wyszukiwarka, przeglądarka internetowa) i media na obiektach wymagają obsługi WWW i mediów przeglądarki Aurora: ok. { $size } MB, pobierane raz z GitHub i przechowywane na tym komputerze.
 media-plugins-consent-later = Nie teraz
 media-plugins-consent-later-hint = Można ją pobrać później w Ustawienia › Dźwięk i głos › Media albo tam, gdzie miałaby się pojawić strona WWW lub media.
 common-inventory = Szafa
@@ -4931,7 +4917,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Otwieran
 ui-profile-this-user-has-no-picks = Ten użytkownik nie ma ulubionych miejsc
 ui-profile-this-user-has-no-classified-listings = Ten użytkownik nie posiada żadnych ogłoszeń
 ui-inventory-controls-library = Biblioteka
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = Kamera może wychodzić poza pole widzenia, pod ziemię i bliżej obiektów
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Po teleporcie w obrębie regionu kamera wraca za awatara. Gdy wyłączone, pozostaje na miejscu.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = Kamera podąża za awatarem z opóźnieniem: wyższe wartości dają płynniejszy i wolniejszy ruch (domyślnie 1, 0 = brak)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = Kamera podąża za obiektem, na którym jest skupiona, gdy ten się porusza
@@ -6517,7 +6502,6 @@ camera-preset-lens-tip = Ogniskowa, przysłona i ostrość, ekspozycja, przechyl
 camera-preset-looks = Filtry
 camera-preset-looks-tip = Filtry zdjęcia i ich ustawienia
 camera-preset-light = Światło
-camera-preset-light-tip = Wybrane otoczenie (niebo, woda, cykl dnia, oświetlenie osobiste) i pora dnia
 camera-preset-save = Zapisz profil
 camera-preset-replace = Zastąp profil
 camera-preset-delete = Usuń profil
@@ -6763,12 +6747,6 @@ appearance-xml-export-failed = Nie udało się zapisać pliku wyglądu.
 appearance-xml-export-refused = Eksport wymaga prawa modyfikacji tego przedmiotu.
 appearance-xml-export-mine = Eksportuj mój wygląd do XML…
 appearance-xml-saved = Wygląd zapisano w { $file }.
-appearance-xml-left-out = { $count ->
-    [one] Pominięto 1 założony przedmiot: eksport wymaga prawa jego modyfikacji.
-    [few] Pominięto { $count } założone przedmioty: eksport wymaga prawa ich modyfikacji.
-    [many] Pominięto { $count } założonych przedmiotów: eksport wymaga prawa ich modyfikacji.
-   *[other] Pominięto { $count } założonego przedmiotu: eksport wymaga prawa jego modyfikacji.
-    }
 common-unmute = Wyłącz wyciszenie
 ui-options-restore-default-shortcuts = Przywróć domyślne skróty
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Przywracaj lokalne otoczenie (wybrane niebo, woda i cykl dnia) przy następnym logowaniu
@@ -7642,7 +7620,6 @@ login-photo-quality-off = Ostatnim razem Aurora nieoczekiwanie się zamknęła, 
 login-photo-quality-off-ok = OK
 login-photo-quality-off-back-on = Włącz ponownie
 login-camera-limits-title = Limity kamery są znowu włączone
-login-camera-limits = Jak w Legacy Viewer, kamera znowu trzyma się w polu widzenia i zatrzymuje się przed ścianami i obiektami. Aby to ponownie wyłączyć: Ustawienia › Kamera › Zachowanie, „Nieograniczona kamera” i „Wyłącz kolizje kamery”.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Ustawienia kamery
 common-teleport-2 = Teleportuj
@@ -8001,7 +7978,6 @@ photo-section-resolution = Rozdzielczość
 photo-section-destination = Cel
 photo-section-in-image = Na zdjęciu
 photo-section-camera = Kamera
-photo-section-file = Plik i folder
 photo-aspect-window = Okno
 photo-resolution-window = Okno
 photo-resolution-custom = Własna
@@ -8482,7 +8458,6 @@ photo-vf-help-adjust = Ustawienia bez odrywania wzroku
 photo-vf-help-wheel = Kółko
 photo-vf-help-wheel-text = Zoom kamery, jak poza wizjerem (sam Ctrl lub sam Shift zachowują swoje wysokości kamery)
 photo-vf-help-alt-shift-wheel = Alt + Shift + kółko
-photo-vf-help-alt-shift-wheel-text = Przysłona (f/1,4 do f/22)
 photo-vf-help-alt-wheel = Alt + kółko
 photo-vf-help-alt-wheel-text = Podkreślona wartość dolnego paska (na początku ogniskowa). Kliknięcie wartości ją podkreśla, przeciąganie lub kółko nad nią ją zmienia; odległość przełącza na ręczną ostrość
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + kółko

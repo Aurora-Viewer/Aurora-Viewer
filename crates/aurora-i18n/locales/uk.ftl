@@ -1374,7 +1374,6 @@ inventory-tile-small = Малі
 inventory-tile-medium = Середні
 inventory-tile-large = Великі
 inventory-folder-empty = Папка порожня.
-inventory-column-modified = Змінено
 inventory-pill-link = Посилання
 inventory-pill-protected = Заблоковано
 inventory-take-off = Зняти
@@ -3254,7 +3253,6 @@ ui-options-script-errors-to-channel = Також промовляти їх на 
 ui-options-script-errors-to-channel-hint = Кожна помилка скрипту також промовляється на каналі нижче, як «Об'єкт: помилка», для скрипту, який його слухає. Не більше кількох на секунду.
 ui-options-script-errors-channel-hint = Будь-який канал, зокрема від'ємний. 0 — це загальний чат: їх чують усі поруч із вами.
 ui-options-compact-automated-chat = Стискати повідомлення, що надходять не від людей
-ui-options-compact-automated-chat-hint = Те, що кажуть об'єкти та скрипти, і повідомлення переглядача займають один малий рядок зі значком свого типу; повний розмір зберігають лише повідомлення людей. Вони більше не вважаються непрочитаними й не сповіщають вас (звук ключового слова, блимання, системне сповіщення): це роблять лише повідомлення людей.
 ui-options-compact-im-system-lines = Стискати також системні рядки розмов
 ui-options-compact-im-system-lines-hint = Рядки переглядача в розмові (виклик почато чи завершено, надіслано автовідповідь) займають такий самий малий рядок зі своїм значком.
 ui-options-blocked-chat = Чат заблокованих мешканців
@@ -3709,18 +3707,7 @@ ui-options-toast-friends-seconds-hint = Як довго спливні спов�
 ui-options-toast-friends-seconds-aurora = Для спливних сповіщень класичного переглядача («Налаштування › Aurora › Сповіщення»): центр сповіщень Aurora має власний час
 ui-options-toast-gap = Проміжок між сповіщеннями
 ui-options-toast-gap-hint = Відстань між двома спливними сповіщеннями або картками сповіщень у стосі
-ui-options-friend-request-prompt = Пропозиції дружби посередині екрана
-ui-options-friend-request-prompt-hint = Велика картка із зображенням мешканця замість спливного сповіщення; «Пізніше» залишає пропозицію під дзвіночком
-ui-friend-prompt-wants = хоче стати вашим другом
-ui-friend-prompt-note = Ви зможете бачити, чи в мережі одне одного.
 ui-friend-prompt-later = Пізніше
-ui-friend-prompt-later-hint = Залишити пропозицію під дзвіночком і відповісти пізніше
-ui-friend-prompt-more = { $count ->
-    [one] Чекає ще { $count } пропозиція дружби
-    [few] Чекають ще { $count } пропозиції дружби
-    [many] Чекає ще { $count } пропозицій дружби
-   *[other] Чекає ще { $count } пропозиції дружби
-    }
 ui-options-region-message-prompt = Повідомлення регіону посередині екрана
 ui-options-region-message-prompt-hint = Картка, яку ви закриваєте кнопкою OK, замість спливного сповіщення; повідомлення все одно записується в чат поблизу
 ui-region-message-prompt-sent = надсилає повідомлення регіону
@@ -4853,7 +4840,6 @@ media-plugins-page-waiting = Завантаження медіаплагінів
 media-plugins-page-failed = Медіаплагіни ще не вдалося завантажити («Налаштування › Звук і голос › Медіа»)
 media-plugins-page-offer = Вебсторінкам і медіа потрібна підтримка вебу й медіа Aurora (близько { $size } МБ).
 media-plugins-consent-title = Завантажити підтримку вебу й медіа?
-media-plugins-consent = Вебсторінкам (профілі, пошук, вебпереглядач) і медіа на об'єктах потрібна підтримка вебу й медіа Aurora: близько { $size } МБ, які завантажуються один раз із GitHub і зберігаються на цьому комп'ютері.
 media-plugins-consent-later = Не зараз
 media-plugins-consent-later-hint = Ви можете завантажити її пізніше в «Налаштування › Звук і голос › Медіа» або там, де мала б з'явитися вебсторінка чи медіа.
 common-inventory = Інвентар
@@ -4931,7 +4917,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Відк
 ui-profile-this-user-has-no-picks = У цього користувача немає добірок
 ui-profile-this-user-has-no-classified-listings = У цього користувача немає оголошень
 ui-inventory-controls-library = Бібліотека
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = Камера може виходити за межі дальності промальовування, опускатися під землю й наближатися до об'єктів
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Після телепорту в межах регіону камера повертається за ваш аватар. Якщо вимкнено, вона лишається на місці.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = Камера стежить за вашим аватаром із затримкою: більші значення рухають її плавніше й повільніше (за замовчуванням 1, 0 = без затримки)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = Камера стежить за об'єктом, на якому сфокусована, коли той рухається
@@ -6512,7 +6497,6 @@ camera-preset-lens-tip = Фокусна відстань, діафрагма й 
 camera-preset-looks = Фільтри
 camera-preset-looks-tip = Фільтри фото та їхні налаштування
 camera-preset-light = Світло
-camera-preset-light-tip = Вибране вами середовище (небо, вода, добовий цикл, особисте освітлення) і час доби
 camera-preset-save = Зберегти набір
 camera-preset-replace = Замінити набір
 camera-preset-delete = Видалити набір
@@ -6758,12 +6742,6 @@ appearance-xml-export-failed = Не вдалося зберегти файл з�
 appearance-xml-export-refused = Для експорту потрібен дозвіл на зміну цього предмета.
 appearance-xml-export-mine = Експортувати XML моєї зовнішності…
 appearance-xml-saved = Зовнішність збережено в { $file }.
-appearance-xml-left-out = { $count ->
-    [one] Пропущено { $count } вдягнутий предмет: для експорту потрібен дозвіл на його зміну.
-    [few] Пропущено { $count } вдягнуті предмети: для експорту потрібен дозвіл на їхню зміну.
-    [many] Пропущено { $count } вдягнутих предметів: для експорту потрібен дозвіл на їхню зміну.
-   *[other] Пропущено { $count } вдягнутого предмета: для експорту потрібен дозвіл на їхню зміну.
-    }
 common-unmute = Увімкнути звук
 ui-options-restore-default-shortcuts = Відновити комбінації клавіш за замовчуванням
 ui-options-restore-the-local-environment-selected-sky-water-and-day = Відновлювати локальне середовище (вибрані небо, воду й добовий цикл) під час наступного входу
@@ -7635,7 +7613,6 @@ login-photo-quality-off = Минулого разу Aurora неочікуван�
 login-photo-quality-off-ok = OK
 login-photo-quality-off-back-on = Увімкнути знову
 login-camera-limits-title = Обмеження камери знову ввімкнено
-login-camera-limits = Як і в класичному переглядачі, камера знову тримається в межах дальності промальовування й зупиняється перед стінами та об'єктами. Щоб знову вимкнути це: Налаштування › Камера › Поведінка, «Камера без обмежень» і «Вимкнути зіткнення камери».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Налаштування камери
 common-teleport-2 = Телепорт
@@ -7994,7 +7971,6 @@ photo-section-resolution = Роздільна здатність
 photo-section-destination = Призначення
 photo-section-in-image = На зображенні
 photo-section-camera = Камера
-photo-section-file = Файл і папка
 photo-aspect-window = Вікно
 photo-resolution-window = Вікно
 photo-resolution-custom = Власна
@@ -8475,7 +8451,6 @@ photo-vf-help-adjust = Налаштування, не відводячи пог�
 photo-vf-help-wheel = Коліщатко
 photo-vf-help-wheel-text = Масштаб камери, як і поза видошукачем (Ctrl або Shift окремо зберігають свої висоти камери)
 photo-vf-help-alt-shift-wheel = Alt + Shift + коліщатко
-photo-vf-help-alt-shift-wheel-text = Діафрагма (від f/1.4 до f/22)
 photo-vf-help-alt-wheel = Alt + коліщатко
 photo-vf-help-alt-wheel-text = Підкреслене значення нижньої панелі (спершу фокусна відстань). Клацання по значенню підкреслює його, перетягування або коліщатко над ним змінює його; відстань перемикає на ручне фокусування
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + коліщатко
