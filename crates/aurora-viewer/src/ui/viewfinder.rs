@@ -92,6 +92,15 @@ pub struct Viewfinder {
     histogram: Vec<f32>,
     /// A line at the top: (text, is an error, until).
     pub message: Option<(String, bool, f64)>,
+    /// Until when the line said last (`say`) keeps the top over a work in
+    /// progress (`busy`).
+    said_until: f64,
+    /// The line says a work in progress (`busy`).
+    progress: bool,
+    /// The refusal on the line (`say_refusal`), and what comes back once it
+    /// ends: the line it covered, or an outcome that came meanwhile
+    /// (`say_outcome`). Out of date once the line says something else.
+    covered: Option<(String, Option<(String, bool)>)>,
     /// The shutter button is held by the mouse.
     mouse_down: bool,
     /// AE-L: the automatic exposure held.
@@ -533,7 +542,112 @@ fn on_off(on: bool, yes: &'static str, no: &'static str) -> &'static str {
 impl Viewfinder {
     /// The line at the top for a few seconds.
     pub fn say(&mut self, text: impl Into<String>, error: bool, now: f64) {
-        self.message = Some((text.into(), error, now + 2.6));
+        let until = now + 2.6;
+        self.message = Some((text.into(), error, until));
+        self.said_until = until;
+        self.progress = false;
+    }
+
+    /// A notice shown for a time of its own, which a work in progress
+    /// replaces at once (unlike `say`). Like an outcome (`say_outcome`), it
+    /// does not put away a refusal still on the line: it comes after it, in
+    /// place of what the refusal covered, as it would replace that line
+    /// without the refusal.
+    pub fn note(&mut self, text: impl Into<String>, now: f64, seconds: f64) {
+        let text = text.into();
+        match self.under_refusal() {
+            Some(line) => *line = Some((text, false)),
+            None => {
+                self.message = Some((text, false, now + seconds));
+                self.progress = false;
+            }
+        }
+    }
+
+    /// A refusal on the line, held while what it tells of lasts (`hold`).
+    /// The line it covers, if its time is not over, is set aside and comes
+    /// back with it (`unsay`); a refusal over another keeps what the first
+    /// one covered (as `Snapshots::say_refusal`).
+    pub fn say_refusal(&mut self, text: &str, now: f64) {
+        let shown = !self.progress && self.message.as_ref().is_some_and(|(_, _, until)| now < *until);
+        let line = match self.under_refusal() {
+            Some(line) => line.take(),
+            // (a work in progress is written again by itself)
+            None if shown => self.message.take().map(|(text, error, _)| (text, error)),
+            None => None,
+        };
+        self.say(text, false, now);
+        self.covered = Some((text.to_owned(), line));
+    }
+
+    /// An outcome that does not put away a refusal still on the line: it
+    /// comes once the refusal ends.
+    pub fn say_outcome(&mut self, text: &str, error: bool, now: f64) {
+        match self.under_refusal() {
+            Some(line) => *line = Some((text.to_owned(), error)),
+            None => self.say(text, error, now),
+        }
+    }
+
+    /// What waits under the refusal the line says, if it says one.
+    fn under_refusal(&mut self) -> Option<&mut Option<(String, bool)>> {
+        let said = self.message.as_ref().map(|(text, _, _)| text);
+        self.covered
+            .as_mut()
+            .filter(|(refusal, _)| said == Some(refusal))
+            .map(|(_, line)| line)
+    }
+
+    /// A work in progress (saving, uploading…) on the line at the top, written
+    /// again each frame: it waits while a line said (`say`) is still shown, so
+    /// a refusal or an error said during an upload is read before the
+    /// progress comes back.
+    pub fn busy(&mut self, text: &str, now: f64) {
+        if now >= self.said_until {
+            self.message = Some((text.to_owned(), false, now + 0.3));
+            self.progress = true;
+        }
+    }
+
+    /// The line `text` stays while what it tells of lasts (a file dialog
+    /// still open), called each frame inside the interface's pass with its
+    /// own `now`, before `show`: only while the line still says it, a line
+    /// said since is not replaced.
+    pub fn hold(&mut self, text: &str, now: f64) {
+        if let Some((said, _, until)) = &mut self.message
+            && said == text
+        {
+            *until = until.max(now + 0.3);
+            self.said_until = self.said_until.max(*until);
+        }
+    }
+
+    /// The line at the top at `now`, if its time is not over; one whose
+    /// time is over goes.
+    fn line(&mut self, now: f64) -> Option<&(String, bool, f64)> {
+        if self.message.as_ref().is_some_and(|(_, _, until)| now >= *until) {
+            self.message = None;
+        }
+        self.message.as_ref()
+    }
+
+    /// The line `text` goes now, if the line still says it (`hold` ended):
+    /// the refusal that still holds (`next`) takes its place, if any, or
+    /// what they covered comes back, with its whole time to be read.
+    pub fn unsay(&mut self, text: &str, next: Option<&str>, now: f64) {
+        if self.message.as_ref().is_none_or(|(said, _, _)| said != text) {
+            return;
+        }
+        if let Some(next) = next {
+            self.say_refusal(next, now);
+            return;
+        }
+        let line = self.under_refusal().and_then(Option::take);
+        self.message = None;
+        self.said_until = now;
+        if let Some((text, error)) = line {
+            self.say(text, error, now);
+        }
     }
 
     /// The whole viewfinder for this frame; `fov` is the camera's vertical
@@ -598,12 +712,8 @@ impl Viewfinder {
         if shows && !self.hinted && !self.menu && !self.help && !card {
             hint(ctx, p, screen, if ctl { 156.0 } else { 128.0 }, ctl && !pad);
         }
-        if let Some((text, error, until)) = &self.message {
-            if f.now < *until {
-                message(ctx, p, screen, text, *error);
-            } else {
-                self.message = None;
-            }
+        if let Some((text, error, _)) = self.line(f.now) {
+            message(ctx, p, screen, text, *error);
         }
         let manual = s.dof.focus == PhotoFocus::Manual;
         let active = matches!(self.af.phase, Phase::Hunt | Phase::Fail) || (self.af.recent(f.now) && shows);
@@ -621,7 +731,7 @@ impl Viewfinder {
         // just hidden: say how it comes back, a little longer than a
         // setting's message
         if !shows && self.shown_display != Some(display) {
-            self.message = Some((aurora_i18n::tr!("photo-vf-hidden-how").to_owned(), false, f.now + 4.5));
+            self.note(aurora_i18n::tr!("photo-vf-hidden-how"), f.now, 4.5);
         }
         self.shown_display = Some(display);
         if pad {
