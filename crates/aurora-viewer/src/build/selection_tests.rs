@@ -3393,6 +3393,21 @@ fn physics_values_are_kept_by_object_not_by_local_id() {
     tool.on_physics_properties(&world, new.region, vec![(new.local_id, params(900.0))]);
     assert_eq!(tool.physics.len(), 1);
     assert_eq!(tool.physics[&id].density, 900.0);
+    // a large answer trims the properties held: the physics of an object
+    // still there stay, selected or not
+    let gone = Uuid::from_u128(7);
+    tool.physics.insert(gone, params(1.0));
+    tool.physics_materials_known.insert(gone);
+    let props = (0..4200u128)
+        .map(|n| ObjectProps {
+            object_id: Uuid::from_u128(10_000 + n),
+            ..Default::default()
+        })
+        .collect();
+    tool.selection.clear();
+    tool.on_properties(&world, props, []);
+    assert!(tool.physics.contains_key(&id) && tool.physics_materials_known.contains(&id));
+    assert!(!tool.physics.contains_key(&gone) && !tool.physics_materials_known.contains(&gone));
 }
 
 /// Area Search's Edit takes the whole object, not the face picked in it
