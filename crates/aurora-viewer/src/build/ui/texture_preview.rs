@@ -116,8 +116,8 @@ impl Session {
                 && let Some(idx) = world.objects.index_of_uuid(&saved.object)
                 && let Some(te) = world.objects.get(idx).and_then(|o| o.te.as_ref())
             {
-                *mode_picture = tool.mode_picture(world, idx, saved.face, te.face(saved.face as usize).texture);
-                *had_alpha = scene.textures.picture_alpha(mode_picture);
+                let picture = te.face(saved.face as usize).texture;
+                (*mode_picture, *had_alpha) = tool.mode_picture(world, scene, idx, saved.face, picture);
             }
         }
     }
@@ -129,11 +129,11 @@ impl Session {
             let mut map_shown = None;
             let original = match target {
                 PickTarget::Diffuse => {
-                    let mode_picture = tool.mode_picture(world, s.idx, s.face, s.te.texture);
+                    let (mode_picture, had_alpha) = tool.mode_picture(world, env.scene, s.idx, s.face, s.te.texture);
                     Original::Diffuse {
                         picture: s.te.texture,
                         mode_picture,
-                        had_alpha: env.scene.textures.picture_alpha(&mode_picture),
+                        had_alpha,
                     }
                 }
                 PickTarget::Normal | PickTarget::Specular => Original::Legacy(tool.face_legacy(env, world, s.idx, s.face, &s.te)),
@@ -2135,6 +2135,39 @@ mod tests {
                     assert_eq!(modes(tool, world, env, prims), [Some(expected); 2], "{case}");
                 });
             }
+        }
+    }
+
+    #[test]
+    fn a_none_chosen_by_hand_outlives_the_picture_it_was_chosen_on() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        // the local copy removed from its list before the uploaded one is
+        // chosen, or the region's picture dropped by the texture store
+        for local in [true, false] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[BLEND, BLEND]);
+                if local {
+                    show_local(tool, world, env);
+                    tool.dismiss_texture_picker();
+                } else {
+                    for &idx in prims {
+                        set_texture(world, idx, 0, HOLES);
+                    }
+                }
+                let sel = super::super::texture::selected(tool, world);
+                tool.set_alpha_mode(env, world, &sel, NONE);
+                for &idx in prims {
+                    world.objects.get_mut(idx).unwrap().render.local_appearance.clear();
+                }
+                let gone = if local { Uuid::from_u128(820) } else { HOLES };
+                env.scene.textures.unregister_local(&gone);
+                assert_eq!(env.scene.textures.picture_alpha(&gone), None);
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, LEAVES);
+                tool.dismiss_texture_picker();
+                update(tool, world, env);
+                assert_eq!(modes(tool, world, env, prims), [Some(NONE); 2], "local: {local}");
+            });
         }
     }
 

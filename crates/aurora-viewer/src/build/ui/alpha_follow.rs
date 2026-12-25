@@ -24,8 +24,10 @@
 //! On purpose, unlike the reference viewers (the picker's OK and a drop:
 //! lltexturectrl.cpp, lltooldraganddrop.cpp):
 //! - Masking and Emissive mask stay when the new picture has an alpha
-//!   channel, and so does a None on a picture that already had one: somebody
-//!   chose them.
+//!   channel, and so does a None chosen in this session, or found on a
+//!   picture known to have one already: somebody chose them.
+//! - A local picture, confirmed with OK too, changes no stored mode: the
+//!   region keeps the picture it has.
 //! - A picture still loading is waited for, instead of counting as one
 //!   without alpha.
 //! - A picture dropped on a face or on the Diffuse slot counts as chosen, and
@@ -60,6 +62,16 @@ pub(super) struct NewPicture {
     since: Instant,
 }
 
+/// The picture a face had when the user chose its alpha mode. Kept apart from
+/// the face: a local picture can be removed again, and the texture store drops
+/// the picture of the region under it after a while.
+pub(super) struct ChosenOn {
+    region: Uuid,
+    /// The local picture over it, if there was one.
+    local: Option<Uuid>,
+    had_alpha: Option<bool>,
+}
+
 /// The mode of a stored material once its face has a picture with
 /// (`has_alpha`) or without an alpha channel.
 fn mode_for(stored: u8, had_alpha: Option<bool>, has_alpha: bool) -> u8 {
@@ -72,24 +84,27 @@ fn mode_for(stored: u8, had_alpha: Option<bool>, has_alpha: bool) -> u8 {
 }
 
 impl BuildTool {
-    /// The picture the stored alpha mode of a face was made for: the one the
-    /// region has (`picture`), or the local one shown over it when the user
-    /// chose the mode there. A local picture alone changes no stored mode.
-    pub(super) fn mode_picture(&self, world: &World, idx: usize, face: u8, picture: Uuid) -> Uuid {
-        world
-            .objects
-            .get(idx)
-            .and_then(|o| {
-                o.local_texture(face as usize, LocalTextureSlot::Diffuse)
-                    .filter(|local| self.ui.modes_over_local.get(&(o.full_id, face)) == Some(local))
-            })
-            .unwrap_or(picture)
+    /// The picture the stored alpha mode of a face was made for, and whether
+    /// it had an alpha channel: the one the region has (`picture`), or the
+    /// local one shown over it when the user chose the mode there. A local
+    /// picture alone changes no stored mode.
+    pub(super) fn mode_picture(&self, world: &World, scene: &Scene, idx: usize, face: u8, picture: Uuid) -> (Uuid, Option<bool>) {
+        let object = world.objects.get(idx);
+        let chosen = object
+            .and_then(|o| self.ui.modes_chosen.get(&(o.full_id, face)))
+            .filter(|chosen| chosen.region == picture);
+        // (a local picture removed since leaves its mode on the region's)
+        let shown = object.and_then(|o| o.local_texture(face as usize, LocalTextureSlot::Diffuse));
+        let from = chosen.and_then(|c| c.local).filter(|local| shown == Some(*local));
+        let had_alpha = chosen.and_then(|c| c.had_alpha);
+        let from = from.unwrap_or(picture);
+        (from, had_alpha.or_else(|| scene.textures.picture_alpha(&from)))
     }
 
     /// The face's choice of picture is kept: `from` (`mode_picture`) became
     /// `to`.
     pub(super) fn picture_given(&mut self, object: Uuid, face: u8, from: Uuid, had_alpha: Option<bool>, to: Uuid) {
-        self.ui.modes_over_local.remove(&(object, face));
+        self.ui.modes_chosen.remove(&(object, face));
         let since = Instant::now();
         match self.ui.new_pictures.entry((object, face)) {
             // (the stored mode is still the one of the picture before both)
@@ -105,8 +120,8 @@ impl BuildTool {
     pub(super) fn pictures_dropped(&mut self, scene: &Scene, world: &World, sel: &[Sel], to: Uuid) {
         for s in sel {
             if let Some(object) = world.objects.get(s.idx) {
-                let from = self.mode_picture(world, s.idx, s.face, s.te.texture);
-                self.picture_given(object.full_id, s.face, from, scene.textures.picture_alpha(&from), to);
+                let (from, had_alpha) = self.mode_picture(world, scene, s.idx, s.face, s.te.texture);
+                self.picture_given(object.full_id, s.face, from, had_alpha, to);
             }
         }
     }
@@ -117,10 +132,14 @@ impl BuildTool {
     pub(super) fn set_alpha_mode(&mut self, env: &Env, world: &World, sel: &[Sel], mode: u8) {
         self.forget_new_pictures(world, sel);
         for s in sel {
-            if let Some(object) = world.objects.get(s.idx)
-                && let Some(local) = object.local_texture(s.face as usize, LocalTextureSlot::Diffuse)
-            {
-                self.ui.modes_over_local.insert((object.full_id, s.face), local);
+            if let Some(object) = world.objects.get(s.idx) {
+                let local = object.local_texture(s.face as usize, LocalTextureSlot::Diffuse);
+                let chosen = ChosenOn {
+                    region: s.te.texture,
+                    local,
+                    had_alpha: env.scene.textures.picture_alpha(&local.unwrap_or(s.te.texture)),
+                };
+                self.ui.modes_chosen.insert((object.full_id, s.face), chosen);
             }
         }
         if let Some(mut session) = self.ui.texture_edit.take() {
@@ -135,7 +154,7 @@ impl BuildTool {
         for s in sel {
             if let Some(object) = world.objects.get(s.idx) {
                 self.ui.new_pictures.remove(&(object.full_id, s.face));
-                self.ui.modes_over_local.remove(&(object.full_id, s.face));
+                self.ui.modes_chosen.remove(&(object.full_id, s.face));
             }
         }
     }
