@@ -443,6 +443,8 @@ mod tests {
         // a root folder named like the whole path takes the folder's text:
         // the folder copies nothing, the item still writes its path out
         folder(&mut inv, 4, 1, "Clothing/Shirts");
+        // as a fetched folder does, so the cached answer is not reused
+        inv.generation += 1;
         assert_eq!(copy_path(&inv, &st, shirts), None);
         assert_eq!(copy_path(&inv, &st, tee).as_deref(), Some("~/Clothing/Shirts/Tee"));
         // a window scoped elsewhere has no path to the item's folder
