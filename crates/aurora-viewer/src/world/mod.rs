@@ -1958,6 +1958,11 @@ impl World {
             log::info!("{} worn objects not sent by the region arrived in: removed", gone.len());
             for i in gone {
                 self.release_linkset_camera(i, true);
+                for part in self.objects.subtree(i) {
+                    if let Some(key) = self.objects.get(part).map(|o| o.key) {
+                        self.gltf_overrides.remove(&key);
+                    }
+                }
                 self.objects.remove_idx(i);
             }
             self.forget_gone_look_ats();
@@ -2514,9 +2519,12 @@ impl World {
                 self.get_off_linkset(i);
                 let subtree = self.objects.subtree(i);
                 for &child in &subtree {
-                    if let Some(source) = self.objects.get(child).map(|o| o.full_id) {
+                    if let Some((source, key)) = self.objects.get(child).map(|o| (o.full_id, o.key)) {
                         self.scripted_camera.clear(source);
                         self.stop_motion_from_source(source);
+                        // (LLViewerRegion::killCacheEntry, each child too: its
+                        // local id may be another object's next)
+                        self.gltf_overrides.remove(&key);
                     }
                 }
                 // (an avatar leaving, an object deleted or taken, a
@@ -8390,6 +8398,26 @@ mod motion_tests {
             object,
             properties: vec![(12, 1.0), (21, f32::from(u8::from(locked)))],
         });
+    }
+
+    /// The simulator kills the root alone: the material changes of its
+    /// children go too, or the next object with one of their local ids would
+    /// wear them.
+    #[test]
+    fn a_killed_linkset_takes_its_childrens_material_changes_along() {
+        let (mut world, _, handle, _, _) = seated_fixture();
+        let key = |local_id| ObjKey { region: handle, local_id };
+        for id in [950, 951, 999] {
+            let change = (0, aurora_assets::material::PbrOverride::default());
+            world.gltf_overrides.insert(key(id), Arc::from([change]));
+        }
+        world.apply(NetEvent::ObjectsKilled {
+            handle,
+            local_ids: vec![950],
+        });
+        let kept = |id| world.gltf_overrides.contains_key(&key(id));
+        assert!(!kept(950) && !kept(951));
+        assert!(kept(999), "what the avatar wears stays, and so does its material");
     }
 
     #[test]

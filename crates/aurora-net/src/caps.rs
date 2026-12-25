@@ -36,6 +36,9 @@
 //   [Second Life viewer] newview/llfloaterperms.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] llcorehttp/_httpinternal.h
+//     Copyright (C) 2012-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llpbrterrainfeatures.cpp
 //     Copyright (C) 2024, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -597,6 +600,17 @@ pub enum CapsError {
     Llsd(#[from] aurora_llsd::LlsdError),
 }
 
+/// How long a region has to answer a request made to it by hand:
+/// HTTP_REQUEST_TIMEOUT_DEFAULT (Second Life viewer,
+/// indra/llcorehttp/_httpinternal.h). The client itself bounds the connection
+/// only, and a region that accepts a request may never answer it.
+pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A GET answered in LLSD XML within [`REPLY_TIMEOUT`].
+pub(crate) fn get_xml(http: &reqwest::Client, url: &str) -> reqwest::RequestBuilder {
+    http.get(url).header("Accept", "application/llsd+xml").timeout(REPLY_TIMEOUT)
+}
+
 pub async fn post_llsd(http: &reqwest::Client, url: &str, body: &Llsd) -> Result<Llsd, CapsError> {
     request_llsd(http, url, body, false).await
 }
@@ -988,6 +1002,9 @@ enum PollEnd {
     /// A 200, with or without events.
     Reply,
     Status(u16),
+    /// A reply that is not LLSD, status 499 for HttpCoroLLSDHandler::handleSuccess
+    /// (Second Life viewer, indra/llmessage/llcorehttputil.cpp).
+    Unreadable,
     /// Our own timeout.
     Timeout,
     /// The connection failed or was cut before a complete reply.
@@ -1016,7 +1033,7 @@ fn after_poll(end: PollEnd, held: Duration, errors: &mut u32) -> Next {
     let no_event = match end {
         PollEnd::Reply => true,
         PollEnd::Status(404 | 410) => return Next::Closed,
-        PollEnd::Status(499 | 500 | 502 | 503 | 504) | PollEnd::Timeout | PollEnd::Transport => held >= MIN_HELD,
+        PollEnd::Status(499 | 500 | 502 | 503 | 504) | PollEnd::Unreadable | PollEnd::Timeout | PollEnd::Transport => held >= MIN_HELD,
         PollEnd::Status(_) => false,
     };
     if no_event {
@@ -1060,6 +1077,7 @@ pub async fn event_queue_loop(
             Ok(resp) => match resp.status().as_u16() {
                 200 => match http_body::read(resp, http_body::EVENT_QUEUE_REPLY).await {
                     Ok(bytes) => {
+                        let mut end = (PollEnd::Reply, String::new());
                         match from_xml(&bytes) {
                             // like Firestorm, a reply without an id keeps the previous ack
                             Ok(v) if !v["id"].is_undef() => {
@@ -1076,9 +1094,9 @@ pub async fn event_queue_loop(
                                 }
                             }
                             Ok(_) => log::warn!("event queue for {sim}: reply without an id"),
-                            Err(_) => log::warn!("event queue for {sim}: malformed LLSD"),
+                            Err(_) => end = (PollEnd::Unreadable, "malformed LLSD".to_owned()),
                         }
-                        (PollEnd::Reply, String::new())
+                        end
                     }
                     Err(e) => (PollEnd::Transport, e.to_string()),
                 },
@@ -1181,7 +1199,7 @@ mod tests {
         let mut total = Duration::ZERO;
         for n in 0..MAX_ERRORS {
             // a refused connection, a gateway error at once, a forbidden cap
-            let end = [PollEnd::Transport, PollEnd::Status(503), PollEnd::Status(403)][n as usize % 3];
+            let end = [PollEnd::Transport, PollEnd::Status(503), PollEnd::Status(403), PollEnd::Unreadable][n as usize % 4];
             let Next::Wait(wait) = after_poll(end, FAST, &mut errors) else {
                 panic!("error {n} should be retried");
             };

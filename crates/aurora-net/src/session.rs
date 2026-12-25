@@ -1842,7 +1842,7 @@ impl Session<'_> {
         // as LLEnvironment::recordEnvironment does)
         let parcel_id = parcel.unwrap_or(-1);
         tokio::spawn(async move {
-            match http.get(&url).header("Accept", "application/llsd+xml").send().await {
+            match caps::get_xml(&http, &url).send().await {
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(bytes) = crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY).await
                         && let Ok(v) = aurora_llsd::from_xml(&bytes)
@@ -2984,7 +2984,7 @@ impl Session<'_> {
                         let events = self.sh.events.clone();
                         tokio::spawn(async move {
                             let url = format!("{}/{id}", url.trim_end_matches('/'));
-                            match http.get(&url).header("Accept", "application/llsd+xml").send().await {
+                            match caps::get_xml(&http, &url).send().await {
                                 Ok(resp) if resp.status().is_success() => {
                                     if let Ok(v) = crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY)
                                         .await
@@ -4149,7 +4149,7 @@ impl Session<'_> {
             let http = self.sh.caps_http.clone();
             let events = self.sh.events.clone();
             tokio::spawn(async move {
-                let ev = match http.get(&url).header("Accept", "application/llsd+xml").send().await {
+                let ev = match caps::get_xml(&http, &url).send().await {
                     Ok(resp) if resp.status().is_success() => {
                         // Cache-Control: max-age=<seconds> (expirationFromCacheControl)
                         let max_age = resp.headers().get("cache-control").and_then(|v| v.to_str().ok()).and_then(|s| {
@@ -4660,7 +4660,7 @@ impl Session<'_> {
         let events = self.sh.events.clone();
         tokio::spawn(async move {
             let result = match url {
-                Some(url) => caps::post_llsd(&http, &url, &body)
+                Some(url) => caps::send_cap_body(http.post(&url).timeout(caps::REPLY_TIMEOUT), &body)
                     .await
                     .ok()
                     .map(|reply| caps::maturity_preference_reply(&reply)),
@@ -5054,7 +5054,7 @@ impl Session<'_> {
         tokio::spawn(async move {
             let mut retries = 0u32;
             let version = loop {
-                let result = http.get(&url).header("Accept", "application/llsd+xml").send().await;
+                let result = caps::get_xml(&http, &url).send().await;
                 let reply = match result {
                     Ok(resp) if resp.status().is_success() => {
                         let doc = crate::http_body::read(resp, crate::http_body::SMALL_REPLY)
@@ -6556,11 +6556,14 @@ impl Session<'_> {
                         );
                     }
                     // a name search answers with prefix matches and an empty
-                    // end-of-list marker; other replies come from map browsing
-                    None if m.data.iter().all(|d| {
-                        let n = field_str(&d.name).to_lowercase();
-                        n.is_empty() || n.starts_with(&want)
-                    }) =>
+                    // end-of-list marker; other replies come from map browsing,
+                    // and a check of one empty cell (MAP_SIM_RETURN_NULL_SIMS)
+                    // answers with an empty name too
+                    None if m.agent_data.flags & 0x0001_0000 == 0
+                        && m.data.iter().all(|d| {
+                            let n = field_str(&d.name).to_lowercase();
+                            n.is_empty() || n.starts_with(&want)
+                        }) =>
                     {
                         self.pending_named_tp = None;
                         emit(
@@ -8922,6 +8925,35 @@ mod event_queue_tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// The answer about an empty map cell comes while a region is looked for
+    /// by name: it says nothing about that region.
+    #[tokio::test]
+    async fn an_empty_map_cell_does_not_fail_a_named_teleport() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = "127.0.0.1:13001".parse().expect("simulator");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main, "127.0.0.1:13002".parse().expect("neighbour"));
+        sock.writable().await.expect("viewer socket ready");
+        session.pending_named_tp = Some(("region".into(), Uuid::from_u128(33)));
+        for (flags, resolved) in [(0x0001_0000, false), (2, true)] {
+            let mut reply = MapBlockReply::default();
+            reply.agent_data.flags = flags;
+            reply.data.push(msgs::map_block_reply::Data {
+                access: 255,
+                ..Default::default()
+            });
+            let mut bytes = Vec::new();
+            aurora_msg::build_packet(&reply, 1, true, false, &[], &mut bytes);
+            session.dispatch(main, &parse_packet(&bytes).expect("map reply")).expect("dispatch");
+            assert_eq!(session.pending_named_tp.is_none(), resolved, "flags {flags:x}");
+            let told = received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::TeleportRegionResolved { result: Err(_), .. }));
+            assert_eq!(told, resolved);
+        }
     }
 
     #[tokio::test]
