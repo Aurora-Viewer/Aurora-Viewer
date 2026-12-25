@@ -195,6 +195,8 @@ pub struct Frame<'a> {
     pub preset_object: Option<String>,
     /// The poser's window shows over the viewfinder.
     pub posing: bool,
+    /// Chat is open over the photo.
+    pub chat: bool,
     /// The session's photos (`ui::photo_reel`).
     pub reel: &'a crate::ui::photo_reel::ReelView<'a>,
     /// What the light panel's studio lights are placed with; None where
@@ -207,6 +209,8 @@ pub struct Keys<'a> {
     pub menu: &'a str,
     pub af_mode: &'a str,
     pub first_person: Option<&'a str>,
+    /// Chat: B when it is free, and the Nearby Chat shortcut.
+    pub chat: &'a str,
 }
 
 /// What the viewfinder asks of the app.
@@ -236,6 +240,8 @@ pub enum Out {
     Preset(Preset),
     /// The poser's window opened or closed (#1389).
     Poser,
+    /// Chat over the photo, opened or closed.
+    Chat,
     /// The reel's stack or quick view.
     Reel(crate::ui::photo_reel::ReelAction),
     /// Out of the photo mode.
@@ -1846,9 +1852,9 @@ impl Viewfinder {
                             out.push(Out::Isolate(Isolate::Picking(false)));
                         }
                     }
-                    // six above the shutter, six under it (the panels of
-                    // the shot together; the session's photos are bottom
-                    // left, `reel_tray`)
+                    // the panels of the shot under the shutter, then chat,
+                    // help and leave (the session's photos are bottom left,
+                    // `reel_tray`)
                     ui.add_space(6.0);
                     self.shutter_button(ui, p, out);
                     ui.add_space(6.0);
@@ -1905,6 +1911,15 @@ impl Viewfinder {
                     // the avatar without leaving the shot
                     if dock_button(ui, p, Face::Icon("wand"), aurora_i18n::tr!("photo-vf-poser-tip"), f.posing) {
                         out.push(Out::Poser);
+                    }
+                    if dock_button(
+                        ui,
+                        p,
+                        Face::Icon("message-filled"),
+                        &aurora_i18n::tr!("photo-vf-chat-tip", key = f.keys.chat),
+                        f.chat,
+                    ) {
+                        out.push(Out::Chat);
                     }
                     if dock_button(ui, p, Face::Text("?"), aurora_i18n::tr!("photo-vf-help-tip"), self.help) {
                         self.help = !self.help;
@@ -2198,6 +2213,7 @@ impl Viewfinder {
                             if let Some(k) = f.keys.first_person {
                                 v.push((k.to_owned(), aurora_i18n::tr!("photo-vf-help-first-person-text")));
                             }
+                            v.push((f.keys.chat.to_owned(), aurora_i18n::tr!("photo-vf-help-chat-text")));
                             v.push((
                                 aurora_i18n::tr!("photo-vf-help-h").to_owned(),
                                 aurora_i18n::tr!("photo-vf-help-h-text"),
