@@ -3117,8 +3117,7 @@ mod focus_tests {
         }
     }
 
-    /// The same for "Center on my position", and for the return to us after
-    /// a teleport.
+    /// The same for "Center on my position".
     #[test]
     fn our_position_asked_for_during_a_flight_lands_at_the_zoom_of_that_flight() {
         for style in [WorldMapStyle::Legacy, WorldMapStyle::Aurora] {
