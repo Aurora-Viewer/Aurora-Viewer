@@ -1483,7 +1483,9 @@ impl<'a> Floater<'a> {
         if minimized && !compact && !toggle_min && tray::suppressed(ctx, self.id) {
             if close {
                 *open = false;
-                tray::closed(ctx, self.id);
+                if !self.defer_tray_close {
+                    tray::closed(ctx, self.id);
+                }
                 unminimize_quietly(ctx, self.id);
             }
             // Close All still closes it (unsaved-changes prompt included);

@@ -201,6 +201,13 @@ pub fn keep_all_open(ctx: &Context) {
         let Some(mut snap) = d.remove_temp::<Snapshot>(snap_id) else {
             return;
         };
+        if snap.frame != frame {
+            // frames with no floaters drawn still complete: advance the
+            // snapshot so the last recorded list stays the current one on
+            // the first frame the interface returns (no empty frame gap)
+            snap.previous = snap.current.clone();
+            snap.frame = frame;
+        }
         for life in Arc::make_mut(&mut snap.open).values_mut() {
             life.frame = frame;
         }
@@ -1284,6 +1291,13 @@ mod tests {
         }
         let mut again = 0;
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let listed = entries(ui.ctx());
+            assert_eq!(
+                listed.len(),
+                1,
+                "the last recorded window is still the dock's on the first resumed frame"
+            );
+            assert_eq!(listed[0].id, "one");
             again = record(ui.ctx(), entry("one"));
             publish(ui.ctx(), [Id::unique("one")].into_iter().collect(), true);
         });

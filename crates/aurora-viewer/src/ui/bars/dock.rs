@@ -1595,8 +1595,10 @@ mod tests {
             badge: false,
             instance: 0,
         };
-        let entry_a = entry("tray_a", "Tray A");
-        let entry_b = entry("tray_b", "Tray B");
+        let mut entry_a = entry("tray_a", "Tray A");
+        let mut entry_b = entry("tray_b", "Tray B");
+        entry_a.instance = 1;
+        entry_b.instance = 2;
         let entries: Vec<&tray::Entry> = vec![&entry_a, &entry_b];
         let geo = Geometry {
             chat: Rect::NOTHING,
@@ -1840,7 +1842,7 @@ mod tests {
         let icons = Icons::default();
         let mut open_a = true;
         let mut open_b = true;
-        let entry = |id: &str, title: &str| tray::Entry {
+        let entry = |id: &str, title: &str, instance: u64| tray::Entry {
             id: id.into(),
             title: title.into(),
             minimized: false,
@@ -1849,10 +1851,10 @@ mod tests {
             closable: true,
             attention: false,
             badge: false,
-            instance: 0,
+            instance,
         };
-        let entry_a = entry("tray_a", "Tray A");
-        let entry_b = entry("tray_b", "Tray B");
+        let entry_a = entry("tray_a", "Tray A", 1);
+        let entry_b = entry("tray_b", "Tray B", 2);
         let entries: Vec<&tray::Entry> = vec![&entry_a, &entry_b];
         let geo = Geometry {
             chat: Rect::NOTHING,
