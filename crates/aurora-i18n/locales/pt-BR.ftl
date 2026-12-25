@@ -3222,7 +3222,6 @@ ui-options-script-errors-to-channel = Também enviá-los em um canal de chat
 ui-options-script-errors-to-channel-hint = Cada erro de script também é dito no canal abaixo, como "Objeto: erro", para um script que o escuta. Alguns por segundo, no máximo.
 ui-options-script-errors-channel-hint = Qualquer canal, inclusive os negativos. 0 é o chat público: todos perto de você ouvem.
 ui-options-compact-automated-chat = Compactar as mensagens que não vêm de uma pessoa
-ui-options-compact-automated-chat-hint = O que os objetos e scripts dizem, e os avisos do viewer, ocupam uma pequena linha com um ícone do seu tipo; apenas as mensagens das pessoas mantêm o tamanho normal. Elas não contam mais como não lidas nem alertam você (som de palavras-chave, flash, notificação do sistema): apenas as mensagens das pessoas contam.
 ui-options-compact-im-system-lines = Compactar também as linhas de sistema das conversas
 ui-options-compact-im-system-lines-hint = As linhas do viewer em uma conversa (uma chamada iniciada ou encerrada, uma resposta automática enviada) ocupam a mesma pequena linha, com seu ícone.
 ui-options-blocked-chat = Chat de residentes bloqueados
@@ -3676,17 +3675,7 @@ ui-options-toast-friends-seconds-hint = Por quanto tempo os avisos do Legacy Vie
 ui-options-toast-friends-seconds-aurora = Aplica-se aos avisos do Legacy Viewer (Preferências › Aurora › Notificações). A central de notificações do Aurora usa seu próprio tempo.
 ui-options-toast-gap = Espaço entre avisos
 ui-options-toast-gap-hint = Espaço entre dois avisos ou cartões de notificação empilhados.
-ui-options-friend-request-prompt = Ofertas de amizade no meio da tela
-ui-options-friend-request-prompt-hint = Cartão grande com foto do residente em vez de um aviso; Mais tarde deixa a oferta sob o sino
-ui-friend-prompt-wants = quer ser seu amigo
-ui-friend-prompt-note = Vocês poderão ver o status online um do outro.
 ui-friend-prompt-later = Mais tarde
-ui-friend-prompt-later-hint = Mantenha a oferta sob o sino e responda mais tarde
-ui-friend-prompt-more =
-    { $count ->
-        [one] Mais uma oferta de amizade está esperando
-       *[other] Mais { $count } ofertas de amizade estão esperando
-    }
 ui-options-region-message-prompt = Mensagens de região no meio da tela
 ui-options-region-message-prompt-hint = Um cartão que você fecha com OK em vez de uma notificação; a mensagem continua sendo escrita no chat local
 ui-region-message-prompt-sent = enviou uma mensagem para a região
@@ -4030,7 +4019,6 @@ demo-aurora-viewer-developer = Desenvolvedor do Aurora Viewer.
 common-water = Água
 world-inventory-preview-water-haze-density-refraction-wave-scale-normal-texture = { "Água\u000A\u000ADensidade de neblina: " }{ $value0 }{ "\u000ARefração: " }{ $value1 }{ "\u000AEscala das ondas: " }{ $value2 }{ "\u000ATextura normal: " }{ $value3 }
 demo-env-turquoise-water = Água turquesa
-ui-notifications-clear-notifications-that-are-not-awaiting-a-response = Limpar notificações que não aguardam resposta
 common-clear = Limpar
 ui-places-clear-teleport-history = Limpar histórico de teleporte
 ui-places-history-time-zone = Fuso horário
@@ -6455,7 +6443,6 @@ camera-preset-lens-tip = Distância focal, abertura, foco, exposição e inclina
 camera-preset-looks = Filtros
 camera-preset-looks-tip = Os filtros da foto e suas configurações
 camera-preset-light = Luz
-camera-preset-light-tip = O ambiente que você escolheu (céu, água, ciclo diurno, iluminação pessoal) e a hora do dia
 camera-preset-save = Salvar a predefinição
 camera-preset-replace = Substituir a predefinição
 camera-preset-delete = Excluir a predefinição

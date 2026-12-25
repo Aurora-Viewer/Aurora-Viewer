@@ -3253,7 +3253,6 @@ ui-options-script-errors-to-channel = Також промовляти їх на 
 ui-options-script-errors-to-channel-hint = Кожна помилка скрипту також промовляється на каналі нижче, як «Об'єкт: помилка», для скрипту, який його слухає. Не більше кількох на секунду.
 ui-options-script-errors-channel-hint = Будь-який канал, зокрема від'ємний. 0 — це загальний чат: їх чують усі поруч із вами.
 ui-options-compact-automated-chat = Стискати повідомлення, що надходять не від людей
-ui-options-compact-automated-chat-hint = Те, що кажуть об'єкти та скрипти, і повідомлення переглядача займають один малий рядок зі значком свого типу; повний розмір зберігають лише повідомлення людей. Вони більше не вважаються непрочитаними й не сповіщають вас (звук ключового слова, блимання, системне сповіщення): це роблять лише повідомлення людей.
 ui-options-compact-im-system-lines = Стискати також системні рядки розмов
 ui-options-compact-im-system-lines-hint = Рядки переглядача в розмові (виклик почато чи завершено, надіслано автовідповідь) займають такий самий малий рядок зі своїм значком.
 ui-options-blocked-chat = Чат заблокованих мешканців
@@ -3708,18 +3707,7 @@ ui-options-toast-friends-seconds-hint = Як довго спливні спов�
 ui-options-toast-friends-seconds-aurora = Для спливних сповіщень класичного переглядача («Налаштування › Aurora › Сповіщення»): центр сповіщень Aurora має власний час
 ui-options-toast-gap = Проміжок між сповіщеннями
 ui-options-toast-gap-hint = Відстань між двома спливними сповіщеннями або картками сповіщень у стосі
-ui-options-friend-request-prompt = Пропозиції дружби посередині екрана
-ui-options-friend-request-prompt-hint = Велика картка із зображенням мешканця замість спливного сповіщення; «Пізніше» залишає пропозицію під дзвіночком
-ui-friend-prompt-wants = хоче стати вашим другом
-ui-friend-prompt-note = Ви зможете бачити, чи в мережі одне одного.
 ui-friend-prompt-later = Пізніше
-ui-friend-prompt-later-hint = Залишити пропозицію під дзвіночком і відповісти пізніше
-ui-friend-prompt-more = { $count ->
-    [one] Чекає ще { $count } пропозиція дружби
-    [few] Чекають ще { $count } пропозиції дружби
-    [many] Чекає ще { $count } пропозицій дружби
-   *[other] Чекає ще { $count } пропозиції дружби
-    }
 ui-options-region-message-prompt = Повідомлення регіону посередині екрана
 ui-options-region-message-prompt-hint = Картка, яку ви закриваєте кнопкою OK, замість спливного сповіщення; повідомлення все одно записується в чат поблизу
 ui-region-message-prompt-sent = надсилає повідомлення регіону
@@ -4070,7 +4058,6 @@ demo-aurora-viewer-developer = Розробник Aurora Viewer.
 common-water = Вода
 world-inventory-preview-water-haze-density-refraction-wave-scale-normal-texture = { "Вода\u000A\u000AЩільність серпанку: " }{ $value0 }{ "\u000AЗаломлення: " }{ $value1 }{ "\u000AМасштаб хвиль: " }{ $value2 }{ "\u000AТекстура нормалей: " }{ $value3 }
 demo-env-turquoise-water = Бірюзова вода
-ui-notifications-clear-notifications-that-are-not-awaiting-a-response = Очистити сповіщення, які не чекають відповіді
 common-clear = Очистити
 ui-places-clear-teleport-history = Очистити історію телепортів
 ui-places-history-time-zone = Часовий пояс
@@ -6509,7 +6496,6 @@ camera-preset-lens-tip = Фокусна відстань, діафрагма й 
 camera-preset-looks = Фільтри
 camera-preset-looks-tip = Фільтри фото та їхні налаштування
 camera-preset-light = Світло
-camera-preset-light-tip = Вибране вами середовище (небо, вода, добовий цикл, особисте освітлення) і час доби
 camera-preset-save = Зберегти набір
 camera-preset-replace = Замінити набір
 camera-preset-delete = Видалити набір

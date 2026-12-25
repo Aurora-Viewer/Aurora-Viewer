@@ -3222,7 +3222,6 @@ ui-options-script-errors-to-channel = Auch in einem Chatkanal ausgeben
 ui-options-script-errors-to-channel-hint = Jeder Skriptfehler wird auch auf dem Kanal unten als „Objekt: Fehler“ ausgegeben, für ein Skript, das ihn abhört. Höchstens ein paar pro Sekunde.
 ui-options-script-errors-channel-hint = Jeder Kanal, auch negative. 0 ist der öffentliche Chat: Jeder in Ihrer Nähe hört sie.
 ui-options-compact-automated-chat = Nachrichten, die nicht von einer Person stammen, kompakt anzeigen
-ui-options-compact-automated-chat-hint = Was Objekte und Skripte sagen und die Hinweise des Viewers nehmen eine kleine Zeile mit einem Symbol ihrer Art ein; nur die Nachrichten von Personen behalten ihre volle Größe. Sie zählen nicht mehr als ungelesen und lösen keine Benachrichtigung mehr aus (Stichwortton, Blinken, Systembenachrichtigung): Das tun nur die Nachrichten von Personen.
 ui-options-compact-im-system-lines = Auch die Systemzeilen der Unterhaltungen kompakt anzeigen
 ui-options-compact-im-system-lines-hint = Die Zeilen des Viewers in einer Unterhaltung (ein gestarteter oder beendeter Anruf, eine gesendete automatische Antwort) nehmen dieselbe kleine Zeile mit ihrem Symbol ein.
 ui-options-blocked-chat = Chat blockierter Einwohner
@@ -3676,17 +3675,7 @@ ui-options-toast-friends-seconds-hint = Bestimmt, wie lange ein Hinweis im Stil 
 ui-options-toast-friends-seconds-aurora = Gilt für Hinweise im Legacy-Stil unter „Einstellungen › Aurora › Benachrichtigungen“. Auroras Benachrichtigungszentrale hat eigene Anzeigezeiten.
 ui-options-toast-gap = Abstand zwischen Hinweisen
 ui-options-toast-gap-hint = Platz zwischen gestapelten Hinweisen und Benachrichtigungskarten.
-ui-options-friend-request-prompt = Freundschaftsangebote in der Mitte des Bildschirms
-ui-options-friend-request-prompt-hint = Eine große Karte mit dem Bild des Einwohners anstelle eines Toasts; „Später“ belässt das Angebot unter der Glocke
-ui-friend-prompt-wants = möchte Ihr Freund sein
-ui-friend-prompt-note = Sie können den Online-Status des anderen sehen.
 ui-friend-prompt-later = Später
-ui-friend-prompt-later-hint = Angebot unter der Glocke behalten und später beantworten
-ui-friend-prompt-more =
-    { $count ->
-        [one] Ein weiteres Freundschaftsangebot wartet
-       *[other] { $count } weitere Freundschaftsangebote warten
-    }
 ui-options-region-message-prompt = Regionsmeldungen in der Mitte des Bildschirms
 ui-options-region-message-prompt-hint = Eine Karte, die Sie mit „OK“ schließen, statt eines Toasts; die Nachricht wird weiterhin in den Chat in der Nähe geschrieben
 ui-region-message-prompt-sent = hat eine Nachricht an die Region gesendet
@@ -4030,7 +4019,6 @@ demo-aurora-viewer-developer = Aurora Viewer Entwickler.
 common-water = Wasser
 world-inventory-preview-water-haze-density-refraction-wave-scale-normal-texture = { "Wasser\u000A\u000ADunstdichte: " }{ $value0 }{ "\u000ABrechung: " }{ $value1 }{ "\u000AWellenmaßstab: " }{ $value2 }{ "\u000ANormal-Textur: " }{ $value3 }
 demo-env-turquoise-water = Türkisfarbenes Wasser
-ui-notifications-clear-notifications-that-are-not-awaiting-a-response = Benachrichtigungen löschen, die nicht auf eine Antwort warten
 common-clear = Löschen
 ui-places-clear-teleport-history = Teleportverlauf löschen
 ui-places-history-time-zone = Zeitzone
@@ -6455,7 +6443,6 @@ camera-preset-lens-tip = Brennweite, Blende und Fokus, Belichtung und Neigung
 camera-preset-looks = Filter
 camera-preset-looks-tip = Die Filter des Fotos und ihre Einstellungen
 camera-preset-light = Licht
-camera-preset-light-tip = Die von Ihnen gewählte Umgebung (Himmel, Wasser, Tageszyklus, persönliche Beleuchtung) und die Tageszeit
 camera-preset-save = Voreinstellung speichern
 camera-preset-replace = Voreinstellung ersetzen
 camera-preset-delete = Voreinstellung löschen

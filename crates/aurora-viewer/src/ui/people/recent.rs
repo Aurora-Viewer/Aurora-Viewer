@@ -542,6 +542,7 @@ mod tests {
                     &mut self.friends,
                     super::super::ContactsParts {
                         ui: &mut self.contacts,
+                        settings: &mut Default::default(),
                         images: &pics,
                     },
                     &mut |_, _| {},

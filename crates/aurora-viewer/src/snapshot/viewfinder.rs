@@ -305,11 +305,12 @@ pub fn escape_resets_camera(snapshot_open: bool, director_free: bool) -> bool {
 
 /// The tilt to take back at an opening: the one the viewfinder closed on
 /// (`roll_kept`), with the view it closed on only (`view_back`: a view
-/// dropped because the avatar moved away, #4604, takes its tilt with it),
-/// and unless the camera controls tilted the view meanwhile (`roll_now`,
-/// theirs is kept). None: the roll stays as it is.
+/// dropped because the avatar moved away, #4604, takes its tilt with it).
+/// Whatever the camera controls did to the normal camera meanwhile
+/// (`roll_now`), the shot is the one composed, level included, as its
+/// position is (#6239). None: the roll stays as it is.
 pub fn tilt_back(view_back: bool, roll_now: f32, roll_kept: f32) -> Option<f32> {
-    (view_back && roll_now == 0.0 && roll_kept != 0.0).then_some(roll_kept)
+    (view_back && roll_now != roll_kept).then_some(roll_kept)
 }
 
 /// The viewfinder's settings kept between sessions (the rest of the photo
@@ -705,6 +706,13 @@ pub fn face_focus(camera: glam::Vec3, head: glam::Vec3, forward: glam::Vec3, eye
     outside.lerp(cornea, t * t * (3.0 - 2.0 * t))
 }
 
+/// What a position in the metres of the region whose corner is at `from`
+/// moves by to stay in place in those of the one at `to`.
+pub fn origin_shift(from: (u32, u32), to: (u32, u32)) -> glam::Vec3 {
+    let along = |from: u32, to: u32| (f64::from(from) - f64::from(to)) as f32;
+    glam::Vec3::new(along(from.0, to.0), along(from.1, to.1), 0.0)
+}
+
 /// What the focus holds: an avatar's face, or a point of the world.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Subject {
@@ -776,17 +784,6 @@ pub fn stop_place(f: f32) -> f32 {
     i as f32 + (f / a).ln() / (b / a).ln()
 }
 
-/// The mark after (`dir` > 0) or before the place `u` of a dial whose marks
-/// are the whole numbers. The tolerance only takes in the rounding of a place
-/// on a mark: a tenth of an f-number at f/114 is 0.008 of a stop.
-pub fn next_place(u: f32, dir: i32) -> f32 {
-    if dir > 0 {
-        (u + 0.001).floor() + 1.0
-    } else {
-        (u - 0.001).ceil() - 1.0
-    }
-}
-
 /// The aperture dial turned a stop (`dir` > 0 closes it) from `f`, the depth
 /// of field on or off: past the last stop all is sharp (off), and back.
 pub fn turn_aperture(on: bool, f: f32, dir: i32) -> (bool, f32) {
@@ -813,7 +810,11 @@ pub fn aperture_decimals(f: f32) -> usize {
 
 /// The stop after (`dir` > 0) or before `f` on the dial.
 pub fn step_aperture(f: f32, dir: i32) -> f32 {
-    STOPS[next_place(stop_place(f), dir).clamp(0.0, (STOPS.len() - 1) as f32) as usize]
+    if dir > 0 {
+        STOPS.into_iter().find(|s| *s > f).unwrap_or(STOPS[STOPS.len() - 1])
+    } else {
+        STOPS.into_iter().rev().find(|s| *s < f).unwrap_or(STOPS[0])
+    }
 }
 
 /// The focal length after a click of the dial: 6 % a click, at least one
@@ -1275,14 +1276,6 @@ mod tests {
     }
 
     #[test]
-    fn a_dial_goes_to_the_next_mark_from_between_two() {
-        assert_eq!((next_place(5.0, 1), next_place(5.0, -1)), (6.0, 4.0));
-        assert_eq!((next_place(5.4, 1), next_place(5.4, -1)), (6.0, 5.0));
-        // a hair off a mark is that mark
-        assert_eq!((next_place(4.9999, 1), next_place(5.0001, -1)), (6.0, 4.0));
-    }
-
-    #[test]
     fn all_is_sharp_past_the_last_stop_and_the_dial_comes_back_from_it() {
         assert_eq!(turn_aperture(true, 2.8, 1), (true, 3.2));
         assert_eq!(turn_aperture(true, 2.8, -1), (true, 2.5));
@@ -1313,9 +1306,21 @@ mod tests {
         // from between two stops (the slider's), the next one either way
         assert_eq!(step_aperture(3.8, 1), 4.0);
         assert_eq!(step_aperture(3.8, -1), 3.5);
-        // however close to a stop: it is not skipped
-        assert_eq!(step_aperture(114.1, -1), 114.0);
-        assert_eq!(step_aperture(113.9, 1), 114.0);
+        // however close to one: a tenth away is the slider's step, less is
+        // typed in the full-frame strip or read from a saved lens
+        for (above, below) in [(114.1, 113.9), (114.01, 113.99), (114.0001, 113.9999)] {
+            assert_eq!(step_aperture(above, -1), 114.0, "down from f/{above}");
+            assert_eq!(step_aperture(below, 1), 114.0, "up from f/{below}");
+        }
+        for pair in STOPS.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            assert_eq!((step_aperture(a, 1), step_aperture(b, -1)), (b, a), "from the stops themselves");
+            assert_eq!(
+                (step_aperture(a * 1.0005, -1), step_aperture(b * 0.9995, 1)),
+                (a, b),
+                "just inside them"
+            );
+        }
         assert_eq!(step_focal(50.0, 1, 10.0..=135.0), 53.0);
         assert_eq!(step_focal(10.0, -1, 10.0..=135.0), 10.0);
         assert_eq!(step_focal(12.0, 1, 10.0..=135.0), 13.0);
@@ -1448,9 +1453,13 @@ mod tests {
         // #4604: the view was dropped (the avatar moved away), or "Keep the
         // framing" is off: the photo mode opens level
         assert_eq!(tilt_back(false, 0.0, tilt), None);
-        // the camera controls tilted the view meanwhile: theirs stays
-        assert_eq!(tilt_back(true, 5f32.to_radians(), tilt), None);
-        // it closed level
+        assert_eq!(tilt_back(false, 5f32.to_radians(), tilt), None);
+        // the camera controls tilted the normal camera meanwhile: the shot
+        // comes back as it was composed, level included (AV-5095)
+        assert_eq!(tilt_back(true, 5f32.to_radians(), tilt), Some(tilt));
+        assert_eq!(tilt_back(true, 5f32.to_radians(), 0.0), Some(0.0));
+        // it already has the shot's tilt
+        assert_eq!(tilt_back(true, tilt, tilt), None);
         assert_eq!(tilt_back(true, 0.0, 0.0), None);
     }
 
