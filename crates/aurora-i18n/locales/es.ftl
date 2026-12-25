@@ -3657,17 +3657,7 @@ ui-options-toast-friends-seconds-hint = Tiempo durante el que las notificaciones
 ui-options-toast-friends-seconds-aurora = Para las notificaciones del Legacy Viewer (Preferencias › Aurora › Notificaciones): el centro de notificaciones de Aurora tiene su propia duración
 ui-options-toast-gap = Espacio entre notificaciones
 ui-options-toast-gap-hint = El espacio entre dos notificaciones apiladas y las tarjetas de notificación
-ui-options-friend-request-prompt = Ofertas de amistad en el centro de la pantalla
-ui-options-friend-request-prompt-hint = Una tarjeta grande con la imagen del residente en lugar de una notificación; «Más tarde» deja la oferta en la campana
-ui-friend-prompt-wants = quiere ser su amigo
-ui-friend-prompt-note = Podrán ver el estado en línea de cada uno.
 ui-friend-prompt-later = Más tarde
-ui-friend-prompt-later-hint = Dejar la oferta en la campana y responderla más tarde
-ui-friend-prompt-more =
-    { $count ->
-        [one] Hay otra oferta de amistad esperando
-       *[other] Hay { $count } ofertas de amistad más esperando
-    }
 ui-options-region-message-prompt = Mensajes de región en el centro de la pantalla
 ui-options-region-message-prompt-hint = Una tarjeta que se cierra con «Aceptar» en lugar de una notificación; el mensaje se sigue escribiendo en el chat local
 ui-region-message-prompt-sent = envió un mensaje a la región
@@ -8370,7 +8360,6 @@ photo-vf-help-adjust = Ajustar sin apartar la vista
 photo-vf-help-wheel = Rueda
 photo-vf-help-wheel-text = El zoom de la cámara, como fuera del visor (Ctrl o Mayús solos conservan sus alturas de cámara)
 photo-vf-help-alt-shift-wheel = Alt + Mayús + rueda
-photo-vf-help-alt-shift-wheel-text = Apertura (f/1.4 a f/22)
 photo-vf-help-alt-wheel = Alt + rueda
 photo-vf-help-alt-wheel-text = El valor subrayado de la barra inferior (al principio, la distancia focal). Un clic en un valor lo subraya; arrastrarlo o usar la rueda sobre él lo cambia; la distancia pasa al enfoque manual
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + rueda

@@ -3631,16 +3631,7 @@ ui-options-toast-friends-seconds-hint = 传统查看器的弹窗显示好友上�
 ui-options-toast-friends-seconds-aurora = 用于传统查看器的弹窗（偏好设置 › Aurora › 通知）：Aurora 的通知中心有自己的时长
 ui-options-toast-gap = 弹窗间距
 ui-options-toast-gap-hint = 两个堆叠弹窗与通知卡片之间的间距
-ui-options-friend-request-prompt = 好友请求显示在屏幕中央
-ui-options-friend-request-prompt-hint = 以带居民照片的大卡片代替弹出通知；选择“稍后”会将请求留在通知铃铛中
-ui-friend-prompt-wants = 想成为您的好友
-ui-friend-prompt-note = 双方将能看到彼此的在线状态。
 ui-friend-prompt-later = 稍后
-ui-friend-prompt-later-hint = 将请求留在通知铃铛中，稍后再答复
-ui-friend-prompt-more = { $count ->
-    [one] 还有 1 个好友请求在等待
-   *[other] 还有 { $count } 个好友请求在等待
-    }
 ui-options-region-message-prompt = 区域消息显示在屏幕中央
 ui-options-region-message-prompt-hint = 用“确定”关闭的卡片，而不是弹窗提示；消息仍会写入附近聊天
 ui-region-message-prompt-sent = 向区域发送了一条消息
@@ -8316,7 +8307,6 @@ photo-vf-help-adjust = 无需移开视线即可调整
 photo-vf-help-wheel = 滚轮
 photo-vf-help-wheel-text = 相机缩放，与取景器外相同（单独按 Ctrl 或 Shift 时仍调整相机高度）
 photo-vf-help-alt-shift-wheel = Alt + Shift + 滚轮
-photo-vf-help-alt-shift-wheel-text = 光圈（f/1.4 至 f/22）
 photo-vf-help-alt-wheel = Alt + 滚轮
 photo-vf-help-alt-wheel-text = 调节底部工具栏中带有下划线的数值（默认初始为焦距）。点击数值可添加下划线，在上方拖动或滚动滚轮可进行调节；调整对焦距离将切换至手动对焦
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + 滚轮

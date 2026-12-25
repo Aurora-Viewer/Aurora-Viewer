@@ -940,3 +940,9 @@ import-adv-show-weights-help = Colours a rigged model by the bones that move it
 import-try-look-full-tip = The file's whole materials: normal, metal and roughness, glow. The mesh upload keeps only colours and textures: its materials are uploaded and applied on their own.
 
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
+ui-options-prompts-gifts-hint = Gifts from other residents appear in the centre of the screen instead of as a toast.
+ui-options-prompts-colors = Match item colours
+ui-options-prompts-colors-hint = The effect uses the colours of the item’s picture.
+ui-options-prompts-teleports-hint = Teleport offers appear in the centre of the screen, with a picture of the place, instead of as a toast.
+ui-options-prompts-requests-hint = Requests to join you appear in the centre of the screen instead of as a toast.
+ui-options-prompts-friends-hint = Friend requests from anyone appear in the centre of the screen instead of as a toast.

@@ -322,8 +322,9 @@ are planned or in progress: they are not in the viewer yet.
   green with a double beep.
 - **Lens rings**: focal length, aperture and exposure on rings you drag, or
   on the mouse wheel; Enter is a two-stage shutter.
-- **Real depth of field**, on by default, with focus peaking in manual focus
-  to see exactly what is sharp.
+- **Real depth of field**, on by default, from f/0.5 to f/128 by thirds of a
+  stop, with its largest blur and quality to set, and focus peaking in manual
+  focus to see exactly what is sharp.
 - **Light under control**: a live luminance histogram, exposure lock (AE-L),
   and a level to keep the horizon straight, or tilt it.
 - **A camera that goes where you want**: orbit, free or first person from an
@@ -952,8 +953,9 @@ Inventory uploads use the grid's upload charge; the profile destination
 offers a caption and an optional location.
 
 **Photo quality** temporarily raises graphics settings and uses 8× MSAA
-for the capture. The window also offers depth of field, exposure, time of
-day, cloud pause and worn-light controls. Closing it restores your ordinary
+for the capture. The window also offers depth of field (aperture, largest
+blur, quality, focus), exposure, time of day, cloud pause and worn-light
+controls. Closing it restores your ordinary
 graphics and lighting settings.
 
 **Filters and effects**: the dock's three-circle button (or the **Filters**

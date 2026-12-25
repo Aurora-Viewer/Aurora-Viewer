@@ -3646,16 +3646,7 @@ ui-options-toast-friends-seconds-hint = Legacy Viewer'ın bildirimlerinin, çevr
 ui-options-toast-friends-seconds-aurora = Legacy Viewer'ın bildirimleri için (Tercihler › Aurora › Bildirimler): Aurora'nın bildirim merkezi kendi zamanlamasını korur
 ui-options-toast-gap = Bildirimler arası boşluk
 ui-options-toast-gap-hint = Üst üste dizilen iki bildirim ve bildirim kartı arasındaki boşluk
-ui-options-friend-request-prompt = Ekranın ortasında arkadaşlık teklifleri
-ui-options-friend-request-prompt-hint = Bildirim yerine sakinin resmini içeren büyük bir kart; “Daha Sonra” teklifi zilin altında bırakır
-ui-friend-prompt-wants = arkadaşınız olmak istiyor
-ui-friend-prompt-note = Birbirinizin çevrimiçi durumunu görebileceksiniz.
 ui-friend-prompt-later = Daha Sonra
-ui-friend-prompt-later-hint = Teklifi zilin altında saklayın ve daha sonra yanıtlayın
-ui-friend-prompt-more = { $count ->
-    [one] Bir arkadaşlık teklifi daha bekliyor
-   *[other] { $count } arkadaşlık teklifi daha bekliyor
-    }
 ui-options-region-message-prompt = Ekranın ortasında bölge iletileri
 ui-options-region-message-prompt-hint = Bildirim yerine Tamam ile kapattığınız bir kart; ileti yine de yakındaki sohbete yazılır
 ui-region-message-prompt-sent = bölgeye bir ileti gönderdi
@@ -8344,7 +8335,6 @@ photo-vf-help-adjust = Gözünüzü ayırmadan ayarlayın
 photo-vf-help-wheel = Tekerlek
 photo-vf-help-wheel-text = Kameranın yakınlaştırması, vizörün dışındaki gibi (tek başına Ctrl veya Shift kamera yüksekliklerini korur)
 photo-vf-help-alt-shift-wheel = Alt + Shift + tekerlek
-photo-vf-help-alt-shift-wheel-text = Diyafram (f/1.4 ile f/22 arası)
 photo-vf-help-alt-wheel = Alt + tekerlek
 photo-vf-help-alt-wheel-text = Alt çubuğun altı çizili değeri (başta odak uzaklığı). Bir değere tıklamak altını çizer, üzerinde sürüklemek veya tekerleği çevirmek onu değiştirir; mesafe elle odağa geçer
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + tekerlek
