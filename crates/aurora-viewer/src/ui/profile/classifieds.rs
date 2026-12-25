@@ -105,6 +105,10 @@ pub(super) fn edit_of(c: &ClassifiedInfo) -> ClassifiedEdit {
         sim_name: c.sim_name.clone(),
         parcel_name: c.parcel_name.clone(),
         location: None,
+        // The price it was listed at. The reference viewers never read it back
+        // into the form (mPriceForListing): once the profile is opened again,
+        // their edit sends the L$50 minimum whatever was paid. An edit does not
+        // change the price, so ours sends the one the server gave.
         price: c.price,
     }
 }
