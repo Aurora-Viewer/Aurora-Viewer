@@ -220,7 +220,8 @@ impl App {
     /// `AURORA_DEMO_PLACED_LIGHTS=<scenario>[:panel|:picker]`, with the
     /// viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`): at frame 605, a
     /// front light on our avatar (`bulb`, `spot`, `angled`), a spot through a
-    /// texture (`texture`, `texture-turned`: turned and blurred), or four
+    /// texture (`texture`, `texture-turned`: turned and a little blurred,
+    /// `texture-blurred`: as blurred as it gets), or four
     /// lights (`four`: two spots and two bulbs, `spots`: spots alone);
     /// `panel` opens their page of the light panel, `picker` the choice of
     /// the first one's texture too. With `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or
@@ -297,6 +298,7 @@ impl App {
                 },
                 [25.0, 10.0, 3.0],
             )],
+            "texture-blurred" => vec![(PlacedLight { blur: 1.0, ..textured }, [25.0, 10.0, 3.0])],
             "spots" => [40.0, -50.0, 155.0, -130.0].map(|around| (spot, [around, 25.0, 3.0])).to_vec(),
             "four" => vec![
                 (spot, [40.0, 25.0, 3.0]),
@@ -325,7 +327,7 @@ impl App {
             ],
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled, texture, texture-turned, four or spots, then :panel or :picker"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled, texture, texture-turned, texture-blurred, four or spots, then :panel or :picker"
                 );
                 return;
             }
