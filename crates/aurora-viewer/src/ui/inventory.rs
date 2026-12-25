@@ -707,8 +707,9 @@ impl Editing {
 
 /// "Copy to inventory"'s folder once selected (`select_copied`), or what a
 /// kept offer gave (`show_received`). Its items keep arriving, and each one
-/// can move it in a date order, a folder sorting by its newest item (`ViewCache::prepare`): the list follows it so
-/// that it stays where it was on screen (`pin_copied_folder`), as
+/// can move it in a date order, a folder sorting by its newest item
+/// (`ViewCache::prepare`): the list follows it so that it stays where it was
+/// on screen (`pin_copied_folder`), as
 /// LLFolderView::update (Firestorm, indra/llui/llfolderview.cpp) pins the selected
 /// item's place "when new items arrive". A change of the selection or of the
 /// view ends it, as it ends the waiting selection, and so does the wheel, a

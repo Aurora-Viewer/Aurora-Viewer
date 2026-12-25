@@ -770,7 +770,7 @@ fn explorer_list(
         // A revealed entry (Find original, a new item) shows in its folder;
         // a folder to show opened is gone into.
         let mut revealed = false;
-        let waits = |st: &InventoryUi, id| st.pending_select.as_ref().is_some_and(|pending| pending.id == id);
+        let waits = |st: &InventoryUi, id: Uuid| st.pending_select.as_ref().is_some_and(|pending| pending.id == id);
         if let Some(id) = st.reveal {
             let into = st.reveal_path.contains(&id) && inv.folders.contains_key(&id);
             if let Some(folder) = if into { Some(id) } else { shown_in(inv, id) } {
