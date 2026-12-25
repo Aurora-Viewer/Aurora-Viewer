@@ -832,8 +832,9 @@ impl Notifications {
             // the oldest that needs no answer goes, then the oldest question
             // of a script: an offer, an alert are not lost to objects that
             // ask without end. Nothing but offers left, news that need no
-            // answer (a friend online, a message, the complexity notice) go
-            // themselves, and only another offer takes the oldest one's place
+            // answer (a friend online, a message, the complexity notice) and
+            // a script's question go themselves, and only another offer takes
+            // the oldest one's place
             let (older, new) = self.list.split_at(MAX);
             let news = |n: &Notification| !n.interactive() || matches!(n.data, Data::Complexity { .. });
             let script = |n: &Notification| matches!(n.data, Data::Dialog { .. } | Data::TextBox { .. } | Data::Url { .. });
@@ -841,7 +842,7 @@ impl Notifications {
                 .iter()
                 .position(news)
                 .or_else(|| older.iter().position(script))
-                .unwrap_or(if new.iter().all(news) { MAX } else { 0 });
+                .unwrap_or(if new.iter().all(|n| news(n) || script(n)) { MAX } else { 0 });
             self.list.remove(i);
         }
         self.next
@@ -1452,8 +1453,8 @@ mod tests {
         assert!(held(&n, offer) && held(&n, menu) && !held(&n, alert));
     }
 
-    /// A list full of offers: news that need no answer never take the place
-    /// of one, only another offer does.
+    /// A list full of offers: news that need no answer and a script's menu
+    /// never take the place of one, only another offer does.
     #[test]
     fn news_never_cost_a_waiting_offer() {
         let mut n = Notifications::default();
@@ -1468,6 +1469,7 @@ mod tests {
         let who = Uuid::from_u128(500);
         n.push_presence(who, "Jane Doe is online", true);
         n.push_message(who, who, "Jane Doe", "Hello", false);
+        n.push(Kind::Url, "Menu", "", Data::Url("https://example.com".into()));
         n.replace_complexity(Some(("Complexity".into(), String::new())), 10);
         assert_eq!(n.list.len(), MAX);
         assert_eq!(n.list[0].id, first);

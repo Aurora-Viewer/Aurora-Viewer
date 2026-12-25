@@ -206,16 +206,26 @@ impl Drop for Retrying {
 /// channel closes (its owner dropped: a logout, the exit) the state still
 /// owed is tried once more, then the loop returns.
 pub fn write_latest<T>(what: &'static str, received: &crossbeam_channel::Receiver<T>, save: impl FnMut(&T) -> std::io::Result<()>) {
-    write_latest_with(what, received, Backoff::default(), save);
+    write_latest_with(what, received, None, Backoff::default(), save);
+}
+
+/// The same, starting with a state already `owed`, if any.
+pub fn write_owed_then_latest<T>(
+    what: &'static str,
+    owed: Option<T>,
+    received: &crossbeam_channel::Receiver<T>,
+    save: impl FnMut(&T) -> std::io::Result<()>,
+) {
+    write_latest_with(what, received, owed, Backoff::default(), save);
 }
 
 fn write_latest_with<T>(
     what: &'static str,
     received: &crossbeam_channel::Receiver<T>,
+    mut owed: Option<T>,
     mut backoff: Backoff,
     mut save: impl FnMut(&T) -> std::io::Result<()>,
 ) {
-    let mut owed: Option<T> = None;
     loop {
         let next = match &owed {
             None => match received.recv() {
@@ -441,6 +451,7 @@ mod tests {
             write_latest_with(
                 "test state",
                 &received,
+                None,
                 Backoff::new(Duration::from_millis(5), Duration::from_millis(20)),
                 move |state| {
                     if counted.fetch_add(1, Ordering::SeqCst) < 2 {
@@ -465,6 +476,29 @@ mod tests {
         assert_eq!(*written.lock(), [2]);
     }
 
+    /// A state owed from the start, refused at first and with no change after
+    /// it, is written all the same.
+    #[test]
+    fn a_state_owed_from_the_start_is_tried_until_it_is_written() {
+        let (send, received) = crossbeam_channel::unbounded::<u32>();
+        let (written, disk) = crossbeam_channel::unbounded();
+        let worker = std::thread::spawn(move || {
+            let mut tries = 0;
+            let quick = Backoff::new(Duration::from_millis(5), Duration::from_millis(20));
+            write_latest_with("test state", &received, Some(1), quick, move |state| {
+                tries += 1;
+                if tries < 3 {
+                    return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                }
+                written.send((*state, tries)).map_err(std::io::Error::other)
+            })
+        });
+        assert_eq!(disk.recv_timeout(Duration::from_secs(10)), Ok((1, 3)));
+        drop(send);
+        worker.join().unwrap();
+        assert!(disk.try_recv().is_err(), "once");
+    }
+
     /// A state still refused when the channel closes is tried once more.
     #[test]
     fn a_state_still_owed_is_tried_once_more_when_the_channel_closes() {
@@ -475,6 +509,7 @@ mod tests {
             write_latest_with(
                 "test state",
                 &received,
+                None,
                 Backoff::new(Duration::from_secs(60), Duration::from_secs(60)),
                 move |_| {
                     counted.fetch_add(1, Ordering::SeqCst);

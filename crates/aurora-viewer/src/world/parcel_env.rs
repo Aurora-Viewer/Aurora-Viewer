@@ -224,13 +224,8 @@ impl Saves {
                     let bytes = serde_json::to_vec(&all).map_err(std::io::Error::other)?;
                     crate::atomic_file::write(&path, &bytes)
                 };
-                if let Some(asked) = waiting
-                    && let Err(error) = write(&asked)
-                {
-                    log::warn!("Cannot save the parcels' environments: {error}");
-                }
                 let _ = loaded_tx.send(entries);
-                crate::save_retry::write_latest("parcels' saved environments", &writes, write);
+                crate::save_retry::write_owed_then_latest("parcels' saved environments", waiting, &writes, write);
             });
         match worker {
             Ok(worker) => Saves {
