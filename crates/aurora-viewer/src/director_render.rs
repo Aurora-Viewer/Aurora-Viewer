@@ -500,6 +500,13 @@ impl RenderJob {
         n | RENDER_TAG
     }
 
+    /// The frame begun is drawn again from its first sub-frame, which
+    /// starts its sum anew (aurora-render's shutter.rs): what it holds and
+    /// what comes after a long wait would not make one picture.
+    pub fn draw_again(&mut self) {
+        self.sub = 0;
+    }
+
     /// The frame planned could not be asked (a photo went first): the
     /// frame is a window's.
     pub fn not_asked(&mut self) {
@@ -821,6 +828,34 @@ mod tests {
             job.asked(0);
         }
         assert!(matches!(job.plan(late), Step::Window { .. }), "no other frame is begun");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_frame_drawn_again_starts_at_its_first_sub_frame() {
+        let root = std::env::temp_dir().join(format!("aurora-render-again-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(0.05, 4);
+        let late = job.started;
+        let index = |step| match step {
+            Step::Film { n, shutter: Some(s), .. } => (n, s.index),
+            other => panic!("{other:?}"),
+        };
+        for sub in 0..2 {
+            assert_eq!(index(job.plan(late)), (0, sub));
+            job.asked(0);
+        }
+        // behind, its textures gone: nothing more of it is drawn meanwhile
+        job.draw_again();
+        job.waits = true;
+        assert!(matches!(job.plan(late), Step::Window { .. }));
+        job.waits = false;
+        for sub in 0..4 {
+            assert_eq!(index(job.plan(late)), (0, sub));
+            assert!(job.dt() >= 0.0, "the world never steps back");
+            job.asked(0);
+        }
+        assert_eq!(index(job.plan(late)), (1, 0));
         let _ = std::fs::remove_dir_all(&root);
     }
 

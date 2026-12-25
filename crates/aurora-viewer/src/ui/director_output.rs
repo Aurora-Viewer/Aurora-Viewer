@@ -58,6 +58,7 @@ fn memory_note(ui: &mut egui::Ui, p: &Palette, fit: Fit) {
     match fit {
         Fit::Whole => {}
         Fit::Waits => note(ui, aurora_i18n::tr!("director-render-waits"), p.warn),
+        Fit::WaitsFront => note(ui, aurora_i18n::tr!("director-render-waits-front"), p.warn),
         Fit::TooLarge { .. } => note(ui, &too_large(fit), p.warn),
     }
 }

@@ -1665,8 +1665,11 @@ when unfocused") is ignored during a screenshot.
   <n> MB free: it fits`). With `AURORA_VRAM_BUDGET_MB=<n>` too low for it the
   line ends in `not started`, no folder is made, and the Output section says
   how much is needed, how much is free and the size that fits, with a button
-  that chooses it.
-  With `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` (1 to 720) the
+  that chooses it. A render whose viewer goes behind another window past the
+  driver's budget waits until it is in front and its textures are back
+  (`the 3D view is paused …, the render waits for it`, then `the render goes
+  on`), and the Output section says so. With
+  `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` (1 to 720) the
   Director's motion blur is on at that shutter: its live view and live
   films blur along the motion vectors, and `render` draws each frame as
   sub-frames over the time the shutter stays open, averaged (the log adds

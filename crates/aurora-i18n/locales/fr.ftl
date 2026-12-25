@@ -884,6 +884,7 @@ director-render-no-room = Pas assez de mémoire vidéo pour cette taille : le re
 director-render-no-room-smaller = Pas assez de mémoire vidéo pour cette taille : le rendu demande environ { $need } Mo libres, et { $free } Mo le sont. { $size } convient en ce moment. Vous pouvez aussi fermer d’autres programmes qui utilisent la carte graphique.
 director-render-use-size = Choisir { $size }
 director-render-waits = Le rendu attend de la mémoire vidéo. Fermez d’autres programmes qui utilisent la carte graphique pour qu’il continue.
+director-render-waits-front = Le rendu attend, car la vue 3D est en pause : la mémoire vidéo manque pendant que le visualiseur est derrière une autre fenêtre, ou le mode jeu est actif. Remettez le visualiseur au premier plan, ou désactivez le mode jeu.
 director-render-ran-short = Le rendu s’est arrêté, faute de mémoire vidéo : les images déjà écrites sont gardées. Fermez d’autres programmes qui utilisent la carte graphique, ou choisissez une taille plus petite.
 director-fades = Fondus
 director-fade-in = Ouverture

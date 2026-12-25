@@ -13,6 +13,7 @@ use crate::director_titles::{self, Place, Tint};
 use crate::film_memory::{self, Fit, Need, Room, Watch};
 use crate::film_sound::{self, SoundWriter};
 use crate::recorder::{self, Pace, Recording, Sink, Tool};
+use crate::snapshot::PausedPart;
 use aurora_render::{FilmRequest, OverlayEffect, Renderer, SnapshotSpec};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -126,6 +127,9 @@ pub(super) struct Films {
     job: Option<RenderJob>,
     /// The video memory watched during it.
     memory: Option<Watch>,
+    /// It waits for the window to be in front: behind past the driver's
+    /// memory budget, or in gaming mode, every texture is at its last level.
+    behind: crate::snapshot::PausedWait,
     /// The window's size, and whether a render of the size chosen fits in
     /// the video memory, as of the last frame: the renderer is not there
     /// while the interface is drawn.
@@ -386,6 +390,7 @@ impl App {
             None => job,
         });
         self.director.films.memory = Some(Watch::default());
+        self.director.films.behind = Default::default();
     }
 
     /// The video memory a render of `size` takes beside what the viewer
@@ -416,23 +421,41 @@ impl App {
     }
 
     /// Each frame of a render: it waits while the video memory is short,
-    /// then stops.
+    /// then stops. Behind past the driver's budget it waits without end, as
+    /// a photo does (`snapshot::PausedWait`), until the window is in front
+    /// and its textures in view have loaded again.
     fn director_render_room(&mut self, renderer: &Renderer) {
         // (what is free now: the lowest budget of the last minute would keep
         // it waiting long after the room is back)
         let free = film_memory::free(self.scene.textures.card_memory(), renderer.video_memory.free_now());
+        let textures = &self.scene.textures;
+        let paused = textures.drawing_paused() || textures.wants_dropped();
+        let (pending, passes) = (textures.pending_in_view(), textures.wants_passes());
         let films = &mut self.director.films;
         let (Some(job), Some(memory)) = (films.job.as_mut(), films.memory.as_mut()) else {
             return;
         };
-        let room = memory.update(free, Instant::now());
+        let now = Instant::now();
+        let behind = films.behind.next(now, paused, pending, passes);
+        let room = if behind == PausedPart::Draw {
+            memory.update(free, now)
+        } else {
+            // (the time behind does not count towards the stop)
+            *memory = Watch::default();
+            Room::Enough
+        };
+        if behind == PausedPart::StartOver {
+            job.draw_again();
+        }
         let free_mb = free.unwrap_or(0) >> 20;
-        let waits = room != Room::Enough;
+        let waits = room != Room::Enough || behind != PausedPart::Draw;
         if waits != job.waits {
-            if waits {
-                log::warn!("director: {free_mb} MB of video memory free, the render waits for room");
-            } else {
+            if !waits {
                 log::info!("director: {free_mb} MB of video memory free, the render goes on");
+            } else if behind != PausedPart::Draw {
+                log::warn!("director: the 3D view is paused (behind with the video memory short, or gaming mode), the render waits for it");
+            } else {
+                log::warn!("director: {free_mb} MB of video memory free, the render waits for room");
             }
             job.waits = waits;
         }
@@ -868,6 +891,7 @@ impl App {
         // (during a render: what it does, not what a new one could)
         let memory = match &self.director.films.memory {
             Some(memory) if job.is_some() && memory.waits() => Fit::Waits,
+            _ if job.is_some() && self.director.films.behind.waiting() => Fit::WaitsFront,
             _ if job.is_some() => Fit::Whole,
             _ => self.director.films.fit,
         };

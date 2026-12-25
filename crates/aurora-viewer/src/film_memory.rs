@@ -107,6 +107,9 @@ pub enum Fit {
     Whole,
     /// A render under way waits for room.
     Waits,
+    /// A render under way waits while the 3D view is paused: behind past the
+    /// driver's budget, or in gaming mode.
+    WaitsFront,
     /// It does not fit: megabytes needed and free, and the largest smaller
     /// size offered that does.
     TooLarge {

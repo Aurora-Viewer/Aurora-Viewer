@@ -884,6 +884,7 @@ director-render-no-room = Not enough video memory for this size: the render need
 director-render-no-room-smaller = Not enough video memory for this size: the render needs about { $need } MB free, and { $free } MB is free. { $size } fits now. You can also close other programs that use the graphics card.
 director-render-use-size = Use { $size }
 director-render-waits = The render is waiting for video memory. Close other programs that use the graphics card so that it can go on.
+director-render-waits-front = The render is waiting while the 3D view is paused: the video memory is short with the viewer behind another window, or gaming mode is on. Bring the viewer to the front, or turn gaming mode off.
 director-render-ran-short = The render stopped because the video memory ran short: the frames already written are kept. Close other programs that use the graphics card, or choose a smaller size.
 director-fades = Fades
 director-fade-in = Fade in
