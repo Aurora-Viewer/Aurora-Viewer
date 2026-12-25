@@ -1320,8 +1320,11 @@ fn load_mixed(
 /// control instead of sharing one. Names compare as the inventory writes
 /// them (`folder_name`: ASCII, 63 bytes), so two long or accented names that
 /// end the same there are told apart too; the same folder loaded again
-/// keeps its root.
-pub(super) fn unique_roots(existing: &[Entry], loaded: &mut [Entry]) {
+/// keeps its root. `also` are inventory folder names already in use by no
+/// folder of the load (a root the user renamed, the loose files' folder).
+/// The `(n)` name keeps the folder's own text, cut so the number survives
+/// the inventory's 63 bytes.
+pub(super) fn unique_roots(existing: &[Entry], also: &[String], loaded: &mut [Entry]) {
     use aurora_net::inventory::operations::folder_name;
     use std::collections::HashMap;
     // inventory name -> folder it came from, and folder -> its root
@@ -1334,6 +1337,9 @@ pub(super) fn unique_roots(existing: &[Entry], loaded: &mut [Entry]) {
                 kept.entry(dir).or_insert_with(|| root.clone());
             }
         }
+    }
+    for name in also {
+        taken.entry(folder_name(name)).or_insert(None);
     }
     let mut renamed: HashMap<(String, Option<PathBuf>), String> = HashMap::new();
     for entry in loaded.iter_mut() {
@@ -1349,15 +1355,22 @@ pub(super) fn unique_roots(existing: &[Entry], loaded: &mut [Entry]) {
         let name = match dir.as_ref().and_then(|dir| kept.get(dir)) {
             Some(name) => name.clone(),
             None => {
-                let base = folder_name(&root);
-                let free = |candidate: &String| taken.get(candidate).is_none_or(|from| *from == dir);
-                let name = if free(&base) {
+                let free = |candidate: &str| taken.get(&folder_name(candidate)).is_none_or(|from| *from == dir);
+                let name = if free(&root) {
                     root.clone()
                 } else {
                     (2..)
                         .map(|n| {
+                            // the inventory writes one character per byte
                             let suffix = format!(" ({n})");
-                            let cut: String = base.chars().take(63usize.saturating_sub(suffix.len())).collect();
+                            let room = 63usize.saturating_sub(suffix.len());
+                            let mut cut = String::new();
+                            for c in root.trim().chars() {
+                                if cut.len() + c.len_utf8() > room {
+                                    break;
+                                }
+                                cut.push(c);
+                            }
                             format!("{}{suffix}", cut.trim_end())
                         })
                         .find(|candidate| free(candidate))
@@ -1827,7 +1840,7 @@ mod tests {
             [true; 5],
             Budget::default(),
         );
-        unique_roots(&[], &mut entries);
+        unique_roots(&[], &[], &mut entries);
         let roots: Vec<_> = entries.iter().map(|entry| entry.source_folders[0].as_str()).collect();
         assert_eq!(roots, ["Textures", "Textures (2)"]);
     }
@@ -1842,15 +1855,19 @@ mod tests {
     fn a_folder_loaded_after_another_of_the_same_name_keeps_its_own_root() {
         let existing = [root("a/Textures", "Textures")];
         let mut loaded = [root("b/Textures", "Textures"), root("b/Textures", "Textures")];
-        unique_roots(&existing, &mut loaded);
+        unique_roots(&existing, &[], &mut loaded);
         assert!(loaded.iter().all(|entry| entry.source_folders[0] == "Textures (2)"));
         // the same folder again keeps its root
         let mut again = [root("a/Textures", "Textures")];
-        unique_roots(&existing, &mut again);
+        unique_roots(&existing, &[], &mut again);
         assert_eq!(again[0].source_folders[0], "Textures");
         // one already called so moves on
         let mut more = [root("c/Textures (2)", "Textures (2)"), root("d/Textures", "Textures")];
-        unique_roots(&[root("a/Textures", "Textures"), root("b/Textures", "Textures (2)")], &mut more);
+        unique_roots(
+            &[root("a/Textures", "Textures"), root("b/Textures", "Textures (2)")],
+            &[],
+            &mut more,
+        );
         assert_eq!(more[0].source_folders[0], "Textures (2) (2)");
         assert_eq!(more[1].source_folders[0], "Textures (3)");
     }
@@ -1861,7 +1878,7 @@ mod tests {
         let long = "x".repeat(70);
         let existing = [root("a/long", &long), root("a/accent", "Texturé")];
         let mut loaded = [root("b/long", &long), root("b/accent", "Texturè")];
-        unique_roots(&existing, &mut loaded);
+        unique_roots(&existing, &[], &mut loaded);
         let names: Vec<_> = existing
             .iter()
             .chain(&loaded)
@@ -1871,6 +1888,23 @@ mod tests {
         assert_ne!(names[0], names[2]);
         assert_ne!(names[1], names[3]);
         assert!(names[2].len() <= 63 && names[2].ends_with(" (2)"));
+    }
+
+    #[test]
+    fn folders_named_in_other_scripts_keep_their_text() {
+        // the inventory writes both as blanks, so they compare as one name
+        let existing = [root("a/textures", "纹理")];
+        let mut loaded = [root("b/models", "模型")];
+        unique_roots(&existing, &[], &mut loaded);
+        assert_eq!(loaded[0].source_folders[0], "模型 (2)");
+    }
+
+    #[test]
+    fn a_folder_named_like_a_renamed_root_keeps_its_own() {
+        let existing = [root("a/Textures", "Textures")];
+        let mut loaded = [root("b/Sounds", "Sounds")];
+        unique_roots(&existing, &["Sounds".into()], &mut loaded);
+        assert_eq!(loaded[0].source_folders[0], "Sounds (2)");
     }
 
     #[test]

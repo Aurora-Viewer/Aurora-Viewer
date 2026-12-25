@@ -2057,7 +2057,9 @@ impl Imports {
                         .then(|| entries.iter().find(|e| matches!(e.status, Status::Error(_))).map(|e| e.id))
                         .flatten();
                     // a folder of the same name as one already here keeps its own root
-                    files::unique_roots(&self.entries, &mut entries);
+                    let sources = self.source_roots();
+                    self.folders.roots.keep_sources(&sources);
+                    files::unique_roots(&self.entries, &self.folders.roots.names_in_use(), &mut entries);
                     self.quick_loaded(request, &entries);
                     self.entries.extend(entries);
                     self.release_pixels(jobs);
