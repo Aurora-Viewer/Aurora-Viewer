@@ -14882,6 +14882,25 @@ impl Backend {
         self.result(index, stats, None, spent)
     }
 
+    /// What a frame that is not presented is drawn to: an image of the size
+    /// and format in `config`, read back afterwards.
+    fn offscreen_image(&self, label: &str) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: self.config.width,
+                height: self.config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+    }
+
     /// Render one frame from its packet.
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     fn render_xr(&mut self, mut packet: FramePacket) -> Result<FrameResult, Box<FramePacket>> {
@@ -16031,20 +16050,7 @@ impl Backend {
             }
         } else if snapshot.is_some() {
             // a photo is drawn offscreen at its size, never presented
-            Some(FrameTarget::Offscreen(self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("snapshot"),
-                size: wgpu::Extent3d {
-                    width: self.config.width,
-                    height: self.config.height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.config.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })))
+            Some(FrameTarget::Offscreen(self.offscreen_image("snapshot")))
         } else if fg_presented {
             self.fg.as_ref().map(|fg| FrameTarget::Offscreen(fg.real().clone()))
         } else if fg_window_held {
@@ -16159,6 +16165,14 @@ impl Backend {
                     None
                 }
             }
+        };
+        // (a live film goes on without the window: its frame is drawn and
+        // read back all the same, and not presented)
+        let surface_tex = match (surface_tex, &wanted) {
+            (None, Some(film)) if film.needs_no_window() && window_frame && !self.lost.get() => {
+                Some(FrameTarget::Offscreen(self.offscreen_image("film without a window")))
+            }
+            (image, _) => image,
         };
         // frame generation's feature, kept while it is only paused, goes
         // once it is off, its images were refused at the window's size (a

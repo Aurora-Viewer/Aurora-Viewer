@@ -1666,11 +1666,11 @@ when unfocused") is ignored during a screenshot.
   `shutter open 20.8 ms in 12 sub-frames` at 180°, 24 a second); the
   orbiting camera and the walking avatars leave smooth streaks, with no
   doubled images, and the render takes as many times longer.
-  With another program in front, the render keeps its speed and its
-  picture: no background frame rate, no pause on a busy card
-  (`AURORA_DEMO_BUSY_PAUSE=<frame>` pauses the window before and after it,
-  not during it), and the textures stay past the minute behind, as during a
-  live recording. Past the driver's memory budget they go all the same
+  With another program in front, or minimised, a render and a live
+  recording keep their speed and their picture: no background frame rate,
+  no pause on a busy card (`AURORA_DEMO_BUSY_PAUSE=<frame>` pauses the
+  window before and after them, not during them), and the textures stay
+  past the minute behind. Past the driver's memory budget they go all the same
   (`freeing up video memory`, with `AURORA_VRAM_BUDGET_MB` below what the
   viewer uses).
 - **`AURORA_DEMO_CROSSHAIR=dot|cross|circle|legacy|off|image:<file>`**: the crosshair of

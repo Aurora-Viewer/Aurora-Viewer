@@ -16752,7 +16752,7 @@ impl App {
             gfx.renderer.vr_engaged(),
             self.in_world(),
             monitor_hz,
-            timed || self.director_rendering(),
+            timed || self.director_filming(),
             crate::cli::get().fps_limit,
         );
         // another viewer in front on this card: a window behind draws slowly
@@ -30340,8 +30340,9 @@ fn wait_until(until: Instant) {
 /// desktop compositor and makes the whole machine stutter on some setups.
 /// `timed` runs (AURORA_CAPTURE, AURORA_PROFILE) count or measure frames,
 /// often in a window that never had the focus: no background cap there. Nor
-/// during the Director's render, `timed` too: it draws its film frame by
-/// frame, and would take several times as long.
+/// while the Director films, `timed` too: a render draws its film frame by
+/// frame and would take several times as long, and a live film would repeat
+/// its pictures. The user's own limit in front still holds.
 fn effective_window_state(window_focused: bool, minimized: bool, headset_presenting: bool) -> (bool, bool) {
     (window_focused || headset_presenting, minimized && !headset_presenting)
 }

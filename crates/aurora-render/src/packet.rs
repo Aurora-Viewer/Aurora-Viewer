@@ -50,6 +50,15 @@ pub(crate) enum Capture {
     Film(u64, Option<crate::SnapshotSpec>, Option<crate::Shutter>),
 }
 
+impl Capture {
+    /// Drawn offscreen when the window gives no image (minimised, or hidden
+    /// by the compositor), instead of skipped: a live film's frame, or the
+    /// film would repeat one picture until the window is back.
+    pub fn needs_no_window(&self) -> bool {
+        matches!(self, Capture::Film(_, None, _))
+    }
+}
+
 /// Which capture a frame carries: the scene alone wins over the whole
 /// frame (one answer resets both requests), none when the surface cannot be
 /// read back.
@@ -228,6 +237,13 @@ pub(crate) struct FrameResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_film_goes_on_without_the_window() {
+        assert!(Capture::Film(1, None, None).needs_no_window());
+        // (the others wait for a frame of the window)
+        assert!(!Capture::Scene.needs_no_window() && !Capture::Full.needs_no_window());
+    }
 
     #[test]
     fn scene_capture_wins_and_needs_a_readable_surface() {

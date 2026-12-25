@@ -177,10 +177,17 @@ fn picture_in(frame: (f32, f32), aspect: Option<f32>) -> [f32; 4] {
     }
 }
 
+impl Films {
+    /// A render is under way.
+    pub(super) fn rendering(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
 impl App {
     /// A render is under way.
     pub(super) fn director_rendering(&self) -> bool {
-        self.director.films.job.is_some()
+        self.director.films.rendering()
     }
 
     /// The number of the render under way (`FrameParams::film_job`).
