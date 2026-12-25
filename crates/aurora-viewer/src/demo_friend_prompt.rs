@@ -14,7 +14,9 @@
 //! plaza, offers friendship with a message; with `queue`, `next`, `later`
 //! and `decline` Nova and Tess, who are elsewhere, ask after them. `sent`: we
 //! ask Orion instead, who accepts. `card`: the first is put off, then the
-//! conversation opens on its card.
+//! conversation opens on its card. The offers still waiting at the end of the
+//! run are kept for the next one, which shows them again
+//! (`world/friend_offers.rs`); `kept` sends no new offer, to see only those.
 
 use aurora_net::NetEvent;
 use uuid::Uuid;
@@ -70,6 +72,7 @@ pub fn events(mode: &str, frame: u64, agent: Uuid) -> Vec<NetEvent> {
     let several = matches!(mode, "queue" | "next" | "later" | "decline");
     let hello = aurora_i18n::tr!("demo-friend-prompt-message");
     match frame {
+        _ if mode == "kept" => Vec::new(),
         FIRST_AT if mode == "sent" => Vec::new(),
         ACCEPTED_AT if mode == "sent" => vec![accepted(agent, ORION, "Orion Example")],
         FIRST_AT => vec![offer(agent, ORION, "Orion Example", 1, hello)],
