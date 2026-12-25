@@ -95,9 +95,9 @@ pub struct Skin {
     pub layout: Layout,
     pub icons: Icons,
     /// The folder read, None for the built-in skin, and its files as a look saw
-    /// them just before. Empty when one of its files could not be read at the
-    /// start: the next look differs, and the skin is read again.
-    seen: Seen,
+    /// them just before. None when one of its files could not be read at the
+    /// start: the next look reads the skin again, whatever it sees.
+    seen: Option<Seen>,
     /// A file of the skin to read cannot be read now (said once in the log).
     held: bool,
     /// None when the system refused its thread: no hot reload then.
@@ -265,16 +265,17 @@ struct Files {
     theme: Option<Vec<u8>>,
     layout: Option<Vec<u8>>,
     icons: Vec<super::icons::IconFile>,
-    /// One of them is there but cannot be read now: why.
-    error: Option<std::io::Error>,
+    /// Which one is there but cannot be read now, and why.
+    error: Option<String>,
 }
 
 impl Files {
     fn read(dir: &Path) -> Files {
         let (icons, mut error) = super::icons::read_skin_icons(&dir.join("icons"));
         let mut read = |name: &str| {
-            read_file(&dir.join(name)).unwrap_or_else(|e| {
-                error = Some(e);
+            let path = dir.join(name);
+            read_file(&path).unwrap_or_else(|e| {
+                error = Some(format!("{}: {e}", path.display()));
                 None
             })
         };
@@ -297,7 +298,7 @@ impl Skin {
         let mut skin = Skin::show(ctx, name, font_scale, (seen, files), watch);
         if let Some(error) = error {
             log::warn!("skin '{name}': a file cannot be read now, its defaults until it can: {error}");
-            skin.seen = Seen::default();
+            skin.seen = None;
             skin.held = true;
         }
         skin
@@ -346,7 +347,7 @@ impl Skin {
             theme,
             layout,
             icons,
-            seen,
+            seen: Some(seen),
             held: false,
             watch,
         }
@@ -364,7 +365,7 @@ impl Skin {
         let Some(seen) = watch.poll(Path::new(&self.name), Instant::now()) else {
             return false;
         };
-        if seen == self.seen {
+        if self.seen.as_ref() == Some(&seen) {
             self.held = false;
             return false;
         }
@@ -414,7 +415,10 @@ mod tests {
         // nothing changed: a look sees what the skin was read with
         let watch = skin.watch.as_mut().unwrap();
         watch.due_now();
-        assert_eq!(frames(|| watch.poll(Path::new(&name), Instant::now())), skin.seen);
+        assert_eq!(
+            frames(|| watch.poll(Path::new(&name), Instant::now())),
+            *skin.seen.as_ref().unwrap()
+        );
         for (n, violet) in (2..).zip(["#200000", "#300000"]) {
             save(&theme, &format!(r#"{{ "violet": "{violet}" }}"#), n);
             skin.watch.as_mut().unwrap().due_now();
@@ -432,14 +436,14 @@ mod tests {
         let ctx = egui::Context::default();
         // no folder yet: the template is written in the user's, and read
         let mut skin = Skin::load(&ctx, &name, 1.0);
-        assert_eq!(skin.seen.dir.as_ref(), Some(user));
+        assert_eq!(skin.seen.as_ref().unwrap().dir.as_ref(), Some(user));
         // a skin beside the executable, then the user's own
         for (dir, violet) in [(shipped, "#100000"), (user, "#200000")] {
             std::fs::create_dir_all(dir).unwrap();
             save(&dir.join("theme.json"), &format!(r#"{{ "violet": "{violet}" }}"#), 1);
             skin.watch.as_mut().unwrap().due_now();
             frames(|| skin.maybe_reload(&ctx, 1.0).then_some(()));
-            assert_eq!(skin.seen.dir.as_ref(), Some(dir));
+            assert_eq!(skin.seen.as_ref().unwrap().dir.as_ref(), Some(dir));
             assert_eq!(skin.theme.violet, violet);
         }
         std::fs::remove_dir_all(user).unwrap();
@@ -512,7 +516,16 @@ mod tests {
             assert_eq!(skin.theme.violet, "#300000");
             assert!(skin.icons.get("test-held").is_some());
         }
+        // held at the start, then the whole skin removed: it goes too
+        let held = hold(&icon);
+        let mut skin = Skin::load(&ctx, &name, 1.0);
+        assert_eq!(skin.theme.violet, "#300000");
+        drop(held);
         std::fs::remove_dir_all(dir).unwrap();
+        skin.watch.as_mut().unwrap().due_now();
+        frames(|| skin.maybe_reload(&ctx, 1.0).then_some(()));
+        assert_eq!(skin.theme.violet, Theme::default().violet);
+        let _ = std::fs::remove_dir_all(skin_dirs(&name).remove(0));
     }
 
     #[test]

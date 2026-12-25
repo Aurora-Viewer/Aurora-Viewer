@@ -1035,11 +1035,15 @@ pub(super) fn is_skin_icon(path: &std::path::Path) -> bool {
 /// An icon file of a skin and what it holds.
 pub(super) type IconFile = (std::path::PathBuf, Vec<u8>);
 
-/// The icons of a skin's `icons` folder, and the error of one that is there but
-/// cannot be read now.
-pub(super) fn read_skin_icons(dir: &std::path::Path) -> (Vec<IconFile>, Option<std::io::Error>) {
+/// The icons of a skin's `icons` folder, and which one is there but cannot be
+/// read now (or the folder), with the reason.
+pub(super) fn read_skin_icons(dir: &std::path::Path) -> (Vec<IconFile>, Option<String>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => return (Vec::new(), dir.is_dir().then(|| format!("{}: {e}", dir.display()))),
+    };
     let (mut icons, mut error) = (Vec::new(), None);
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    for entry in entries.flatten() {
         let path = entry.path();
         if !is_skin_icon(&path) {
             continue;
@@ -1047,7 +1051,7 @@ pub(super) fn read_skin_icons(dir: &std::path::Path) -> (Vec<IconFile>, Option<s
         match std::fs::read(&path) {
             Ok(bytes) => icons.push((path, bytes)),
             // (removed meanwhile: no icon)
-            Err(e) if path.is_file() => error = Some(e),
+            Err(e) if path.is_file() => error = Some(format!("{}: {e}", path.display())),
             Err(_) => {}
         }
     }
