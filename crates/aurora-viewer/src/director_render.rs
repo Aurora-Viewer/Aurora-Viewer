@@ -826,7 +826,7 @@ mod tests {
         // each frame of the viewer takes longer than the window may wait
         for frame in [WINDOW_EVERY, WINDOW_EVERY * 4] {
             let root = std::env::temp_dir().join(format!("aurora-render-slow-{}-{}", frame.as_millis(), std::process::id()));
-            let base = Instant::now() - Duration::from_secs(600);
+            let base = Instant::now() - Duration::from_secs(60);
             let mut job = png_job(&root, Schedule::new(1.0, 10), base);
             let start = job.started;
             let (mut film, mut window) = (0, 0);
@@ -838,7 +838,8 @@ mod tests {
                         let tag = job.asked(n);
                         job.answer(tag, Some((2, 2, vec![0; 16]))).expect("drawn");
                     }
-                    Step::Window { .. } => window += 1,
+                    // (after the last film frame only the window is drawn)
+                    Step::Window { .. } => window += u64::from(film < job.schedule.count()),
                 }
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while !job.backlog.is_empty() && Instant::now() < deadline {
