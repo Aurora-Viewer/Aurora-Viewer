@@ -231,14 +231,17 @@ fn a_kept_offer_from_a_friend_now_is_not_shown_again() {
     assert!(w.kept_friend_offers().is_empty());
 }
 
-/// Blocked since: not brought back, and declined with its transaction, as a
-/// live offer from a blocked resident is.
+/// Blocked since: an offer first received online is not brought back, and is
+/// declined with its transaction, as a live offer from a blocked resident is.
 #[test]
 fn a_kept_offer_from_a_resident_muted_since_is_not_brought_back() {
     let mut w = world();
     w.block(JIN, "Jin Ichibara", MuteType::Agent).expect("blocked");
     let _ = w.take_social_commands();
-    w.friend_offers.carried = vec![kept(0x10, now())];
+    w.friend_offers.carried = vec![Kept {
+        received: now() - 60,
+        ..kept(0x10, now() - 61)
+    }];
     w.record_notification_history();
     assert!(cards(&w).is_empty());
     assert!(w.notifications.list.is_empty());
