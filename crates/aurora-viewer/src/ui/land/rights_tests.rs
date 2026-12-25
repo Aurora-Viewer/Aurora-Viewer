@@ -3,6 +3,9 @@
 //   [Second Life viewer] newview/llfloaterland.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerregion.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Translated to Rust and modified by the Aurora Viewer contributors from
 // October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
 // here under GPL-3.0-or-later.
