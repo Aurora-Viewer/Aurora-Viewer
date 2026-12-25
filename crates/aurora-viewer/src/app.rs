@@ -236,6 +236,7 @@ mod audio_mute;
 mod avatar_render_settings;
 mod bridge;
 mod busy_pause;
+mod doom;
 mod gaming_mode;
 mod movelock;
 mod object_export;
@@ -1412,6 +1413,9 @@ pub struct App {
     gpu_stall: gpu_stall::GpuStall,
     /// The 3D paused behind on a busy card (app/busy_pause.rs).
     busy_pause: busy_pause::BusyPause,
+    /// DOOM (doom/mod.rs), and whether the cursor is held for it.
+    doom: crate::doom::Doom,
+    doom_holds_cursor: bool,
     /// The viewer stepped back for a game (app/gaming_mode.rs).
     gaming_mode: gaming_mode::GamingMode,
     /// The frame rate held in Low Power Mode or on a hot computer
@@ -2914,6 +2918,8 @@ impl App {
             session_lock: None,
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
+            doom: crate::doom::Doom::new(),
+            doom_holds_cursor: false,
             gaming_mode: Default::default(),
             power_saving: Default::default(),
             instances: crate::instances::Instances::new(),
@@ -11165,7 +11171,7 @@ impl App {
     }
 
     fn update_move_input(&mut self, typing: bool, dt: f32) {
-        if (self.avatar_studio.active && !self.viewfinder_on()) || self.studio_transition.busy() {
+        if (self.avatar_studio.active && !self.viewfinder_on()) || self.studio_transition.busy() || self.doom.playing() {
             self.input = MoveInput::default();
             return;
         }
@@ -12780,6 +12786,7 @@ impl App {
         if self.in_world() {
             self.session_heartbeat(now);
         }
+        self.doom_frame();
         self.mouselook_alt_cursor();
         // (not under a first-person VR entry, mouselook only underneath:
         // the cursor would stay hidden after VR ends)
@@ -12943,6 +12950,7 @@ impl App {
             self.capture_360.shift(shift);
             self.director.d.track.shift(shift);
             self.director.extra.shift(shift);
+            self.doom.table.shift(shift);
             if let Some(session) = &mut self.studio_photo_session {
                 session.camera.shift(shift);
             }
@@ -13348,6 +13356,7 @@ impl App {
         let keep_photo_view = self.viewfinder_on() && self.settings.photo_fov_before.is_some();
         self.viewfinder_frame(&mut gfx.renderer);
         self.director_frame(dt);
+        self.doom_table_view(dt);
         self.director_pointer(&gfx.window);
         self.photo_isolate_frame(&mut gfx.renderer);
         self.studio_frame(&mut gfx.renderer, dt);
@@ -14465,6 +14474,7 @@ impl App {
                 !self.settings.reduce_motion,
             );
             self.spinning_cat_frame(&mut gfx.renderer, dt);
+            self.doom_table_frame(&mut gfx.renderer);
             self.scene.parts.lap(Part::ExtrasLines, t_part);
             self.frame_profile.lap(Lap::Extras);
             let focus = self
@@ -14545,6 +14555,7 @@ impl App {
                 self.scene.creation_preview.update(&mut gfx.renderer, preview, mesh);
                 self.scene.creation_preview.append(&mut self.scene.lists);
                 self.scene.spinning_cat.append(&mut self.scene.lists);
+                self.scene.doom_table.append(&mut self.scene.lists);
                 // the build tools' holograms: where Place on surface would put
                 // the selection, or a move's (scene/build_hologram.rs)
                 {
@@ -19757,6 +19768,7 @@ impl App {
             }
             BarAction::ToggleImmersive => self.toggle_immersive(),
             BarAction::ToggleGamingMode => self.toggle_gaming_mode(),
+            BarAction::ToggleDoom => self.toggle_doom(),
             BarAction::ImmersiveHuds(visible) => self.set_immersive_huds(visible),
             BarAction::HoverTips(menu) => {
                 let tips = &mut self.settings.hover_tips;
@@ -24885,6 +24897,7 @@ impl App {
                 self.toolbar_ui.photo_roll_empty = self.snapshots.reel.reel.is_empty();
                 self.toolbar_ui.photo_roll_active = self.snapshots.reel.quick.is_open();
                 self.toolbar_ui.gaming_mode_active = self.gaming_mode.on;
+                self.toolbar_ui.doom = ui::doom::MenuState::of(&self.doom);
                 self.toolbar_ui.shown = ui::toolbar::Shown {
                     profile: self.profile_ui.mine_shown(self.world.agent_id),
                     build: self.build.lit(None),
@@ -25473,6 +25486,12 @@ impl App {
             }
         } else if self.oiia.playing() && ui::spinning_cat::stop(&ctx, &p) {
             self.oiia.stop();
+        }
+        // DOOM: its picture while it plays, its window, its button's menu
+        ui::doom::picture(&ctx, &p, &self.doom, self.doom_above());
+        let asked = ui::doom::window(&ctx, &p, &mut self.doom);
+        if let Some(choice) = self.toolbar_ui.doom_choice.take().or(asked) {
+            self.doom_choice(choice);
         }
         self.ui_parts.lap(Part::UiRest, t);
         a
@@ -29394,6 +29413,11 @@ impl ApplicationHandler for App {
             return;
         }
 
+        // the game's, while it has the controls (app/doom.rs)
+        if self.doom_window_event(&event) {
+            return;
+        }
+
         // the digits of a Windows Alt code typed in a text field are kept
         // from it (alt_codes.rs); the character comes at Alt's release
         // (typed in a window outside: `outside_alt_code_key` read it there)
@@ -30103,6 +30127,10 @@ impl ApplicationHandler for App {
             // the warp to the centre that preceded a macOS lock
             // (cursor_hold.rs): dropped whatever would have taken it
             if !self.cursor_hold.take_motion() {
+                return;
+            }
+            if self.doom.playing() {
+                self.doom.turn(delta.0);
                 return;
             }
             if self.numeric_drag.active() {

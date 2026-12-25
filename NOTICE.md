@@ -547,6 +547,33 @@ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
+## DOOM engine
+
+The files in `crates/aurora-doom/native/doomgeneric/` are the DOOM engine as
+made portable by Chocolate Doom and doomgeneric, unmodified; their source
+revision is recorded beside them. `crates/aurora-doom/native/aurora/platform.c`
+implements the interfaces of some of their files.
+
+- Copyright (C) 1993-1996 id Software, Inc.
+- Copyright (C) 1993-2008 Raven Software (some files)
+- Copyright (C) 1998-2001 Free Software Foundation, Inc. (`sha1.c`)
+- Copyright (C) 2005-2014 Simon Howard (Chocolate Doom)
+- Copyright (C) 2005, 2006 Andrey Budko (some files)
+- doomgeneric: ozkl and its contributors (https://github.com/ozkl/doomgeneric)
+
+They are free software under the GNU General Public License, version 2 or (at
+your option) any later version (`LICENSE` beside them), and are distributed
+here under version 3 or later, like the viewer.
+
+No game data comes with the viewer. When the user asks for it, the viewer
+downloads Freedoom 0.13.0 from its own project
+(https://github.com/freedoom/freedoom), under a BSD 3-Clause licence, and
+keeps its licence and its credits (`COPYING.txt`, `CREDITS.txt`) beside the
+game files.
+
+DOOM is a trademark of id Software LLC, which neither makes nor endorses this
+viewer.
+
 ## V-HACD
 
 The unmodified V-HACD 4.1 header in `crates/aurora-assets/native/vhacd/`

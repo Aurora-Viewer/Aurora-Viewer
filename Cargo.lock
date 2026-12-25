@@ -567,6 +567,15 @@ name = "aurora-build-gate"
 version = "0.1.0"
 
 [[package]]
+name = "aurora-doom"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "image",
+ "log",
+]
+
+[[package]]
 name = "aurora-editor-sync"
 version = "0.1.0"
 dependencies = [
@@ -762,6 +771,7 @@ dependencies = [
  "async-io",
  "aurora-assets",
  "aurora-audio",
+ "aurora-doom",
  "aurora-editor-sync",
  "aurora-i18n",
  "aurora-llsd",

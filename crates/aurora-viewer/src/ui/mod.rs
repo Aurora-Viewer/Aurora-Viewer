@@ -75,6 +75,7 @@ pub mod director_look;
 pub mod director_output;
 pub mod director_ruler;
 pub mod display_name;
+pub mod doom;
 pub mod emoji;
 pub mod env_day_editor;
 pub mod env_editor;

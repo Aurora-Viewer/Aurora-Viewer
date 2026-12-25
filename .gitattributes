@@ -16,3 +16,5 @@ scripts/aurora-dlss-updater.bat -text whitespace=cr-at-eol
 # Shell scripts always get Unix line endings: bash stops on a carriage return
 # (the agents' hook of .claude/hooks runs in Git Bash on Windows).
 *.sh text eol=lf
+# The DOOM engine's files, kept byte for byte as published.
+crates/aurora-doom/native/doomgeneric/** -text

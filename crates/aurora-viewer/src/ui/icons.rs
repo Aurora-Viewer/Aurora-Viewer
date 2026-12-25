@@ -216,6 +216,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "shovel",
     "shirt-sport",
     "shoe",
+    "skull",
     "slash",
     "slashes",
     "snowflake",
