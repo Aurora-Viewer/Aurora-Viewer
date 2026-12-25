@@ -1410,12 +1410,22 @@ impl Bridge {
                     }
                 }
             }
+            // worn again during the wait (by the user, a script): nothing is
+            // left to wait for
+            Phase::Store if self.detached.is_some() && world.worn_attachment(&self.item).is_some() => {
+                self.save_pending = false;
+                self.candidate = None;
+                self.enter(Phase::Restore, now);
+            }
             Phase::Store if world.worn_attachment(&self.item).is_none() => {
                 let detached = *self.detached.get_or_insert_with(|| {
                     log::info!("Aurora bridge: detachment observed; waiting for simulator save delay");
                     now
                 });
-                if now.duration_since(detached) >= STORE_DELAY {
+                // (not before the arrival in a region entered meanwhile: the
+                // request is sent once)
+                let arrived = world.movement_complete && !world.teleporting;
+                if arrived && now.duration_since(detached) >= STORE_DELAY {
                     self.save_pending = false;
                     self.candidate = None;
                     self.attach(world, Phase::Restore, now);

@@ -5,7 +5,7 @@
 //   llmessage/message.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   [Second Life viewer] llmessage/llcircuit.cpp
+//   [Second Life viewer] llmessage/llcircuit.cpp, llmessage/llcircuit.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llappviewer.cpp
@@ -459,9 +459,12 @@ impl Circuit {
             stats.dropped_reliable.fetch_add(1, Ordering::Relaxed);
         }
         // in the order they were first sent (LLCircuitData keeps them in a map
-        // by packet id): the parts of a long message, or two edits of an
-        // object, lost together do not arrive swapped
-        to_resend.sort_unstable();
+        // by packet id; Second Life viewer, indra/llmessage/llcircuit.h): the
+        // parts of a long message, or two edits of an object, lost together
+        // do not arrive swapped. The next id is the farthest from the oldest,
+        // also once the ids start again at 0
+        let next = self.next_seq;
+        to_resend.sort_unstable_by_key(|seq| seq.wrapping_sub(next));
         for seq in to_resend {
             let Some(u) = self.unacked.get_mut(&seq) else {
                 continue;
@@ -1172,11 +1175,16 @@ mod tests {
         let mut c = circuit();
         c.ping_delay_averaged = PING_MIN;
         let message = aurora_msg::msgs::UseCircuitCode::default();
-        let sent: Vec<u32> = (0..40).map(|_| c.send(&out, &stats, &message, true)).collect();
-        out.0.borrow_mut().clear();
-        rewind(&mut c, Duration::from_millis(1_001));
-        c.tick(&out, &stats);
-        assert_eq!(*out.0.borrow(), sent);
+        // (the second time over the end of the ids)
+        for first in [1, u32::MAX - 10] {
+            c.next_seq = first;
+            c.unacked.clear();
+            let sent: Vec<u32> = (0..40).map(|_| c.send(&out, &stats, &message, true)).collect();
+            out.0.borrow_mut().clear();
+            rewind(&mut c, Duration::from_millis(1_001));
+            c.tick(&out, &stats);
+            assert_eq!(*out.0.borrow(), sent);
+        }
     }
 
     /// A socket that refuses the first `refused` datagrams and counts the
