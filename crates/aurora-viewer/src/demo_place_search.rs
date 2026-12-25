@@ -39,6 +39,7 @@
 //! Nothing is asked while typing; Enter or "Find regions named …" ask the
 //! demo grid, which has no such region (Enter then opens Destinations).
 
+use rayon::prelude::*;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,20 +193,21 @@ pub fn land_cells() -> Vec<(u32, u32)> {
 
 /// A made-up tile of the world map (its level, and its south-west corner in
 /// regions): the planet's continents from above, with beaches, meadows and
-/// woods, then roads and roofs once they are large enough to show.
+/// woods, then roads and roofs once they are large enough to show. Its rows
+/// are drawn on every core: one after another a tile takes a whole frame.
 pub fn map_tile(level: u32, x: u32, y: u32) -> egui::ColorImage {
     const PX: usize = 256;
     let span = (1u32 << (level - 1)) as f64;
     let pixel = span / PX as f64;
-    let mut rgb = Vec::with_capacity(PX * PX * 3);
-    for row in 0..PX {
+    let row = |row: usize| {
         // the top row is the north edge
         let gy = y as f64 + span - (row as f64 + 0.5) * pixel;
-        for column in 0..PX {
+        (0..PX).flat_map(move |column| {
             let gx = x as f64 + (column as f64 + 0.5) * pixel;
-            rgb.extend(ground(gx, gy, pixel).map(|c| c as u8));
-        }
-    }
+            ground(gx, gy, pixel).map(|c| c as u8)
+        })
+    };
+    let rgb: Vec<u8> = (0..PX).into_par_iter().flat_map_iter(row).collect();
     egui::ColorImage::from_rgb([PX, PX], &rgb)
 }
 

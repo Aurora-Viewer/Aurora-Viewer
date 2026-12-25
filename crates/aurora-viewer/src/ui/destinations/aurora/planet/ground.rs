@@ -308,8 +308,8 @@ mod tests {
 
     /// The grid of a few regions, large on the globe, while its map flattens:
     /// no tile in view is left out where they are, and turned to the far
-    /// side, where the rest of the grid lies close together, no frame looks
-    /// through all of it.
+    /// side, where the rest of the grid lies close together and a corner of
+    /// the window may show no place, no frame looks through all of it.
     #[test]
     fn a_small_grid_takes_no_more_tiles_than_a_large_one() {
         let spread = Spread::around([(1000.0, 1000.0)]);
@@ -325,6 +325,7 @@ mod tests {
                 let lens = Lens::new(view, spread, WINDOW);
                 assert!(lens.light >= 1.0, "zoom {zoom}");
                 let part = in_view(&lens, RECT, MIDDLE);
+                assert!(part.1 - part.0 != DVec2::splat(GRID as f64), "all of it at {view:?}");
                 let level = fitting_level(&lens, RECT, part);
                 let across = (part.1 - part.0) / span(level) as f64;
                 assert!(across.x * across.y <= 256.0, "{across} at {view:?}");
