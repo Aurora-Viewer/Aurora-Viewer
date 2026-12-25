@@ -9844,7 +9844,7 @@ mod tests {
         assert!((cam.free_lens_fraction(&s, aspect) - expected_fraction).abs() < 1e-5);
         // one narrowing step must narrow what is on screen, not widen it
         cam.nudge_free_lens(-0.05, s.fov, aspect);
-        let after = cam.base_fov(&s);
+        let after = cam.base_fov(&s, None);
         assert!(after < shown, "after {after}, shown {shown}");
         assert!((shown - after - 0.05).abs() < 1e-4, "one step: after {after}, shown {shown}");
     }
