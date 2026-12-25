@@ -100,6 +100,8 @@ pub(super) enum FacePick {
     Surface,
     /// Collision/support geometry, independent of the rendered side.
     Geometry,
+    /// What is drawn and nothing shows through (`in_sight`).
+    Solid,
     Inventory,
     HudMove,
     /// HUD press: alpha-zero faces take the click like the Legacy Viewer's
@@ -1709,6 +1711,9 @@ impl Scene {
         let mut best = f32::INFINITY;
         let scripted = std::cell::OnceCell::new();
         for (face, f) in geom.pick_faces.iter().enumerate() {
+            if mode == FacePick::Solid && !self.solid_face(g, face) {
+                continue;
+            }
             if mode == FacePick::LeftBlend && !self.blend_face_mode(world, o, g, face, mode == FacePick::LeftBlend) {
                 continue;
             }
@@ -2241,6 +2246,30 @@ impl Scene {
     /// (blended or hidden). Terrain, avatars and rigged meshes do not
     /// count. The rez effect's lines are only for what is seen (rez.rs).
     pub(super) fn segment_blocked(&self, world: &World, from: Vec3, to: Vec3, skip: &[usize], now: Instant) -> bool {
+        self.segment_meets(world, from, to, FacePick::Geometry, now, |idx, g| {
+            !skip.contains(&idx) && !self.see_through_face(g, true)
+        })
+    }
+
+    /// Whether `eye` sees one of the `points` of someone's body past the
+    /// objects of the world, face by face: glass, a fence or leaves hide
+    /// nobody, the wall they are part of does. Neither do terrain, avatars
+    /// and what they wear.
+    pub fn in_sight(&self, world: &World, eye: Vec3, points: &[Vec3], now: Instant) -> bool {
+        points
+            .iter()
+            .any(|&p| !self.segment_meets(world, eye, p, FacePick::Solid, now, |_, g| g.owner_avatar.is_none()))
+    }
+
+    fn segment_meets(
+        &self,
+        world: &World,
+        from: Vec3,
+        to: Vec3,
+        mode: FacePick,
+        now: Instant,
+        counts: impl Fn(usize, &ObjGpu) -> bool,
+    ) -> bool {
         let d = to - from;
         let len = d.length();
         if len < 0.1 {
@@ -2250,15 +2279,22 @@ impl Scene {
         let mut candidates = Vec::new();
         self.pick.ray_candidates(ray, &mut candidates);
         candidates.iter().any(|&idx| {
-            !skip.contains(&idx)
+            self.gpu.get(idx).is_some_and(|g| !g.hud && ray_may_hit(g, ray) && counts(idx, g))
                 && self
-                    .gpu
-                    .get(idx)
-                    .is_some_and(|g| !g.hud && ray_may_hit(g, ray) && !self.see_through_face(g, true))
-                && self
-                    .face_distance(world, idx, ray, now, false, FacePick::Geometry)
+                    .face_distance(world, idx, ray, now, false, mode)
                     .is_some_and(|t| t < len - 0.05)
         })
+    }
+
+    /// Whether what is behind that face stays hidden all over it: neither
+    /// blended, nor cut out, nor left out.
+    fn solid_face(&self, g: &ObjGpu, face: usize) -> bool {
+        let mut drawn = g.faces.iter().filter(|f| usize::from(f.te_index) == face).peekable();
+        drawn.peek().is_some()
+            && drawn.all(|f| {
+                let alpha = self.textures.alpha_by_slot.get(f.base_slot as usize).copied();
+                matches!(classify(f, alpha.unwrap_or(AlphaKind::Opaque)), Pass::Opaque | Pass::OpaqueTwoSided)
+            })
     }
 
     /// Only a press near an ignored volume needs to see behind occluders.
@@ -2636,6 +2672,49 @@ pub(crate) mod tests {
         };
         assert!(worst(0.5) < 1e-4, "0.5 m box: planar = default ({})", worst(0.5));
         assert!(worst(2.0) > 0.5, "2 m box: planar remaps ({})", worst(2.0));
+    }
+
+    #[test]
+    fn a_body_is_in_sight_past_what_is_worn_and_seen_through_not_past_a_wall() {
+        let (world, mut scene, front, back) = scene_with_two_objects();
+        for (idx, x) in [(front, 3.0), (back, 7.0)] {
+            scene.gpu[idx].center = Vec3::new(x, 0.0, 50.0);
+            scene.gpu[idx].radius = 1.0;
+            scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
+        }
+        let now = Instant::now();
+        let eye = Vec3::new(0.0, 0.1, 50.0);
+        let (behind, aside) = (Vec3::new(4.0, 0.0, 50.0), Vec3::new(4.0, 0.0, 70.0));
+        assert!(!scene.in_sight(&world, eye, &[behind], now));
+        // one part of the body is enough
+        assert!(scene.in_sight(&world, eye, &[behind, aside], now));
+        // before the wall
+        assert!(scene.in_sight(&world, eye, &[Vec3::new(1.0, 0.0, 50.0)], now));
+        // the wall is a wing someone wears
+        scene.gpu[front].owner_avatar = Some(back);
+        assert!(scene.in_sight(&world, eye, &[behind], now));
+        scene.gpu[front].owner_avatar = None;
+        assert!(!scene.in_sight(&world, eye, &[behind], now));
+        // glass, a fence, a face left out: whichever is before them
+        let wall = scene.gpu[front].faces[0];
+        for (pbr_alpha, te_alpha) in [(Some(1), 1.0), (Some(2), 1.0), (None, 0.5), (None, 0.0)] {
+            scene.gpu[front].faces[0] = FaceDraw {
+                pbr_alpha,
+                te_alpha,
+                ..wall
+            };
+            assert!(scene.in_sight(&world, eye, &[behind], now), "{pbr_alpha:?} {te_alpha}");
+        }
+        // a wall with a window elsewhere is a wall
+        scene.gpu[front].faces[0] = wall;
+        scene.gpu[front].faces.push(FaceDraw {
+            te_index: 1,
+            te_alpha: 0.5,
+            ..wall
+        });
+        assert!(!scene.in_sight(&world, eye, &[behind], now));
+        // (the rez effect's lines keep their own rule)
+        assert!(!scene.segment_blocked(&world, eye, behind, &[], now));
     }
 
     #[test]

@@ -242,6 +242,22 @@ impl App {
             lights.extend(self.gift_light_on(who, time, [[0.09, 0.78, 0.72], [0.42, 0.22, 1.0]]));
         }
         lights.sort_by(|a, b| a.time.total_cmp(&b.time));
+        // (the wave is the latest one's only)
+        if let Some(light) = lights.first_mut().filter(|l| l.time < aurora_render::gift_light::WAVE_LASTS) {
+            let up = Vec3::Z * light.height;
+            // (the shoulders too: a pole before them hides nobody)
+            let side = way_to(self.camera.position, light.chest).cross(Vec3::Z) * light.height * 0.15;
+            let body = [
+                light.chest,
+                light.feet + up * 0.92,
+                light.feet + up * 0.25,
+                light.chest + side,
+                light.chest - side,
+            ];
+            light.in_sight = self
+                .scene
+                .in_sight(&self.world, self.camera.position, &body, std::time::Instant::now());
+        }
         lights
     }
 
@@ -255,6 +271,7 @@ impl App {
             toward,
             time,
             colours,
+            in_sight: true,
         })
     }
 
