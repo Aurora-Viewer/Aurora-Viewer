@@ -170,7 +170,12 @@ pub fn load(path: &Path) -> Vec<Kept> {
     };
     let now = unix_now();
     kept.into_iter()
-        .filter(|k| !k.from.is_nil() && now.saturating_sub(u64::from(k.sent)) <= MAX_KEPT_AGE_SECS)
+        .filter(|k| {
+            // a send time ahead of the clock (a wrong timestamp) would
+            // never age: a day ahead is not believed
+            let sent = u64::from(k.sent);
+            !k.from.is_nil() && now.saturating_sub(sent) <= MAX_KEPT_AGE_SECS && sent <= now + 24 * 3600
+        })
         .collect()
 }
 
@@ -790,7 +795,8 @@ mod tests {
 
     /// The offers still waiting at logout are written to the account's
     /// file and read back at the next login; an answered one is not kept,
-    /// one older than 30 days is dropped, and none waiting removes the file.
+    /// one older than 30 days or sent ahead of the clock is dropped, and none
+    /// waiting removes the file.
     #[test]
     fn waiting_offers_are_kept_for_the_next_login() {
         let mut w = world();
@@ -810,6 +816,13 @@ mod tests {
             ..kept[0].clone()
         };
         save(&path, vec![old]);
+        assert!(load(&path).is_empty());
+        // sent more than a day ahead of the clock: it would never age
+        let ahead = Kept {
+            sent: u32::try_from(unix_now() + 3 * 24 * 3600).expect("fits"),
+            ..kept[0].clone()
+        };
+        save(&path, vec![ahead]);
         assert!(load(&path).is_empty());
         // answered: nothing kept, and the file goes
         let id = card(&w);

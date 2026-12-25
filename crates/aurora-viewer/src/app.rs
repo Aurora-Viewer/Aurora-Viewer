@@ -1015,6 +1015,11 @@ pub struct App {
     /// Friendship offers still waiting hold a quit or a logout until the
     /// user answers them or chooses to leave (`ui/friend_exit.rs`).
     friend_exit: ui::friend_exit::FriendExit,
+    /// The friendship offers last written to their file in this session,
+    /// and when they were last compared: a crash keeps them too
+    /// (`autosave_friend_offers`).
+    friend_offers_saved: Option<Vec<crate::world::friend_offers::Kept>>,
+    friend_offers_checked: Option<Instant>,
     /// The spinning cat behind the Konami code (`crate::oiia`).
     oiia: crate::oiia::Oiia,
     /// saves the window layout shortly after it changes (ui/layout.rs)
@@ -2684,6 +2689,8 @@ impl App {
             quit_at: None,
             exit_prompt: Default::default(),
             friend_exit: Default::default(),
+            friend_offers_saved: None,
+            friend_offers_checked: None,
             oiia: Default::default(),
             layout_autosave: Default::default(),
             loading_stage: String::new(),
@@ -8728,6 +8735,11 @@ impl App {
         if action == ui::exit::Action::Quit {
             self.hide_windows_for_exit();
         }
+        // the poser does not outlive the session: the menu's logout (held
+        // for friendship offers or not) and the exit prompt's alike
+        if action != ui::exit::Action::Cancel {
+            self.ik_editor.stop_editing();
+        }
         if self.in_world() && !self.demo {
             self.record_inventory_logout();
             self.want_scene_capture = true;
@@ -8758,7 +8770,12 @@ impl App {
         // the session ended under the dialog (a lost connection): out of
         // the world nobody waits, which must not read as "all answered"
         if !self.in_world() {
-            self.friend_exit.cancel();
+            // its restart (DLSS files, a graphics change) waits for a
+            // later quit, as if the dialog had not held it
+            if let Some(held) = self.friend_exit.cancel() {
+                self.restart_after_exit |= held.restart;
+                self.restart_into_vr |= held.restart_into_vr;
+            }
             return exit;
         }
         let names: Vec<String> = {
@@ -9087,12 +9104,41 @@ impl App {
         // the friendship offers still waiting come back at the next login
         // (world/friend_offers.rs; AURORA_DEMO_FRIEND_PROMPT keeps the demo's)
         if self.in_world() && (!self.demo || crate::demo::friend_prompt::mode().is_some()) {
-            let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo);
-            crate::world::friend_offers::save(
-                &crate::settings::account_dir(&self.world.agent_id).join(crate::world::friend_offers::file_name(&grid)),
-                self.world.kept_friend_offers(),
-            );
+            crate::world::friend_offers::save(&self.friend_offers_path(), self.world.kept_friend_offers());
         }
+        // the next session compares with its own file
+        self.friend_offers_saved = None;
+        self.friend_offers_checked = None;
+    }
+
+    /// This account's file of friendship offers kept for the next login,
+    /// on the grid of the session (`world/friend_offers.rs`).
+    fn friend_offers_path(&self) -> std::path::PathBuf {
+        let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo);
+        crate::settings::account_dir(&self.world.agent_id).join(crate::world::friend_offers::file_name(&grid))
+    }
+
+    /// The friendship offers still waiting are written again when they
+    /// change, every 2 s at most, not only at the end of the session: a
+    /// crash or a killed viewer keeps them for the next login too, and an
+    /// offer answered meanwhile does not come back.
+    fn autosave_friend_offers(&mut self, now: Instant) {
+        if !matches!(self.screen, Screen::World) || (self.demo && crate::demo::friend_prompt::mode().is_none()) {
+            return;
+        }
+        if self
+            .friend_offers_checked
+            .is_some_and(|t| now.duration_since(t) < Duration::from_secs(2))
+        {
+            return;
+        }
+        self.friend_offers_checked = Some(now);
+        let kept = self.world.kept_friend_offers();
+        if self.friend_offers_saved.as_ref() == Some(&kept) {
+            return;
+        }
+        crate::world::friend_offers::save(&self.friend_offers_path(), kept.clone());
+        self.friend_offers_saved = Some(kept);
     }
 
     /// Remember the normal (not maximized / minimized) window size and
@@ -16124,6 +16170,7 @@ impl App {
         if self.capture.is_none() {
             self.layout_autosave.after_pass(&ctx, Instant::now());
         }
+        self.autosave_friend_offers(Instant::now());
         // what the windows outside copy or open leaves with the viewer's
         // own output: the same rules, and one clipboard
         full.platform_output.commands.splice(0..0, self.outside.take_commands());
@@ -19661,6 +19708,8 @@ impl App {
                 if self.friend_exit.would_hold(ui::exit::Action::Logout, waiting) {
                     self.confirm_exit(ui::exit::Action::Logout);
                 } else {
+                    // a pass left by "Log out anyway" does not wait for a later exit
+                    self.friend_exit.clear_pass();
                     self.ik_editor.stop_editing();
                     self.want_scene_capture = true;
                     self.release_bridge();

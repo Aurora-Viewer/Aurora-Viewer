@@ -56,6 +56,12 @@ impl FriendExit {
         action != Action::Cancel && waiting > 0 && !self.pass
     }
 
+    /// An exit went ahead without asking `holds`: the pass it did not use
+    /// is dropped, so the next exit asks again.
+    pub fn clear_pass(&mut self) {
+        self.pass = false;
+    }
+
     pub fn hold(&mut self, held: Held) {
         self.held = Some(held);
     }
@@ -70,9 +76,10 @@ impl FriendExit {
     }
 
     /// The session ended under the dialog (a lost connection): the exit it
-    /// held is dropped, not taken, and the offers were already kept.
-    pub fn cancel(&mut self) {
-        self.held = None;
+    /// held is dropped, not taken, and the offers were already kept. The
+    /// exit is given back, so its restart can wait for a later quit.
+    pub fn cancel(&mut self) -> Option<Held> {
+        self.held.take()
     }
 
     /// The dialog answers "Answer now" at its next frame, as its button
@@ -194,9 +201,13 @@ mod tests {
         assert!(!f.holds(Action::Quit, 1));
         assert!(f.would_hold(Action::Quit, 1));
         assert!(f.holds(Action::Quit, 1));
+        // an exit that went ahead without `holds` drops the pass too
+        f.let_through();
+        f.clear_pass();
+        assert!(f.would_hold(Action::Logout, 1));
     }
 
-    /// A session ended under the dialog drops its held exit: nothing is
+    /// A session ended under the dialog gives its held exit back: nothing is
     /// shown any more, and nothing leaves.
     #[test]
     fn a_cancelled_dialog_drops_the_held_exit() {
@@ -204,8 +215,10 @@ mod tests {
         let mut f = FriendExit::default();
         f.hold(QUIT);
         assert!(f.open());
-        f.cancel();
+        // the exit comes back to its caller, its restart included
+        assert_eq!(f.cancel(), Some(QUIT));
         assert!(!f.open());
+        assert_eq!(f.cancel(), None);
         let (choice, _) = frame(&ctx, &mut f, &[], Vec::new());
         assert!(choice.is_none());
     }
