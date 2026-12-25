@@ -293,15 +293,6 @@ impl App {
         if !open && (self.capture_360.stage.is_some() || self.capture_360.wanted.is_some()) {
             self.capture_360_abandon(renderer, "the 360° format was left");
         }
-        // a limit of RLVa's that came since holds the live camera: the faces
-        // left would still be taken from the place the capture started at
-        if self.capture_360.shoulder
-            && matches!(self.capture_360.stage, Some(Stage::Faces { .. }))
-            && let Some(eye) = self.capture_360.plan.as_ref().map(|plan| plan.eye)
-            && self.camera.shoulder_eye_refused(&self.world.rlva, eye)
-        {
-            self.capture_360_fail(renderer, "RLVa no longer allows the view it started from");
-        }
         self.capture_360_take_answers(renderer);
         // (a photo's preview or part still on its way would be taken for a
         // face, and a panorama owed to a capture given up for this one's)
@@ -484,7 +475,19 @@ impl App {
         let Some(Stage::Faces { asked, .. }) = &self.capture_360.stage else {
             return;
         };
-        if !*asked || renderer.snapshot_request.is_some() {
+        let asked = *asked;
+        // a limit of RLVa's that came since holds the live camera, while the
+        // faces are still taken from the place the capture started at: each
+        // one is judged with the limits and the places of its own frame,
+        // which the camera has just read
+        if self.capture_360.shoulder
+            && let Some(eye) = self.capture_360.plan.as_ref().map(|plan| plan.eye)
+            && self.camera.shoulder_eye_refused(&self.world.rlva, eye)
+        {
+            self.capture_360_fail(renderer, "RLVa no longer allows the view it started from");
+            return;
+        }
+        if !asked || renderer.snapshot_request.is_some() {
             return;
         }
         let Some(plan) = self.capture_360.plan.clone() else {
