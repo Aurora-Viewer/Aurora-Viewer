@@ -202,13 +202,23 @@ impl DebugSettingsUi {
             let list = egui::Rect::from_min_size(room.min, Vec2::new(LIST_W.min(room.width() * 0.5), room.height()));
             let details = egui::Rect::from_min_max(egui::Pos2::new(list.right() + GAP, room.top()), room.max);
             let list_layout = egui::Layout::top_down_justified(egui::Align::LEFT);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(list).layout(list_layout), |ui| {
-                self.list(ui, p, &shown);
-            });
+            // before the list: a click on another setting ends the typing of
+            // this one, whose value is given before the selection moves
             let details_layout = egui::Layout::top_down(egui::Align::LEFT);
+            let mut edited = false;
             ui.scope_builder(egui::UiBuilder::new().max_rect(details).layout(details_layout), |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(details));
-                changed |= self.details(ui, p, settings, locks);
+                edited = self.details(ui, p, settings, locks);
+            });
+            changed |= edited;
+            // the values were read again: so are the rows
+            let shown = if edited {
+                self.shown(settings.debug_settings_changed_only)
+            } else {
+                shown
+            };
+            ui.scope_builder(egui::UiBuilder::new().max_rect(list).layout(list_layout), |ui| {
+                self.list(ui, p, &shown);
             });
         });
         changed |= self.warning(ctx, p, settings, open);
@@ -313,9 +323,14 @@ impl DebugSettingsUi {
         ui.add_space(8.0);
 
         let locked = locks.locked(&entry.key);
-        let edited = ui.add_enabled_ui(!locked, |ui| self.editor(ui, p, &entry)).inner;
+        // the field is the setting's own: what is typed for one never goes to
+        // the next one shown at the same place
+        let edited = ui
+            .push_id(&entry.key, |ui| ui.add_enabled_ui(!locked, |ui| self.editor(ui, p, &entry)).inner)
+            .inner;
         let mut changed = false;
-        if let Some(value) = edited {
+        // (a lock that comes while typing ends it: nothing is given)
+        if let Some(value) = edited.filter(|_| !locked) {
             changed |= self.apply(settings, &entry.key, value);
         }
         if locked {
@@ -445,10 +460,14 @@ impl DebugSettingsUi {
 }
 
 /// A number's field (Legacy spinner: 0.1 per step, 1 for a whole number); the
-/// new value when it moved.
+/// new value when it moved. A typed one is given in full, by Enter or by
+/// leaving the field: `registry::set` brings a value within its bounds, and
+/// the first digit of 2500 would already become a minimum of 1000.
 fn number(ui: &mut egui::Ui, value: &Value, whole: bool) -> Option<f64> {
     let mut n = value.as_f64().unwrap_or(0.0);
-    let field = egui::DragValue::new(&mut n).speed(if whole { 1.0 } else { 0.1 });
+    let field = egui::DragValue::new(&mut n)
+        .speed(if whole { 1.0 } else { 0.1 })
+        .update_while_editing(false);
     let field = if whole { field.fixed_decimals(0) } else { field.max_decimals(6) };
     ui.add(field).changed().then_some(n)
 }
@@ -621,6 +640,103 @@ mod tests {
                 saves += usize::from(frame(Vec::new(), &mut open, &mut s).0.save);
             }
             assert_eq!(saves, 1, "closed during the drag: {closed_during_the_drag}");
+        }
+    }
+
+    /// A number is typed in full before its bounds apply: with a minimum of
+    /// 1000, the "2" of 2500 stays in the field. Enter gives it, and so does
+    /// a click on another setting, which keeps its own value.
+    #[test]
+    fn a_number_is_typed_in_full_before_its_bounds_apply() {
+        for by_enter in [true, false] {
+            let ctx = egui::Context::default();
+            let p = crate::theme::Theme::default().palette();
+            let mut s = Settings {
+                debug_settings_warning_ignored: true,
+                ..Settings::default()
+            };
+            let mut st = DebugSettingsUi {
+                filter: "_limit".to_owned(),
+                selected: Some("mute_list_limit".to_owned()),
+                ..Default::default()
+            };
+            let before = s.mute_list_limit;
+            let mut frame = |events: Vec<egui::Event>, s: &mut Settings| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 1000.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut open = true;
+                let mut out = Out::default();
+                let mut output = ctx.run_ui(raw, |ui| out = st.show(ui.ctx(), &p, &mut open, s, Locks::default()));
+                output.textures_delta.clear();
+                let texts: Vec<(String, egui::Pos2)> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|c| match &c.shape {
+                        egui::Shape::Text(t) => {
+                            let center = egui::Rect::from_min_size(t.pos, t.galley.size()).center();
+                            Some((t.galley.text().trim().to_owned(), center))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                (out, texts, st.selected.clone())
+            };
+            let at = |texts: &[(String, egui::Pos2)], text: &str| texts.iter().find(|(t, _)| t == text).map(|(_, pos)| *pos);
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut texts = Vec::new();
+            for _ in 0..4 {
+                texts = frame(Vec::new(), &mut s).1;
+            }
+            let field = at(&texts, &before.to_string()).expect("the value's field");
+            let other = at(&texts, "background_fps_limit").expect("another setting's row");
+            let other_before = s.background_fps_limit;
+            frame(vec![egui::Event::PointerMoved(field)], &mut s);
+            frame(vec![button(field, true)], &mut s);
+            frame(vec![button(field, false)], &mut s);
+            frame(Vec::new(), &mut s);
+            let mut typed = String::new();
+            for digit in ["2", "5", "0", "0"] {
+                typed.push_str(digit);
+                frame(vec![egui::Event::Text(digit.to_owned())], &mut s);
+                let (out, texts, _) = frame(Vec::new(), &mut s);
+                assert!(at(&texts, &typed).is_some(), "{typed} stays in the field");
+                assert!(!out.changed && s.mute_list_limit == before, "given at {typed}");
+            }
+            let mut saves = 0;
+            let ends = if by_enter {
+                vec![vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]]
+            } else {
+                vec![
+                    vec![egui::Event::PointerMoved(other)],
+                    vec![button(other, true)],
+                    vec![button(other, false)],
+                ]
+            };
+            let mut selected = None;
+            for events in ends.into_iter().chain([Vec::new(), Vec::new(), Vec::new()]) {
+                let (out, _, now) = frame(events, &mut s);
+                saves += usize::from(out.save);
+                selected = now;
+            }
+            assert_eq!(s.mute_list_limit, 2500, "by Enter: {by_enter}");
+            assert_eq!(saves, 1, "by Enter: {by_enter}");
+            assert_eq!(s.background_fps_limit, other_before);
+            let expected = if by_enter { "mute_list_limit" } else { "background_fps_limit" };
+            assert_eq!(selected.as_deref(), Some(expected));
         }
     }
 
