@@ -3970,7 +3970,6 @@ demo-aurora-viewer-developer = Aurora Viewer 開發者。
 common-water = 水
 world-inventory-preview-water-haze-density-refraction-wave-scale-normal-texture = { "水\u000A\u000A霧密度：" }{ $value0 }{ "\u000A折射：" }{ $value1 }{ "\u000A波浪尺度：" }{ $value2 }{ "\u000A法線貼圖：" }{ $value3 }
 demo-env-turquoise-water = 青綠海水
-ui-notifications-clear-notifications-that-are-not-awaiting-a-response = 清除無需回覆的通知
 common-clear = 清除
 ui-places-clear-teleport-history = 清除瞬間傳送歷史
 ui-places-history-time-zone = 時區
