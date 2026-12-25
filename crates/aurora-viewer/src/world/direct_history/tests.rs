@@ -1259,6 +1259,18 @@ fn a_kept_online_friendship_offer_pairs_with_a_row_recorded_after_it() {
     let live = lines(&w);
     assert_eq!(live.len(), 2, "{live:?}");
     assert!(matches!(live[1], (_, Origin::Live, ChatKind::Invite(_))), "{live:?}");
+    // kept again for the login after, on its capture's time: the one the
+    // login clock refines (a provisional receipt moved by its first reading)
+    let capture = w
+        .chat_service
+        .views
+        .get_mut(&JANE)
+        .and_then(|v| v.captures.iter_mut().rev().find(|c| c.offer.is_some()))
+        .expect("offer capture");
+    capture.timing.timestamp = received + 7;
+    let kept = w.kept_friend_offers();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].received, received + 7);
     clean(&w, &root);
 }
 

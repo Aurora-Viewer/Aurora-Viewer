@@ -1223,6 +1223,20 @@ impl World {
         self.direct_offer_received_at(im, card, (received != 0).then_some(received));
     }
 
+    /// The time the service copy of the offer card `card` in `from`'s
+    /// conversation pairs on: an online offer's receipt time once the
+    /// login clock refined it ([`CaptureTiming::refine_receipt`]), for a
+    /// friendship offer kept for the next login. None without a capture
+    /// (chat service off, conversation closed).
+    pub(super) fn offer_capture_time(&self, from: Uuid, card: ChatKind) -> Option<u32> {
+        let view = self.chat_service.views.get(&from)?;
+        view.captures
+            .iter()
+            .rev()
+            .find(|c| c.offer.as_ref().and_then(|o| o.card) == Some(card))
+            .map(|c| c.timing.timestamp)
+    }
+
     fn direct_offer_received_at(&mut self, im: &aurora_net::InstantMessage, card: ChatKind, received: Option<u32>) {
         let from = im.from_agent_id;
         if !self.is_direct(&from) {

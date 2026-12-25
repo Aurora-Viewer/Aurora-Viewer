@@ -449,7 +449,12 @@ impl World {
                 tx: *tx,
                 sent: stamp.sent,
                 raw: stamp.raw.clone(),
-                received: stamp.received,
+                // received online: the receipt time its service copy pairs
+                // on, as the login clock refined it since
+                received: match stamp.received {
+                    0 => 0,
+                    r => self.offer_capture_time(v.from, ChatKind::Invite(v.id)).unwrap_or(r),
+                },
             }),
             _ => None,
         });
