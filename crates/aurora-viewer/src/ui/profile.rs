@@ -16,7 +16,8 @@
 //     originally LGPL 2.1 only
 //     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
 //     PanteraPolnocy (FS:PP, contact sets in profiles)
-//   newview/skins/default/xui/en/panel_profile_pick.xml
+//   newview/skins/default/xui/en/panel_profile_pick.xml,
+//   newview/skins/default/xui/en/panel_profile_classified.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //   newview/rlvactions.cpp, newview/rlvactions.h
@@ -1172,7 +1173,7 @@ struct TabCtx<'a> {
 /// "Save changes?" shown when closing with edits. A classified not published
 /// yet cannot be saved here: it is said first that it will be lost
 /// (ProfileUnpublishedClassified), then the other edits are asked about,
-/// where the Legacy Viewer closes over them.
+/// where Firestorm closes over them.
 fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec<ProfileAction>) {
     egui::Frame::new()
         .fill(p.warn.gamma_multiply(0.18))

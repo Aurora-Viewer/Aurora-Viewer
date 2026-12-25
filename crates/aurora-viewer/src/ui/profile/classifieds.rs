@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Firestorm sources (indra/):
 //   [Firestorm] newview/llpanelprofileclassifieds.cpp,
 //   newview/llpanelprofileclassifieds.h, newview/llfloaterprofile.cpp
 //     Copyright (C) 2022, Linden Research, Inc.
@@ -24,7 +24,7 @@
 //! form and the price window of the classic style. The Aurora style draws its
 //! own form in `aurora::tabs`.
 //!
-//! The Legacy Viewer keeps one edit panel per classified; a window here keeps
+//! Firestorm keeps one edit panel per classified; a window here keeps
 //! one edit, so another classified is edited once this one is saved,
 //! published or dropped. Its listing fee of OpenSim grids is not read.
 
@@ -399,7 +399,7 @@ fn fields(
     };
     ui.add(egui::Label::new(RichText::new(world.rlva_filter_text(&place)).size(12.0).color(p.muted)).wrap());
     // greyed under @showloc like the button of a pick, stricter than the
-    // Legacy Viewer, whose classifieds have no test here: it would write
+    // reference viewers, whose classifieds have no test here: they would write
     // where we are in the form
     if ui
         .add_enabled(

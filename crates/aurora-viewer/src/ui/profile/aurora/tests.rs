@@ -1228,7 +1228,7 @@ fn a_classic_classified_is_published_once_its_price_is_confirmed() {
     assert!(classified_click(&mut f, new).is_empty());
     let w = &mut f.profiles.windows[0];
     let (e, _) = w.classified_edit.as_mut().expect("the new classified's form");
-    assert!(e.id.is_nil() && e.mature, "Moderate content first, like the Legacy Viewer");
+    assert!(e.id.is_nil() && e.mature, "Moderate content first, like Firestorm");
     e.name = "Open studio".into();
     let out = classified_frame(&mut f);
     assert!(text_at(&out, "Workshop").is_some() && text_at(&out, "Open studio").is_some());
