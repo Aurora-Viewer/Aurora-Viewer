@@ -605,6 +605,15 @@ pub(super) struct Snapshots {
 }
 
 impl Snapshots {
+    /// The session ends: a photo on its way to the inventory or the profile
+    /// has no answer to wait for, and one still encoding is not sent, nor
+    /// paid for, by the next account.
+    pub(super) fn end_upload(&mut self) {
+        self.upload = None;
+        self.confirm = None;
+        self.short = None;
+    }
+
     /// A photo is being drawn (the crash report's effects list).
     pub(super) fn drawing(&self) -> bool {
         self.job.is_some()
@@ -4649,6 +4658,20 @@ fn raise_dialog(_title: &str) -> bool {
 mod tests {
     use super::*;
     use crate::settings::PhotoWindowStyle;
+
+    /// A photo sent as the session ends has no answer: the next session's
+    /// photos do not wait for it.
+    #[test]
+    fn an_upload_ends_with_its_session() {
+        let mut s = Snapshots {
+            upload: Some(Upload::Sent(Uuid::from_u128(1))),
+            confirm: Some(10),
+            short: Some(10),
+            ..Default::default()
+        };
+        s.end_upload();
+        assert!(s.upload.is_none() && s.confirm.is_none() && s.short.is_none());
+    }
 
     #[test]
     fn a_photo_is_told_with_what_draws_it_not_the_view() {

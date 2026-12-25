@@ -72,6 +72,9 @@ pub struct State {
     actions: Option<actions::AgentActions>,
     /// The avatar runs because of the stick (sent as SetAlwaysRun).
     pub running: bool,
+    /// "Hold to talk", and the controller's Toggle speak keeps the
+    /// microphone open until its next press (mUserPTTState).
+    pub speaking: bool,
     mouse_bits: u32,
     last_cursor: Option<Instant>,
     cursor_rest: (f32, f32),
@@ -84,6 +87,15 @@ pub struct State {
     /// AURORA_DEMO_GAME_CONTROL has started: its synthetic gamepad reads as
     /// focused, like the joystick demo's.
     demo_started: bool,
+}
+
+impl State {
+    /// A logout: the next session starts with the microphone closed and the
+    /// avatar walking.
+    pub fn session_ended(&mut self) {
+        self.speaking = false;
+        self.running = false;
+    }
 }
 
 /// updateFlycamCursorVisibility: the cursor hides while the flycam flies.
@@ -160,8 +172,21 @@ impl App {
         let s = &self.settings.game_control;
         let gc = &mut self.game_control;
         let drives = !self.settings.gamepad.enabled && gc.engine.enabled() && in_world && mode != Mode::None && s.mode_enabled(mode);
+        // the microphone it opened is not left on once no controller can close
+        // it, and the button or key held to talk closes it as it is let go of
+        // (LLVoiceClient::inputUserControlState)
+        let held = self.mic_button_held
+            || self
+                .settings
+                .keybinds
+                .held(crate::keybinds::Action::PushToTalk, &self.down, self.mods());
+        let gc = &mut self.game_control;
+        gc.speaking &= !held && in_world && self.settings.audio.mic_hold && !self.settings.gamepad.enabled && gc.engine.enabled();
         if !drives {
-            gc.mouse_bits = 0;
+            // unplugged, or its battery gone, with a button held: the window
+            // and the simulator still have to hear of the release
+            self.game_control_clicks(0);
+            self.game_control_set_run(false);
             return;
         }
         let a = actions::agent_actions(&gc.engine, &mut gc.run);
@@ -321,7 +346,7 @@ impl App {
         if misc & actions::TOGGLE_SPEAK != 0 {
             // LLVoiceClient::toggleUserPTTState
             if self.settings.audio.mic_hold {
-                self.mic_button_held = !self.mic_button_held;
+                self.game_control.speaking = !self.game_control.speaking;
             } else {
                 self.toggle_mic();
             }
@@ -506,7 +531,10 @@ impl App {
         if !a.analog_movement {
             return;
         }
-        let running = a.running && !self.world.rlva.has("temprun");
+        self.game_control_set_run(a.running && !self.world.rlva.has("temprun"));
+    }
+
+    fn game_control_set_run(&mut self, running: bool) {
         if running != self.game_control.running {
             self.game_control.running = running;
             if !self.always_run && self.temp_run.is_none() && !self.joystick.running {

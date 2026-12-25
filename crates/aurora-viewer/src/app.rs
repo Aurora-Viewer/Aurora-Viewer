@@ -4422,6 +4422,8 @@ impl App {
         self.record_inventory_logout();
         // the session's photo reel and its copies
         self.photo_reel_end();
+        self.snapshots.end_upload();
+        self.game_control.session_ended();
         // the photo mode's kept framing belongs to this session (#5098):
         // a relog used to open on that shot, or on the avatar once the
         // shot no longer matched the new region
@@ -6589,7 +6591,7 @@ impl App {
         if self.minimized_mute.active || self.speak_denied().is_some() {
             false
         } else if self.settings.audio.mic_hold {
-            self.mic_button_held || self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods())
+            self.mic_button_held || self.game_control.speaking || self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods())
         } else {
             self.mic_on
         }
