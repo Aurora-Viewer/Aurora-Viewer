@@ -873,7 +873,7 @@ the sit and `cao sit on` keeps the standard sit, like Firestorm. A
 worn OpenCollar collar, or a LockMeister device on channel -8888, can pause or
 resume the AO and its standing poses through the Aurora bridge, as in Firestorm;
 Preferences › Aurora › Behavior chooses each protocol, both on by default. The
-account's own AO switch is never changed. The demo
+account's own AO switch is never changed. Only an object owned by your avatar, or your avatar itself, can control the AO through these protocols; this is stricter than Firestorm, which does not check the sender's owner. The demo
 scenario is described in
 [the test options](docs/TESTING.md#avatars-and-animations).
 

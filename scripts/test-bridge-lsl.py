@@ -23,6 +23,10 @@ ROOT = lummao.Key("1a2b3c4d-0000-0000-0000-000000000002")
 OTHER = lummao.Key("00000000-0000-0000-0000-000000000003")
 NULL = lummao.Key("00000000-0000-0000-0000-000000000000")
 SEAT = lummao.Key("00000000-0000-0000-0000-000000000004")
+OWNED_DEVICE = lummao.Key("00000000-0000-0000-0000-000000000005")
+OWNED_COLLAR = lummao.Key("00000000-0000-0000-0000-000000000006")
+OWNED_OTHER = lummao.Key("00000000-0000-0000-0000-000000000007")
+FOREIGN_DEVICE = lummao.Key("00000000-0000-0000-0000-000000000008")
 
 
 def private_channel(key):
@@ -108,7 +112,7 @@ class Simulator:
             "llGetVel": lambda: self.velocity,
             "llGetAgentInfo": lambda *args: self.agent_info,
             "llGetAgentSize": lambda *args: lummao.Vector((0.0, 0.0, 0.0)),
-            "llGetOwnerKey": lambda *args: OTHER,
+            "llGetOwnerKey": self.owner_key,
             "llGetObjectDetails": self.object_details,
             "llGetAgentList": lambda *args: [OWNER, OTHER],
             "llGetFreeMemory": lambda: 32768,
@@ -135,6 +139,20 @@ class Simulator:
     def region_say(self, *args):
         self.regionwide.append(args)
         self.broadcasts.append(args)
+
+    @staticmethod
+    def owner_key(target):
+        owners = {
+            str(OWNER): OWNER,
+            str(OTHER): OTHER,
+            str(ROOT): OWNER,
+            str(SEAT): OTHER,
+            str(OWNED_DEVICE): OWNER,
+            str(OWNED_COLLAR): OWNER,
+            str(OWNED_OTHER): OWNER,
+            str(FOREIGN_DEVICE): OTHER,
+        }
+        return owners.get(str(target), target)
 
     @staticmethod
     def object_details(target, details):
@@ -272,7 +290,7 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sim.messages, [])
                 await sim.probe()
                 self.assertEqual(len(sim.messages), 1)
-                self.assertIn("1.47|", sim.messages[0])
+                self.assertIn("1.48|", sim.messages[0])
                 await sim.probe()
                 self.assertEqual(len(sim.messages), 1, "duplicate probes must be throttled")
 
@@ -624,18 +642,29 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
         await sim.probe()
         await sim.event("link_message", 0, 0, "ao|1|0", NULL)
         oc = opencollar_channel(OWNER)
-        await sim.event("listen", oc, "Collar", OTHER, "OpenCollar=Yes")
+        count = len(sim.messages)
+        await sim.event("listen", oc, "Foreign", FOREIGN_DEVICE, "OpenCollar=Yes")
+        await sim.event("listen", oc, "Foreign", FOREIGN_DEVICE, "ZHAO_AOOFF")
+        self.assertEqual(len(sim.messages), count, "a foreign object cannot pair or control")
+        await sim.event("listen", oc, "Collar", OWNED_COLLAR, "OpenCollar=Yes")
         for message, expected in (
             ("ZHAO_AOOFF", "off"),
             ("ZHAO_AOON", "on"),
             ("ZHAO_STANDOFF", "standoff"),
             ("ZHAO_STANDON", "standon"),
         ):
-            await sim.event("listen", oc, "Collar", OTHER, message)
+            await sim.event("listen", oc, "Collar", OWNED_COLLAR, message)
             self.assertEqual(sim.messages[-1], f"<auroraAO>{expected}</auroraAO>")
         count = len(sim.messages)
-        await sim.event("listen", oc, "Other", SEAT, "ZHAO_AOOFF")
+        await sim.event("listen", oc, "Other", OWNED_OTHER, "ZHAO_AOOFF")
         self.assertEqual(len(sim.messages), count, "only the paired collar")
+        await sim.event("listen", oc, "Foreign", FOREIGN_DEVICE, "ZHAO_AOOFF")
+        self.assertEqual(len(sim.messages), count, "and only the owner's objects")
+        await sim.event("listen", oc, "Owner", OWNER, "ZHAO_STANDOFF")
+        self.assertEqual(sim.messages[-1], "<auroraAO>standoff</auroraAO>")
+        await sim.event("listen", oc, "Foreign", FOREIGN_DEVICE, "OpenCollar=No")
+        await sim.event("listen", oc, "Collar", OWNED_COLLAR, "ZHAO_AOOFF")
+        self.assertEqual(sim.messages[-1], "<auroraAO>off</auroraAO>", "a foreign object cannot unpair")
 
     async def test_lockmeister_boots_only_for_the_owner_and_not_the_paired_collar(self):
         sim = Simulator("query.lsl")
@@ -649,18 +678,22 @@ class BridgeScripts(unittest.IsolatedAsyncioTestCase):
             # <auroraAOEvent> is the hidden diagnostic, not the state.
             return [message for message in sim.messages if message.startswith("<auroraAO>")]
 
-        await sim.event("listen", -8888, "Device", OTHER, f"{owner}bootoff")
+        await sim.event("listen", -8888, "Device", OWNED_DEVICE, f"{owner}bootoff")
         self.assertEqual(states()[-1], "<auroraAO>off</auroraAO>")
-        await sim.event("listen", -8888, "Device", OTHER, f"{owner}booton")
+        await sim.event("listen", -8888, "Device", OWNED_DEVICE, f"{owner}booton")
         self.assertEqual(states()[-1], "<auroraAO>on</auroraAO>")
+        await sim.event("listen", -8888, "Owner", OWNER, f"{owner}bootoff")
+        self.assertEqual(states()[-1], "<auroraAO>off</auroraAO>", "the owner avatar may send directly")
         count = len(states())
-        await sim.event("listen", -8888, "Device", OTHER, f"{str(OTHER)}bootoff")
+        await sim.event("listen", -8888, "Foreign", FOREIGN_DEVICE, f"{owner}bootoff")
+        self.assertEqual(len(states()), count, "foreign objects are ignored even with the owner UUID")
+        await sim.event("listen", -8888, "Device", OWNED_DEVICE, f"{str(OTHER)}bootoff")
         self.assertEqual(len(states()), count, "another owner's message is ignored")
         oc = opencollar_channel(OWNER)
         await sim.event("link_message", 0, 0, "ao|1|1", NULL)
-        await sim.event("listen", oc, "Collar", SEAT, "OpenCollar=Yes")
+        await sim.event("listen", oc, "Collar", OWNED_COLLAR, "OpenCollar=Yes")
         count = len(states())
-        await sim.event("listen", -8888, "Collar", OTHER, f"{owner}bootoff")
+        await sim.event("listen", -8888, "Collar", OWNED_COLLAR, f"{owner}bootoff")
         self.assertEqual(len(states()), count, "the paired collar's root is excluded")
 
     async def test_revoking_pairing_suppresses_the_final_motor_report(self):

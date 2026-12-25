@@ -1,10 +1,10 @@
-// Aurora LSL Bridge query and posing-consent services v1.47: Firestorm's getZOffsets
+// Aurora LSL Bridge query and posing-consent services v1.48: Firestorm's getZOffsets
 // and getScriptInfo equivalents (fsradar.cpp, fs_resources/EBEDD1D2-*.lsltxt,
 // originally LGPL 2.1). A separate script beside the movement controller:
 // Mono gives each script its own 64 KB, and a query can never halt Movelock.
 // It has its own HTTP-in URL and token, and never touches physics.
 string FOLDER = "__FOLDER__";
-string VERSION = "1.47";
+string VERSION = "1.48";
 string gURL;
 key gToken;
 key gURLRequest;
@@ -71,7 +71,9 @@ aoListenOC(key collarid, integer enabled) {
     llListenRemove(gAoListenerOC);
     gAoListenerOC = 0;
     if (enabled) {
-        gAoListenerOC = llListen(gAoChannelOC, "", collarid, "");
+        // Keep the channel open to the owner as well as the paired collar.
+        // The sender itself is filtered in aoControl.
+        gAoListenerOC = llListen(gAoChannelOC, "", NULL_KEY, "");
         gAoCollarKey = collarid;
     } else {
         gAoCollarKey = NULL_KEY;
@@ -96,7 +98,11 @@ integrationCheckLM() {
     if (gAoEnabledLM) gAoListenerLM = llListen(AO_CHANNEL_LM, "", NULL_KEY, "");
 }
 aoControl(integer channel, key sender, string message) {
-    if (channel == gAoChannelOC && (gAoCollarKey == NULL_KEY || sender == gAoCollarKey)) {
+    if (channel != gAoChannelOC && channel != AO_CHANNEL_LM) return;
+    // Stricter than Firestorm: only an object owned by the wearer, or the
+    // wearer's own avatar, may control the AO through these hidden channels.
+    if (llGetOwnerKey(sender) != gOwner) return;
+    if (channel == gAoChannelOC && (gAoCollarKey == NULL_KEY || sender == gAoCollarKey || sender == gOwner)) {
         integer zhaoPos = llSubStringIndex(message, "ZHAO_");
         if (zhaoPos >= 0) {
             // Private diagnostic for the viewer's log, hidden from chat.
@@ -117,7 +123,8 @@ aoControl(integer channel, key sender, string message) {
         string command = llList2String(llParseStringKeepNulls(llGetSubString(message, 36, -1), ["|"], []), 0);
         // Private diagnostic for the viewer's log, hidden from chat.
         llOwnerSay("<auroraAOEvent>lm " + llGetSubString(command, 0, 15) + "</auroraAOEvent>");
-        if (llList2Key(llGetObjectDetails(sender, [OBJECT_ROOT]), 0) != gAoCollarKey) {
+        key root = llList2Key(llGetObjectDetails(sender, [OBJECT_ROOT]), 0);
+        if (gAoCollarKey == NULL_KEY || root != gAoCollarKey) {
             if (command == "booton") aoState("on");
             else if (command == "bootoff") aoState("off");
         }

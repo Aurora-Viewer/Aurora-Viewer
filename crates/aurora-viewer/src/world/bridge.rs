@@ -58,7 +58,7 @@ pub const NAME: &str = "#Aurora Bridge v1.0";
 pub(crate) const POINT: u8 = 31;
 // Stable inventory/script names let upgrades replace the existing controller
 // instead of wearing two bridges with competing physics.
-const VERSION: &str = "1.47";
+const VERSION: &str = "1.48";
 /// The controller's and query script's owner-say tags, never shown in chat.
 /// `<auroraPortal>` is a 1.42 query script's, kept hidden until it is
 /// replaced: portals are this viewer's own and no longer relayed.
@@ -457,7 +457,7 @@ impl Bridge {
     /// Whether `source` is the exact worn root whose private replies the
     /// bridge accepts (the only one whose `<auroraAO>` state is applied).
     pub fn owns_scripted_ao(&self, source: Uuid) -> bool {
-        !self.object.is_nil() && source == self.object
+        !self.disabled && !self.object.is_nil() && source == self.object
     }
     /// Whether the bridge makes `#Aurora` when it is missing: it runs for
     /// this account, on, worn, still looking for its folder, and the grid

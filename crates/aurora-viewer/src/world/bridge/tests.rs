@@ -2714,6 +2714,17 @@ fn a_capture_is_requested_from_the_viewer_s_own_seating() {
 }
 
 #[test]
+fn a_disabled_bridge_does_not_own_scripted_ao_states() {
+    let mut sim = Simulator::new();
+    sim.ready();
+    let root = sim.bridge.object;
+    assert!(sim.bridge.owns_scripted_ao(root));
+    assert!(!sim.bridge.owns_scripted_ao(Uuid::new_v4()));
+    sim.bridge.set_enabled(false, sim.now);
+    assert!(!sim.bridge.owns_scripted_ao(root));
+}
+
+#[test]
 fn scripted_ao_states_map_to_pause_and_standing_poses() {
     assert_eq!(scripted_ao_tag("<auroraAO>off</auroraAO>"), Some(ScriptedAo::Off));
     assert_eq!(scripted_ao_tag("<auroraAO>on</auroraAO>"), Some(ScriptedAo::On));
