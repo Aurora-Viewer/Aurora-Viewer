@@ -1,14 +1,19 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llmath/m3math.cpp, llui/llbutton.cpp, llui/lllineeditor.cpp,
-//   llui/llsliderctrl.cpp
+// Firestorm sources (indra/):
+//   [Firestorm] llmath/m3math.cpp, llui/llbutton.cpp, llui/lllineeditor.cpp,
+//   llui/llspinctrl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
+//   [Firestorm] newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
 //   newview/fsjointpose.cpp, newview/fsjointpose.h,
 //   newview/fsposeranimator.cpp, newview/fsposeranimator.h
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/floater_fs_poser.xml,
+//   newview/app_settings/poses/hand_presets/*.xml (Flat, Okay, Pointing,
+//   Relaxed, Tight_Grip)
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
