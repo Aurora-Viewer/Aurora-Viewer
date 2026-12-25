@@ -13,7 +13,8 @@
 //!
 //! A 360° snapshot does not take it: like the other looks that depend on a
 //! pixel's place, it would leave seams between the faces
-//! (`LookOp::is_pointwise`).
+//! (`LookOp::is_pointwise`). Nor does a VR headset: its two eyes would
+//! tremble apart (`PhotoLook::without_retro`).
 
 use crate::snapshot::looks::Placement;
 use aurora_render::looks::{LookLayer, LookOp, PhotoLook};
@@ -94,7 +95,14 @@ impl Settings {
 fn forced() -> Option<&'static Settings> {
     static FORCED: OnceLock<Option<Settings>> = OnceLock::new();
     FORCED
-        .get_or_init(|| std::env::var("AURORA_RETRO").ok().and_then(|v| parse_forced(&v)))
+        .get_or_init(|| {
+            let v = std::env::var("AURORA_RETRO").ok()?;
+            let asked = parse_forced(&v);
+            if asked.is_none() {
+                log::warn!("AURORA_RETRO={v}: not read, the setting is used");
+            }
+            asked
+        })
         .as_ref()
 }
 

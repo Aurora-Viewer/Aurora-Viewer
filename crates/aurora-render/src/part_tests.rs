@@ -27,11 +27,14 @@ const FLAG_DOUBLE_SIDED:u32={sided}u;
 {record}
 struct SkinBind {{joint:vec4<u32>}};
 const skin_binds=array<SkinBind,2>(SkinBind(vec4<u32>(0u)),SkinBind(vec4<u32>(1u,0u,0u,0u)));
-struct Frame {{eye:vec4<f32>,part_joints:array<vec4<u32>,2>,part_classes:array<vec4<u32>,8>}};
+struct Frame {{eye:vec4<f32>,part_joints:array<vec4<u32>,2>,part_classes:array<vec4<u32>,8>,retro:array<vec4<f32>,2>}};
 // Joint 0 belongs to Body (1), joint 1 to the left hand (3).
 const frame=Frame(vec4<f32>(0.0),array<vec4<u32>,2>(vec4<u32>(2u,0u,0u,0u),vec4<u32>(0u)),
     array<vec4<u32>,8>(vec4<u32>(49u,0u,0u,0u),vec4<u32>(0u),vec4<u32>(0u),vec4<u32>(0u),
-        vec4<u32>(0u),vec4<u32>(0u),vec4<u32>(0u),vec4<u32>(0u)));
+        vec4<u32>(0u),vec4<u32>(0u),vec4<u32>(0u),vec4<u32>(0u)),
+    array<vec4<f32>,2>(vec4<f32>(0.0),vec4<f32>(0.0)));
+const RETRO_PATH:bool=true;
+fn frame_retro_warps()->bool {{return frame.retro[1].x>0.0;}}
 @group(0) @binding(0) var<storage,read> records:array<DrawRecord>;
 struct VsIn {{pos:vec3<f32>,weights:vec4<f32>,joints:vec4<u32>,instance:u32}};
 fn eye_model(r:DrawRecord,v:VsIn)->mat4x4<f32> {{return r.model;}}
@@ -68,6 +71,9 @@ fn input(vertex:u32,instance:u32)->VsIn {{
             .expect("production blend threshold"),
     );
     for name in [
+        "retro_warp",
+        "unwarped_part",
+        "unwarped_part_pick",
         "poser_part_texel_shown",
         "in_poser_part",
         "vs_part_mask",

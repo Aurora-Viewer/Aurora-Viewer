@@ -404,6 +404,10 @@ impl LookLayer {
     pub fn is_pointwise(&self) -> bool {
         self.ops.iter().all(LookOp::is_pointwise)
     }
+
+    fn has_retro(&self) -> bool {
+        self.ops.iter().any(|op| matches!(op, LookOp::Retro { .. }))
+    }
 }
 
 /// The looks of the frame (`FrameParams::look`).
@@ -461,6 +465,26 @@ impl Shapes {
 }
 
 impl PhotoLook {
+    /// The look without the retro style (None: nothing is left). The
+    /// headset's eyes are drawn so: each has a size and a grid of its own,
+    /// and corners that jump differently in the two are unpleasant.
+    pub(crate) fn without_retro(mut self) -> Option<PhotoLook> {
+        self.layers.retain(|l| !l.has_retro());
+        (!self.layers.is_empty()).then_some(self)
+    }
+
+    /// The look on a whole picture of `size`, another than the frame's it
+    /// was placed on (the second camera's): the retro style's pixels are a
+    /// share of the picture's height, and cover all of it. A look without
+    /// the style stays as it is.
+    pub(crate) fn retro_placed_on(mut self, size: [u32; 2]) -> PhotoLook {
+        if self.layers.iter().any(LookLayer::has_retro) {
+            self.image = [0.0, 0.0, size[0] as f32, size[1] as f32];
+            self.scale = 1.0;
+        }
+        self
+    }
+
     /// The retro style's shapes on a frame of `size` (pixels), when one of
     /// the layers asks for them.
     pub(crate) fn shapes(&self, size: (u32, u32)) -> Option<Shapes> {

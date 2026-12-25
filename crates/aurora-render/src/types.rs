@@ -4194,6 +4194,10 @@ mod tests {
                 "let in = unwarped_mask(drawn);"
             } else if signature.contains(": PickOut") {
                 "let in = unwarped_pick(drawn);"
+            } else if signature.contains(": PoserPartOut") {
+                "let in = unwarped_part(drawn);"
+            } else if signature.contains(": PoserPickOut") {
+                "let in = unwarped_part_pick(drawn);"
             } else {
                 continue;
             };
@@ -4201,6 +4205,16 @@ mod tests {
             stages += 1;
         }
         assert!(stages > 30, "{stages}");
+        // and vs_main bends each of the coordinates `unwarped` straightens
+        let body = |name: &str| {
+            let code = &object[object.find(name).expect("the function")..];
+            &code[..code.find("\n}").expect("its end")]
+        };
+        let (bent, straight) = (body("fn vs_main("), body("fn unwarped("));
+        for uv in ["uv", "uv_n", "uv_s", "uv_e", "uv_t"] {
+            assert!(bent.contains(&format!("out.{uv} *= warp;")), "{uv}");
+            assert!(straight.contains(&format!("out.{uv} = in.{uv} * k;")), "{uv}");
+        }
     }
 
     #[test]

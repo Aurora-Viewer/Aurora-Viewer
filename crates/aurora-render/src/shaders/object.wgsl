@@ -5349,7 +5349,17 @@ struct PoserPartOut {
     @location(1) part: f32,
     @location(2) uv: vec2<f32>,
     @location(3) @interpolate(flat) record: u32,
+    // the retro style's texture factor (`retro_warp`)
+    @location(4) warp: f32,
 };
+
+// `unwarped`, for the poser's part: the mask cuts the texels drawn.
+fn unwarped_part(in: PoserPartOut) -> PoserPartOut {
+    if (!frame_retro_warps()) { return in; }
+    var out = in;
+    out.uv = in.uv / in.warp;
+    return out;
+}
 
 // The diffuse coordinates as vs_main gives them, texture animation included,
 // for the part's alpha test.
@@ -5396,7 +5406,8 @@ fn vs_part_mask(in: VsIn) -> PoserPartOut {
     var out: PoserPartOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
-    out.uv = poser_part_uv(rec, in);
+    out.warp = retro_warp(out.clip.w);
+    out.uv = poser_part_uv(rec, in) * out.warp;
     out.record = in.instance;
     out.part = 0.0;
     if ((rec.flags.x & FLAG_SKINNED) != 0u) {
@@ -5413,7 +5424,8 @@ fn vs_part_mask(in: VsIn) -> PoserPartOut {
 }
 
 @fragment
-fn fs_part_mask(in: PoserPartOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_part_mask(drawn: PoserPartOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped_part(drawn);
     portal_clip(records[in.record], in.world_pos);
     if (!poser_part_texel_shown(records[in.record], in.uv, front)) { discard; }
     // the part's share, eased so the tint fades where the weights pass to
@@ -5426,14 +5438,16 @@ fn fs_part_mask(in: PoserPartOut, @builtin(front_facing) front: bool) -> @locati
 // sides of a double-sided one) as a depth of its own, and the
 // body's visible pixels as a mask.
 @fragment
-fn fs_fit_garment(in: PoserPartOut, @builtin(front_facing) front: bool) {
+fn fs_fit_garment(drawn: PoserPartOut, @builtin(front_facing) front: bool) {
+    let in = unwarped_part(drawn);
     portal_clip(records[in.record], in.world_pos);
     // (a double-sided garment keeps both sides: its normals may face in)
     if (!poser_part_texel_shown(records[in.record], in.uv, front)) { discard; }
 }
 
 @fragment
-fn fs_fit_body(in: PoserPartOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_fit_body(drawn: PoserPartOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let in = unwarped_part(drawn);
     portal_clip(records[in.record], in.world_pos);
     if (!poser_part_texel_shown(records[in.record], in.uv, front)) { discard; }
     return vec4<f32>(1.0, 0.0, 0.0, 1.0);
@@ -5449,7 +5463,17 @@ struct PoserPickOut {
     @location(2) uv: vec2<f32>,
     @location(3) @interpolate(flat) record: u32,
     @location(4) parts_hi: vec4<f32>,
+    // the retro style's texture factor (`retro_warp`)
+    @location(5) warp: f32,
 };
+
+// `unwarped`, for the part under the cursor.
+fn unwarped_part_pick(in: PoserPickOut) -> PoserPickOut {
+    if (!frame_retro_warps()) { return in; }
+    var out = in;
+    out.uv = in.uv / in.warp;
+    return out;
+}
 
 fn poser_pick_class(joint: u32) -> u32 {
     if (joint >= 256u) { return 0u; }
@@ -5464,7 +5488,8 @@ fn vs_part_pick(in: VsIn) -> PoserPickOut {
     var out: PoserPickOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
-    out.uv = poser_part_uv(rec, in);
+    out.warp = retro_warp(out.clip.w);
+    out.uv = poser_part_uv(rec, in) * out.warp;
     out.record = in.instance;
     out.parts_lo = vec4<f32>(0.0);
     out.parts_hi = vec4<f32>(0.0);
@@ -5488,7 +5513,8 @@ fn vs_part_pick(in: VsIn) -> PoserPickOut {
 }
 
 @fragment
-fn fs_part_pick(in: PoserPickOut, @builtin(front_facing) front: bool) -> @location(0) vec4<u32> {
+fn fs_part_pick(drawn: PoserPickOut, @builtin(front_facing) front: bool) -> @location(0) vec4<u32> {
+    let in = unwarped_part_pick(drawn);
     portal_clip(records[in.record], in.world_pos);
     if (!poser_part_texel_shown(records[in.record], in.uv, front)) { discard; }
     var best = 0u;

@@ -18785,16 +18785,20 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_SNAPSHOT=save:<W>x<H>:png:<folder>`, the photo has the blocks
   of its own size, in one part or in tiles; the world filters
   (`AURORA_DEMO_WORLD_LOOK`) are drawn under it. A 360° snapshot does not
-  take it. Off, no pass is drawn for it and the scene's shaders are
+  take it, nor does a VR headset; the second camera's picture has pixels of
+  its own size. A value that cannot be read is said in the log and the
+  setting is used. Off, no pass is drawn for it and the scene's shaders are
   compiled without its code (`RETRO_PATH`, `AURORA_SHADER_PATHS`): turned
-  on, its pixels show at once and its shapes a moment later, once their
-  pipelines are there. **Its shapes** (object.wgsl
+  on, its pixels show at once and its shapes once their pipelines are there
+  (1 to 2 s from the pipeline cache; 85 s with every cache empty, on an
+  RTX 2070). **Its shapes** (object.wgsl
   `retro_snap`, `retro_warp`): `wobble` (0 to 4) is the grid the vertices
   snap to, in the style's pixels, and `warp` (0 to 100) how far the textures
   lose their perspective. With the camera still, nothing trembles, under any
   anti-aliasing; as it moves, the corners jump from one pixel to the next.
   The terrain snaps but its texture does not bend; water, particles, far
-  avatars' pictures, shadows and traced rays keep the true shapes. In a
+  avatars' pictures, shadows, traced rays, water reflections, mirrors and
+  the reflection probes' captures keep the true shapes. In a
   photo drawn in tiles (`AURORA_DEMO_SNAPSHOT_TILE=1024`), the shapes go
   on across the tiles.
 - **`AURORA_AUTO_EXPOSURE=0|1|alt`**: the automatic exposure of skies that

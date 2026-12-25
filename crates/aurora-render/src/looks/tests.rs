@@ -1158,6 +1158,25 @@ fn the_retro_shapes_snap_to_the_pixels_the_look_draws() {
     assert!((hd.cell.y - 8.0 / 1080.0).abs() < 1e-6);
 }
 
+/// The second camera's picture has its own size: the style's pixels are a
+/// share of its height and cover it. The headset's eyes go without.
+#[test]
+fn the_retro_style_follows_the_second_cameras_size_and_leaves_the_headset() {
+    let window = (2560u32, 1440u32);
+    let filter = look_over(legacy_look("Negative").expect("Negative"), window);
+    let mut both = shapes_look(240.0, 1.0, 0.4, window);
+    both.layers.insert(0, filter.layers[0].clone());
+    let small = both.clone().retro_placed_on([800, 480]);
+    assert_eq!((small.image, small.scale), ([0.0, 0.0, 800.0, 480.0], 1.0));
+    // 480 rows for 240 lines: blocks of 2
+    let shapes = small.shapes((800, 480)).expect("shapes");
+    assert!((shapes.cell - glam::Vec2::new(4.0 / 800.0, 4.0 / 480.0)).length() < 1e-6);
+    assert_eq!(filter.clone().retro_placed_on([800, 480]), filter);
+
+    assert_eq!(both.without_retro(), Some(filter));
+    assert_eq!(shapes_look(240.0, 1.0, 0.4, window).without_retro(), None);
+}
+
 /// A photo's tile has the whole photo's grid: the same places, seen through
 /// the tile's own coordinates.
 #[test]
@@ -1187,11 +1206,7 @@ fn shapes_on_gpu(retro: [[f32; 4]; 2], clips: &[[f32; 4]]) -> Option<Vec<[f32; 4
     let object = crate::object_wgsl();
     let function = |name: &str| {
         let start = object.find(&format!("fn {name}(")).expect("the function");
-        let end = start
-            + object[start..]
-                .find("\n}")
-                .or_else(|| object[start..].find("\r\n}"))
-                .expect("its end");
+        let end = start + object[start..].find("\n}").expect("its end");
         format!("{}\n}}\n", &object[start..end])
     };
     let source = format!(

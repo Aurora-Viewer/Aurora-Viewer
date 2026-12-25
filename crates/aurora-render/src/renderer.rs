@@ -14823,6 +14823,8 @@ impl Backend {
             // the headset shows no prompt, and a view that bends is
             // unpleasant in it: no light of a gift there
             p.params.gift_lights.clear();
+            // nor the retro style's trembling shapes and large pixels
+            p.params.look = p.params.look.take().and_then(crate::looks::PhotoLook::without_retro);
             p.surface.width = world.session.width;
             p.surface.height = world.session.height;
             if let Some(gpu) = &mut p.lists.gpu {
