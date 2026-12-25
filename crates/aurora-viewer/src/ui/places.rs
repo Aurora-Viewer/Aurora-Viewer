@@ -92,7 +92,12 @@ enum Sel {
 /// A confirmation in progress (notifications.xml).
 enum Confirm {
     /// TeleportFromLandmark.
-    Landmark { asset: Uuid, name: String },
+    Landmark {
+        asset: Uuid,
+        name: String,
+        /// Asked by Command Search, which lists no place under `@showloc`.
+        from_search: bool,
+    },
     /// TeleportToHistoryEntry.
     History { global: DVec3, title: String },
     /// ConfirmClearTeleportHistory.
@@ -448,7 +453,28 @@ impl PlacesUi {
 
     /// TeleportFromLandmark from elsewhere (a standalone landmark window).
     pub fn confirm_landmark(&mut self, asset: Uuid, name: String) {
-        self.confirm = Some(Confirm::Landmark { asset, name });
+        self.confirm = Some(Confirm::Landmark {
+            asset,
+            name,
+            from_search: false,
+        });
+    }
+
+    /// `confirm_landmark` for a place found by Command Search.
+    pub fn confirm_search_landmark(&mut self, asset: Uuid, name: String) {
+        self.confirm = Some(Confirm::Landmark {
+            asset,
+            name,
+            from_search: true,
+        });
+    }
+
+    /// `@showloc` that comes while the palette's question stands takes the
+    /// question back: its text names the place.
+    fn withdraw_search_question(&mut self, location_hidden: bool) {
+        if location_hidden && matches!(self.confirm, Some(Confirm::Landmark { from_search: true, .. })) {
+            self.confirm = None;
+        }
     }
 
     /// `confirm_teleports`: `Settings::confirm_teleports`, off once the box
@@ -467,6 +493,7 @@ impl PlacesUi {
         legacy: Option<&InventoryEnv>,
     ) -> Vec<PlacesAction> {
         let mut actions = Vec::new();
+        self.withdraw_search_question(c.world.rlva.has("showloc"));
         self.show_confirm(ctx, c.p, confirm_teleports, &mut actions);
         if !*open {
             self.legacy_new_folder = None;
@@ -926,6 +953,7 @@ impl PlacesUi {
                         self.confirm = Some(Confirm::Landmark {
                             asset: it.asset_id,
                             name: it.name.clone(),
+                            from_search: false,
                         });
                     }
                     super::menu::context_menu(&r.response, p, |ui| {
@@ -1219,6 +1247,7 @@ impl PlacesUi {
             self.confirm = Some(Confirm::Landmark {
                 asset: it.asset_id,
                 name: it.name.clone(),
+                from_search: false,
             });
         }
         // LLLandmarksPanel::isActionEnabled ("show_on_map"): not under @showworldmap
@@ -1600,6 +1629,7 @@ impl PlacesUi {
                     (Some(it), _) => Some(Confirm::Landmark {
                         asset: it.asset_id,
                         name: it.name.clone(),
+                        from_search: false,
                     }),
                     (_, Some(h)) => Some(Confirm::History {
                         global: h.global,
@@ -1687,7 +1717,11 @@ impl PlacesUi {
                 {
                     match a {
                         place_details::PlaceAction::TeleportLandmark { asset, name } => {
-                            self.confirm = Some(Confirm::Landmark { asset, name });
+                            self.confirm = Some(Confirm::Landmark {
+                                asset,
+                                name,
+                                from_search: false,
+                            });
                         }
                         place_details::PlaceAction::Teleport(g) => actions.push(PlacesAction::Teleport(g)),
                         _ => {}
@@ -1922,6 +1956,20 @@ mod tests {
 
     /// A profile opened from outside while the Legacy tabs are shown is
     /// theirs: switching to Aurora's look later does not open on it.
+    #[test]
+    fn a_restriction_takes_back_only_the_palettes_question() {
+        let asset = Uuid::from_u128(5);
+        let mut ui = PlacesUi::default();
+        ui.confirm_search_landmark(asset, "Plage".into());
+        ui.withdraw_search_question(false);
+        assert!(ui.confirm.is_some());
+        ui.withdraw_search_question(true);
+        assert!(ui.confirm.is_none());
+        ui.confirm_landmark(asset, "Plage".into());
+        ui.withdraw_search_question(true);
+        assert!(ui.confirm.is_some(), "other entries, as before");
+    }
+
     #[test]
     fn the_legacy_tabs_clear_an_opened_profile() {
         let ctx = egui::Context::default();

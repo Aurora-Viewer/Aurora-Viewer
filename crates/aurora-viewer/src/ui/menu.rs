@@ -2603,6 +2603,11 @@ mod tests {
         assert!(entry_matches(&words("parametres"), &["Paramètres".to_owned()], "Graphiques"));
         assert!(entry_matches(&words("l'eau"), &[], "Marcher sur l’eau"));
         assert!(!entry_matches(&words("preferences"), &[], "Profil"));
+        // the same letters decomposed, typed or in a label; another script's
+        // marks are its letters
+        assert!(entry_matches(&words("pre\u{301}fe\u{301}rences"), &[], "Préférences"));
+        assert!(entry_matches(&words("preferences"), &[], "Pre\u{301}fe\u{301}rences"));
+        assert!(!entry_matches(&words("и\u{306}"), &[], "и"));
     }
 
     #[test]

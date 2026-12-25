@@ -235,6 +235,9 @@ pub(crate) fn fold(text: &str) -> String {
             'æ' => out.push_str("ae"),
             'ß' => out.push_str("ss"),
             '’' => out.push('\''),
+            // the same letter typed or stored decomposed (é as e and U+0301);
+            // after a Latin letter only, so that other scripts keep theirs
+            '\u{300}'..='\u{36f}' if out.ends_with(|c: char| c.is_ascii_lowercase()) => {}
             _ => out.push(c),
         }
     }

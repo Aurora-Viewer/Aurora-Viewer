@@ -38,7 +38,7 @@ impl App {
                 crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
             }
             Action::Teleport { asset, name } if !self.world.rlva.has("showloc") && self.world.rlva_can_teleport_landmark() => {
-                self.places_ui.confirm_landmark(asset, name);
+                self.places_ui.confirm_search_landmark(asset, name);
             }
             Action::ShowOnMap(asset) if may_show_on_map(&self.world.rlva, true) => {
                 self.world
