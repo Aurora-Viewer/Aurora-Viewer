@@ -428,6 +428,11 @@ struct PostU {
     /// The key color of a cut-out live view (`FrameParams::cutout_key`),
     /// linear RGB.
     cutout_key: [f32; 4],
+    /// The wave in the air around who a gift reaches
+    /// (`crate::gift_light::GiftLight::ripple`).
+    ripple: [[f32; 4]; 2],
+    /// x: the pixels between CAS's taps (`FrameParams::photo_reduced`).
+    sharpen_step: [f32; 4],
 }
 
 /// One step of a color channel of `format`, for the noise the post pass
@@ -1759,6 +1764,10 @@ struct Pipelines {
     mask_2s: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
     water_unclipped: Option<wgpu::RenderPipeline>,
+    /// The main view's water tested against the prepass's depth, to open
+    /// the water reflection's gate (water_gate.rs). None where the device
+    /// lacks the early depth test or the indirect count.
+    water_seen: Option<wgpu::RenderPipeline>,
     water_mask: wgpu::RenderPipeline,
     water_exclusion: wgpu::RenderPipeline,
     blend: SidedPipelines,
@@ -1815,6 +1824,8 @@ struct Pipelines {
     /// Aurora Weather's debris (debris.rs, `vs_debris`): cards and points
     /// tested against the depth, their edges a hashed alpha test.
     debris: wgpu::RenderPipeline,
+    /// The bands of a gift's light (gift_light.rs, `vs_wrap`).
+    gift_light: wgpu::RenderPipeline,
     /// Rain prototype's splashes (`vs_rain_splash`).
     rain_splash: wgpu::RenderPipeline,
     /// Deep snow's surface (`vs_snow_mesh`) drawn whole in one pass: writes
@@ -3325,6 +3336,8 @@ pub(crate) struct Backend {
     ssao: Ssao,
     gtao: crate::gtao::Gtao,
     water_effects: crate::water_effects::WaterGpu,
+    /// The planar water reflection's gate (water_gate.rs).
+    water_gate: crate::water_gate::WaterGate,
     /// The night sky's stars (stars.rs), made once.
     stars: wgpu::Buffer,
     /// The Milky Way map (stars.rs milky_way_texels), made once.
@@ -3359,6 +3372,8 @@ pub(crate) struct Backend {
     fog: Option<crate::fog::Fog>,
     /// Aurora Weather's debris (debris.rs): made while it is on.
     debris: Option<crate::debris::Debris>,
+    /// The bands of a gift's light (gift_light.rs): made with the first.
+    gift_bands: Option<wgpu::Buffer>,
     /// When the debris last moved, and its step this frame (s).
     debris_last: Option<Instant>,
     debris_dt: f32,
@@ -3543,6 +3558,12 @@ pub(crate) struct Backend {
     /// The meshes of the interface kept on the GPU between frames (the
     /// objects of the mini-map, ui_kept.rs).
     ui_kept: crate::ui_kept::UiKept,
+    /// The light of a gift that opens in the middle of the view.
+    ui_moment: crate::ui_moment::UiMoment,
+    /// The pulse it sends over the world (ui_pulse.rs).
+    ui_pulse: crate::ui_pulse::UiPulse,
+    /// What lies behind it, softened (ui_soft.rs).
+    ui_soft: crate::ui_soft::UiSoft,
     impostors: Impostors,
     /// Last frame's matrices for the motion vectors (motion_history.rs).
     motion_history: crate::motion_history::MotionHistory,
@@ -3631,6 +3652,10 @@ pub(crate) struct Backend {
     rain_wet: RainWet,
     snow_trail: SnowTrail,
     vsync: bool,
+    /// The window presents directly (`present::direct`), and whether its
+    /// card is offered it (`present::direct_offered`).
+    direct: bool,
+    direct_offered: bool,
     /// The surface presents under Fifo for DLSS frame generation, whatever
     /// the vsync (`set_presentation`).
     fg_paced: bool,
@@ -3687,6 +3712,9 @@ pub(crate) struct Backend {
     /// Whether the window's surface took its first configuration since it
     /// was last made: no image is asked of it before (`configure_first`)
     first_configuration: crate::present::FirstConfiguration,
+    /// The window's frames still to be shown with vsync before direct
+    /// presentation's mode; None once they were (`end_vsync_first`)
+    vsync_first: Option<crate::present::VsyncFirst>,
     /// Linux: sl-ngx's presenter on the window's surface while frame
     /// generation runs (dlss.rs `Presenter`), and why it last could not
     /// run or stopped: frame generation then presents the prototype's way
@@ -3925,7 +3953,7 @@ pub(crate) struct BackendInit {
     pub adapter: wgpu::Adapter,
     pub width: u32,
     pub height: u32,
-    pub vsync: bool,
+    pub presentation: crate::present::Presentation,
     /// The device has TIMESTAMP_QUERY (GPU timers).
     pub timestamps: bool,
     /// MSAA sample counts other than 4 can be used
@@ -4642,7 +4670,13 @@ pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) 
         common_shader_for(paths),
         crate::oit_stochastic::without_st(&paths.apply(&crate::object_shader_source(features))),
         crate::env_shader_source(features),
-        include_str!("shaders/debris.wgsl")
+        concat!(
+            include_str!("shaders/debris.wgsl"),
+            "\n",
+            include_str!("shaders/gift_wrap.wgsl"),
+            "\n",
+            include_str!("shaders/gift_light.wgsl")
+        )
     );
     let mut src = crate::blend_exact::scene_source(src, features);
     if features.contains(wgpu::Features::SHADER_BARYCENTRICS) {
@@ -6989,7 +7023,7 @@ impl Backend {
             adapter,
             width,
             height,
-            vsync,
+            presentation,
             timestamps,
             adapter_specific,
             gpu_cull,
@@ -7017,13 +7051,20 @@ impl Backend {
         let surface_srgb = format.is_srgb();
         // one rule for the creation and for later vsync switches (present.rs)
         let present_modes = caps.present_modes.clone();
-        let present_mode = crate::present::choose(&present_modes, vsync, crate::present::forced());
+        let vsync = presentation.vsync;
+        // (the window's own surface alone presents directly)
+        let direct_offered = !external && crate::present::direct_offered(adapter.get_info().vendor);
+        let direct = !external && crate::present::direct(presentation, direct_offered);
+        let chosen_mode = crate::present::choose_for(&present_modes, vsync, direct, crate::present::forced());
         log::info!(
-            "presentation: {} (vsync {}, surface supports {:?})",
-            crate::present::name(present_mode),
+            "presentation: {} (vsync {}{}, surface supports {:?})",
+            crate::present::name(chosen_mode),
             if vsync { "on" } else { "off" },
+            if direct { ", direct" } else { "" },
             present_modes
         );
+        let vsync_first = crate::present::VsyncFirst::before(&present_modes, None, chosen_mode, direct);
+        let present_mode = vsync_first.as_ref().map_or(chosen_mode, |first| first.mode());
         let mut surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
             surface_usage |= wgpu::TextureUsages::COPY_SRC;
@@ -7797,6 +7838,7 @@ impl Backend {
         let rr =
             start.rr_guides() && crate::render_thread::on_render_stack(|| rr_wanted(&device, &lost, external, &start)).unwrap_or(false);
         let impostor_layout = Impostors::layout(&device);
+        let water_gate = crate::water_gate::WaterGate::new(&device);
         let make = |paths| {
             Self::make_pipelines(
                 &device,
@@ -7807,6 +7849,7 @@ impl Backend {
                 [&post_layout, &bloom.post_layout],
                 &gbuf_layout,
                 &impostor_layout,
+                water_gate.layout(),
                 msaa_samples,
                 format,
                 gbuf_drawn(gbuf_pipelines, rr),
@@ -7947,6 +7990,9 @@ impl Backend {
         let part_pick = crate::part_pick::PartPick::new(&device);
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
         let ui_kept = crate::ui_kept::UiKept::new(&device, format);
+        let ui_moment = crate::ui_moment::UiMoment::new(&device, format);
+        let ui_pulse = crate::ui_pulse::UiPulse::new(&device, format);
+        let ui_soft = crate::ui_soft::UiSoft::new(&device, format);
         lost_at_start(&lost, &surface)?;
         let occlusion = crate::occlusion::Occlusion::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
@@ -8047,6 +8093,7 @@ impl Backend {
             ssao,
             gtao,
             water_effects,
+            water_gate,
             stars,
             milky_way,
             aurora_map: None,
@@ -8063,6 +8110,7 @@ impl Backend {
             rt_now: false,
             fog: None,
             debris: None,
+            gift_bands: None,
             debris_last: None,
             debris_dt: 0.0,
             fog_terms: None,
@@ -8153,6 +8201,9 @@ impl Backend {
             fit_lit: false,
             label_depth,
             ui_kept,
+            ui_moment,
+            ui_pulse,
+            ui_soft,
             impostors,
             motion_history,
             skin_products,
@@ -8182,6 +8233,8 @@ impl Backend {
             rain_wet: RainWet::default(),
             snow_trail: SnowTrail::default(),
             vsync,
+            direct,
+            direct_offered,
             fg_paced: false,
             fg_allowed: true,
             present_modes,
@@ -8212,6 +8265,7 @@ impl Backend {
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             fg_stalls: (0, None),
             first_configuration,
+            vsync_first,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             reflex_alone_failed: false,
             reflex_alone_shown: None,
@@ -8673,6 +8727,7 @@ impl Backend {
         post_layouts: [&wgpu::BindGroupLayout; 2],
         gbuf_layout: &wgpu::BindGroupLayout,
         impostor_layout: &wgpu::BindGroupLayout,
+        gate_layout: &wgpu::BindGroupLayout,
         samples: u32,
         surface_format: wgpu::TextureFormat,
         gbuf: Option<wgpu::TextureFormat>,
@@ -8695,6 +8750,11 @@ impl Backend {
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene"),
             bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout)],
+            immediate_size: 0,
+        });
+        let gate_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("water reflection gate"),
+            bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout), Some(gate_layout)],
             immediate_size: 0,
         });
         let shadow_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -8917,6 +8977,28 @@ impl Backend {
                 ..base(unclipped_label, "vs_water_unclipped", "fs_water_unclipped")
             })
         });
+        // the water reflection's gate (water_gate.rs): the main view's water
+        // as the water pipeline draws it (same vertex stage, same depth
+        // clamp, same test), against the prepass's depth, the test before
+        // the shader; where the device can run it and count the draws
+        let water_seen = device
+            .features()
+            .contains(crate::blend_exact::EARLY_TEST | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT)
+            .then(|| {
+                batch.add(
+                    &module,
+                    &gate_pl,
+                    PipeDesc {
+                        format: None,
+                        samples: 1,
+                        cull: None,
+                        depth_write: false,
+                        depth_compare: wgpu::CompareFunction::Greater,
+                        unclipped_depth: hardware_water_depth,
+                        ..base("water seen", "vs_water", "fs_water_seen")
+                    },
+                )
+            });
         // LLDrawPoolWaterExclusion::render: water wins until a nearer,
         // front-facing exclusion surface replaces it. Independent of scene depth.
         let water_mask = pipe(PipeDesc {
@@ -9238,6 +9320,15 @@ impl Backend {
             depth_write: false,
             depth_compare: wgpu::CompareFunction::Greater,
             ..base("debris", "vs_debris", "fs_debris")
+        });
+        let gift_light = pipe(PipeDesc {
+            vb: Vb::Debris,
+            cull: None,
+            blend: Some(suppress),
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Greater,
+            ..base("gift light", "vs_wrap", "fs_wrap")
         });
         let rain_splash = pipe(PipeDesc {
             vb: Vb::None,
@@ -10288,6 +10379,7 @@ impl Backend {
             mask_2s: mask_2s.resolve(&mut done),
             water: water.resolve(&mut done),
             water_unclipped: water_unclipped.resolve(&mut done),
+            water_seen: water_seen.resolve(&mut done),
             water_mask: water_mask.resolve(&mut done),
             water_exclusion: water_exclusion.resolve(&mut done),
             blend: blend.resolve(&mut done),
@@ -10313,6 +10405,7 @@ impl Backend {
             water_crest_mist: water_crest_mist.resolve(&mut done),
             rain: rain.resolve(&mut done),
             debris: debris.resolve(&mut done),
+            gift_light: gift_light.resolve(&mut done),
             rain_wet: rain_wet.resolve(&mut done),
             rain_wet_g: rain_wet_g.resolve(&mut done),
             rain_splash: rain_splash.resolve(&mut done),
@@ -11628,6 +11721,7 @@ impl Backend {
             [&self.post_layout, &self.bloom.post_layout],
             &self.gbuf_layout,
             &self.impostors.layout,
+            self.water_gate.layout(),
             samples,
             self.config.format,
             gbuf,
@@ -12002,16 +12096,17 @@ impl Backend {
         // vsync with it on Direct3D 12 only (DLSS-G guide §22.5, "Vulkan:
         // VSync with Frame Generation is only supported on D3D12")
         #[cfg(windows)]
-        let vsync = s.vsync && !self.fg_on();
+        let vsync = s.presentation.vsync && !self.fg_on();
         #[cfg(not(windows))]
-        let vsync = s.vsync;
+        let vsync = s.presentation.vsync;
+        let direct = !self.external && crate::present::direct(s.presentation, self.direct_offered);
         // Windows' frame generation, on at the last present: off for this
         // frame's, and the swapchain made again once a present asked it off
         // (`fg_hold`). Three frames at most: one whose present never comes
         // (no image from the window, a failure) asks it off itself
         #[cfg(windows)]
         {
-            let change = resize || vsync != self.vsync;
+            let change = resize || (vsync, direct) != (self.vsync, self.direct);
             let dlss = self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d);
             if change && dlss.as_ref().is_some_and(|d| d.fg_asked()) {
                 if self.fg_hold < 3 {
@@ -12024,11 +12119,11 @@ impl Backend {
                 }
             }
             self.fg_hold = 0;
-            if s.vsync && !vsync && self.vsync {
+            if s.presentation.vsync && !vsync && self.vsync {
                 log::info!("DLSS frame generation: the window presents without vsync while it is on (Direct3D 12 only)");
             }
         }
-        self.set_vsync(vsync);
+        self.set_presentation(vsync, direct, self.fg_paced);
         if resize {
             self.resize(s.width, s.height);
         }
@@ -12191,6 +12286,7 @@ impl Backend {
                     [&self.post_layout, &self.bloom.post_layout],
                     &self.gbuf_layout,
                     &self.impostors.layout,
+                    self.water_gate.layout(),
                     samples,
                     self.config.format,
                     gbuf_drawn(gbuf, albedo),
@@ -12254,6 +12350,7 @@ impl Backend {
             self.bloom.post_layout.clone(),
             self.gbuf_layout.clone(),
             self.impostors.layout.clone(),
+            self.water_gate.layout().clone(),
         ];
         let format = self.config.format;
         // this renderer's cache, kept by the worker: one that outlives it (a
@@ -12265,7 +12362,7 @@ impl Backend {
             let schedule = pipeline_batch::Schedule::Settings(&waiting);
             schedule.set_priority();
             let _cache = crate::pipeline_cache::enter(&cache);
-            let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
+            let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor, gate] = &layouts;
             let failed_before = pipelines_failed();
             let Some((scene, impostors)) = Self::make_pipelines(
                 &device,
@@ -12276,6 +12373,7 @@ impl Backend {
                 [post, bloom],
                 gbuf_layout,
                 impostor,
+                gate,
                 samples,
                 format,
                 gbuf_drawn(gbuf, albedo),
@@ -12429,6 +12527,7 @@ impl Backend {
             self.bloom.post_layout.clone(),
             self.gbuf_layout.clone(),
             self.impostors.layout.clone(),
+            self.water_gate.layout().clone(),
         ];
         let format = self.config.format;
         let (samples, gbuf, albedo, paths) = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths);
@@ -12468,7 +12567,7 @@ impl Backend {
                     // binding the layouts lack, an output of another type,
                     // Metal's compiler), on this thread and on the batch's
                     // workers (pipeline_batch.rs), or memory
-                    let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
+                    let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor, gate] = &layouts;
                     let drawn = gbuf_drawn(gbuf, albedo);
                     let (made, refused) = crate::gpu_alloc::scoped_error(&device, || {
                         let (scene, impostors) = Self::make_pipelines(
@@ -12480,6 +12579,7 @@ impl Backend {
                             [post, bloom],
                             gbuf_layout,
                             impostor,
+                            gate,
                             samples,
                             format,
                             drawn,
@@ -13206,10 +13306,6 @@ impl Backend {
         (taa, kept, set_aside)
     }
 
-    fn set_vsync(&mut self, vsync: bool) {
-        self.set_presentation(vsync, self.fg_paced);
-    }
-
     /// DLSS frame generation is wanted (`RenderSettings::frame_generation`)
     /// and was not turned off after failures in a row (`dlss_fg::GaveUp`).
     fn fg_wanted(&self) -> bool {
@@ -13241,27 +13337,32 @@ impl Backend {
             && crate::dlss::reflex_ready()
     }
 
-    /// The presentation mode for the vsync setting, or Fifo while Linux's
+    /// The presentation mode for the vsync setting and direct presentation
+    /// (`direct`, whose first frames are shown with vsync:
+    /// `present::VsyncFirst`), or Fifo while Linux's
     /// frame generation runs (`fg`): its two presents a frame are paced by
     /// the screen, the drawn frames at half its rate (dlss_fg.rs).
     /// `AURORA_PRESENT_MODE` wins over both (and keeps sl-ngx's presenter,
     /// Fifo only, from starting: `sync_fg_presenter`).
-    fn set_presentation(&mut self, vsync: bool, fg: bool) {
-        if (vsync, fg) == (self.vsync, self.fg_paced) {
+    fn set_presentation(&mut self, vsync: bool, direct: bool, fg: bool) {
+        if (vsync, direct, fg) == (self.vsync, self.direct, self.fg_paced) {
             return;
         }
         self.vsync = vsync;
+        self.direct = direct;
         self.fg_paced = fg;
         // The rule of the creation (present.rs): switching the setting in a
         // session ends on the mode a launch with that setting presents with.
-        let forced = crate::present::forced().or(fg.then_some(wgpu::PresentMode::Fifo));
-        let mode = crate::present::choose(&self.present_modes, vsync, forced);
+        let chosen = self.wanted_present_mode();
         log::info!(
-            "presentation: {} (vsync {}{})",
-            crate::present::name(mode),
+            "presentation: {} (vsync {}{}{})",
+            crate::present::name(chosen),
             if vsync { "on" } else { "off" },
+            if direct { ", direct" } else { "" },
             if fg { ", DLSS frame generation" } else { "" }
         );
+        self.vsync_first = crate::present::VsyncFirst::before(&self.present_modes, Some(self.config.present_mode), chosen, direct);
+        let mode = self.vsync_first.as_ref().map_or(chosen, |first| first.mode());
         if mode == self.config.present_mode {
             return;
         }
@@ -13279,6 +13380,49 @@ impl Backend {
         if renew && self.renew_surface() {
             return;
         }
+        self.quiet_fsr_fg();
+        self.configure_window();
+    }
+
+    /// The mode of `set_presentation`'s settings as they are now.
+    fn wanted_present_mode(&self) -> wgpu::PresentMode {
+        let forced = crate::present::forced().or(self.fg_paced.then_some(wgpu::PresentMode::Fifo));
+        crate::present::choose_for(&self.present_modes, self.vsync, self.direct, forced)
+    }
+
+    /// The mode the window is presented in (`present::presented`): the
+    /// `config`'s, or the Fifo of sl-ngx's presenter while it runs.
+    fn presented_mode(&self) -> wgpu::PresentMode {
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let presenter = self.fg_presenter.is_some();
+        #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+        let presenter = false;
+        crate::present::presented(self.config.present_mode, presenter)
+    }
+
+    /// The window showed one more frame, the interface alone included:
+    /// counted while direct presentation's first frames are shown with vsync.
+    fn vsync_first_shown(&mut self) {
+        if let Some(first) = &mut self.vsync_first {
+            first.presented();
+        }
+    }
+
+    /// Direct presentation: the window's swapchain made again in its mode,
+    /// once the frames before it were shown with vsync
+    /// (`present::VsyncFirst`); not while minimised, where the window has no
+    /// size to give a swapchain.
+    fn end_vsync_first(&mut self, minimised: bool) {
+        if minimised || self.vsync_first.as_ref().is_none_or(|first| !first.done()) {
+            return;
+        }
+        self.vsync_first = None;
+        let mode = self.wanted_present_mode();
+        if mode == self.config.present_mode {
+            return;
+        }
+        log::info!("presentation: {} after the first frames with vsync", crate::present::name(mode));
+        self.config.present_mode = mode;
         self.quiet_fsr_fg();
         self.configure_window();
     }
@@ -13397,6 +13541,13 @@ impl Backend {
         #[cfg(all(feature = "dlss", target_os = "linux"))]
         if self.fg_presenter_left.is_some() {
             return;
+        }
+        // a headset is on and the window is its mirror's: the mirror puts
+        // its own mode back at its next present, and the mode reported
+        // (`Mirror::present_mode`) is this one until then
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if let Some(world) = &mut self.xr_world {
+            world.mirror.window_reconfigured();
         }
         if self.first_configuration.configured() {
             crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
@@ -13534,7 +13685,7 @@ impl Backend {
             log::info!("DLSS: sl-ngx's presenter cannot have the window ({why}): {fallback}");
             return;
         }
-        match crate::dlss::Presenter::new(&self.device, &self.lost, &self.surface, &self.config) {
+        match crate::dlss::Presenter::new(&self.device, &self.lost, &self.surface, &self.config, self.present_gate.share()) {
             Ok(presenter) => {
                 if alone {
                     log::info!("DLSS: sl-ngx's presenter started for Reflex alone, real frames only, under Fifo");
@@ -14215,6 +14366,9 @@ impl Backend {
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
             crate::ui_kept::flatten(&mut ui.primitives);
+            crate::ui_moment::skip(&mut ui.primitives);
+            crate::ui_pulse::skip(&mut ui.primitives);
+            crate::ui_soft::skip(&mut ui.primitives);
             self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
             let sd = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [self.config.width, self.config.height],
@@ -14659,9 +14813,13 @@ impl Backend {
             p.params.fov_y = 2.0 * (1.0 / eye.projection.y_axis.y).atan();
             p.params.photo_tile = Mat4::IDENTITY;
             p.params.photo_scale = 1.0;
+            p.params.photo_reduced = 1;
             p.params.photo_context = crate::types::PhotoContext::None;
             p.params.photo_job = None;
             p.params.film_job = None;
+            // the headset shows no prompt, and a view that bends is
+            // unpleasant in it: no light of a gift there
+            p.params.gift_lights.clear();
             p.surface.width = world.session.width;
             p.surface.height = world.session.height;
             if let Some(gpu) = &mut p.lists.gpu {
@@ -14707,6 +14865,10 @@ impl Backend {
             mirror_ui.as_ref().filter(|_| !self.lost.get()),
             &self.lost,
         );
+        // the window is the mirror's while the headset is on: report the mode
+        // its swapchain has, not the eye backend's, so that the viewer's frame
+        // limiter and its frame rate target know whether the screen paces it
+        first.stats.present_mode = Some(world.mirror.present_mode(self.config.present_mode));
         if let Err(e) = world.session.end(grade) {
             log::error!("XR world submission failed: {e}");
             self.adopt_eye_workers(&mut world);
@@ -15029,7 +15191,10 @@ impl Backend {
         init.width = self.config.width;
         init.height = self.config.height;
         init.output_format = Some(self.config.format);
-        init.vsync = self.vsync;
+        init.presentation = crate::present::Presentation {
+            vsync: self.vsync,
+            direct: self.direct,
+        };
         init.start = settings;
         init.scene = scene.clone();
         // (the new one configures the window: sl-ngx's presenter, which
@@ -15247,7 +15412,7 @@ impl Backend {
             self.rlva_resolution_divisor = params.rlva_resolution_divisor;
             self.rebuild_targets();
         }
-        stats.present_mode = Some(self.config.present_mode);
+        stats.present_mode = Some(self.presented_mode());
         // (and at each frame while their pipelines compile: a set for another
         // G-buffer format leaves the settings as asked, with nothing held
         // back to tell the frames apart, `apply_settings`. Streamline refusing
@@ -15448,6 +15613,7 @@ impl Backend {
             // camera's or an outside frame's renderer)
             if !self.external {
                 self.retry_window(surface.minimised);
+                self.end_vsync_first(surface.minimised);
                 // (before it: failures in a row forgotten, or its one try
                 // again, so that the presenter and Reflex follow; that try
                 // waits for a frame that can run it)
@@ -15482,7 +15648,10 @@ impl Backend {
                     dlss.set_frame_token(token);
                 }
             }
-            self.set_presentation(self.vsync, cfg!(target_os = "linux") && self.fg_on());
+            self.set_presentation(self.vsync, self.direct, cfg!(target_os = "linux") && self.fg_on());
+            // (again: `end_vsync_first`, sl-ngx's presenter and the line above
+            // may have changed it since, and the frame limiter follows it)
+            stats.present_mode = Some(self.presented_mode());
             // Windows' frame generation, or Reflex alone: the frame's token
             // and its first markers, before the acquire (Reflex's sleep is
             // the main thread's, before it reads the next frame's input:
@@ -15799,6 +15968,9 @@ impl Backend {
                 fg.present(&self.device, &self.queue, index, None);
                 stats.presented = true;
                 self.present_gate.untracked();
+            }
+            if window_frame && stats.presented {
+                self.vsync_first_shown();
             }
             let captured = capture.and_then(|capture| self.read_capture(capture, false));
             let spent = Spent { writes, lists: draw_lists };
@@ -17250,6 +17422,15 @@ impl Backend {
             },
             photo_part: photo_part(f.photo_tile),
             cutout_key: f.cutout_key.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
+            // (not on a photo drawn in parts, whose edges it would bend apart)
+            ripple: f
+                .gift_lights
+                .first()
+                .filter(|_| !f.cutout && f.photo_tile == Mat4::IDENTITY)
+                .map_or([[0.0; 4]; 2], |light| {
+                    light.ripple(unjittered_vp, self.config.width as f32 / self.config.height.max(1) as f32)
+                }),
+            sharpen_step: [f.photo_reduced.max(1) as f32, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
         if let (true, Some(t)) = (self.contact_now, &self.targets.contact) {
@@ -19466,6 +19647,57 @@ impl Backend {
         };
         let blend_motion_late = blend_motion.is_some_and(BlendMotionReader::after_reflections);
         self.water_effects.encode(&mut encoder);
+        // ---- the water reflection's gate (water_gate.rs): shut, then
+        // opened by the first fragment of the main view's water that the
+        // prepass's depth leaves visible (its waves as they are now, after
+        // the water's simulation). The reflection's draws below read their
+        // counts from it: with no water in view, its sky alone is drawn
+        let refl_gate = crate::water_gate::gated(crate::water_gate::Frame {
+            reflection: do_water_refl,
+            supported: gpu_on && self.pipelines.water_seen.is_some(),
+            multisampled: self.targets.depth_msaa.is_some(),
+            fragment_depth: water_near && self.pipelines.water_unclipped.is_some(),
+        })
+        .then_some(&self.water_gate)
+        .zip(self.pipelines.water_seen.as_ref());
+        if let Some((gate, seen)) = refl_gate {
+            gate.shut(
+                &self.queue,
+                &mut encoder,
+                [rg.refl_terrain_water.1, rg.refl_terrain_pbr_water.1, rg.refl_water.1],
+                cull.counts(),
+                GpuCull::count_offset(BIN_REFL_WATER),
+            );
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water reflection gate"),
+                color_attachments: &[],
+                // the prepass's depth, tested, not written
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.targets.depth_ss,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            bind_mesh(&mut pass, &self.groups.a);
+            pass.set_bind_group(3, gate.group(), &[]);
+            draw(&mut pass, seen, rg.water);
+        }
+        let refl_gate = refl_gate.map(|(gate, _)| gate.buffer());
+        // a reflection's list, counted by its gate (the buffer, the list's
+        // count in it) where it has one
+        let draw_gated =
+            |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, r: (u64, u32), gate: Option<&wgpu::Buffer>, at: u64| match gate {
+                Some(gate) if r.1 > 0 => {
+                    calls.set(calls.get() + 1);
+                    pass.set_pipeline(pipe);
+                    pass.multi_draw_indexed_indirect_count(&self.indirect, r.0, gate, at, r.1);
+                }
+                Some(_) => {}
+                None => draw(pass, pipe, r),
+            };
         // ---- planar reflections
         let refl_passes = [
             (
@@ -19477,6 +19709,7 @@ impl Backend {
                 (rg.refl_terrain_water, rg.refl_terrain_pbr_water),
                 BIN_REFL_WATER,
                 [(0, 0); 2],
+                refl_gate,
             ),
             (
                 mirror.is_some(),
@@ -19487,9 +19720,10 @@ impl Backend {
                 (rg.refl_terrain_mirror, rg.refl_terrain_pbr_mirror),
                 BIN_REFL_MIRROR,
                 rg.refl_mirror_blend,
+                None,
             ),
         ];
-        for (enabled, target, bg, label, objects, terrain, bin, blended) in refl_passes {
+        for (enabled, target, bg, label, objects, terrain, bin, blended, gate) in refl_passes {
             let (true, Some(t)) = (enabled, target) else {
                 continue;
             };
@@ -19527,10 +19761,24 @@ impl Backend {
             bind_mesh(&mut pass, bg);
             pass.set_pipeline(&self.pipelines.refl_sky);
             pass.draw(0..3, 0..1);
-            draw(&mut pass, &self.pipelines.refl_terrain, terrain.0);
-            draw(&mut pass, &self.pipelines.refl_terrain_pbr, terrain.1);
-            draw(&mut pass, &self.pipelines.refl_obj, objects);
-            draw_bin(&mut pass, Some(&self.pipelines.refl_obj), bin, bin);
+            draw_gated(&mut pass, &self.pipelines.refl_terrain, terrain.0, gate, crate::water_gate::TERRAIN);
+            draw_gated(
+                &mut pass,
+                &self.pipelines.refl_terrain_pbr,
+                terrain.1,
+                gate,
+                crate::water_gate::TERRAIN_PBR,
+            );
+            draw_gated(&mut pass, &self.pipelines.refl_obj, objects, gate, crate::water_gate::OBJECTS);
+            match gate {
+                // (the bin's count, copied by the opening fragment)
+                Some(gate) => {
+                    calls.set(calls.get() + 1);
+                    pass.set_pipeline(&self.pipelines.refl_obj);
+                    pass.multi_draw_indexed_indirect_count(cull.args(), cull.region_offset(bin), gate, crate::water_gate::BIN, cull.cap());
+                }
+                None => draw_bin(&mut pass, Some(&self.pipelines.refl_obj), bin, bin),
+            }
             draw(&mut pass, &self.pipelines.refl_blend_rigged, blended[0]);
             draw(&mut pass, &self.pipelines.refl_blend, blended[1]);
         }
@@ -19942,6 +20190,32 @@ impl Backend {
                     calls.set(calls.get() + 1);
                 }
                 draw_bin(&mut pass, None, BIN_SPOT + k, BIN_SPOT + k);
+            }
+        }
+        // ---- the bands of a gift's light (gift_light.rs)
+        // (not on a photo drawn in parts: they would move across its seams)
+        let mut gift_bands = None;
+        let bands = if f.cutout || f.photo_tile != Mat4::IDENTITY {
+            Vec::new()
+        } else {
+            crate::gift_light::bands(&f.gift_lights)
+        };
+        if !bands.is_empty() {
+            if self.gift_bands.is_none() {
+                self.gift_bands = crate::gpu_alloc::try_buffer(
+                    &self.device,
+                    &wgpu::BufferDescriptor {
+                        label: Some("gift light"),
+                        size: crate::gift_light::BYTES,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    },
+                )
+                .ok();
+            }
+            if let Some(buffer) = &self.gift_bands {
+                self.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&bands));
+                gift_bands = Some((buffer.clone(), bands.len() as u32));
             }
         }
         // ---- Aurora Weather's debris (debris.rs): after the shadows (the
@@ -20826,6 +21100,11 @@ impl Backend {
                 pass.draw(0..crate::debris::VERTICES, 0..debris.pool());
             }
             pass_mark(pass, MARK_RAIN_END);
+            if let Some((bands, count)) = &gift_bands {
+                pass.set_pipeline(&self.pipelines.gift_light);
+                pass.set_vertex_buffer(0, bands.slice(..));
+                pass.draw(0..crate::gift_light::VERTICES, 0..*count);
+            }
             // particles last: they rebind vertex buffer 0
             if n_particles > 0 {
                 pass.set_pipeline(&self.pipelines.particles);
@@ -21562,6 +21841,7 @@ impl Backend {
                             reset: reset || was_on,
                             motion_on: taa_motion_now(),
                             sharpness: self.settings.fsr_sharpness,
+                            sharpen_step: f.photo_reduced,
                             before_blend: fsr_before_blend,
                         },
                     );
@@ -22364,6 +22644,7 @@ impl Backend {
         let mut window_glass = false;
         // the menus over an opaque part of a window blur what is under them
         let mut glass_over = None;
+        let mut softened: Option<(usize, [u32; 4])> = None;
         let mut meshes_uploaded = false;
         // a loss reported since the frame began: the interface waits for
         // the new renderer (no glass, previews or labels made for it); one
@@ -22491,6 +22772,43 @@ impl Backend {
             // the meshes kept from frame to frame: drawn from buffers of
             // their own, uploaded when they change and not every frame
             self.ui_kept.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
+            self.ui_moment.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
+            self.ui_pulse.resolve(
+                &self.device,
+                &self.queue,
+                &mut ui.primitives,
+                &self.targets.depth_ss,
+                unjittered_vp,
+                self.last_inv_vp,
+                depth_jitter,
+                size,
+                scale,
+            );
+            // (not under a modal, whose blur already covers the view)
+            if self.ui_blur.is_none()
+                && self.config.usage.contains(wgpu::TextureUsages::COPY_SRC)
+                && crate::ui_soft::requested(&ui.primitives)
+            {
+                let now = Instant::now();
+                if !self.ui_soft.holds(size) && self.ui_targets_backoff.ready(now) {
+                    self.ui_soft.keep(None);
+                    let (pyramid, refused) = crate::gpu_alloc::scoped(&self.device, || self.ui_soft.make(&self.device, size));
+                    if self.memory_refused(refused) {
+                        log::warn!("softened view: out of video memory, it stays sharp for now");
+                        self.ui_targets_backoff.failed(now);
+                    } else {
+                        self.ui_targets_backoff.made();
+                        self.ui_soft.keep(Some(pyramid));
+                    }
+                }
+                if !self.ui_soft.holds(size) {
+                    self.ui_soft.keep(None);
+                }
+                softened = self.ui_soft.resolve(&self.queue, &mut ui.primitives, scale);
+            } else {
+                self.ui_soft.keep(None);
+                crate::ui_soft::skip(&mut ui.primitives);
+            }
             // a kept mesh without buffers comes back a mesh of the frame,
             // the mini-map's with the font atlas (ui_textures.rs)
             self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
@@ -22802,15 +23120,23 @@ impl Backend {
                     primitive.clip_rect = egui::Rect::NOTHING;
                 }
                 draw_ui(&mut encoder, &present_view, &ui.primitives);
-            } else if let (Some((first, area)), Some(glass)) = (glass_over, &self.ui_glass) {
-                draw_ui(&mut encoder, &surface_view, &ui.primitives[..first]);
-                glass.encode_over(&mut encoder, surface_tex.texture(), area);
-                // (as under a modal: drawn already, their buffers passed)
-                for primitive in &mut ui.primitives[..first] {
-                    primitive.clip_rect = egui::Rect::NOTHING;
-                }
-                draw_ui(&mut encoder, &surface_view, &ui.primitives);
             } else {
+                // what shows the interface under it: a menu over a window, the
+                // softened middle of a moment. Each blurs what is drawn so far
+                let mut parts = [glass_over.map(|part| (part, false)), softened.map(|part| (part, true))];
+                parts.sort_by_key(|part| part.map(|((first, _), _)| first));
+                for ((first, area), soft) in parts.into_iter().flatten() {
+                    draw_ui(&mut encoder, &surface_view, &ui.primitives[..first]);
+                    if soft {
+                        self.ui_soft.encode(&mut encoder, surface_tex.texture(), area);
+                    } else if let Some(glass) = &self.ui_glass {
+                        glass.encode_over(&mut encoder, surface_tex.texture(), area);
+                    }
+                    // (as under a modal: drawn already, their buffers passed)
+                    for primitive in &mut ui.primitives[..first] {
+                        primitive.clip_rect = egui::Rect::NOTHING;
+                    }
+                }
                 draw_ui(&mut encoder, &surface_view, &ui.primitives);
             }
         }
@@ -23317,6 +23643,9 @@ impl Backend {
         if window_frame {
             self.publish_fg_status(if cfg!(windows) { fg_on } else { fg_linux });
             self.publish_reflex_alone();
+            if stats.presented {
+                self.vsync_first_shown();
+            }
         }
         prof.mark("present");
         self.lost.poll(&self.device);
@@ -23772,6 +24101,72 @@ mod tests {
         ] {
             assert!(post.contains(line), "{line}");
         }
+    }
+
+    /// The same as RCAS's own test (fsr.rs), for the CAS every other
+    /// anti-aliasing is sharpened with.
+    #[test]
+    fn a_photo_reduced_once_drawn_keeps_what_cas_sharpened() {
+        const SIDE: u32 = 32;
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let source = concat!(
+            include_str!("shaders/post.wgsl"),
+            r#"
+@group(0) @binding(9) var<storage, read_write> sharpened: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn check(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(hdr);
+    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
+    sharpened[id.y * size.x + id.x] = vec4<f32>(select(linear_to_srgb(tap_linear(uv)), cas(uv), post.sharpen > 0.0), 1.0);
+}"#
+        );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bloom = crate::test_gpu::mottled(&device, &queue, 1, 1);
+        let draw = |scale: u32, step: u32, strength: f32| {
+            let params = PostU {
+                exposure: 1.0,
+                auto_exposure: 1.0,
+                tonemapper: 2.0,
+                sharpen: strength,
+                sharpen_step: [step as f32, 0.0, 0.0, 0.0],
+                ..bytemuck::Zeroable::zeroed()
+            };
+            let texture = crate::test_gpu::mottled(&device, &queue, SIDE, scale);
+            let image = |binding, view| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            };
+            crate::test_gpu::sharpened(
+                &device,
+                &queue,
+                source,
+                bytemuck::bytes_of(&params),
+                SIDE * scale,
+                |group| match group {
+                    0 => vec![
+                        image(0, &texture),
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&sampler),
+                        },
+                    ],
+                    _ => vec![image(0, &bloom)],
+                },
+            )
+        };
+        let plain = draw(1, 1, 0.0);
+        let view = draw(1, 1, 0.4);
+        let photo = crate::test_gpu::reduced(&draw(2, 2, 0.4), 2);
+        let (gain, lost) = (crate::test_gpu::apart(&view, &plain), crate::test_gpu::apart(&view, &photo));
+        assert!(gain > 0.02, "CAS changes the pattern: {gain}");
+        assert!(lost < gain * 0.02, "sharpened by {gain}, {lost} away once reduced");
     }
 
     #[test]

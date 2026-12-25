@@ -4928,6 +4928,12 @@ pub fn show(
     actions
 }
 
+/// The picture of something given to us: its own, or the one its folder
+/// borrows from what it holds, as the gallery shows them.
+pub fn given_picture(inv: &Inventory, id: Uuid) -> Option<Uuid> {
+    thumbnail::shown(inv, id).or_else(|| thumbnail::folder_preview(inv, id, 1).first().copied())
+}
+
 #[cfg(test)]
 mod delete_tests;
 #[cfg(test)]
