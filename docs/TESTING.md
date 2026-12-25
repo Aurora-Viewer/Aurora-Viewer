@@ -1023,8 +1023,9 @@ change after closing Photo Mode.
 
 The shot comes back as it was composed: keep a level shot, tilt the
 ordinary camera with the Controls window's roll and reopen the viewfinder,
-and it is level again. Press Escape, then open and close the viewfinder at
-once, several times, while the camera still glides to the shot: the next
+and it is level again. Close the viewfinder, press Escape (the camera goes
+back behind the avatar), then open the viewfinder and close it at once,
+while the camera still glides to the shot; repeat a few times. The next
 opening goes to the composed shot, not to the view on the way.
 
 On a seat with a camera of its own (#6937), add
