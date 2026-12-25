@@ -1870,6 +1870,279 @@ fn image(cx: &mut Cx) {
                 None => {}
             }
         });
+        // DLSS 5 Neural Rendering (dlss_nr.rs), experimental, Windows Vulkan:
+        // right alongside Ray Reconstruction, Frame generation and Reflex.
+        cx.conditional(dlss && cfg!(windows), |cx| {
+            use aurora_render::{DlssNrError, DlssNrStatus};
+            let nr_before = cx.s.dlss_nr;
+            let p = cx.p;
+            let status = aurora_render::dlss_nr_status();
+            let on = aurora_render::dlss_nr_wanted(cx.s.dlss_nr.enabled);
+            let no_files = matches!(status, DlssNrStatus::NoFiles | DlssNrStatus::Unavailable);
+            let env_off = matches!(status, DlssNrStatus::EnvDisabled);
+            let blocked_reason = if no_files {
+                Some(tr!("ui-options-dlss-nr-no-files"))
+            } else if env_off {
+                Some(tr!("ui-options-dlss-nr-off"))
+            } else {
+                None
+            };
+            let greyed = (!on).then_some(blocked_reason).flatten();
+            cx.experimental().keywords("DLSS 5 NR").row(
+                tr!("ui-options-dlss-nr"),
+                tr!("ui-options-dlss-nr-help"),
+                &field!(dlss_nr.enabled),
+                |ui, s| {
+                    let mut shown = aurora_render::dlss_nr_wanted(s.dlss_nr.enabled);
+                    let r = ui.add_enabled_ui(greyed.is_none(), |ui| toggle(ui, &p, &mut shown));
+                    if let Some(why) = greyed {
+                        r.response.on_disabled_hover_text(why);
+                    }
+                    if r.inner {
+                        s.dlss_nr.enabled = shown;
+                    }
+                    r.inner
+                },
+            );
+            match &status {
+                DlssNrStatus::Running { width, height } if on => {
+                    cx.note(&tr!(
+                        "ui-options-dlss-nr-active",
+                        width = width.to_string(),
+                        height = height.to_string()
+                    ));
+                }
+                DlssNrStatus::NoFiles | DlssNrStatus::Unavailable if on => {
+                    if let Some(why) = blocked_reason {
+                        cx.note(why);
+                    }
+                }
+                DlssNrStatus::EnvDisabled => {
+                    cx.note(tr!("ui-options-dlss-nr-off"));
+                }
+                DlssNrStatus::Failed(why) => {
+                    let reason = match why {
+                        DlssNrError::DllLoad => tr!("ui-options-dlss-nr-err-dll"),
+                        DlssNrError::OutOfVideoMemory => tr!("ui-options-dlss-nr-err-vram"),
+                        DlssNrError::VulkanSetup => tr!("ui-options-dlss-nr-err-vulkan"),
+                        DlssNrError::RuntimeInit => tr!("ui-options-dlss-nr-err-init"),
+                        DlssNrError::FeatureCreate => tr!("ui-options-dlss-nr-err-create"),
+                        DlssNrError::Evaluate => tr!("ui-options-dlss-nr-err-evaluate"),
+                    };
+                    cx.note(&tr!("ui-options-dlss-nr-failed", why = reason));
+                    let p = cx.p;
+                    cx.row_with(
+                        tr!("ui-options-dlss-nr-retry"),
+                        tr!("ui-options-dlss-nr-retry-help"),
+                        &Nothing,
+                        |ui, _, _, _| {
+                            use crate::ui::widgets::{ActionKind, action_button};
+                            if action_button(
+                                ui,
+                                &p,
+                                "refresh",
+                                tr!("ui-options-dlss-nr-retry-button"),
+                                ActionKind::Flat,
+                                egui::Vec2::new(0.0, 24.0),
+                            )
+                            .clicked()
+                            {
+                                aurora_render::dlss_nr_retry();
+                            }
+                            false
+                        },
+                    );
+                }
+                DlssNrStatus::Idle if on => {
+                    cx.note(tr!("ui-options-dlss-nr-idle"));
+                    cx.ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                }
+                _ => {}
+            }
+            let subs_off = !on || no_files || env_off;
+            cx.subs(subs_off, |cx| {
+                let preset_choices = [
+                    (0, tr!("ui-options-dlss-nr-preset-auto")),
+                    (1, tr!("ui-options-dlss-nr-preset-a")),
+                    (2, tr!("ui-options-dlss-nr-preset-b")),
+                ];
+                let preset_words = format!("DLSS 5 NR {} {} {}", preset_choices[0].1, preset_choices[1].1, preset_choices[2].1);
+                cx.keywords(&preset_words).combo(
+                    tr!("ui-options-dlss-nr-preset"),
+                    tr!("ui-options-dlss-nr-preset-help"),
+                    &field!(dlss_nr.preset),
+                    &preset_choices,
+                );
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-intensity"),
+                    tr!("ui-options-dlss-nr-intensity-help"),
+                    &field!(dlss_nr.intensity),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.intensity, 0.0..=1.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.05)
+                                .fixed_decimals(2)
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                let style_choices = [
+                    (0, tr!("ui-options-dlss-nr-style-default")),
+                    (1, tr!("ui-options-dlss-nr-style-natural")),
+                    (2, tr!("ui-options-dlss-nr-style-cinematic")),
+                ];
+                let style_words = format!("DLSS 5 NR {} {} {}", style_choices[0].1, style_choices[1].1, style_choices[2].1);
+                cx.keywords(&style_words).combo(
+                    tr!("ui-options-dlss-nr-style"),
+                    tr!("ui-options-dlss-nr-style-help"),
+                    &field!(dlss_nr.style),
+                    &style_choices,
+                );
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-local-structure"),
+                    tr!("ui-options-dlss-nr-local-structure-help"),
+                    &field!(dlss_nr.local_structure),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.local_structure, 0.0..=2.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.05)
+                                .fixed_decimals(2)
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-local-tone"),
+                    tr!("ui-options-dlss-nr-local-tone-help"),
+                    &field!(dlss_nr.local_tone),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.local_tone, 0.0..=2.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.05)
+                                .fixed_decimals(2)
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR").toggle(
+                    tr!("ui-options-dlss-nr-auto-mask"),
+                    tr!("ui-options-dlss-nr-auto-mask-help"),
+                    &field!(dlss_nr.auto_mask),
+                );
+                let auto_mask = cx.s.dlss_nr.auto_mask;
+                let skin_auto = tr!("ui-options-dlss-nr-skin-structure-auto");
+                let skin_disabled = tr!("ui-options-dlss-nr-skin-structure-disabled");
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-skin-structure"),
+                    tr!("ui-options-dlss-nr-skin-structure-help"),
+                    &field!(dlss_nr.skin_structure),
+                    |ui, s| {
+                        let r = ui.add_enabled_ui(auto_mask, |ui| {
+                            let mut shown = if s.dlss_nr.skin_structure < 0.0 {
+                                -0.05
+                            } else {
+                                s.dlss_nr.skin_structure
+                            };
+                            let s_resp = ui.add(
+                                egui::Slider::new(&mut shown, -0.05..=2.0)
+                                    .custom_parser(aurora_i18n::parse_number)
+                                    .step_by(0.05)
+                                    .custom_formatter(|v, _| {
+                                        if v < 0.0 {
+                                            skin_auto.to_owned()
+                                        } else {
+                                            aurora_i18n::number_text(&format!("{v:.2}"))
+                                        }
+                                    })
+                                    .trailing_fill(true),
+                            );
+                            if s_resp.changed() {
+                                s.dlss_nr.skin_structure = if shown < 0.0 { -1.0 } else { shown };
+                            }
+                            s_resp.changed()
+                        });
+                        r.response.on_disabled_hover_text(skin_disabled);
+                        r.inner
+                    },
+                );
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-detail-transfer"),
+                    tr!("ui-options-dlss-nr-detail-transfer-help"),
+                    &field!(dlss_nr.transfer_strength),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.transfer_strength, 0.0..=2.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.05)
+                                .fixed_decimals(2)
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-color-transfer"),
+                    tr!("ui-options-dlss-nr-color-transfer-help"),
+                    &field!(dlss_nr.colour_strength),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.colour_strength, 0.0..=2.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.05)
+                                .fixed_decimals(2)
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-highlight-guard"),
+                    tr!("ui-options-dlss-nr-highlight-guard-help"),
+                    &field!(dlss_nr.max_ratio),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.max_ratio, 1.0..=8.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.1)
+                                .fixed_decimals(1)
+                                .suffix("\u{00d7}")
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-exposure-trim"),
+                    tr!("ui-options-dlss-nr-exposure-trim-help"),
+                    &field!(dlss_nr.trim),
+                    |ui, s| {
+                        ui.add(
+                            egui::Slider::new(&mut s.dlss_nr.trim, 0.05..=16.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .logarithmic(true)
+                                .fixed_decimals(2)
+                                .suffix("\u{00d7}")
+                                .trailing_fill(true),
+                        )
+                        .changed()
+                    },
+                );
+                cx.keywords("DLSS 5 NR").toggle(
+                    tr!("ui-options-dlss-nr-flip-mv"),
+                    tr!("ui-options-dlss-nr-flip-mv-help"),
+                    &field!(dlss_nr.flip_mv),
+                );
+            });
+            if cx.s.dlss_nr != nr_before {
+                aurora_render::dlss_nr_set_config(cx.s.dlss_nr.render());
+            }
+        });
         // FSR's sharpening, hidden under DLSS and MetalFX, which the CAS
         // below sharpens instead
         cx.conditional(!dlss && !metalfx_drawing, |cx| {

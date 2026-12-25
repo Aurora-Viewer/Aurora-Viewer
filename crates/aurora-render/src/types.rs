@@ -1788,6 +1788,92 @@ pub enum DlssSupport {
     NotBuilt,
 }
 
+/// Live configuration for DLSS 5 Neural Rendering (NGX Feature 18, Windows Vulkan).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DlssNrConfig {
+    pub enabled: bool,
+    /// Model preset: 0 = Automatic, 1 = Model A, 2 = Model B.
+    pub preset: u8,
+    /// Neural Rendering intensity (0.0..=1.0).
+    pub intensity: f32,
+    /// Model style index (0 = Default, 1 = Natural, 2 = Cinematic).
+    pub style: u8,
+    /// Local structure strength (0.0..=2.0).
+    pub local_structure: f32,
+    /// Local tone strength (0.0..=2.0).
+    pub local_tone: f32,
+    /// Skin structure strength (< 0.0 follows local structure, else 0.0..=2.0).
+    pub skin_structure: f32,
+    /// Automatic skin mask.
+    pub auto_mask: bool,
+    /// Composition detail transfer strength (0.0..=2.0).
+    pub transfer_strength: f32,
+    /// Composition colour transfer strength (0.0..=2.0).
+    pub colour_strength: f32,
+    /// Highlight guard max brightening ratio (1.0..=8.0).
+    pub max_ratio: f32,
+    /// Exposure white-point trim multiplier (0.05..=16.0).
+    pub trim: f32,
+    /// Flip motion vector sign (-1.0 multiplier).
+    pub flip_mv: bool,
+}
+
+impl Default for DlssNrConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: 0,
+            intensity: 0.35,
+            style: 0,
+            local_structure: 1.0,
+            local_tone: 1.0,
+            skin_structure: -1.0,
+            auto_mask: true,
+            transfer_strength: 1.0,
+            colour_strength: 1.0,
+            max_ratio: 2.0,
+            trim: 1.0,
+            flip_mv: false,
+        }
+    }
+}
+
+/// Live status of DLSS 5 Neural Rendering, for Preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DlssNrStatus {
+    /// Not available in this build or on this platform.
+    #[default]
+    Unavailable,
+    /// `nvngx_dlssnr.dll` or `nvngx.dll_dlssnr.dll` was not found in the DLSS folder.
+    NoFiles,
+    /// Disabled for this launch by `AURORA_DLSS_NR=0`.
+    EnvDisabled,
+    /// Files loaded; waiting to be enabled or for DLSS to draw.
+    Idle,
+    /// Active at `width` x `height`.
+    Running { width: u32, height: u32 },
+    /// Disabled after a runtime error.
+    Failed(DlssNrError),
+}
+
+/// Structured reason DLSS 5 Neural Rendering stopped, translated in Preferences
+/// (full technical details are written to the log).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DlssNrError {
+    /// Loading the forwarder DLL or looking up its required symbols failed.
+    DllLoad,
+    /// Video memory allocation for working textures was refused.
+    OutOfVideoMemory,
+    /// Creating Vulkan compute pipelines or sync objects failed.
+    VulkanSetup,
+    /// Initializing NVIDIA NGX Feature 18 on the Vulkan device failed.
+    RuntimeInit,
+    /// Creating the NGX Feature 18 instance failed.
+    FeatureCreate,
+    /// Evaluating NGX Feature 18 on a frame failed.
+    Evaluate,
+}
+
 /// Why Streamline said DLSS frame generation cannot run on this device
 /// (`slIsFeatureSupported`, and on Windows Reflex): what Preferences says
 /// under the setting in place of a reason it cannot know
