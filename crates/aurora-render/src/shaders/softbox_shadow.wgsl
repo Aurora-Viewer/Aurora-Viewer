@@ -20,28 +20,38 @@
 // Backprojection", 2006) on a mask of the light (Schwarz, Stamminger, "Bitmask
 // Soft Shadows", 2007), one line of the disc at a time.
 //
-// It is right, to the spacing of the reads, for all that the light's centre
-// sees. What a caster hides from the centre is not in the map, and is
-// guessed: a ray that comes out from under a caster over a lower one is
-// blocked, as if the lower one, or the side of the first, went on underneath;
-// one that comes out over the point's own surface is lit. So a caster that
-// touches leaks no light beside the edge of a far one, but one hidden whole
-// casts nothing, and the foot of a post is lighter than it should be.
+// What the light's centre does not see is not in the map, and is guessed. A
+// ray that comes out from under a caster over a lower one is blocked, as if
+// the lower one, or the side of the first, went on underneath; one that comes
+// out over the point's own surface is lit. The tests hold what this costs, in
+// shares of the light:
+// - a caster that touches leaks no light beside the edge of a far one. But
+//   where the far one just hides the edge of a low one beside it, the light
+//   that passes between them is lost: up to 0.48 too dark;
+// - the sides of a post turned away from the light stop nothing: right behind
+//   it, up to 0.32 too light with a softbox of 1 m and 0.48 with one of 2 m,
+//   less and less over half a metre;
+// - a caster hidden whole casts nothing.
+// And some grain is left. The search meets a caster as thin as an arm in most
+// pixels, not in all: with a softbox of 2 m, up to 7 in a thousand around it
+// are lit whole, white dots in its shadow; under 1 with one of 1 m. At the foot
+// of a post the light deviates by 0.05 from pixel to pixel with a softbox of
+// 2 m. Elsewhere in the tests, by about 0.03 at most.
 
 // The reads of the search for casters, then of the filter: directions of the
-// disc, reads along each, and reads that close in on an edge between two of
-// those. 64 + 16 * (10 + 2) = 256, the most a pixel takes.
+// disc, reads along each, and reads shared by all of them that close in on
+// the edges between those. 64 + 16 * 8 + 64 = 256, the most a pixel takes.
 const SOFTBOX_SEARCH: u32 = 64u;
 const SOFTBOX_WAYS: u32 = 16u;
-const SOFTBOX_READS: u32 = 10u;
-const SOFTBOX_CLOSER: u32 = 2u;
+const SOFTBOX_READS: u32 = 8u;
+const SOFTBOX_CLOSER: u32 = 64u;
 // The point is moved this far along its normal (m).
 const SOFTBOX_LIFT: f32 = 0.01;
 // What must be this much nearer the light than the point's plane to cast (m).
 const SOFTBOX_MARGIN: f32 = 0.01;
-// The height up to which a caster is followed over its whole reach: two
-// thirds of the way to the light.
-const SOFTBOX_TOP: f32 = 2.0;
+// The height up to which a caster is followed over its whole reach: six
+// sevenths of the way to the light.
+const SOFTBOX_TOP: f32 = 6.0;
 
 // A point in the light's map. Offsets from it are in radii of the light, a
 // metre at the point being 1 / radius: a caster of height t then reaches the
@@ -60,6 +70,11 @@ struct SoftboxPoint {
 // The direction `turns` round the disc (1 a full turn).
 fn softbox_way(turns: f32) -> vec2<f32> {
     return vec2<f32>(cos(6.28318531 * turns), sin(6.28318531 * turns));
+}
+
+// The direction `way`, at the part `part` (0 to 1) of its share of the disc.
+fn softbox_fan(way: u32, part: f32) -> vec2<f32> {
+    return softbox_way((f32(way) + part) / f32(SOFTBOX_WAYS));
 }
 
 // The height of the caster that the light's centre sees at the offset `o`; 0
@@ -111,6 +126,50 @@ fn softbox_step(line: SoftboxLine, next: f32, edge: f32, dither: f32) -> Softbox
     return to;
 }
 
+// The point `q` of a surface of normal `n` in the map of matrix `m`.
+//
+// The stored depth is a + b / distance. In a skybox, thousands of metres up,
+// the clip z and w are each the difference of two numbers of that size, good
+// to a quarter of a millimetre: nothing for a distance, but centimetres once
+// it is in the depth, where all but the lamp's first metres is within a few
+// hundredths of 1. Since a is close to 1, z and w are nearly the same: z - w
+// is taken from the matrix first, where that loses nothing, and the depth is
+// 1 + (z - w) / w.
+fn softbox_point(m: mat4x4<f32>, q: vec3<f32>, n: vec3<f32>, origin: vec2<f32>, side: f32, light: f32) -> SoftboxPoint {
+    let row_x = vec3<f32>(m[0].x, m[1].x, m[2].x);
+    let row_y = vec3<f32>(m[0].y, m[1].y, m[2].y);
+    let row_z = vec3<f32>(m[0].z, m[1].z, m[2].z);
+    let row_w = vec3<f32>(m[0].w, m[1].w, m[2].w);
+    let lp = m * vec4<f32>(q, 1.0);
+    let z = lp.w;
+    let ndc = lp.xy / z;
+    let less = row_z - row_w;
+    let over = dot(less, q) + (m[3].z - m[3].w);
+    let b = over - dot(less, row_w) / max(dot(row_w, row_w), 1e-12) * z;
+    let across = row_x / max(dot(row_x, row_x), 1e-12);
+    let down = row_y / max(dot(row_y, row_y), 1e-12);
+    // how much the surface faces the ray from the light, for a metre of the
+    // axis: 1 / distance grows evenly over a plane, by what its normal leans
+    let facing = dot(n, row_w / max(dot(row_w, row_w), 1e-12) + ndc.x * across + ndc.y * down);
+    var p: SoftboxPoint;
+    p.uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    p.depth = 1.0 + over / z;
+    p.radius = 0.5 * light * vec2<f32>(length(row_x), length(row_y)) / z;
+    p.plane = vec2<f32>(0.0);
+    if (abs(facing) > 1e-5) {
+        p.plane = 2.0 * b / (z * facing) * vec2<f32>(dot(n, across), -dot(n, down));
+    }
+    // the map was drawn from the clip z itself, good to a step of a 32-bit
+    // float of the size of the world's coordinates (it doubles at each power
+    // of two): what lies within that step is no caster
+    let digit = exp2(floor(log2(max(dot(abs(row_z), abs(q)), 1e-3)))) * 1.1920929e-7;
+    p.margin = max(max(SOFTBOX_MARGIN * abs(b) / z, digit) / z, 1e-6);
+    p.height = z / b;
+    p.origin = origin;
+    p.side = side;
+    return p;
+}
+
 // The light (1 lit, 0 in the shadow) at `world`, on a surface of normal `n`.
 // `m`: the world in the map's clip space; `origin`, `side`: the map's square
 // in the atlas (texels); `light`: the light's radius (m); `turn`, 0 to 1: how
@@ -119,37 +178,10 @@ fn softbox_step(line: SoftboxLine, next: f32, edge: f32, dither: f32) -> Softbox
 fn softbox_light(map: texture_depth_2d, compare: sampler_comparison, m: mat4x4<f32>, world: vec3<f32>, n: vec3<f32>,
     origin: vec2<f32>, side: f32, light: f32, turn: f32) -> f32 {
     let q = world + n * SOFTBOX_LIFT;
-    let lp = m * vec4<f32>(q, 1.0);
-    let z = lp.w;
-    if (z <= 0.0) {
+    if (dot(vec4<f32>(m[0].w, m[1].w, m[2].w, m[3].w), vec4<f32>(q, 1.0)) <= 0.0) {
         return 1.0;
     }
-    let row_x = vec3<f32>(m[0].x, m[1].x, m[2].x);
-    let row_y = vec3<f32>(m[0].y, m[1].y, m[2].y);
-    let row_z = vec3<f32>(m[0].z, m[1].z, m[2].z);
-    let row_w = vec3<f32>(m[0].w, m[1].w, m[2].w);
-    // the stored depth is a + b / distance
-    let a = dot(row_z, row_w) / max(dot(row_w, row_w), 1e-12);
-    let b = m[3].z - a * m[3].w;
-    var p: SoftboxPoint;
-    p.uv = vec2<f32>(lp.x / z * 0.5 + 0.5, 0.5 - lp.y / z * 0.5);
-    p.depth = lp.z / z;
-    p.radius = 0.5 * light * vec2<f32>(length(row_x), length(row_y)) / z;
-    p.margin = max(SOFTBOX_MARGIN * abs(b) / (z * z), 1e-6);
-    p.height = z / b;
-    p.origin = origin;
-    p.side = side;
-    // the depth of the point's plane across the map, from two steps on it
-    let t = normalize(cross(n, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.z) > 0.9)));
-    let pa = m * vec4<f32>(q + t * 0.05, 1.0);
-    let pb = m * vec4<f32>(q + cross(n, t) * 0.05, 1.0);
-    let da = vec3<f32>(pa.x / pa.w * 0.5 + 0.5 - p.uv.x, 0.5 - pa.y / pa.w * 0.5 - p.uv.y, pa.z / pa.w - p.depth);
-    let db = vec3<f32>(pb.x / pb.w * 0.5 + 0.5 - p.uv.x, 0.5 - pb.y / pb.w * 0.5 - p.uv.y, pb.z / pb.w - p.depth);
-    let det = da.x * db.y - da.y * db.x;
-    p.plane = vec2<f32>(0.0);
-    if (abs(det) > 1e-12) {
-        p.plane = vec2<f32>(db.y * da.z - da.y * db.z, da.x * db.z - db.x * da.z) / det;
-    }
+    let p = softbox_point(m, q, n, origin, side, light);
 
     // The search: is there a caster in reach, and which are the nearest and
     // the farthest reach the filter must read for? It spaces the filter's
@@ -164,9 +196,13 @@ fn softbox_light(map: texture_depth_2d, compare: sampler_comparison, m: mat4x4<f
     var centre = 0.0; // the height of what covers the point itself
     for (var i = 0u; i < SOFTBOX_SEARCH; i++) {
         // the first on the point, then closer together near it, where a
-        // caster close above has its whole reach
+        // caster close above has its whole reach. Most stay within the light's
+        // radius or so, where one as thin as an arm is easily missed; the last
+        // few go far out, for a caster near the light: it is large in the map
         let step = (f32(i) + fract(5.0 * turn + 0.5)) / f32(SOFTBOX_SEARCH);
-        let away = select(max(SOFTBOX_TOP * step * step, texel), 0.0, i == 0u);
+        let cube = step * step * step;
+        let out = 1.2 * step * sqrt(step) + (SOFTBOX_TOP - 1.2) * cube * cube * cube * cube;
+        let away = select(max(out, texel), 0.0, i == 0u);
         let caster = softbox_caster(map, p, softbox_way(0.38196601 * f32(i) + turn) * away, least);
         if (i == 0u) {
             centre = caster;
@@ -174,7 +210,7 @@ fn softbox_light(map: texture_depth_2d, compare: sampler_comparison, m: mat4x4<f
         if (caster > 0.0) {
             // one out of reach asks for reads fine enough to keep its edge
             // out of reach
-            near = min(near, max(caster, 0.8 * away));
+            near = min(near, max(caster, away / 1.5));
             // its edge may be nearer than the read that meets it: found from
             // three times its reach, or its first rays would go unseen
             if (away < 3.0 * caster) {
@@ -203,20 +239,20 @@ fn softbox_light(map: texture_depth_2d, compare: sampler_comparison, m: mat4x4<f
     let start = vec3<f32>(0.0, area.x - first * rise.y, area.y - second * rise.z);
     var lit = 0u;
     var open = 0u;
+    var spare = SOFTBOX_CLOSER; // the reads left to close in on edges
     for (var way = 0u; way < SOFTBOX_WAYS; way++) {
         let shift = fract(0.61803399 * f32(way) + 5.0 * turn);
         let dither = fract(0.75487767 * f32(way) + 3.0 * turn);
         var line: SoftboxLine;
-        var last = 0.0; // the offset of the last read, and its angle
-        var last_turns = 0.0;
-        var closed_in = false;
+        var last = 0.0; // the offset of the last read, and its part of the fan
+        var last_part = 0.0;
         for (var i = 0u; i < SOFTBOX_READS; i++) {
             let share = rise * ((f32(i) + shift) / f32(SOFTBOX_READS)) + start;
             let away = sqrt(max(share.x, max(share.y, share.z)));
             // (the reads of a direction fan out over its share of the disc:
             // in line, they would all cross a straight edge at once, a grain)
-            let turns = (f32(way) + fract(0.61803399 * f32(i) + turn)) / f32(SOFTBOX_WAYS);
-            let caster = softbox_caster(map, p, softbox_way(turns) * away, least);
+            let part = fract(0.61803399 * f32(i) + turn);
+            let caster = softbox_caster(map, p, softbox_fan(way, part) * away, least);
             if (i == 0u) {
                 // a caster met by the first read goes on inward by its own
                 // reach: over the point if it is in reach. No further, or a
@@ -227,43 +263,57 @@ fn softbox_light(map: texture_depth_2d, compare: sampler_comparison, m: mat4x4<f
                 let edge = select(0.0, sqrt(max(away * away - caster * caster, 0.0)), caster > 0.0);
                 line = softbox_step(line, caster, edge, dither);
             } else {
-                // where the edge between the two reads lies: from `last` to
+                // The two reads may be of two surfaces. For the rays that come
+                // out from under the last, what counts is what lies right
+                // beyond its edge: a strip of floor, however narrow, lights
+                // them, the side of a post stops them. Halve the stretch
+                // between the reads, or some pixels would meet the strip and
+                // others miss it: up to 6 times (a texel or two) while a lower
+                // caster shows beyond the edge, 3 once it is the point's own
+                // surface. Of an edge that rays go in by, only the place
+                // counts: 2 times.
                 var to = away;
-                var to_turns = turns;
-                let height = max(caster, line.caster);
-                let decides = softbox_within(away / height, dither) & ~softbox_within(last / height, dither);
-                if (!closed_in && (caster > 0.0) != (line.caster > 0.0) && decides != 0u) {
-                    // the first edge that decides of some rays: halve the
-                    // stretch it lies in, or the narrow side of a post, which
-                    // stops all that comes out from behind it, would be met in
-                    // one pixel and missed in the next
-                    closed_in = true;
-                    for (var k = 0u; k < SOFTBOX_CLOSER; k++) {
+                var to_part = part;
+                var beyond = caster;
+                let high = max(caster, line.caster);
+                if (min(caster, line.caster) < 0.7 * high && softbox_within(last / high, dither) != 0xffffffffu) {
+                    let comes_out = line.caster > caster;
+                    let between = 0.5 * (caster + line.caster);
+                    for (var k = 0u; k < 6u; k++) {
+                        let most = select(2u, select(3u, 6u, beyond > 0.0), comes_out);
+                        if (k >= most || spare == 0u || to - last < texel) {
+                            break;
+                        }
+                        spare -= 1u;
                         let half_way = sqrt(0.5 * (last * last + to * to));
-                        let half_turns = 0.5 * (last_turns + to_turns);
-                        let between = softbox_caster(map, p, softbox_way(half_turns) * half_way, least);
-                        if ((between > 0.0) == (line.caster > 0.0)) {
-                            line = softbox_step(line, between, sqrt(0.5 * (last * last + half_way * half_way)), dither);
+                        let half_part = 0.5 * (last_part + to_part);
+                        let there = softbox_caster(map, p, softbox_fan(way, half_part) * half_way, least);
+                        if ((there >= between) == comes_out) {
+                            line = softbox_step(line, there, sqrt(0.5 * (last * last + half_way * half_way)), dither);
                             last = half_way;
-                            last_turns = half_turns;
+                            last_part = half_part;
                         } else {
                             to = half_way;
-                            to_turns = half_turns;
+                            to_part = half_part;
+                            beyond = there;
                         }
                     }
                 }
-                // it is taken halfway, in area
-                line = softbox_step(line, caster, sqrt(0.5 * (last * last + to * to)), dither);
+                // an edge is taken halfway between two reads, in area
+                line = softbox_step(line, beyond, sqrt(0.5 * (last * last + to * to)), dither);
+                if (to < away) {
+                    line = softbox_step(line, caster, sqrt(0.5 * (to * to + away * away)), dither);
+                }
             }
             last = away;
-            last_turns = turns;
+            last_part = part;
         }
         // the last caster goes on past the end of the line: what is still
         // under it goes through it
         let blocked = line.blocked | ~line.over;
         // the part of the disc below the point's own plane gives it no light,
         // shadow or not: it does not count
-        let climb = dot(p.plane * p.radius, softbox_way((f32(way) + 0.5) / f32(SOFTBOX_WAYS))) * p.height;
+        let climb = dot(p.plane * p.radius, softbox_fan(way, 0.5)) * p.height;
         let faced = select(0xffffffffu, softbox_within(1.0 / max(climb, 1e-6), dither), climb > 0.0);
         lit += countOneBits(faced & ~blocked);
         open += countOneBits(faced);
