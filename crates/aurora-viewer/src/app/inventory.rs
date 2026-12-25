@@ -801,7 +801,10 @@ impl App {
                 // has its own host (`ui::preview_tabs`), and an environment setting
                 // keeps its editor while the rest is grouped.
                 let (resources, notices) = super::rlva::bulk_previews(&self.world.inventory, resources);
-                for notice in notices {
+                // (a refused notecard or script open already keeps its place:
+                // it is neither grouped nor brought forward)
+                let (documents, refused) = super::rlva::bulk_previews(&self.world.inventory, documents);
+                for notice in notices.into_iter().chain(refused) {
                     self.world.system_notice(notice, crate::world::notice_topics::Topic::Warning);
                 }
                 self.texture_library.open_group(&self.egui_ctx, &self.world, resources);

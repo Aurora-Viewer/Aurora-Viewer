@@ -1529,6 +1529,17 @@ mod tests {
             bulk_previews(&inventory, ids),
             (vec![Uuid::from_u128(2)], vec![notice.clone(), notice])
         );
+        // @viewnote: a notecard is left out of what opens and is grouped, a
+        // script and a landmark are not
+        inventory.add_items(vec![item(4, 7), item(5, 10), item(6, 3)]);
+        inventory.rlva_preview_mask = 2;
+        assert_eq!(
+            bulk_previews(&inventory, (4..=6).map(Uuid::from_u128).collect()),
+            (
+                vec![Uuid::from_u128(5), Uuid::from_u128(6)],
+                vec![aurora_i18n::tr!("rlva-blocked-view-notecard").to_string()]
+            )
+        );
     }
 
     /// RlvUIEnabler::onToggleShowMinimap: `fPrevVisibile`.
