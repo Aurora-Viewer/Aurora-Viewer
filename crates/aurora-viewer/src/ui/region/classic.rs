@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterregioninfo.cpp, newview/llfloaterregioninfo.h
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llfloaterregioninfo.cpp, newview/llfloaterregioninfo.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/skins/default/xui/en/panel_region_general.xml,
