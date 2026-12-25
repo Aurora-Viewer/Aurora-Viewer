@@ -3157,6 +3157,7 @@ color-picker-save-slot = 現在の色をここに保存
 color-picker-saved = 色をパレットに保存しました。
 color-picker-palette = 保存した色
 color-picker-slot-hint = クリックでこの色を使用します。右クリックで現在の色をここに保存します。
+color-picker-save-by-right-click = 右クリックで枠に保存
 color-picker-pipette = スポイト
 color-picker-pipette-hint = オブジェクトの面をクリックして色合いを取得します。
 color-picker-no-face = スポイトの下にオブジェクトの面がありません。

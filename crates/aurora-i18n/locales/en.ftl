@@ -3232,6 +3232,7 @@ color-picker-save-slot = Save the current color here
 color-picker-saved = Color saved in the palette.
 color-picker-palette = Saved colors
 color-picker-slot-hint = Click to use this color. Right-click to save the current color here.
+color-picker-save-by-right-click = Right-click a slot to save
 color-picker-pipette = Eyedropper
 color-picker-pipette-hint = Click an object face to sample its tint.
 color-picker-no-face = No object face under the eyedropper.

@@ -24,11 +24,9 @@ impl App {
     /// After the windows: the slots a compact picker saved this pass go to
     /// the build color picker's palette, which they share, and the settings
     /// are saved at once (not in demo mode), as the script editor does.
-    /// With the viewfinder open the camera holds the photo's focal length:
-    /// the user's own is written instead, as Phototools does.
     pub(super) fn keep_saved_colors(&mut self, ctx: &egui::Context) {
         if crate::ui::widgets::color::saved::keep(ctx, &mut self.settings.build.color_picker) && !self.demo {
-            self.settings.save_with_fov(self.snapshots.fov_before);
+            self.settings.save();
         }
     }
 

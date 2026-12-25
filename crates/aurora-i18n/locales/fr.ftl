@@ -3238,6 +3238,7 @@ color-picker-save-slot = Enregistrer la couleur actuelle ici
 color-picker-saved = Couleur enregistrée dans la palette.
 color-picker-palette = Couleurs enregistrées
 color-picker-slot-hint = Cliquez pour utiliser cette couleur. Clic droit pour y enregistrer la couleur actuelle.
+color-picker-save-by-right-click = Clic droit : enregistrer
 color-picker-pipette = Pipette
 color-picker-pipette-hint = Cliquez sur une face d’objet pour prélever sa teinte.
 color-picker-no-face = Aucune face d’objet sous la pipette.

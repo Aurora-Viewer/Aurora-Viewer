@@ -663,18 +663,33 @@ pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt
 /// picker's (`ui/color_picker.rs`). A click takes the slot's color and keeps
 /// the alpha; a right-click saves the current color in the slot, with no
 /// menu: a menu is a pop-up of its own, and a click in it would be a click
-/// away from this one, which closes it.
+/// away from this one, which closes it. The line above the slots says so:
+/// nothing else on screen would tell that they can be filled.
 fn saved_palette(ui: &mut egui::Ui, p: &Palette, slots: &[crate::ui::color_picker::Rgb; 32], color: &mut Rgba) {
     use crate::ui::color_picker::{bytes, hex};
     const COLUMNS: usize = 16;
     const SLOT_GAP: f32 = 2.0;
     const SLOT_HEIGHT: f32 = 19.0;
-    ui.label(
-        RichText::new(aurora_i18n::tr!("color-picker-palette"))
-            .size(11.0)
-            .strong()
-            .color(p.muted),
-    );
+    // the line's height is its text's; a long translation wraps
+    ui.spacing_mut().interact_size.y = 0.0;
+    let title = ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        ui.label(
+            RichText::new(aurora_i18n::tr!("color-picker-palette"))
+                .size(11.0)
+                .strong()
+                .color(p.muted),
+        );
+        ui.label(
+            RichText::new(aurora_i18n::tr!("color-picker-save-by-right-click"))
+                .size(11.0)
+                .color(p.muted),
+        )
+        .rect
+    });
+    if cfg!(test) {
+        ui.ctx().data_mut(|d| d.insert_temp(palette_hint_id(), title.inner));
+    }
     let width = (ui.available_width() - SLOT_GAP * (COLUMNS - 1) as f32) / COLUMNS as f32;
     // the radius of the construction picker's slots: cards, not buttons
     let radius = ui.visuals().window_corner_radius;
@@ -718,6 +733,11 @@ fn saved_palette(ui: &mut egui::Ui, p: &Palette, slots: &[crate::ui::color_picke
 /// Where a slot of the saved palette was drawn, for the tests.
 fn palette_slot_id(slot: usize) -> egui::Id {
     egui::Id::unique(("color_palette_slot", slot))
+}
+
+/// Where the line that tells how to save was drawn, for the tests.
+fn palette_hint_id() -> egui::Id {
+    egui::Id::unique("color_palette_hint")
 }
 
 /// Forget the state of a closed picker, and its eyedropper with it.
@@ -1048,6 +1068,12 @@ mod tests {
             (row - PICKER_WIDTH).abs() < 1.0,
             "a row of slots is the picker's width, not the window's: {row}"
         );
+        // how to save is written above the slots, on the title's line
+        let hint: Rect = ctx.data(|d| d.get_temp(palette_hint_id())).expect("the hint is drawn");
+        assert!(hint.width() > 40.0 && hint.height() < 20.0, "one line of text: {hint:?}");
+        assert!(hint.left() > slot(0).left() + 40.0, "after the title: {hint:?}");
+        assert!(hint.right() <= slot(15).right() + 1.0, "within the picker: {hint:?}");
+        assert!(hint.bottom() <= slot(0).top(), "above the slots: {hint:?}");
         // a click on a slot is a change of the color
         let click = |button: egui::PointerButton, pos: egui::Pos2| {
             [true, false].map(|pressed| {

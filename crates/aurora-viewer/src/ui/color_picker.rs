@@ -614,7 +614,12 @@ impl ColorPicker {
                     ui.painter().rect_stroke(
                         rect,
                         ui.visuals().window_corner_radius,
-                        Stroke::new(if dropping { 2.0 } else { 1.0 }, if dropping { p.violet } else { p.raised }),
+                        if dropping {
+                            Stroke::new(2.0, p.violet)
+                        } else {
+                            // high contrast: the shared outline, as in the compact pickers
+                            super::widgets::border_stroke(p, Stroke::new(1.0, p.raised))
+                        },
                         egui::StrokeKind::Inside,
                     );
                     if let Some(rgb) = response.dnd_release_payload::<Rgb>() {
