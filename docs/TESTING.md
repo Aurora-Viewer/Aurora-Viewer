@@ -8894,7 +8894,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_SCROLL=up\|new` | The friend's conversation, long, shown from its top: no button with `up`; `new` with three messages come in and the button back to the latest messages (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_LINE_MENU=1\|object` | Open a visible message's context menu in Aurora or Compact (with `AURORA_DEMO_CONV`), or an object line's in any style (with `AURORA_DEMO_OBJECT_CHAT`) |
 | `AURORA_DEMO_CONV_MODERATE=menu\|eject\|ban\|banned\|error\|ban-all\|unban-all\|ban-all-run\|profile` | A group chat's moderator options on a member: the menu, the eject and ban questions, a ban sent, a refused text mute, a ban in all our groups and its report, the profile's menu (with `AURORA_DEMO_CONV=aurora:group`) |
-| `AURORA_DEMO_PROFILE=<avatar>[:tab\|edit\|compact\|narrow\|stack\|classic\|form\|publish\|new-pick]` | An avatar's profile window |
+| `AURORA_DEMO_PROFILE=<avatar>[:tab\|edit\|compact\|narrow\|stack\|classic\|aurora\|form\|publish\|close\|new-pick]` | An avatar's profile window |
 | `AURORA_DEMO_INSPECT=wolf\|self\|crowd\|objects\|glass\|market[:item,grow-…\|…]` | Inspect on what someone wears, or on objects; options separated by commas |
 | `AURORA_DEMO_CONTENTS_DROP=world\|hud\|panel[:ctrl][:drop]` | A selection of four inventory entries carried over an object, over a worn HUD or onto the Contents tab, with or without Ctrl |
 | `AURORA_DEMO_SHARE=multi[:n=<count>]` | Dozens of Orion-like friends (default 80) for inventory Share multi-select (#3074) |
@@ -13491,12 +13491,12 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   window directly at frame 640. Capture with `AURORA_FPS_LIMIT=60` and
   `AURORA_CAPTURE_FRAMES=780` so that the screenshot is in. Nothing ever
   leaves the demo; a real report is only made on the grid.
-- **`AURORA_DEMO_PROFILE=wolf|nova|friend|self[:tab|edit|compact|narrow|stack]`**: a
+- **`AURORA_DEMO_PROFILE=wolf|nova|friend|self[:tab|edit|compact|narrow|stack|classic|aurora|close]`**: a
   profile window (tab 0 Second Life / Profile, 1 Feed / Web, 2 Favorites,
   3 Classifieds, 4 Real life / First life, 5 Notes). The window is the
   Aurora one unless Preferences › Aurora › Profiles is on the classic
-  window. `:edit` opens our own profile in edit mode; `:classic` selects the
-  classic style for this demo only (`friend:classic:2` for Picks,
+  window. `:edit` opens our own profile in edit mode; `:classic` and `:aurora`
+  select that style for this demo only (`friend:classic:2` for Picks,
   `friend:classic:3` for Classifieds). `self:classic:2:new-pick` clicks
   **New…** on our classic Picks tab, beside our two picks: the new pick's
   form shows, selected at the end of the list (#4685).
@@ -13541,8 +13541,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   states), `self:edit:2` (our picks in their form, the card that adds
   one), `self:edit:3:form` (our classified in its form, with its clicks)
   and `self:3:publish` (a new classified and the strip that asks its
-  price). Publishing takes the price from the demo balance; the demo keeps
-  our classifieds for the run. Under `AURORA_DEMO_PROFILE` (without
+  price); `self:3:publish:close` then closes the window over it (`close`
+  closes the window as soon as something is unsaved), which asks before the
+  classified is lost. Publishing takes the price from the demo balance; the
+  demo keeps our classifieds for the run. Under `AURORA_DEMO_PROFILE` (without
   `AURORA_DEMO_GROUP_PROFILE`), our abilities in "Aurora Builders" are an
   officer's, so clicking "Invite" on another resident's profile opens the
   group picker with "Aurora Builders" and then the group invitation window.

@@ -20,6 +20,9 @@
 //   [Firestorm] newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] newview/skins/default/xui/en/notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
@@ -75,6 +78,8 @@ const SIDE_W: f32 = 290.0;
 const GAP: f32 = 10.0;
 /// What the body adds to the floater's own margin (14 in the mock-up).
 const INSET: f32 = 4.0;
+/// The bar of the edits not saved, with the space above it.
+const BAR_H: f32 = 46.0;
 /// Height of the header's buttons.
 const BUTTON_H: f32 = 28.0;
 /// "About" holds at most this many characters (sl_about_text).
@@ -393,10 +398,17 @@ fn unsaved_parts(w: &Window) -> Vec<String> {
     if w.pick_edit.as_ref().is_some_and(|(e, base)| e != base) {
         parts.push(aurora_i18n::tr!("ui-profile-aurora-part-places", count = 1));
     }
-    if w.classified_edit.as_ref().is_some_and(|(e, base)| e != base) {
+    if !w.lose_classified && w.classified_edit.as_ref().is_some_and(|(e, base)| e != base) {
         parts.push(aurora_i18n::tr!("ui-profile-aurora-part-classified").to_owned());
     }
     parts
+}
+
+/// The window holds a new classified, not published yet
+/// (LLFloaterProfile::hasUnpublishedClassifieds, Firestorm,
+/// indra/newview/llfloaterprofile.cpp).
+fn unpublished_classified(w: &Window) -> bool {
+    w.classified_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil())
 }
 
 /// The edits put back as the server has them; a new pick or classified is
@@ -410,7 +422,7 @@ fn revert(w: &mut Window) {
     } else if let Some((e, base)) = w.pick_edit.as_mut() {
         *e = base.clone();
     }
-    if w.classified_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil()) {
+    if unpublished_classified(w) {
         w.classified_edit = None;
     } else if let Some((e, base)) = w.classified_edit.as_mut() {
         *e = base.clone();
@@ -462,9 +474,18 @@ fn body(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) {
     }
     // the bar of the edits not saved stays at the bottom
     w.pick_wait_notice(ui, env.p, env.world, env.actions);
+    // (published or cancelled meanwhile, the question is over)
+    w.confirm_close &= has_unsaved(w);
+    w.lose_classified &= w.confirm_close && unpublished_classified(w);
     let closing = w.confirm_close;
     let bar = closing || (own && has_unsaved(w));
-    let bar_h = if bar { 46.0 } else { 0.0 };
+    let bar_key = ui.scope_id().with(("profile-closing", w.id));
+    let bar_h = match (bar, closing) {
+        (false, _) => 0.0,
+        (true, false) => BAR_H,
+        // the question on a new classified wraps
+        (true, true) => hero::measured(ui, bar_key, BAR_H),
+    };
     let full = ui.max_rect();
     let rect = Rect::from_min_max(ui.cursor().min, pos2(full.right(), full.bottom() - bar_h));
     ui.allocate_rect(Rect::from_min_max(rect.min, full.max), Sense::hover());
@@ -505,7 +526,10 @@ fn body(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) {
     if bar {
         let r = Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h + 8.0), full.max);
         let mut bottom = ui.new_child(egui::UiBuilder::new().max_rect(r));
-        unsaved_bar(&mut bottom, env, w, closing);
+        let height = unsaved_bar(&mut bottom, env, w, closing);
+        if closing {
+            hero::measure(ui, bar_key, (height + 8.0).max(BAR_H));
+        }
     }
 }
 
@@ -2266,10 +2290,19 @@ fn switch_row(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, on: &mut 
 /// "Unsaved changes (bio, 1 pick)": while editing, Cancel puts the texts
 /// back and Save sends them; when closing, Cancel keeps the window, Ignore
 /// closes it without saving and Save closes it after saving
-/// (LLFloaterProfile's ProfileUnsavedChanges).
-fn unsaved_bar(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, closing: bool) {
+/// (LLFloaterProfile's ProfileUnsavedChanges). Closing with a new classified
+/// asks about it first (`unpublished_question`). Gives the bar's height.
+fn unsaved_bar(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, closing: bool) -> f32 {
     let p = env.p;
     let parts = unsaved_parts(w);
+    // (asked again when the other edits are gone meanwhile)
+    let lost = closing && unpublished_classified(w) && (!w.lose_classified || parts.is_empty());
+    // the second click of a double click on OK, whose place Save takes
+    let second = w.lose_classified
+        && ui.input(|i| {
+            let mouse = egui::PointerButton::Primary;
+            i.pointer.button_double_clicked(mouse) || i.pointer.button_triple_clicked(mouse)
+        });
     let text = if parts.is_empty() {
         aurora_i18n::tr!("ui-profile-there-are-unsaved-changes").to_owned()
     } else {
@@ -2286,6 +2319,10 @@ fn unsaved_bar(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, closing: bool) 
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if lost {
+                unpublished_question(ui, env, w);
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 26.0), Sense::hover());
@@ -2303,6 +2340,7 @@ fn unsaved_bar(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, closing: bool) 
                         !w.pick_save_waits(),
                     )
                     .clicked()
+                        && !second
                     {
                         if closing {
                             w.answer_close(super::CloseChoice::Save, env.actions);
@@ -2329,6 +2367,43 @@ fn unsaved_bar(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, closing: bool) 
         Rect::from_min_max(r.min, pos2(r.left() + 3.0, r.bottom())),
         egui::CornerRadius::ZERO,
         p.amber,
+    );
+    r.height()
+}
+
+/// Closing with a new classified: it can't be saved, its listing fee being
+/// confirmed first, so the bar says that it will be lost
+/// (LLFloaterProfile::onClickCloseBtn, Firestorm,
+/// indra/newview/llfloaterprofile.cpp, and its ProfileUnpublishedClassified
+/// of indra/newview/skins/default/xui/en/notifications.xml). OK closes the
+/// window, once the other edits are asked about too, where Firestorm and
+/// Alchemy close over them; until then the classified is kept.
+fn unpublished_question(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) {
+    let p = env.p;
+    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+    ui.horizontal_top(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 18.0), Sense::hover());
+        paint_icon(ui, "alert-triangle-filled", rect.center(), 14.0, p.amber);
+        let text = RichText::new(aurora_i18n::tr!("ui-profile-classified-unpublished"))
+            .font(semibold(ui, 12.5))
+            .color(p.amber);
+        ui.add(egui::Label::new(text).wrap());
+    });
+    let size = Vec2::new(0.0, 26.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), size.y),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            if widgets::action_button(ui, p, "", aurora_i18n::tr!("common-ok"), ActionKind::Danger, size).clicked() {
+                w.lose_classified = true;
+                if unsaved_parts(w).is_empty() {
+                    w.answer_close(super::CloseChoice::Ignore, env.actions);
+                }
+            }
+            if widgets::action_button(ui, p, "", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked() {
+                w.answer_close(super::CloseChoice::Cancel, env.actions);
+            }
+        },
     );
 }
 

@@ -18,19 +18,19 @@ pub const TABS_BOTTOM: f32 = 8.0;
 /// window), so the badges keep to a line or two.
 pub const WHO_MIN_W: f32 = 440.0;
 
-/// The height of who it is, as measured last under `id` (`least` before
-/// the first measure).
+/// The height of who it is, or of a bar at the bottom, as measured last
+/// under `id` (`least` before the first measure).
 pub fn measured(ui: &egui::Ui, id: Id, least: f32) -> f32 {
     ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(least)
 }
 
-/// Keep the height of who it is for the next pass; a new one lays this
-/// pass out again, so the banner never shows the wrong height.
+/// Keep that height for the next pass; a new one lays this pass out again,
+/// so the banner or the bar never shows the wrong height.
 pub fn measure(ui: &egui::Ui, id: Id, height: f32) {
     let last = ui.ctx().data(|d| d.get_temp::<f32>(id));
     if last.is_none_or(|h| (h - height).abs() > 0.5) {
         ui.ctx().data_mut(|d| d.insert_temp(id, height));
-        ui.ctx().request_discard("a profile's banner changed height");
+        ui.ctx().request_discard("a profile's banner or bar changed height");
     }
 }
 

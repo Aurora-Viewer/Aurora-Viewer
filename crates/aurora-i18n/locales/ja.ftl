@@ -6931,6 +6931,7 @@ ui-options-gifs-key = { $service }のキー
 ui-options-gifs-key-placeholder = ＡＰＩキー
 build-ui-floaters-preview = プレビュー
 ui-profile-publish-a-classified-listing-paid-coming-soon = クラシファイド広告を掲載（有料）：近日対応
+ui-profile-classified-unpublished = 新しいクラシファイド広告はまだ掲載されていません。ウィンドウを閉じると失われます。
 ui-inventory-dialogs-purge = 完全に削除
 ui-inventory-dialogs-purge-selection = 選択したものを完全に削除
 ui-inventory-context-purge-object = オブジェクトを完全に削除

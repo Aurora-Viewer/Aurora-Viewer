@@ -26715,12 +26715,13 @@ impl ApplicationHandler for App {
             if std::env::var_os("AURORA_DEMO_PLACE_WINDOW").is_some() {
                 self.settings.standalone_place_details = true;
             }
-            // AURORA_DEMO_PROFILE=wolf|nova|friend|self[:tab|edit|compact|narrow|stack]:
+            // AURORA_DEMO_PROFILE=wolf|nova|friend|self
+            // [:tab|edit|compact|narrow|stack|classic|aurora|close]:
             // a profile window
             if let Ok(v) = std::env::var("AURORA_DEMO_PROFILE") {
                 let (who, option) = v.split_once(':').unwrap_or((v.as_str(), "0"));
-                if option.split(':').any(|part| part == "classic") {
-                    self.settings.classic_profiles = true;
+                for part in option.split(':').filter(|p| matches!(*p, "classic" | "aurora")) {
+                    self.settings.for_this_launch(|s| s.classic_profiles = part == "classic");
                 }
                 let id = match who {
                     "self" => crate::demo::DEMO_AGENT,

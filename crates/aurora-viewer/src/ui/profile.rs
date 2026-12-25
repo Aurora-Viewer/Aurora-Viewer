@@ -241,6 +241,9 @@ struct Window {
     fl_preview: bool,
     /// Closing with unsaved changes (ProfileUnsavedChanges).
     confirm_close: bool,
+    /// Closing: OK was answered to losing the new classified; it is only
+    /// lost with the window (the Aurora window).
+    lose_classified: bool,
     /// Bring to front on the next frame.
     raise: bool,
     web: WebView,
@@ -280,6 +283,8 @@ struct Window {
     demo_photo: Option<(PictureSlot, bool)>,
     /// Demo captures: the classic Picks tab clicks New once it shows.
     demo_new_pick: bool,
+    /// Demo captures: the window is closed once something is unsaved.
+    demo_close: bool,
     /// The pick this window last sent, and when: its confirmation is waited
     /// for `PICK_CONFIRM_WAIT` before the notice says it is not confirmed.
     pick_saved_at: Option<(Uuid, std::time::Instant)>,
@@ -395,6 +400,7 @@ impl Window {
             about_preview: false,
             fl_preview: false,
             confirm_close: false,
+            lose_classified: false,
             raise: true,
             web: WebView::default(),
             pick_sel: None,
@@ -415,6 +421,7 @@ impl Window {
             demo_classified: None,
             demo_photo: None,
             demo_new_pick: false,
+            demo_close: false,
             pick_saved_at: None,
         }
     }
@@ -793,11 +800,12 @@ impl ProfileUi {
         // several at once: "edit:3", "compact:2"
         for option in option.split(':') {
             match option {
-                "classic" => {} // selected by the app; keep the chosen tab
+                "classic" | "aurora" => {} // selected by the app; keep the chosen tab
                 "edit" => w.editing = true,
                 "form" => w.demo_classified = Some(false),
                 "publish" => w.demo_classified = Some(true),
                 "new-pick" => w.demo_new_pick = true,
+                "close" => w.demo_close = true,
                 "photo" => w.demo_photo = Some((PictureSlot::SecondLife, false)),
                 "first-photo" => {
                     w.tab = TAB_RL;
@@ -899,6 +907,10 @@ impl ProfileUi {
                     .filter(|p| p.creator == w.id && !p.parcel.is_nil())
             {
                 w.follow_pick(info);
+            }
+            if w.demo_close && has_unsaved(w) {
+                w.demo_close = false;
+                close_or_confirm(w, false);
             }
             if !classic {
                 let profile = world.profiles.get(&w.id);

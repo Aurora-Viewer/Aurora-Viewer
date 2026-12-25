@@ -7037,6 +7037,7 @@ ui-options-gifs-key = { $service } key
 ui-options-gifs-key-placeholder = API key
 build-ui-floaters-preview = Preview
 ui-profile-publish-a-classified-listing-paid-coming-soon = Publish a classified listing (paid): coming soon
+ui-profile-classified-unpublished = Your new classified is not published. It will be lost if you close the window.
 ui-inventory-dialogs-purge = Delete permanently
 ui-inventory-dialogs-purge-selection = Delete selection permanently
 ui-inventory-context-purge-object = Delete object permanently

@@ -7046,6 +7046,7 @@ ui-options-gifs-key = Clé { $service }
 ui-options-gifs-key-placeholder = Clé d’API
 build-ui-floaters-preview = Prévisualiser
 ui-profile-publish-a-classified-listing-paid-coming-soon = Publier une petite annonce (payante) : à venir
+ui-profile-classified-unpublished = Votre nouvelle annonce n'est pas publiée. Elle sera perdue si vous fermez la fenêtre.
 ui-inventory-dialogs-purge = Purger
 ui-inventory-dialogs-purge-selection = Purger la sélection
 ui-inventory-context-purge-object = Purger l’objet
