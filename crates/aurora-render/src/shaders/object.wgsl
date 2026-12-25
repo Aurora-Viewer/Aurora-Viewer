@@ -487,20 +487,51 @@ fn eye_model(rec: DrawRecord, in: VsIn) -> mat4x4<f32> {
     return placed_model(rec, in, frame.eye.xyz, true);
 }
 
-// Clip position of an eye view (`ep` relative to the eye) with the face's
-// layer rank (DrawRecord::set_layer_rank): a higher rank comes a few depth
-// steps nearer, about 2^-20 of the distance each (some micrometres), so a
-// worn layer lying exactly on the body wins on every face whatever the order
-// of the draw records. Rank 0 leaves the depth untouched. Every pass that
-// tests depth against another goes through it (prepasses and scene pass).
+// How much nearer a see-through face is tested than it lies, as a share of
+// its distance: as if it stood SHEET_LEAD of its distance off its surface, on
+// the eye's side (0.15 mm at 10 m, a sixtieth of a pixel or so of a window),
+// whatever the angle it is seen under.
+//
+// A see-through face lying exactly on a solid one (moss or dirt laid on a
+// floor, a decal) shows over it: it passes equal depths. The two depths are
+// equal only where both faces have the very same triangles. Those of another
+// object have their corners rounded to the pixels' grid apart, which turns
+// each plane a little: seen from low, by many times what the depth can tell,
+// and differently at each size drawn. The sheet showed in hard bands, others
+// in the view than in a saved photo, in a mirror above all (2026-12-24, grid).
+// The Second Life viewer, Firestorm and Alchemy draw the see-through faces
+// last with GL_LEQUAL too (LLDrawPoolAlpha::renderAlpha, LLGLDepthTest), over
+// a depth of 24 bits (LLRenderTarget::allocateDepth) whose steps, 0.06 mm at
+// 10 m and 6 mm at 100 m, make most of these depths one: the lead is of that
+// size, and leaves none torn.
+fn sheet_lead(normal: vec3<f32>, ep: vec3<f32>) -> f32 {
+    let whole = sqrt(dot(normal, normal) * dot(ep, ep));
+    if (whole <= 0.0) {
+        return SHEET_LEAD;
+    }
+    return SHEET_LEAD * whole / max(abs(dot(normal, ep)), whole * SHEET_EDGE);
+}
+
+// Clip position of an eye view (`ep` relative to the eye, placed by
+// `model`) with the face's layer rank (DrawRecord::set_layer_rank): a higher
+// rank comes a few depth steps nearer, about 2^-20 of the distance each (some
+// micrometres), so a worn layer lying exactly on the body wins on every face
+// whatever the order of the draw records. Rank 0 leaves the depth untouched.
+// A see-through face that is not rigged also has its `sheet_lead` (a rigged
+// one lies on a body of the same bones, which its rank settles). Every pass
+// that tests depth against another goes through it (prepasses and scene pass).
 // The planet's curvature bends it here (curve_eye), and only here: the
 // prepasses and the scene pass keep the same operations, and `ep` stays
 // the flat position the rest of the vertex uses.
-fn eye_clip(rec: DrawRecord, ep: vec4<f32>) -> vec4<f32> {
+fn eye_clip(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, ep: vec4<f32>) -> vec4<f32> {
     let clip = frame.eye_view_proj * curve_eye(ep);
     let rank = (rec.flags.w >> LAYER_RANK_SHIFT) & LAYER_RANK_MAX;
+    var nearer = f32(rank) * LAYER_DEPTH_STEP;
+    if ((rec.flags.x & (FLAG_ALPHA_BLEND | FLAG_SKINNED)) == FLAG_ALPHA_BLEND) {
+        nearer += sheet_lead(cofactor(model) * in.normal.xyz, ep.xyz);
+    }
     // reverse Z: a greater depth is nearer
-    return vec4<f32>(clip.xy, clip.z * (1.0 + f32(rank) * LAYER_DEPTH_STEP), clip.w);
+    return vec4<f32>(clip.xy, clip.z * (1.0 + nearer), clip.w);
 }
 
 struct VsOut {
@@ -801,7 +832,7 @@ fn vs_main(in: VsIn) -> VsOut {
     // (lighting, shadows and fog keep region coordinates)
     let wp = vec4<f32>(ep.xyz + frame.eye.xyz, ep.w);
     var out: VsOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = wp.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     // enhanced water on avatars: the water line around it and its wet
@@ -948,7 +979,7 @@ fn vs_depth(in: VsIn) -> DepthOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: DepthOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.record = in.instance;
     return out;
@@ -1018,7 +1049,7 @@ fn vs_depth_normal(in: VsIn) -> DepthNormalOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: DepthNormalOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     let motion = motion_clips(rec, in, rest, ep);
     out.motion_cur = motion[0];
@@ -1053,7 +1084,7 @@ fn vs_depth_mask_normal(in: VsIn) -> DepthMaskOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: DepthMaskOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
@@ -1200,7 +1231,7 @@ fn vs_fiber_depth(in: VsIn) -> VsOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: VsOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     // (`texel_lies` measures the face's turn from the surface behind it)
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
@@ -1222,7 +1253,7 @@ fn vs_fiber_depth_normal(in: VsIn) -> DepthMaskOut {
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
     let ep = model * rest;
     var out: DepthMaskOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
@@ -5283,9 +5314,10 @@ fn in_poser_part(joint: u32) -> bool {
 @vertex
 fn vs_part_mask(in: VsIn) -> PoserPartOut {
     let rec = records[in.instance];
-    let ep = eye_model(rec, in) * vec4<f32>(vertex_position(rec, in), 1.0);
+    let model = eye_model(rec, in);
+    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: PoserPartOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.uv = poser_part_uv(rec, in);
     out.record = in.instance;
@@ -5351,9 +5383,10 @@ fn poser_pick_class(joint: u32) -> u32 {
 @vertex
 fn vs_part_pick(in: VsIn) -> PoserPickOut {
     let rec = records[in.instance];
-    let ep = eye_model(rec, in) * vec4<f32>(vertex_position(rec, in), 1.0);
+    let model = eye_model(rec, in);
+    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: PoserPickOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     out.uv = poser_part_uv(rec, in);
     out.record = in.instance;
@@ -5429,7 +5462,7 @@ fn vs_pick(in: VsIn) -> PickOut {
     let model = eye_model(rec, in);
     let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
     var out: PickOut;
-    out.clip = eye_clip(rec, ep);
+    out.clip = eye_clip(rec, in, model, ep);
     let st = face_st(in, rec);
     out.st = st;
     out.uv = diffuse_uv(st, rec, frame.anim_clock.zw);

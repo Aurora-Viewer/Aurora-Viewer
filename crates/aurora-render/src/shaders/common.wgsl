@@ -582,6 +582,10 @@ const FLAG_IGNORE_OBJECT_PICK: u32 = 134217728u; // flags.w bit 27, Ignore Objec
 const LAYER_RANK_SHIFT: u32 = 24u;
 const LAYER_RANK_MAX: u32 = 7u;
 const LAYER_DEPTH_STEP: f32 = 9.5367431640625e-7; // 2^-20
+// How far off its own surface a see-through face is tested, as a share of its
+// distance, and the least cosine it is seen under (object.wgsl sheet_lead)
+const SHEET_LEAD: f32 = 1.52587890625e-5; // 2^-16
+const SHEET_EDGE: f32 = 0.01;
 const FLAG_STUDIO_STAGE: u32 = 536870912u; // flags.w bit 29, local scenery, not the avatar reveal
 const FLAG_PICK_IGNORES_ALPHA: u32 = 268435456u; // flags.w bit 28, Alt-focus keeps clear texels (emissive mask mode)
 const FOLIAGE_MARK: u32 = 1u; // identity.z bit 0, Aurora Weather's foliage (fs_canopy)

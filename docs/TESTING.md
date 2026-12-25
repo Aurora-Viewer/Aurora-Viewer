@@ -6733,6 +6733,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_WET_LAYER=1` | Three spheres under transparent shells, two with a shiny blended legacy material: the wet layers of mesh bodies (#1420) |
 | `AURORA_DEMO_MIRROR=1` | A closed room with a mirror, our avatar facing it, lace, red glass and a black shiny ball between them (#3479) |
 | `AURORA_DEMO_MIRROR_METAL=1` | With `AURORA_DEMO_MIRROR`: the mirror's panel in polished PBR metal, 5 cm thin (its face 2.5 cm off the probe's plane); with SSR on, the mirror must still show our avatar's front, not SSR's copy of its back (#3375) |
+| `AURORA_DEMO_MIRROR_SHEETS=1` | With `AURORA_DEMO_MIRROR`: see-through sheets lying exactly on the room's floor; each must show whole, in the room and in the mirror, in the view and in a photo |
 | `AURORA_DEMO_MIRROR_RECOLOR=1` | With `AURORA_DEMO_MIRROR`: in the place of the red glass, a box of two materials whose colour a script changes every other frame; its image in the mirror must hold still |
 | `AURORA_DEMO_LASHES=1` | With `AURORA_DEMO_HAIR`: a red ball worn inside our hair, as eyelashes behind a fringe |
 | `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]][,long]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935); `long`: down to the waist |
@@ -19633,6 +19634,16 @@ What the inventory must show with these scenarios:
   #3479 the mirror had neither the lace nor the glass, and lit its image
   by the sky and the sun through the roof: a pale grey avatar and a navy
   blue ball.
+- **`AURORA_DEMO_MIRROR_SHEETS=1`** (with `AURORA_DEMO_MIRROR=1`;
+  `demo_mirror.rs` `sheets`): see-through sheets, blue or of lace, whose
+  tops are exactly at the height of the floor's. Three lie before the
+  mirror; four, behind our avatar, are seen in the mirror alone, two of
+  them 2 mm over the floor to compare. Take a photo as well, larger than
+  the window (`AURORA_DEMO_SNAPSHOT=save-quality:2880x1533:png:<folder>`,
+  `AURORA_DEMO_SNAPSHOT_FRAME=900`), and capture the view just before it:
+  every sheet is whole in both, and in both their mirrors. Before their
+  lead (`object.wgsl` `sheet_lead`), those exactly on the floor showed in
+  bands cut straight, others in the view than in the photo.
 - **`AURORA_DEMO_MIRROR_RECOLOR=1`** (with `AURORA_DEMO_MIRROR=1`;
   `demo_mirror.rs` `tick`): in the place of the red glass, a tilted box
   whose faces are in turn polished PBR metal and a matte material. Every

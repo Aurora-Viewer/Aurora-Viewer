@@ -4363,6 +4363,10 @@ pub(crate) fn object_highlight_test_pipeline(
 #[path = "part_tests.rs"]
 mod part_tests;
 
+#[cfg(test)]
+#[path = "sheet_tests.rs"]
+mod sheet_tests;
+
 #[derive(Clone, Copy)]
 struct PipeDesc<'a> {
     label: &'a str,
@@ -9121,7 +9125,8 @@ impl Backend {
         // LLGLDepthTest's GL_LEQUAL): a blended face lying exactly on an
         // opaque face of the same mesh (a dirt track over a road's grass
         // base, a decal) shows over it (#3059). The same vertex shader
-        // (`@invariant` position) gives both the very same depth.
+        // (`@invariant` position) gives both the very same depth; over a
+        // face of another object, its lead settles it (`sheet_lead`).
         let static_compare = wgpu::CompareFunction::GreaterEqual;
         let blend = blend_pipe("blend", blend_discard != BlendDiscard::Late, false, 1.0, static_compare);
         let blend_late =
@@ -26429,6 +26434,8 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
                     [flags::SKINNED | flags::LIP_SYNC, SKELETON, 0, 0],
                 )
             },
+            // a see-through face, nearer by its lead (`sheet_lead`)
+            record(place(Vec3::new(0.4, 0.9, 0.2), 1.3), [flags::ALPHA_BLEND, 0, 0, 0]),
         ];
         const TERRAIN: u32 = 4;
         let storage = wgpu::BufferUsages::STORAGE;
