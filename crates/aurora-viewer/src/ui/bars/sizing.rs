@@ -444,8 +444,9 @@ fn narrow_beside_chat(
         }
         Some((narrow, narrow_lead))
     };
-    narrowed((want - after).max(0.0))
-        .filter(|(row, row_lead)| gap_after(row, *row_lead) + 0.5 >= want)
+    // (half a point to spare: the strip's squares are counted rounding down)
+    narrowed((want - after).max(0.0) + 0.5)
+        .filter(|(row, row_lead)| gap_after(row, *row_lead) >= want)
         .or_else(|| narrowed(want + gap + pad * 2.0))
 }
 
@@ -799,13 +800,16 @@ mod tests {
         let gaps = [false, true, false, false, false, false, false, false];
         let (strip, lone) = squares(24.0);
         // all of them do not fit: taken whole, the row refuses
-        assert_eq!(narrow_beside_chat(layout, room, gap, pad, 0, Some(1), strip(1100.0)), None);
+        assert_eq!(
+            narrow_beside_chat(layout, room, gap, pad, 0, Some(1), strip(1100.0), 0.0, |_: &[f32], _: f32| 0.0),
+            None
+        );
         let (widths, lead) = row_with_thumbnails(layout, room, gap, pad, 0, Some(1), &gaps, strip, lone, 1100.0);
         assert_eq!((widths[0], lead), (380.0, 0.0));
         assert!(widths.iter().sum::<f32>() + gap * 7.0 <= room + 0.5, "{widths:?}");
         let drawn = spans(&widths, lead, gap);
         let spare = spare_beside_chat(&drawn, &gaps, 0.0, room, 0, Some(1), gap, pad);
-        // 22 of the 24 squares, the rest in "+N"
+        // at least 22 of the 24 squares, the rest in "+N"
         assert!(strip(spare[0].1 - spare[0].0) >= 22.0 * 28.0, "{spare:?}");
     }
 
