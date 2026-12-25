@@ -5572,7 +5572,9 @@ Windows considers the window hung (`IsHungAppWindow`, the test behind "Not
 responding"), it suspends the main and render threads one after the other,
 unwinds their stacks from their registers into a fixed array
 (`native::write_thread_stack`) and writes them to `freeze.txt`, again every
-15 seconds; the file goes away when the window answers again. Linux has
+15 seconds; the file goes away when the window answers again. A Mac has
+only `mac_start.rs`: a start that shows no window for 90 s asks macOS'
+`sample` once for the main thread's calls and writes them in the log. Linux has
 no such system test: the main loop marks each of its passes
 (`crash::pumped`, from `about_to_wait`, which runs at every pass as the
 loop polls) and 5 seconds without one count as a frozen window; each
