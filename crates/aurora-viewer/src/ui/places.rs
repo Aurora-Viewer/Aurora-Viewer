@@ -389,6 +389,8 @@ pub struct PlacesUi {
     pub demo_classic: bool,
     /// In the offline demo, show the import menu without looking for real histories.
     pub demo_import_menu: bool,
+    /// `HistoryStorage::moved` when this window last looked.
+    history_moved: u64,
 }
 
 impl PlacesUi {
@@ -465,6 +467,11 @@ impl PlacesUi {
         legacy: Option<&InventoryEnv>,
     ) -> Vec<PlacesAction> {
         let mut actions = Vec::new();
+        // an arrival at a place already visited: the notes shown would be
+        // written to the visit that took its index
+        if std::mem::replace(&mut self.history_moved, c.world.tp_storage.moved) != c.world.tp_storage.moved {
+            self.history_reordered();
+        }
         self.show_confirm(ctx, c.p, confirm_teleports, &mut actions);
         if !*open {
             self.legacy_new_folder = None;

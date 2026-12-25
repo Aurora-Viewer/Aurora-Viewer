@@ -434,6 +434,9 @@ pub struct HistoryStorage {
     had_saved_history: bool,
     import_policy: Option<Arc<ImportPolicy>>,
     initial_import: Option<Receiver<Vec<HistoryItem>>>,
+    /// Goes up when an arrival moves the other entries: whoever keeps the
+    /// index of one no longer has the same place.
+    pub moved: u64,
 }
 
 impl HistoryStorage {
@@ -596,10 +599,14 @@ impl HistoryStorage {
         {
             item.global = self.items[i].global;
             self.items.remove(i);
+            if i < self.items.len() {
+                self.moved += 1;
+            }
         }
         self.items.push(item);
         let n = self.items.len();
         if n > 1 && self.items[n - 2].date > self.items[n - 1].date {
+            self.moved += 1;
             self.items.sort_by(|a, b| a.date.total_cmp(&b.date));
         }
         self.save();
@@ -1032,6 +1039,19 @@ mod tests {
             date,
             slurl: String::new(),
         }
+    }
+
+    #[test]
+    fn an_arrival_that_moves_the_other_visits_is_told() {
+        let mut s = HistoryStorage::in_memory(Vec::new());
+        let at = |x: f64| DVec3::new(x, 0.0, 0.0);
+        s.add("One", at(0.0), 1.0, String::new());
+        s.add("Two", at(100.0), 2.0, String::new());
+        // the last place again: every index names the same visit
+        s.add("Two", at(100.0), 3.0, String::new());
+        assert_eq!((s.items.len(), s.moved), (2, 0));
+        s.add("One", at(0.0), 4.0, String::new());
+        assert_eq!((s.items[0].title.as_str(), s.moved), ("Two", 1));
     }
 
     #[test]
