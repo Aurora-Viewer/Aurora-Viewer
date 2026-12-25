@@ -2702,8 +2702,8 @@ fn the_simulators_removals_never_take_a_system_folder_or_the_librarys() {
     assert_eq!(inv.folders[&id(1)].info.version, 6, "an older read cannot bring them back");
 }
 
-/// A server move never leaves an item in no list: one not known, or sent to
-/// a folder not known, has the folder read again.
+/// A server move never leaves an item in no list: one not known has its
+/// folder read again, one sent to a folder not known waits for that folder.
 #[test]
 fn a_server_move_the_model_cannot_apply_reads_the_folder_again() {
     let mut inv = simulator_inventory();
@@ -2718,9 +2718,108 @@ fn a_server_move_the_model_cannot_apply_reads_the_folder_again() {
 
     inv.server_moved(id(22), id(99), false, None);
     assert_eq!(inv.items[&id(22)].parent, id(1), "still in a list");
-    assert_eq!(inv.queue, [(id(1), false)]);
+    assert!(inv.queue.is_empty());
     inv.server_moved(id(97), id(11), false, None);
-    assert_eq!(inv.queue, [(id(1), false), (id(11), false)]);
+    assert_eq!(inv.queue, [(id(11), false)]);
+}
+
+/// What waits for a folder not known yet, an original, a link or a folder,
+/// survives a read of its old folder that no longer lists it, and goes there
+/// once that folder is known, unless it was moved elsewhere since.
+#[test]
+fn a_server_move_to_a_folder_not_known_waits_for_it() {
+    let new_folder = || aurora_net::inventory::InvFolder {
+        id: id(99),
+        parent: id(1),
+        type_default: -1,
+        ..Default::default()
+    };
+    for by_read in [false, true] {
+        let mut inv = simulator_inventory();
+        inv.add_items(vec![InvItem {
+            id: id(24),
+            parent: id(1),
+            asset_type: 24,
+            asset_id: id(21),
+            ..Default::default()
+        }]);
+        for (entry, folder) in [(20, false), (22, false), (24, false), (10, true)] {
+            inv.server_moved(id(entry), id(99), folder, (entry == 22).then(|| "Hat".into()));
+        }
+        let read = |folders| FolderContents {
+            folder_id: id(1),
+            owner_id: Uuid::nil(),
+            version: 9,
+            folders,
+            items: Vec::new(),
+        };
+        inv.apply(vec![read(vec![inv.folders[&id(12)].info.clone()])]);
+        for entry in [20, 22, 24] {
+            assert_eq!(inv.items[&id(entry)].parent, id(1));
+            assert!(inv.folders[&id(1)].items.contains(&id(entry)), "{entry} still listed");
+        }
+        assert!(inv.folders[&id(1)].children.contains(&id(10)));
+        // the user moves one of them meanwhile
+        let mut elsewhere = inv.items[&id(20)].clone();
+        elsewhere.parent = id(11);
+        inv.add_items(vec![elsewhere]);
+
+        if by_read {
+            inv.apply(vec![read(vec![new_folder(), inv.folders[&id(12)].info.clone()])]);
+        } else {
+            inv.server_updated(vec![new_folder()], Vec::new());
+        }
+        assert_eq!((inv.items[&id(22)].parent, inv.items[&id(22)].name.as_str()), (id(99), "Hat"));
+        assert_eq!((inv.items[&id(24)].parent, inv.folders[&id(10)].info.parent), (id(99), id(99)));
+        assert_eq!(inv.items[&id(20)].parent, id(11), "where the user put it");
+        assert!(!inv.folders[&id(1)].items.contains(&id(22)) && !inv.folders[&id(1)].children.contains(&id(10)));
+        assert!(inv.waiting_moves.is_empty());
+    }
+}
+
+/// A read on its way when the simulator removes something not known yet, or
+/// a folder with what it holds, does not bring it back; what the simulator
+/// gives again does come.
+#[test]
+fn a_read_older_than_a_server_removal_does_not_bring_it_back() {
+    let mut inv = simulator_inventory();
+    for folder in [1, 10, 11] {
+        inv.folders.get_mut(&id(folder)).expect("folder").state = FetchState::Fetching;
+    }
+    let item = |n, parent| InvItem {
+        id: id(n),
+        parent: id(parent),
+        ..Default::default()
+    };
+    // 30 and 31 are not known here, nor is the folder 13
+    inv.server_removed(&[id(11), id(13)], &[id(30), id(31)]);
+    inv.server_updated(Vec::new(), vec![item(31, 12)]);
+    let read = |folder, folders, items| FolderContents {
+        folder_id: id(folder),
+        owner_id: Uuid::nil(),
+        version: 9,
+        folders,
+        items,
+    };
+    let gone = aurora_net::inventory::InvFolder {
+        id: id(13),
+        parent: id(1),
+        type_default: -1,
+        ..Default::default()
+    };
+    let system = inv.folders[&id(12)].info.clone();
+    inv.apply(vec![
+        read(1, vec![system, gone], vec![item(30, 1), item(22, 1)]),
+        read(11, Vec::new(), vec![item(21, 11), item(32, 11)]),
+    ]);
+    assert!(!inv.folders.contains_key(&id(11)) && !inv.folders.contains_key(&id(13)));
+    for left_out in [21, 30, 32] {
+        assert!(!inv.items.contains_key(&id(left_out)), "{left_out}");
+    }
+    assert!(inv.items.contains_key(&id(22)) && inv.items.contains_key(&id(31)));
+    // a later read is taken as it is
+    inv.apply(vec![read(1, Vec::new(), vec![item(22, 1), item(30, 1)])]);
+    assert!(inv.items.contains_key(&id(30)));
 }
 
 /// A read on its way when the simulator moves or removes an item may be

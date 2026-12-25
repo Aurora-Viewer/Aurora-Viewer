@@ -78,6 +78,13 @@ pub struct Inventory {
     /// Folders the simulator changed while a read of them was on its way:
     /// that read may predate the change, so they are read again (`read_again`).
     pub(crate) changed_while_read: HashSet<Uuid>,
+    /// By folder whose read is on its way, what the simulator removed or
+    /// moved elsewhere meanwhile: that read may still list it, and does not
+    /// put it back.
+    pub(crate) removed_while_read: HashMap<Uuid, HashSet<Uuid>>,
+    /// The simulator's moves to a folder not known yet, by entry: done once
+    /// that folder is there (`settle_moves`).
+    pub(crate) waiting_moves: HashMap<Uuid, WaitingMove>,
     /// Folders asked for while the cache file is being read (`hold_requests`).
     pub held: Option<Vec<Uuid>>,
     /// The common system folders were looked for this login (`take_common_folders`).
@@ -135,6 +142,15 @@ pub struct Inventory {
     pub(crate) card_names: HashMap<Uuid, String>,
     /// Keyed calling cards waiting for their resident's name.
     pub(crate) cards_to_name: HashSet<Uuid>,
+}
+
+/// A move of the simulator's to a folder not known yet.
+#[derive(Debug, Clone)]
+pub(crate) struct WaitingMove {
+    from: Uuid,
+    to: Uuid,
+    folder: bool,
+    name: Option<String>,
 }
 
 /// Failed read results before the automatic producer's retry budget ends.
@@ -420,6 +436,14 @@ impl Inventory {
         let mut refreshed: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
         let mut stale = Vec::new();
         for mut c in contents {
+            let gone = self.removed_while_read.remove(&c.folder_id).unwrap_or_default();
+            if gone.contains(&c.folder_id) && !self.folders.contains_key(&c.folder_id) {
+                // removed while it was read: its contents went with it
+                self.retrying_folders.remove(&c.folder_id);
+                continue;
+            }
+            c.folders.retain(|folder| !gone.contains(&folder.id));
+            c.items.retain(|item| !gone.contains(&item.id));
             // Inventory versions advance as copies arrive (Firestorm's
             // LLInventoryModel::accountForUpdate). A delayed pre-copy HTTP
             // snapshot must not replace the newer, populated folder. The
@@ -471,6 +495,15 @@ impl Inventory {
             item_ids.extend(self.repaired_parents.iter().filter_map(|(item, parent)| {
                 (*parent == c.folder_id && self.items.get(item).is_some_and(|it| it.parent == *parent)).then_some(*item)
             }));
+            // What waits to leave for a folder not known yet stays listed here
+            // until then, though the server lists it there already.
+            for (id, _) in self.waiting_moves.iter().filter(|(_, waiting)| waiting.from == c.folder_id) {
+                if self.items.get(id).is_some_and(|item| item.parent == c.folder_id) && !item_ids.contains(id) {
+                    item_ids.push(*id);
+                } else if self.folders.get(id).is_some_and(|f| f.info.parent == c.folder_id) && !child_ids.contains(id) {
+                    child_ids.push(*id);
+                }
+            }
             if c.version >= 0 {
                 refreshed.insert(c.folder_id, item_ids.iter().copied().collect());
             }
@@ -529,6 +562,7 @@ impl Inventory {
             }
             self.request(*id);
         }
+        self.settle_moves();
         stale
     }
 
@@ -664,6 +698,13 @@ impl Inventory {
     /// version once per update. Repeated records do not advance it again.
     pub fn server_updated(&mut self, folders: Vec<InvFolder>, mut items: Vec<InvItem>) {
         items.retain(|item| !item.id.is_nil());
+        for id in folders.iter().map(|f| f.id).chain(items.iter().map(|item| item.id)) {
+            // there (again), and where the simulator says
+            self.waiting_moves.remove(&id);
+            for gone in self.removed_while_read.values_mut() {
+                gone.remove(&id);
+            }
+        }
         for item in &mut items {
             self.preserve_favorite(item);
             self.preserve_thumbnail(item);
@@ -727,6 +768,7 @@ impl Inventory {
             self.sort_children(id);
         }
         self.generation += 1;
+        self.settle_moves();
     }
 
     /// Partial/UDP records lack favorite metadata. Preserve what AIS already
@@ -776,10 +818,14 @@ impl Inventory {
                 continue;
             }
             let id = folder.id;
+            // (what waits to move into it is listed once it counts as read)
+            let waiting = std::mem::take(&mut self.waiting_moves);
             self.server_updated(vec![folder], Vec::new());
             if let Some(folder) = self.folders.get_mut(&id) {
                 folder.state = FetchState::Fetched;
             }
+            self.waiting_moves = waiting;
+            self.settle_moves();
         }
     }
 
@@ -1043,6 +1089,7 @@ impl Inventory {
             .retain(|id, parent| !removed.contains(id) && !removed.contains(parent));
         self.pending_folder_repairs
             .retain(|id| self.repaired_folder_parents.contains_key(id));
+        self.waiting_moves.retain(|id, _| !removed.contains(id));
         if folders_removed {
             self.folders.retain(|id, _| !removed.contains(id));
             self.changed_while_read.retain(|id| !removed.contains(id));
@@ -1077,6 +1124,18 @@ impl Inventory {
             }
         }
         let in_library = |id: &Uuid| self.folders.get(id).is_some_and(|folder| folder.library);
+        // a read on its way may still list them, also those not known here yet
+        let told: Vec<Uuid> = folders
+            .iter()
+            .filter(|id| !held.contains(id) && !in_library(id))
+            .chain(
+                items
+                    .iter()
+                    .filter(|id| !self.items.get(id).is_some_and(|item| in_library(&item.parent))),
+            )
+            .filter(|id| !id.is_nil())
+            .copied()
+            .collect();
         let gone: Vec<Uuid> = folders
             .iter()
             .filter(|id| self.folders.contains_key(id) && !held.contains(id) && !in_library(id))
@@ -1087,6 +1146,7 @@ impl Inventory {
             )
             .copied()
             .collect();
+        let reading = self.drop_from_reads(&told, None);
         if gone.is_empty() {
             return;
         }
@@ -1113,13 +1173,37 @@ impl Inventory {
             }
         }
         self.remove(&gone);
+        // the reads of the folders gone with them are not to be filed
+        for id in reading.into_iter().filter(|id| !self.folders.contains_key(id)) {
+            self.removed_while_read.entry(id).or_default().insert(id);
+        }
+    }
+
+    /// The reads on their way, but that of `except`, no longer file `ids`.
+    /// Returns the folders being read.
+    fn drop_from_reads(&mut self, ids: &[Uuid], except: Option<Uuid>) -> Vec<Uuid> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let reading: Vec<Uuid> = self
+            .folders
+            .iter()
+            .filter(|(id, folder)| folder.state == FetchState::Fetching && Some(**id) != except)
+            .map(|(id, _)| *id)
+            .collect();
+        for folder in &reading {
+            self.removed_while_read.entry(*folder).or_default().extend(ids);
+        }
+        reading
     }
 
     /// LLInventoryModel::processMoveInventoryItem: the simulator moved an
     /// item, renamed when `name` says so, or a folder. The reference ignores
     /// an item it does not know and files one under a folder it does not
-    /// know; here the folder concerned is read again, so the item shows up
-    /// where the server has it instead of in no list.
+    /// know, where no list shows it; here the folder of the first is read
+    /// again, and the second stays where it was until its new folder is
+    /// known (`settle_moves`). Moves are applied as they come, like there:
+    /// the messages carry no order of their own.
     pub fn server_moved(&mut self, id: Uuid, parent: Uuid, folder: bool, name: Option<String>) {
         let from = if folder {
             self.folders.get(&id).map(|f| f.info.parent)
@@ -1130,15 +1214,24 @@ impl Inventory {
         if in_library(&parent) || from.as_ref().is_some_and(in_library) {
             return;
         }
+        self.waiting_moves.remove(&id);
         let Some(from) = from else {
             if !folder {
+                // a read of its old folder, whichever that is, may still list it
+                self.drop_from_reads(&[id], Some(parent));
                 self.read_again(parent);
             }
             return;
         };
         if !self.folders.contains_key(&parent) {
-            log::warn!("inventory: a move to a folder not known, its old folder is read again");
-            self.read_again(from);
+            log::warn!("inventory: a move to a folder not known waits for that folder");
+            let waiting = WaitingMove {
+                from,
+                to: parent,
+                folder,
+                name,
+            };
+            self.waiting_moves.insert(id, waiting);
             return;
         }
         for id in [from, parent] {
@@ -1159,6 +1252,33 @@ impl Inventory {
                 moved.name = name;
             }
             self.server_updated(Vec::new(), vec![moved]);
+        }
+    }
+
+    /// The moves whose folder is known by now, unless the entry has been
+    /// moved elsewhere since.
+    fn settle_moves(&mut self) {
+        if self.waiting_moves.is_empty() {
+            return;
+        }
+        let (folders, items) = (&self.folders, &self.items);
+        let ready: Vec<(Uuid, WaitingMove)> = self
+            .waiting_moves
+            .extract_if(|_, waiting| folders.contains_key(&waiting.to))
+            .collect();
+        let ready: Vec<_> = ready
+            .into_iter()
+            .filter(|(id, waiting)| {
+                let parent = if waiting.folder {
+                    folders.get(id).map(|f| f.info.parent)
+                } else {
+                    items.get(id).map(|item| item.parent)
+                };
+                parent == Some(waiting.from)
+            })
+            .collect();
+        for (id, waiting) in ready {
+            self.server_moved(id, waiting.to, waiting.folder, waiting.name);
         }
     }
 
