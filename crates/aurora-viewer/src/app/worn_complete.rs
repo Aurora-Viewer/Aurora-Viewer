@@ -1784,6 +1784,25 @@ mod tests {
         assert_eq!(behind(&region), 0);
     }
 
+    /// What positions are relative to changes, the camera stays where it is.
+    #[test]
+    fn a_border_crossed_does_not_move_the_camera() {
+        let at = |n, distance, missing| Near {
+            distance,
+            ..near(n, 7, 0..missing)
+        };
+        let all = [at(1, 5.0, 3), at(2, 20.0, 0), at(3, 30.0, 0)];
+        let (mut w, mut t) = (WornComplete::default(), Instant::now());
+        let mut asked = |w: &mut WornComplete, x| {
+            let log = looks_from(w, x, &all, FULL, &mut t, 60);
+            log.iter().any(|(_, c)| matches!(c, Change::Started { .. }))
+        };
+        assert!(!asked(&mut w, 0.0));
+        w.shift(glam::Vec3::X * 256.0);
+        assert!(!asked(&mut w, 256.0));
+        assert!(asked(&mut w, 260.0));
+    }
+
     /// The camera goes from the login's place to ours in the first seconds.
     #[test]
     fn the_camera_of_an_arrival_being_placed_has_not_moved() {
