@@ -16,8 +16,8 @@
 //!   the viewer's job pool has (the machine's cores but two, which the
 //!   frame keeps), made by the first decode or encode that may spread over
 //!   it and never freed, asleep while no decode has work for them. Its
-//!   threads start as the viewer says ([`set_thread_start`]): below normal
-//!   priority, as the job pool's, so that decodes give way to the frame. Without it (`AURORA_J2K_THREADS=1`, or a pool that could not be
+//!   threads start as the viewer says ([`set_thread_start`]): at the
+//!   priority of the job pool's, so that decodes give way to the frame. Without it (`AURORA_J2K_THREADS=1`, or a pool that could not be
 //!   made), every decode runs on its caller's thread alone, as Alchemy's
 //!   `poolForCall` gives none while `LLImageJ2C::getCodecThreads` is off.
 //! - **A share of it per decode** ([`Share`], Alchemy's `PoolShare` and
@@ -61,8 +61,7 @@ fn max_share() -> usize {
 }
 
 /// What each thread of the shared pool runs as it starts, set by the
-/// viewer before its first decode (the job pool's `below_normal_priority`,
-/// scene/jobs.rs).
+/// viewer before its first decode (`codec_thread`, scene/jobs.rs).
 static THREAD_START: OnceLock<fn()> = OnceLock::new();
 
 /// Says what each thread of the shared pool runs as it starts: to call
