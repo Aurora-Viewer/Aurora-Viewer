@@ -670,8 +670,10 @@ mod tests {
         );
         w.publish.as_mut().unwrap().price = "120".into();
         // the restriction came with the form open
+        world.agent_id = Uuid::from_u128(1);
         world.rlva.configure(true);
         world.rlva_console_input("@showloc=n");
+        assert!(world.rlva.has("showloc"));
         publish_new(&world, &mut w, &mut actions);
         assert!(actions.is_empty() && unpublished(&w), "it would show where we are");
         assert_eq!(
