@@ -933,6 +933,10 @@ struct PlotKey {
     origin_y: u32,
     row_h: u32,
     palette: u64,
+    /// The frame the current fonts were installed in: a paused view
+    /// receiving a font change rebuilds its label galleys instead of
+    /// replaying the old font's.
+    font: u64,
     lanes_mask: u8,
 }
 
@@ -1040,9 +1044,9 @@ pub struct ProfileViewerUi {
     plot_size: (f32, f32),
     plot_row_h: f32,
     /// The minimap's cached mesh and what it was built for
-    /// (snapshot generation, strip size and origin: a moved
+    /// (snapshot generation, palette, strip size and origin: a moved
     /// floater replays at the new position, like the plot).
-    minimap_key: Option<(u64, u32, u32, u32, u32)>,
+    minimap_key: Option<(u64, u64, u32, u32, u32, u32)>,
     minimap_mesh: Option<egui::Mesh>,
     /// Whether the saved-profiles sidebar takes its column; folded,
     /// the plot gets the whole width.
@@ -2400,8 +2404,40 @@ fn ms_text(us: u64) -> String {
 
 /// Draw the plot and minimap; returns the footer's status text,
 /// its tooltip detail (status, loaded file, and picked slice), the
-/// picked slice's own line for the footer, and the shown span.
+/// picked slice's own line for the footer, and the shown span. When
+/// the minimum layout (rows at [`ROW_H_MIN`], the minimap and the pie
+/// card) cannot fit the window height, the column scrolls instead of
+/// clipping the lower panels away.
 fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cache) -> (String, String, Option<String>, String) {
+    let spacing = ui.spacing().item_spacing.y;
+    let lanes_min: f32 = LANES
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            if state.lanes_visible[i] {
+                cache.lane_rows[i].max(1) as f32 * ROW_H_MIN + LANE_GAP
+            } else {
+                16.0
+            }
+        })
+        .sum();
+    let plot_min = AXIS_H + lanes_min - LANE_GAP;
+    let minimap_min = 22.0 + spacing;
+    let pie_min = if state.pie_open { 16.0 + 20.0 + 92.0 + spacing } else { 0.0 };
+    let available = ui.available_height();
+    if plot_min + minimap_min + pie_min > available {
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .id_salt("profile-viewer-overflow")
+            .max_height(available)
+            .auto_shrink([false, true])
+            .show(ui, |ui| draw_column(ui, p, state, cache))
+            .inner
+    } else {
+        draw_column(ui, p, state, cache)
+    }
+}
+
+fn draw_column(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cache) -> (String, String, Option<String>, String) {
     let (view_start, view_end) = view_range(state, cache);
     let span = (view_end - view_start).max(1);
     // rows sized to the height the plot actually has (the minimap
@@ -2478,7 +2514,7 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
     painter.rect_stroke(
         rect,
         ui.visuals().window_corner_radius,
-        egui::Stroke::new(1.0, p.raised),
+        crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.raised)),
         egui::StrokeKind::Inside,
     );
     let x0 = rect.left() + LABEL_W;
@@ -2586,6 +2622,7 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
         origin_y: rect.min.y.to_bits(),
         row_h: row_h.to_bits(),
         palette: palette_hash(p),
+        font: crate::ui::fonts::installed_at(ui.ctx()).unwrap_or(0),
         lanes_mask: LANES
             .iter()
             .enumerate()
@@ -3006,7 +3043,7 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
         mpainter.rect_stroke(
             mrect,
             ui.visuals().window_corner_radius,
-            egui::Stroke::new(1.0, p.raised),
+            crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.raised)),
             egui::StrokeKind::Inside,
         );
         let sx0 = mrect.left() + LABEL_W;
@@ -3016,6 +3053,7 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
         let map_at = |t: u64| sx0 + ((t.saturating_sub(bounds.0) as f64 / full_span as f64) * sw as f64) as f32;
         let mkey = (
             state.cache_gen,
+            palette_hash(p),
             width.to_bits(),
             mrect.height().to_bits(),
             mrect.min.x.to_bits(),
@@ -3096,7 +3134,7 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
         cpainter.rect_stroke(
             crect,
             ui.visuals().window_corner_radius,
-            egui::Stroke::new(1.0, p.raised),
+            crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.raised)),
             egui::StrokeKind::Inside,
         );
         let total: u64 = pie_slices.iter().map(|s| s.1).sum();
