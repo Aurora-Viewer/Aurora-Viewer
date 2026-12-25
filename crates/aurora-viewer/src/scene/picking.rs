@@ -121,6 +121,11 @@ pub(super) enum FacePick {
     Edit,
 }
 
+/// A media-pixel filter for a world pick: object index, face and texture
+/// coordinates (after the texture transform) -> keep the intersection.
+/// `None` keeps every intersection, as before.
+type MediaAccept<'a> = Option<&'a dyn Fn(usize, u8, Vec2) -> bool>;
+
 impl PickFace {
     pub fn new(positions: Vec<[f32; 3]>, uvs: Vec<[f32; 2]>, indices: Vec<u16>) -> PickFace {
         PickFace {
@@ -507,8 +512,8 @@ impl Scene {
         if let Some(ray) = ray {
             self.pick.ray_candidates(ray, &mut candidates);
         }
-        let point = if !build && ray.is_some_and(|r| self.ignored_before(world, r, depth, far, now, Some(&candidates))) {
-            ray.and_then(|r| self.point_behind_ignored_mode(world, r, far, now, Some(&candidates), mode))
+        let point = if !build && ray.is_some_and(|r| self.ignored_before(world, r, depth, far, now, Some(&candidates), None)) {
+            ray.and_then(|r| self.point_behind_ignored_mode(world, r, far, now, Some(&candidates), mode, None))
         } else {
             depth
         };
@@ -1060,8 +1065,9 @@ impl Scene {
 
     /// `face_hit_mode` keeping only intersections whose texture
     /// coordinates `accepts` (object index, face, st) approves: the
-    /// HUD click pick, whose media pixels the viewer filters (a fully
-    /// transparent page pixel lets the next surface take the press).
+    /// HUD click pick and the world left fallback, whose media pixels the
+    /// viewer filters (a fully transparent page pixel lets the next
+    /// surface take the press).
     pub(super) fn face_hit_mode_filtered(
         &self,
         world: &World,
@@ -1073,6 +1079,15 @@ impl Scene {
         accepts: &dyn Fn(usize, u8, Vec2) -> bool,
     ) -> Option<pick::FaceHit> {
         self.face_hit_in(world, idx, ray, now, include_hidden, mode, None, Some(accepts))
+    }
+
+    fn media_accepts_uv(o: &Object, idx: usize, face: usize, uv: Vec2, accepts: MediaAccept<'_>) -> bool {
+        let Some(accepts) = accepts else {
+            return true;
+        };
+        let tf = o.te.as_ref().map(|te| *te.face(face)).unwrap_or_default();
+        let st = pick::te_transform(uv, [tf.scale_s, tf.scale_t], [tf.offset_s, tf.offset_t], tf.rotation);
+        accepts(idx, face as u8, st)
     }
 
     pub(super) fn geometry_hit(&self, world: &World, idx: usize, ray: (Vec3, Vec3), now: Instant) -> Option<pick::FaceHit> {
@@ -1263,6 +1278,9 @@ impl Scene {
                         if !self.blend_face_mode(world, o, g, hit.face, true) {
                             return true;
                         }
+                        if !Self::media_accepts_uv(o, idx, hit.face, hit.uv, media_accepts) {
+                            return false;
+                        }
                         if *actionable.get_or_init(|| self.touch_wins_alpha(world, idx)) {
                             return true;
                         }
@@ -1385,7 +1403,14 @@ impl Scene {
         for f in faces {
             let bound = best.as_ref().map_or(f32::INFINITY, |b| b.t);
             let two_sided = mode == FacePick::Geometry || self.face_double_sided(world, o, f.face);
-            if let Some((hit, tri)) = self.face_nearest_in(&geom, idx, &f, origin, dir, two_sided, bound, legacy_linear) {
+            let found = if let Some(accepts) = media_accepts {
+                self.face_nearest_in_filtered(&geom, idx, &f, origin, dir, two_sided, bound, legacy_linear, |tri, hit| {
+                    Self::media_accepts_uv(o, idx, f.face, build_hit(&f, tri, hit).uv, Some(accepts))
+                })
+            } else {
+                self.face_nearest_in(&geom, idx, &f, origin, dir, two_sided, bound, legacy_linear)
+            };
+            if let Some((hit, tri)) = found {
                 best = Some(build_hit(&f, tri, &hit));
             }
         }
@@ -1673,11 +1698,13 @@ impl Scene {
         now: Instant,
         include_hidden: bool,
         among: Option<&[usize]>,
+        media_accepts: MediaAccept<'_>,
     ) -> Option<f32> {
         if among.is_some() && !self.hover.legacy() && self.gpu.get(idx).is_some_and(|g| !g.hud) {
-            self.face_distance(world, idx, ray, now, include_hidden, FacePick::Surface)
+            self.face_distance(world, idx, ray, now, include_hidden, FacePick::Surface, media_accepts)
         } else {
-            self.face_hit(world, idx, ray, now, include_hidden).map(|h| h.t)
+            self.face_hit_in(world, idx, ray, now, include_hidden, FacePick::Surface, None, media_accepts)
+                .map(|h| h.t)
         }
     }
 
@@ -1695,15 +1722,16 @@ impl Scene {
         now: Instant,
         include_hidden: bool,
         among: Option<&[usize]>,
+        media_accepts: MediaAccept<'_>,
     ) -> Option<f32> {
         let g = self.gpu.get(idx)?;
         if !self.first_person_object_visible(idx, g) {
             return None;
         }
         if among.is_some() && !self.hover.legacy() && !g.hud {
-            self.face_distance(world, idx, ray, now, include_hidden, FacePick::Left)
+            self.face_distance(world, idx, ray, now, include_hidden, FacePick::Left, media_accepts)
         } else {
-            self.face_hit_mode(world, idx, ray, now, include_hidden, FacePick::Left)
+            self.face_hit_in(world, idx, ray, now, include_hidden, FacePick::Left, None, media_accepts)
                 .map(|hit| hit.t)
         }
     }
@@ -1722,6 +1750,7 @@ impl Scene {
     /// face of a mesh or a sculpt without its hierarchy asks for it and is
     /// tested triangle by triangle meanwhile. (Not the prims: a flexible
     /// one replaces its triangles at each frame.)
+    #[allow(clippy::too_many_arguments)] // include_hidden, mode and the media filter.
     fn face_distance(
         &self,
         world: &World,
@@ -1730,6 +1759,7 @@ impl Scene {
         now: Instant,
         include_hidden: bool,
         mode: FacePick,
+        media_accepts: MediaAccept<'_>,
     ) -> Option<f32> {
         let o = world.objects.get(idx)?;
         let g = self.gpu.get(idx)?;
@@ -1778,12 +1808,16 @@ impl Scene {
                 None
             };
             let accepts = |tri: [u16; 3], hit: &pick::TriangleHit| {
+                let uv = |i: u16| f.uvs.get(i as usize).map_or(Vec2::ZERO, |uv| Vec2::from_array(*uv));
+                let uv_hit = uv(tri[0]) * (1.0 - hit.u - hit.v) + uv(tri[1]) * hit.u + uv(tri[2]) * hit.v;
+                if !Self::media_accepts_uv(o, idx, face, uv_hit, media_accepts) {
+                    return false;
+                }
                 mask.is_none_or(|mask| {
-                    let uv = |i: u16| f.uvs.get(i as usize).map_or(Vec2::ZERO, |uv| Vec2::from_array(*uv));
                     let hit = pick::FaceHit {
                         face,
                         t: hit.t,
-                        uv: uv(tri[0]) * (1.0 - hit.u - hit.v) + uv(tri[1]) * hit.u + uv(tri[2]) * hit.v,
+                        uv: uv_hit,
                         normal: inv.transpose().transform_vector3(hit.e1.cross(hit.e2)).normalize_or_zero(),
                         binormal: Vec3::ZERO,
                     };
@@ -2019,7 +2053,7 @@ impl Scene {
         }
         let ray = ray?;
         let now = Instant::now();
-        if !self.ignored_before(world, ray, depth, far, now, among) {
+        if !self.ignored_before(world, ray, depth, far, now, among, None) {
             return self.transparent_action_point(world, ray, depth, false, far, among);
         }
         self.point_behind_ignored(world, ray, far, now, among)
@@ -2035,6 +2069,7 @@ impl Scene {
         far: f32,
         now: Instant,
         among: Option<&[usize]>,
+        media_accepts: MediaAccept<'_>,
     ) -> bool {
         let limit = depth.map_or(far, |p| (p - ray.0).dot(ray.1) + 0.1);
         self.pick_objects(among).any(|(idx, g)| {
@@ -2045,7 +2080,9 @@ impl Scene {
                     .get(idx)
                     .is_some_and(|o| o.click_action == crate::interaction::code::IGNORE && o.extra.reflection_probe.is_none())
                 && ray_may_hit(g, ray)
-                && self.hit_distance(world, idx, ray, now, true, among).is_some_and(|t| t <= limit)
+                && self
+                    .hit_distance(world, idx, ray, now, true, among, media_accepts)
+                    .is_some_and(|t| t <= limit)
         })
     }
 
@@ -2059,7 +2096,7 @@ impl Scene {
         now: Instant,
         among: Option<&[usize]>,
     ) -> Option<Vec3> {
-        self.point_behind_ignored_mode(world, ray, far, now, among, FacePick::Surface)
+        self.point_behind_ignored_mode(world, ray, far, now, among, FacePick::Surface, None)
     }
 
     pub(super) fn point_behind_ignored_mode(
@@ -2070,6 +2107,7 @@ impl Scene {
         now: Instant,
         among: Option<&[usize]>,
         mode: FacePick,
+        media_accepts: MediaAccept<'_>,
     ) -> Option<Vec3> {
         let mut nearest = far;
         let mut found = false;
@@ -2089,9 +2127,10 @@ impl Scene {
                     avatar_center(world, idx, g) + Vec3::new(0.35, 0.35, 1.0),
                 )
             } else if mode == FacePick::Left {
-                self.face_hit_mode(world, idx, ray, now, false, mode).map(|h| h.t)
+                self.face_hit_in(world, idx, ray, now, false, mode, None, media_accepts)
+                    .map(|h| h.t)
             } else {
-                self.hit_distance(world, idx, ray, now, false, among)
+                self.hit_distance(world, idx, ray, now, false, among, media_accepts)
             };
             if let Some(t) = t
                 && t > 0.0
@@ -2217,10 +2256,10 @@ impl Scene {
         far: f32,
         among: Option<&[usize]>,
     ) -> Option<Vec3> {
-        self.transparent_action_point_mode(world, ray, depth, include_hidden, far, among, FacePick::Surface)
+        self.transparent_action_point_mode(world, ray, depth, include_hidden, far, among, FacePick::Surface, None)
     }
 
-    #[allow(clippy::too_many_arguments)] // Existing search inputs plus the gesture's alpha policy.
+    #[allow(clippy::too_many_arguments)] // Existing search inputs plus the gesture's alpha policy and media filter.
     pub(super) fn transparent_action_point_mode(
         &self,
         world: &World,
@@ -2230,6 +2269,7 @@ impl Scene {
         far: f32,
         among: Option<&[usize]>,
         mode: FacePick,
+        media_accepts: MediaAccept<'_>,
     ) -> Option<Vec3> {
         let mut nearest = depth.map_or(far, |p| (p - ray.0).dot(ray.1));
         let mut found = false;
@@ -2253,12 +2293,12 @@ impl Scene {
                 continue;
             }
             let t = if mode == FacePick::Left && among.is_some() && !self.hover.legacy() {
-                self.face_distance(world, idx, ray, Instant::now(), include_hidden, mode)
+                self.face_distance(world, idx, ray, Instant::now(), include_hidden, mode, media_accepts)
             } else if mode == FacePick::Left {
-                self.face_hit_mode(world, idx, ray, Instant::now(), include_hidden, mode)
+                self.face_hit_in(world, idx, ray, Instant::now(), include_hidden, mode, None, media_accepts)
                     .map(|h| h.t)
             } else {
-                self.hit_distance(world, idx, ray, Instant::now(), include_hidden, among)
+                self.hit_distance(world, idx, ray, Instant::now(), include_hidden, among, media_accepts)
             };
             if let Some(t) = t
                 && t < nearest
@@ -2330,7 +2370,7 @@ impl Scene {
                     .get(idx)
                     .is_some_and(|g| !g.hud && ray_may_hit(g, ray) && !self.see_through_face(g, true))
                 && self
-                    .face_distance(world, idx, ray, now, false, FacePick::Geometry)
+                    .face_distance(world, idx, ray, now, false, FacePick::Geometry, None)
                     .is_some_and(|t| t < len - 0.05)
         })
     }
@@ -2346,6 +2386,21 @@ impl Scene {
     }
 
     pub fn action_point(&self, world: &World, ray: Option<(Vec3, Vec3)>, depth: Option<Vec3>, build: bool, far: f32) -> Option<Vec3> {
+        self.action_point_filtered(world, ray, depth, build, far, None)
+    }
+
+    /// `action_point` with a media-pixel filter: intersections of a world
+    /// face whose displayed media pixel is fully transparent are skipped,
+    /// so the visible surface behind takes the click.
+    pub fn action_point_filtered(
+        &self,
+        world: &World,
+        ray: Option<(Vec3, Vec3)>,
+        depth: Option<Vec3>,
+        build: bool,
+        far: f32,
+        media_accepts: MediaAccept<'_>,
+    ) -> Option<Vec3> {
         if build {
             return depth;
         }
@@ -2356,11 +2411,11 @@ impl Scene {
         // tests, same order, same answer (AURORA_HOVER_CHECK compares).
         let mut candidates = Vec::new();
         self.pick.point_candidates(ray, depth, &mut candidates);
-        let point = self.action_point_among(world, ray, depth, far, Some(&candidates));
+        let point = self.action_point_among(world, ray, depth, far, Some(&candidates), media_accepts);
         if super::hover::check_enabled() {
             let full = {
                 let _linear = self.linear_reference();
-                self.action_point_among(world, ray, depth, far, None)
+                self.action_point_among(world, ray, depth, far, None, media_accepts)
             };
             if full != point {
                 log::warn!("click index check: action point {point:?} from the index, {full:?} from every object");
@@ -2377,21 +2432,35 @@ impl Scene {
         depth: Option<Vec3>,
         far: f32,
         among: Option<&[usize]>,
+        media_accepts: MediaAccept<'_>,
     ) -> Option<Vec3> {
-        let point = if self.ignored_before(world, ray, depth, far, Instant::now(), among) {
-            self.point_behind_ignored_mode(world, ray, far, Instant::now(), among, FacePick::Left)
+        let point = if self.ignored_before(world, ray, depth, far, Instant::now(), among, media_accepts) {
+            self.point_behind_ignored_mode(world, ray, far, Instant::now(), among, FacePick::Left, media_accepts)
         } else {
             depth
         };
-        self.left_action_surfaces(world, ray, point, far, among)
+        self.left_action_surfaces(world, ray, point, far, among, media_accepts)
     }
 
     /// The pick pass already went through ignored volumes, including opaque
     /// ones. Keep the usual priority of scripted and transparent surfaces.
+    #[cfg(test)]
     pub fn drawn_action_point(&self, world: &World, ray: (Vec3, Vec3), depth: Option<Vec3>, far: f32) -> Option<Vec3> {
+        self.drawn_action_point_filtered(world, ray, depth, far, None)
+    }
+
+    /// `drawn_action_point` with a media-pixel filter.
+    pub fn drawn_action_point_filtered(
+        &self,
+        world: &World,
+        ray: (Vec3, Vec3),
+        depth: Option<Vec3>,
+        far: f32,
+        media_accepts: MediaAccept<'_>,
+    ) -> Option<Vec3> {
         let mut candidates = Vec::new();
         self.pick.point_candidates(ray, depth, &mut candidates);
-        self.left_action_surfaces(world, ray, depth, far, Some(&candidates))
+        self.left_action_surfaces(world, ray, depth, far, Some(&candidates), media_accepts)
     }
 
     fn left_action_surfaces(
@@ -2401,16 +2470,17 @@ impl Scene {
         depth: Option<Vec3>,
         far: f32,
         among: Option<&[usize]>,
+        media_accepts: MediaAccept<'_>,
     ) -> Option<Vec3> {
-        let point = self.transparent_action_point_mode(world, ray, depth, true, far, among, FacePick::Left);
+        let point = self.transparent_action_point_mode(world, ray, depth, true, far, among, FacePick::Left, media_accepts);
         // Unlike HUDs and worn clickers, world Blend faces let alpha-zero
         // texels through (#1574). Hover keeps its existing geometric policy.
-        let blend = self.blend_hit_mode(world, ray, point, far, among, FacePick::LeftBlend);
+        let blend = self.blend_hit_mode(world, ray, point, far, among, FacePick::LeftBlend, media_accepts);
         let point = blend.map(|(t, _)| ray.0 + ray.1 * t).or(point);
         // `point_candidates` already covers the full ray, including a
         // scripted surface behind the first transparent hit, without the
         // rigged meshes whose posed surfaces come from the GPU.
-        self.visible_action_point(world, ray, point, far, among).or(point)
+        self.visible_action_point(world, ray, point, far, among, media_accepts).or(point)
     }
 
     /// LLToolPie::handleMouseDown compares two picks: the transparent one
@@ -2427,12 +2497,13 @@ impl Scene {
         point: Option<Vec3>,
         far: f32,
         candidates: Option<&[usize]>,
+        media_accepts: MediaAccept<'_>,
     ) -> Option<Vec3> {
         let actionable = |idx: usize| {
             crate::interaction::target(world, idx, &HashMap::new()).is_some_and(|t| t.action != crate::interaction::Action::Disabled)
         };
         let attachment = |idx: usize| self.gpu.get(idx).is_some_and(|g| g.owner_avatar.is_some());
-        let transparent = self.nearest_at_ray(world, point?, ray, true, candidates, FacePick::Left)?;
+        let transparent = self.nearest_at_ray(world, point?, ray, true, candidates, FacePick::Left, media_accepts)?;
         if attachment(transparent) || actionable(transparent) {
             return None;
         }
@@ -2443,7 +2514,7 @@ impl Scene {
                 if g.hud || g.is_avatar {
                     return None;
                 }
-                let t = self.left_hit_distance(world, idx, ray, now, false, candidates)?;
+                let t = self.left_hit_distance(world, idx, ray, now, false, candidates, media_accepts)?;
                 (t <= far).then_some((t, idx))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))?;
@@ -2464,7 +2535,44 @@ impl Scene {
         far: f32,
         among: Option<&[usize]>,
     ) -> Option<(f32, usize)> {
-        self.blend_hit_mode(world, ray, point, far, among, FacePick::LeftBlend)
+        self.blend_hit_mode(world, ray, point, far, among, FacePick::LeftBlend, None)
+    }
+
+    #[allow(clippy::too_many_arguments)] // blend_hit_mode's inputs plus media filter and candidate.
+    fn blend_hit_one(
+        &self,
+        world: &World,
+        ray: (Vec3, Vec3),
+        now: Instant,
+        limit: f32,
+        among: Option<&[usize]>,
+        mode: FacePick,
+        media_accepts: MediaAccept<'_>,
+        idx: usize,
+    ) -> Option<(f32, usize)> {
+        let g = self.gpu.get(idx)?;
+        let o = world.objects.get(idx)?;
+        if g.hud
+            || g.is_avatar
+            || g.rigged
+            || (g.owner_avatar.is_some() && o.visual_volume().is_mesh())
+            || o.extra.reflection_probe.is_some()
+            || o.click_action == crate::interaction::code::IGNORE
+            || !ray_may_hit(g, ray)
+        {
+            return None;
+        }
+        // Skip the transform and box test for entirely non-Blend
+        // objects, including the many opaque hover candidates.
+        if !self.has_blend_face_mode(world, idx, mode == FacePick::LeftBlend) {
+            return None;
+        }
+        let t = if among.is_some() && !self.hover.legacy() {
+            self.face_distance(world, idx, ray, now, true, mode, media_accepts)?
+        } else {
+            self.face_hit_in(world, idx, ray, now, true, mode, None, media_accepts)?.t
+        };
+        (t.is_finite() && t < limit).then_some((t, idx))
     }
 
     fn blend_hit_mode(
@@ -2475,39 +2583,32 @@ impl Scene {
         far: f32,
         among: Option<&[usize]>,
         mode: FacePick,
+        media_accepts: MediaAccept<'_>,
     ) -> Option<(f32, usize)> {
         let limit = point.map_or(far, |p| (p - ray.0).dot(ray.1)).min(far);
         let now = Instant::now();
-        let hit = |idx: usize| {
-            let g = self.gpu.get(idx)?;
-            let o = world.objects.get(idx)?;
-            if g.hud
-                || g.is_avatar
-                || g.rigged
-                || (g.owner_avatar.is_some() && o.visual_volume().is_mesh())
-                || o.extra.reflection_probe.is_some()
-                || o.click_action == crate::interaction::code::IGNORE
-                || !ray_may_hit(g, ray)
-            {
-                return None;
+        if media_accepts.is_some() {
+            // A media filter is not `Sync`: walk the candidates in order.
+            let mut hits = Vec::new();
+            match among {
+                Some(indices) => {
+                    for &idx in indices {
+                        hits.extend(self.blend_hit_one(world, ray, now, limit, among, mode, media_accepts, idx));
+                    }
+                }
+                None => {
+                    for idx in 0..self.gpu.len() {
+                        hits.extend(self.blend_hit_one(world, ray, now, limit, among, mode, media_accepts, idx));
+                    }
+                }
             }
-            // Skip the transform and box test for entirely non-Blend
-            // objects, including the many opaque hover candidates.
-            if !self.has_blend_face_mode(world, idx, mode == FacePick::LeftBlend) {
-                return None;
-            }
-            let t = if among.is_some() && !self.hover.legacy() {
-                self.face_distance(world, idx, ray, now, true, mode)?
-            } else {
-                self.face_hit_mode(world, idx, ray, now, true, mode)?.t
-            };
-            (t.is_finite() && t < limit).then_some((t, idx))
-        };
+            return nearest_hit(hits, |h| *h);
+        }
         let hits = match among {
-            Some(indices) => ray_hits(indices, |&idx| hit(idx)),
+            Some(indices) => ray_hits(indices, |&idx| self.blend_hit_one(world, ray, now, limit, among, mode, None, idx)),
             None => {
                 let all: Vec<usize> = (0..self.gpu.len()).collect();
-                ray_hits(&all, |&idx| hit(idx))
+                ray_hits(&all, |&idx| self.blend_hit_one(world, ray, now, limit, among, mode, None, idx))
             }
         };
         nearest_hit(hits, |h| *h)
@@ -2522,7 +2623,7 @@ impl Scene {
     /// depth point bounds the ray so terrain and avatars still occlude objects.
     /// Among the objects around the ray and the point (`action_point`).
     pub fn interaction_at_ray(&self, world: &World, point: Vec3, ray: (Vec3, Vec3), include_hidden: bool) -> Option<usize> {
-        self.indexed_interaction_at_ray(world, point, ray, include_hidden, FacePick::Surface)
+        self.indexed_interaction_at_ray(world, point, ray, include_hidden, FacePick::Surface, None)
     }
 
     fn indexed_interaction_at_ray(
@@ -2532,14 +2633,15 @@ impl Scene {
         ray: (Vec3, Vec3),
         include_hidden: bool,
         mode: FacePick,
+        media_accepts: MediaAccept<'_>,
     ) -> Option<usize> {
         let mut candidates = Vec::new();
         self.pick.point_candidates(ray, Some(point), &mut candidates);
-        let idx = self.interaction_at_ray_mode(world, point, ray, include_hidden, Some(&candidates), mode);
+        let idx = self.interaction_at_ray_mode(world, point, ray, include_hidden, Some(&candidates), mode, media_accepts);
         if super::hover::check_enabled() {
             let full = {
                 let _linear = self.linear_reference();
-                self.interaction_at_ray_mode(world, point, ray, include_hidden, None, mode)
+                self.interaction_at_ray_mode(world, point, ray, include_hidden, None, mode, media_accepts)
             };
             if full != idx {
                 log::warn!("click index check: object {idx:?} at {point:?} from the index, {full:?} from every object");
@@ -2549,7 +2651,7 @@ impl Scene {
     }
 
     pub(super) fn left_interaction_among(&self, world: &World, point: Vec3, ray: (Vec3, Vec3), among: Option<&[usize]>) -> Option<usize> {
-        self.interaction_at_ray_mode(world, point, ray, true, among, FacePick::Left)
+        self.interaction_at_ray_mode(world, point, ray, true, among, FacePick::Left, None)
     }
 
     /// `interaction_at_ray` for the left button: a texel of a world Blend
@@ -2557,7 +2659,21 @@ impl Scene {
     /// the point, so a frame texture with a clear middle in front of a
     /// button leaves the button the target.
     pub fn left_interaction_at_ray(&self, world: &World, point: Vec3, ray: (Vec3, Vec3), include_hidden: bool) -> Option<usize> {
-        self.indexed_interaction_at_ray(world, point, ray, include_hidden, FacePick::Left)
+        self.left_interaction_at_ray_filtered(world, point, ray, include_hidden, None)
+    }
+
+    /// `left_interaction_at_ray` with a media-pixel filter: a fully
+    /// transparent page texel lets the visible surface behind take the
+    /// click, as the media hit test already does.
+    pub fn left_interaction_at_ray_filtered(
+        &self,
+        world: &World,
+        point: Vec3,
+        ray: (Vec3, Vec3),
+        include_hidden: bool,
+        media_accepts: MediaAccept<'_>,
+    ) -> Option<usize> {
+        self.indexed_interaction_at_ray(world, point, ray, include_hidden, FacePick::Left, media_accepts)
     }
 
     /// `interaction_at_ray` over the objects of `among` (None: all).
@@ -2569,9 +2685,10 @@ impl Scene {
         include_hidden: bool,
         among: Option<&[usize]>,
     ) -> Option<usize> {
-        self.interaction_at_ray_mode(world, point, ray, include_hidden, among, FacePick::Surface)
+        self.interaction_at_ray_mode(world, point, ray, include_hidden, among, FacePick::Surface, None)
     }
 
+    #[allow(clippy::too_many_arguments)] // Existing search inputs plus the media filter.
     fn interaction_at_ray_mode(
         &self,
         world: &World,
@@ -2580,8 +2697,9 @@ impl Scene {
         include_hidden: bool,
         among: Option<&[usize]>,
         mode: FacePick,
+        media_accepts: MediaAccept<'_>,
     ) -> Option<usize> {
-        let picked = self.nearest_at_ray(world, point, ray, include_hidden, among, mode);
+        let picked = self.nearest_at_ray(world, point, ray, include_hidden, among, mode, media_accepts);
         if mode != FacePick::Left || !include_hidden {
             return picked;
         }
@@ -2596,12 +2714,13 @@ impl Scene {
         if attachment(picked_idx) || actionable(picked_idx) {
             return picked;
         }
-        match self.nearest_at_ray(world, point, ray, false, among, mode) {
+        match self.nearest_at_ray(world, point, ray, false, among, mode, media_accepts) {
             Some(v) if attachment(v) || actionable(v) => Some(v),
             _ => picked,
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // Existing search inputs plus the media filter.
     fn nearest_at_ray(
         &self,
         world: &World,
@@ -2610,6 +2729,7 @@ impl Scene {
         include_hidden: bool,
         among: Option<&[usize]>,
         mode: FacePick,
+        media_accepts: MediaAccept<'_>,
     ) -> Option<usize> {
         let now = Instant::now();
         const TOLERANCE: f32 = 0.06;
@@ -2643,9 +2763,9 @@ impl Scene {
                 continue;
             }
             let t = if mode == FacePick::Left {
-                self.left_hit_distance(world, idx, ray, now, include_hidden, among)
+                self.left_hit_distance(world, idx, ray, now, include_hidden, among, media_accepts)
             } else {
-                self.hit_distance(world, idx, ray, now, include_hidden, among)
+                self.hit_distance(world, idx, ray, now, include_hidden, among, media_accepts)
             };
             if let Some(t) = t
                 && t < nearest
@@ -2766,7 +2886,7 @@ pub(crate) mod tests {
         // the rest geometry in the empty space before the real surface.
         assert!(scene.face_hit(&world, front, ray, Instant::now(), true).is_none());
         assert_eq!(
-            scene.face_distance(&world, front, ray, Instant::now(), true, FacePick::Surface),
+            scene.face_distance(&world, front, ray, Instant::now(), true, FacePick::Surface, None),
             None
         );
         // A fast-moving mesh is still touchable after the delayed read;
@@ -5988,7 +6108,11 @@ pub(crate) mod tests {
             },
         );
         scene.gpu[front].geom = Some(mesh);
-        assert!(scene.face_distance(&world, front, ray, now, true, FacePick::Surface).is_none());
+        assert!(
+            scene
+                .face_distance(&world, front, ray, now, true, FacePick::Surface, None)
+                .is_none()
+        );
         scene.gpu[front].faces[0].legacy_alpha = Some(legacy_mat::alpha_mode::BLEND);
         assert!(scene.blend_hit(&world, ray, Some(depth), 100.0, Some(&[front])).is_none());
 
@@ -6110,6 +6234,39 @@ pub(crate) mod tests {
                 .into(),
         );
         assert!(scene.left_touch_surface(&world, front, ray).is_none());
+    }
+
+    #[test]
+    fn world_left_pick_skips_a_transparent_media_pixel_for_the_object_behind() {
+        let (world, mut scene, front, back) = scene_with_two_objects();
+        for idx in [front, back] {
+            let g = &mut scene.gpu[idx];
+            g.center = world.objects.get(idx).unwrap().position;
+            g.radius = 1.0;
+            scene.pick.set(idx, super::super::hover::PickEntry::of(g));
+        }
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let front_point = Vec3::new(2.5, 0.0, 50.0);
+        let back_point = Vec3::new(6.5, 0.0, 50.0);
+        // the front face is a transparent media blend above the opaque object behind
+        scene.gpu[front].faces[0].pass = Pass::Blend;
+        scene.textures.alpha_by_slot = vec![AlphaKind::Blend];
+        // unfiltered, the actionable prim takes the click before the one behind
+        assert_eq!(
+            scene.action_point(&world, Some(ray), Some(back_point), false, 100.0),
+            Some(front_point)
+        );
+        assert_eq!(scene.left_interaction_at_ray(&world, front_point, ray, true), Some(front));
+        // the front face's media pixel is fully transparent: its click falls to the object behind
+        let accepts = |idx: usize, _: u8, _: Vec2| idx != front;
+        assert_eq!(
+            scene.action_point_filtered(&world, Some(ray), Some(back_point), false, 100.0, Some(&accepts)),
+            Some(back_point)
+        );
+        assert_eq!(
+            scene.left_interaction_at_ray_filtered(&world, back_point, ray, true, Some(&accepts)),
+            Some(back)
+        );
     }
 
     #[test]
