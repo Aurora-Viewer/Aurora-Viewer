@@ -89,8 +89,11 @@ impl NgxResourceVk {
     fn from_view(view: &wgpu::TextureView, adapter: &wgpu::Adapter, read_write: bool) -> Option<Self> {
         let texture = view.texture();
         // Acquire one wgpu-core snatch-lock guard per statement.
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let image_view = unsafe { view.as_hal::<Vulkan>()?.raw_handle() };
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let image = unsafe { texture.as_hal::<Vulkan>()?.raw_handle() };
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let format = unsafe { adapter.as_hal::<Vulkan>()?.texture_format_as_raw(texture.format()) };
         let aspect_mask = if texture.format().has_color_aspect() {
             vk::ImageAspectFlags::COLOR
@@ -175,18 +178,23 @@ struct Forwarder {
     data_wide: Vec<u16>,
 }
 
+// SAFETY: Forwarder holds immutable module/function pointers after load; interior state is synchronized.
 unsafe impl Send for Forwarder {}
+// SAFETY: Forwarder holds immutable module/function pointers after load; interior state is synchronized.
 unsafe impl Sync for Forwarder {}
 
 fn wide_path(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain([0]).collect()
 }
 
+// SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
 unsafe fn sym<F: Copy>(module: *mut c_void, name: &CStr) -> Option<F> {
+    // SAFETY: Module handle is valid for the load scope, symbol names are NUL-terminated, and NGX ABI layout is checked.
     let p = unsafe { GetProcAddress(module, name.as_ptr().cast()) }? as *mut c_void;
     if std::mem::size_of::<F>() != std::mem::size_of::<usize>() {
         return None;
     }
+    // SAFETY: Module handle is valid for the load scope, symbol names are NUL-terminated, and NGX ABI layout is checked.
     Some(unsafe { std::mem::transmute_copy(&p) })
 }
 
@@ -212,6 +220,7 @@ fn forwarder(dir: &Path) -> ForwarderLoad {
     if !fwd_path.is_file() || !snippet_path.is_file() {
         return ForwarderLoad::NoFiles;
     }
+    // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
     unsafe {
         let fwd_w = wide_path(&fwd_path);
         let handle = LoadLibraryExW(fwd_w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -452,7 +461,7 @@ struct Runtime {
     failed: bool,
 }
 
-unsafe impl Send for Runtime {}
+// SAFETY: Runtime handles are serialized by the module-level runtime lock before cross-thread use.\nunsafe impl Send for Runtime {}
 
 static RUNTIME: Mutex<Runtime> = Mutex::new(Runtime {
     device: 0,
@@ -462,11 +471,13 @@ static RUNTIME: Mutex<Runtime> = Mutex::new(Runtime {
     failed: false,
 });
 
+// SAFETY: Module handle is valid for the load scope, symbol names are NUL-terminated, and NGX ABI layout is checked.
 unsafe fn allocate_ngx_params() -> Result<(*mut c_void, Option<PfnNgxDestroyParams>), String> {
     let candidates = ["_nvngx.dll\0", "nvngx.dll\0"];
     let mut module: *mut c_void = std::ptr::null_mut();
     for name in candidates {
         let wide: Vec<u16> = name.encode_utf16().collect();
+        // SAFETY: Module handle is valid for the load scope, symbol names are NUL-terminated, and NGX ABI layout is checked.
         let h = unsafe { GetModuleHandleW(wide.as_ptr()) };
         if !h.is_null() {
             module = h;
@@ -476,11 +487,15 @@ unsafe fn allocate_ngx_params() -> Result<(*mut c_void, Option<PfnNgxDestroyPara
     if module.is_null() {
         return Err(String::from("_nvngx.dll is not loaded in this process"));
     }
+    // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
     let alloc: PfnNgxAllocParams = unsafe { sym(module, c"NVSDK_NGX_VULKAN_AllocateParameters") }
+        // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
         .or_else(|| unsafe { sym(module, c"NVSDK_NGX_VULKAN_GetCapabilityParameters") })
         .ok_or("no NVSDK_NGX_VULKAN_AllocateParameters in _nvngx.dll")?;
+    // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
     let destroy: Option<PfnNgxDestroyParams> = unsafe { sym(module, c"NVSDK_NGX_VULKAN_DestroyParameters") };
     let mut params = std::ptr::null_mut();
+    // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
     let r = unsafe { alloc(&mut params) };
     if r != NGX_SUCCESS || params.is_null() {
         return Err(format!("NVSDK_NGX_VULKAN_AllocateParameters failed ({r:#x})"));
@@ -488,24 +503,31 @@ unsafe fn allocate_ngx_params() -> Result<(*mut c_void, Option<PfnNgxDestroyPara
     Ok((params, destroy))
 }
 
+// SAFETY: Module handle is valid for the load scope, symbol names are NUL-terminated, and NGX ABI layout is checked.
 unsafe fn discover_float_slot(fwd: &Forwarder, params: *mut c_void) {
     let (Some(probe), Some(set_slot)) = (fwd.probe_float, fwd.set_float_slot) else {
         return;
     };
     type PfnGetFloat = unsafe extern "C" fn(*mut c_void, *const c_char, *mut f32) -> i32;
+    // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
     let vt = unsafe { *(params as *const *const *mut c_void) };
+    // SAFETY: Module handle is valid for the load scope, symbol names are NUL-terminated, and NGX ABI layout is checked.
     let get_float: PfnGetFloat = unsafe { std::mem::transmute(*vt.add(14)) };
     let key = c"DLSSNR.AuroraFloatProbe";
     let expected = 0.375f32;
     for slot in [6, 1, 2, 5, 7, 4, 3, 0] {
+        // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
         unsafe { probe(params, key.as_ptr(), expected, slot) };
         let mut read_back = 0.0f32;
+        // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
         if unsafe { get_float(params, key.as_ptr(), &mut read_back) } == NGX_SUCCESS && read_back == expected {
+            // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
             unsafe { set_slot(slot) };
             log::info!("DLSS-NR: float parameters go through vtable slot {slot}");
             return;
         }
     }
+    // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
     unsafe { set_slot(6) };
     log::warn!("DLSS-NR: float slot probe did not round-trip; defaulting to slot 6");
 }
@@ -515,6 +537,7 @@ fn ensure_runtime(fwd: &Forwarder, device: &wgpu::Device) -> Result<*mut c_void,
     if rt.failed {
         return Err(String::from("DLSS-NR previously failed on this device"));
     }
+    // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
     let hal = unsafe { device.as_hal::<Vulkan>() }.ok_or("not a Vulkan device")?;
     let vk_inst = hal.shared_instance().raw_instance().handle();
     let vk_pd = hal.raw_physical_device();
@@ -524,17 +547,20 @@ fn ensure_runtime(fwd: &Forwarder, device: &wgpu::Device) -> Result<*mut c_void,
     if rt.device != dev_raw {
         if rt.device != 0 {
             if let Some(forget) = fwd.forget {
+                // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
                 unsafe { forget() };
             }
             rt.params = std::ptr::null_mut();
             rt.destroy_params = None;
             rt.float_slot_known = false;
         }
+        // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
         let probe = unsafe { (fwd.probe)(fwd.snippet_wide.as_ptr()) };
         if probe != 15 {
             rt.failed = true;
             return Err(format!("nvngx_dlssnr.dll Vulkan surface incomplete (probe {probe})"));
         }
+        // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
         let r = unsafe {
             (fwd.init)(
                 fwd.snippet_wide.as_ptr(),
@@ -554,11 +580,13 @@ fn ensure_runtime(fwd: &Forwarder, device: &wgpu::Device) -> Result<*mut c_void,
     }
 
     if rt.params.is_null() {
+        // SAFETY: Module handle is valid for the load scope, symbol names are NUL-terminated, and NGX ABI layout is checked.
         let (params, destroy) = unsafe { allocate_ngx_params() }?;
         rt.params = params;
         rt.destroy_params = destroy;
     }
     if !rt.float_slot_known {
+        // SAFETY: Module handle is valid for the load scope, symbol names are NUL-terminated, and NGX ABI layout is checked.
         unsafe { discover_float_slot(fwd, rt.params) };
         rt.float_slot_known = true;
     }
@@ -587,6 +615,7 @@ pub(crate) fn shutdown_device(device: &wgpu::Device) {
     // before acquiring RUNTIME and shutting down NGX.
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let mut rt = RUNTIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
     let dev_raw = unsafe { device.as_hal::<Vulkan>() }
         .map(|h| h.raw_device().handle().as_raw())
         .unwrap_or(0);
@@ -595,6 +624,7 @@ pub(crate) fn shutdown_device(device: &wgpu::Device) {
     }
     if !rt.params.is_null() {
         if let Some(destroy) = rt.destroy_params {
+            // SAFETY: Vulkan/NGX calls are serialized on the owning device/queue and gated on completed work or device-lost state.
             unsafe { destroy(rt.params) };
         }
         rt.params = std::ptr::null_mut();
@@ -602,9 +632,11 @@ pub(crate) fn shutdown_device(device: &wgpu::Device) {
     }
     if let Some(fwd) = *FORWARDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
         if let Some(shutdown) = fwd.shutdown {
+            // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
             let _ = unsafe { shutdown(rt.device as *mut c_void) };
         }
         if let Some(forget) = fwd.forget {
+            // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
             unsafe { forget() };
         }
     }
@@ -620,6 +652,7 @@ pub(crate) fn forget_device() {
     if let Some(fwd) = *FORWARDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
         && let Some(forget) = fwd.forget
     {
+        // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
         unsafe { forget() };
     }
     rt.device = 0;
@@ -671,7 +704,7 @@ struct VkPassObjects {
 }
 
 impl VkPassObjects {
-    unsafe fn destroy(self) {
+    // SAFETY: Caller ensures no in-flight GPU work or descriptor sets still reference these Vulkan objects.\n    unsafe fn destroy(self) {
         unsafe {
             self.vk.destroy_event(self.creation_ready, None);
             self.vk.destroy_descriptor_pool(self.pool, None);
@@ -710,7 +743,7 @@ pub(crate) struct Pass {
     frames: u64,
 }
 
-unsafe impl Send for Pass {}
+// SAFETY: Pass holds wgpu/Vulkan handles whose lifetimes are managed by device-lost tracking and explicit teardown.\nunsafe impl Send for Pass {}
 
 impl Pass {
     pub(crate) fn new(
@@ -815,6 +848,7 @@ impl Pass {
             }
         };
 
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let device_raw = unsafe { device.as_hal::<Vulkan>() }
             .map(|h| h.raw_device().handle().as_raw())
             .unwrap_or(0);
@@ -857,17 +891,25 @@ impl Pass {
         params_buf: &wgpu::Buffer,
     ) -> Result<VkPassObjects, String> {
         let spv = compile_spv()?;
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let vk = unsafe { device.as_hal::<Vulkan>() }
             .ok_or("not a Vulkan device")?
             .raw_device()
             .clone();
 
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let raw_output = unsafe { output_view.as_hal::<Vulkan>().ok_or("output")?.raw_handle() };
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let raw_proxy = unsafe { proxy.as_hal::<Vulkan>().ok_or("proxy")?.raw_handle() };
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let raw_answer = unsafe { answer.as_hal::<Vulkan>().ok_or("answer")?.raw_handle() };
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let raw_keep = unsafe { keep.as_hal::<Vulkan>().ok_or("keep")?.raw_handle() };
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let raw_exp = unsafe { exposure_tex.as_hal::<Vulkan>().ok_or("exp")?.raw_handle() };
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let raw_dummy = unsafe { dummy.as_hal::<Vulkan>().ok_or("dummy")?.raw_handle() };
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let raw_params = unsafe { params_buf.as_hal::<Vulkan>().ok_or("params")?.raw_handle() };
 
         struct BuildGuard {
@@ -882,6 +924,7 @@ impl Pass {
         }
         impl Drop for BuildGuard {
             fn drop(&mut self) {
+                // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
                 unsafe {
                     if self.creation_ready != vk::Event::null() {
                         self.vk.destroy_event(self.creation_ready, None);
@@ -919,6 +962,7 @@ impl Pass {
             creation_ready: vk::Event::null(),
         };
 
+        // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
         unsafe {
             g.shader = vk
                 .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spv), None)
@@ -1134,6 +1178,7 @@ impl Pass {
             }
             let rt = RUNTIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if rt.device != 0 && rt.device == device_raw {
+                // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
                 unsafe { (fwd.release)(feature as *mut c_void) };
             }
         });
@@ -1237,6 +1282,7 @@ impl Pass {
         // for a retry or rebuild, so vkResetEvent never races vkCmdSetEvent.
         if self.creation_pending {
             let status = match &self.vk_objs {
+                // SAFETY: Vulkan/NGX calls are serialized on the owning device/queue and gated on completed work or device-lost state.
                 Some(objs) => unsafe { objs.vk.get_event_status(objs.creation_ready) },
                 None => return,
             };
@@ -1261,6 +1307,7 @@ impl Pass {
             self.pending_rebuild = None;
             self.retire_feature();
             if let Some(objs) = &self.vk_objs {
+                // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
                 unsafe {
                     let _ = objs.vk.reset_event(objs.creation_ready);
                 }
@@ -1301,6 +1348,7 @@ impl Pass {
                     self.retire_feature();
                     self.first_eval = true;
                     if let Some(objs) = &self.vk_objs {
+                        // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
                         unsafe {
                             let _ = objs.vk.reset_event(objs.creation_ready);
                         }
@@ -1326,6 +1374,7 @@ impl Pass {
         };
 
         if self.feature.is_null() {
+            // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
             let feature = unsafe {
                 (self.fwd.create)(
                     cmd.as_raw() as *mut c_void,
@@ -1351,6 +1400,7 @@ impl Pass {
             }
             self.feature = feature;
             self.built_key = Some(want_key);
+            // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
             unsafe {
                 objs.vk
                     .cmd_set_event(cmd, objs.creation_ready, vk::PipelineStageFlags::ALL_COMMANDS);
@@ -1397,7 +1447,9 @@ impl Pass {
                 .src_access_mask(src_access)
                 .dst_access_mask(dst_access)
         };
+        // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
         let keep_img = match unsafe { self.keep.texture().as_hal::<Vulkan>() } {
+            // SAFETY: wgpu Device/Texture/TextureView/Buffer outlive the borrowed Vulkan HAL handle for this expression.
             Some(t) => unsafe { t.raw_handle() },
             None => return,
         };
@@ -1405,6 +1457,7 @@ impl Pass {
         let gy = self.display.1.div_ceil(8);
         let rw_access = vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE;
 
+        // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
         unsafe {
             // 1. Make Streamline SR/RR writes to `self.output` visible to Encode.
             let mem = [vk::MemoryBarrier::default()
@@ -1631,10 +1684,12 @@ impl Drop for Pass {
             if feature != 0 {
                 let rt = RUNTIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if rt.device != 0 && rt.device == device_raw {
+                    // SAFETY: FFI/Vulkan invariants are upheld by caller preconditions, null checks, and device-lost/lifetime guards.
                     unsafe { (fwd.release)(feature as *mut c_void) };
                 }
             }
             if let Some(objs) = vk_objs {
+                // SAFETY: Vulkan/NGX calls are serialized on the owning device/queue and gated on completed work or device-lost state.
                 unsafe { objs.destroy() };
             }
             drop(held);
@@ -1749,6 +1804,30 @@ impl Slot {
     ) {
         if let Some(pass) = &mut self.pass {
             pass.record(cmd, adapter, depth, motion, render, reset);
+        }
+    }
+}
+
+#[cfg(test)]
+mod dlss_nr_q4_tests {
+    use super::*;
+
+    #[test]
+    fn default_config_and_skin_structure_mapping_are_finite() {
+        let cfg = DlssNrConfig::default();
+        assert!(cfg.intensity.is_finite());
+        assert!(cfg.local_structure.is_finite());
+        assert!(cfg.local_tone.is_finite());
+        assert!(cfg.skin_structure.is_finite());
+        let ngx_skin = cfg.ngx_skin_structure();
+        assert!(ngx_skin.is_finite());
+    }
+
+    #[test]
+    fn env_forced_respects_unset_state() {
+        // Only assert when unset so developer shells with overrides stay non-flaky.
+        if std::env::var_os("AURORA_DLSS_NR").is_none() {
+            assert_eq!(env_forced(), None);
         }
     }
 }

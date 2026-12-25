@@ -9064,3 +9064,34 @@ mod tests {
         assert_eq!(loaded.render_scale_percent, 67);
     }
 }
+
+#[cfg(test)]
+mod dlss_nr_settings_q4_tests {
+    use super::DlssNrSettings;
+
+    #[test]
+    fn sanitize_clamps_out_of_range_values() {
+        let mut s = DlssNrSettings::default();
+        s.preset = 99;
+        s.style = 99;
+        s.intensity = 5.0;
+        s.local_structure = -9.0;
+        s.local_tone = 99.0;
+        s.skin_structure = 99.0;
+        s.transfer_strength = -1.0;
+        s.colour_strength = 99.0;
+        s.max_ratio = 0.0;
+        s.trim = 0.0;
+        s.sanitize();
+        assert!(s.preset <= 2);
+        assert!(s.style <= 2);
+        assert!((0.0..=1.0).contains(&s.intensity));
+        assert!((0.0..=2.0).contains(&s.local_structure));
+        assert!((0.0..=2.0).contains(&s.local_tone));
+        assert!((-1.0..=2.0).contains(&s.skin_structure));
+        assert!((0.0..=2.0).contains(&s.transfer_strength));
+        assert!((0.0..=2.0).contains(&s.colour_strength));
+        assert!((1.0..=8.0).contains(&s.max_ratio));
+        assert!((0.05..=16.0).contains(&s.trim));
+    }
+}
