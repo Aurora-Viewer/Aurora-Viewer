@@ -88,10 +88,11 @@ struct PendingSave {
     compile: CompileTarget,
     experience: Option<Uuid>,
     running: bool,
-    /// The clear epoch when the save was submitted: becomes the new
-    /// baseline's epoch on acknowledgement, so a clear racing the submit
-    /// cannot lend its fresh epoch to pre-clear text.
-    clear_epoch: Option<u64>,
+    /// The clear epoch when the save was submitted, with the scope it was
+    /// read from: becomes the new baseline's epoch on acknowledgement
+    /// only when that scope is the acknowledgement's scope, so epochs
+    /// from different scopes are never compared by bare number.
+    clear_epoch: Option<(HistoryScope, u64)>,
 }
 
 pub struct Editor {
@@ -206,7 +207,7 @@ impl Editor {
             clear_epoch: self
                 .baseline_scope
                 .as_ref()
-                .and_then(|scope| history::History::clear_epoch_of(scope).ok()),
+                .and_then(|scope| history::History::clear_epoch_of(scope).ok().map(|epoch| (scope.clone(), epoch))),
         });
         self.status = aurora_i18n::tr!("script-saving").into();
         self.errors.clear();
@@ -822,7 +823,10 @@ impl Editors {
                         .record(history::Capture { ctx, scope, limit }, e, &pending, saved, seed_epoch);
                 }
                 e.baseline = pending.source;
-                e.baseline_clear_epoch = pending.clear_epoch;
+                e.baseline_clear_epoch = match &pending.clear_epoch {
+                    Some((epoch_scope, epoch)) if baseline_scope.as_ref() == Some(epoch_scope) => Some(*epoch),
+                    _ => None,
+                };
                 e.baseline_scope = baseline_scope;
                 e.baseline_compile = pending.compile;
                 e.experience.baseline = pending.experience;

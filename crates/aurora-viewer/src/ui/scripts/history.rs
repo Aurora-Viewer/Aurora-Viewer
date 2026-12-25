@@ -139,8 +139,9 @@ impl History {
         }
         self.target = Some(target);
         // A clear an earlier exit left unfinished stays visible until a
-        // clear succeeds in this session.
-        self.clear_failed = self.scope.as_ref().is_some_and(storage::clear_incomplete);
+        // clear succeeds in this session; a failure already recorded in
+        // this session is never overwritten by the stored marker.
+        self.clear_failed |= self.scope.as_ref().is_some_and(storage::clear_incomplete);
         self.selected = 0;
         self.restore_confirmation = None;
         widgets::open_floater(ctx, WINDOW, &mut self.open);
@@ -223,36 +224,22 @@ impl History {
     pub(super) fn finish_writes(&mut self, limit: Duration) -> bool {
         let drained = storage::flush(limit);
         let mut failed = 0;
-        let mut incomplete_clear: Option<Scope> = None;
-        self.writes.retain(|(scope, target, rx)| match rx.try_recv() {
+        self.writes.retain(|(_, _, rx)| match rx.try_recv() {
             Ok(Ok(())) => false,
             Ok(Err(_)) => {
                 failed += 1;
-                if target.is_none() {
-                    incomplete_clear = Some(scope.clone());
-                }
                 false
             }
-            Err(TryRecvError::Empty) => {
-                if target.is_none() {
-                    incomplete_clear = Some(scope.clone());
-                }
-                true
-            }
+            Err(TryRecvError::Empty) => true,
             Err(_) => {
                 failed += 1;
-                if target.is_none() {
-                    incomplete_clear = Some(scope.clone());
-                }
                 false
             }
         });
-        // A clear that failed or is still queued at exit must not vanish
-        // silently: remember it so the next launch shows the notice
-        // until a clear succeeds.
-        if let Some(scope) = &incomplete_clear {
-            storage::note_clear_incomplete(scope);
-        }
+        // An unfinished clear needs no marker from here: one is queued
+        // ahead of every clear on the writer lane, and `clear_grid`
+        // re-notes it if it fails, so publication rides the lane's
+        // order instead of shutdown-thread I/O.
         if failed > 0 {
             log::warn!("script history: {failed} queued write(s) failed at exit");
         }
@@ -266,8 +253,10 @@ impl History {
             match rx.try_recv() {
                 Ok(Ok(())) => {
                     if relevant && target.is_none() {
+                        // The worker already retired the marker inside
+                        // the clear; deleting it again here could erase
+                        // a newer unfinished clear's marker.
                         self.clear_failed = false;
-                        storage::clear_clear_incomplete(scope);
                     }
                     refresh |= relevant && (target.is_none() || *target == self.target);
                     false
@@ -454,7 +443,15 @@ impl History {
         });
         if dialog.inner.0 {
             // The list stays until the clear lands (or fails and reloads):
-            // poll refreshes it either way.
+            // poll refreshes it either way. The incomplete marker rides
+            // the writer lane ahead of the clear itself, so even an exit
+            // that abandons the clear leaves the next launch showing the
+            // clear-failed notice; a successful clear removes it again.
+            let marker = self.target;
+            self.write(ctx, scope.clone(), marker, |scope| {
+                storage::note_clear_incomplete(scope);
+                Ok(())
+            });
             self.write(ctx, scope, None, storage::clear_grid);
         }
         if dialog.inner.0 || dialog.inner.1 || dialog.should_close() {
@@ -1348,6 +1345,42 @@ mod tests {
         storage::flush(std::time::Duration::from_secs(2));
         assert_eq!(recorded_sources(&scope, target_a), ["submitted a", "opened a"]);
         storage::clear_grid(&scope).unwrap();
+    }
+
+    #[test]
+    fn retained_editor_saved_to_another_scope_then_cleared_keeps_no_seed() {
+        use super::super::Editors;
+
+        let ctx = Context::default();
+        let agent = Uuid::new_v4();
+        let before = Scope::new(agent, "demo".into(), true);
+        let after = Scope::new(agent, "other-grid".into(), true);
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::new_v4(),
+        };
+        // The old scope's clear epoch starts at 1, so a bare epoch number
+        // read there would collide with the new scope's epoch after its
+        // first clear (also 1) if the two were ever compared directly.
+        storage::clear_grid(&before).unwrap();
+        let mut editors = Editors::default();
+        editors.set_history_scope(Some(before.clone()));
+        let load = editors.open(target, "Test".into(), true, true, 0).unwrap();
+        editors.loaded(load, target, Ok("opened".into()));
+        editors.documents[0].source = "edited".into();
+        editors.disconnected();
+        editors.set_history_scope(Some(after.clone()));
+        editors.documents[0].can_edit = true;
+        save_and_ack(&mut editors, &ctx, &after, target, "submitted b");
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(recorded_sources(&after, target), ["submitted b"]);
+        // Clearing the new scope moves its epoch to the same number the
+        // old scope's epoch had; the next save must still not seed.
+        storage::clear_grid(&after).unwrap();
+        save_and_ack(&mut editors, &ctx, &after, target, "submitted c");
+        storage::flush(std::time::Duration::from_secs(2));
+        assert_eq!(recorded_sources(&after, target), ["submitted c"]);
+        storage::clear_grid(&after).unwrap();
     }
 
     #[test]
