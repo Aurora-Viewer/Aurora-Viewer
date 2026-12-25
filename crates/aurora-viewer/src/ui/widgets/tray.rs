@@ -113,6 +113,9 @@ pub fn record(ctx: &Context, mut entry: Entry) -> u64 {
             };
             snap.current = Arc::new(Vec::new());
             snap.frame = frame;
+            // expired lifetimes leave: only windows seen this frame or the
+            // frame before stay, so closed or abandoned ones do not pile up
+            Arc::make_mut(&mut snap.open).retain(|_, life| life.frame + 1 >= frame);
         }
         // an open window keeps its instance from the frame before (or the
         // frame in progress); a closed or long-gone one starts a new one,
@@ -179,6 +182,26 @@ pub fn keep_open(ctx: &Context, id: &str) {
             return;
         };
         if let Some(life) = Arc::make_mut(&mut snap.open).get_mut(&layer) {
+            life.frame = frame;
+        }
+        d.insert_temp(snap_id, snap);
+    });
+}
+
+/// Keep every open window's instance while the interface is not drawn
+/// (the interface off, the Director's track, the full-frame photo view):
+/// those modes draw no floaters, and hiding them is not closing.
+pub fn keep_all_open(ctx: &Context) {
+    if ctx.viewport_id() != ViewportId::ROOT {
+        return;
+    }
+    let frame = frame_of(ctx);
+    let snap_id = Id::unique("window_tray_snapshot");
+    ctx.data_mut(|d| {
+        let Some(mut snap) = d.remove_temp::<Snapshot>(snap_id) else {
+            return;
+        };
+        for life in Arc::make_mut(&mut snap.open).values_mut() {
             life.frame = frame;
         }
         d.insert_temp(snap_id, snap);
@@ -531,7 +554,12 @@ pub fn overflow_mark(entries: &[&Entry]) -> Option<Mark> {
 /// Clicking a chicklet (the task-bar rule): a minimized window expands,
 /// the frontmost window minimizes into the tray, and a covered one comes
 /// to the front. `toggle_floater` cannot serve: it closes a shown window.
-pub fn click(ctx: &Context, id: &str) {
+/// A click for one window instance is dropped once that id belongs to
+/// another (a replacement window must not take the old one's action).
+pub fn click(ctx: &Context, id: &str, instance: u64) {
+    if instance_of(ctx, id) != Some(instance) {
+        return;
+    }
     if super::floater_minimized(ctx, id) {
         super::expand_floater(ctx, id);
     } else if front_floater(ctx).as_deref() == Some(id) {
@@ -1200,6 +1228,102 @@ mod tests {
             preview(&ctx, "one", instance).is_none(),
             "an expired snapshot keeps no preview cached"
         );
+    }
+
+    /// A lifetime not seen for two frames is pruned on rollover, so
+    /// abandoned entries do not pile up in the open map.
+    #[test]
+    fn expired_lifetimes_are_pruned_on_rollover() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            record(ui.ctx(), entry("one"));
+        });
+        out.textures_delta.clear();
+        run_frame(&ctx);
+        run_frame(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            record(ui.ctx(), entry("two"));
+            let snap = ui
+                .ctx()
+                .data(|d| d.get_temp::<Snapshot>(Id::unique("window_tray_snapshot")))
+                .expect("snapshot kept");
+            assert!(!snap.open.contains_key(&Id::unique("one")), "the expired lifetime is pruned");
+            assert!(snap.open.contains_key(&Id::unique("two")));
+        });
+        out.textures_delta.clear();
+    }
+
+    /// While the interface is not drawn (interface off, photo view), every
+    /// open window keeps its instance and thumbnail.
+    #[test]
+    fn holding_open_windows_keeps_instances_without_drawing() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 80.0));
+        let mut instance = 0;
+        for _ in 0..8 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                instance = record(ui.ctx(), entry("one"));
+                publish(ui.ctx(), [Id::unique("one")].into_iter().collect(), true);
+                let layer = LayerId::new(egui::Order::Middle, Id::unique("one"));
+                ui.ctx()
+                    .layer_painter(layer)
+                    .circle_filled(Pos2::new(50.0, 40.0), 10.0, egui::Color32::WHITE);
+                capture(ui.ctx(), Id::unique("one"), instance, layer, rect);
+            });
+            out.textures_delta.clear();
+            if preview(&ctx, "one", instance).is_some() {
+                break;
+            }
+        }
+        assert!(preview(&ctx, "one", instance).is_some(), "the window is captured");
+        for _ in 0..4 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                keep_all_open(ui.ctx());
+            });
+            out.textures_delta.clear();
+        }
+        let mut again = 0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            again = record(ui.ctx(), entry("one"));
+            publish(ui.ctx(), [Id::unique("one")].into_iter().collect(), true);
+        });
+        out.textures_delta.clear();
+        assert_eq!(again, instance, "a window not drawn keeps its instance");
+        assert!(preview(&ctx, "one", instance).is_some(), "a window not drawn keeps its thumbnail");
+    }
+
+    /// A tray expand or minimize for one window instance never reaches a
+    /// replacement that later uses the same id.
+    #[test]
+    fn tray_actions_of_one_instance_do_not_reach_a_replacement() {
+        let ctx = egui::Context::default();
+        let mut old = 0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            old = record(ui.ctx(), entry("one"));
+            closed(ui.ctx(), "one");
+        });
+        out.textures_delta.clear();
+        let mut new = 0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            new = record(ui.ctx(), entry("one"));
+            assert_ne!(new, old);
+            crate::ui::widgets::expand_floater_of(ui.ctx(), "one", old);
+            crate::ui::widgets::minimize_floater_of(ui.ctx(), "one", old);
+            assert!(
+                !crate::ui::widgets::floater_expand_asked(ui.ctx(), "one"),
+                "the replacement does not expand for the old window"
+            );
+            assert!(
+                !crate::ui::widgets::floater_minimized(ui.ctx(), "one"),
+                "the replacement does not minimize for the old window"
+            );
+            crate::ui::widgets::expand_floater_of(ui.ctx(), "one", new);
+            assert!(
+                crate::ui::widgets::floater_expand_asked(ui.ctx(), "one"),
+                "the current instance answers its own action"
+            );
+        });
+        out.textures_delta.clear();
     }
 
     /// A close asked of one window instance never reaches a replacement

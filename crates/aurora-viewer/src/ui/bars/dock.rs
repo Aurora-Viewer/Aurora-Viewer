@@ -717,15 +717,15 @@ pub(super) fn tray_island(
             }
             let resp = resp.on_hover_text(tip);
             if resp.clicked() {
-                crate::ui::widgets::tray::click(&ctx, &entry.id);
+                crate::ui::widgets::tray::click(&ctx, &entry.id, entry.instance);
             }
             crate::ui::menu::context_menu(&resp, p, |ui| {
                 if entry.minimized {
                     if crate::ui::menu::item(ui, p, "square", aurora_i18n::tr!("common-expand")) {
-                        crate::ui::widgets::expand_floater(&ctx, &entry.id);
+                        crate::ui::widgets::expand_floater_of(&ctx, &entry.id, entry.instance);
                     }
                 } else if crate::ui::menu::item(ui, p, "minus", aurora_i18n::tr!("window-tray-minimize")) {
-                    crate::ui::widgets::minimize_floater(&ctx, &entry.id);
+                    crate::ui::widgets::minimize_floater_of(&ctx, &entry.id, entry.instance);
                 }
                 if entry.closable && crate::ui::menu::item(ui, p, "x", aurora_i18n::tr!("common-close")) {
                     crate::ui::widgets::close_floater_of(&ctx, &entry.id, entry.instance);
@@ -797,7 +797,7 @@ pub(super) fn tray_island(
                                 };
                                 let label = format!("{} — {}", entry.title, state);
                                 if crate::ui::menu::item(ui, p, entry.icon(), &label) {
-                                    crate::ui::widgets::tray::click(&ctx, &entry.id);
+                                    crate::ui::widgets::tray::click(&ctx, &entry.id, entry.instance);
                                 }
                             }
                         });

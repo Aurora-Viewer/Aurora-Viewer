@@ -21748,6 +21748,7 @@ impl App {
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::InterfaceOff);
+                    crate::ui::widgets::tray::keep_all_open(&ctx);
                     return a;
                 }
                 // the Director's track plays: the world alone, and the
@@ -21762,6 +21763,7 @@ impl App {
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Director);
+                    crate::ui::widgets::tray::keep_all_open(&ctx);
                     return a;
                 }
                 // the full-frame photo view: the world and its own strip only
@@ -21807,6 +21809,7 @@ impl App {
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
+                    crate::ui::widgets::tray::keep_all_open(&ctx);
                     return a;
                 }
                 // a held photo (freeze frame) instead of the world, under the windows

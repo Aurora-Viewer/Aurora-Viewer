@@ -932,6 +932,11 @@ pub struct Floater<'a> {
     partial_outside: bool,
     /// A chat window: it stays in immersive mode (`hide_windows`).
     chat: bool,
+    /// The owner ends the tray lifetime itself: a close request (`*open`
+    /// cleared) can be cancelled, as a script editor's unsaved-changes
+    /// prompt does, so the shared close branch keeps the lifetime until
+    /// the owner calls `tray::closed`.
+    defer_tray_close: bool,
 }
 
 impl<'a> Floater<'a> {
@@ -979,6 +984,7 @@ impl<'a> Floater<'a> {
             cascade: None,
             partial_outside: false,
             chat: false,
+            defer_tray_close: false,
         }
     }
 
@@ -1273,6 +1279,13 @@ impl<'a> Floater<'a> {
         self
     }
 
+    /// Leave the tray lifetime to the owner, which calls `tray::closed`
+    /// when it really closes the window (a close request may be cancelled).
+    pub fn defer_tray_close(mut self) -> Self {
+        self.defer_tray_close = true;
+        self
+    }
+
     /// Tint the minimized bar's mark with `flash` (the violet's strength,
     /// and whether it moves), as `ButtonFlash::bar` gives it.
     pub fn attention_flash(mut self, flash: (f32, bool)) -> Self {
@@ -1313,7 +1326,7 @@ impl<'a> Floater<'a> {
             // keeps its tray lifetime and its preview
             if *open {
                 tray::keep_open(ctx, self.id);
-            } else {
+            } else if !self.defer_tray_close {
                 tray::closed(ctx, self.id);
             }
             if self.cascade.is_some() {
@@ -2161,7 +2174,9 @@ impl<'a> Floater<'a> {
         title_draft_end(ctx, window_id, self.title_rename.as_ref(), title_draft, title_finished);
         if close {
             *open = false;
-            tray::closed(ctx, self.id);
+            if !self.defer_tray_close {
+                tray::closed(ctx, self.id);
+            }
             // LLFloater::closeFloater: "Always unminimize before trying to
             // close", the window opens again expanded
             unminimize_quietly(ctx, self.id);
@@ -3406,6 +3421,15 @@ pub fn minimize_floater(ctx: &egui::Context, id: &str) {
     cascade::minimized(ctx, egui::Id::unique(id), true);
 }
 
+/// Minimize `id`'s window instance `instance` (the tray's entry): dropped
+/// when that window has closed and its id now belongs to another.
+pub fn minimize_floater_of(ctx: &egui::Context, id: &str, instance: u64) {
+    if tray::instance_of(ctx, id) != Some(instance) {
+        return;
+    }
+    minimize_floater(ctx, id);
+}
+
 /// Undoes `minimize_floater` at once, for a window without a title bar that
 /// an older layout left minimized (the mini AO strip).
 pub fn unminimize_floater(ctx: &egui::Context, id: &str) {
@@ -3613,6 +3637,15 @@ pub fn expand_floater(ctx: &egui::Context, id: &str) {
         d.remove_temp::<bool>(egui::Id::unique(id).with(QUIET));
     });
     to_front(ctx, id);
+}
+
+/// Expand `id`'s window instance `instance` (the tray's entry): dropped
+/// when that window has closed and its id now belongs to another.
+pub fn expand_floater_of(ctx: &egui::Context, id: &str, instance: u64) {
+    if tray::instance_of(ctx, id) != Some(instance) {
+        return;
+    }
+    expand_floater(ctx, id);
 }
 
 /// Will the floater `id` change its minimized state at its next frame for a
