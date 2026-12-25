@@ -929,17 +929,23 @@ impl Camera {
     /// the camera and the point it looks at, in the avatar's frame (a saved
     /// camera position).
     pub fn current_offsets(&self, agent: &AgentState) -> (Vec3, Vec3) {
-        let rotation = match (self.avatar.seat, self.seat) {
-            (Some(seat), Some(s)) => seat * Quat::from_rotation_z(s.local_yaw),
-            _ => Quat::from_rotation_z(agent.yaw),
-        };
-        let inverse = rotation.inverse();
+        let inverse = self.avatar_frame(agent).1.inverse();
         // mThirdPersonHeadOffset, as `update` places the camera
         let head = if self.avatar.seat.is_some() { Vec3::ZERO } else { Vec3::Z };
         (
             inverse * (self.position - self.avatar.root - head),
             inverse * (self.target - self.avatar.position),
         )
+    }
+
+    /// Where the avatar is and which way it faces, the frame of a camera
+    /// preset held by it.
+    pub fn avatar_frame(&self, agent: &AgentState) -> (Vec3, Quat) {
+        let rotation = match (self.avatar.seat, self.seat) {
+            (Some(seat), Some(s)) => seat * Quat::from_rotation_z(s.local_yaw),
+            _ => Quat::from_rotation_z(agent.yaw),
+        };
+        (self.avatar.root, rotation)
     }
 
     // ------------------------------------------------------------ transitions

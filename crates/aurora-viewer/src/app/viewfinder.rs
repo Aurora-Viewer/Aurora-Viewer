@@ -334,6 +334,9 @@ impl App {
             && let Some(answer) = renderer.take_pick(ticket)
         {
             self.snapshots.vf.pick = None;
+            // (asked in another region: a border crossed meanwhile)
+            let asked = self.snapshots.vf.pick_origin.zip(self.world.main_origin());
+            let answer = answer.map(|p| p + asked.map_or(glam::Vec3::ZERO, |(from, to)| vf::origin_shift(from, to)));
             let avatar = answer
                 .filter(|_| self.settings.snapshot.viewfinder.area == AfArea::Avatar)
                 .and_then(|hit| self.vf_avatar_at(hit));
@@ -443,7 +446,7 @@ impl App {
 
     /// Where the lens takes a subject: an avatar's face (`vf_head`; None
     /// once it is gone), or the point.
-    fn vf_subject_at(&self, s: &Subject, now: Instant) -> Option<glam::Vec3> {
+    pub(super) fn vf_subject_at(&self, s: &Subject, now: Instant) -> Option<glam::Vec3> {
         match s {
             Subject::Avatar(id) => self.vf_head(id, now),
             Subject::Point(p) => Some(*p),
@@ -593,6 +596,7 @@ impl App {
             renderer.forget_pick(old);
         }
         self.snapshots.vf.pick = Some(renderer.request_pick(x, y));
+        self.snapshots.vf.pick_origin = self.world.main_origin();
         self.snapshots.vf.recheck = false;
         self.snapshots.vf.adding = false;
         self.snapshots.vf.hinted = true;
@@ -1221,6 +1225,7 @@ impl App {
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),
             reel: &reel,
+            placed: self.placed_view(),
         };
         // the demo aims at the own avatar's face, then shoots
         let (aim, shoot) = self.photo_demo_viewfinder();
@@ -1288,6 +1293,7 @@ impl App {
                 Out::Exit => self.panels.snapshot = false,
             }
         }
+        self.placed_handles(ctx, p, projector);
     }
 }
 
