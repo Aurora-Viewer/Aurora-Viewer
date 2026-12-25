@@ -33,7 +33,7 @@ mod folding;
 mod graphemes;
 mod history;
 mod indent;
-pub(crate) use history::{STORE_ENTRY as HISTORY_STORE_ENTRY, Scope as HistoryScope, flush as flush_history};
+pub(crate) use history::{STORE_ENTRY as HISTORY_STORE_ENTRY, Scope as HistoryScope};
 mod preprocessor;
 pub mod recovery;
 mod reference;
@@ -90,6 +90,10 @@ struct PendingSave {
     running: bool,
     recovery: bool,
     run_intent_revision: u64,
+    /// The clear epoch when the save was submitted: becomes the new
+    /// baseline's epoch on acknowledgement, so a clear racing the submit
+    /// cannot lend its fresh epoch to pre-clear text.
+    clear_epoch: Option<u64>,
 }
 
 pub struct Editor {
@@ -261,6 +265,10 @@ impl Editor {
             running,
             recovery: self.compile_failed || self.recovery_in_flight.is_some(),
             run_intent_revision: self.run_intent_revision,
+            clear_epoch: self
+                .baseline_scope
+                .as_ref()
+                .and_then(|scope| history::History::clear_epoch_of(scope).ok()),
         });
         self.status = aurora_i18n::tr!("script-saving").into();
         self.errors.clear();
@@ -730,6 +738,14 @@ impl Editors {
             return None;
         }
         let request = can_read.then(Uuid::new_v4);
+        // The baseline epoch is read as the load starts: a clear landing
+        // while the text loads then conservatively bars the seed, never
+        // the other way round.
+        let baseline_clear_epoch = self
+            .history
+            .current_scope()
+            .as_ref()
+            .and_then(|scope| history::History::clear_epoch_of(scope).ok());
         self.documents.push(Editor {
             target,
             inventory_owner: None,
@@ -746,7 +762,7 @@ impl Editors {
             can_edit,
             history_allowed: false,
             baseline_scope: None,
-            baseline_clear_epoch: None,
+            baseline_clear_epoch,
             can_reset: !target.object.is_nil(),
             compile: CompileTarget::for_item(flags),
             baseline_compile: CompileTarget::for_item(flags),
@@ -803,11 +819,6 @@ impl Editors {
                 e.tools.diagnostics_processed = false;
                 e.baseline.clone_from(&source);
                 e.baseline_scope = self.history.current_scope();
-                let epoch = e
-                    .baseline_scope
-                    .as_ref()
-                    .and_then(|scope| history::History::clear_epoch_of(scope).ok());
-                e.baseline_clear_epoch = epoch;
                 e.source = source;
                 e.loaded = true;
                 e.compile_failed = false;
@@ -845,6 +856,18 @@ impl Editors {
 
     pub fn set_history_scope(&mut self, scope: Option<HistoryScope>) {
         self.history.set_scope(scope);
+    }
+
+    /// Whether a history clear is queued or running: at exit it gets a
+    /// longer drain than ordinary appends, because the user explicitly
+    /// asked for those revisions to be gone.
+    pub fn history_clear_pending(&self) -> bool {
+        self.history.has_pending_clear()
+    }
+
+    /// Drain queued history writes at exit and collect their outcomes.
+    pub fn flush_history_before_exit(&mut self, limit: std::time::Duration) -> bool {
+        self.history.finish_writes(limit)
     }
 
     pub fn request_clear_history(&mut self) {
@@ -919,9 +942,7 @@ impl Editors {
                         .record(history::Capture { ctx, scope, limit }, e, &pending, saved, seed_epoch);
                 }
                 e.baseline = pending.source;
-                e.baseline_clear_epoch = baseline_scope
-                    .as_ref()
-                    .and_then(|scope| history::History::clear_epoch_of(scope).ok());
+                e.baseline_clear_epoch = pending.clear_epoch;
                 e.baseline_scope = baseline_scope;
                 e.baseline_compile = pending.compile;
                 e.experience.baseline = pending.experience;

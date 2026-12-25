@@ -1216,6 +1216,7 @@ mod tests {
                     running: false,
                     recovery: false,
                     run_intent_revision: e.run_intent_revision,
+                    clear_epoch: None,
                 });
             }
             assert!(e.running.is_none());
