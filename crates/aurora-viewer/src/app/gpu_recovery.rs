@@ -538,9 +538,22 @@ impl App {
     fn replace_renderer(&mut self, event_loop: &ActiveEventLoop, safe: bool) -> Option<Instant> {
         let old = self.gfx.take()?;
         let started = Instant::now();
+        // Windows gives a minimized window no size and a place off every
+        // screen: the ones it had before, as the settings keep them
+        // (`record_window_geometry`)
+        let minimized = old.window.is_minimized().unwrap_or(false);
+        let kept = self.settings.window_x.zip(self.settings.window_y);
         let plan = WindowPlan {
-            size: old.window.inner_size().into(),
-            position: old.window.outer_position().ok(),
+            size: if minimized {
+                winit::dpi::LogicalSize::new(self.settings.window_width.max(800), self.settings.window_height.max(600)).into()
+            } else {
+                old.window.inner_size().into()
+            },
+            position: if minimized {
+                kept.map(|(x, y)| winit::dpi::PhysicalPosition::new(x, y))
+            } else {
+                old.window.outer_position().ok()
+            },
             active: old.window.has_focus(),
             maximized: old.window.is_maximized(),
             // (borderless again only on a screen the system still

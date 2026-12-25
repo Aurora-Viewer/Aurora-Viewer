@@ -562,6 +562,34 @@ pub struct DiskCache {
     tx: crossbeam_channel::Sender<Cmd>,
 }
 
+/// How long after its last write a temporary file is taken for one its
+/// viewer never finished (a crash, a kill): no write lasts that long.
+const TEMPORARY_FOR: Duration = Duration::from_secs(60 * 60);
+
+/// Delete the temporary files (`atomic_file`) left in `dir` by viewers that
+/// ended while they wrote them: each write takes a new name, so nothing
+/// replaces them, and neither the cache's size nor its limit counts them.
+/// The bytes freed.
+fn sweep_temporary(dir: &Path, now: SystemTime) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut freed = 0;
+    for entry in entries.flatten() {
+        // (of the entry itself: a link is never followed)
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            freed += sweep_temporary(&entry.path(), now);
+        } else if crate::atomic_file::is_temporary(&entry.file_name())
+            && meta
+                .modified()
+                .is_ok_and(|written| now.duration_since(written).is_ok_and(|age| age > TEMPORARY_FOR))
+            && std::fs::remove_file(entry.path()).is_ok()
+        {
+            freed += meta.len();
+        }
+    }
+    freed
+}
+
 fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, SystemTime)>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
@@ -684,6 +712,10 @@ impl DiskCache {
                         }
                         Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
                     };
+                    let left: u64 = DIRS.iter().map(|d| sweep_temporary(&root.join(d), SystemTime::now())).sum();
+                    if left > 0 {
+                        log::info!("cache: {} KB of unfinished files removed", left / 1024);
+                    }
                     match cmd {
                         Cmd::Clear => {
                             let mut freed = 0u64;
@@ -789,6 +821,24 @@ impl DiskCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A viewer that crashed in a write leaves its temporary file; the one
+    /// of a write under way, and the cache's own files, stay.
+    #[test]
+    fn unfinished_files_of_an_ended_viewer_are_swept() {
+        let root = std::env::temp_dir().join(format!("aurora-sweep-{}", uuid::Uuid::new_v4()));
+        let sub = root.join("a");
+        std::fs::create_dir_all(&sub).unwrap();
+        let left = sub.join(format!(".aurora-1-{}.tmp", uuid::Uuid::new_v4()));
+        for path in [&left, &sub.join("texture"), &sub.join("other.tmp")] {
+            std::fs::write(path, [1; 10]).unwrap();
+        }
+        let now = SystemTime::now();
+        assert_eq!(sweep_temporary(&root, now), 0, "written a moment ago");
+        assert_eq!(sweep_temporary(&root, now + TEMPORARY_FOR * 2), 10);
+        assert!(!left.exists() && sub.join("texture").exists() && sub.join("other.tmp").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_refresh_removes_even_the_last_queued_publication() {

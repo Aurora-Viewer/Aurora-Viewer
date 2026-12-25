@@ -260,6 +260,10 @@ fn write_latest_with<T>(
     }
 }
 
+/// How long the viewer closing waits for the last try of a refused write
+/// ([`OnDemand::finish`]), as for the settings (`settings::save_before_exit`).
+const EXIT_WAIT: Duration = Duration::from_secs(3);
+
 /// The [`Retrying`] of a file whose owed changes a `static` keeps (the
 /// account list, the word lists): started at the first refused write, and
 /// ended with its last try by [`OnDemand::finish`] when the viewer closes
@@ -292,10 +296,15 @@ impl OnDemand {
     }
 
     /// The viewer closing: what is still owed is tried once more, and
-    /// waited for.
+    /// waited for [`EXIT_WAIT`] at most: a disk that no longer answers does
+    /// not keep the viewer from closing.
     pub fn finish(&self) {
-        let retrying = self.retrying.lock().take();
-        drop(retrying);
+        if !self.finish_within(EXIT_WAIT) {
+            log::warn!(
+                "{}: the last try of a refused write still runs after {EXIT_WAIT:?}; the viewer closes without it",
+                self.what
+            );
+        }
     }
 
     /// [`OnDemand::finish`], waiting `timeout` at most
@@ -343,7 +352,8 @@ impl OwedFiles {
         self.files.lock().iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())
     }
 
-    /// The viewer closing: what is still owed is tried once more.
+    /// The viewer closing: what is still owed is tried once more
+    /// ([`OnDemand::finish`]).
     pub fn finish(&self) {
         self.retry.finish();
     }

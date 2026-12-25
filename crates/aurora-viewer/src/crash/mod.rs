@@ -1180,6 +1180,51 @@ fn recover() {
     recover_in(&root(), |dir| {
         let _ = spawn_helper(dir, "--crash-show");
     });
+    // apart: a slow disk never delays the start
+    let _ = std::thread::Builder::new()
+        .name("aurora-crash-prune".into())
+        .spawn(|| prune_shown(&root(), SystemTime::now()));
+}
+
+/// Crashed sessions kept whatever their age: the latest ones.
+const KEEP_NEWEST: usize = 5;
+/// Crashed sessions this recent are kept whatever their number, as the log
+/// files are (logging.rs): time enough to report one.
+const KEEP_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+
+/// Delete the folders of the crashes already shown, past the
+/// [`KEEP_NEWEST`] newest and [`KEEP_FOR`]: each holds a full copy of its
+/// session's log, which the logs folder has let go of by then.
+fn prune_shown(root: &Path, now: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let mut shown: Vec<(PathBuf, SystemTime)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let dir = entry.path();
+            // (of the entry itself: a link is never followed)
+            let meta = entry.metadata().ok().filter(std::fs::Metadata::is_dir)?;
+            let seen = dir.join("acknowledged").exists() || dir.join("recovery-attempted").exists();
+            seen.then_some((dir, meta.modified().ok()?))
+        })
+        .collect();
+    shown.sort_by_key(|(_, changed)| std::cmp::Reverse(*changed));
+    let mut removed = 0;
+    for (dir, changed) in shown.into_iter().skip(KEEP_NEWEST) {
+        let old = now.duration_since(changed).is_ok_and(|age| age > KEEP_FOR);
+        let running = load(&dir).is_ok_and(|record| native::is_alive(record.pid, record.process_started));
+        if old && !running && !dialog_open(&dir) && std::fs::remove_dir_all(&dir).is_ok() {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        log::info!("{removed} old crash folders removed");
+    }
+}
+
+/// Whether the crash window of the session `dir` is on the screen
+/// (`show_once` holds its lock).
+fn dialog_open(dir: &Path) -> bool {
+    std::fs::File::open(dir.join("dialog.lock")).is_ok_and(|lock| lock.try_lock().is_err())
 }
 
 fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
@@ -1984,6 +2029,36 @@ mod tests {
             std::fs::write(dir.join(marker), []).unwrap();
         }
         dir
+    }
+
+    /// The folders of old crashes go once shown; the newest ones, one never
+    /// shown and one whose window is still open stay.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn old_crash_folders_go_once_shown() {
+        let root = scratch_root();
+        let shown: Vec<_> = (0..KEEP_NEWEST + 2)
+            .map(|_| test_session(&root, std::process::id(), 1, &["failed", "acknowledged"]))
+            .collect();
+        let fresh = test_session(&root, std::process::id(), 1, &["failed"]);
+        let left = || shown.iter().filter(|dir| dir.exists()).count();
+        let now = SystemTime::now();
+        prune_shown(&root, now);
+        assert_eq!(left(), shown.len(), "recent ones stay");
+        let locks: Vec<_> = shown
+            .iter()
+            .map(|dir| std::fs::File::create(dir.join("dialog.lock")).unwrap())
+            .collect();
+        for lock in &locks {
+            lock.try_lock().unwrap();
+        }
+        prune_shown(&root, now + KEEP_FOR * 2);
+        assert_eq!(left(), shown.len(), "their windows are open");
+        drop(locks);
+        prune_shown(&root, now + KEEP_FOR * 2);
+        assert_eq!(left(), KEEP_NEWEST);
+        assert!(fresh.exists(), "never shown");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A test viewer's quiet end and another viewer's recovery started at

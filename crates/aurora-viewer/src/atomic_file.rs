@@ -124,6 +124,13 @@ fn publish_if(path: &Path, bytes: &[u8], durable: bool, still: impl FnOnce() -> 
     publish_from_if(path, durable, |file| file.write_all(bytes), still)
 }
 
+/// Whether `name` is one of the temporary files written here, beside the
+/// file they become.
+pub fn is_temporary(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with(".aurora-") && name.ends_with(".tmp"))
+}
+
 fn publish_from_if(
     path: &Path,
     durable: bool,
