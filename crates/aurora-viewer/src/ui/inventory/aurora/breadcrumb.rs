@@ -212,12 +212,40 @@ fn path_text_with(inv: &Inventory, base: Uuid, folder: Uuid, display_name: impl 
 /// spelling that leads back here (literal folders named like the whole
 /// path), nothing is copied rather than a path to another folder.
 pub(crate) fn copied_path(inv: &Inventory, base: Uuid, folder: Uuid) -> Option<String> {
-    copied_path_with(inv, base, folder, folder_name)
+    // the menus that offer it ask every frame while open: the answer holds
+    // until the inventory or the language changes
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<CopiedPath>> = const { std::cell::RefCell::new(None) };
+    }
+    let key = (inv.generation, aurora_i18n::language(), base, folder);
+    LAST.with(|last| {
+        if let Some((known, text)) = &*last.borrow()
+            && *known == key
+        {
+            return text.clone();
+        }
+        let text = copied_path_with(inv, base, folder, folder_name);
+        *last.borrow_mut() = Some((key, text.clone()));
+        text
+    })
 }
+
+/// A Copy Path answer and what it was worked out for.
+type CopiedPath = ((u64, &'static str, Uuid, Uuid), Option<String>);
 
 fn copied_path_with(inv: &Inventory, base: Uuid, folder: Uuid, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<String> {
     let text = path_text_with(inv, base, folder, &display_name);
-    (opens(inv, base, &text, &display_name) == Some(folder)).then_some(text)
+    let matched = resolve_match(inv, base, &text, &display_name)?;
+    if matched.folder == folder {
+        return Some(text);
+    }
+    // folders of the same name in one place (two `Shirts`): Enter lists
+    // them all, this one with them, as it does for the stored name
+    let (parent, name) = duplicates(inv, matched, &display_name)?;
+    let name = name.to_lowercase();
+    let namesake = rules::parent(inv, folder) == Some(parent)
+        && (path_component(inv, folder).to_lowercase() == name || display_name(inv, folder).to_lowercase() == name);
+    namesake.then_some(text)
 }
 
 /// The folder Enter opens at once for a typed `text`: none when the text
@@ -506,14 +534,44 @@ pub(crate) struct Completion {
 /// The longest completion detail shown whole, in characters.
 const MAX_DETAIL_CHARS: usize = 40;
 
+/// The completion rows' details, each bounded like [`short_detail`], kept
+/// longer where two would read the same (paths that differ early only),
+/// up to the whole path.
+fn short_details(details: &[&str]) -> Vec<String> {
+    let mut limits = vec![MAX_DETAIL_CHARS; details.len()];
+    loop {
+        let shown: Vec<String> = details
+            .iter()
+            .zip(&limits)
+            .map(|(detail, &limit)| short_detail_in(detail, limit))
+            .collect();
+        let mut grew = false;
+        for (n, limit) in limits.iter_mut().enumerate() {
+            let clash = (0..details.len()).any(|m| m != n && shown[m] == shown[n] && details[m] != details[n]);
+            if clash && *limit < details[n].chars().count() {
+                *limit *= 2;
+                grew = true;
+            }
+        }
+        if !grew {
+            return shown;
+        }
+    }
+}
+
 /// A completion row's detail bounded to [`MAX_DETAIL_CHARS`]: the last
 /// levels of a long path after `…/`, so the row keeps room for its label
 /// and the levels that tell two parents apart stay.
+#[cfg(test)]
 fn short_detail(detail: &str) -> String {
-    if detail.chars().count() <= MAX_DETAIL_CHARS {
+    short_detail_in(detail, MAX_DETAIL_CHARS)
+}
+
+fn short_detail_in(detail: &str, max: usize) -> String {
+    if detail.chars().count() <= max {
         return detail.to_owned();
     }
-    let room = MAX_DETAIL_CHARS - 2;
+    let room = max - 2;
     let mut kept: Vec<&str> = Vec::new();
     let mut used = 0;
     for level in detail.rsplit(SEPARATOR) {
@@ -526,7 +584,7 @@ fn short_detail(detail: &str) -> String {
     }
     if kept.is_empty() {
         // one level longer than the room: its end
-        let skip = detail.chars().count() - (MAX_DETAIL_CHARS - 1);
+        let skip = detail.chars().count() - (max - 1);
         return format!("…{}", detail.chars().skip(skip).collect::<String>());
     }
     kept.reverse();
@@ -963,7 +1021,11 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
             .show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
                     ui.set_min_width(r.rect.width().min(420.0));
-                    for option in &options {
+                    // a long parent path keeps its end and leaves the
+                    // folder's name room, longer where two would read the
+                    // same; the whole path shows on hover
+                    let details = short_details(&options.iter().map(|option| option.detail.as_str()).collect::<Vec<_>>());
+                    for (option, detail) in options.iter().zip(details) {
                         // the parent's path, muted at the right end, tells
                         // two folders of the same name apart; each row's id
                         // is its folder's, so a list that changes between
@@ -971,10 +1033,6 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
                         // folder now in that place
                         let picked = edit.pick == Some(option.id);
                         let row = ui.push_id(option.id, |ui| {
-                            // a long parent path keeps its end and leaves
-                            // the folder's name room; the whole path shows
-                            // on hover
-                            let detail = short_detail(&option.detail);
                             let resp = menu::suggestion_row(ui, p, "folder-filled", &option.label, &detail, picked);
                             let resp = if detail != option.detail {
                                 resp.on_hover_text(option.detail.as_str())
@@ -1667,6 +1725,19 @@ mod tests {
     }
 
     #[test]
+    fn copy_path_still_copies_a_folder_that_has_a_namesake_beside_it() {
+        let (mut inv, root) = tree();
+        let shirts = Uuid::from_u128(3);
+        let twin = folder(&mut inv, 40, 2, "shirts");
+        // Enter on either text lists both folders, this one with them
+        for id in [shirts, twin] {
+            let text = copied_path_with(&inv, root, id, english_name).expect("a path for a folder with a namesake");
+            assert!(text.to_lowercase().ends_with("/clothing/shirts"), "{text}");
+            assert!(resolve_match(&inv, root, &text, english_name).is_some_and(|m| duplicates(&inv, m, english_name).is_some()));
+        }
+    }
+
+    #[test]
     fn a_long_completion_detail_keeps_its_last_levels() {
         assert_eq!(short_detail("Clothing/Habits"), "Clothing/Habits");
         let long = "~/Archive 2019/Winter collection/Second shop/Boots and shoes/Archive";
@@ -1677,6 +1748,16 @@ mod tests {
         let short = short_detail(&one);
         assert_eq!(short.chars().count(), MAX_DETAIL_CHARS);
         assert!(short.starts_with('…'));
+        // two parents whose paths differ early only keep enough to differ
+        let early = [
+            "~/Archive 2019/Winter collection/Second shop/Boots and shoes/Archive",
+            "~/Archive 2020/Winter collection/Second shop/Boots and shoes/Archive",
+            "Clothing",
+        ];
+        let shown = short_details(&early);
+        assert_ne!(shown[0], shown[1]);
+        assert_eq!(shown[2], "Clothing");
+        assert_eq!(short_details(&early[..1]), [short_detail(early[0])]);
     }
 
     #[test]
