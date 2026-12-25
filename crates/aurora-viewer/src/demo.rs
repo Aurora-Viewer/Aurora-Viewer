@@ -91,6 +91,10 @@ pub mod asset_server;
 /// (AURORA_DEMO_ATTENTION).
 #[path = "demo_attention.rs"]
 pub mod attention;
+/// The PC's audio system not answering, or without a microphone or an output
+/// (AURORA_DEMO_AUDIO_SYSTEM).
+#[path = "demo_audio_system.rs"]
+pub mod audio_system;
 #[path = "demo_auto_hover.rs"]
 pub mod auto_hover;
 /// Face nearest avatar and the Compass (AURORA_DEMO_AVATAR_ALIGN).
@@ -199,13 +203,16 @@ pub mod footprints;
 /// world still (AURORA_DEMO_FREEZE_WORLD).
 #[path = "demo_freeze_world.rs"]
 pub mod freeze_world;
-/// Meshes filling the geometry arena until it outgrows its buffers
-/// (AURORA_DEMO_GEOMETRY).
 /// Friendship offers in the middle of the screen (AURORA_DEMO_FRIEND_PROMPT).
 #[path = "demo_friend_prompt.rs"]
 pub mod friend_prompt;
+/// Meshes filling the geometry arena until it outgrows its buffers
+/// (AURORA_DEMO_GEOMETRY).
 #[path = "demo_geometry.rs"]
 pub mod geometry;
+/// A gift in the middle of the view (AURORA_DEMO_GIFT).
+#[path = "demo_gift.rs"]
+pub mod gift;
 /// Names and chat in the characters residents use (AURORA_DEMO_GLYPHS).
 #[path = "demo_glyphs.rs"]
 pub mod glyphs;
@@ -479,6 +486,9 @@ pub mod tags;
 /// A low-poly ball with a baked normal map (AURORA_DEMO_BUMP=sphere).
 #[path = "demo_tangents.rs"]
 pub mod tangents;
+/// A teleport offer in the middle of the view (AURORA_DEMO_TELEPORT_OFFER).
+#[path = "demo_teleport_offer.rs"]
+pub mod teleport_offer;
 /// "Refresh textures" on a panel whose disk cache file is stale
 /// (AURORA_DEMO_TEXREFRESH).
 #[path = "demo_tex_refresh.rs"]
@@ -5648,6 +5658,13 @@ pub fn tp_no_arrival() -> bool {
     std::env::var_os("AURORA_DEMO_TP_NO_ARRIVAL").is_some()
 }
 
+/// AURORA_DEMO_NO_DIRECT_TELEPORT=1: the demo region forbids direct teleports
+/// (the follow window's "Teleport if stuck" is then held unless the avatar
+/// can manage the estate, AURORA_DEMO_REGION=manage:…).
+pub fn no_direct_teleport() -> bool {
+    std::env::var_os("AURORA_DEMO_NO_DIRECT_TELEPORT").is_some()
+}
+
 /// AURORA_DEMO_TP_CANCEL=locked: the demo teleport's TeleportStart carries
 /// TELEPORT_FLAGS_DISABLE_CANCEL (no Cancel on the teleport screen).
 pub fn tp_cancel_flags() -> u32 {
@@ -5808,7 +5825,13 @@ pub fn events() -> Vec<NetEvent> {
             },
             water_height: 20.0,
             sim_access: 13,
-            region_flags: aurora_net::region_flags::ALLOW_VOICE | home::region_flag(),
+            region_flags: aurora_net::region_flags::ALLOW_VOICE
+                | home::region_flag()
+                | if no_direct_teleport() {
+                    0
+                } else {
+                    aurora_net::region_flags::ALLOW_DIRECT_TELEPORT
+                },
             terrain_base: [Uuid::nil(); 4],
             terrain_detail: region::terrain_ids().unwrap_or([Uuid::nil(); 4]),
             terrain_start_height: region::terrain_start_height(),
@@ -7393,6 +7416,57 @@ pub fn events() -> Vec<NetEvent> {
             }
         }
     }
+    // AURORA_DEMO_SELECT_TRACES=1: a deep stack of large torus prims from
+    // the start position (AURORA_DEMO_POS="x,y", else 132,126) toward the
+    // plaza centre, along the start view's ray, fixed ids 98500..
+    // (clear of the OIT column's 98100.. range): a
+    // press/search ray down the stack meets the near tori's boxes (the
+    // driver aims at a point on the front torus's tube, so the ray
+    // drifts off the stack axis and the trailing tori fall outside it;
+    // the counters show ~38 faces at the default start), so each trace
+    // tests those tori's triangles — or, through their
+    // hierarchies, walks them. Each torus carries a slightly
+    // different profile hollow, so no two share a geometry key or a
+    // hierarchy: like a many-object mesh build, every
+    // object must be traced (and ask for its own hierarchy) on its own.
+    // The build demo's `select-traces` spec presses and drags over the
+    // front torus (98500) in saturated, cold and warm rounds, each
+    // logged with its elapsed time and triangle/hierarchy counters.
+    if std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some() {
+        let (sx, sy) = foot_traces_start();
+        // (along the fixed start view, like the other start-view fixtures:
+        // towards the plaza centre only coincides with it at the default
+        // start, and elsewhere the stack would lie behind the view)
+        let dir = glam::Vec2::new(0.8, 0.4).normalize();
+        let z = base_floor(sx, sy) + 3.0;
+        for layer in 0..160u32 {
+            let color = if layer % 2 == 0 {
+                [0.25, 0.55, 1.0, 1.0]
+            } else {
+                [1.0, 0.6, 0.2, 1.0]
+            };
+            let d = 7.0 + layer as f32 * 1.2;
+            // (a distinct geometry per torus: the hollow is part of the
+            // prim's cache key, aurora_prim::VolumeParams::cache_key)
+            let torus = shape(
+                LL_PCODE_PATH_CIRCLE,
+                LL_PCODE_PROFILE_CIRCLE,
+                175,
+                (layer as u16).wrapping_mul(37) % 50000,
+                0,
+            );
+            add(prim(
+                98500 + layer,
+                Vec3::new(sx + dir.x * d, sy + dir.y * d, z),
+                Quat::IDENTITY,
+                Vec3::splat(6.0),
+                torus,
+                te(color, 0, false, 0.0),
+                ExtraParams::default(),
+                "",
+            ));
+        }
+    }
     // AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]: a closed room
     // with a lamp and a manual probe of that ambiance, at
     // AURORA_DEMO_POS="100,100" (#2217): a sphere that crosses the floor, a
@@ -7476,6 +7550,144 @@ pub fn events() -> Vec<NetEvent> {
                     ambiance,
                     clip_distance: 0.0,
                     flags,
+                }),
+                ..Default::default()
+            },
+            "",
+        ));
+        id += 1;
+    }
+    // AURORA_DEMO_PROBES=1: a yard built to make the probes cost, for
+    // profiling their refresh rate (`AURORA_PROBE_REFRESH`, `AURORA_PROFILE`):
+    // about 700 stacked prims of varied shapes and materials, lamps and six
+    // manual probes around (108, 104). Start at AURORA_DEMO_POS="100,100",
+    // in the notch the grid leaves at its south-west, looking into it.
+    if std::env::var_os("AURORA_DEMO_PROBES").is_some() {
+        let (px, py) = (108.0, 104.0);
+        // a shiny slab under the yard's east half, which the probes
+        // reflect in (west of it the prims sit on the terrain, and the
+        // start at (100, 100) stands clear of it)
+        add(prim(
+            id,
+            Vec3::new(px + 16.0, py, g(px + 16.0, py) + 0.1),
+            Quat::IDENTITY,
+            Vec3::new(40.0, 48.0, 0.2),
+            boxp,
+            te([0.35, 0.36, 0.4, 1.0], 3, false, 0.0),
+            ExtraParams::default(),
+            "",
+        ));
+        id += 1;
+        let mut seed = 0x1234_5678u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let shapes = [boxp, sphere, cyl, torus, tube, cutbox];
+        for ix in 0..18 {
+            for iy in 0..18 {
+                let x = px - 20.4 + ix as f32 * 2.4 + (rnd() - 0.5) * 0.8;
+                let y = py - 20.4 + iy as f32 * 2.4 + (rnd() - 0.5) * 0.8;
+                if (x - 100.0).powi(2) + (y - 100.0).powi(2) < 9.0 {
+                    continue;
+                }
+                let mut z = g(x, y) + 0.2;
+                for _ in 0..(1 + (rnd() * 3.0) as u32) {
+                    let size = 0.6 + rnd() * 1.6;
+                    let scale = Vec3::new(size, size * (0.7 + rnd() * 0.8), size * (0.6 + rnd() * 1.2));
+                    let hue = rnd();
+                    let color = [
+                        0.25 + 0.65 * hue,
+                        0.25 + 0.65 * ((hue + 0.33) % 1.0),
+                        0.25 + 0.65 * ((hue + 0.66) % 1.0),
+                        1.0,
+                    ];
+                    add(prim(
+                        id,
+                        Vec3::new(x, y, z + scale.z * 0.5),
+                        Quat::from_rotation_z(rnd() * std::f32::consts::PI),
+                        scale,
+                        shapes[(rnd() * 6.0) as usize % shapes.len()],
+                        te(color, u8::from(rnd() < 0.4) * 3, rnd() < 0.1, if rnd() < 0.15 { 0.5 } else { 0.0 }),
+                        ExtraParams::default(),
+                        "",
+                    ));
+                    id += 1;
+                    z += scale.z + 0.05;
+                }
+            }
+        }
+        // ten lamps on poles, a few of them coloured
+        for k in 0..10u32 {
+            let x = px - 18.0 + k as f32 * 4.0;
+            let y = py + ((k % 3) as f32 - 1.0) * 14.0;
+            let z = g(x, y);
+            add(prim(
+                id,
+                Vec3::new(x, y, z + 2.0),
+                Quat::IDENTITY,
+                Vec3::new(0.15, 0.15, 4.0),
+                boxp,
+                te([0.2, 0.2, 0.22, 1.0], 0, false, 0.0),
+                ExtraParams::default(),
+                "",
+            ));
+            id += 1;
+            let warm = k % 3 != 2;
+            add(prim(
+                id,
+                Vec3::new(x, y, z + 4.2),
+                Quat::IDENTITY,
+                Vec3::splat(0.35),
+                sphere,
+                te([1.0, 0.85, 0.6, 1.0], 0, true, 0.4),
+                ExtraParams {
+                    light: Some(LightParams {
+                        color: if warm { [1.0, 0.8, 0.55, 1.0] } else { [0.5, 0.65, 1.0, 1.0] },
+                        radius: 12.0,
+                        cutoff: 0.0,
+                        falloff: 0.75,
+                    }),
+                    ..Default::default()
+                },
+                "",
+            ));
+            id += 1;
+        }
+        // six manual probes in the yard: five boxes and a sphere
+        for (ox, oy) in [(-14.0, -12.0), (14.0, -12.0), (-14.0, 12.0), (14.0, 12.0), (0.0, 0.0)] {
+            let (x, y) = (px + ox, py + oy);
+            add(prim(
+                id,
+                Vec3::new(x, y, g(x, y) + 4.5),
+                Quat::IDENTITY,
+                Vec3::new(14.0, 14.0, 9.0),
+                boxp,
+                te([1.0, 1.0, 1.0, 0.0], 0, false, 0.0),
+                ExtraParams {
+                    reflection_probe: Some(aurora_prim::extra::ReflectionProbeParams {
+                        ambiance: 0.0,
+                        clip_distance: 0.0,
+                        flags: 0x1,
+                    }),
+                    ..Default::default()
+                },
+                "",
+            ));
+            id += 1;
+        }
+        add(prim(
+            id,
+            Vec3::new(px, py - 16.0, g(px, py - 16.0) + 4.0),
+            Quat::IDENTITY,
+            Vec3::splat(16.0),
+            sphere,
+            te([1.0, 1.0, 1.0, 0.0], 0, false, 0.0),
+            ExtraParams {
+                reflection_probe: Some(aurora_prim::extra::ReflectionProbeParams {
+                    ambiance: 0.0,
+                    clip_distance: 0.0,
+                    flags: 0x0,
                 }),
                 ..Default::default()
             },

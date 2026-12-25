@@ -194,15 +194,23 @@ sign: some shape sliders mirror a face or pectoral joint on one axis (Head
 Shape at 100 does it to the forehead), and the poser keeps that axis.
 Dragging a joint marker directly rotates or moves that joint, according to
 the selected transform mode. This changes the pose without assigning a target.
-Loaded pose/animation translations also retain the captured shaped offsets;
-non-root displacement is retargeted through joint rotations.
+A saved pose loads as it was saved: a joint moved by position, with Move this
+joint only or not, keeps the offset the pose gives it, and a joint moved by
+hand keeps its own when a load brings no position for it. Only a position the
+file gives whole rather than as a change (`.anim`, `.bvh` and the old pose
+file formats) belongs to the shape the file was made on: there the joint keeps
+its captured shaped offset, and its displacement is retargeted through joint
+rotations.
 
 The joint's header holds its own actions: the world pin (lit while locked),
 Mirror (copies the joint to its counterpart) and Reset joint. The **Whole
 pose** group holds Flip, Left → right, Right → left, T-pose and Reset all.
 Mirror on the Side selector mirrors ongoing edits. The hand presets
 Relaxed, Fist, Open, Point and Pinch follow the Side selector. Undo/redo is independent per subject and retains 64 checkpoints;
-a continuous drag creates one checkpoint. The title bar's curved arrows undo
+a continuous drag creates one checkpoint. A number typed in a joint's
+Rotation, Position or Scale box is applied once, on Enter or when the box is
+left (to the joint it was typed for, when a click selects another), and is one
+checkpoint too; Escape gives it up. The title bar's curved arrows undo
 and redo, as do Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z), unless a text field has
 the keyboard or the build tools' window is in front of the poser's (their
 Undo then). Gestures bound to these keys wait while the poser is open. Reset joint / Reset all restore
