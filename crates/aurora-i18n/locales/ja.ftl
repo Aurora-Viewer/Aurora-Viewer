@@ -2901,6 +2901,7 @@ demo-auto-mask = 自動：マスク
 ui-inventory-properties-permissions = 権限
 world-mod-requested-permissions = 要求された権限
 world-notifications-caution-title = 警告：アカウントへのアクセス
+world-notifications-object-owner = 所有者：{ $name }
 world-notifications-caution-debit = { $owner_name }が所有するオブジェクト「{ $object_name }」が、あなたのL$アカウントへの完全なアクセスを求めています。アクセスを許可すると、このオブジェクトは今後いつでも追加の警告なしに、アカウントから資金を引き出したり、アカウントを空にしたりできるようになります。
 world-notifications-caution-land = { $owner_name }が所有するオブジェクト「{ $object_name }」が、あなたの土地への特権アクセスを求めています。アクセスを許可すると、追加の警告なしに土地を売却される可能性があります。
 world-notifications-caution-advice = アクセスを求める理由を十分に理解していない場合は、許可しないでください。

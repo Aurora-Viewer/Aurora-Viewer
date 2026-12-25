@@ -2982,6 +2982,7 @@ demo-auto-mask = Auto : masque
 ui-inventory-properties-permissions = Autorisations
 world-mod-requested-permissions = Autorisations demandées
 world-notifications-caution-title = Attention : accès à votre compte
+world-notifications-object-owner = Propriétaire : { $name }
 world-notifications-caution-debit = L'objet « { $object_name } » de { $owner_name } demande un accès total à votre compte L$. Si vous l'autorisez, il pourra retirer des fonds de votre compte à tout moment, ou le vider entièrement, de façon continue et sans autre avertissement.
 world-notifications-caution-land = L'objet « { $object_name } » de { $owner_name } demande un accès privilégié à votre terrain. Si vous l'autorisez, il pourra vendre votre terrain sans autre avertissement.
 world-notifications-caution-advice = N'autorisez pas cet accès si vous ne comprenez pas parfaitement pourquoi il veut accéder à votre compte.
