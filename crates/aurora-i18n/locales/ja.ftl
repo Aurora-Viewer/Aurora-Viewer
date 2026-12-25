@@ -3677,7 +3677,7 @@ ui-options-chat-thumbnails-top-right = 右上
 ui-options-chat-thumbnails-flash = 新着メッセージでサムネイルを点滅
 ui-options-chat-thumbnails-flash-hint = メッセージを受信した会話のサムネイルを点滅させ、既読になるまでマークを残します。
 ui-options-chat-thumbnails-scroll = サムネイルを矢印でスクロール
-ui-options-chat-thumbnails-scroll-about = 開いている会話が収まりきらないとき、２つの矢印でサムネイルをスクロールします。オフの場合、「+N」のマスが残りを一覧表示します。チャットバーが下部のバーの一部のときは、オンでもオフでも、サムネイルのためにチャットバーが動くことはありません。そうでなく、バーがガラスのアイランドのときは、このオプションをオンにすると、幅に余裕があれば下部のバーの中央にあるボタンも動きません。オフの場合は、サムネイルがボタンを押しのけます。
+ui-options-chat-thumbnails-scroll-about = 開いている会話が収まりきらないとき、２つの矢印でサムネイルをスクロールします。また、幅に余裕があれば、チャットバーを含む下部のバーのボタンは動きません。オフの場合、「+N」のマスが残りを一覧表示し、サムネイルがボタンを押しのけます。
 ui-chat-thumbnails-more = { $n ->
     [one] ほか{ $n }件の会話
    *[other] ほか{ $n }件の会話

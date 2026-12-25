@@ -4182,14 +4182,6 @@ pub(crate) struct Row<'a> {
     pub floating: bool,
 }
 
-/// The separator whose glyph (edit mode, hover) stands at its end rather
-/// than its centre: the classic bottom bar's separator widened for the
-/// conversations' thumbnails, which stand over its middle (#3552). Set by
-/// `bottom_bar` around its `toolbar_row` only.
-fn separator_glyph_at_end() -> egui::Id {
-    egui::Id::unique("toolbar_separator_glyph_at_end")
-}
-
 /// The toolbar's buttons one after the other in `ui` (Firestorm's bar or
 /// the dock, sized by `look`), with their drags and right-click menus, the
 /// Speak button with its panel and the Conversations unread count. Returns
@@ -4300,24 +4292,28 @@ fn toolbar_row_dyn(
             let response = ui.interact(rect, tool_button_id(&b.command), egui::Sense::click_and_drag());
             reveal(ui, &b.command, rect);
             if row.editing || response.hovered() {
-                // (at its end when the thumbnails stand over its middle)
-                let at_end = !row.bar.vertical()
+                // The conversations' thumbnails may stand over the spacing
+                // (#3552): the glyph then goes to its end, above them.
+                let over = !row.bar.vertical()
                     && ui
                         .ctx()
-                        .data(|d| d.get_temp::<String>(separator_glyph_at_end()))
-                        .is_some_and(|command| command == b.command);
+                        .data(|d| d.get_temp::<egui::Rect>(crate::ui::chat::thumbnails::strip_id()))
+                        .is_some_and(|strip| strip.intersects(rect));
+                let (painter, center) = if over {
+                    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("separator_glyph_over"));
+                    let painter = ui.ctx().layer_painter(layer).with_clip_rect(ui.clip_rect());
+                    (painter, egui::pos2(rect.right() - 6.0, rect.center().y))
+                } else {
+                    (ui.painter().clone(), rect.center())
+                };
                 super::widgets::paint_glyph(
-                    ui.painter(),
+                    &painter,
                     if row.bar.vertical() {
                         "separator-horizontal"
                     } else {
                         "separator-vertical"
                     },
-                    if at_end {
-                        egui::pos2(rect.right() - 6.0, rect.center().y)
-                    } else {
-                        rect.center()
-                    },
+                    center,
                     10.0,
                     p.muted,
                 );
@@ -4832,7 +4828,8 @@ pub fn bottom_bar(
                 // the conversations' thumbnails beside the chat bar (#1134);
                 // the toolbar keeps a narrow button per command
                 let size = super::chat::thumbnails::BAR_SIZE;
-                // The chat as a block of the row (#3552): the thumbnails
+                // The chat as a block of the row, with "Scroll the thumbnails
+                // with arrows" on (#3552, #4026): the thumbnails
                 // never stand before the row, or the chat would move with
                 // every conversation (Firestorm's nearby chat bar keeps its
                 // place beside its chiclets: `chat_bar_layout_panel`,
@@ -4841,13 +4838,7 @@ pub fn bottom_bar(
                 // (`sizing::row_with_thumbnails`), else in the room the row
                 // leaves (`sizing::spare_beside_chat`,
                 // `sizing::room_beside_chat`), else at the top right.
-                let chat_block = buttons.iter().position(|button| button.command == "bar_chat").map(|at| {
-                    let sep = buttons[at..]
-                        .iter()
-                        .position(|button| super::toolbar::structure::is_separator(&button.command))
-                        .map(|sep| at + sep);
-                    (at, sep)
-                });
+                let chat_block = sizing::chat_in_row(buttons, chat.thumbnails.scrolls());
                 // (beside a chat block they keep a gap and the islands'
                 // padding from the blocks around them)
                 let beside = if chat_block.is_some() { 4.0 + islands::PAD * 2.0 } else { 0.0 };
@@ -4921,15 +4912,6 @@ pub fn bottom_bar(
                     ),
                     None => layout(remaining - 1.0),
                 };
-                // the separator after the chat's block, widened for the
-                // thumbnails: its glyph keeps clear of them
-                let widened = chat_block.and_then(|(_, sep)| sep).filter(|sep| {
-                    thumbs > 0.0
-                        && widths
-                            .get(*sep)
-                            .zip(layout(remaining - 1.0).0.get(*sep))
-                            .is_some_and(|(now, whole)| *now > whole + 0.5)
-                });
                 let zone = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(remaining.max(4.0), row_height));
                 let target = ui.interact(zone, egui::Id::unique("toolbar_background"), egui::Sense::click());
                 toolbar.context(&target, p, bar, style, None, toolbar_settings.locked);
@@ -4973,12 +4955,7 @@ pub fn bottom_bar(
                                     ..ButtonLook::bar(w)
                                 }
                             };
-                            if let Some(sep) = widened {
-                                ui.ctx()
-                                    .data_mut(|d| d.insert_temp(separator_glyph_at_end(), buttons[sep].command.clone()));
-                            }
                             rects = toolbar_row(ui, p, icons, buttons, look, toolbar, panels, mic, &row, &mut action);
-                            ui.ctx().data_mut(|d| d.remove::<String>(separator_glyph_at_end()));
                         });
                     });
                 if let Some((at, sep)) = chat_block.filter(|_| thumbs > 0.0) {

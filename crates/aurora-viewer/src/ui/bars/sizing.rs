@@ -450,6 +450,22 @@ fn narrow_beside_chat(
         .or_else(|| narrowed(want + gap + pad * 2.0))
 }
 
+/// Where the chat's block stands in the classic bottom bar's `buttons` (its
+/// index, then the separator that ends it), for the thumbnails to stand beside
+/// it (#3552). Only with "Scroll the thumbnails with arrows" on (`keep_put`,
+/// #4026): off, none, and the thumbnails stand before the row.
+pub(super) fn chat_in_row(buttons: &[crate::ui::skin::ToolButton], keep_put: bool) -> Option<(usize, Option<usize>)> {
+    let at = buttons
+        .iter()
+        .position(|button| button.command == "bar_chat")
+        .filter(|_| keep_put)?;
+    let sep = buttons[at..]
+        .iter()
+        .position(|button| crate::ui::toolbar::structure::is_separator(&button.command))
+        .map(|sep| at + sep);
+    Some((at, sep))
+}
+
 /// The full-width bottom bar with the chat a block of its row and the
 /// conversations' thumbnails beside it (#3552): the row's widths and lead.
 /// `strip` is the thumbnails' width within a room's width (0 for none),
@@ -848,6 +864,29 @@ mod tests {
         assert!(drawn[7].1 <= room + 0.5, "{widths:?}");
         let spare = spare_beside_chat(&drawn, &gaps, 0.0, room, 0, Some(1), gap, pad);
         assert_eq!(strip(spare[0].1 - spare[0].0), 74.0, "{spare:?}");
+        // tighter still: two squares, where a search that only asked for
+        // strips the row makes room for would settle on the lone "+N"
+        let room = 530.0;
+        let (widths, lead) = row_with_thumbnails(layout, room, gap, pad, 0, Some(1), &gaps, strip, lone, 345.0);
+        assert_eq!((widths[0], lead), (300.0, 0.0));
+        let drawn = spans(&widths, lead, gap);
+        assert!(drawn[7].1 <= room + 0.5, "{widths:?}");
+        let spare = spare_beside_chat(&drawn, &gaps, 0.0, room, 0, Some(1), gap, pad);
+        assert_eq!(strip(spare[0].1 - spare[0].0), 48.0, "{spare:?}");
+    }
+
+    /// #3552, #4026: the classic bar treats its chat block as one only with
+    /// the option that keeps the bar put.
+    #[test]
+    fn the_classic_bar_keeps_the_chat_block_put_only_with_the_option() {
+        let button = |command: &str| crate::ui::skin::ToolButton {
+            icon: String::new(),
+            command: command.into(),
+            tooltip: String::new(),
+        };
+        let row = [button("map"), button("bar_chat"), button("map")];
+        assert_eq!(chat_in_row(&row, true), Some((1, None)));
+        assert_eq!(chat_in_row(&row, false), None);
     }
 
     /// #3552: a gap after the chat that already shows the thumbnails keeps

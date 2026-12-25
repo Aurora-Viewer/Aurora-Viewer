@@ -8878,7 +8878,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_GIVE=away\|over\|many\|drop\|give` | Inventory carried to the IM shown: drop feedback, give confirmation, or give and its notice (all conversation styles) |
 | `AURORA_DEMO_FLASH=1` | Tess writes every 8 s: her conversation's entry flashes while another is shown |
 | `AURORA_DEMO_THUMBNAILS=bar\|top\|off` | The conversations' thumbnails beside the chat bar, at the top right or hidden, for the run (#1134) |
-| `AURORA_DEMO_THUMBNAILS_SCROLL=on\|off` | The thumbnails scroll with arrows and leave a screen-centred dock in place, or keep their "+N" slot and move it, for the run (#3552) |
+| `AURORA_DEMO_THUMBNAILS_SCROLL=on\|off` | The thumbnails scroll with arrows and leave the bottom bar's buttons in place, or keep their "+N" slot and move them, for the run (#3552) |
 | `AURORA_DEMO_UNREAD_MARK=tick\|pulse\|glow` | How the Conversations column marks an unread conversation, for the run |
 | `AURORA_DEMO_SNOOZE=<seconds>[,auto][,ask]` | Tess writes in the group chat every 6 s; its snooze lasts `<seconds>`; `auto` snoozes it at the 14th second, `ask` asks the duration first |
 | `AURORA_DEMO_CONFERENCE=1\|<seconds>` | A conference invitation every 20 s (or `<seconds>`), from a stranger then a friend in turn |
@@ -11278,8 +11278,8 @@ Viewer's upload window.
 - **`AURORA_DEMO_THUMBNAILS_SCROLL=on|off`**: Preferences › Chat › "Scroll
   the thumbnails with arrows" for the run, the setting left alone (off by
   default). `off`: as before #3552, a "+N" slot lists the conversations
-  that do not fit, the strip takes the room it needs and a dock without
-  a chat block stands after it. `on`: left and right scroll arrows step
+  that do not fit, the strip takes the room it needs and the dock or the
+  Legacy bar's buttons stand after it, the chat bar block too. `on`: left and right scroll arrows step
   one thumbnail per click, per wheel notch over the strip, or while an
   arrow is held, when
   both arrows and one square fit (unread behind an arrow shows above that
@@ -11288,7 +11288,7 @@ Viewer's upload window.
   stays put when the gap before it holds a strip with a face (when it
   cannot, no square or only a lone "+N" in that gap, the strip stays left
   of the dock). With the chat a block of the bottom bar (the shipped
-  layout), the chat never moves for the strip, `on` or `off`: the strip
+  layout), `on` also keeps the chat from moving for the strip: the strip
   stands after the chat's block, else before the row, else after it, else
   at the top right. The dock keeps its place too; in the Legacy bar the
   buttons after the chat may shrink or shift. Compare both with

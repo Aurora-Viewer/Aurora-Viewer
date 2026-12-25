@@ -545,6 +545,8 @@ pub fn show(
     let ctx = ui.ctx().clone();
     let t = &st.thumbnails;
     let editing = crate::ui::toolbar::ToolbarUi::intercepting(&ctx);
+    // (the bars, drawn before, read where the strip stood last frame)
+    ctx.data_mut(|d| d.remove::<Rect>(strip_id()));
     if editing && top_slot(&ctx).is_none() {
         return;
     }
@@ -594,6 +596,9 @@ pub fn show(
             }
         }
     };
+    if slot.clip.is_none() {
+        ctx.data_mut(|d| d.insert_temp(strip_id(), slot.rect));
+    }
     let _context = crate::ui::toolbar::native_context::Scope::new(&ctx, "bar_conversations");
     let now = ctx.input(|i| i.time);
     st.thumbnails.flashes.begin(now);
@@ -639,6 +644,13 @@ pub fn show(
     }
 }
 
+/// Where the strip of thumbnails stands (not a toolbar's own block of them),
+/// kept in egui's memory for the bars: a block spacing under it draws its
+/// glyph above (#3552).
+pub(crate) fn strip_id() -> egui::Id {
+    egui::Id::unique("conversation_thumbnails_strip_rect")
+}
+
 /// The row of thumbnails in `slot`; returns whether a flash moves.
 #[allow(clippy::too_many_arguments)]
 fn row(
@@ -670,6 +682,12 @@ fn row(
         .collect();
     let arrows = !slot.vertical && items.len() > plain && scrolled > 0;
     let mut moving = false;
+    // The whole strip takes the pointer, the room between two squares too, or
+    // the block spacing under it would show its tip and take a drag there
+    // (#3552). Before the squares, which stand over it.
+    if slot.clip.is_none() {
+        ui.interact(slot.rect, egui::Id::unique("conversation_thumbnails_strip"), slot.sense());
+    }
     if arrows {
         let (mut start, count) = window(items.len(), scrolled, st.thumbnails.scroll);
         if let Some(id) = st.thumbnails.scroll_into.take()
@@ -1302,6 +1320,16 @@ mod tests {
                 frame(vec![button(away, left, false)]);
                 frame(vec![]);
                 assert!(!panels.chat, "a drag opens nothing");
+            }
+            // between two squares: the strip's, not the spacing's under it
+            if !block && !scroll {
+                let between = Pos2::new(slot.square(0).right() + 2.0, slot.rect.center().y);
+                let (ctx, mut world, mut st, mut panels) = bench();
+                for (i, events) in [vec![], vec![egui::Event::PointerMoved(between)], vec![]].into_iter().enumerate() {
+                    let (hovered, _) = over_a_spacing(&ctx, &mut world, &mut st, &mut panels, slot, 0.1 * (i + 1) as f64, events);
+                    assert!(i < 2 || !hovered, "the spacing answers between two squares");
+                }
+                assert_eq!(ctx.data(|d| d.get_temp::<Rect>(strip_id())), Some(slot.rect));
             }
             // a square: its click, then its right click
             let at = slot.rect.center() + Vec2::new(-6.0, 0.0);

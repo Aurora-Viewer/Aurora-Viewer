@@ -348,8 +348,9 @@ fn geometry_fixed(
 /// (#3552).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ChatBlock {
-    /// No chat block in the dock (its own island, or none): the thumbnails
-    /// stand before the dock and may move it.
+    /// No chat block in the dock (its own island, or none), or the option to
+    /// keep the bar put is off: the thumbnails stand before the dock and may
+    /// move it.
     Absent,
     /// The chat is a block of the dock, ended by the separators from the
     /// first to the last of this pair, side by side (None: it is the dock's
@@ -373,9 +374,11 @@ fn clear_of_thumbs_after(drop: Rect, thumbs: Rect, contents: Rect, drawn: bool) 
 /// after it when there is room (#3552), and the chat never moves for them,
 /// as Firestorm's nearby chat bar keeps its place beside its chiclets
 /// (`chat_bar_layout_panel`, indra/newview/skins/default/xui/en/
-/// panel_toolbar_view.xml).
-fn chat_block_end(buttons: &[crate::ui::skin::ToolButton]) -> ChatBlock {
-    let Some(chat) = buttons.iter().position(|button| button.command == "bar_chat") else {
+/// panel_toolbar_view.xml). Only with "Scroll the thumbnails with arrows" on
+/// (`keep_put`, #4026): off, the chat block is treated as absent and the
+/// thumbnails stand before the dock and move it.
+fn chat_block_end(buttons: &[crate::ui::skin::ToolButton], keep_put: bool) -> ChatBlock {
+    let Some(chat) = buttons.iter().position(|button| button.command == "bar_chat").filter(|_| keep_put) else {
         return ChatBlock::Absent;
     };
     let separator = |index: &usize| {
@@ -425,7 +428,7 @@ pub fn bottom(
     let blocks = buttons
         .iter()
         .any(|button| crate::ui::toolbar::structure::is_block(&button.command));
-    let chat_block = chat_block_end(buttons);
+    let chat_block = chat_block_end(buttons, chat.thumbnails.scrolls());
     let mut geo = geometry_fixed(
         screen,
         *chat_width,
@@ -1130,14 +1133,19 @@ mod tests {
             tooltip: String::new(),
         };
         let (chat, map) = (|| button("bar_chat"), || button("map"));
-        assert_eq!(chat_block_end(&[map(), separator("a")]), ChatBlock::Absent);
-        assert_eq!(chat_block_end(&[map(), separator("a"), chat()]), ChatBlock::Ends(None));
+        assert_eq!(chat_block_end(&[map(), separator("a")], true), ChatBlock::Absent);
+        // the option off: the chat block changes nothing
+        assert_eq!(chat_block_end(&[chat(), separator("a"), map()], false), ChatBlock::Absent);
+        assert_eq!(chat_block_end(&[map(), separator("a"), chat()], true), ChatBlock::Ends(None));
         assert_eq!(
-            chat_block_end(&[chat(), map(), separator("a"), map()]),
+            chat_block_end(&[chat(), map(), separator("a"), map()], true),
             ChatBlock::Ends(Some((2, 2)))
         );
         assert_eq!(
-            chat_block_end(&[separator("a"), chat(), separator("b"), separator("c"), map(), separator("d")]),
+            chat_block_end(
+                &[separator("a"), chat(), separator("b"), separator("c"), map(), separator("d")],
+                true
+            ),
             ChatBlock::Ends(Some((2, 3)))
         );
     }
