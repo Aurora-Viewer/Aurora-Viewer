@@ -20503,6 +20503,7 @@ themselves: none of them is a test setting to choose by hand.
 | `AURORA_COMPILED_VERSION`, `AURORA_LOGIN_VERSION`, `AURORA_BUILD_COMMIT`, `AURORA_UPDATE_TEST_BUILD` | Compile-time values written by `aurora-version`'s build script |
 | `AURORA_BUILD_PROFILE` | Compile-time build profile written by `aurora-viewer`'s build script |
 | `AURORA_TEST_CRASH_ALONE`, `AURORA_TEST_END_ALONE`, `AURORA_TEST_FRENCH_OFFER_ALONE`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE` | Set by a unit test on the test process it starts to run itself alone |
+| `AURORA_TEXTURE_PACK_TEST` | Set by a unit test of the texture pack on the processes it starts, the other viewers of the same folder |
 
 ### Details
 
@@ -20510,6 +20511,15 @@ themselves: none of them is a test setting to choose by hand.
   "Build slots"); never change it for a test.
 - **`AURORA_GATE_NEXT`** is part of `<project folder>\.cargo\config.toml`,
   which the scripts write: do not set it, nor change that file.
+- The texture pack (`aurora-texture-pack`) has four long tests, to run after
+  a change to it: cut or changed at every place, a disk full at any byte,
+  and its real sizes (gigabytes written, nine minutes in all):
+  `cargo test --workspace files_cut_anywhere -- --ignored`, then
+  `files_changed_anywhere`, `a_disk_full_at_any_byte` and
+  `several_viewers_at_the_real_sizes`.
+- The blocks of `aurora-bc7` are the same on every PC: its tests hold their
+  fingerprint (`the_blocks_are_those_of_every_other_pc`). A change of the
+  encoder that is meant to change them has to change that number.
 - **The compile-time values** are `cargo:rustc-env` lines, read with `env!`:
   `AURORA_COMPILED_VERSION` is the version the viewer shows (from the Git tag
   or `AURORA_VERSION_TAG`), `AURORA_LOGIN_VERSION` its four-number form for
