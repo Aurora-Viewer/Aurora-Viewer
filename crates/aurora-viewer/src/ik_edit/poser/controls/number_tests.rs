@@ -398,6 +398,229 @@ fn a_number_goes_to_the_transform_it_was_typed_in_when_another_is_clicked() {
     }
 }
 
+fn pressed(key: Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+#[test]
+fn keys_that_come_with_the_click_beside_are_part_of_the_number() {
+    // a slow frame brings the last keys and the click together
+    let text = |t: &str| Event::Text(t.into());
+    let cases = [
+        ("1", vec![text("5")], 15.0),
+        ("", vec![text("1"), text("5")], 15.0),
+        ("12", vec![pressed(Key::Backspace), text("5")], 15.0),
+        ("-", vec![text("5")], -5.0),
+        ("1", vec![Event::Paste("2,5".into())], 12.5),
+        ("1", vec![text("5"), pressed(Key::Enter)], 15.0),
+    ];
+    for (typed, keys, expected) in cases {
+        for tap in [false, true] {
+            for world in [false, true] {
+                let case = format!("{typed:?} then {keys:?}, tap {tap}, world {world}");
+                let mut b = Bench::new("mHead", 0, false);
+                let start = b.session().pose.clone();
+                let chest = b.bone("mChest");
+                b.type_in(typed);
+                let at = if world {
+                    // app.rs takes the keyboard before the frame of a press in the world
+                    let ctx = b.frames.ctx.clone();
+                    ctx.memory_mut(|m| {
+                        let field = m.focused().expect("the field");
+                        m.surrender_focus(field);
+                    });
+                    egui::pos2(5.0, 890.0)
+                } else {
+                    painted(&b.texts, aurora_i18n::text("poser-bone-chest")).rect.center()
+                };
+                let mut events = keys.clone();
+                events.extend([Event::PointerMoved(at), Bench::button(at, true)]);
+                if tap {
+                    events.push(Bench::button(at, false));
+                }
+                // no field has the keyboard any more
+                events.push(text("9"));
+                b.run(events);
+                if !tap {
+                    b.run(vec![Bench::button(at, false)]);
+                }
+                b.idle();
+                assert_eq!(b.editor.selected, (!world).then_some(chest), "{case}: the click acts");
+                assert!((b.value("mHead").x - expected).abs() < 0.01, "{case}: {:?}", b.value("mHead"));
+                assert_eq!(b.session().pose.rotations[chest], start.rotations[chest], "{case}");
+                assert_eq!(b.session().undo.len(), 1, "{case}: one undo step");
+                assert!(*b.session().undo[0] == *start, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_key_that_comes_with_the_click_beside_goes_where_the_caret_is() {
+    let mut b = Bench::new("mHead", 0, false);
+    b.type_in("12");
+    b.key(Key::Enter);
+    b.idle();
+    // the caret put at the end of the number shown, nothing typed yet
+    b.type_in("");
+    b.key(Key::End);
+    let chest = painted(&b.texts, aurora_i18n::text("poser-bone-chest")).rect.center();
+    b.run(vec![
+        Event::Text(".5".into()),
+        Event::PointerMoved(chest),
+        Bench::button(chest, true),
+        Bench::button(chest, false),
+    ]);
+    b.idle();
+    assert!((b.value("mHead").x - 12.5).abs() < 0.01, "{:?}", b.value("mHead"));
+    // what is left is no number: nothing changes
+    let mut b = Bench::new("mHead", 0, false);
+    b.type_in("5");
+    let chest = painted(&b.texts, aurora_i18n::text("poser-bone-chest")).rect.center();
+    b.run(vec![
+        pressed(Key::Backspace),
+        Event::PointerMoved(chest),
+        Bench::button(chest, true),
+    ]);
+    b.run(vec![Bench::button(chest, false)]);
+    b.idle();
+    assert!(b.session().undo.is_empty());
+}
+
+#[test]
+fn keys_read_for_the_number_are_not_typed_again_where_the_click_goes() {
+    // the lines of a conversation take the keyboard on the press, and what
+    // is typed in that frame goes to its draft
+    let mut b = Bench::new("mHead", 0, false);
+    b.type_in("1");
+    let at = painted(&b.texts, aurora_i18n::text("poser-bone-chest")).rect.center();
+    b.run(vec![
+        Event::Text("2".into()),
+        pressed(Key::Backspace),
+        Event::Text("5".into()),
+        Event::PointerMoved(at),
+        Bench::button(at, true),
+        Event::Text("9".into()),
+    ]);
+    let left: Vec<_> = b.frames.ctx.input(|i| {
+        let typed = |e: &&Event| matches!(e, Event::Text(_) | Event::Key { .. });
+        i.events.iter().filter(typed).cloned().collect()
+    });
+    assert_eq!(left, [Event::Text("9".into())]);
+    assert!((b.value("mHead").x - 15.0).abs() < 0.01, "{:?}", b.value("mHead"));
+}
+
+#[test]
+fn keys_that_come_without_a_click_are_not_for_a_field_left_before() {
+    // another field took the keyboard, and the key is typed there
+    let mut b = Bench::new("mHead", 0, false);
+    b.type_in("12");
+    let ctx = b.frames.ctx.clone();
+    ctx.memory_mut(|m| {
+        let field = m.focused().expect("the field");
+        m.surrender_focus(field);
+    });
+    b.run(vec![Event::Text("5".into())]);
+    b.idle();
+    assert!((b.value("mHead").x - 12.0).abs() < 0.01, "{:?}", b.value("mHead"));
+    assert_eq!(b.session().undo.len(), 1);
+}
+
+#[test]
+fn the_face_position_is_written_as_the_other_numbers_of_the_language() {
+    let mut b = Bench::new("mFaceLipCornerLeft", 1, false);
+    let comma = egui::style::NumberFormatter::new(|v, d| egui::emath::format_with_decimals_in_range(v, d).replace('.', ","));
+    b.frames.ctx.all_styles_mut(|s| s.number_formatter = comma.clone());
+    let rig = b.world.avatar_lib.rig.clone();
+    let bone = b.bone("mFaceLipCornerLeft");
+    for (x, text) in [(0.0, "0,0000"), (-0.0125, "-0,0125"), (-0.00002, "-0,0000")] {
+        let frame = b.editor.editor_frame(&b.world).unwrap();
+        b.editor.apply_joint_value(&rig, &frame, bone, Vec3::new(x, 0.0, 0.0));
+        render(&mut b.world, &b.editor);
+        b.idle();
+        assert_eq!(b.field_text().source, text);
+    }
+}
+
+#[test]
+fn a_pose_loaded_while_a_number_is_typed_replaces_it() {
+    let (jobs, _) = crate::scene::jobs::Jobs::new();
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let folder = crate::settings::account_dir(&Uuid::new_v4());
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Loaded.aurora-pose.json");
+    for (loaded, end) in [(30.0, Some(Key::Enter)), (30.0, None), (0.0, Some(Key::Enter))] {
+        let case = format!("{loaded} loaded, then {end:?}");
+        let mut b = Bench::new("mHead", 0, false);
+        let rig = b.world.avatar_lib.rig.clone();
+        let (head, me) = (b.bone("mHead"), b.world.agent_id);
+        let mut saved = b.session().clone();
+        let pose = Arc::make_mut(&mut saved.pose);
+        pose.rotations[head] = pose.origin[head] * Quat::from_rotation_x(f32::to_radians(loaded));
+        let document = document::Document::capture(&rig, &saved, "Loaded".into(), 4);
+        std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        b.type_in("12");
+        let steps = b.session().undo.len();
+        b.editor.poser.storage.ready = true;
+        b.editor.poser.storage.job = Some(storage::Job::Load(Some(path.clone()), document::LoadMode::All, me));
+        let ctx = b.frames.ctx.clone();
+        for _ in 0..2 {
+            b.editor.tick_pose_storage(&jobs, &ctx, &b.world);
+        }
+        render(&mut b.world, &b.editor);
+        b.idle();
+        assert_eq!(b.session().undo.len(), steps + 1, "{case}: the load");
+        assert_eq!(
+            controls::typed_number(&b.field_text().source),
+            Some(f64::from(loaded)),
+            "{case}: the box shows the pose loaded"
+        );
+        match end {
+            Some(key) => b.key(key),
+            None => {
+                let chest = painted(&b.texts, aurora_i18n::text("poser-bone-chest")).rect.center();
+                b.click(chest, true);
+            }
+        }
+        b.idle();
+        assert!((b.value("mHead").x - loaded).abs() < 0.01, "{case}: {:?}", b.value("mHead"));
+        assert_eq!(b.session().undo.len(), steps + 1, "{case}: no edit after the load");
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_number_is_given_up_when_a_person_not_drawn_yet_is_shown() {
+    // show_poser returns before settle_typed while their body has no frame
+    let mut b = Bench::new("mHead", 0, false);
+    let (me, other) = (b.world.agent_id, Uuid::from_u128(77));
+    let start = b.session().pose.clone();
+    let theirs = b.session().clone();
+    b.editor.poser.sessions.insert(other, theirs);
+    b.type_in("12.5");
+    let Bench {
+        frames, world, editor, p, ..
+    } = &mut b;
+    editor.poser.subject = other;
+    assert!(editor.editor_frame(world).is_none(), "no frame");
+    let proj = projector(glam::Vec3::Z);
+    for _ in 0..3 {
+        frames.run(Vec::new(), |ui| editor.show_poser(ui.ctx(), p, world, &proj));
+    }
+    editor.poser.subject = me;
+    b.idle();
+    for id in [me, other] {
+        assert!(*b.editor.poser.sessions[&id].pose == *start, "{id}");
+        assert!(b.editor.poser.sessions[&id].undo.is_empty(), "{id}");
+    }
+}
+
 #[test]
 fn a_number_goes_to_the_joint_it_was_typed_for_when_the_world_is_clicked() {
     // app.rs takes the keyboard before the frame of a press in the world

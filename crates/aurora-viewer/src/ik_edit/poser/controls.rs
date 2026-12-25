@@ -1,6 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llmath/m3math.cpp
+//   llmath/m3math.cpp, llui/llbutton.cpp, llui/lllineeditor.cpp,
+//   llui/llsliderctrl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
@@ -41,11 +42,13 @@ pub(super) fn typed_number(text: &str) -> Option<f64> {
 /// number typed in it, kept beside the pose until it is applied once
 /// (`Editor::settle_typed`): applied at each key, typing 0.05 took the joint
 /// through every number on the way.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Typed {
     /// The person, joint, transform and way to count it was typed for.
     of: (Uuid, Option<usize>, usize, bool),
     field: egui::Id,
+    /// What the field reads.
+    text: String,
     /// The joint's own value, and the number typed: the field is given that
     /// one, or egui takes the text for an old one and drops it.
     from: f32,
@@ -56,8 +59,71 @@ struct Typed {
     /// The field was left with Enter or Tab: a later Escape is not for it.
     left: bool,
 }
+impl Typed {
+    /// The keys before the event at `press`, which the field had no frame to
+    /// read: a slow frame brings the last digit and the click beside together.
+    /// They are taken from the frame, or what the click gives the keyboard to
+    /// (the lines of a conversation) has them too.
+    fn read(&mut self, ctx: &egui::Context, press: usize) {
+        use egui::{Event, Key, TextBuffer as _, text::CCursorRange};
+        let caret = egui::text_edit::TextEditState::load(ctx, self.field).and_then(|s| s.cursor.char_range());
+        let Some(mut at) = caret else { return };
+        let keys: Vec<_> = ctx.input_mut(|i| {
+            i.events
+                .extract_if(..press, |event| match event {
+                    Event::Text(_) | Event::Paste(_) => true,
+                    Event::Key {
+                        key, pressed, modifiers, ..
+                    } => *key == Key::Backspace && *pressed && !modifiers.any(),
+                    _ => false,
+                })
+                .collect()
+        });
+        if keys.is_empty() {
+            return;
+        }
+        for key in keys {
+            at = CCursorRange::one(match key {
+                Event::Text(text) | Event::Paste(text) => {
+                    let mut caret = self.text.delete_selected(&at);
+                    self.text.insert_text_at(&mut caret, &text, usize::MAX);
+                    caret
+                }
+                _ if at.is_empty() => self.text.delete_previous_char(at.primary),
+                _ => self.text.delete_selected(&at),
+            });
+        }
+        let number = field_number(&self.text);
+        let range = axis_range(self.of.2);
+        self.to = number.map_or(self.to, |n| n.clamp(*range.start(), *range.end()));
+        self.apply = number.is_some();
+    }
+}
 fn typed_id(axis: usize) -> egui::Id {
     egui::Id::unique("poser-typed-number").with(axis)
+}
+/// A pose loaded for the person shown replaces a number half typed: applied
+/// later, it would undo a part of the load. The field gives the keyboard
+/// back, so that the next key does not go into the number loaded.
+pub(super) fn forget_typed(ctx: &egui::Context) {
+    for axis in 0..3 {
+        if let Some(typed) = ctx.data(|d| d.get_temp::<Typed>(typed_id(axis))) {
+            ctx.data_mut(|d| d.remove::<Typed>(typed_id(axis)));
+            ctx.memory_mut(|m| m.surrender_focus(typed.field));
+        }
+    }
+}
+/// `typed_number`, but for "nan" and "inf", which read as numbers.
+fn field_number(text: &str) -> Option<f64> {
+    typed_number(text).filter(|n| n.is_finite())
+}
+/// The ends of the X / Y / Z sliders of a transform.
+fn axis_range(transform: usize) -> std::ops::RangeInclusive<f64> {
+    match transform {
+        0 => -180.0..=180.0,
+        1 => -5.0..=5.0,
+        _ => 0.001..=10.0,
+    }
 }
 
 /// The width of the X / Y / Z number boxes: the longest number the sliders
@@ -65,7 +131,7 @@ fn typed_id(axis: usize) -> egui::Id {
 /// loaded pose go past the sliders' ends).
 fn number_box_width(ui: &egui::Ui, value: Vec3, longest: f32, decimals: usize, unit: &str) -> f32 {
     let font = ui.style().drag_value_text_style.resolve(ui.style());
-    let width = |text: String| ui.painter().layout_no_wrap(text, font.clone(), egui::Color32::WHITE).size().x;
+    let width = |text: String| ui.painter().layout_no_wrap(text, font.clone(), egui::Color32::PLACEHOLDER).size().x;
     // the digits of a proportional font are not all as wide
     let digit = ('0'..='9')
         .max_by(|a, b| width(a.to_string()).total_cmp(&width(b.to_string())))
@@ -286,29 +352,40 @@ impl Editor {
                         .strong()
                         .color(crate::build::draw::axis_color(p, axis)),
                 );
-                let range = match self.poser.transform {
-                    0 => -180.0..=180.0,
-                    1 => -5.0..=5.0,
-                    _ => 0.001..=10.0,
-                };
+                let range = axis_range(self.poser.transform);
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.spacing_mut().interact_size.x = box_width;
                 // the number comes before the length of the track
                 ui.spacing_mut().slider_width = (ui.available_width() - box_width - 8.0).max(24.0);
                 let typed = ui
                     .data(|d| d.get_temp::<Typed>(typed_id(axis)))
-                    .filter(|t| t.of == self.typed_for() && (t.apply || t.to != f64::from(t.from)));
-                let from = typed.map_or(value[axis], |t| t.from);
-                let start = typed.map_or(f64::from(from), |t| t.to);
+                    .filter(|t| t.of == self.typed_for());
+                let read = typed.as_ref().map(|t| t.text.clone());
+                let typed = typed.filter(|t| t.apply || t.to != f64::from(t.from));
+                let from = typed.as_ref().map_or(value[axis], |t| t.from);
+                let start = typed.as_ref().map_or(f64::from(from), |t| t.to);
                 let mut number = start;
                 let focused = ui.memory(|m| m.focused());
                 // egui asks for the number of a text, and for nothing else
                 let parsed = std::cell::Cell::new(None);
+                // what the field reads: the number shown until a key changes it
+                let reads = std::cell::RefCell::new(String::new());
                 let parser = |text: &str| {
-                    // "nan" and "inf" read as numbers
-                    let number = typed_number(text).filter(|n| n.is_finite());
+                    let number = field_number(text);
                     parsed.set(Some(number));
+                    reads.replace(text.to_owned());
                     number
+                };
+                let written = ui.style().number_formatter.clone();
+                let formatter = |v: f64, decimals| {
+                    let text = if fine_position {
+                        written.format(v, decimals)
+                    } else {
+                        // a tiny negative reads 0, never -0
+                        egui::emath::format_with_decimals_in_range(if v.abs() < zero { 0.0 } else { v }, decimals)
+                    };
+                    reads.replace(read.clone().unwrap_or_else(|| text.clone()));
+                    text
                 };
                 // Display precision must not round the captured pose on idle
                 // frames or add another undo step when a gizmo drag ends.
@@ -324,6 +401,7 @@ impl Editor {
                             .clamp_existing_to_range(false)
                             .fixed_decimals(4)
                             .custom_parser(parser)
+                            .custom_formatter(formatter)
                             .suffix(unit),
                     )
                     .on_hover_text(aurora_i18n::tr!("poser-face-position-drag"))
@@ -335,10 +413,7 @@ impl Editor {
                             .custom_parser(parser)
                             .suffix(unit)
                             .max_decimals(decimals)
-                            // a tiny negative reads 0, never -0
-                            .custom_formatter(move |v, range| {
-                                egui::emath::format_with_decimals_in_range(if v.abs() < zero { 0.0 } else { v }, range)
-                            }),
+                            .custom_formatter(formatter),
                     )
                 };
                 let parsed = parsed.get();
@@ -363,11 +438,12 @@ impl Editor {
                     // the field has the keyboard, or left it in this frame;
                     // egui reads the text once more in the next one, when
                     // the number is applied already, or given up
-                    let before = typed.is_some_and(|t| t.apply);
+                    let before = typed.as_ref().is_some_and(|t| t.apply);
                     let shown = egui::emath::round_to_decimals(f64::from(from), decimals);
                     let typed = Typed {
                         of: self.typed_for(),
                         field,
+                        text: reads.take(),
                         from,
                         // as it was typed: the steps are the track's
                         to: parsed.flatten().map_or(start, |n| n.clamp(*range.start(), *range.end())),
@@ -398,7 +474,7 @@ impl Editor {
     /// Apply the number typed in an X / Y / Z field once its field is left,
     /// as one undo step of its own; Escape gives it up. Before anything of
     /// the frame acts: a press elsewhere takes the keyboard first, as
-    /// LLButton::handleMouseDown (indra/llui/llbutton.cpp) does, so that the
+    /// Firestorm's LLButton::handleMouseDown (llui/llbutton.cpp) does, so that the
     /// number goes to the joint, the transform and the person it was typed
     /// for, not to those the click then picks. `frame` becomes the new pose's,
     /// which a handle grabbed by that press starts from.
@@ -409,33 +485,32 @@ impl Editor {
         }
     }
     fn settle_axis(&mut self, ctx: &egui::Context, rig: &Rig, frame: &mut Frame, axis: usize) {
-        let Some(typed) = ctx.data(|d| d.get_temp::<Typed>(typed_id(axis))) else {
+        let Some(mut typed) = ctx.data(|d| d.get_temp::<Typed>(typed_id(axis))) else {
             return;
         };
         let field = ctx.read_response(typed.field);
+        // the field's own menu (Paste) is part of the typing
+        let menu = egui::Popup::is_any_open(ctx);
+        let kept = |pos: egui::Pos2| {
+            field.as_ref().is_some_and(|f| {
+                let layer = ctx.layer_id_at(pos);
+                (f.interact_rect.contains(pos) && layer.is_none_or(|l| l == f.layer_id))
+                    || (menu && layer.is_some_and(|l| l.order >= egui::Order::Foreground && l != f.layer_id))
+            })
+        };
+        let events = ctx.input(|i| i.events.clone());
+        let left = events
+            .iter()
+            .position(|e| matches!(e, egui::Event::PointerButton { pos, pressed: true, .. } if !kept(*pos)));
         if ctx.memory(|m| m.focused()) == Some(typed.field) {
-            // the field's own menu (Paste) is part of the typing
-            let menu = egui::Popup::is_any_open(ctx);
-            let kept = |pos: egui::Pos2| {
-                field.as_ref().is_some_and(|f| {
-                    let layer = ctx.layer_id_at(pos);
-                    (f.interact_rect.contains(pos) && layer.is_none_or(|l| l == f.layer_id))
-                        || (menu && layer.is_some_and(|l| l.order >= egui::Order::Foreground && l != f.layer_id))
-                })
-            };
-            let pressed: Vec<_> = ctx.input(|i| {
-                i.events
-                    .iter()
-                    .filter_map(|e| match e {
-                        egui::Event::PointerButton { pos, pressed: true, .. } => Some(*pos),
-                        _ => None,
-                    })
-                    .collect()
-            });
-            if typed.of == self.typed_for() && pressed.into_iter().all(kept) {
+            if typed.of == self.typed_for() && left.is_none() {
                 return;
             }
             ctx.memory_mut(|m| m.surrender_focus(typed.field));
+        }
+        // without a press, the keys are for whatever took the keyboard
+        if let Some(left) = left.filter(|_| !typed.left) {
+            typed.read(ctx, left);
         }
         ctx.data_mut(|d| d.remove::<Typed>(typed_id(axis)));
         let to = typed.to as f32;
