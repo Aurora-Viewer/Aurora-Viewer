@@ -10198,8 +10198,9 @@ Viewer's upload window.
   (it has no date yet); at frame 800 its ten items land and move it up among
   the dated folders: it stays selected and in sight. The first mode shows
   Aurora's explorer, `-compact` the narrow window's tree, `-narrowed` the
-  explorer made narrow at frame 900: the tree then shows the same folder
-  selected. Capture at frames `780,880,980`.
+  explorer made narrow at frame 750, the folder still empty: the tree shows
+  it selected near the end of its own list too, then follows it. Capture at
+  frames `740,780,880`.
 - **`AURORA_DEMO_INVENTORY=offer-auto|offer-object-auto|offer-auto-show|offer-object-auto-show`**:
   turn on automatic acceptance for this run. The resident's lantern or the
   scripted dispenser's object is accepted on arrival, with no pending card,

@@ -230,6 +230,8 @@ pub struct PlainTree {
     closed_groups: HashSet<String>,
     /// The entry whose group opens at the next listing (`open_group_of`).
     opening: Option<Uuid>,
+    /// The entry the list follows while its items land (`follow`).
+    followed: Option<Uuid>,
     /// The filter or a closed group hid entries since the list was last
     /// drawn: the selection drops what is no longer shown (`take_hidden`).
     hid: bool,
@@ -276,6 +278,12 @@ impl PlainTree {
             self.opening = Some(id);
             self.revision = self.revision.wrapping_add(1);
         }
+    }
+
+    /// The entry the list keeps in place while its items land (`CopiedPin`):
+    /// a date they give it can move it into a closed group, which then opens.
+    pub fn follow(&mut self, id: Option<Uuid>) {
+        self.followed = id;
     }
 
     /// Whether entries were hidden since the last call.
@@ -345,6 +353,15 @@ impl PlainTree {
         let key = (view.built(), root, show_root, show_library, self.revision, tiles);
         if self.key == Some(key) {
             return false;
+        }
+        // listed until the inventory changed: it stays listed. A group the
+        // user closes, the inventory unchanged, stays closed.
+        if let Some(id) = self.followed
+            && !self.closed_groups.is_empty()
+            && self.key.is_some_and(|(built, listed, ..)| built != key.0 && listed == root)
+            && self.order.contains(&id)
+        {
+            self.opening = Some(id);
         }
         self.stamp = super::view::rebuild_stamp();
         self.rows.clear();

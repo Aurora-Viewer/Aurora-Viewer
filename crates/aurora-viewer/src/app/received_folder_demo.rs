@@ -34,6 +34,8 @@ impl App {
                     ..Default::default()
                 });
             }
+            // still among the undated ones, far down the list
+            750 if mode.ends_with("-narrowed") => ui::inventory::aurora_demo_narrow(&self.egui_ctx, "inventory"),
             // its items, made just now: the first of the dated folders
             800 => {
                 let now = ui::inventory::view::now();
@@ -50,7 +52,6 @@ impl App {
                     ..Default::default()
                 }));
             }
-            900 if mode.ends_with("-narrowed") => ui::inventory::aurora_demo_narrow(&self.egui_ctx, "inventory"),
             _ => {}
         }
         if folders.is_empty() && items.is_empty() {

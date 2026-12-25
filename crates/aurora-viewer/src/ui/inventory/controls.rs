@@ -382,8 +382,8 @@ pub fn after_search(inv: &Inventory, st: &mut InventoryUi, searching: bool) {
         // (`drop_stale_pending`): that one is revealed, not the folder
         st.drop_stale_pending();
         if let Some(id) = st.selected.filter(|id| st.selection.contains(id)) {
-            // the same selection: the explorer keeps the folder it left
-            let left = st.explorer_left.filter(|left| *left == id);
+            // the same selection: the explorer keeps the place it left
+            let left = st.explorer_left.filter(|(left, _)| *left == id);
             st.reveal_item(inv, id);
             st.explorer_left = left;
         }

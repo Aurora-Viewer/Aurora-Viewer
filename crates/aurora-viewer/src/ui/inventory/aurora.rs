@@ -586,6 +586,7 @@ fn compact(
     let message = toolbar::message(p, st);
     let foot_h = card_height(prefs) + if message.is_some() { toolbar::MESSAGE } else { 0.0 };
     let (room, list_rect, foot) = list_and_foot(ui, foot_h);
+    let revealing = st.reveal;
     let out = in_rect(ui, list_rect, "aurora_inventory_list_room", |ui| {
         list(
             ui,
@@ -602,6 +603,21 @@ fn compact(
             false,
         )
     });
+    // The folders above a revealed entry are open: one the tree still does
+    // not list (in the Library, hidden) is never drawn, and does not keep
+    // the next selection from being revealed (`reveal_in_new_layout`).
+    if let Some(id) = st.reveal
+        && revealing == Some(id)
+        && !filtered
+        && !root.is_nil()
+        && (id == inv.lib_root || !st.reveal_path.is_empty())
+        && (inv.items.contains_key(&id) || inv.folders.contains_key(&id))
+        && !st.pending_select.as_ref().is_some_and(|pending| pending.id == id)
+        && !st.plain.order.contains(&id)
+    {
+        st.reveal = None;
+        st.reveal_path.clear();
+    }
     let zone = ui.interact(out.inner_rect, ui.scope_id().with("aurora_list_zone"), Sense::hover());
     let target = list_destination(st, root);
     task_drop::target(ui, p, &zone, inv, target, actions);
@@ -695,6 +711,15 @@ pub(super) fn shown_in(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     inv.folders.contains_key(&folder).then_some(folder)
 }
 
+/// The folder the explorer goes to for the entry `id` to reveal, and whether
+/// that is the entry itself, a folder to show opened.
+fn revealed_in(inv: &Inventory, st: &InventoryUi, id: Uuid) -> Option<(Uuid, bool)> {
+    if st.reveal_path.contains(&id) && inv.folders.contains_key(&id) {
+        return Some((id, true));
+    }
+    shown_in(inv, id).map(|folder| (folder, false))
+}
+
 /// The middle of the explorer: where it is, the columns, the list, and the
 /// selection's card (medium) or the status bar (wide).
 #[allow(clippy::too_many_arguments)]
@@ -741,9 +766,10 @@ fn explorer_list(
         st.drop_stale_pending();
     }
     // A search or a filter lists its results, from every folder, as rows:
-    // the tiles show one folder.
+    // the tiles show one folder, the one gone to below for a revealed entry.
     let shown = if explore {
-        prefs.view_in(st.browse)
+        let going = st.reveal.and_then(|id| revealed_in(inv, st, id));
+        prefs.view_in(going.map_or(st.browse, |(folder, _)| folder))
     } else {
         view::ExplorerView::List
     };
@@ -772,8 +798,8 @@ fn explorer_list(
         let mut revealed = false;
         let waits = |st: &InventoryUi, id: Uuid| st.pending_select.as_ref().is_some_and(|pending| pending.id == id);
         if let Some(id) = st.reveal {
-            let into = st.reveal_path.contains(&id) && inv.folders.contains_key(&id);
-            if let Some(folder) = if into { Some(id) } else { shown_in(inv, id) } {
+            let going = revealed_in(inv, st, id);
+            if let Some((folder, _)) = going {
                 revealed = st.browse != folder;
                 st.browse = folder;
                 // the copied or received folder's own reveal: not the
@@ -786,7 +812,7 @@ fn explorer_list(
                 st.reveal = None;
             }
             st.reveal_path.clear();
-            if into {
+            if going.is_some_and(|(_, into)| into) {
                 st.reveal = None;
             }
         }
@@ -833,6 +859,7 @@ fn explorer_list(
         {
             st.plain.open_group_of(id);
         }
+        st.plain.follow(st.copied_pin.as_ref().map(|pin| pin.since.id));
         if let Some(frame) = &mut st.aurora {
             frame.explorer = true;
         }
@@ -2859,6 +2886,141 @@ mod tests {
             assert!(last >= now + 100, "{case}: moved up {last} -> {now}");
             assert_eq!(h.st.selected, Some(COPIED), "{case}: still selected");
             assert_eq!(h.st.visible.contains(&COPIED), !wheel, "{case}: at row {now}");
+        }
+    }
+
+    /// The window made narrow or wide while the received folder is still
+    /// empty: its items, landing afterwards, do not take it out of sight, in
+    /// the new layout or back in the first one.
+    #[test]
+    fn a_received_folder_stays_in_sight_through_a_change_of_layout() {
+        for (from, to) in [(800.0, DEFAULT_SIZE.x), (DEFAULT_SIZE.x, 800.0)] {
+            let mut h = dated_folders_harness(from, 0, false);
+            h.st.show_received(&h.inv, &h.prefs, COPIED);
+            h.frames(20);
+            for (step, width) in [("empty", to), ("filled", to), ("back", from)] {
+                if step == "filled" {
+                    copied_batch(&mut h, 1, view::now());
+                }
+                widgets::size_floater(&h.ctx, "aurora_inventory_test", egui::vec2(width, 720.0));
+                h.frames(20);
+                assert!(h.st.visible.contains(&COPIED), "from {from} px, {step}");
+            }
+        }
+    }
+
+    /// Grouped by date with every group closed, the received folder's items
+    /// move it from "No date" to "Today", which opens. A group the user then
+    /// closes stays closed.
+    #[test]
+    fn a_received_folder_stays_listed_when_its_items_move_it_to_a_closed_group() {
+        let mut h = dated_folders_harness(800.0, 0, false);
+        h.prefs.explorer.group_by = groups::GroupBy::Date;
+        h.frames(4);
+        let names: Vec<String> = h.st.flat.groups.iter().map(|(name, _)| name.clone()).collect();
+        for name in &names {
+            h.st.flat.toggle_group(name);
+        }
+        h.frames(4);
+        assert!(h.st.flat.order.is_empty(), "every group is closed");
+        h.st.show_received(&h.inv, &h.prefs, COPIED);
+        h.frames(20);
+        assert!(h.st.visible.contains(&COPIED), "no date yet");
+        copied_batch(&mut h, 1, view::now());
+        h.frames(20);
+        assert!(h.st.visible.contains(&COPIED), "today");
+        assert_eq!(h.st.selected, Some(COPIED));
+        h.st.flat.toggle_group(&aurora_i18n::tr!("inventory-group-today"));
+        h.frames(4);
+        copied_batch(&mut h, 2, view::now());
+        h.frames(4);
+        assert!(!h.st.flat.order.contains(&COPIED), "closed by the user");
+    }
+
+    /// With "Remember each folder's view" the revealed folder's own view
+    /// takes the reveal, not that of the folder the explorer leaves.
+    #[test]
+    fn a_received_folder_is_shown_in_the_view_of_its_own_folder() {
+        let mut h = dated_folders_harness(800.0, 0, false);
+        let before = Uuid::from_u128(20_000_050);
+        h.prefs.view_per_folder = true;
+        h.prefs.set_view_in(before, view::ExplorerView::Gallery);
+        h.prefs.set_view_in(h.inv.root, view::ExplorerView::List);
+        h.st.browse = before;
+        h.frames(4);
+        h.st.show_received(&h.inv, &h.prefs, COPIED);
+        h.frames(20);
+        assert_eq!(h.st.browse, h.inv.root);
+        assert!(h.st.visible.contains(&COPIED));
+    }
+
+    /// In the split view a search in the other pane makes a narrow one the
+    /// tree for a while: it comes back at the place the user had scrolled to.
+    #[test]
+    fn a_search_in_the_other_pane_leaves_the_explorer_where_it_was() {
+        let mut h = dated_folders_harness(DEFAULT_SIZE.x, 0, false);
+        let other = Some(Uuid::from_u128(20_000_000));
+        let selected = Uuid::from_u128(20_000_100);
+        h.st.other_pane = other;
+        h.frames(4);
+        h.st.select_here(&h.inv, selected);
+        h.frames(20);
+        assert!(h.st.visible.contains(&selected));
+        let over = h.st.list_shown.expect("the list").rect.center();
+        for _ in 0..20 {
+            h.run(vec![
+                egui::Event::PointerMoved(over),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -60.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        h.frames(60);
+        assert!(!h.st.visible.contains(&selected), "scrolled away");
+        let offset = h.st.list_shown.expect("the list").offset;
+        h.st.other_pane = None;
+        h.frames(20);
+        assert_eq!(h.st.aurora.map(|frame| frame.layout), Some(Layout::Compact));
+        h.st.other_pane = other;
+        h.frames(20);
+        assert_eq!(h.st.aurora.map(|frame| frame.layout), Some(Layout::Medium));
+        assert_eq!(h.st.browse, h.inv.root);
+        assert_eq!(h.st.list_shown.expect("the list").offset, offset);
+    }
+
+    /// An entry of the hidden Library, which the narrow window's tree cannot
+    /// show, does not keep the next selection from being revealed.
+    #[test]
+    fn a_hidden_library_entry_does_not_hold_the_reveal_in_the_tree() {
+        let inside = Uuid::from_u128(60_000_000);
+        for itself in [false, true] {
+            let mut h = dated_folders_harness(DEFAULT_SIZE.x, 0, false);
+            h.prefs.show_library = false;
+            let library = h.inv.lib_root;
+            h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+                id: inside,
+                parent: library,
+                name: "In the Library".into(),
+                type_default: -1,
+                ..Default::default()
+            }]);
+            h.frames(4);
+            h.st.show_original(&h.inv, if itself { library } else { inside });
+            h.frames(4);
+            assert_eq!(h.st.reveal, None, "the Library itself {itself}");
+            assert!(h.st.reveal_path.is_empty());
+            let item = Uuid::from_u128(30_000_100);
+            h.st.selected = Some(item);
+            h.st.selection = [item].into();
+            h.frames(4);
+            widgets::size_floater(&h.ctx, "aurora_inventory_test", egui::vec2(800.0, 720.0));
+            h.frames(20);
+            assert_eq!(Some(h.st.browse), rules::parent(&h.inv, item), "the Library itself {itself}");
+            assert!(h.st.visible.contains(&item));
         }
     }
 
