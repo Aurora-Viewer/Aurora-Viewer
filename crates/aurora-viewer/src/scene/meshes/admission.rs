@@ -6,14 +6,50 @@
 use super::{FastMap, Instant, MeshEntry, Stage, Uuid};
 use std::cmp::Reverse;
 
-/// A short queue on small machines, more read-ahead on wider pools.
-/// Even when other producers fill the pool, leave room for one mesh job
-/// per worker, counting those already waiting for their result to be kept.
-pub(super) fn room(workers: usize, pending: usize, meshes: usize) -> usize {
-    let limit = workers * if workers <= 4 { 16 } else { 48 };
-    // A completed build stops counting in Jobs before the scene places
-    // its faces. Bound those results too, without counting running jobs twice.
-    limit.saturating_sub(pending.max(meshes)).max(workers.saturating_sub(meshes))
+/// How many mesh jobs may be under way: twice those that ended since the frame
+/// before, so that the workers have something to do until the next one, however
+/// long it lasts, and no more than that is out of reach of a change of rank.
+///
+/// It was 16 for each of the two workers of an old PC, whatever the frame: at
+/// 12 frames per second they were done in 15 ms and slept for the other 70,
+/// while thousands of meshes waited, 22 s on average (counted in the log of an
+/// arrival, 2026-12-24).
+#[derive(Default)]
+pub(super) struct Depth {
+    limit: usize,
+    /// Under way once the last frame had started its own, and all that has
+    /// started since.
+    started: usize,
+}
+
+impl Depth {
+    /// How many more may start, `meshes` of them being under way, or waiting
+    /// for the scene to place what they made. A few at least on small
+    /// machines, more on wider pools, whose results take more memory.
+    pub(super) fn room(&mut self, workers: usize, pending: usize, meshes: usize) -> usize {
+        let (least, most) = if workers <= 4 { (16, 128) } else { (48, 96) };
+        let ended = self.started.saturating_sub(meshes);
+        // (a frame with little to do does not forget the ones before)
+        let limit = (2 * ended).max(self.limit - self.limit / 8);
+        self.limit = limit.clamp(workers * least, workers * most);
+        // A completed build stops counting in Jobs before the scene places
+        // its faces. Bound those results too, without counting running jobs
+        // twice. Even when other producers fill the pool, leave room for one
+        // mesh job per worker.
+        let left = self.limit.saturating_sub(pending.max(meshes));
+        left.max(workers.saturating_sub(meshes))
+    }
+
+    /// The frame has started its own: so many are under way.
+    pub(super) fn started(&mut self, meshes: usize) {
+        self.started = meshes;
+    }
+
+    /// So many more start before the next one counts what ended: the replies
+    /// of the network, the levels that were held back.
+    pub(super) fn also_started(&mut self, meshes: usize) {
+        self.started += meshes;
+    }
 }
 
 struct Candidate {
@@ -70,6 +106,7 @@ enum Decision {
 
 #[derive(Default)]
 pub(super) struct Admission {
+    pub(super) depth: Depth,
     ready: Vec<Candidate>,
     decisions: Vec<Decision>,
     turn: u8,
@@ -142,6 +179,67 @@ impl Admission {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn room(workers: usize, pending: usize, meshes: usize) -> usize {
+        Depth::default().room(workers, pending, meshes)
+    }
+
+    /// Frames of so many ms, on workers that take one ms for a mesh: how many
+    /// they build in each, and how many were under way at most.
+    fn arrival(depth: &mut Depth, workers: usize, ms: usize, frames: usize) -> (usize, usize) {
+        download(depth, workers, ms, frames, 0)
+    }
+
+    /// The same, where each frame first hands them so many replies.
+    fn download(depth: &mut Depth, workers: usize, ms: usize, frames: usize, replies: usize) -> (usize, usize) {
+        let (mut under_way, mut built, mut most) = (depth.started, 0, 0);
+        for _ in 0..frames {
+            under_way += replies;
+            depth.also_started(replies);
+            under_way += depth.room(workers, under_way, under_way);
+            depth.started(under_way);
+            most = most.max(under_way);
+            built = under_way.min(workers * ms);
+            under_way -= built;
+        }
+        (built, most)
+    }
+
+    #[test]
+    fn the_workers_have_enough_until_the_next_frame() {
+        for (workers, ms) in [(2, 16), (2, 40), (2, 60), (4, 60), (22, 16), (22, 40)] {
+            let mut depth = Depth::default();
+            let (built, most) = arrival(&mut depth, workers, ms, 40);
+            assert_eq!(built, workers * ms, "{workers} workers, {ms} ms");
+            // and little more than one frame's work ahead
+            assert!(most <= (2 * workers * ms).max(48 * workers), "{workers} workers, {ms} ms: {most}");
+            // soon after the first frames
+            let (soon, _) = arrival(&mut Depth::default(), workers, ms, 5);
+            assert_eq!(soon, built, "{workers} workers, {ms} ms");
+        }
+        // frames much shorter from then on: what is out of reach shrinks
+        let mut depth = Depth::default();
+        arrival(&mut depth, 2, 60, 40);
+        assert!(depth.room(2, 0, 0) > 200);
+        arrival(&mut depth, 2, 10, 30);
+        assert!(depth.limit <= 50, "{}", depth.limit);
+        // a frame of a second, or a scene that places nothing: still bounded
+        assert!(arrival(&mut Depth::default(), 2, 1000, 20).1 <= 256);
+        assert_eq!(arrival(&mut Depth::default(), 2, 0, 20), (0, 32));
+    }
+
+    #[test]
+    fn the_replies_of_the_network_do_not_hide_what_ended() {
+        // (counted by what is left alone, 40 replies a frame kept the workers
+        // at those 40 out of the 120 they have the time for)
+        for replies in [10, 40, 100] {
+            let (built, most) = download(&mut Depth::default(), 2, 60, 40, replies);
+            assert_eq!(built, 120, "{replies} replies");
+            assert!(most <= 240, "{replies} replies: {most}");
+        }
+        // more than they can do: nothing else is added to them
+        assert_eq!(download(&mut Depth::default(), 2, 60, 2, 300), (120, 480));
+    }
 
     #[test]
     fn busy_pools_leave_a_bounded_share_for_meshes() {

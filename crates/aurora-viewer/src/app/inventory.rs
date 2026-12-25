@@ -8,7 +8,7 @@
 //   newview/llviewerinventory.cpp, newview/llviewerinventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/rlvui.cpp
+//   newview/rlvlocks.cpp, newview/rlvlocks.h, newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -1434,10 +1434,32 @@ impl App {
         }
         if let crate::world::appearance::Action::Category(id, update) = action {
             self.appearance_ui.saved_new = false;
-            match crate::world::appearance::category_plan(&self.world.inventory, id, update) {
+            // An old-style outfit holds originals, not links: like
+            // LLAppearanceMgr::getCanRemoveOutfit (Second Life viewer,
+            // indra/newview/llappearancemgr.cpp) it stays while one of them
+            // is worn or is an active gesture, or while RLVa locks it. The
+            // menu follows the same rule; asked again as the request is sent.
+            let blocked = matches!(update, aurora_net::outfits::categories::Update::Trash(_))
+                && crate::ui::appearance::items::outfit_delete_refused(&self.world, id);
+            // rename_category (Firestorm, indra/newview/llinventoryfunctions.cpp)
+            // asks again as the name is sent: a lock may have come with the
+            // dialog open.
+            let name_kept = matches!(update, aurora_net::outfits::categories::Update::Rename(_))
+                && !self.world.rlva_folder_renameable(id, uuid::Uuid::nil());
+            let plan = if name_kept {
+                Err(aurora_i18n::tr!("rlva-blocked").into())
+            } else if blocked {
+                Err(aurora_i18n::tr!("world-appearance-an-outfit-holding-worn-or-locked-items-cannot-be-deleted").into())
+            } else {
+                crate::world::appearance::category_plan(&self.world.inventory, id, update)
+            };
+            match plan {
                 Ok(change) => {
                     let request = uuid::Uuid::new_v4();
                     self.appearance_ui.pending = Some((request, false));
+                    // (the outfit's folder alone, its trash included: one that
+                    // holds worn originals is refused above)
+                    self.appearance_ui.pending_keeps_worn = true;
                     self.appearance_ui.message.clear();
                     self.send(NetCommand::UpdateOutfitCategory { request, change });
                 }
@@ -1474,6 +1496,9 @@ impl App {
             Ok((change, sync)) => {
                 let request = uuid::Uuid::new_v4();
                 self.appearance_ui.pending = Some((request, sync));
+                // (links deleted from a saved outfit; a wear has no `cof` part,
+                // its folder is the Current Outfit)
+                self.appearance_ui.pending_keeps_worn = !crate::world::appearance::changes_current_outfit(&self.world.inventory, &change);
                 self.appearance_ui.pending_actor = actor;
                 self.appearance_ui.attachments = attachments;
                 self.appearance_ui.worn_before = self.world.outfit_attachment_items();
@@ -1485,6 +1510,7 @@ impl App {
                 self.appearance_ui.attachments.retain(|a| !dropped.contains(&a.item_id));
                 if !self.world.rlva_allows_command(&command, actor) {
                     self.appearance_ui.pending = None;
+                    self.appearance_ui.rlva_refused = true;
                     self.appearance_ui.attachments.clear();
                 } else if let NetCommand::UpdateOutfit { change, .. } = &mut command {
                     crate::world::appearance::defer_attachment_links(

@@ -892,6 +892,8 @@ impl UploadQueue {
             encoder: self.encoder.take(),
             recycle: self.pool.take_recyclable(),
             returned: self.pool.returned.clone(),
+            blocks: None,
+            go_over: None,
         }
     }
 }
@@ -901,6 +903,12 @@ pub struct FrameUploads {
     encoder: Option<wgpu::CommandEncoder>,
     recycle: Vec<Arc<Chunk>>,
     returned: Returned,
+    /// The geometry's memory that this frame is the last one to know of
+    /// (`GeometryArena::end_frame`).
+    pub(crate) blocks: Option<crate::geometry_memory::Leaving>,
+    /// It draws the geometry from other buffers than the frame before, and
+    /// submits this after [`Self::take_commands`].
+    pub(crate) go_over: Option<crate::geometry_memory::GoOver>,
 }
 
 impl FrameUploads {
@@ -911,18 +919,25 @@ impl FrameUploads {
             encoder: None,
             recycle: Vec::new(),
             returned: self.returned.clone(),
+            blocks: None,
+            go_over: None,
         }
     }
-    /// The recorded copies: first command buffer of the frame's submit.
+    /// The recorded copies, to submit before the frame.
     pub fn take_commands(&mut self) -> Option<wgpu::CommandBuffer> {
         self.encoder.take().map(|e| e.finish())
     }
 
     /// After the submit that consumed [`Self::take_commands`] (and the
-    /// journal's own submits before it): the emptied chunks are mapped
-    /// again and come back to the pool.
-    pub fn after_submit(self) {
+    /// journal's own submits before it), on the same `queue`: the emptied
+    /// chunks are mapped again and come back to the pool, and what no mesh
+    /// lies in any more goes back to the driver.
+    pub fn after_submit(self, queue: &wgpu::Queue) {
         debug_assert!(self.encoder.is_none(), "staged copies dropped without a submit");
+        debug_assert!(self.go_over.is_none(), "the geometry's other buffers used without their content");
+        if let Some(blocks) = self.blocks {
+            blocks.submitted(queue);
+        }
         for chunk in self.recycle {
             StagingPool::map_again(&self.returned, chunk);
         }
@@ -1005,7 +1020,7 @@ mod tests {
             drop(held);
             let mut frame = uploads.take_frame();
             queue.submit(frame.take_commands());
-            frame.after_submit();
+            frame.after_submit(&queue);
             dst.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
             device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
             {
@@ -1131,7 +1146,7 @@ mod tests {
             // a frame: the copies are submitted, the emptied chunks mapped again
             let mut frame = uploads.take_frame();
             queue.submit(frame.take_commands());
-            frame.after_submit();
+            frame.after_submit(&queue);
             dst.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
             device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
             {
@@ -1236,7 +1251,7 @@ mod tests {
         drop(previous);
         let mut frame = uploads.take_frame();
         queue.submit(frame.take_commands());
-        frame.after_submit();
+        frame.after_submit(&queue);
         dst.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
         device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         assert_eq!(&dst.get_mapped_range(..).unwrap()[..expected.len()], &expected);
