@@ -50,8 +50,9 @@ const MAX_REQUEST_REGIONS: u32 = 64;
 /// The requests a block takes: strips of 16 x 4 regions, the southern first.
 const STRIPS: usize = (MAP_BLOCK_SIZE * MAP_BLOCK_SIZE / MAX_REQUEST_REGIONS) as usize;
 const STRIP_HEIGHT: u32 = MAP_BLOCK_SIZE / STRIPS as u32;
-/// The far terrain's blocks: one at most this often, each once an hour. Far
-/// under what the open map asks (every block in view, each minute).
+/// The far terrain's blocks: one at most this often, each once an hour but for
+/// the retries (`AROUND_RETRY`). Far under what the open map asks (every block
+/// in view, each minute).
 const AROUND_EVERY: Duration = Duration::from_secs(1);
 const AROUND_UPDATE: Duration = Duration::from_secs(3600);
 /// A strip no region came back for is asked again after the first of these,
@@ -552,7 +553,7 @@ impl Sims {
 #[derive(Debug, Clone, Copy)]
 struct StripAsked {
     at: Instant,
-    /// Times asked since the last refresh.
+    /// Times the far terrain asked since the last refresh (0: the map alone).
     tries: usize,
     /// A region of it came.
     answered: bool,
@@ -577,7 +578,10 @@ impl StripAsked {
             return Some(Due::Refresh);
         }
         let wait = AROUND_RETRY.get(strip.tries.saturating_sub(1))?;
-        (!strip.answered && since >= *wait).then_some(Due::Retry)
+        // asked by the map alone, maybe before the agent arrived: still new
+        // to the far terrain, once the answer has had its time
+        let due = if strip.tries == 0 { Due::New } else { Due::Retry };
+        (!strip.answered && since >= *wait).then_some(due)
     }
 }
 
@@ -829,6 +833,9 @@ impl WorldMap {
         // slots of this reply with no region, named or not: a tracked spot
         // in one of them is invalid (insertRegion)
         let mut no_region = Vec::new();
+        // a name search, which ends on such a block (below), answers none of
+        // the requests of an area
+        let area = blocks.iter().all(|b| b.access != SIM_ACCESS_NONE);
         for b in blocks {
             let key = (b.x as u32, b.y as u32);
             // a non-existent slot is never a region (insertRegion), whatever
@@ -846,7 +853,8 @@ impl WorldMap {
                 continue;
             }
             self.null_sims.remove(&key);
-            if let Some(strips) = self.strips.get_mut(&(key.0 / MAP_BLOCK_SIZE, key.1 / MAP_BLOCK_SIZE))
+            if area
+                && let Some(strips) = self.strips.get_mut(&(key.0 / MAP_BLOCK_SIZE, key.1 / MAP_BLOCK_SIZE))
                 && let Some(strip) = &mut strips[(key.1 % MAP_BLOCK_SIZE / STRIP_HEIGHT) as usize]
             {
                 strip.answered = true;
@@ -972,16 +980,18 @@ impl WorldMap {
     fn ask_block(&mut self, block: (u32, u32), now: Instant) {
         self.blocks.insert(block, now);
         for strip in 0..STRIPS {
-            self.ask_strip(block, strip, now);
+            self.ask_strip(block, strip, 0, now);
         }
     }
 
-    fn ask_strip(&mut self, block: (u32, u32), strip: usize, now: Instant) {
+    /// `tries`: what it adds to the far terrain's count.
+    fn ask_strip(&mut self, block: (u32, u32), strip: usize, tries: usize, now: Instant) {
         let asked = &mut self.strips.entry(block).or_default()[strip];
-        let (tries, answered) = match *asked {
-            Some(last) if now.duration_since(last.at) < AROUND_UPDATE => (last.tries.saturating_add(1), last.answered),
-            _ => (1, false),
+        let (before, answered) = match *asked {
+            Some(last) if now.duration_since(last.at) < AROUND_UPDATE => (last.tries, last.answered),
+            _ => (0, false),
         };
+        let tries = before + tries;
         *asked = Some(StripAsked { at: now, tries, answered });
         let (x, y) = (block.0 * MAP_BLOCK_SIZE, block.1 * MAP_BLOCK_SIZE + strip as u32 * STRIP_HEIGHT);
         self.out.push(NetCommand::MapBlockRequest {
@@ -1029,12 +1039,11 @@ impl WorldMap {
         };
         self.around_asked = Some(now);
         if first == Due::New {
-            self.ask_block(block, now);
-            return;
+            self.blocks.entry(block).or_insert(now);
         }
-        // (`blocks` stays: the open map still asks the whole block in its time)
+        // (`blocks` stays otherwise: the open map asks the block in its time)
         for strip in (0..STRIPS).filter(|&i| due[i] == Some(first)) {
-            self.ask_strip(block, strip, now);
+            self.ask_strip(block, strip, 1, now);
         }
     }
 
@@ -2868,18 +2877,61 @@ mod request_tests {
         assert_eq!(asked[new..new + 4], at(new as u64 / 4, &OURS), "then the nearest again");
     }
 
-    /// A block the map asked in vain is the far terrain's to retry, and those
-    /// retries leave the map's own minute alone.
+    /// A block that comes into reach goes before a nearer one to retry.
     #[test]
-    fn the_maps_requests_are_retried_and_its_refresh_stays() {
+    fn a_block_that_comes_into_reach_goes_before_the_retries() {
+        let mut map = WorldMap::default();
+        let start = Instant::now();
+        assert_eq!(run(&mut map, start, 0..1, 7.0, |_| false), at(0, &OURS));
+        // (a region further east: the next block is 7 away, ours still around)
+        map.want_around((1001, 1000), 7.0, start + AROUND_RETRY[0]);
+        let new = sent(&mut map);
+        assert!(new.len() == 4 && new.iter().all(|r| r.0 == 1008), "the new block: {new:?}");
+        map.want_around((1001, 1000), 7.0, start + AROUND_RETRY[0] + AROUND_EVERY);
+        assert_eq!(sent(&mut map), OURS, "then the retry");
+    }
+
+    /// Only a region of the area itself, from an area's reply, is an answer.
+    #[test]
+    fn other_replies_do_not_answer_a_request() {
+        let region = |x, y, name: &str, access| MapBlock {
+            x,
+            y,
+            name: name.to_owned(),
+            access,
+            region_flags: 0,
+            water_height: 20,
+            agents: 0,
+            map_image_id: Uuid::nil(),
+            size_x: 256,
+            size_y: 256,
+        };
+        let mut map = WorldMap::default();
+        let start = Instant::now();
+        assert_eq!(run(&mut map, start, 0..1, 1.0, |_| false), at(0, &OURS));
+        // the next block, no region, and a name search that found one here
+        map.apply_blocks(vec![region(1008, 1000, "Next", SIM_ACCESS_PG)]);
+        map.apply_blocks(vec![region(1000, 1000, "", SIM_ACCESS_NONE)]);
+        map.apply_blocks(vec![
+            region(1000, 1000, "Here", SIM_ACCESS_PG),
+            region(0, 0, "here", SIM_ACCESS_NONE),
+        ]);
+        assert_eq!(run(&mut map, start, 1..12, 1.0, |_| true), at(10, &OURS));
+    }
+
+    /// A block the map asked in vain (a login favourite, before the arrival)
+    /// is still new to the far terrain, with all its retries, and the map's
+    /// own minute is left alone.
+    #[test]
+    fn a_block_the_map_asked_in_vain_is_still_new() {
         let mut map = WorldMap::default();
         map.want_regions(1000, 1000, 1000, 1000);
         assert_eq!(sent(&mut map).len(), 4);
         let asked = map.blocks[&(62, 62)];
-        map.want_around((1000, 1000), 1.0, asked + Duration::from_secs(5));
-        assert!(sent(&mut map).is_empty(), "too soon");
-        map.want_around((1000, 1000), 1.0, asked + AROUND_RETRY[0]);
-        assert_eq!(sent(&mut map), OURS);
+        assert!(run(&mut map, asked, 0..10, 1.0, |_| false).is_empty(), "the answer has its time");
+        let all = run(&mut map, asked, 10..70, 32.0, |_| false);
+        assert_eq!(all[..4], at(10, &OURS), "before the blocks around");
+        assert_eq!(all.iter().filter(|(_, r)| *r == OURS[0]).count(), 2, "and retried");
         assert_eq!(map.blocks[&(62, 62)], asked);
     }
 }
