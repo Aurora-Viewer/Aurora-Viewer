@@ -1674,7 +1674,7 @@ mod tests {
                     .show_viewport(ui, |ui, viewport| {
                         view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
                             ui.allocate_space(egui::vec2(400.0, 20.0));
-                            if row.line != 36 {
+                            if row.line != 30 {
                                 return;
                             }
                             let clicked = painted && frame == 4 && !second;

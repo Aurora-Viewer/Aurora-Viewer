@@ -28,6 +28,7 @@
 
 use crate::link_trust::Trust;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod services;
@@ -792,6 +793,8 @@ pub struct ClipInfo {
 }
 
 pub enum Content {
+    /// The permission behind the load was removed while it ran.
+    Withdrawn,
     Music(music::Info),
     Picture(Picture),
     Video(VideoInfo),
@@ -1119,6 +1122,11 @@ async fn fetch_clip(client: &reqwest::Client, found: services::FoundClip) -> Cli
 
 /// Title, channel and picture of a video.
 pub async fn fetch_video(client: &reqwest::Client, video: &Video) -> Result<VideoInfo, Failure> {
+    fetch_video_while(client, video, &AtomicBool::new(true)).await
+}
+
+/// `fetch_video`, the thumbnail only while `allowed` stands.
+async fn fetch_video_while(client: &reqwest::Client, video: &Video, allowed: &AtomicBool) -> Result<VideoInfo, Failure> {
     // a private or removed video has no oEmbed: its card still opens it
     let about = match download(client, &video.oembed(), "application/json", 64 * 1024).await {
         Ok((body, _)) => serde_json::from_slice::<serde_json::Value>(&body).ok(),
@@ -1131,7 +1139,11 @@ pub async fn fetch_video(client: &reqwest::Client, video: &Video) -> Result<Vide
             .map(|s| s.chars().take(200).collect::<String>())
             .unwrap_or_default()
     };
-    let thumbnail = fetch_picture(client, &video.thumbnail()).await.ok();
+    let thumbnail = if allowed.load(Ordering::Relaxed) {
+        fetch_picture(client, &video.thumbnail()).await.ok()
+    } else {
+        None
+    };
     if about.is_none() && thumbnail.is_none() {
         return Err(Failure::Unavailable);
     }

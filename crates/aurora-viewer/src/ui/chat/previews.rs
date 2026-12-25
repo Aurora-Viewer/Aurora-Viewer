@@ -244,6 +244,8 @@ pub struct Previews {
     pub open_settings: bool,
     cache: HashMap<String, Cached>,
     queue: VecDeque<(String, Target, bool)>,
+    /// The settings the queued loads were asked under.
+    queued_under: lp::Settings,
     in_flight: usize,
     tx: mpsc::Sender<Answer>,
     rx: mpsc::Receiver<Answer>,
@@ -284,6 +286,7 @@ impl Default for Previews {
             open_settings: false,
             cache: HashMap::new(),
             queue: VecDeque::new(),
+            queued_under: Default::default(),
             in_flight: 0,
             tx,
             rx,
@@ -480,14 +483,34 @@ impl Previews {
 
     /// Answers in, downloads out; the player of a card no longer drawn
     /// stops. Once per frame, before the lines are drawn.
-    pub fn update(&mut self, ctx: &egui::Context) {
+    /// Removing a provider's permission stops the next request of the loads
+    /// already running under it. Every frame, a conversation drawn or not.
+    pub fn refresh_grants(&mut self) {
         for (provider, allowed) in &self.music_grants {
             let stands = self.settings.load != lp::Load::Never && self.settings.music_details.contains(provider);
             allowed.store(stands, Ordering::Relaxed);
         }
+    }
+
+    pub fn update(&mut self, ctx: &egui::Context) {
+        self.refresh_grants();
+        // the settings changed with loads still waiting: the cards drawn now
+        // ask again, as far as the new settings allow
+        if self.queued_under != self.settings {
+            for (url, ..) in self.queue.drain(..) {
+                self.cache.remove(&url);
+            }
+        }
         while let Ok((url, result)) = self.rx.try_recv() {
             self.in_flight = self.in_flight.saturating_sub(1);
             let entry = match result {
+                // nothing is kept of a load whose permission went: allowed
+                // again, it starts over
+                Ok(Content::Withdrawn) => {
+                    self.cache.remove(&url);
+                    ctx.request_repaint();
+                    continue;
+                }
                 Ok(Content::Music(info)) => Entry::Music {
                     title: info.title,
                     detail: info.detail,
@@ -579,6 +602,7 @@ impl Previews {
                 used: pass,
             },
         );
+        self.queued_under.clone_from(&self.settings);
         self.queue.push_back((url.to_owned(), target.clone(), trusted_only));
     }
 
@@ -663,7 +687,14 @@ impl Previews {
                     aspect: None,
                 })),
                 Target::Page(_) => lp::fetch_page(&client, &url, trusted_only).await,
-                Target::Music(music) => music.metadata(&client, &allowed).await.map(Content::Music),
+                Target::Music(music) => {
+                    let result = music.metadata(&client, &allowed).await.map(Content::Music);
+                    if allowed.load(Ordering::Relaxed) {
+                        result
+                    } else {
+                        Ok(Content::Withdrawn)
+                    }
+                }
             };
             let _ = tx.send((url, result));
         });
@@ -2136,5 +2167,31 @@ mod tests {
         assert_eq!(window_size(640.0, bar(32.0), 16.0 / 9.0, 2000.0), Vec2::new(640.0, 392.0));
         // a frame on the sides: the picture, not the window, has the shape
         assert_eq!(window_size(482.0, Vec2::new(2.0, 30.0), 16.0 / 9.0, 900.0), Vec2::new(482.0, 300.0));
+    }
+
+    #[test]
+    fn a_queued_load_ends_with_the_settings_it_was_asked_under() {
+        let url = "https://music.apple.com/us/song/dreams/594061856";
+        let target = lp::target(url).unwrap();
+        let mut pv = Previews::default();
+        pv.settings.load = lp::Load::All;
+        pv.request(url, &target, false, 0);
+        pv.settings.load = lp::Load::Never;
+        pv.update(&egui::Context::default());
+        assert!(pv.cache.is_empty() && pv.queue.is_empty());
+        assert_eq!(pv.in_flight, 0);
+    }
+
+    #[test]
+    fn a_removed_permission_reaches_the_loads_already_running() {
+        let mut pv = Previews::default();
+        let provider = lp::MusicProvider::AppleMusic;
+        pv.settings.music_details.push(provider);
+        let allowed = pv.music_grants.entry(provider).or_default().clone();
+        pv.refresh_grants();
+        assert!(allowed.load(Ordering::Relaxed));
+        pv.settings.music_details.clear();
+        pv.refresh_grants();
+        assert!(!allowed.load(Ordering::Relaxed));
     }
 }

@@ -23423,6 +23423,7 @@ impl App {
                 // the cards under links, their videos played by the media
                 // plugins' browser
                 self.chat_ui.previews.settings.clone_from(&self.settings.link_previews);
+                self.chat_ui.previews.refresh_grants();
                 self.chat_ui.previews.demo = self.demo && crate::demo::previews_offline();
                 // the GIF picker of the fields (#932): made here in the demo's
                 // GIF scenarios, the real settings and keys otherwise

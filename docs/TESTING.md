@@ -11388,8 +11388,8 @@ Viewer's upload window.
   a released compilation and a user playlist. Both collections use SoundCloud's
   `/sets/` player. `music:youtube` shows a single YouTube Music track with the usual
   YouTube player and a YouTube Music playlist with next/previous controls.
-  with `AURORA_DEMO_CONV=aurora:im` and `AURORA_DEMO_SOUND=1`, open the demo private conversation and click
-  a music card's preview button. Spotify, YouTube Music collections and
+  With `AURORA_DEMO_CONV=aurora:im` and `AURORA_DEMO_SOUND=1`, open the demo private conversation and click
+  a music card's **Open music preview** triangle. Spotify, YouTube Music collections and
   SoundCloud request playback when their players load. The provider's Play
   control is available if a second click is needed. Check
   the album or playlist track list, the Open in browser action, and that starting

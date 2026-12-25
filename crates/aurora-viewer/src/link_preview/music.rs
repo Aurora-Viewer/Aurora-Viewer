@@ -69,18 +69,36 @@ fn digits(value: &str) -> bool {
 pub(crate) fn spotify_catalog_from_click(link: &str) -> Option<String> {
     let url = if let Some(uri) = link.strip_prefix("spotify:") {
         let (kind, item) = uri.split_once(':')?;
-        if !matches!(kind, "track" | "album" | "playlist") || !id(item, 22, 22, b"") {
+        if !matches!(kind, "track" | "album" | "playlist" | "artist" | "show" | "episode") || !id(item, 22, 22, b"") {
             return None;
         }
         Url::parse(&format!("https://open.spotify.com/{kind}/{item}")).ok()?
     } else {
         Url::parse(link).ok()?
     };
+    if let Some(page) = spotify_page(&url) {
+        return Some(page);
+    }
     let music = Music::of(&url)?;
     if music.provider != Provider::Spotify {
         return None;
     }
     music.public_page().map(String::from)
+}
+
+/// A Spotify page the player links to that is no music card of its own.
+fn spotify_page(url: &Url) -> Option<String> {
+    let plain = url.scheme() == "https" && url.username().is_empty() && url.password().is_none() && url.port().is_none();
+    if !plain || url.host_str() != Some("open.spotify.com") {
+        return None;
+    }
+    let mut path = url.path_segments()?.filter(|part| !part.is_empty() && !part.starts_with("intl-"));
+    match (path.next(), path.next(), path.next()) {
+        (Some(kind @ ("artist" | "show" | "episode")), Some(item), None) if id(item, 22, 22, b"") => {
+            Some(format!("https://open.spotify.com/{kind}/{item}"))
+        }
+        _ => None,
+    }
 }
 
 impl Music {
@@ -183,7 +201,21 @@ impl Music {
             }
             Provider::SoundCloud => {
                 // the site's own pages, and an artist's lists
-                let site = ["you", "discover", "search", "pages", "charts", "stream", "settings"];
+                let site = [
+                    "you",
+                    "discover",
+                    "search",
+                    "pages",
+                    "charts",
+                    "stream",
+                    "settings",
+                    "tags",
+                    "stations",
+                    "upload",
+                    "messages",
+                    "notifications",
+                    "people",
+                ];
                 let lists = [
                     "tracks",
                     "albums",
@@ -268,7 +300,7 @@ impl Music {
         if let Some((video, _)) = self.youtube()
             && video.id != "videoseries"
         {
-            let about = super::fetch_video(client, &video).await?;
+            let about = super::fetch_video_while(client, &video, allowed).await?;
             return Ok(Info {
                 title: about.title,
                 detail: Some(about.channel).filter(|channel| !channel.is_empty()),
@@ -550,6 +582,7 @@ fn player_answer(request: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link_preview::{Load, Place, Sender, Settings, Start, Target, decide, target};
 
     #[test]
     fn spotify_music_embed_clicks_open_only_canonical_catalog_pages() {
@@ -559,6 +592,12 @@ mod tests {
             Some(page)
         );
         assert_eq!(spotify_catalog_from_click(&format!("{page}?si=embed&go=1")).as_deref(), Some(page));
+        for kind in ["artist", "show", "episode"] {
+            let page = format!("https://open.spotify.com/{kind}/0F1G4ssr0RMdm9h0GEbt40");
+            let uri = format!("spotify:{kind}:0F1G4ssr0RMdm9h0GEbt40");
+            assert_eq!(spotify_catalog_from_click(&uri), Some(page.clone()));
+            assert_eq!(spotify_catalog_from_click(&format!("{page}?si=embed")), Some(page));
+        }
         for url in [
             "spotify:app:0F1G4ssr0RMdm9h0GEbt40",
             "spotify:track:0F1G4ssr0RMdm9h0GEbt40:extra",
@@ -568,7 +607,6 @@ mod tests {
             assert_eq!(spotify_catalog_from_click(url), None, "{url}");
         }
     }
-    use crate::link_preview::{Load, Place, Sender, Settings, Start, Target, decide, target};
 
     #[test]
     fn youtube_mixes_and_soundcloud_site_pages_are_not_music_cards() {
@@ -577,6 +615,7 @@ mod tests {
             "https://soundcloud.com/you/likes",
             "https://soundcloud.com/erasedtapes/tracks",
             "https://soundcloud.com/pages/privacy",
+            "https://soundcloud.com/tags/ambient",
             "https://soundcloud.com/discover/sets/charts-top",
         ] {
             assert_eq!(Music::of(&Url::parse(url).unwrap()), None, "{url}");
