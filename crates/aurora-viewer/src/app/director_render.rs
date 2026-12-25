@@ -105,6 +105,18 @@ pub(super) struct Films {
     /// The thread that puts the picture and its sound in one file.
     muxing: Option<Receiver<film_sound::Muxed>>,
     cards: Vec<Card>,
+    /// The titles' fonts were asked for (`Films::fonts_due`).
+    fonts_asked: bool,
+}
+
+impl Films {
+    /// Whether the titles' fonts are to be loaded now: once, when the
+    /// Director first opens. Thousands of system fonts take a second or
+    /// more to read, and a render started with the first title would wait
+    /// for them.
+    fn fonts_due(&mut self, open: bool) -> bool {
+        open && !std::mem::replace(&mut self.fonts_asked, true)
+    }
 }
 
 /// The audio encoder a live film of `options` gets its sound with: `None`
@@ -529,6 +541,17 @@ impl App {
     /// its texture freed when it goes.
     fn director_cards(&mut self, renderer: &mut Renderer) {
         let open = self.panels.director && self.in_world();
+        if self.director.films.fonts_due(open) {
+            // (a title drawn meanwhile, on its own thread, waits for this one)
+            std::thread::spawn(|| {
+                let start = Instant::now();
+                director_titles::fonts();
+                log::info!(
+                    "director: the titles' fonts are loaded ({:.0} ms)",
+                    start.elapsed().as_secs_f32() * 1000.0
+                );
+            });
+        }
         let wanted = if open { self.director.d.finish.titles.len() } else { 0 };
         let height = self.director_card_height(renderer.size()).max(2);
         let cards = &mut self.director.films.cards;
@@ -798,6 +821,8 @@ mod tests {
         assert!(!card.settled(), "the render waits for it");
         assert!((height(&card, (2560.0, 1416.0)) - tenth).abs() < 1e-5);
         assert!((height(&card, (3200.0, 1771.0)) - tenth).abs() < 1e-5);
+        // and in a picture higher than the one it was drawn for
+        assert!((height(&card, (3840.0, 2160.0)) - tenth).abs() < 1e-5);
         // drawn, its texture refused: still waited for
         card.drawing = None;
         card.unplaced = Some(((1, 1, vec![255; 4]), 1416, Instant::now()));
@@ -811,6 +836,16 @@ mod tests {
         assert_eq!(blank.placed(Place::Centre, [0.0, 0.0, 16.0, 9.0], (16.0, 9.0)), None);
         // not looked at yet, or its texels lost: drawn first
         assert!(!Card::default().settled());
+    }
+
+    #[test]
+    fn the_titles_fonts_are_loaded_once_when_the_director_opens() {
+        let mut films = Films::default();
+        assert!(!films.fonts_due(false), "never opened: nothing is read");
+        assert!(films.fonts_due(true));
+        assert!(!films.fonts_due(true), "the next frame");
+        assert!(!films.fonts_due(false), "closed");
+        assert!(!films.fonts_due(true), "opened again");
     }
 
     #[test]
