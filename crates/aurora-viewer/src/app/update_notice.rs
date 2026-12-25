@@ -19,10 +19,11 @@ impl App {
         // while the login runs and the world loads, the notice waits: a
         // window opened now would stay over the world once it shows (#4168).
         // A login only queued never starts while a required update blocks
-        // it: that update shows at once
+        // it: that update shows at once. An optional one also waits there
+        // when the user closed the window of its check
         if notice_waits(
             matches!(self.screen, Screen::Login),
-            login_going(self.login_form.busy, self.login_form.login_queued(), self.updater.required()),
+            login_going(self.login_form.busy, self.login_form.login_queued(), self.updater.required()) || self.updater.notice_held(),
             matches!(self.screen, Screen::World),
         ) {
             return;
@@ -125,11 +126,11 @@ fn mark_cards_blocked(list: &mut [crate::world::notifications::Notification]) {
 }
 
 /// A notice waits from the login's start until the world shows (#4168):
-/// `login_screen` with `login_busy` is a login under way, neither screen
-/// the world loading. A login that fails brings the screen back, and the
-/// notice then opens the window there.
-fn notice_waits(login_screen: bool, login_busy: bool, world: bool) -> bool {
-    if login_screen { login_busy } else { !world }
+/// `login_screen` with `held` is a login under way (or the check's window
+/// closed by the user), neither screen the world loading. A login that
+/// fails brings the screen back, and the notice then opens the window there.
+fn notice_waits(login_screen: bool, held: bool, world: bool) -> bool {
+    if login_screen { held } else { !world }
 }
 
 /// A login runs, or one asked for is about to and nothing stops it.

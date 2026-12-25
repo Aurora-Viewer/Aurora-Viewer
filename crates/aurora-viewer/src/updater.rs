@@ -360,6 +360,13 @@ impl Updater {
         }
     }
 
+    /// The user closed the window of the check that found the update: on
+    /// the login screen, where a notice opens that window, it waits for the
+    /// world, unless the update is required.
+    pub fn notice_held(&self) -> bool {
+        self.closed && !self.release.as_ref().is_some_and(|r| r.required)
+    }
+
     /// The new version a periodic check found, once.
     pub fn take_notice(&mut self) -> Option<Notice> {
         self.notice.take()
@@ -1149,12 +1156,13 @@ mod tests {
             updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
             assert_eq!(updater.open, required);
             assert!(matches!(updater.state, State::Offer) && !updater.policy_pending);
+            assert_eq!(updater.notice_held(), !required, "the notice does not open the window either");
             assert_eq!(updater.take_notice().is_some(), !required, "told once in world");
             // asked again, the window shows the answer
             updater.check(rt.handle(), true);
             checked(&updater, Ok(Some(release("v0.3.0", false))));
             updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
-            assert!(updater.open);
+            assert!(updater.open && !updater.notice_held());
         }
     }
 
