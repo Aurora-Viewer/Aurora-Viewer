@@ -819,9 +819,13 @@ impl LiveData {
             events.extend(laid);
         }
         // the queue runs one packet after another: a span of a
-        // backlogged packet starts when the previous span ends
+        // backlogged packet starts when the previous span ends. The
+        // readbacks kept in arrival order are laid by packet, so a
+        // late earlier readback is not pushed past a later packet.
+        let mut gpu_samples: Vec<&GpuSample> = self.gpus.iter().collect();
+        gpu_samples.sort_by_key(|s| (s.generation, s.index));
         let mut gpu_end = 0u64;
-        for sample in &self.gpus {
+        for sample in gpu_samples {
             let base = submit_at[&(sample.generation, sample.index)];
             for &(el, start_ms, dur_ms) in &sample.spans {
                 let dur = us(dur_ms);
@@ -3863,6 +3867,57 @@ mod tests {
             json.contains("\"cat\":\"gpu\",\"ph\":\"X\",\"ts\":20000,\"dur\":1000,\"pid\":1,\"tid\":3,\"args\":{\"frame\":42}"),
             "packet 42 follows it: {json}"
         );
+    }
+
+    #[test]
+    fn live_gpu_spans_follow_packet_order_when_readbacks_arrive_late() {
+        // the live viewer lays the same packets by submission order as
+        // the exporter, even when the later packet's readback lands first
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let acquire = RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[acquire] = 1.0;
+        for (index, submit_ms) in [(41u64, 10u64), (42u64, 20u64)] {
+            rec.record_render(&RenderStats {
+                frame_index: index,
+                render_started: Some(t0),
+                submit_instant: Some(t0 + Duration::from_millis(submit_ms)),
+                cpu_phases: phases,
+                ..Default::default()
+            });
+        }
+        let mut spans = GpuSpans::default();
+        spans.spans[0] = aurora_render::GpuSpan {
+            element: 0,
+            start_ms: 0.0,
+            dur_ms: 1.0,
+        };
+        spans.total_ms = 1.0;
+        spans.len = 1;
+        let mut readback = |index: u64, at_ms: u64| {
+            rec.record_gpu(
+                &RenderStats {
+                    gpu_frame_index: Some(index),
+                    gpu_spans: Some(spans),
+                    ..Default::default()
+                },
+                t0 + Duration::from_millis(at_ms),
+            );
+        };
+        readback(42, 90);
+        readback(41, 95);
+        let laid = rec.live_trace(60_000_000);
+        let name = GpuElement::ALL[0].key();
+        let gpu: Vec<(u64, u64)> = laid
+            .events
+            .iter()
+            .filter(|e| e.lane == 3 && e.name == name)
+            .map(|e| (e.frame, e.start_us))
+            .collect();
+        assert_eq!(gpu, vec![(41, 10_000), (42, 20_000)], "packets lay in submission order");
     }
 
     #[test]
