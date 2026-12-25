@@ -1489,6 +1489,7 @@ keybinds-inventory-refused = { $keys } is reserved for the inventory list. Choos
 inventory-path-edit = Type a path
 inventory-path-subfolders = Subfolders
 inventory-copy-path = Copy path
+inventory-copy-path-ambiguous = No typed path opens only this folder: a folder named like the whole path takes it. Rename one of them to copy the path.
 inventory-show-in-folder = Show in folder
 inventory-pin = Pin to Quick access
 inventory-unpin = Unpin from Quick access

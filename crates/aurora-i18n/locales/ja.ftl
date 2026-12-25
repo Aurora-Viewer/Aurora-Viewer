@@ -1447,6 +1447,7 @@ keybinds-inventory-refused = { $keys } はインベントリのリスト固有�
 inventory-path-edit = パスを入力
 inventory-path-subfolders = サブフォルダ
 inventory-copy-path = パスをコピー
+inventory-copy-path-ambiguous = このフォルダだけを開くパスがありません。パス全体と同じ名前のフォルダがあります。どちらかの名前を変えるとパスをコピーできます。
 inventory-show-in-folder = フォルダで表示
 inventory-pin = クイックアクセスにピン留め
 inventory-unpin = クイックアクセスからピン留めを外す

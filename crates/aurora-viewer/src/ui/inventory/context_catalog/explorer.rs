@@ -84,12 +84,14 @@ pub(super) fn build(
 ) {
     let single = st.selected_ids(id).len() == 1;
     if all || !background {
+        // greyed out when no typed path opens the folder alone
+        let copyable = single && copy_path_folder(inv, id).is_some_and(|folder| copied_path(inv, st, folder).is_some());
         c.add(
             "copy-path",
             TEXT,
             "copy-filled",
             aurora_i18n::tr!("inventory-copy-path"),
-            single,
+            copyable,
             Command::Explorer(ExplorerCommand::CopyPath(id)),
         );
         // from a search, a filter or a shortcut such as Recent: its folder
@@ -302,6 +304,22 @@ pub(super) fn build(
     }
 }
 
+/// The folder whose path Copy Path writes: the entry itself, or an item's
+/// folder (the item's name is added after it).
+fn copy_path_folder(inv: &Inventory, id: Uuid) -> Option<Uuid> {
+    if inv.folders.contains_key(&id) {
+        Some(id)
+    } else {
+        rules::parent(inv, id)
+    }
+}
+
+/// Copy Path's text for `folder` from this window, when Enter opens it.
+fn copied_path(inv: &Inventory, st: &InventoryUi, folder: Uuid) -> Option<String> {
+    let base = if st.scope.is_nil() { inv.root } else { st.scope };
+    super::super::aurora::copied_path(inv, base, folder)
+}
+
 pub(super) fn execute(
     command: ExplorerCommand,
     ui: &egui::Ui,
@@ -319,14 +337,7 @@ pub(super) fn execute(
         ExplorerCommand::SelectAll => super::super::select_keys::select_all(st),
         ExplorerCommand::Invert => super::super::select_keys::invert(st),
         ExplorerCommand::CopyPath(id) => {
-            let base = if st.scope.is_nil() { inv.root } else { st.scope };
-            let folder = if inv.folders.contains_key(&id) {
-                Some(id)
-            } else {
-                rules::parent(inv, id)
-            };
-            if let Some(folder) = folder {
-                let mut path = super::super::aurora::path_text(inv, base, folder);
+            if let Some(mut path) = copy_path_folder(inv, id).and_then(|folder| copied_path(inv, st, folder)) {
                 if !inv.folders.contains_key(&id) {
                     path.push(super::super::aurora::PATH_SEPARATOR);
                     path.push_str(&rules::name(inv, id));

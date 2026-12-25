@@ -1495,6 +1495,7 @@ keybinds-inventory-refused = { $keys } reste une touche propre à la liste de l�
 inventory-path-edit = Saisir un chemin
 inventory-path-subfolders = Sous-dossiers
 inventory-copy-path = Copier le chemin
+inventory-copy-path-ambiguous = Aucun chemin saisi n’ouvre ce seul dossier : un dossier nommé comme le chemin entier le prend. Renommez l’un des deux pour copier le chemin.
 inventory-show-in-folder = Afficher dans le dossier
 inventory-pin = Épingler à l’accès rapide
 inventory-unpin = Désépingler de l’accès rapide

@@ -38,7 +38,7 @@ mod smart_bar;
 pub(super) mod tabs;
 mod toolbar;
 
-pub(super) use breadcrumb::{PathEdit, SEPARATOR as PATH_SEPARATOR, path_text};
+pub(super) use breadcrumb::{PathEdit, SEPARATOR as PATH_SEPARATOR, copied_path, path_text};
 pub(super) use columns::ColumnFit;
 pub(super) use history::{History, Place};
 pub(super) use marquee::Marquee;

@@ -208,6 +208,18 @@ fn path_text_with(inv: &Inventory, base: Uuid, folder: Uuid, display_name: impl 
     text
 }
 
+/// Copy Path's text, only when Enter opens `folder` with it: with no
+/// spelling that leads back here (literal folders named like the whole
+/// path), nothing is copied rather than a path to another folder.
+pub(crate) fn copied_path(inv: &Inventory, base: Uuid, folder: Uuid) -> Option<String> {
+    copied_path_with(inv, base, folder, folder_name)
+}
+
+fn copied_path_with(inv: &Inventory, base: Uuid, folder: Uuid, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<String> {
+    let text = path_text_with(inv, base, folder, &display_name);
+    (opens(inv, base, &text, &display_name) == Some(folder)).then_some(text)
+}
+
 /// The folder Enter opens at once for a typed `text`: none when the text
 /// leads nowhere or to folders of the same name (Enter then lists them).
 fn opens(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<Uuid> {
@@ -489,6 +501,36 @@ pub(crate) struct Completion {
     /// same label (a resident folder may be named `Habits (Clothing)`),
     /// else empty.
     pub detail: String,
+}
+
+/// The longest completion detail shown whole, in characters.
+const MAX_DETAIL_CHARS: usize = 40;
+
+/// A completion row's detail bounded to [`MAX_DETAIL_CHARS`]: the last
+/// levels of a long path after `…/`, so the row keeps room for its label
+/// and the levels that tell two parents apart stay.
+fn short_detail(detail: &str) -> String {
+    if detail.chars().count() <= MAX_DETAIL_CHARS {
+        return detail.to_owned();
+    }
+    let room = MAX_DETAIL_CHARS - 2;
+    let mut kept: Vec<&str> = Vec::new();
+    let mut used = 0;
+    for level in detail.rsplit(SEPARATOR) {
+        let len = level.chars().count() + usize::from(!kept.is_empty());
+        if used + len > room {
+            break;
+        }
+        used += len;
+        kept.push(level);
+    }
+    if kept.is_empty() {
+        // one level longer than the room: its end
+        let skip = detail.chars().count() - (MAX_DETAIL_CHARS - 1);
+        return format!("…{}", detail.chars().skip(skip).collect::<String>());
+    }
+    kept.reverse();
+    format!("…{SEPARATOR}{}", kept.join(&SEPARATOR.to_string()))
 }
 
 /// The folders a typed path could go on with: the subfolders of its
@@ -793,9 +835,19 @@ fn chevron(ui: &mut egui::Ui, p: &Palette, folder: Uuid) -> egui::Response {
 /// A folder of the path: copy its path, type a path, open it in a window.
 fn segment_menu(link: &egui::Response, p: &Palette, inv: &Inventory, st: &mut InventoryUi, folder: Uuid) {
     let mut chosen = 0;
+    let mut copy = None;
+    let base = super::base(inv, st);
     menu::context_menu(link, p, |ui| {
-        if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("inventory-copy-path")) {
+        // greyed out when no typed path opens this folder alone
+        let copied = copied_path(inv, base, folder);
+        let tip = if copied.is_some() {
+            ""
+        } else {
+            aurora_i18n::tr!("inventory-copy-path-ambiguous")
+        };
+        if menu::item_tip(ui, p, "copy-filled", aurora_i18n::tr!("inventory-copy-path"), copied.is_some(), tip) {
             chosen = 1;
+            copy = copied;
         }
         let keys = shortcuts::label(ui.ctx(), Command::EditPath).unwrap_or_default();
         if menu::item_keys(ui, p, "pencil-filled", aurora_i18n::tr!("inventory-path-edit"), &keys) {
@@ -811,7 +863,11 @@ fn segment_menu(link: &egui::Response, p: &Palette, inv: &Inventory, st: &mut In
         }
     });
     match chosen {
-        1 => link.ctx.copy_text(path_text(inv, super::base(inv, st), folder)),
+        1 => {
+            if let Some(text) = copy {
+                link.ctx.copy_text(text);
+            }
+        }
         2 => edit(inv, st),
         3 => st.open_folder_window(folder),
         _ => {}
@@ -915,7 +971,17 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
                         // folder now in that place
                         let picked = edit.pick == Some(option.id);
                         let row = ui.push_id(option.id, |ui| {
-                            menu::suggestion_row(ui, p, "folder-filled", &option.label, &option.detail, picked).clicked()
+                            // a long parent path keeps its end and leaves
+                            // the folder's name room; the whole path shows
+                            // on hover
+                            let detail = short_detail(&option.detail);
+                            let resp = menu::suggestion_row(ui, p, "folder-filled", &option.label, &detail, picked);
+                            let resp = if detail != option.detail {
+                                resp.on_hover_text(option.detail.as_str())
+                            } else {
+                                resp
+                            };
+                            resp.clicked()
                         });
                         if row.inner {
                             chosen = Some(option.id);
@@ -1570,6 +1636,47 @@ mod tests {
         for id in [Uuid::from_u128(3), Uuid::from_u128(4), second, third] {
             assert!(ids.contains(&id), "{id} in {ids:?}");
         }
+    }
+
+    #[test]
+    fn copy_path_copies_nothing_when_no_spelling_opens_the_folder() {
+        let (mut inv, root) = tree();
+        let clothing = Uuid::from_u128(2);
+        let shirts = Uuid::from_u128(3);
+        inv.folders.get_mut(&clothing).unwrap().info.type_default = 5;
+        assert_eq!(
+            copied_path_with(&inv, root, shirts, french_name).as_deref(),
+            Some("~/Clothing/Shirts")
+        );
+        // one literal folder: the shown spelling still leads back
+        folder(&mut inv, 20, 1, "Clothing/Shirts");
+        assert_eq!(
+            copied_path_with(&inv, root, shirts, french_name).as_deref(),
+            Some("~/Habits/Shirts")
+        );
+        // and with none in English
+        assert_eq!(copied_path_with(&inv, root, shirts, english_name), None);
+        // both spellings taken by literal folders: nothing to copy
+        folder(&mut inv, 21, 1, "Habits/Shirts");
+        assert_eq!(copied_path_with(&inv, root, shirts, french_name), None);
+        // the literal folders themselves still copy
+        for literal in [Uuid::from_u128(20), Uuid::from_u128(21)] {
+            let text = copied_path_with(&inv, root, literal, french_name).expect("a literal folder's path");
+            assert_eq!(resolve_with(&inv, root, &text, french_name), Some(literal));
+        }
+    }
+
+    #[test]
+    fn a_long_completion_detail_keeps_its_last_levels() {
+        assert_eq!(short_detail("Clothing/Habits"), "Clothing/Habits");
+        let long = "~/Archive 2019/Winter collection/Second shop/Boots and shoes/Archive";
+        let short = short_detail(long);
+        assert!(short.chars().count() <= MAX_DETAIL_CHARS, "{short}");
+        assert!(short.starts_with("…/") && short.ends_with("/Boots and shoes/Archive"), "{short}");
+        let one = "x".repeat(60);
+        let short = short_detail(&one);
+        assert_eq!(short.chars().count(), MAX_DETAIL_CHARS);
+        assert!(short.starts_with('…'));
     }
 
     #[test]
