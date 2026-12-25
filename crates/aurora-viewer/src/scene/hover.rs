@@ -922,9 +922,16 @@ impl super::Scene {
         let t_index = profile.then(Instant::now);
         // The left-click action point, each step over its own candidates.
         let ignored = self.ignored_before(world, ray, depth, far, now, Some(&candidates.ignore));
-        let point = if ignored {
+        // Opaque occlusion: GPU depth, or what Ignore settled on. Transparent
+        // and Blend may move `point` nearer without loosening this bound.
+        let opaque = if ignored {
             self.pick.candidates(&probe, &mut candidates.all);
             self.point_behind_ignored_mode(world, ray, far, now, Some(&candidates.all), super::picking::FacePick::Left, depth)
+        } else {
+            depth
+        };
+        let point = if ignored {
+            opaque
         } else {
             self.transparent_action_point_mode(
                 world,
@@ -940,7 +947,15 @@ impl super::Scene {
         let point = blend.map(|(t, _)| ray.0 + ray.1 * t).or(point);
         let t_point = profile.then(Instant::now);
         let object = point.and_then(|point| self.interaction_at_ray_among(world, point, ray, true, Some(&candidates.point)));
-        let answer = self.hover_through_clear(world, ray, far, (point, object), Some(&candidates.priority), depth.is_some());
+        let answer = self.hover_through_clear(
+            world,
+            ray,
+            far,
+            (point, object),
+            Some(&candidates.priority),
+            depth.is_some(),
+            opaque,
+        );
         if let (Some(t_index), Some(t_point)) = (t_index, t_point) {
             let done = Instant::now();
             let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
@@ -990,15 +1005,24 @@ impl super::Scene {
         // The check compares against the accelerated face search with the
         // linear reference forced on, so hierarchies never hide a mismatch.
         let _linear = self.linear_reference();
+        // Same opaque bound `action_point_among` / `left_action_surfaces` use:
+        // GPU depth, or the surface behind an Ignore prim.
+        let opaque = if self.ignored_before(world, ray, depth, far, Instant::now(), None) {
+            self.point_behind_ignored_mode(world, ray, far, Instant::now(), None, super::picking::FacePick::Left, depth)
+        } else {
+            depth
+        };
         let point = self.action_point_among(world, ray, depth, far, None, depth.is_some());
         let object = point.and_then(|point| self.interaction_at_ray_among(world, point, ray, true, None));
-        self.hover_through_clear(world, ray, far, (point, object), None, depth.is_some())
+        self.hover_through_clear(world, ray, far, (point, object), None, depth.is_some(), opaque)
     }
 
     /// Apply the click's transparent/visible priority on each uncached
     /// search. A delayed depth sample can still lie on an opaque passive
     /// object behind a newly hovered clicker; that old object's material
     /// cannot decide whether the comparison is needed.
+    /// `opaque` is the opaque occlusion bound (GPU depth or Ignore /
+    /// rigged pass-through); see `visible_action_point`.
     fn hover_through_clear(
         &self,
         world: &crate::world::World,
@@ -1007,6 +1031,7 @@ impl super::Scene {
         answer: HoverHit,
         candidates: Option<&[usize]>,
         depth_known: bool,
+        opaque: Option<Vec3>,
     ) -> HoverHit {
         let (point, Some(idx)) = answer else { return answer };
         // These already win the transparent pick, so no second geometry
@@ -1014,7 +1039,7 @@ impl super::Scene {
         if self.gpu.get(idx).is_some_and(|g| g.owner_avatar.is_some()) || self.touch_wins_alpha(world, idx) {
             return answer;
         }
-        match self.visible_action_point(world, ray, point, far, candidates, depth_known) {
+        match self.visible_action_point(world, ray, point, far, candidates, depth_known, opaque) {
             Some(p) => (Some(p), self.left_interaction_among(world, p, ray, candidates).or(Some(idx))),
             None => answer,
         }
