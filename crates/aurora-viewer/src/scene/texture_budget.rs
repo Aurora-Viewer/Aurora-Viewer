@@ -37,7 +37,8 @@
 //!   behind leaves room to the one in front (#1808; on the grid, 6.6 and
 //!   5.9 GB on a 12 GB card overfilled it, GPU frames of 1 s). On purpose,
 //!   a window behind gives them back at once while the memory is short,
-//!   without waiting its minute.
+//!   without waiting its minute, and keeps them while the Director films
+//!   its view ([`Background::filmed`]).
 //!
 //! What differs, on purpose:
 //! - the budget is read from the driver as it is now and the use is what
@@ -434,6 +435,21 @@ impl Background {
         self.crowded |= crowded;
         self.away |= crowded || now.duration_since(since) >= after;
         self.away
+    }
+
+    /// The window's state for [`Background::update`] (`in_front`,
+    /// `minimized`): while the Director films the view it counts as in
+    /// front, or a film whose viewer waits behind another window would lose
+    /// its textures a minute in. Not past the driver's budget, nor once the
+    /// textures went for it: the card is then as short as without a film.
+    /// Asked anew each time: the minute behind begins when the film ends.
+    /// Not in the Legacy Viewer, which makes no film.
+    pub fn filmed(&self, in_front: bool, minimized: bool, filming: bool, crowded: bool) -> (bool, bool) {
+        if filming && !crowded && !self.crowded {
+            (true, false)
+        } else {
+            (in_front, minimized)
+        }
     }
 
     /// The window is behind and was past the driver's budget there: it
@@ -1055,6 +1071,53 @@ mod tests {
         // behind with room for all: the memory calls for nothing
         p.hold_max(t0 + s(51));
         assert_eq!((p.step(), p.called_for()), (MAX_PRESSURE, 0));
+    }
+
+    /// `Textures::press` one pass: the state as filmed, then the update.
+    fn pass(b: &mut Background, now: Instant, window: (bool, bool), filming: bool, crowded: bool) -> bool {
+        let (in_front, minimized) = b.filmed(window.0, window.1, filming, crowded);
+        b.update(now, in_front, minimized, crowded)
+    }
+
+    #[test]
+    fn a_window_filmed_behind_keeps_its_textures_until_the_film_ends() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let (behind, minimized) = ((false, false), (false, true));
+        let mut b = Background::default();
+        for at in 0..300 {
+            assert!(!pass(&mut b, t0 + s(at), behind, true, false), "behind at {at} s");
+            assert!(!pass(&mut b, t0 + s(at), minimized, true, false), "minimised at {at} s");
+        }
+        // the film over (finished, stopped or failed): the usual minute from
+        // there, the usual second when minimised
+        assert!(!pass(&mut b, t0 + s(300), behind, false, false));
+        assert!(!pass(&mut b, t0 + s(359), behind, false, false));
+        assert!(pass(&mut b, t0 + s(360), behind, false, false));
+        let mut m = Background::default();
+        assert!(!pass(&mut m, t0, minimized, true, false));
+        assert!(!pass(&mut m, t0 + s(1), minimized, false, false));
+        assert!(pass(&mut m, t0 + s(2), minimized, false, false));
+        // a film begun with the textures gone has them back
+        assert!(!pass(&mut b, t0 + s(361), behind, true, false));
+    }
+
+    #[test]
+    fn a_window_filmed_behind_past_the_budget_gives_way_as_without_a_film() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let behind = (false, false);
+        let mut b = Background::default();
+        assert!(!pass(&mut b, t0, behind, true, false));
+        assert!(pass(&mut b, t0 + s(1), behind, true, true));
+        assert!(b.paused());
+        // their going brings the viewer under the budget: not back at once,
+        // or they would come and go for the whole film
+        assert!(pass(&mut b, t0 + s(2), behind, true, false));
+        assert!(b.paused());
+        // in front, as ever
+        assert!(!pass(&mut b, t0 + s(3), (true, false), true, true));
+        assert!(!b.paused());
     }
 
     #[test]
