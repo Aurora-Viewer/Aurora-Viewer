@@ -180,7 +180,8 @@ fn tile(ui: &mut egui::Ui, p: &Palette, v: &View, world: &World, pics: &Pictures
 }
 
 /// The region at a glance, over the pages; `slim` (a compact window's
-/// settings) keeps only its name, rating, type and estate.
+/// settings, the classic window) keeps only its name, rating, type and
+/// estate.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn header(
     ui: &mut egui::Ui,
@@ -892,7 +893,26 @@ fn health_card(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, v: &View, world
     });
     ui.add_space(6.0);
     card_title(ui, p, "info-circle-filled", aurora_i18n::tr!("ui-land-overview-info"), None);
-    let details = world.estate.region.clone();
+    region_facts(ui, p, v, world);
+    kv(ui, p, aurora_i18n::tr!("ui-land-mod-experiences"), |ui| {
+        let text = match &world.estate.experiences {
+            None => loading.to_owned(),
+            Some(None) => "—".to_owned(),
+            Some(Some(x)) => aurora_i18n::tr!(
+                "region-experiences-value",
+                trusted = x.trusted.len() as i64,
+                allowed = x.allowed.len() as i64
+            ),
+        };
+        value(ui, p, text);
+    });
+}
+
+/// What the region is (LLPanelRegionGeneralInfo's facts): its type, its
+/// estate ID, its grid position and its server version. The overview's
+/// information card and the classic window's Region tab show the same lines.
+pub(super) fn region_facts(ui: &mut egui::Ui, p: &Palette, v: &View, world: &World) {
+    let details = world.estate.region.as_ref();
     kv(ui, p, aurora_i18n::tr!("region-type"), |ui| {
         let product = if v.product.is_empty() {
             aurora_i18n::tr!("region-type-unknown").to_owned()
@@ -905,9 +925,10 @@ fn health_card(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, v: &View, world
         value(
             ui,
             p,
-            details
-                .as_ref()
-                .map_or(loading.to_owned(), |d| aurora_i18n::integer(i64::from(d.estate_id))),
+            details.map_or_else(
+                || aurora_i18n::tr!("common-loading").to_owned(),
+                |d| aurora_i18n::integer(i64::from(d.estate_id)),
+            ),
         );
     });
     kv(ui, p, aurora_i18n::tr!("region-grid-position"), |ui| {
@@ -918,17 +939,29 @@ fn health_card(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, v: &View, world
         let version = world.estate.versions.get(&v.handle).cloned().unwrap_or_else(|| "—".to_owned());
         ui.add(egui::Label::new(RichText::new(version).monospace().size(11.0).color(p.muted)).truncate());
     });
-    kv(ui, p, aurora_i18n::tr!("ui-land-mod-experiences"), |ui| {
-        let text = match &world.estate.experiences {
-            None => loading.to_owned(),
-            Some(None) => "—".to_owned(),
-            Some(Some(x)) => aurora_i18n::tr!(
-                "region-experiences-value",
-                trusted = x.trusted.len() as i64,
-                allowed = x.allowed.len() as i64
-            ),
-        };
-        value(ui, p, text);
+}
+
+/// The estate's owner (LLPanelEstateInfo's `estate_owner`): a click opens
+/// their profile, as the classic window's Estate tab shows it.
+pub(super) fn owner_fact(ui: &mut egui::Ui, p: &Palette, v: &View, world: &mut World) {
+    kv(ui, p, role_name(Role::Owner), |ui| {
+        if v.owner.is_nil() {
+            value(ui, p, aurora_i18n::tr!("common-loading"));
+            return;
+        }
+        // Roster: Firestorm's agent link has no @shownames test (setOwnerName)
+        let name = sheet::names(world, &v.owner).0;
+        let r = ui
+            .add(
+                egui::Label::new(RichText::new(name).size(12.5).color(p.ink))
+                    .truncate()
+                    .sense(Sense::click()),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(aurora_i18n::tr!("common-view-profile"));
+        if r.clicked() {
+            crate::ui::profile::request_open_in(ui.ctx(), crate::world::names::NameScope::Roster, v.owner);
+        }
     });
 }
 

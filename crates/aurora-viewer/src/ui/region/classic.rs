@@ -3,6 +3,10 @@
 //   newview/llfloaterregioninfo.cpp, newview/llfloaterregioninfo.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/panel_region_general.xml,
+//   newview/skins/default/xui/en/panel_region_estate.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -164,9 +168,13 @@ fn panel(
     images: &HashMap<Uuid, egui::TextureHandle>,
 ) {
     match s.classic_tab {
-        // LLPanelRegionGeneralInfo: the rules, the telehub; its teleports
+        // LLPanelRegionGeneralInfo: the region's facts over its rules, as
+        // panel_region_general.xml has them, the telehub; its teleports
         // home and message are with the other interventions on Debug
-        Tab::Region => manage::rules(ui, p, s, v, world),
+        Tab::Region => {
+            facts(ui, |ui| overview::region_facts(ui, p, v, world));
+            manage::rules(ui, p, s, v, world);
+        }
         Tab::OpenSettings => opensim::section(ui, p, s, v, world),
         // LLPanelRegionDebugInfo: the switches, Top lists, return, restart
         Tab::Debug => {
@@ -175,7 +183,12 @@ fn panel(
             interventions::section(ui, p, s, v, world);
         }
         Tab::Terrain => manage::terrain(ui, p, s, v, world, images),
-        Tab::Estate => manage::access(ui, p, s, v, world),
+        // LLPanelEstateInfo: the owner over the access (panel_region_estate.xml;
+        // the header has the estate's name)
+        Tab::Estate => {
+            facts(ui, |ui| overview::owner_fact(ui, p, v, world));
+            manage::access(ui, p, s, v, world);
+        }
         Tab::Covenant => estate_wide::covenant(ui, p, s, v, world),
         Tab::Experiences => estate_wide::experiences(ui, p, s, v, world),
         Tab::Access => people::show(ui, p, s, v, world, avatars, images, true),
@@ -183,9 +196,132 @@ fn panel(
     }
 }
 
+/// Lines of facts at the top of a tab, as close as a card's.
+fn facts(ui: &mut egui::Ui, lines: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.spacing_mut().interact_size.y = 16.0;
+        lines(ui);
+    });
+    ui.add_space(12.0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::estate::Role;
+    use aurora_net::estate::{EstateEvent, RegionDetails};
+    use std::sync::Arc;
+
+    const OWNER: Uuid = Uuid::from_u128(0x0E);
+    const VERSION: &str = "Second Life Server 2026.10.02.4893";
+
+    fn world() -> World {
+        World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()))
+    }
+
+    fn view(owner: Uuid) -> View {
+        View {
+            handle: aurora_net::origin_to_handle(1012 * 256, 998 * 256),
+            role: Role::Resident,
+            shown: Role::Resident,
+            name: "Region".into(),
+            sim_access: 13,
+            flags: 0,
+            owner,
+            product: String::new(),
+            same_region: true,
+        }
+    }
+
+    /// The texts of a frame of the classic window on `tab`.
+    fn texts(tab: Tab, v: &View, world: &mut World) -> Vec<String> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let (ctx, p) = (egui::Context::default(), crate::theme::Theme::default().palette());
+        crate::theme::Theme::default().apply(&ctx, 0.0);
+        let mut s = RegionUi {
+            classic_tab: tab,
+            ..Default::default()
+        };
+        let none = HashMap::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+            ..Default::default()
+        };
+        let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+            let pics = overview::Pictures { avatars: &none, map: None };
+            body(ui, &p, &mut s, v, world, &pics, &none, &none);
+        }));
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn after<'a>(texts: &'a [String], key: &str) -> Option<&'a str> {
+        let at = texts.iter().position(|t| t == key)?;
+        texts.get(at + 1).map(String::as_str)
+    }
+
+    #[test]
+    fn the_region_tab_has_the_position_the_version_and_the_estate_id() {
+        let (mut world, v) = (world(), view(OWNER));
+        world.estate.open(v.handle);
+        // nothing answered yet: the position alone is known
+        let t = texts(Tab::Region, &v, &mut world);
+        assert_eq!(after(&t, aurora_i18n::tr!("region-grid-position")), Some("(1012, 998)"));
+        assert_eq!(after(&t, aurora_i18n::tr!("region-server")), Some("—"));
+        assert_eq!(
+            after(&t, aurora_i18n::tr!("region-estate-id")),
+            Some(aurora_i18n::tr!("common-loading"))
+        );
+        // another region's version is not this one's
+        world.estate.apply(EstateEvent::SimVersion {
+            handle: aurora_net::origin_to_handle(1013 * 256, 998 * 256),
+            version: "Elsewhere 1".into(),
+        });
+        let t = texts(Tab::Region, &v, &mut world);
+        assert_eq!(after(&t, aurora_i18n::tr!("region-server")), Some("—"));
+        world.estate.apply(EstateEvent::SimVersion {
+            handle: v.handle,
+            version: VERSION.into(),
+        });
+        world.estate.apply(EstateEvent::RegionInfo {
+            handle: v.handle,
+            info: Arc::new(RegionDetails {
+                estate_id: 42,
+                ..Default::default()
+            }),
+        });
+        let t = texts(Tab::Region, &v, &mut world);
+        assert_eq!(after(&t, aurora_i18n::tr!("region-server")), Some(VERSION));
+        assert_eq!(after(&t, aurora_i18n::tr!("region-estate-id")), Some("42"));
+    }
+
+    #[test]
+    fn the_estate_tab_has_the_owner() {
+        let mut world = world();
+        world.social.names.insert(OWNER, "Estate Holder".into());
+        let key = role_key();
+        let t = texts(Tab::Estate, &view(OWNER), &mut world);
+        assert_eq!(after(&t, key), Some("Estate Holder"));
+        // not known yet: loading, never a wrong name
+        let t = texts(Tab::Estate, &view(Uuid::nil()), &mut world);
+        assert_eq!(after(&t, key), Some(aurora_i18n::tr!("common-loading")));
+        // the other tabs stay as they were
+        assert_eq!(after(&texts(Tab::Terrain, &view(OWNER), &mut world), key), None);
+    }
+
+    fn role_key() -> &'static str {
+        super::super::role_name(Role::Owner)
+    }
 
     #[test]
     fn the_demo_sections_open_their_tab() {
