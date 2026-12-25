@@ -2825,6 +2825,7 @@ demo-aurora-viewer-rust-metal = { "Aurora Viewer\u000ARust · Metal" }
 ui-login-aurora-viewer-v = Aurora Viewer v{ $value0 }
 cli-aurora-viewer = { "Aurora Viewer " }{ $version }
 cli-aurora-viewer-2 = { "Aurora Viewer " }{ $version }{ " - " }{ $t }
+window-title-account-separator = { " - " }
 common-aurora-viewer = { "Aurora Viewer " }{ $value0 }
 app-aurora-viewer-unable-to-initialize-vulkan = { "Aurora Viewer: Vulkan을 초기화할 수 없습니다. " }{ $e }
 splash-starting = 시작 중...
@@ -3388,6 +3389,7 @@ common-loading-region = 지역 로드 중...
 app-loading-scene = 장면 로드 중...
 ui-inventory-dialogs-loading-image = 이미지 로드 중...
 ui-inventory-dialogs-loading-all-folders-before-replacing = 대치하기 전에 모든 폴더를 불러오는 중...
+ui-inventory-dialogs-loading-all-folders-before-deleting = 삭제하기 전에 모든 폴더를 불러오는 중...
 ui-object-actions-loading-object-information = 개체 정보 로드 중...
 ui-object-actions-loading-suggested-amounts = 제안된 금액 로드 중...
 ui-inventory-dialogs-loading-animation-statistics = 애니메이션 통계 로드 중...
@@ -5611,7 +5613,8 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = 개체 �
 ui-profile-this-user-has-no-picks = 즐겨찾는 장소 없음
 ui-profile-this-user-has-no-classified-listings = 등록한 안내 광고 없음
 ui-inventory-controls-library = 라이브러리
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = 카메라가 시야 거리를 넘어가고, 지하로 내려가고, 개체에 더 가까이 이동할 수 있습니다.
+ui-options-camera-the-camera-can-go-below-ground-and-closer-to = 카메라가 지하로 내려가고, 개체에 더 가까이 이동하고, 더 멀리 축소할 수 있습니다.
+
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = 지역 내에서 텔레포트를 한 후, 카메라는 아바타 뒤로 돌아갑니다. 끄면 카메라는 그 자리에 머뭅니다.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = 카메라가 지연으로 아바타를 따라갑니다. 더 높은 값은 더 부드럽고 느리게 이동합니다(기본값 1, 0 = 없음)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = 카메라가 초점을 맞춘 개체가 움직이면 따라서 이동합니다.
@@ -6334,6 +6337,9 @@ world-mutes-empty-name = 이름이 비어 있습니다.
 ui-options-probe-count = 프로브 수
 ui-options-probe-range = 프로브 범위
 ui-options-probe-range-help = 시야 거리 이내에서 주변 장면에 반사 프로브를 배치하는 범위입니다(더 멀어도 비디오 메모리 비용은 늘지 않습니다).
+ui-options-probe-refresh = 프로브 갱신 속도
+ui-options-probe-refresh-help = 모든 프로브가 한 번 캡처된 뒤 1초에 다시 캡처하는 프로브 면의 수입니다. 낮추면 그래픽 처리 시간이 줄고, 장면의 변화가 반사에 더 느리게 반영됩니다. 새 프로브는 속도와 관계없이 바로 캡처됩니다.
+ui-options-probe-refresh-suffix = { " /s" }
 ui-options-maximum-pages-videos-loaded-at-once-plugininstancestotal = 동시에 로드되는 최대 페이지 / 동영상 수 (PluginInstancesTotal)
 ui-options-maximum-particles-0-disabled = 최대 입자 수 (0 = 비활성화)
 ui-options-names = 이름
@@ -7188,6 +7194,15 @@ ui-inventory-dialogs-replace-links-drop = 인벤토리 창에서 항목을 여�
 ui-inventory-dialogs-replace-links-filter = 이름으로 항목 필터링...
 ui-inventory-dialogs-replace-links-none = 이 종류의 항목이 필터와 일치하지 않습니다.
 ui-inventory-dialogs-replace-links-refused = 이 항목으로는 이 링크들을 바꿀 수 없습니다: 휴지통과 라이브러리 밖에서 같은 종류의 항목을 선택하세요.
+ui-inventory-dialogs-replace-links-delete-only = 링크만 삭제
+ui-inventory-dialogs-replace-links-delete-to = "{ $value0 }"에 연결된 링크를 삭제
+ui-inventory-dialogs-replace-links-delete-help = 현재 의상 폴더와 휴지통에 있는 링크를 제외하고, 이 항목에 연결된 모든 링크가 대체 항목 없이 삭제됩니다. 링크는 휴지통으로 이동하지 않으며 실행 취소로 되돌릴 수 없습니다. 항목 자체는 그대로 남습니다.
+ui-inventory-dialogs-replace-links-delete-found = { $count ->
+    [one] 링크 { $number }개를 찾음
+   *[other] 링크 { $number }개를 찾음
+    }
+ui-inventory-dialogs-replace-links-delete = 링크 삭제
+ui-inventory-dialogs-replace-links-delete-body-part = 신체 부위에 대한 링크입니다. 삭제하려면 ‘링크 삭제’를 다시 클릭하세요.
 ui-inventory-dialogs-replace-links-found = { $count ->
         [one] 바꿀 링크 { $number }개
        *[other] 바꿀 링크 { $number }개
@@ -8439,7 +8454,8 @@ login-vr-start-off = 지난번에 VR 소프트웨어(예: SteamVR)가 그래픽 
 login-vr-start-off-ok = 확인
 login-vr-start-off-back-on = 시작 시 VR 설정
 login-camera-limits-title = 카메라 제한이 다시 적용되었습니다
-login-camera-limits = 기존 뷰어처럼 카메라가 렌더링 거리 안에서 움직이며 벽과 물체 앞에서 멈춥니다. 제한을 다시 해제하려면 환경 설정 › 카메라 › 동작에서 ‘카메라 제한 해제’와 ‘카메라 충돌 끄기’를 사용하세요.
+login-camera-limits-stays-above-ground-again = 카메라가 다시 지면 위에 머물고 개체에서 약간 떨어지며, 벽 앞에서 멈춥니다. 제한을 다시 해제하려면 환경 설정 › 카메라 › 동작에서 ‘카메라 제한 해제’와 ‘카메라 충돌 끄기’를 사용하세요.
+
 login-camera-limits-ok = 확인
 login-camera-limits-preferences = 카메라 설정
 common-teleport-2 = 텔레포트
@@ -8822,7 +8838,7 @@ photo-section-resolution = 해상도
 photo-section-destination = 대상
 photo-section-in-image = 이미지에 포함
 photo-section-camera = 카메라
-photo-section-file = 파일과 폴더
+
 photo-aspect-window = 창
 photo-resolution-window = 창
 photo-resolution-custom = 사용자 정의
@@ -9109,6 +9125,8 @@ ui-options-world-look-choose-help = 월드 필터 창을 엽니다. 사진 모�
 ui-options-world-look-open = 선택…
 photo-lut-mine = 내 LUTs
 photo-lut-failed = LUT를 읽지 못했습니다: { $error }
+photo-lut-importing = 선택한 LUT를 아직 가져오는 중입니다. 잠시 후 다시 시도하세요.
+photo-lut-import-stopped = LUT 가져오기가 완료되기 전에 중단되었습니다
 photo-look-a-fine-grain = 고운 입자
 photo-look-a-fine-grain-tip = 옅은 필름 입자, 중간 톤에서 가장 잘 보임
 photo-look-a-silver-grain = 실버 블랙 앤 화이트
@@ -9337,7 +9355,8 @@ photo-vf-help-adjust = 눈을 돌리지 않고 조정
 photo-vf-help-wheel = 휠
 photo-vf-help-wheel-text = 뷰파인더 밖에서처럼 카메라 확대/축소(Ctrl이나 Shift만 누르면 카메라 높이 조절을 유지)
 photo-vf-help-alt-shift-wheel = Alt + Shift + 휠
-photo-vf-help-alt-shift-wheel-text = 조리개(f/1.4 ~ f/22)
+photo-vf-help-aperture-text = 조리개(f/0.5 ~ f/128)
+
 photo-vf-help-alt-wheel = Alt + 휠
 photo-vf-help-alt-wheel-text = 아래 막대의 밑줄 친 값(처음에는 초점 거리). 값을 클릭하면 밑줄이 그어지고, 드래그하거나 그 위에서 휠을 돌리면 값이 바뀝니다. 거리를 바꾸면 수동 초점으로 전환됩니다
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + 휠
@@ -9448,6 +9467,7 @@ photo-guide-center = 중앙
 photo-guide-off = 가이드 없음
 photo-save-dialog = 사진 저장
 photo-folder-dialog = 사진 폴더
+photo-dialog-already-open = ‘{ $dialog }’ 창이 이미 열려 있습니다. 먼저 작업을 끝내거나 창을 닫으세요.
 photo-images = 이미지
 keybinds-photo-window = 사진 창
 keybinds-photo-to-disk = 사진을 디스크에 저장하기
@@ -12156,6 +12176,8 @@ web-browser-stop = 불러오기 중지
 web-browser-secure = 보안 연결(https)
 web-browser-not-secure = 연결이 안전하지 않습니다
 web-browser-loading = 로드 중...
+web-view-copy-link-address = 링크 주소 복사
+web-view-open-link-external = 외부 브라우저에서 링크 열기
 marketplace-unavailable = Second Life에 연결하면 마켓플레이스가 여기에 표시됩니다.
 ui-bars-avatar-welcome-pack = 아바타 웰컴 팩…
 avatar-welcome-unavailable = 이 그리드에는 아바타 웰컴 팩이 없습니다.
