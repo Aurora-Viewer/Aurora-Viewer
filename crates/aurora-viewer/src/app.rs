@@ -6903,6 +6903,19 @@ impl App {
         }
     }
 
+    /// Touch surface of a held HUD face under `ray`, with the press's media
+    /// pixel filter: a held touch stays on the face the press selected behind
+    /// a fully transparent page pixel instead of recasting to the front media
+    /// face.
+    fn held_touch_surface(&self, idx: usize, ray: (Vec3, Vec3)) -> Option<aurora_net::TouchSurface> {
+        if self.scene.gpu.get(idx).is_some_and(|g| g.hud) {
+            let accepts = self.hud_media_accepts();
+            self.scene.hud_touch_surface_filtered(&self.world, idx, ray, &accepts)
+        } else {
+            self.scene.left_touch_surface(&self.world, idx, ray)
+        }
+    }
+
     /// Left press on the world, past the build tools (LLToolPie).
     fn on_left_press(&mut self) {
         self.click(click_pick::Click::World);
@@ -6935,9 +6948,9 @@ impl App {
         let (x, y) = self.cursor_pos;
         let hud_picked = {
             let accepts = self.hud_media_accepts();
-            self.scene.hud_click_pick_filtered(&self.world, (x, y), &accepts)
+            self.scene.hud_click_touch_pick_filtered(&self.world, (x, y), &accepts)
         };
-        if let Some((idx, point, hud_ray)) = hud_picked
+        if let Some((idx, point, hud_ray, hud_surface)) = hud_picked
             && !(self.alt && self.world.hud_move_locked(idx))
         {
             self.media.build_mode = self.build.open;
@@ -6965,7 +6978,7 @@ impl App {
                     return;
                 }
                 if let Some(target) = crate::interaction::target(&self.world, idx, &self.interactions.props) {
-                    self.activate_object_action(target, idx, point, Some(hud_ray));
+                    self.activate_object_action_at(target, idx, point, Some(hud_ray), None, Some(hud_surface));
                 }
             }
             return;
@@ -7100,7 +7113,7 @@ impl App {
             if target.action == crate::interaction::Action::Disabled {
                 self.arm_world_mouse_walk();
             }
-            self.activate_object_action_at(target, d.idx, d.hit.point, ray, surface);
+            self.activate_object_action_at(target, d.idx, d.hit.point, ray, surface, None);
             return;
         }
         // a prim we wear takes the click before our avatar does

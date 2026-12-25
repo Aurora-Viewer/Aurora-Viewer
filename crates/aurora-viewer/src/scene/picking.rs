@@ -1931,6 +1931,28 @@ impl Scene {
         self.touch_surface_mode(world, idx, ray, FacePick::Left)
     }
 
+    /// Touch surface of `idx` under a HUD ray with the click pick's media
+    /// filter (`hud_click_pick_filtered`): a held touch stays on the face
+    /// the press selected behind a fully transparent page pixel.
+    pub fn hud_touch_surface_filtered(
+        &self,
+        world: &World,
+        idx: usize,
+        ray: (Vec3, Vec3),
+        accepts: &dyn Fn(usize, u8, Vec2) -> bool,
+    ) -> Option<TouchSurface> {
+        let hit = self.face_hit_mode_filtered(
+            world,
+            idx,
+            ray,
+            Instant::now(),
+            self.debug_alpha.is_some(),
+            FacePick::HudClick,
+            accepts,
+        )?;
+        self.touch_surface_from_hit(world, idx, ray, &hit)
+    }
+
     /// Face / TE pick for the build face tool: same as left click, but worn
     /// unrigged meshes keep their visible faces.
     pub fn edit_touch_surface(&self, world: &World, idx: usize, ray: (Vec3, Vec3)) -> Option<TouchSurface> {
@@ -1944,8 +1966,14 @@ impl Scene {
     }
 
     fn touch_surface_mode(&self, world: &World, idx: usize, ray: (Vec3, Vec3), mode: FacePick) -> Option<TouchSurface> {
-        let o = world.objects.get(idx)?;
         let hit = self.face_hit_mode(world, idx, ray, Instant::now(), true, mode)?;
+        self.touch_surface_from_hit(world, idx, ray, &hit)
+    }
+
+    /// TouchSurface of `hit` on `idx` along `ray` (`touch_surface_mode` and
+    /// the filtered HUD touch share it).
+    pub(super) fn touch_surface_from_hit(&self, world: &World, idx: usize, ray: (Vec3, Vec3), hit: &pick::FaceHit) -> Option<TouchSurface> {
+        let o = world.objects.get(idx)?;
         let tf = o.te.as_ref().map(|t| *t.face(hit.face)).unwrap_or_default();
         let uv = pick::te_transform(hit.uv, [tf.scale_s, tf.scale_t], [tf.offset_s, tf.offset_t], tf.rotation);
         let mut position = ray.0 + ray.1 * hit.t;
@@ -4937,6 +4965,12 @@ pub(crate) mod tests {
             scene.hud_click_pick_filtered(&world, cursor, &|idx, _, _| idx != front).unwrap().0,
             back
         );
+        // the touch surface given to the script is the filtered face too
+        let (idx, _, _, surface) = scene
+            .hud_click_touch_pick_filtered(&world, cursor, &|idx, _, _| idx != front)
+            .unwrap();
+        assert_eq!(idx, back);
+        assert_eq!(surface.face, 0);
         // rejecting every surface: no HUD pick (the world takes it from here)
         assert!(scene.hud_click_pick_filtered(&world, cursor, &|_, _, _| false).is_none());
     }

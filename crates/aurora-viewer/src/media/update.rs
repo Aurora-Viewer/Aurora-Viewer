@@ -721,7 +721,7 @@ impl MediaManager {
                 if m.plugin.take().is_some() {
                     log::info!("media: unloaded {}", sanitize(&m.url));
                     m.texture.ready = false;
-                    m.texture.mask.clear();
+                    m.texture.clear_mask();
                     m.status = MediaStatus::None;
                     m.nav_pending = true;
                 }
@@ -758,7 +758,7 @@ impl MediaManager {
                 // another kind of media: another plugin
                 m.plugin = None;
                 m.texture.ready = false;
-                m.texture.mask.clear();
+                m.texture.clear_mask();
                 m.nav_pending = true;
             }
             if m.plugin.is_none() {
@@ -774,7 +774,7 @@ impl MediaManager {
                         p.set_auto_scale(m.auto_scale);
                         p.set_loop(m.looping);
                         m.plugin = Some(p);
-                        m.texture.mask.clear();
+                        m.texture.clear_mask();
                         m.nav_pending = true;
                         log::info!("media: {plugin_name} for {} ({})", sanitize(&m.url), m.mime);
                     }
@@ -869,7 +869,7 @@ impl MediaManager {
             if m.failed.is_some() {
                 m.plugin = None;
                 m.texture.ready = false;
-                m.texture.mask.clear();
+                m.texture.clear_mask();
             }
             if close {
                 m.wanted = false;
@@ -949,6 +949,11 @@ impl MediaManager {
             let Some(p) = m.plugin.as_mut() else {
                 continue;
             };
+            if m.texture.pending.is_some() {
+                // a write is in flight: its texels and alpha settle together
+                // when the renderer confirms it (`texture_writes_confirmed`)
+                continue;
+            }
             let Some(frame) = p.frame() else {
                 continue;
             };
@@ -989,7 +994,9 @@ impl MediaManager {
             let (mw, mh) = (frame.media_width.min(tw), frame.media_height.min(th));
             // A stopped page restarts with its mask cleared, and a resize
             // can keep the power-of-two slot: the mask starts over at
-            // this frame's size and the frame uploads whole.
+            // this frame's size and the frame uploads whole. The displayed
+            // mask (`mask`) is only replaced once the renderer confirms
+            // this write; the new alpha is built in `next_mask`.
             let resize = m.texture.mask.dims() != (mw, mh);
             if !fresh && !reclassify && !resize && p.dirty().is_none() {
                 continue;
@@ -1050,23 +1057,24 @@ impl MediaManager {
                     textures.register_local(m.texture.id, slot);
                 }
                 m.texture.blend = preserve_alpha;
-                m.texture.mask.reset(mw, mh);
             } else if reclassify {
                 // the slot is reused at the same size: its classification
-                // (and the displayed frame's alpha mask) start over with
-                // this plugin's first frame, uploaded whole below
+                // starts over with this plugin's first frame, uploaded whole
+                // below
                 if preserve_alpha {
                     textures.register_local_image(m.texture.id, m.texture.slot, crate::scene::jobs::AlphaKind::Blend, true);
                 } else {
                     textures.register_local(m.texture.id, m.texture.slot);
                 }
                 m.texture.blend = preserve_alpha;
-                m.texture.mask.reset(mw, mh);
-            } else if resize {
-                // the slot keeps its classification; only the displayed
-                // frame's mask starts over for the full upload below
-                m.texture.mask.reset(mw, mh);
             }
+            let mut next_mask = if fresh || reclassify || resize {
+                let mut mask = AlphaMask::default();
+                mask.reset(mw, mh);
+                mask
+            } else {
+                m.texture.mask.clone()
+            };
             if w > 0 && h > 0 {
                 let data = frame.data;
                 let need = (w * h * 4) as usize;
@@ -1088,21 +1096,31 @@ impl MediaManager {
                 }
                 if ok {
                     if preserve_alpha {
-                        // the displayed frame's transparency, from the
-                        // staged bytes about to be uploaded (a deferred
-                        // upload above never reaches here, so picking
-                        // keeps the displayed frame's alpha)
+                        // the transparency of the frame about to be queued,
+                        // from its staged bytes; it becomes the displayed
+                        // mask only when the renderer confirms the write (a
+                        // deferred upload above never reaches here, so
+                        // picking keeps the displayed frame's alpha)
                         for k in 0..h as usize {
                             let y_media = if bottom_up { mh - y1 + k as u32 } else { y0 + k as u32 };
                             let row = &self.scratch[(k * w as usize * 4)..((k + 1) * w as usize * 4)];
                             for (col, px) in row.as_chunks::<4>().0.iter().enumerate() {
-                                m.texture.mask.set(x0 + col as u32, y_media, px[3] == 0);
+                                next_mask.set(x0 + col as u32, y_media, px[3] == 0);
                             }
                         }
                     }
                     let y = if bottom_up { th - y1 } else { y0 };
-                    renderer.update_texture_region(m.texture.slot, x0, y, w, h, &self.scratch[..need]);
-                    budget = budget.saturating_sub(need);
+                    if renderer.update_texture_region(m.texture.slot, x0, y, w, h, &self.scratch[..need]) {
+                        budget = budget.saturating_sub(need);
+                        m.texture.pending = Some(next_mask);
+                    } else {
+                        // the renderer refused the write: drop this frame's
+                        // alpha, keep the displayed mask and the old texels,
+                        // and make the slot fresh for a full retry
+                        m.texture.size = (0, 0);
+                        m.texture.ready = false;
+                        continue;
+                    }
                 }
             }
             p.reset_dirty();
@@ -1282,6 +1300,36 @@ mod tests {
         assert_eq!(convert_pixel(&[10, 20, 30, 0], false, false), [30, 20, 10, 255]);
         // with transparency on, the page alpha and straight colour are kept
         assert_eq!(convert_pixel(&[0, 0, 128, 128], true, true), [255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn the_pick_mask_commits_only_when_the_renderer_confirms_the_write() {
+        let mut m = MediaManager::default();
+        let mut media = MediaImpl::new(MediaKey::Parcel, String::new(), "text/html".into());
+        media.texture.slot = 7;
+        media.texture.size = (4, 4);
+        media.texture.mask.reset(4, 4);
+        m.impls.push(media);
+        // a queued write's alpha stays pending until the renderer reports it made
+        let mut next = AlphaMask::default();
+        next.reset(4, 4);
+        next.set(0, 0, true);
+        m.impls[0].texture.pending = Some(next);
+        assert!(!m.impls[0].texture.mask.transparent(0, 0), "unconfirmed alpha is not displayed");
+        m.texture_writes_confirmed(&[9]);
+        assert!(m.impls[0].texture.pending.is_some(), "another slot's write does not confirm it");
+        m.texture_writes_confirmed(&[7]);
+        assert!(m.impls[0].texture.mask.transparent(0, 0), "the confirmed write's alpha is displayed");
+        assert!(m.impls[0].texture.pending.is_none());
+        // a lost write keeps the displayed mask and discards the pending alpha
+        let mut lost = AlphaMask::default();
+        lost.reset(4, 4);
+        lost.set(1, 1, true);
+        m.impls[0].texture.pending = Some(lost);
+        assert!(m.texture_lost(7));
+        assert!(m.impls[0].texture.pending.is_none());
+        assert!(m.impls[0].texture.mask.transparent(0, 0), "the displayed mask stays in force");
+        assert!(!m.impls[0].texture.mask.transparent(1, 1));
     }
 
     #[test]

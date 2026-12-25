@@ -18,6 +18,8 @@
 //! Port of LLVOAvatarSelf::updateCharacter / render_hud_attachments and
 //! LLViewerWindow::cursorIntersect (Firestorm, originally LGPL 2.1).
 use super::*;
+use crate::media::pick::FaceHit;
+use aurora_net::TouchSurface;
 use aurora_render::HudView;
 use glam::Vec2;
 
@@ -267,14 +269,29 @@ impl Scene {
         cursor: (f32, f32),
         accepts: &dyn Fn(usize, u8, Vec2) -> bool,
     ) -> Option<(usize, Vec3, (Vec3, Vec3))> {
-        self.hud_pick_impl(
+        self.hud_click_touch_pick_filtered(world, cursor, accepts)
+            .map(|(idx, point, ray, _)| (idx, point, ray))
+    }
+
+    /// `hud_click_pick_filtered` with the selected face's touch surface:
+    /// the script touch uses the face the filter chose, not a recast
+    /// without it (a scripted HUD face behind a transparent page).
+    pub fn hud_click_touch_pick_filtered(
+        &self,
+        world: &World,
+        cursor: (f32, f32),
+        accepts: &dyn Fn(usize, u8, Vec2) -> bool,
+    ) -> Option<(usize, Vec3, (Vec3, Vec3), TouchSurface)> {
+        let (idx, hit, ray) = self.hud_hit_impl(
             world,
             cursor,
             self.debug_alpha.is_some(),
             false,
             picking::FacePick::HudClick,
             Some(accepts),
-        )
+        )?;
+        let point = ray.0 + ray.1 * hit.t;
+        Some((idx, point, ray, self.touch_surface_from_hit(world, idx, ray, &hit)?))
     }
 
     /// The HUD move gesture reaches IGNORE prims, but respects texture holes.
@@ -319,6 +336,19 @@ impl Scene {
         mode: picking::FacePick,
         media_accepts: Option<&dyn Fn(usize, u8, Vec2) -> bool>,
     ) -> Option<(usize, Vec3, (Vec3, Vec3))> {
+        self.hud_hit_impl(world, cursor, include_hidden, include_ignored, mode, media_accepts)
+            .map(|(idx, hit, ray)| (idx, ray.0 + ray.1 * hit.t, ray))
+    }
+
+    fn hud_hit_impl(
+        &self,
+        world: &World,
+        cursor: (f32, f32),
+        include_hidden: bool,
+        include_ignored: bool,
+        mode: picking::FacePick,
+        media_accepts: Option<&dyn Fn(usize, u8, Vec2) -> bool>,
+    ) -> Option<(usize, FaceHit, (Vec3, Vec3))> {
         let view = self.lists.hud_view?;
         let ray = view.ray(cursor.0, cursor.1);
         let own = world.objects.index_of_uuid(&world.agent_id)?;
@@ -358,7 +388,7 @@ impl Scene {
                 && hit.t < nearest
             {
                 nearest = hit.t;
-                found = Some((idx, ray.0 + ray.1 * hit.t, ray));
+                found = Some((idx, hit, ray));
             }
         }
         found

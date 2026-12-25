@@ -222,6 +222,9 @@ pub(crate) struct FrameResult {
     /// (no staging buffer for them, write_staging.rs): their textures are
     /// to be sent again.
     pub lost_textures: Vec<u32>,
+    /// The texture table's slots whose texture writes were made, each once
+    /// (write_staging.rs): the frame carried them.
+    pub written_textures: Vec<u32>,
     pub spent: Spent,
 }
 

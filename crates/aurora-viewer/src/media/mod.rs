@@ -159,7 +159,7 @@ pub enum MediaKey {
 /// never the plugin's possibly newer frame, so a deferred upload
 /// leaves the displayed frame's transparency in force. Empty (no
 /// frame displayed) reads as opaque everywhere.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct AlphaMask {
     width: u32,
     height: u32,
@@ -222,12 +222,26 @@ struct MediaTexture {
     /// alpha, opaque otherwise); a plugin switch at the same size
     /// re-registers (`upload_textures`).
     blend: bool,
-    /// Fully transparent pixels of the displayed frame.
+    /// Fully transparent pixels of the displayed frame, confirmed by the
+    /// renderer (`texture_writes_confirmed`); picking reads this.
     mask: AlphaMask,
+    /// The mask of a texture write queued and not yet confirmed: it becomes
+    /// `mask` when the renderer reports the write made, and is dropped on a
+    /// loss or a refused write, the displayed mask staying in force.
+    pending: Option<AlphaMask>,
     /// Its texture refused a layer (video memory or the page table full):
     /// not made again before then (`upload_textures`), rather than a
     /// full-size black frame built and dropped every frame.
     retry_at: Option<Instant>,
+}
+
+impl MediaTexture {
+    /// No frame displayed (texture or plugin replaced or lost): picking
+    /// reads opaque, and a pending write's alpha is dropped.
+    fn clear_mask(&mut self) {
+        self.mask.clear();
+        self.pending = None;
+    }
 }
 
 pub struct MediaImpl {
@@ -307,6 +321,7 @@ impl MediaImpl {
                 ready: false,
                 blend: false,
                 mask: AlphaMask::default(),
+                pending: None,
                 retry_at: None,
             },
             interest: 0.0,
@@ -849,7 +864,7 @@ impl MediaManager {
         for m in &mut self.impls {
             m.texture.slot = 0;
             m.texture.ready = false;
-            m.texture.mask.clear();
+            m.texture.clear_mask();
             m.texture.retry_at = None;
         }
         self.pending_free.clear();
@@ -857,14 +872,32 @@ impl MediaManager {
 
     /// The renderer could not stage this slot's texels: the media holding
     /// it fills it again from its next frame, whole (`upload_textures`: a
-    /// texture of another size is fresh).
+    /// texture of another size is fresh). An in-place write that was lost
+    /// leaves the older texels displayed, so their mask stays in force and
+    /// the unconfirmed one is dropped.
     pub fn texture_lost(&mut self, slot: u32) -> bool {
         let Some(m) = self.impls.iter_mut().find(|m| slot != 0 && m.texture.slot == slot) else {
             return false;
         };
         m.texture.size = (0, 0);
-        m.texture.mask.clear();
+        m.texture.pending = None;
         true
+    }
+
+    /// The renderer answered: the queued texture writes of these slots were
+    /// made. Each media texture's pending pick mask is committed to the
+    /// displayed one; a write that was lost is never confirmed and is
+    /// dropped by `texture_lost`.
+    pub fn texture_writes_confirmed(&mut self, written: &[u32]) {
+        for m in &mut self.impls {
+            let slot = m.texture.slot;
+            if slot == 0 || m.texture.pending.is_none() || !written.contains(&slot) {
+                continue;
+            }
+            if let Some(mask) = m.texture.pending.take() {
+                m.texture.mask = mask;
+            }
+        }
     }
 
     /// SLPlugin / llplugin (searched once per configured folder and per state
