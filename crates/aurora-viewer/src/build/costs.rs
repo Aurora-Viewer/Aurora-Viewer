@@ -270,6 +270,7 @@ impl BuildTool {
                 }
             }
             CapPurpose::CreateTaskItem(object) => self.on_task_item_created(object, result),
+            CapPurpose::LegacyMaterials(faces) => self.on_legacy_put_reply(world, tag, &faces, result),
             other => self.on_media_reply(world, other, result),
         }
     }

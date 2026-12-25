@@ -2391,6 +2391,126 @@ mod tests {
         }
     }
 
+    /// The tags of the materials sent since the last call.
+    fn material_requests(tool: &mut BuildTool) -> Vec<u64> {
+        tool.out
+            .drain(..)
+            .filter_map(|command| match command {
+                NetCommand::Build(BuildCmd::Cap { cap, tag, .. }) if cap == "RenderMaterials" => Some(tag),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The region refuses a material, or a removal ("Occlude water"): the face
+    /// still has its own, and the next picture starts from that one.
+    #[test]
+    fn a_refused_material_no_longer_counts_as_the_faces_own() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        let edited = LegacyMaterial {
+            normal_st: [5.0, 1.0, 0.0, 0.0],
+            diffuse_alpha_mode: NONE,
+            ..Default::default()
+        };
+        for sent in [None, Some(edited)] {
+            for dropped in [false, true] {
+                fixture(|world, tool, env, prims| {
+                    let case = format!("sent: {sent:?}, dropped: {dropped}");
+                    store_modes(world, env, prims, &[NONE, NONE]);
+                    tool.selection.truncate(1);
+                    let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                    let own = tool.face_legacy(env, world, prims[0], 0, &te);
+                    tool.legacy_put(world, vec![(prims[0], 0, sent.clone())]);
+                    assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), sent, "{case}");
+                    let tags = material_requests(tool);
+                    assert_eq!(tags.len(), 1, "{case}");
+                    tool.on_cap_reply(world, tags[0], Err("refused".into()));
+                    assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), own, "{case}");
+                    choose(tool, world, env, prims[0], dropped);
+                    assert_eq!(modes_sent(tool), [Some(i32::from(BLEND))], "{case}");
+                    let followed = own.map(|own| LegacyMaterial {
+                        diffuse_alpha_mode: BLEND,
+                        ..own
+                    });
+                    assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), followed, "{case}");
+                });
+            }
+        }
+    }
+
+    /// The answer was lost, but the region stored the material: the one sent
+    /// stands in until the face's new one is loaded.
+    #[test]
+    fn a_lost_answer_keeps_the_material_sent_while_the_new_one_loads() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE, NONE]);
+            let sent = Some(LegacyMaterial {
+                normal_st: [5.0, 1.0, 0.0, 0.0],
+                ..Default::default()
+            });
+            tool.legacy_put(world, vec![(prims[0], 0, sent.clone())]);
+            let tags = material_requests(tool);
+            let o = world.objects.get_mut(prims[0]).unwrap();
+            Arc::make_mut(o.te.as_mut().unwrap()).faces[0].material_id = Uuid::from_u128(750);
+            tool.on_cap_reply(world, tags[0], Err("connection lost".into()));
+            let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+            assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), sent);
+        });
+    }
+
+    /// Only the last material sent for a face counts, whatever the order of
+    /// the region's answers.
+    #[test]
+    fn a_refused_material_leaves_a_newer_one_alone() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE, NONE]);
+            let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+            let own = tool.face_legacy(env, world, prims[0], 0, &te);
+            let material = |repeats| {
+                Some(LegacyMaterial {
+                    normal_st: [repeats, 1.0, 0.0, 0.0],
+                    ..Default::default()
+                })
+            };
+            // the same material twice: told apart by the request, not by its values
+            for older_first in [true, false] {
+                tool.legacy_put(world, vec![(prims[0], 0, material(5.0))]);
+                tool.legacy_put(world, vec![(prims[0], 0, material(5.0))]);
+                let tags = material_requests(tool);
+                assert_eq!(tags.len(), 2);
+                if older_first {
+                    tool.on_cap_reply(world, tags[0], Err("refused".into()));
+                    assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), material(5.0));
+                    tool.on_cap_reply(world, tags[1], Err("refused".into()));
+                    assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), own);
+                } else {
+                    tool.on_cap_reply(world, tags[1], Ok(aurora_llsd::Llsd::Undef));
+                    tool.on_cap_reply(world, tags[0], Err("refused".into()));
+                    assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), material(5.0));
+                }
+            }
+            // the newer one refused, the older one not answered yet
+            tool.legacy_put(world, vec![(prims[0], 0, material(5.0))]);
+            tool.legacy_put(world, vec![(prims[0], 0, material(6.0))]);
+            let tags = material_requests(tool);
+            tool.on_cap_reply(world, tags[1], Err("refused".into()));
+            tool.on_cap_reply(world, tags[0], Ok(aurora_llsd::Llsd::Undef));
+            assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), own);
+            // one request for two faces, one of them edited again since
+            let faces = |repeats| vec![(prims[0], 0, material(repeats)), (prims[1], 0, material(repeats))];
+            let other = *world.objects.get(prims[1]).unwrap().te.as_ref().unwrap().face(0);
+            let others_own = tool.face_legacy(env, world, prims[1], 0, &other);
+            tool.legacy_put(world, faces(6.0));
+            tool.legacy_put(world, vec![(prims[0], 0, material(7.0))]);
+            let tags = material_requests(tool);
+            tool.on_cap_reply(world, tags[0], Err("refused".into()));
+            assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), material(7.0));
+            assert_eq!(tool.face_legacy(env, world, prims[1], 0, &other), others_own);
+        });
+    }
+
     /// The picture with holes, dropped on the face or confirmed in the picker.
     fn choose(tool: &mut BuildTool, world: &mut World, env: &mut Env, idx: usize, dropped: bool) {
         if dropped {
