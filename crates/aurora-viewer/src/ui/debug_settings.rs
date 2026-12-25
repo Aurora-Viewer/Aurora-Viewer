@@ -26,7 +26,9 @@
 //! language, and a setting Preferences does not show has only its name; a
 //! setting's bounds are those of a settings file, and a value its type refuses
 //! is refused with the reason. No sanity warning (SanityCheck): the bounds
-//! already apply.
+//! already apply. A change is saved at once, as Quick preferences and
+//! Phototools do: the Legacy window leaves it to the next save of the
+//! settings file, and a crash before that loses it (#7273).
 
 use super::widgets::{self, ActionKind, Floater};
 use crate::settings::Settings;
@@ -55,6 +57,15 @@ const COPIED_FOR: Duration = Duration::from_secs(2);
 /// What Preferences says of a setting: its row's label and hint.
 type Words = (String, String);
 
+/// What the window asks of the app.
+#[derive(Default)]
+pub struct Out {
+    /// A setting changed: applied by the frame's settings pass.
+    pub changed: bool,
+    /// Changes to save, once the button is released.
+    pub save: bool,
+}
+
 #[derive(Default)]
 pub struct DebugSettingsUi {
     filter: String,
@@ -75,6 +86,8 @@ pub struct DebugSettingsUi {
     /// Why the last value was refused.
     refused: Option<String>,
     copied: Option<Instant>,
+    /// Changed since the last save, waiting for the button's release.
+    unsaved: bool,
 }
 
 /// The words of `key`: its own row's, or those of the nearest row that edits
@@ -137,8 +150,19 @@ impl DebugSettingsUi {
         }
     }
 
-    /// The window; true when a setting changed.
-    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, settings: &mut Settings, locks: Locks) -> bool {
+    /// The window. A drag still waiting for its save when the window closes
+    /// is saved too.
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, settings: &mut Settings, locks: Locks) -> Out {
+        let changed = self.window(ctx, p, open, settings, locks);
+        self.unsaved |= changed;
+        // not at every frame of a drag
+        let save = self.unsaved && !ctx.input(|i| i.pointer.any_down());
+        self.unsaved &= !save;
+        Out { changed, save }
+    }
+
+    /// The window drawn; true when a setting changed.
+    fn window(&mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, settings: &mut Settings, locks: Locks) -> bool {
         if !*open {
             // the list and the words are not worth keeping while closed
             if self.was_open {
@@ -530,6 +554,74 @@ mod tests {
             }
         }
         assert!(grew.is_empty(), "{} settings: {}", grew.len(), grew.join("\n"));
+    }
+
+    /// A change is saved by the window itself (#7273: only the next save
+    /// made for another reason kept it, and a crash before that lost it):
+    /// once at the end of a drag, not at each of its frames, and also when
+    /// the window closes during the drag.
+    #[test]
+    fn a_drag_is_saved_once_when_the_button_is_released() {
+        for closed_during_the_drag in [false, true] {
+            let ctx = egui::Context::default();
+            let p = crate::theme::Theme::default().palette();
+            let mut s = Settings {
+                debug_settings_warning_ignored: true,
+                ..Settings::default()
+            };
+            let before = s.mute_list_limit;
+            let mut st = DebugSettingsUi {
+                selected: Some("mute_list_limit".to_owned()),
+                ..Default::default()
+            };
+            let mut open = true;
+            let mut frame = |events: Vec<egui::Event>, open: &mut bool, s: &mut Settings| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 1000.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = Out::default();
+                let mut output = ctx.run_ui(raw, |ui| out = st.show(ui.ctx(), &p, open, s, Locks::default()));
+                output.textures_delta.clear();
+                let field = output.shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == before.to_string() => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                });
+                (out, field)
+            };
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut at = None;
+            for _ in 0..4 {
+                let (out, field) = frame(Vec::new(), &mut open, &mut s);
+                assert!(!out.changed && !out.save, "nothing to save before a change");
+                at = field;
+            }
+            let mut at = at.expect("the value's field");
+            frame(vec![egui::Event::PointerMoved(at)], &mut open, &mut s);
+            frame(vec![button(at, true)], &mut open, &mut s);
+            let mut changes = 0;
+            for _ in 0..5 {
+                at.x += 20.0;
+                let (out, _) = frame(vec![egui::Event::PointerMoved(at)], &mut open, &mut s);
+                changes += usize::from(out.changed);
+                assert!(!out.save, "saved during the drag");
+            }
+            assert!(changes > 1 && s.mute_list_limit > before, "the drag changes the value");
+            open = !closed_during_the_drag;
+            let mut saves = usize::from(frame(vec![button(at, false)], &mut open, &mut s).0.save);
+            for _ in 0..3 {
+                saves += usize::from(frame(Vec::new(), &mut open, &mut s).0.save);
+            }
+            assert_eq!(saves, 1, "closed during the drag: {closed_during_the_drag}");
+        }
     }
 
     #[test]
