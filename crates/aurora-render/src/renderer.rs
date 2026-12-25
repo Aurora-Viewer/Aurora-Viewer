@@ -14594,7 +14594,11 @@ impl Backend {
         // goes on with FSR)
         self.film_dlss_retried |= kept.is_some_and(|k| k.dlss_missing);
         if let Some(film) = film.filter(|_| kept.is_some_and(FilmSet::serves)) {
-            self.aside = Some(Box::new(self.install(*film, window)));
+            let (window, unbound) = self.install(*film, window);
+            self.aside = Some(Box::new(window));
+            if unbound {
+                return false;
+            }
             // each film frame starts afresh, as in new targets
             if let Some(taa) = &mut self.taa {
                 taa.reset = true;
@@ -14621,7 +14625,9 @@ impl Backend {
             inv_vp: Mat4::IDENTITY,
             curvature: Curvature::FLAT,
         };
-        let window = self.install(small, window);
+        // (what reads the small ones may be refused: the film's targets come
+        // next, checked)
+        let (window, _) = self.install(small, window);
         // (the film's anti-aliasing is made with its targets, the window's
         // stays with the window's)
         self.taa_pending |= window.taa.is_some();
@@ -14643,10 +14649,13 @@ impl Backend {
     }
 
     /// Draws into `set` from here; returns the set drawn into so far, whose
-    /// size is `size`. What only holds for the last frame's targets is
-    /// forgotten, as by new ones (`make_targets_now`); the cameras stay the
-    /// last frame's, for the caller to put back.
-    fn install(&mut self, set: TargetSet, size: (u32, u32)) -> TargetSet {
+    /// size is `size`, and whether the video memory refused a bind group that
+    /// reads the new one: every frame with it would be rejected, so the
+    /// caller has the targets made again (`rebuild_targets`). What only holds
+    /// for the last frame's targets is forgotten, as by new ones
+    /// (`make_targets_now`); the cameras stay the last frame's, for the
+    /// caller to put back.
+    fn install(&mut self, set: TargetSet, size: (u32, u32)) -> (TargetSet, bool) {
         self.quiet_fsr_fg();
         let before = TargetSet {
             size,
@@ -14667,13 +14676,15 @@ impl Backend {
         if self.smaa_targets.is_some() {
             self.smaa.write_size(&self.queue, self.scene_size(), self.surface_srgb);
         }
-        self.bind_targets();
-        before
+        let device = self.device.clone();
+        let (_, refused) = crate::gpu_alloc::scoped(&device, || self.bind_targets());
+        (before, self.memory_refused(refused))
     }
 
     /// The window's targets, set aside for the film frame just drawn, take
     /// their place again, and the film's (of `film_size`) go aside for its
-    /// next one. False when none were set aside: they are to be made again.
+    /// next one. False when they are to be made again: none were set aside,
+    /// or the video memory refused what reads them (the film's go too then).
     fn install_window_targets(&mut self, film_size: (u32, u32)) -> bool {
         let size = (self.config.width, self.config.height);
         // (`AURORA_GPU_OOM_TARGETS` refuses the window's as any others)
@@ -14688,7 +14699,10 @@ impl Backend {
         let (inv_vp, curvature) = (window.inv_vp, window.curvature);
         let refused = self.oom.targets;
         let whole = !refused && !self.targets_shrunk;
-        let film = self.install(*window, film_size);
+        let (film, unbound) = self.install(*window, film_size);
+        if unbound {
+            return false;
+        }
         self.prev_view_proj = view_proj;
         self.prev_motion_view = motion_view;
         self.last_inv_vp = inv_vp;

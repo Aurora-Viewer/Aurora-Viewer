@@ -16,8 +16,8 @@ use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use std::collections::VecDeque;
 
-/// Sub-frames sent and not finished by the GPU when another is drawn: two
-/// keep it busy.
+/// Sub-frames sent and not finished by the GPU, at most: it draws one while
+/// the next is made ready, which keeps it busy.
 const AHEAD: usize = 2;
 
 /// The submissions of the last sub-frames, oldest first. Each keeps the
@@ -37,9 +37,9 @@ impl<T> Ahead<T> {
     }
 
     /// The submission to wait for before another sub-frame is drawn, so
-    /// that [`AHEAD`] at most are not finished.
+    /// that [`AHEAD`] at most are not finished once it is sent.
     pub(crate) fn wait_for(&mut self) -> Option<T> {
-        let extra = self.0.len().saturating_sub(AHEAD);
+        let extra = self.0.len().saturating_sub(AHEAD - 1);
         self.0.drain(..extra).next_back()
     }
 }
@@ -283,17 +283,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_sub_frame_waits_for_the_one_sent_three_before_it() {
+    fn a_sub_frame_waits_for_the_one_sent_two_before_it() {
         let mut ahead = Ahead::default();
         assert_eq!(ahead.wait_for(), None);
         ahead.submitted(1);
+        assert_eq!(ahead.wait_for(), None, "one is drawn while the next is made ready");
         ahead.submitted(2);
-        assert_eq!(ahead.wait_for(), None, "two keep the GPU busy");
-        ahead.submitted(3);
-        assert_eq!(ahead.wait_for(), Some(1));
+        assert_eq!(ahead.wait_for(), Some(1), "with the next one, three would not be finished");
         assert_eq!(ahead.wait_for(), None, "waited for once");
+        ahead.submitted(3);
         ahead.submitted(4);
-        ahead.submitted(5);
         assert_eq!(
             ahead.wait_for(),
             Some(3),
