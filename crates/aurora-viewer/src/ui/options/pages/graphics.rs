@@ -925,6 +925,7 @@ fn quality(cx: &mut Cx) {
                     egui::Slider::new(&mut s.distant_cull_distance, 5.0..=150.0)
                         .custom_parser(aurora_i18n::parse_number)
                         .step_by(1.0)
+                        .clamping(egui::SliderClamping::Edits)
                         .suffix(" m")
                         .trailing_fill(true),
                 )
@@ -942,6 +943,7 @@ fn quality(cx: &mut Cx) {
                         egui::Slider::new(&mut pct, 0.05..=1.50)
                             .custom_parser(aurora_i18n::parse_number)
                             .step_by(0.05)
+                            .clamping(egui::SliderClamping::Edits)
                             .suffix("%")
                             .trailing_fill(true),
                     )

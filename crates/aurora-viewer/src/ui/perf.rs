@@ -312,18 +312,32 @@ impl PerfData {
         // the render thread works beside the main thread: not a part of
         // the bar above, which adds up to the frame time
         self.render_thread += (render.thread_ms - self.render_thread) * k;
+        static GPU_STALE_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let stale_ms = if render.gpu_elements.is_some() || render.gpu_ms.is_some() {
+            GPU_STALE_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+            0
+        } else {
+            let add = dt_ms.max(0.0).round() as u32;
+            GPU_STALE_MS
+                .fetch_add(add, std::sync::atomic::Ordering::Relaxed)
+                .saturating_add(add)
+        };
+        let expired = stale_ms >= 1_000;
         self.gpu = match (render.gpu_elements, self.gpu) {
             (Some(now), Some(mut avg)) => {
                 smooth(&mut avg, &now, k);
                 Some(avg)
             }
             (Some(now), None) => Some(now),
-            (None, prev) => prev,
+            (None, prev) if !expired => prev,
+            (None, _) => None,
         };
         self.gpu_by_pass = render.gpu_by_pass;
         self.gpu_total = match (render.gpu_ms, self.gpu_total) {
             (Some(now), Some(avg)) => Some(avg + (now - avg) * k),
-            (now, _) => now,
+            (Some(now), None) => Some(now),
+            (None, prev) if !expired => prev,
+            (None, _) => None,
         };
         let target = graph_top(&self.frame_ms);
         self.graph_top = if target > self.graph_top {

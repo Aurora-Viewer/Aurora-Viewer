@@ -675,7 +675,7 @@ mod tests {
         );
         assert_eq!(env.matches("@early_depth_test(force)").count(), 1, "the water reflection's gate");
         assert_eq!(env.matches("@early_depth_test").count(), 4);
-        #[cfg(target_os = \"macos\")]
+        #[cfg(target_os = "macos")]
         assert_eq!(crate::env_shader_source(EARLY_TEST), env);
         #[cfg(not(target_os = "macos"))]
         assert_eq!(

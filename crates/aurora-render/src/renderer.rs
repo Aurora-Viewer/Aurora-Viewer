@@ -19463,14 +19463,20 @@ impl Backend {
             self.occlusion.encode_prepare(&self.device, &mut encoder, &self.indirect);
         }
         {
+            let snow_depth_runs = snow_in_prepass && self.targets.snow_mask.is_some();
+            let depth_end_slot = if !occl && !snow_depth_runs {
+                Some(MARK_DEPTH_END)
+            } else {
+                None
+            };
             let ts = if take_first() {
                 if self.timer.as_ref().is_some_and(|t| t.marks) {
                     ts_begin(&self.timer)
                 } else {
-                    ts_span(&self.timer, Some(0), Some(MARK_DEPTH_END))
+                    ts_span(&self.timer, Some(0), depth_end_slot)
                 }
             } else {
-                ts_span(&self.timer, Some(MARK_SHADOWS_END), Some(MARK_DEPTH_END))
+                ts_span(&self.timer, Some(MARK_SHADOWS_END), depth_end_slot)
             };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth prepass"),
@@ -19596,6 +19602,11 @@ impl Backend {
                     hiz,
                 );
             }
+            let pre2_ts = if !snow_depth_runs {
+                ts_span(&self.timer, None, Some(MARK_DEPTH_END))
+            } else {
+                None
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth prepass 2"),
                 color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
@@ -19607,7 +19618,7 @@ impl Backend {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: pre2_ts,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -19643,6 +19654,7 @@ impl Backend {
                     store: wgpu::StoreOp::Store,
                 },
             }));
+            let snow_ts = ts_span(&self.timer, None, Some(MARK_DEPTH_END));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("deep snow depth"),
                 color_attachments: &atts,
@@ -19654,7 +19666,7 @@ impl Backend {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: snow_ts,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
