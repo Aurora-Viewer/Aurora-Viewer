@@ -38,7 +38,11 @@ impl App {
         // free pointer, the camera's distance otherwise.
         let zoom = if self.free_mouselook_zoom() {
             let aspect = self.view_aspect();
-            self.camera.free_lens_fraction(&self.settings.camera, aspect)
+            self.camera.free_lens_fraction_with_limits(
+                &self.settings.camera,
+                aspect,
+                self.world.rlva.camera_fov_limits(aspect),
+            )
         } else {
             self.camera.zoom_fraction()
         };

@@ -1104,8 +1104,12 @@ impl App {
         }
         // RLVa remembers the ordinary preference, not the temporary photo lens.
         let ordinary_fov = self.settings.photo_fov_before.as_mut().unwrap_or(&mut self.settings.camera.fov);
+        let previous_fov = *ordinary_fov;
         if self.world.rlva.track_fov_limits(ordinary_fov) && !self.demo {
             self.settings.save();
+        }
+        if *ordinary_fov != previous_fov {
+            self.camera.clear_transient_mouselook_lens();
         }
     }
 

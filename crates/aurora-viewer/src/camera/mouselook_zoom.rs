@@ -136,15 +136,15 @@ impl GamepadZoom {
         self.lens.map(|lens| lens.current.exp())
     }
 
-    pub fn adjust(&mut self, normal: f32, pressure: f32, dt: f32, aspect: f32) {
+    pub fn adjust(&mut self, normal: f32, initial: f32, pressure: f32, dt: f32, aspect: f32) {
         if !pressure.is_finite() || !dt.is_finite() || pressure == 0.0 {
             return;
         }
-        let angle = normal.clamp(min_view(aspect), max_view(aspect)).ln();
+        let initial = initial.clamp(min_view(aspect), max_view(aspect)).ln();
         let lens = self.lens.get_or_insert(GamepadLens {
             normal,
-            current: angle,
-            target: angle,
+            current: initial,
+            target: initial,
         });
         lens.target = (lens.target - pressure.clamp(-1.0, 1.0) * dt.clamp(0.0, 0.2)).clamp(min_view(aspect).ln(), max_view(aspect).ln());
     }
@@ -173,7 +173,7 @@ mod tests {
     fn joystick_first_person_zoom_is_smooth_and_holds_after_release() {
         let normal = DEFAULT_FOV;
         let mut zoom = GamepadZoom::default();
-        zoom.adjust(normal, 1.0, 0.1, WIDE);
+        zoom.adjust(normal, normal, 1.0, 0.1, WIDE);
         assert!((zoom.angle().expect("lens") - normal).abs() < 1e-6, "no press-time jump");
         zoom.update(normal, 0.01, WIDE, true);
         let first = zoom.angle().expect("lens");
@@ -187,7 +187,7 @@ mod tests {
             zoom.update(normal, 0.01, WIDE, true);
         }
         assert!((zoom.angle().expect("lens") - held).abs() < 1e-5, "release keeps zoom");
-        zoom.adjust(normal, -1.0, 0.2, WIDE);
+        zoom.adjust(normal, normal, -1.0, 0.2, WIDE);
         for _ in 0..100 {
             zoom.update(normal, 0.01, WIDE, true);
         }
@@ -201,7 +201,7 @@ mod tests {
         fn run(pressure: f32, frames: usize) -> f32 {
             let mut zoom = GamepadZoom::default();
             for _ in 0..frames {
-                zoom.adjust(DEFAULT_FOV, pressure, 1.0 / frames as f32, WIDE);
+                zoom.adjust(DEFAULT_FOV, DEFAULT_FOV, pressure, 1.0 / frames as f32, WIDE);
                 zoom.update(DEFAULT_FOV, 1.0 / frames as f32, WIDE, true);
             }
             for _ in 0..100 {
@@ -211,6 +211,17 @@ mod tests {
         }
         assert!(run(0.25, 60) > run(0.9, 60));
         assert!((run(0.6, 30) - run(0.6, 144)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn joystick_zoom_continues_from_an_existing_free_pointer_lens() {
+        let normal = DEFAULT_FOV;
+        let initial = normal * 0.55;
+        let mut zoom = GamepadZoom::default();
+        zoom.adjust(normal, initial, 0.0, 0.1, WIDE);
+        assert_eq!(zoom.angle(), None, "zero input does not take ownership");
+        zoom.adjust(normal, initial, 0.5, 0.01, WIDE);
+        assert!((zoom.angle().expect("lens") - initial).abs() < 1e-5);
     }
 
     const WIDE: f32 = 16.0 / 9.0;

@@ -1118,9 +1118,16 @@ impl Camera {
         self.gamepad_ml_zoom.reset();
     }
 
+    /// A new RLVa camera FOV command takes ownership from a transient lens.
+    pub fn clear_transient_mouselook_lens(&mut self) {
+        self.gamepad_ml_zoom.reset();
+        self.free_lens = None;
+    }
+
     pub fn gamepad_mouselook_zoom(&mut self, pressure: f32, dt: f32, s: &CameraSettings, aspect: f32) {
         if self.mouselook() && !self.mouselook_zoom_held() {
-            self.gamepad_ml_zoom.adjust(s.fov, pressure, dt, aspect);
+            let initial = self.gamepad_ml_zoom.angle().or(self.free_lens).unwrap_or(s.fov);
+            self.gamepad_ml_zoom.adjust(s.fov, initial, pressure, dt, aspect);
         }
     }
 
@@ -1161,9 +1168,18 @@ impl Camera {
     /// the fraction its slider shows (1 = the narrowest viewing angle, at the
     /// top), from the settings' angle until the slider moved the lens.
     pub fn free_lens_fraction(&self, s: &CameraSettings, aspect: f32) -> f32 {
+        self.free_lens_fraction_with_limits(s, aspect, None)
+    }
+
+    pub fn free_lens_fraction_with_limits(
+        &self,
+        s: &CameraSettings,
+        aspect: f32,
+        limits: Option<(f32, f32)>,
+    ) -> f32 {
         let (min, max) = (mouselook_zoom::min_view(aspect), mouselook_zoom::max_view(aspect));
         // bound order does not hold in a sliver window (a clamp would panic there)
-        let angle = self
+        let mut angle = self
             .ml_zoom
             .angle()
             .or_else(|| self.gamepad_ml_zoom.angle())
@@ -1171,6 +1187,9 @@ impl Camera {
             .unwrap_or(s.fov)
             .max(min)
             .min(max);
+        if let Some((low, high)) = limits {
+            angle = angle.max(low).min(high);
+        }
         if max <= min {
             return 0.0;
         }

@@ -182,6 +182,10 @@ struct Pending {
     depth_answer: Option<Option<Vec3>>,
     drawn_answer: Option<aurora_render::Drawn>,
     click: Click,
+    /// Whether a press belonged to the free-pointer pie when it was made.
+    /// A camera-mode change while the GPU read waits must not turn it into a
+    /// world click (or suppress a press that already belonged to the pie).
+    free_pointer_press: bool,
     cursor: (f32, f32),
     /// Alt, Ctrl, Shift.
     mods: [bool; 3],
@@ -612,6 +616,9 @@ impl App {
             depth_answer: None,
             drawn_answer: None,
             click,
+            free_pointer_press: click == Click::Press
+                && self.camera.mouselook()
+                && self.settings.camera.mouselook_free_cursor,
             cursor: (x, y),
             mods: [self.alt, self.ctrl, self.shift],
             ray,
@@ -727,7 +734,8 @@ impl App {
                 });
                 // (a press in the free pointer mode is the pie's: it is run
                 // again with the depth, as outside mouselook)
-                if p.click != Click::Press || !self.camera.mouselook() || self.settings.camera.mouselook_free_cursor {
+                let current_free_pointer_press = self.camera.mouselook() && self.settings.camera.mouselook_free_cursor;
+                if p.click != Click::Press || p.free_pointer_press == current_free_pointer_press {
                     self.with_ordered_input(|app| app.run_click(p.click));
                 }
                 self.clicks.in_hand = None;
@@ -1361,6 +1369,7 @@ mod tests {
             depth_answer: None,
             drawn_answer: None,
             click: Click::Press,
+            free_pointer_press: false,
             cursor: (0.0, 0.0),
             mods: [false; 3],
             ray: None,

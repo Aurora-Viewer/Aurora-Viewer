@@ -5962,6 +5962,10 @@ impl App {
         }
         self.camera.toggle_mouselook(&mut self.world.agent, &self.settings.camera);
         let ml = self.camera.mouselook();
+        // A right-button gesture belongs to the view in which it began. Do not
+        // let its eventual release start an orbit or reopen a menu after mode switch.
+        self.right_gesture = RightGesture::default();
+        self.right_drag = false;
         self.set_mouselook_grab(ml);
     }
 
