@@ -346,7 +346,7 @@ mod tests {
         world.land.covenant = Some(covenant(v.handle));
         // with the username, as the agent links of the reference viewers
         let t = texts(Tab::Estate, &v, &mut world);
-        assert_eq!(after(&t, key), Some("Jane (estate.holder)"));
+        assert_eq!(after(&t, key), Some("Jane (Estate Holder)"));
         // the other tabs stay as they were
         assert_eq!(after(&texts(Tab::Terrain, &v, &mut world), key), None);
         // who manages the estate has estateupdateinfo's
@@ -359,7 +359,7 @@ mod tests {
             }),
         });
         let t = texts(Tab::Estate, &v, &mut world);
-        assert_eq!(after(&t, key), Some("Jane (estate.holder)"));
+        assert_eq!(after(&t, key), Some("Jane (Estate Holder)"));
     }
 
     fn role_key() -> &'static str {
