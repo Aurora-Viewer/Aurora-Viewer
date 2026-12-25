@@ -448,6 +448,9 @@ struct ObjMedia {
     /// once per version, like LLVOVolume::processUpdateMessage asks once per
     /// media change, so a failed GET is not asked again until the next one.
     asked_version: Option<u32>,
+    /// The version of our own change shown in `data` (`set_object_media`): an
+    /// answer older than it is not taken.
+    local_version: Option<u32>,
     /// A texture entry temporarily lost media flags while cached media remains.
     flags_lost_since: Option<Instant>,
     data: Option<ObjectMediaData>,
@@ -905,6 +908,7 @@ impl MediaManager {
     /// media version brings the definitive data); in the demo it is the data.
     pub fn set_object_media(&mut self, object: Uuid, data: ObjectMediaData, demo: bool) {
         if let Some(o) = self.objects.get_mut(&object) {
+            o.local_version = Some(data.version);
             o.data = Some(data.clone());
         }
         if demo {

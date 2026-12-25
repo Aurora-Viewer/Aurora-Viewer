@@ -232,13 +232,20 @@ impl BuildTool {
     }
 
     /// Answers of the requests of this module.
-    pub(super) fn on_media_reply(&mut self, _world: &mut World, purpose: CapPurpose, result: Result<Llsd, String>) {
+    pub(super) fn on_media_reply(&mut self, world: &mut World, purpose: CapPurpose, result: Result<Llsd, String>) {
         match (purpose, result) {
             (CapPurpose::MediaGet(id), Ok(v)) => {
-                if let Ok(d) = crate::media::entry::parse_get_response(&v, id)
-                    && self.ui.media_data.get(&id).is_none_or(|ours| ours.version <= d.version)
-                {
-                    self.ui.media_data.insert(id, d);
+                if let Ok(mut d) = crate::media::entry::parse_get_response(&v, id) {
+                    if d.version == 0 {
+                        // (an answer without a version: the object's)
+                        let object = world.objects.index_of_uuid(&id).and_then(|idx| world.objects.get(idx));
+                        d.version = object.and_then(|o| crate::media::entry::media_version(&o.media_url)).unwrap_or(0);
+                    }
+                    // only newer data (LLVOVolume::updateObjectMediaData): the
+                    // same version may be an answer older than our own change
+                    if self.ui.media_data.get(&id).is_none_or(|ours| ours.version < d.version) {
+                        self.ui.media_data.insert(id, d);
+                    }
                 }
             }
             (CapPurpose::GltfMaterials, Ok(v)) if v.has("success") && !v.get("success").as_bool() => {

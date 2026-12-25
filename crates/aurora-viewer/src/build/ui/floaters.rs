@@ -12,7 +12,11 @@
 //   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
 //   newview/llpanelface.cpp, newview/llpanelface.h,
 //   newview/llpanelmediasettingsgeneral.cpp,
-//   newview/llpanelmediasettingsgeneral.h, newview/llselectmgr.cpp,
+//   newview/llpanelmediasettingsgeneral.h,
+//   newview/llpanelmediasettingspermissions.cpp,
+//   newview/llpanelmediasettingspermissions.h,
+//   newview/llpanelmediasettingssecurity.cpp,
+//   newview/llpanelmediasettingssecurity.h, newview/llselectmgr.cpp,
 //   newview/llselectmgr.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -75,6 +79,9 @@ pub struct MediaSettingsState {
     faces: Option<Vec<(uuid::Uuid, u8, Option<MediaEntry>)>>,
     /// `entry` and `mixed` as filled: what was changed since is the user's.
     filled: (MediaEntry, Mixed),
+    /// The media of every face it shows is known (`BuildTool::media_known`):
+    /// until then there is nothing to give them.
+    known: bool,
     tab: usize,
     whitelist_sel: Option<usize>,
     /// The "Whitelist entry" dialog, open with its text.
@@ -86,17 +93,20 @@ impl MediaSettingsState {
     /// initValues, called by each refresh of the Texture tab): at once for
     /// another selection, whose faces must not get the settings of the one
     /// before; when the media of the same faces changes, as long as nothing
-    /// was edited here.
-    fn follow(&mut self, faces: Vec<(uuid::Uuid, u8, Option<MediaEntry>)>) {
-        if self.faces.as_ref() == Some(&faces) {
+    /// was edited here. What was edited over media not `known` yet gives way
+    /// to them.
+    fn follow(&mut self, faces: Vec<(uuid::Uuid, u8, Option<MediaEntry>)>, known: bool) {
+        let loaded = known && !self.known;
+        self.known = known;
+        if self.faces.as_ref() == Some(&faces) && !loaded {
             return;
         }
         let key = |faces: &[(uuid::Uuid, u8, Option<MediaEntry>)]| faces.iter().map(|(id, face, _)| (*id, *face)).collect::<Vec<_>>();
         let same = self.faces.as_deref().is_some_and(|shown| key(shown) == key(&faces));
-        if same && (&self.entry, &self.mixed) != (&self.filled.0, &self.filled.1) {
+        if same && !loaded && (&self.entry, &self.mixed) != (&self.filled.0, &self.filled.1) {
             return;
         }
-        (self.entry, self.mixed) = shared(faces.iter().filter_map(|(_, _, media)| media.as_ref()));
+        (self.entry, self.mixed) = shared(faces.iter().map(|(_, _, media)| media.clone().unwrap_or_else(new_media)));
         self.filled = (self.entry.clone(), self.mixed.clone());
         self.faces = Some(faces);
         self.whitelist_sel = None;
@@ -105,11 +115,15 @@ impl MediaSettingsState {
 
     /// What OK gives a face: the settings of the window, and the face's own
     /// where they are mixed (LLSelectMgr::selectionSetMedia merges what
-    /// `getValues(settings, false)` returns). The current page is only
-    /// changed by navigating, never from here.
-    fn onto(&self, face: Option<MediaEntry>) -> MediaEntry {
+    /// `getValues(settings, false)` returns). A face without media gets some
+    /// with a home page only: `None` while the pages are mixed. The current
+    /// page is only changed by navigating, never from here.
+    fn onto(&self, face: Option<MediaEntry>) -> Option<MediaEntry> {
         let (new, mixed) = (&self.entry, &self.mixed);
-        let mut out = face.unwrap_or_default();
+        if face.is_none() && mixed.home_url {
+            return None;
+        }
+        let mut out = face.unwrap_or_else(new_media);
         macro_rules! give {
             ($($field:ident),*) => {
                 $(if !mixed.$field {
@@ -133,24 +147,30 @@ impl MediaSettingsState {
         let bits = |own: u8, new: u8, mixed: u8| own & mixed | new & !mixed;
         out.perms_interact = bits(out.perms_interact, new.perms_interact, mixed.perms_interact);
         out.perms_control = bits(out.perms_control, new.perms_control, mixed.perms_control);
-        out
+        Some(out)
+    }
+}
+
+/// The settings of a face without media: it autoplays and scales (EXT-5172
+/// defaults of the panel).
+fn new_media() -> MediaEntry {
+    MediaEntry {
+        auto_play: true,
+        auto_scale: true,
+        width_pixels: 256,
+        height_pixels: 256,
+        ..Default::default()
     }
 }
 
 /// The settings `entries` share, and which they do not; the texts, sizes and
-/// addresses that differ are left empty. Without any media: a new one, which
-/// autoplays and scales (EXT-5172 defaults of the panel).
-fn shared<'a>(mut entries: impl Iterator<Item = &'a MediaEntry>) -> (MediaEntry, Mixed) {
+/// addresses that differ are left empty. A face without media counts with
+/// those of a new one (LLPanelFace::updateMediaSettings), so a page only some
+/// faces have is mixed.
+fn shared(mut entries: impl Iterator<Item = MediaEntry>) -> (MediaEntry, Mixed) {
     let mut mixed = Mixed::default();
     let Some(first) = entries.next() else {
-        let new = MediaEntry {
-            auto_play: true,
-            auto_scale: true,
-            width_pixels: 256,
-            height_pixels: 256,
-            ..Default::default()
-        };
-        return (new, mixed);
+        return (new_media(), mixed);
     };
     let mut entry = first.clone();
     for other in entries {
@@ -477,8 +497,16 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
             Some((id, x.face, tool.face_media(env.media, world, x.idx, x.face)))
         })
         .collect();
-    let any = !faces.is_empty();
-    st.follow(faces);
+    let objects: std::collections::BTreeSet<usize> = tool.sel_te(world).into_iter().map(|(idx, _)| idx).collect();
+    let known = objects.iter().all(|idx| tool.media_known(env.media, world, *idx));
+    if !known {
+        for idx in &objects {
+            tool.ask_media(world, env, *idx);
+        }
+    }
+    // (nothing to give them to without a face selected)
+    let ready = known && !faces.is_empty();
+    st.follow(faces, known);
     let mut open = true;
     let mut apply = false;
     let mut close = false;
@@ -538,7 +566,7 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                     .on_hover_text(aurora_i18n::tr!("build-ui-floaters-back-to-home-page"))
                     .clicked()
                 {
-                    tool.media_home(world, env, &e.home_url);
+                    tool.media_home(world, env);
                 }
                 if let Some(v) = check(
                     ui,
@@ -598,15 +626,15 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                 ui.horizontal(|ui| {
                     label(ui, p, aurora_i18n::tr!("common-size"));
                     ui.add_enabled_ui(!e.auto_scale || m.auto_scale, |ui| {
-                        let mut w = e.width_pixels as i32;
-                        let mut h = e.height_pixels as i32;
-                        spin_i(ui, &mut w, 0..=2048, 60.0);
+                        let size = |ui: &mut egui::Ui, own: &mut u16, mixed: &mut bool| {
+                            let mut v = f32::from(*own);
+                            if spin(ui, &mut v, 1.0, 0.0..=2048.0, 0, 60.0, *mixed).changed {
+                                (*own, *mixed) = (v as u16, false);
+                            }
+                        };
+                        size(ui, &mut e.width_pixels, &mut m.width_pixels);
                         ui.label("X");
-                        spin_i(ui, &mut h, 0..=2048, 60.0);
-                        let (w, h) = (w as u16, h as u16);
-                        m.width_pixels &= w == e.width_pixels;
-                        m.height_pixels &= h == e.height_pixels;
-                        (e.width_pixels, e.height_pixels) = (w, h);
+                        size(ui, &mut e.height_pixels, &mut m.height_pixels);
                     });
                 });
             }
@@ -678,6 +706,9 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                 }
                 egui::Frame::new().fill(p.field).inner_margin(4).show(ui, |ui| {
                     ui.set_min_size(Vec2::new(370.0, 200.0));
+                    if m.whitelist {
+                        small(ui, p, aurora_i18n::tr!("build-ui-texture-multiple-media"));
+                    }
                     for (i, w) in e.whitelist.iter().enumerate() {
                         let rejected = !e.home_url.is_empty() && {
                             let probe = MediaEntry {
@@ -702,9 +733,10 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                     aurora_i18n::tr!("build-ui-floaters-entries-with-rejected-home-pages-are-shown-in-red"),
                 );
                 ui.horizontal(|ui| {
+                    // lists that differ are not edited (LLPanelMediaSettingsSecurity::initValues)
                     if ui
                         .add_enabled(
-                            e.whitelist.len() < 64,
+                            !m.whitelist && e.whitelist.len() < 64,
                             egui::Button::new(RichText::new(aurora_i18n::tr!("common-add")).size(12.0)),
                         )
                         .clicked()
@@ -721,16 +753,14 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                         && i < e.whitelist.len()
                     {
                         e.whitelist.remove(i);
-                        m.whitelist = false;
                     }
                 });
             }
         }
         crate::ui::widgets::divider(ui, p);
         ui.horizontal(|ui| {
-            // (nothing to give them to without a face selected)
             if ui
-                .add_enabled_ui(any, |ui| flat_button(ui, p, aurora_i18n::tr!("common-ok")))
+                .add_enabled_ui(ready, |ui| flat_button(ui, p, aurora_i18n::tr!("common-ok")))
                 .inner
                 .clicked()
             {
@@ -741,7 +771,7 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                 close = true;
             }
             if ui
-                .add_enabled_ui(any, |ui| flat_button(ui, p, aurora_i18n::tr!("common-apply")))
+                .add_enabled_ui(ready, |ui| flat_button(ui, p, aurora_i18n::tr!("common-apply")))
                 .inner
                 .clicked()
             {
@@ -765,7 +795,6 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
                     let t = entry.trim();
                     if !t.is_empty() && st.entry.whitelist.len() < 64 {
                         st.entry.whitelist.push(t.to_owned());
-                        st.mixed.whitelist = false;
                     }
                     keep = false;
                 }
@@ -778,8 +807,10 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
             st.whitelist_entry = Some(entry);
         }
     }
-    if apply {
-        commit_media_settings(tool, world, env, &st);
+    if apply && commit_media_settings(tool, world, env, &st) {
+        // what is changed from here on is a new edit
+        // (LLFloaterMediaSettings::onBtnApply)
+        st.filled = (st.entry.clone(), st.mixed.clone());
     }
     if open && !close {
         tool.ui.media_settings = Some(st);
@@ -788,20 +819,22 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
 
 /// OK and Apply of the media settings (LLFloaterMediaSettings::apply,
 /// Second Life viewer, indra/newview/llfloatermediasettings.cpp; Firestorm's
-/// and Alchemy's are the same). The window always sends its home page, empty or not, so
-/// LLSelectMgr::selectionSetMedia adds or updates the media of every
-/// selected face: an empty home page is no reason to drop the other
-/// settings (issue #4030, a scripted player that sets only its current
-/// page lost "Allow navigation" and "Show control bar" on OK).
-fn commit_media_settings(tool: &mut BuildTool, world: &mut World, env: &mut super::Env, st: &MediaSettingsState) {
+/// and Alchemy's are the same). The window sends its home page, empty or not,
+/// unless the faces' differ, so LLSelectMgr::selectionSetMedia adds or updates
+/// the media of every selected face: an empty home page is no reason to drop
+/// the other settings (issue #4030, a scripted player that sets only its
+/// current page lost "Allow navigation" and "Show control bar" on OK). With
+/// pages that differ, the faces without media are left without. Returns
+/// whether it was sent.
+fn commit_media_settings(tool: &mut BuildTool, world: &mut World, env: &mut super::Env, st: &MediaSettingsState) -> bool {
     let faces = super::texture::selected(tool, world)
         .iter()
-        .map(|x| {
+        .filter_map(|x| {
             let own = tool.face_media(env.media, world, x.idx, x.face);
-            (x.idx, x.face, Some(st.onto(own)))
+            Some((x.idx, x.face, Some(st.onto(own)?)))
         })
         .collect();
-    tool.set_media(world, env, faces);
+    tool.set_media(world, env, faces)
 }
 
 /// LLFloaterGroupPicker: the agent's groups and "none".
@@ -1121,14 +1154,15 @@ fn confirm(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world: &mut W
 
 impl BuildTool {
     /// "Reset" of the media settings: the selected faces' media
-    /// go back to the home page (LLPanelMediaSettingsGeneral::onBtnResetCurrentUrl).
-    fn media_home(&mut self, world: &World, env: &mut Env, home: &str) {
+    /// go back each to its own home page
+    /// (LLPanelMediaSettingsGeneral::navigateHomeSelectedFace).
+    fn media_home(&mut self, world: &World, env: &mut Env) {
         for (idx, face) in self.sel_te(world) {
             let Some(id) = world.objects.get(idx).map(|o| o.full_id) else {
                 continue;
             };
             if let Some(m) = env.media.find_mut(&crate::media::MediaKey::Prim { object: id, face }) {
-                m.navigate(home);
+                m.home();
             }
         }
     }
@@ -1232,6 +1266,70 @@ mod media_settings_tests {
     use super::*;
     use crate::media::entry::{PERM_ANYONE, PERM_OWNER};
 
+    fn flag_media(world: &mut World, idx: usize, has: impl Fn(usize) -> bool) {
+        use crate::build::materials::MF_HAS_MEDIA;
+        let o = world.objects.get_mut(idx).expect("demo object");
+        let mut te = o.te.clone().expect("its faces");
+        let faces: &mut Vec<_> = &mut std::sync::Arc::make_mut(&mut te).faces;
+        for (face, own) in faces.iter_mut().enumerate() {
+            own.media_flags = own.media_flags & !MF_HAS_MEDIA | if has(face) { MF_HAS_MEDIA } else { 0 };
+        }
+        o.te = Some(te);
+    }
+
+    /// The UPDATE of an object replaces the media of all its faces: nothing is
+    /// sent from data older than the object's media version, and a face that
+    /// lost its media since does not get them back.
+    #[test]
+    fn faces_not_edited_keep_the_media_the_object_has_now() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events().into_iter().chain(crate::demo::face_selection_events(false)) {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(99620)).unwrap();
+        let id = world.objects.get(idx).unwrap().full_id;
+        let mut tool = BuildTool::default();
+        tool.click_select(&mut world, &crate::build::BuildSettings::default(), Some(idx), false);
+        let mut scene = crate::scene::Scene::new(std::env::temp_dir(), world.avatar_lib.clone());
+        let mut media = Default::default();
+        let mut env = super::super::Env {
+            images: &Default::default(),
+            media: &mut media,
+            scene: &mut scene,
+            zoom_fraction: 0.0,
+            property_lines: &mut false,
+            demo: false,
+        };
+        let own = page("https://a.example/", false);
+        let data = |version| crate::media::entry::ObjectMediaData {
+            version,
+            faces: vec![Some(own.clone()); 3],
+        };
+        tool.ui.media_data.insert(id, data(1));
+        // faces 0 and 1 have media, and a script changed them since
+        flag_media(&mut world, idx, |face| face < 2);
+        world.objects.get_mut(idx).unwrap().media_url = "x-mv:0000000004/".into();
+        let edit = page("https://b.example/", true);
+        tool.out.clear();
+        assert!(!tool.set_media(&mut world, &mut env, vec![(idx, 0, Some(edit.clone()))]));
+        assert!(!tool.status.is_empty() && tool.out.is_empty(), "nothing is sent");
+        // an answer without a version is the object's
+        let answer = aurora_llsd::llsd_map! {
+            "object_id" => id,
+            "object_media_data" => aurora_llsd::Llsd::Array(vec![own.to_llsd(); 3]),
+        };
+        tool.on_media_reply(&mut world, crate::build::edits::CapPurpose::MediaGet(id), Ok(answer.clone()));
+        assert_eq!(tool.ui.media_data[&id].version, 4);
+        assert!(tool.set_media(&mut world, &mut env, vec![(idx, 0, Some(edit.clone()))]));
+        let saved = &tool.ui.media_data[&id];
+        assert_eq!(saved.version, 5);
+        assert_eq!(saved.faces[..3], [Some(edit.clone()), Some(own.clone()), None]);
+        // an answer from before the edit does not undo it
+        world.objects.get_mut(idx).unwrap().media_url = "x-mv:0000000005/".into();
+        tool.on_media_reply(&mut world, crate::build::edits::CapPurpose::MediaGet(id), Ok(answer));
+        assert_eq!(tool.ui.media_data[&id].faces[0], Some(edit));
+    }
+
     /// Issue #4030: OK with an empty home page keeps the other settings, as
     /// LLFloaterMediaSettings::apply does.
     #[test]
@@ -1264,13 +1362,14 @@ mod media_settings_tests {
             faces: vec![Some(own.clone()); n],
         };
         tool.ui.media_data.insert(id, data);
+        flag_media(&mut world, idx, |_| true);
         let mut st = MediaSettingsState::default();
-        st.follow(vec![(id, 0, Some(own))]);
+        st.follow(vec![(id, 0, Some(own))], true);
         st.entry.perms_interact = PERM_OWNER | PERM_ANYONE;
         st.entry.perms_control = PERM_OWNER | PERM_ANYONE;
         assert!(st.entry.home_url.is_empty());
         tool.out.clear();
-        commit_media_settings(&mut tool, &mut world, &mut env, &st);
+        assert!(commit_media_settings(&mut tool, &mut world, &mut env, &st));
 
         let saved = tool.ui.media_data.get(&id).expect("the media settings are kept");
         let faces: Vec<&MediaEntry> = saved.faces.iter().flatten().collect();
@@ -1308,16 +1407,16 @@ mod media_settings_tests {
         let mut b = page("https://b.example/", false);
         (a.perms_control, b.perms_control) = (PERM_OWNER, PERM_OWNER | PERM_ANYONE);
         let mut st = MediaSettingsState::default();
-        st.follow(vec![(id, 0, Some(a.clone())), (id, 1, Some(b.clone()))]);
+        st.follow(vec![(id, 0, Some(a.clone())), (id, 1, Some(b.clone()))], true);
         assert!(st.mixed.home_url && st.mixed.auto_loop && !st.mixed.auto_zoom);
         assert!(st.entry.home_url.is_empty());
         assert_eq!(st.mixed.perms_control, PERM_ANYONE);
-        assert_eq!(st.onto(Some(a.clone())), a);
-        assert_eq!(st.onto(Some(b.clone())), b);
+        assert_eq!(st.onto(Some(a.clone())), Some(a));
+        assert_eq!(st.onto(Some(b.clone())), Some(b.clone()));
 
         st.entry.auto_zoom = true;
         (st.entry.auto_loop, st.mixed.auto_loop) = (true, false);
-        let given = st.onto(Some(b.clone()));
+        let given = st.onto(Some(b.clone())).expect("a face with media");
         assert!(given.auto_zoom && given.auto_loop);
         assert_eq!((given.home_url, given.current_url), (b.home_url, b.current_url));
     }
@@ -1328,14 +1427,37 @@ mod media_settings_tests {
     fn the_window_follows_the_selected_faces() {
         let (one, two) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
         let mut st = MediaSettingsState::default();
-        st.follow(vec![(one, 0, None)]);
+        st.follow(vec![(one, 0, None)], true);
         assert!(st.entry.auto_play && st.entry.auto_scale, "a new media");
-        st.follow(vec![(one, 0, Some(page("https://a.example/", false)))]);
+        st.follow(vec![(one, 0, Some(page("https://a.example/", false)))], true);
         assert_eq!(st.entry.home_url, "https://a.example/");
         st.entry.home_url = "https://typed.example/".into();
-        st.follow(vec![(one, 0, Some(page("https://b.example/", false)))]);
+        st.follow(vec![(one, 0, Some(page("https://b.example/", false)))], true);
         assert_eq!(st.entry.home_url, "https://typed.example/");
-        st.follow(vec![(two, 0, Some(page("https://c.example/", false)))]);
+        st.follow(vec![(two, 0, Some(page("https://c.example/", false)))], true);
         assert_eq!(st.entry.home_url, "https://c.example/");
+        // edited before the media came: they replace it, or OK would give
+        // the settings of a new media to all
+        st.follow(vec![(one, 0, None)], false);
+        st.entry.auto_zoom = true;
+        st.follow(vec![(one, 0, Some(page("https://a.example/", true)))], true);
+        assert!(st.entry.auto_loop && !st.entry.auto_zoom);
+    }
+
+    /// A page only some of the selected faces have is mixed: OK gives the
+    /// others no media, unless a page is typed for all.
+    #[test]
+    fn faces_without_media_get_some_with_a_page_only() {
+        let id = uuid::Uuid::from_u128(7);
+        let a = page("https://a.example/", true);
+        let mut st = MediaSettingsState::default();
+        st.follow(vec![(id, 0, None), (id, 1, Some(a.clone())), (id, 2, None)], true);
+        assert!(st.mixed.home_url && st.mixed.auto_loop);
+        st.entry.auto_zoom = true;
+        assert_eq!(st.onto(None), None);
+        assert!(st.onto(Some(a)).is_some_and(|face| face.auto_zoom && face.auto_loop));
+        (st.entry.home_url, st.mixed.home_url) = ("https://all.example/".into(), false);
+        let given = st.onto(None).expect("a page for all");
+        assert!(given.home_url == "https://all.example/" && given.auto_play && !given.auto_loop);
     }
 }

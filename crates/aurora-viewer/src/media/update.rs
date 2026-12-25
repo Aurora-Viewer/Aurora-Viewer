@@ -399,7 +399,8 @@ impl MediaManager {
             match got.data {
                 Ok(d) => {
                     // only newer data (updateObjectMediaData)
-                    if e.fetched_version.is_none_or(|v| d.version >= v) {
+                    if e.fetched_version.is_none_or(|v| d.version >= v) && e.local_version.is_none_or(|v| d.version >= v) {
+                        e.local_version = None;
                         log::debug!(
                             "media: {} has media on {} face(s) (version {})",
                             got.object,
