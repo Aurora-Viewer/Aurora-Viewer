@@ -618,16 +618,19 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             out
         }
         LandCommand::ParcelIdRequest { local_id, .. } => vec![ev(LandEvent::ParcelId {
+            handle: super::HANDLE,
             local_id: *local_id,
             id: Some(PARCEL_UUID),
         })],
         LandCommand::EnvironmentRequest { local_id } => vec![ev(LandEvent::Environment {
+            handle: super::HANDLE,
             local_id: *local_id,
             result: Ok(environment()),
         })],
         LandCommand::EnvironmentReset { local_id } => {
             *DAY.lock() = None;
             vec![ev(LandEvent::Environment {
+                handle: super::HANDLE,
                 local_id: *local_id,
                 result: Ok(environment()),
             })]
@@ -646,6 +649,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
                 }
             }
             vec![ev(LandEvent::Environment {
+                handle: super::HANDLE,
                 local_id: *local_id,
                 result: Ok(environment()),
             })]
@@ -668,6 +672,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
                 apply_environment(*track, *asset, name);
             }
             out.push(ev(LandEvent::Environment {
+                handle: super::HANDLE,
                 local_id: *local_id,
                 result: Ok(environment()),
             }));
@@ -683,12 +688,14 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             // AURORA_DEMO_ENV_EDITOR=…-refused: the simulator refuses it
             if super::env::editor().is_some_and(|s| s.ends_with("-refused")) {
                 return vec![ev(LandEvent::Environment {
+                    handle: super::HANDLE,
                     local_id: *local_id,
                     result: Err(aurora_i18n::tr!("demo-env-apply-refused").into()),
                 })];
             }
             let mut out = apply_day_inline(*local_id, day, *day_length, *day_offset);
             out.push(ev(LandEvent::Environment {
+                handle: super::HANDLE,
                 local_id: *local_id,
                 result: Ok(environment()),
             }));

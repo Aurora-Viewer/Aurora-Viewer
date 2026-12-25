@@ -583,7 +583,14 @@ impl Session<'_> {
         let events = self.sh.events.clone();
         let Some(url) = self.land_cap(handle, "RemoteParcelRequest") else {
             log::warn!("RemoteParcelRequest not available. Cannot request parcel ID");
-            emit(self.sh, NetEvent::Land(LandEvent::ParcelId { local_id, id: None }));
+            emit(
+                self.sh,
+                NetEvent::Land(LandEvent::ParcelId {
+                    handle,
+                    local_id,
+                    id: None,
+                }),
+            );
             return;
         };
         let body = land::remote_parcel_body(position, region_id, Some(handle));
@@ -594,7 +601,7 @@ impl Session<'_> {
                 Err(land::RemoteParcelError::NoParcel) => Some(Uuid::nil()),
                 Err(_) => None,
             };
-            let _ = events.send(NetEvent::Land(LandEvent::ParcelId { local_id, id }));
+            let _ = events.send(NetEvent::Land(LandEvent::ParcelId { handle, local_id, id }));
         });
     }
 
@@ -631,9 +638,11 @@ impl Session<'_> {
     /// coroResetEnvironment on `ExtEnvironment?parcelid=N` of the agent
     /// region, or without a parcel for the whole region (REGION_PARCEL_ID).
     fn parcel_environment(&mut self, local_id: i32, track: Option<i32>, verb: EnvVerb) {
+        // (the region asked: the agent may be in another one at the answer)
+        let handle = self.main.map_or(0, |main| self.handle_of(main));
         let Some(url) = self.main_cap("ExtEnvironment") else {
             let result = Err(aurora_i18n::tr!("session-land-the-region-does-not-provide-the-extenvironment-capability").to_owned());
-            emit(self.sh, NetEvent::Land(LandEvent::Environment { local_id, result }));
+            emit(self.sh, NetEvent::Land(LandEvent::Environment { handle, local_id, result }));
             return;
         };
         let url = format!("{url}{}", land::environment_query(local_id, track));
@@ -665,7 +674,7 @@ impl Session<'_> {
             if let Err(e) = &result {
                 log::warn!("parcel {local_id} environment: {e}");
             }
-            let _ = events.send(NetEvent::Land(LandEvent::Environment { local_id, result }));
+            let _ = events.send(NetEvent::Land(LandEvent::Environment { handle, local_id, result }));
         });
     }
 

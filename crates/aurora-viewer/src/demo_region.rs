@@ -517,6 +517,7 @@ pub fn environment_reply(c: &LandCommand) -> Option<Vec<NetEvent>> {
     }
     out.retain(|e| !matches!(e, NetEvent::Land(LandEvent::Environment { .. })));
     out.push(NetEvent::Land(LandEvent::Environment {
+        handle: super::HANDLE,
         local_id: REGION_PARCEL_ID,
         result: Ok(environment()),
     }));
@@ -1212,7 +1213,8 @@ mod tests {
             answer.as_deref(),
             Some([NetEvent::Land(LandEvent::Environment {
                 local_id: REGION_PARCEL_ID,
-                result: Ok(_)
+                result: Ok(_),
+                ..
             })])
         ));
     }

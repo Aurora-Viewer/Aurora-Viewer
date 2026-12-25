@@ -962,8 +962,8 @@ impl Land {
                     c.text = Some(text.unwrap_or_else(|| aurora_i18n::tr!("world-land-could-not-load-this-estate-s-covenant").into()));
                 }
             }
-            LandEvent::ParcelId { local_id, id } => {
-                if let Some(sel) = self.sel.as_mut().filter(|s| s.local_id() == Some(local_id)) {
+            LandEvent::ParcelId { handle, local_id, id } => {
+                if let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle && s.local_id() == Some(local_id)) {
                     if id.is_none() {
                         // setErrorStatus: asked again on the next refresh
                         sel.uuid_local_id = 0;
@@ -971,8 +971,8 @@ impl Land {
                     sel.parcel_uuid = Some(id);
                 }
             }
-            LandEvent::Environment { local_id, result } => {
-                if let Some(sel) = self.sel.as_mut().filter(|s| s.local_id() == Some(local_id)) {
+            LandEvent::Environment { handle, local_id, result } => {
+                if let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle && s.local_id() == Some(local_id)) {
                     sel.env = match result {
                         Ok(env) => EnvState::Ready(EnvSummary::from_llsd(&env)),
                         Err(e) => EnvState::Failed(e),
@@ -1035,10 +1035,10 @@ impl Land {
     /// processParcelProperties for SELECTED_PARCEL_SEQ_ID, then what
     /// LLFloaterLand's refresh asks for.
     fn on_selected(&mut self, handle: RegionHandle, info: Arc<ParcelInfo>, result: i32, ctx: &SelectionContext) {
-        let Some(sel) = self.sel.as_mut() else {
+        // (a late answer of the region selected before is not this parcel)
+        let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle) else {
             return;
         };
-        sel.handle = handle;
         let local_id = info.local_id;
         let changed = sel.local_id() != Some(local_id);
         let env_version = info.env_version;
@@ -1956,6 +1956,35 @@ mod tests {
             );
         }
         assert_eq!(land.sel.as_ref().and_then(|s| s.dwell), Some(100.0));
+        // the same for the parcel itself, its key and its environment
+        for handle in [5, 6] {
+            let info = Arc::new(ParcelInfo {
+                local_id: 4,
+                name: format!("Region {handle}"),
+                ..Default::default()
+            });
+            land.apply(LandEvent::Selected { handle, info, result: 0 }, &ctx);
+            let id = Some(Uuid::from_u128(u128::from(handle)));
+            land.apply(LandEvent::ParcelId { handle, local_id: 4, id }, &ctx);
+            let result = if handle == 5 {
+                Ok(aurora_llsd::Llsd::new_map())
+            } else {
+                Err("refused".to_owned())
+            };
+            land.apply(
+                LandEvent::Environment {
+                    handle,
+                    local_id: 4,
+                    result,
+                },
+                &ctx,
+            );
+        }
+        let sel = land.sel.as_ref().expect("selected");
+        assert_eq!(sel.handle, 5);
+        assert_eq!(sel.parcel.as_ref().map(|p| p.name.as_str()), Some("Region 5"));
+        assert_eq!(sel.parcel_uuid, Some(Some(Uuid::from_u128(5))));
+        assert!(matches!(sel.env, EnvState::Ready(_)));
     }
 
     /// The Aurora About Land's Save: nothing leaves while the stage is lent,
