@@ -85,7 +85,13 @@ pub(super) fn build(
     let single = st.selected_ids(id).len() == 1;
     if all || !background {
         // greyed out when no typed path opens the folder alone
-        let copyable = single && copy_path_folder(inv, id).is_some_and(|folder| copied_path(inv, st, folder).is_some());
+        // (asked every frame while open: an item's needs only its folder)
+        let copyable = single
+            && match copy_path_folder(inv, id) {
+                Some(folder) if folder == id => copy_path(inv, st, id).is_some(),
+                Some(_) => true,
+                None => false,
+            };
         c.add(
             "copy-path",
             TEXT,
@@ -314,10 +320,20 @@ fn copy_path_folder(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     }
 }
 
-/// Copy Path's text for `folder` from this window, when Enter opens it.
-fn copied_path(inv: &Inventory, st: &InventoryUi, folder: Uuid) -> Option<String> {
+/// Copy Path's text for an entry from this window. A folder's only when
+/// Enter opens it with that text. An item's is its folder's path and its
+/// name, written out as text: the path field opens no item, so the item
+/// keeps it even where that folder path leads elsewhere.
+fn copy_path(inv: &Inventory, st: &InventoryUi, id: Uuid) -> Option<String> {
     let base = if st.scope.is_nil() { inv.root } else { st.scope };
-    super::super::aurora::copied_path(inv, base, folder)
+    let folder = copy_path_folder(inv, id)?;
+    if folder == id {
+        return super::super::aurora::copied_path(inv, base, folder);
+    }
+    let mut path = super::super::aurora::path_text(inv, base, folder);
+    path.push(super::super::aurora::PATH_SEPARATOR);
+    path.push_str(&rules::name(inv, id));
+    Some(path)
 }
 
 pub(super) fn execute(
@@ -337,11 +353,7 @@ pub(super) fn execute(
         ExplorerCommand::SelectAll => super::super::select_keys::select_all(st),
         ExplorerCommand::Invert => super::super::select_keys::invert(st),
         ExplorerCommand::CopyPath(id) => {
-            if let Some(mut path) = copy_path_folder(inv, id).and_then(|folder| copied_path(inv, st, folder)) {
-                if !inv.folders.contains_key(&id) {
-                    path.push(super::super::aurora::PATH_SEPARATOR);
-                    path.push_str(&rules::name(inv, id));
-                }
+            if let Some(path) = copy_path(inv, st, id) {
                 ui.ctx().copy_text(path);
             }
         }
@@ -365,5 +377,63 @@ pub(super) fn execute(
                 super::super::drag::drop_cargo(inv, &ids, to, mode, st, prefs, facts, actions);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::inventory::{FetchState, Folder};
+
+    fn folder(inv: &mut Inventory, id: u128, parent: u128, name: &str) -> Uuid {
+        let id = Uuid::from_u128(id);
+        let parent = Uuid::from_u128(parent);
+        inv.folders.insert(
+            id,
+            Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id,
+                    parent,
+                    name: name.into(),
+                    type_default: -1,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: Vec::new(),
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        if let Some(p) = inv.folders.get_mut(&parent) {
+            p.children.push(id);
+        }
+        id
+    }
+
+    #[test]
+    fn an_item_keeps_its_copy_path_where_its_folder_path_leads_elsewhere() {
+        let mut inv = Inventory::default();
+        inv.root = folder(&mut inv, 1, 0, "My Inventory");
+        folder(&mut inv, 2, 1, "Clothing");
+        let shirts = folder(&mut inv, 3, 2, "Shirts");
+        let tee = Uuid::from_u128(9);
+        inv.items.insert(
+            tee,
+            aurora_net::inventory::InvItem {
+                id: tee,
+                parent: shirts,
+                name: "Tee".into(),
+                ..Default::default()
+            },
+        );
+        inv.folders.get_mut(&shirts).unwrap().items.push(tee);
+        let st = InventoryUi::default();
+        assert_eq!(copy_path(&inv, &st, shirts).as_deref(), Some("~/Clothing/Shirts"));
+        assert_eq!(copy_path(&inv, &st, tee).as_deref(), Some("~/Clothing/Shirts/Tee"));
+        // a root folder named like the whole path takes the folder's text:
+        // the folder copies nothing, the item still writes its path out
+        folder(&mut inv, 4, 1, "Clothing/Shirts");
+        assert_eq!(copy_path(&inv, &st, shirts), None);
+        assert_eq!(copy_path(&inv, &st, tee).as_deref(), Some("~/Clothing/Shirts/Tee"));
     }
 }

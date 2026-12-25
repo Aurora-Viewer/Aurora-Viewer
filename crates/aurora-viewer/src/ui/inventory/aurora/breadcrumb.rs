@@ -213,11 +213,12 @@ fn path_text_with(inv: &Inventory, base: Uuid, folder: Uuid, display_name: impl 
 /// path), nothing is copied rather than a path to another folder.
 pub(crate) fn copied_path(inv: &Inventory, base: Uuid, folder: Uuid) -> Option<String> {
     // the menus that offer it ask every frame while open: the answer holds
-    // until the inventory or the language changes
+    // until the inventory (or the one a relog brings) or the language
+    // changes
     thread_local! {
         static LAST: std::cell::RefCell<Option<CopiedPath>> = const { std::cell::RefCell::new(None) };
     }
-    let key = (inv.generation, aurora_i18n::language(), base, folder);
+    let key = (inv.instance, inv.generation, aurora_i18n::language(), base, folder);
     LAST.with(|last| {
         if let Some((known, text)) = &*last.borrow()
             && *known == key
@@ -231,7 +232,7 @@ pub(crate) fn copied_path(inv: &Inventory, base: Uuid, folder: Uuid) -> Option<S
 }
 
 /// A Copy Path answer and what it was worked out for.
-type CopiedPath = ((u64, &'static str, Uuid, Uuid), Option<String>);
+type CopiedPath = ((crate::world::inventory::Instance, u64, &'static str, Uuid, Uuid), Option<String>);
 
 fn copied_path_with(inv: &Inventory, base: Uuid, folder: Uuid, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<String> {
     let text = path_text_with(inv, base, folder, &display_name);
@@ -534,11 +535,16 @@ pub(crate) struct Completion {
 /// The longest completion detail shown whole, in characters.
 const MAX_DETAIL_CHARS: usize = 40;
 
+/// The shortest bound a narrow popup gives a detail, in characters.
+const MIN_DETAIL_CHARS: usize = 8;
+
 /// The completion rows' details, each bounded like [`short_detail`], kept
 /// longer where two would read the same (paths that differ early only),
-/// up to the whole path.
-fn short_details(details: &[&str]) -> Vec<String> {
-    let mut limits = vec![MAX_DETAIL_CHARS; details.len()];
+/// up to the whole path, but never past `room` characters: a narrow popup
+/// keeps space for the folder names, and the hover shows the whole path.
+fn short_details(details: &[&str], room: usize) -> Vec<String> {
+    let room = room.max(MIN_DETAIL_CHARS);
+    let mut limits = vec![MAX_DETAIL_CHARS.min(room); details.len()];
     loop {
         let shown: Vec<String> = details
             .iter()
@@ -548,8 +554,8 @@ fn short_details(details: &[&str]) -> Vec<String> {
         let mut grew = false;
         for (n, limit) in limits.iter_mut().enumerate() {
             let clash = (0..details.len()).any(|m| m != n && shown[m] == shown[n] && details[m] != details[n]);
-            if clash && *limit < details[n].chars().count() {
-                *limit *= 2;
+            if clash && *limit < details[n].chars().count() && *limit < room {
+                *limit = (*limit * 2).min(room);
                 grew = true;
             }
         }
@@ -641,8 +647,11 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
         } else {
             [explicit, relative]
         };
+        // the first parent of each reading before the rest, so a reading
+        // with many parents cannot leave the other one out
+        let firsts = order.iter().filter_map(|reading| reading.first());
         let mut parents: Vec<Uuid> = Vec::new();
-        for matched in order.into_iter().flatten() {
+        for matched in firsts.chain(order.iter().flatten()) {
             if !parents.contains(&matched.folder) && parents.len() < MAX_PARENTS {
                 parents.push(matched.folder);
             }
@@ -1024,7 +1033,11 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
                     // a long parent path keeps its end and leaves the
                     // folder's name room, longer where two would read the
                     // same; the whole path shows on hover
-                    let details = short_details(&options.iter().map(|option| option.detail.as_str()).collect::<Vec<_>>());
+                    let width = r.rect.width().min(420.0);
+                    let digit = ui.fonts_mut(|fonts| fonts.glyph_width(&egui::FontId::proportional(11.5), '0'));
+                    // most of the row: the folder name keeps the rest
+                    let room = (width * 0.6 / digit.max(1.0)) as usize;
+                    let details = short_details(&options.iter().map(|option| option.detail.as_str()).collect::<Vec<_>>(), room);
                     for (option, detail) in options.iter().zip(details) {
                         // the parent's path, muted at the right end, tells
                         // two folders of the same name apart; each row's id
@@ -1738,6 +1751,27 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_popup_bounds_every_completion_detail() {
+        let early = [
+            "~/Alpha/Clothing/Boots and shoes/Winter/Archive",
+            "~/Beta/Clothing/Boots and shoes/Winter/Archive",
+        ];
+        // wide: the two keep enough to differ
+        let wide = short_details(&early, 200);
+        assert_ne!(wide[0], wide[1]);
+        // narrow: no detail grows past the room, the hover has the rest
+        for room in [12, 20] {
+            for shown in short_details(&early, room) {
+                assert!(shown.chars().count() <= room, "{shown} in {room}");
+            }
+        }
+        // a room under the floor still shows a few characters
+        for shown in short_details(&early, 2) {
+            assert!(shown.chars().count() <= MIN_DETAIL_CHARS, "{shown}");
+        }
+    }
+
+    #[test]
     fn a_long_completion_detail_keeps_its_last_levels() {
         assert_eq!(short_detail("Clothing/Habits"), "Clothing/Habits");
         let long = "~/Archive 2019/Winter collection/Second shop/Boots and shoes/Archive";
@@ -1754,10 +1788,10 @@ mod tests {
             "~/Archive 2020/Winter collection/Second shop/Boots and shoes/Archive",
             "Clothing",
         ];
-        let shown = short_details(&early);
+        let shown = short_details(&early, usize::MAX);
         assert_ne!(shown[0], shown[1]);
         assert_eq!(shown[2], "Clothing");
-        assert_eq!(short_details(&early[..1]), [short_detail(early[0])]);
+        assert_eq!(short_details(&early[..1], usize::MAX), [short_detail(early[0])]);
     }
 
     #[test]
@@ -1777,6 +1811,44 @@ mod tests {
         // the text typed after a Tab that chose Clothing
         let under = ids(completions_under(&inv, root, clothing, "Sub/A", french_name));
         assert!(under.contains(&alpha) && under.contains(&avocado), "{under:?}");
+    }
+
+    #[test]
+    fn scoped_completion_keeps_a_parent_of_each_reading_when_one_fills_the_list() {
+        let (mut inv, _) = tree();
+        let clothing = Uuid::from_u128(2);
+        inv.folders.get_mut(&clothing).unwrap().info.type_default = 5;
+        // `Habits/Sub` read from the top (Clothing's own `Sub`s) and read
+        // inside the window (a resident `Habits` in Clothing): four parents
+        // each, more than MAX_PARENTS together
+        let habits = folder(&mut inv, 40, 2, "Habits");
+        let mut explicit = Vec::new();
+        let mut relative = Vec::new();
+        for (n, name) in ["Sub", "SUB", "sub", "sUb"].into_iter().enumerate() {
+            let n = n as u128;
+            let top = folder(&mut inv, 50 + n, 2, name);
+            explicit.push(folder(&mut inv, 60 + n, top.as_u128(), &format!("A{n}")));
+            let inside = folder(&mut inv, 70 + n, habits.as_u128(), name);
+            relative.push(folder(&mut inv, 80 + n, inside.as_u128(), &format!("A{}", n + 4)));
+        }
+        let rows: Vec<Uuid> = completions_with(&inv, clothing, "Habits/Sub/A", french_name)
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert!(rows.iter().any(|id| explicit.contains(id)), "{rows:?}");
+        assert!(rows.iter().any(|id| relative.contains(id)), "{rows:?}");
+    }
+
+    #[test]
+    fn copy_path_does_not_reuse_an_answer_of_the_inventory_a_relog_replaced() {
+        // same folder IDs, same generation, another name: a relog's inventory
+        let (before, root) = tree();
+        let (mut after, _) = tree();
+        after.folders.get_mut(&Uuid::from_u128(3)).unwrap().info.name = "Tees".into();
+        assert_eq!(before.generation, after.generation);
+        let shirts = Uuid::from_u128(3);
+        assert_eq!(copied_path(&before, root, shirts).as_deref(), Some("~/Clothing/Shirts"));
+        assert_eq!(copied_path(&after, root, shirts).as_deref(), Some("~/Clothing/Tees"));
     }
 
     #[test]

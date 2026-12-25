@@ -55,6 +55,17 @@ pub struct Folder {
     pub library: bool,
 }
 
+/// A number no other inventory of this run has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Instance(u64);
+
+impl Default for Instance {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 #[derive(Default)]
 pub struct Inventory {
     /// Root/system lookups retained until the inventory changes.
@@ -81,6 +92,9 @@ pub struct Inventory {
     pub(crate) common_folders_checked: bool,
     /// Bumped whenever folders or items change (cached views rebuild).
     pub generation: u64,
+    /// Tells this inventory from the one a relog replaced it with, whose
+    /// `generation` starts again, for answers cached across frames.
+    pub(crate) instance: Instance,
     /// Link originals the server answered do not exist: broken links, which outfits skip instead
     /// of waiting for them (LLViewerInventoryItem::getIsBrokenLink).
     pub missing_items: HashSet<Uuid>,
