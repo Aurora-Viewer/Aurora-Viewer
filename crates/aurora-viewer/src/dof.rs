@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Black Dragon sources (indra/):
 //   newview/app_settings/shaders/class1/deferred/cofF.glsl,
 //   newview/llviewercamera.cpp, newview/llviewercamera.h, newview/pipeline.cpp
 //     Copyright (C) 2007-2010, Linden Research, Inc.
@@ -7,6 +7,10 @@
 //     with changes by Beq Janus (FS:Beq, focus lock and focus point), NiranV
 //     Dean (the focus lock feature Beq's follows) and Hecklezz (crosshair
 //     hidden without depth of field)
+//   [Black Dragon] newview/skins/default/xui/en/panel_machinima.xml (its
+//   release 5.6.4), the range of the photo's aperture
+//     no copyright line in its header: by NiranV Dean, after its history
+//     no licence in its header: originally Black Dragon's LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -20,9 +24,21 @@
 //! (`aurora_render::DepthOfField`).
 
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 
 /// Firestorm's focus distance when nothing is focused (renderDoF).
 const DEFAULT_DISTANCE: f32 = 16.0;
+
+/// The photo's apertures: the F-Number slider of Black Dragon's machinima
+/// sidebar (panel_machinima.xml, CameraFNumber, 0.5 to 128). Firestorm's
+/// Phototools stop at f/22 and Alchemy's lightbox at f/32, where a long
+/// lens still blurs a far background; under f/0.5 (Firestorm goes to 0.01)
+/// the largest blur is reached everywhere but at the focus.
+pub const PHOTO_F_NUMBER: RangeInclusive<f32> = 0.5..=128.0;
+/// The largest blur (CameraMaxCoF), in pixels at the window's height.
+pub const MAX_COC: RangeInclusive<f32> = 1.0..=64.0;
+/// The blur's quality (CameraDoFResScale).
+pub const QUALITY: RangeInclusive<f32> = 0.25..=1.0;
 
 /// Where the lens focuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,9 +107,9 @@ impl Settings {
         self.f_number = fix(self.f_number, 1.0, 64.0, d.f_number);
         self.focal_length = fix(self.focal_length, 1.0, 1000.0, d.focal_length);
         self.reference_fov = fix(self.reference_fov, 10.0, 200.0, d.reference_fov);
-        self.max_coc = fix(self.max_coc, 1.0, 64.0, d.max_coc);
+        self.max_coc = fix(self.max_coc, *MAX_COC.start(), *MAX_COC.end(), d.max_coc);
         self.transition = fix(self.transition, 0.1, 10.0, d.transition);
-        self.quality = fix(self.quality, 0.25, 1.0, d.quality);
+        self.quality = fix(self.quality, *QUALITY.start(), *QUALITY.end(), d.quality);
     }
 
     /// Samples of the blur's gather for the quality.
@@ -128,6 +144,12 @@ pub struct PhotoDof {
     pub focus: PhotoFocus,
     /// Manual focus distance (m).
     pub distance: f32,
+    /// The largest blur (`Settings::max_coc`) of the photo; None: the
+    /// Preferences' own, until one is chosen here.
+    pub max_coc: Option<f32>,
+    /// The blur's quality (`Settings::quality`) of the photo; None: the
+    /// Preferences' own.
+    pub quality: Option<f32>,
 }
 
 impl Default for PhotoDof {
@@ -139,6 +161,8 @@ impl Default for PhotoDof {
             f_number: 2.8,
             focus: PhotoFocus::Click,
             distance: 5.0,
+            max_coc: None,
+            quality: None,
         }
     }
 }
@@ -147,7 +171,7 @@ impl PhotoDof {
     pub fn sanitize(&mut self) {
         let d = PhotoDof::default();
         self.f_number = if self.f_number.is_finite() {
-            self.f_number.clamp(1.0, 22.0)
+            self.f_number.clamp(*PHOTO_F_NUMBER.start(), *PHOTO_F_NUMBER.end())
         } else {
             d.f_number
         };
@@ -156,11 +180,15 @@ impl PhotoDof {
         } else {
             d.distance
         };
+        let own = |v: Option<f32>, range: RangeInclusive<f32>| v.filter(|v| v.is_finite()).map(|v| v.clamp(*range.start(), *range.end()));
+        self.max_coc = own(self.max_coc, MAX_COC);
+        self.quality = own(self.quality, QUALITY);
     }
 
-    /// The Preferences' lens with the photo's aperture and focus: on or off
-    /// as the window's switch says, also while editing (the window says
-    /// so), and a manual distance when asked.
+    /// The Preferences' lens with the photo's aperture and focus, and its
+    /// largest blur and quality once chosen: on or off as the window's
+    /// switch says, also while editing (the window says so), and a manual
+    /// distance when asked.
     pub fn applied(&self, global: &Settings) -> (Settings, Option<f32>) {
         let s = Settings {
             enabled: self.enabled,
@@ -171,6 +199,8 @@ impl PhotoDof {
                 PhotoFocus::Pointer => FocusMode::Pointer,
                 PhotoFocus::Manual => FocusMode::Locked,
             },
+            max_coc: self.max_coc.unwrap_or(global.max_coc),
+            quality: self.quality.unwrap_or(global.quality),
             ..global.clone()
         };
         (s, (self.focus == PhotoFocus::Manual).then_some(self.distance))
@@ -373,6 +403,7 @@ impl View {
 /// photo's own pixels.
 pub fn lens(s: &Settings, focus: f32, view: View, debug: bool) -> aurora_render::DepthOfField {
     let focal = focal_length_at(s, view.camera_fov_y);
+    let pixel = view.height as f32 / view.window_rows.max(1.0);
     aurora_render::DepthOfField {
         coc_scale: coc_scale(focal, s.f_number, focus, view.fov_y, view.height),
         focus,
@@ -380,7 +411,9 @@ pub fn lens(s: &Settings, focus: f32, view: View, debug: bool) -> aurora_render:
         // FIRE-13989: the same blur in an image of any size (the largest
         // circle is in window pixels: as many times larger as the photo
         // has pixels for each of the window's rows it covers)
-        max_coc: s.max_coc * view.height as f32 / view.window_rows.max(1.0),
+        max_coc: s.max_coc * pixel,
+        // (a preview smaller than the window has no finer cutoff)
+        pixel: pixel.max(1.0),
         samples: s.samples(),
         debug,
         peaking: None,
@@ -454,6 +487,20 @@ mod tests {
         let photo = View::photo(fov, (1920, 1080), 1920.0 / 1080.0, 4320);
         assert!((lens(&s, 5.0, photo, false).max_coc - 40.0).abs() < 1e-4);
         assert_eq!(lens(&s, 5.0, window, false).samples, 61);
+    }
+
+    #[test]
+    fn the_smallest_blur_drawn_is_told_in_the_windows_pixels() {
+        let s = Settings::default();
+        let fov = 60f32.to_radians();
+        assert_eq!(lens(&s, 5.0, View::window(fov, 1362), false).pixel, 1.0);
+        // a 4K photo of a 2559 x 1362 window, drawn at twice its size
+        let photo = View::photo(fov, (2559, 1362), 3840.0 / 2054.0, 4108);
+        let pixel = lens(&s, 5.0, photo, false).pixel;
+        assert!((pixel - 7680.0 / 2559.0).abs() < 0.02, "{pixel}");
+        // the photo window's preview, smaller than the view
+        let preview = View::photo(fov, (2559, 1362), 3840.0 / 2054.0, 342);
+        assert_eq!(lens(&s, 5.0, preview, false).pixel, 1.0);
     }
 
     /// The blur of a point, as a share of the image's height.
@@ -538,6 +585,8 @@ mod tests {
             f_number: 1.4,
             focus: PhotoFocus::Manual,
             distance: 3.0,
+            max_coc: None,
+            quality: None,
         };
         let (s, distance) = photo.applied(&global);
         assert!(s.enabled && s.in_edit);
@@ -580,7 +629,70 @@ mod tests {
             ..photo
         };
         wild.sanitize();
-        assert_eq!((wild.f_number, wild.distance), (22.0, 5.0));
+        assert_eq!((wild.f_number, wild.distance), (99.0, 5.0));
+    }
+
+    #[test]
+    fn the_photo_lens_opens_to_f_0_5_and_closes_to_f_128() {
+        for (asked, kept) in [
+            (0.1, 0.5),
+            (0.5, 0.5),
+            (64.0, 64.0),
+            (128.0, 128.0),
+            (500.0, 128.0),
+            (f32::NAN, 2.8),
+        ] {
+            let mut photo = PhotoDof {
+                f_number: asked,
+                ..PhotoDof::default()
+            };
+            photo.sanitize();
+            assert_eq!(photo.f_number, kept, "f/{asked}");
+        }
+    }
+
+    #[test]
+    fn the_photo_keeps_its_own_largest_blur_and_quality_once_chosen() {
+        let global = Settings {
+            max_coc: 24.0,
+            quality: 0.4,
+            ..Settings::default()
+        };
+        // not chosen: the Preferences', as they are now
+        let (s, _) = PhotoDof::default().applied(&global);
+        assert_eq!((s.max_coc, s.quality), (24.0, 0.4));
+        // chosen: the photo's own
+        let chosen = PhotoDof {
+            max_coc: Some(48.0),
+            quality: Some(1.0),
+            ..PhotoDof::default()
+        };
+        let (s, _) = chosen.applied(&global);
+        assert_eq!((s.max_coc, s.quality), (48.0, 1.0));
+        // a larger blur reaches the renderer
+        let view = View::window(27f32.to_radians(), 1080);
+        assert_eq!(lens(&s, 3.0, view, false).max_coc, 48.0);
+        assert_eq!(lens(&s, 3.0, view, false).samples, 80);
+    }
+
+    #[test]
+    fn a_loaded_photo_lens_is_brought_back_into_range() {
+        let loaded = |max_coc, quality| {
+            let mut photo = PhotoDof {
+                max_coc,
+                quality,
+                ..PhotoDof::default()
+            };
+            photo.sanitize();
+            (photo.max_coc, photo.quality)
+        };
+        assert_eq!(loaded(Some(500.0), Some(0.0)), (Some(64.0), Some(0.25)));
+        assert_eq!(loaded(Some(0.0), Some(9.0)), (Some(1.0), Some(1.0)));
+        // a broken value: the Preferences' own again
+        assert_eq!(loaded(Some(f32::NAN), Some(f32::INFINITY)), (None, None));
+        // a lens saved before they existed follows the Preferences
+        let old: PhotoDof = serde_json::from_str(r#"{"enabled":true,"f_number":4.0,"focus":"Click","distance":5.0}"#).unwrap();
+        assert_eq!((old.f_number, old.max_coc, old.quality), (4.0, None, None));
     }
 
     #[test]

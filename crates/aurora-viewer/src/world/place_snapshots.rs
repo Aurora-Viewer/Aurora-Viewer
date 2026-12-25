@@ -94,8 +94,13 @@ impl PlaceSnapshots {
 
     /// The snapshot of the spot's parcel, once its details are known.
     pub fn snapshot(&self, spot: Spot, parcels: &HashMap<Uuid, ParcelSummary>) -> Option<Uuid> {
+        self.parcel(spot, parcels).map(|p| p.snapshot).filter(|s| !s.is_nil())
+    }
+
+    /// The spot's parcel, once its details are known.
+    pub fn parcel<'a>(&self, spot: Spot, parcels: &'a HashMap<Uuid, ParcelSummary>) -> Option<&'a ParcelSummary> {
         match self.spots.get(&spot) {
-            Some(Stage::Parcel(id)) => parcels.get(id).map(|p| p.snapshot).filter(|s| !s.is_nil()),
+            Some(Stage::Parcel(id)) => parcels.get(id),
             _ => None,
         }
     }
