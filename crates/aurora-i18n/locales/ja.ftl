@@ -2763,6 +2763,7 @@ demo-aurora-viewer-rust-metal = { "Auroraビューア\u000ARust・Metal" }
 ui-login-aurora-viewer-v = Auroraビューア　v{ $value0 }
 cli-aurora-viewer = { "Auroraビューア" }{ $version }
 cli-aurora-viewer-2 = { "Auroraビューア" }{ $version }{ "‐" }{ $t }
+window-title-account-separator = { "‐" }
 common-aurora-viewer = { "Auroraビューア" }{ $value0 }
 app-aurora-viewer-unable-to-initialize-vulkan = { "Auroraビューア：Vulkanを初期化できませんでした：" }{ $e }
 splash-starting = 起動中…
@@ -3324,6 +3325,7 @@ common-loading-region = リージョンを読み込んでいます…
 app-loading-scene = シーンを読み込んでいます…
 ui-inventory-dialogs-loading-image = 画像を読み込んでいます…
 ui-inventory-dialogs-loading-all-folders-before-replacing = 置き換える前にすべてのフォルダを読み込んでいます…
+ui-inventory-dialogs-loading-all-folders-before-deleting = 削除する前にすべてのフォルダを読み込んでいます…
 ui-object-actions-loading-object-information = オブジェクトの情報を読み込んでいます…
 ui-object-actions-loading-suggested-amounts = おすすめの金額を読み込んでいます…
 ui-inventory-dialogs-loading-animation-statistics = アニメーションの統計を読み込んでいます…
@@ -7095,6 +7097,15 @@ ui-inventory-dialogs-replace-links-drop = インベントリウィンドウか�
 ui-inventory-dialogs-replace-links-filter = アイテム名でフィルタ…
 ui-inventory-dialogs-replace-links-none = フィルター条件に一致するこの種類のアイテムはありません。
 ui-inventory-dialogs-replace-links-refused = このアイテムはこれらのリンクを置き換えることはできません。ゴミ箱とライブラリ以外の、同じ種類のアイテムを選択してください。
+ui-inventory-dialogs-replace-links-delete-only = リンクのみ削除
+ui-inventory-dialogs-replace-links-delete-to = 「{ $value0 }」へのリンクを削除
+ui-inventory-dialogs-replace-links-delete-help = このアイテムへのリンクを、「着用中のアウトフィット」フォルダとごみ箱内のものを除いてすべて削除し、代わりのリンクは作成しません。削除したリンクはごみ箱に移動せず、取り消しでも元に戻せません。アイテム自体は残ります。
+ui-inventory-dialogs-replace-links-delete-found = { $count ->
+    [one] { $number }件のリンクが見つかりました
+   *[other] { $number }件のリンクが見つかりました
+    }
+ui-inventory-dialogs-replace-links-delete = リンクを削除
+ui-inventory-dialogs-replace-links-delete-body-part = これらは身体部位へのリンクです。削除するには、もう一度「リンクを削除」をクリックしてください。
 ui-inventory-dialogs-replace-links-found = { $count ->
     [one] { $number }件のリンクの置き換え
    *[other] { $number }件のリンクの置き換え
@@ -9236,7 +9247,7 @@ photo-vf-help-adjust = 目を離さずに調整
 photo-vf-help-wheel = ホイール
 photo-vf-help-wheel-text = ファインダー外と同様のカメラのズーム（CtrlまたはShiftのみではカメラの高さを維持）
 photo-vf-help-alt-shift-wheel = Alt＋Shift＋ホイール
-photo-vf-help-alt-shift-wheel-text = 絞り（ｆ／1.4～ｆ／22）
+photo-vf-help-aperture-text = 絞り（ｆ／０．５～ｆ／１２８）
 photo-vf-help-alt-wheel = Alt＋ホイール
 photo-vf-help-alt-wheel-text = 下部バーの下線付きの値（最初は焦点距離）。値をクリックすると下線が付き、ドラッグまたは上でホイールで変更します。距離は手動フォーカスに切り替わります
 photo-vf-help-alt-ctrl-wheel = Alt＋Ctrl＋ホイール
@@ -12014,6 +12025,8 @@ web-browser-stop = 読み込みを中止
 web-browser-secure = 安全な接続 (https)
 web-browser-not-secure = 接続は安全ではありません
 web-browser-loading = 読み込み中…
+web-view-copy-link-address = リンクのアドレスをコピー
+web-view-open-link-external = 外部ブラウザでリンクを開く
 marketplace-unavailable = Second Lifeに接続すると、マーケットプレイスがここに表示されます。
 ui-bars-avatar-welcome-pack = アバターウェルカムパック…
 avatar-welcome-unavailable = このグリッドにはアバターウェルカムパックがありません。

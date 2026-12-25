@@ -2838,6 +2838,7 @@ demo-aurora-viewer-rust-metal = { "Aurora Viewer\u000ARust · Metal" }
 ui-login-aurora-viewer-v = Aurora Viewer v{ $value0 }
 cli-aurora-viewer = { "Aurora Viewer " }{ $version }
 cli-aurora-viewer-2 = { "Aurora Viewer " }{ $version }{ " - " }{ $t }
+window-title-account-separator = { " - " }
 common-aurora-viewer = { "Aurora Viewer " }{ $value0 }
 app-aurora-viewer-unable-to-initialize-vulkan = { "Aurora Viewer: impossible d'initialiser Vulkan : " }{ $e }
 splash-starting = Démarrage…
@@ -3405,6 +3406,7 @@ common-loading-region = Chargement de la région…
 app-loading-scene = Chargement de la scène…
 ui-inventory-dialogs-loading-image = Chargement de l’image…
 ui-inventory-dialogs-loading-all-folders-before-replacing = Chargement de tous les dossiers avant le remplacement…
+ui-inventory-dialogs-loading-all-folders-before-deleting = Chargement de tous les dossiers avant la suppression…
 ui-object-actions-loading-object-information = Chargement des informations de l'objet…
 ui-object-actions-loading-suggested-amounts = Chargement des montants proposés…
 ui-inventory-dialogs-loading-animation-statistics = Chargement des statistiques de l’animation…
@@ -7207,6 +7209,15 @@ ui-inventory-dialogs-replace-links-drop = Glissez ici un élément depuis une fe
 ui-inventory-dialogs-replace-links-filter = Filtrer les éléments par nom…
 ui-inventory-dialogs-replace-links-none = Aucun élément de ce type ne correspond au filtre.
 ui-inventory-dialogs-replace-links-refused = Cet élément ne peut pas remplacer ces liens : choisissez un élément du même type, hors de la Corbeille et de la Bibliothèque.
+ui-inventory-dialogs-replace-links-delete-only = Supprimer les liens uniquement
+ui-inventory-dialogs-replace-links-delete-to = { "Supprimer les liens vers « " }{ $value0 }{ " »" }
+ui-inventory-dialogs-replace-links-delete-help = Chaque lien vers cet élément est supprimé, sans rien à sa place, sauf ceux du dossier Tenue actuelle et de la Corbeille. Ils ne vont pas à la Corbeille et Annuler ne peut pas les rétablir. L’élément lui-même reste.
+ui-inventory-dialogs-replace-links-delete-found = { $count ->
+    [one] { $number } lien trouvé
+   *[other] { $number } liens trouvés
+    }
+ui-inventory-dialogs-replace-links-delete = Supprimer les liens
+ui-inventory-dialogs-replace-links-delete-body-part = Ce sont des liens vers une partie du corps. Cliquez à nouveau sur Supprimer les liens pour les supprimer.
 ui-inventory-dialogs-replace-links-found = { $count ->
     [one] { $number } lien à remplacer
    *[other] { $number } liens à remplacer
@@ -9364,7 +9375,7 @@ photo-vf-help-adjust = Régler sans quitter l'image des yeux
 photo-vf-help-wheel = Molette
 photo-vf-help-wheel-text = Le zoom de la caméra, comme hors du viseur (Ctrl ou Maj seuls gardent leurs hauteurs de caméra)
 photo-vf-help-alt-shift-wheel = Alt + Maj + molette
-photo-vf-help-alt-shift-wheel-text = Ouverture (f/1,4 à f/22)
+photo-vf-help-aperture-text = Ouverture (f/0,5 à f/128)
 photo-vf-help-alt-wheel = Alt + molette
 photo-vf-help-alt-wheel-text = La valeur soulignée du bandeau (la focale au départ). Un clic sur une valeur la souligne, la glisser ou la molette dessus la tourne ; la distance passe en mise au point manuelle
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + molette
@@ -12185,6 +12196,8 @@ web-browser-stop = Arrêter le chargement
 web-browser-secure = Connexion sécurisée (https)
 web-browser-not-secure = La connexion n'est pas sécurisée
 web-browser-loading = Chargement…
+web-view-copy-link-address = Copier l'adresse du lien
+web-view-open-link-external = Ouvrir le lien dans le navigateur externe
 marketplace-unavailable = La Place du marché s'affiche ici une fois connecté à Second Life.
 ui-bars-avatar-welcome-pack = Pack de bienvenue pour avatars…
 avatar-welcome-unavailable = Cette grille n’a pas de pack de bienvenue pour avatars.

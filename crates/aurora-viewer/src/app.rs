@@ -4343,6 +4343,7 @@ impl App {
 
     fn back_to_login(&mut self, error: Option<String>) {
         self.vf_end_session();
+        self.attention.title.set_account(None);
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
@@ -5222,6 +5223,8 @@ impl App {
                 next_server,
                 unencrypted_server,
             } => {
+                // it can come after `LoggedIn` too: no socket for the region
+                self.attention.title.set_account(None);
                 // A refused login spends its code, whatever the reason: the next
                 // attempt sends none, so the server can ask for a new one
                 // (LLLoginInstance::constructAuthParams starts with an empty
@@ -5322,6 +5325,9 @@ impl App {
                 Err(_) => {}
             },
             NetEvent::LoggedIn(l) => {
+                self.attention
+                    .title
+                    .set_account(attention::account_label(&l.first_name, &l.last_name));
                 // a new session starts at the default angle: a relog with the
                 // camera zoomed sends its angle again (LLViewerCamera::setView
                 // sends each change, the login's setDefaultFOV included)
@@ -22246,6 +22252,22 @@ impl App {
                     graphics_saved: crate::graphics_presets::saved::choices(&self.settings),
                     fps_cap: self.settings.fps_cap,
                     fps_limit: self.settings.fps_limit,
+                    // vsync as the window presents, like the frame limiter:
+                    // DLSS frame generation can present without it while the
+                    // setting is on (`presents_in_vsync`), and with a headset on
+                    // the mode is the desktop mirror's, unpaced where the
+                    // surface offers it (`vr_mirror::Mirror`); the saved cap is
+                    // no target while the headset paces the frames (`frame_cap`)
+                    fps_target: ui::bars::fps_target(
+                        self.settings.fps_cap && !renderer.vr_engaged(),
+                        self.settings.fps_limit,
+                        presents_in_vsync(renderer.present_mode(), renderer.vsync()),
+                        // a screen with no reported rate gives no vsync target
+                        self.screen_rate.reported_hz().unwrap_or(0.0),
+                        // Low Power Mode or the computer's heat, while it
+                        // lowers the rate (app/power_saving.rs)
+                        self.options_ui.power_limit.map(|held| held.fps),
+                    ),
                     camera_preset: self.settings.camera.preset,
                     interface_hidden: self.interface.hidden,
                     interface_keys: self.interface_keys(),

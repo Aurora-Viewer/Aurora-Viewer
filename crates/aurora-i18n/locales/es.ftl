@@ -8369,7 +8369,6 @@ photo-vf-help-adjust = Ajustar sin apartar la vista
 photo-vf-help-wheel = Rueda
 photo-vf-help-wheel-text = El zoom de la cámara, como fuera del visor (Ctrl o Mayús solos conservan sus alturas de cámara)
 photo-vf-help-alt-shift-wheel = Alt + Mayús + rueda
-photo-vf-help-alt-shift-wheel-text = Apertura (f/1.4 a f/22)
 photo-vf-help-alt-wheel = Alt + rueda
 photo-vf-help-alt-wheel-text = El valor subrayado de la barra inferior (al principio, la distancia focal). Un clic en un valor lo subraya; arrastrarlo o usar la rueda sobre él lo cambia; la distancia pasa al enfoque manual
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + rueda

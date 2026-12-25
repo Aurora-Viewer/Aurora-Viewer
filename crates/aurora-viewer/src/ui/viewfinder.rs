@@ -1593,7 +1593,7 @@ impl Viewfinder {
                     let resp = dial(
                         ui,
                         Dial::Aperture,
-                        &format!("f/{}", aurora_i18n::number(f64::from(n), if n < 10.0 { 1 } else { 0 })),
+                        &format!("f/{}", aurora_i18n::number(f64::from(n), vf::aperture_decimals(n))),
                         !s.dof.enabled || dial_greyed(panel.pano, Dial::Aperture),
                         if panel.pano {
                             hint
@@ -2143,7 +2143,7 @@ impl Viewfinder {
                                 ),
                                 (
                                     aurora_i18n::tr!("photo-vf-help-alt-shift-wheel").to_owned(),
-                                    aurora_i18n::tr!("photo-vf-help-alt-shift-wheel-text"),
+                                    aurora_i18n::tr!("photo-vf-help-aperture-text"),
                                 ),
                                 (
                                     aurora_i18n::tr!("photo-vf-help-alt-ctrl-wheel").to_owned(),

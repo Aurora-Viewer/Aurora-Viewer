@@ -8470,7 +8470,6 @@ photo-vf-help-adjust = Ustawienia bez odrywania wzroku
 photo-vf-help-wheel = Kółko
 photo-vf-help-wheel-text = Zoom kamery, jak poza wizjerem (sam Ctrl lub sam Shift zachowują swoje wysokości kamery)
 photo-vf-help-alt-shift-wheel = Alt + Shift + kółko
-photo-vf-help-alt-shift-wheel-text = Przysłona (f/1,4 do f/22)
 photo-vf-help-alt-wheel = Alt + kółko
 photo-vf-help-alt-wheel-text = Podkreślona wartość dolnego paska (na początku ogniskowa). Kliknięcie wartości ją podkreśla, przeciąganie lub kółko nad nią ją zmienia; odległość przełącza na ręczną ostrość
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + kółko
