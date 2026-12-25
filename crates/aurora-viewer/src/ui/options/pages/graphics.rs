@@ -1881,16 +1881,16 @@ fn image(cx: &mut Cx) {
             let no_files = matches!(status, DlssNrStatus::NoFiles | DlssNrStatus::Unavailable);
             let env_off = matches!(status, DlssNrStatus::EnvDisabled);
             let blocked_reason = if no_files {
-                Some("Copy nvngx_dlssnr.dll and nvngx.dll_dlssnr.dll into the DLSS folder to enable Neural Rendering.")
+                Some(tr!("ui-options-dlss-nr-no-files"))
             } else if env_off {
-                Some("Disabled for this launch by AURORA_DLSS_NR=0.")
+                Some(tr!("ui-options-dlss-nr-off"))
             } else {
                 None
             };
             let greyed = (!on).then_some(blocked_reason).flatten();
-            cx.experimental().keywords("DLSS 5 NR neural rendering").row(
-                "Neural Rendering (DLSS 5)",
-                "3D-guided neural lighting, materials and detail pass (NVIDIA NGX Feature 18), run after DLSS upscaling and before the interface.",
+            cx.experimental().keywords("DLSS 5 NR").row(
+                tr!("ui-options-dlss-nr"),
+                tr!("ui-options-dlss-nr-help"),
                 &field!(dlss_nr.enabled),
                 |ui, s| {
                     let mut shown = aurora_render::dlss_nr_wanted(s.dlss_nr.enabled);
@@ -1906,7 +1906,11 @@ fn image(cx: &mut Cx) {
             );
             match &status {
                 DlssNrStatus::Running { width, height } if on => {
-                    cx.note(&format!("Active at {width}\u{00d7}{height}."));
+                    cx.note(&tr!(
+                        "ui-options-dlss-nr-active",
+                        width = width.to_string(),
+                        height = height.to_string()
+                    ));
                 }
                 DlssNrStatus::NoFiles | DlssNrStatus::Unavailable if on => {
                     if let Some(why) = blocked_reason {
@@ -1914,14 +1918,14 @@ fn image(cx: &mut Cx) {
                     }
                 }
                 DlssNrStatus::EnvDisabled => {
-                    cx.note("Disabled for this launch by AURORA_DLSS_NR=0.");
+                    cx.note(tr!("ui-options-dlss-nr-off"));
                 }
                 DlssNrStatus::Failed(why) => {
-                    cx.note(&format!("Not running: {why}"));
+                    cx.note(&tr!("ui-options-dlss-nr-failed", why = why.as_str()));
                     let p = cx.p;
                     cx.row_with(
-                        "Try Neural Rendering again",
-                        "Asks NVIDIA NGX to create Feature 18 again.",
+                        tr!("ui-options-dlss-nr-retry"),
+                        tr!("ui-options-dlss-nr-retry-help"),
                         &Nothing,
                         |ui, _, _, _| {
                             use crate::ui::widgets::{ActionKind, action_button};
@@ -1929,7 +1933,7 @@ fn image(cx: &mut Cx) {
                                 ui,
                                 &p,
                                 "refresh",
-                                "Try again",
+                                tr!("ui-options-dlss-nr-retry-button"),
                                 ActionKind::Flat,
                                 egui::Vec2::new(0.0, 24.0),
                             )
@@ -1942,22 +1946,28 @@ fn image(cx: &mut Cx) {
                     );
                 }
                 DlssNrStatus::Idle if on => {
-                    cx.note("Ready; starts on the next DLSS frame.");
+                    cx.note(tr!("ui-options-dlss-nr-idle"));
                     cx.ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
                 }
                 _ => {}
             }
             let subs_off = !on || no_files || env_off;
             cx.subs(subs_off, |cx| {
-                cx.keywords("DLSS 5 NR preset model").combo(
-                    "Model preset",
-                    "Neural Rendering model variant. Rebuilds the feature briefly after changing.",
+                let preset_choices = [
+                    (0, tr!("ui-options-dlss-nr-preset-auto")),
+                    (1, tr!("ui-options-dlss-nr-preset-a")),
+                    (2, tr!("ui-options-dlss-nr-preset-b")),
+                ];
+                let preset_words = format!("DLSS 5 NR {} {} {}", preset_choices[0].1, preset_choices[1].1, preset_choices[2].1);
+                cx.keywords(&preset_words).combo(
+                    tr!("ui-options-dlss-nr-preset"),
+                    tr!("ui-options-dlss-nr-preset-help"),
                     &field!(dlss_nr.preset),
-                    &[(0, "Automatic"), (1, "Model A"), (2, "Model B")],
+                    &preset_choices,
                 );
-                cx.keywords("DLSS 5 NR strength").row(
-                    "Intensity",
-                    "Overall strength of the Neural Rendering model (0.00 to 1.00). Rebuilds the feature briefly after you release the slider.",
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-intensity"),
+                    tr!("ui-options-dlss-nr-intensity-help"),
                     &field!(dlss_nr.intensity),
                     |ui, s| {
                         ui.add(
@@ -1970,15 +1980,21 @@ fn image(cx: &mut Cx) {
                         .changed()
                     },
                 );
-                cx.keywords("DLSS 5 NR style natural cinematic").combo(
-                    "Style",
-                    "Built-in Neural Rendering style (Default, Natural, or Cinematic). Rebuilds the feature briefly after changing.",
+                let style_choices = [
+                    (0, tr!("ui-options-dlss-nr-style-default")),
+                    (1, tr!("ui-options-dlss-nr-style-natural")),
+                    (2, tr!("ui-options-dlss-nr-style-cinematic")),
+                ];
+                let style_words = format!("DLSS 5 NR {} {} {}", style_choices[0].1, style_choices[1].1, style_choices[2].1);
+                cx.keywords(&style_words).combo(
+                    tr!("ui-options-dlss-nr-style"),
+                    tr!("ui-options-dlss-nr-style-help"),
                     &field!(dlss_nr.style),
-                    &[(0, "Default"), (1, "Natural"), (2, "Cinematic")],
+                    &style_choices,
                 );
-                cx.keywords("DLSS 5 NR structure").row(
-                    "Local structure",
-                    "Strength of fine geometric and surface detail synthesis. Rebuilds the feature briefly after you release the slider.",
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-local-structure"),
+                    tr!("ui-options-dlss-nr-local-structure-help"),
                     &field!(dlss_nr.local_structure),
                     |ui, s| {
                         ui.add(
@@ -1991,9 +2007,9 @@ fn image(cx: &mut Cx) {
                         .changed()
                     },
                 );
-                cx.keywords("DLSS 5 NR tone").row(
-                    "Local tone",
-                    "Strength of local lighting and shading contrast. Rebuilds the feature briefly after you release the slider.",
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-local-tone"),
+                    tr!("ui-options-dlss-nr-local-tone-help"),
                     &field!(dlss_nr.local_tone),
                     |ui, s| {
                         ui.add(
@@ -2006,15 +2022,17 @@ fn image(cx: &mut Cx) {
                         .changed()
                     },
                 );
-                cx.keywords("DLSS 5 NR skin mask").toggle(
-                    "Automatic skin mask",
-                    "Uses the model's built-in skin detection mask (required for Skin structure). Rebuilds the feature briefly after changing.",
+                cx.keywords("DLSS 5 NR").toggle(
+                    tr!("ui-options-dlss-nr-auto-mask"),
+                    tr!("ui-options-dlss-nr-auto-mask-help"),
                     &field!(dlss_nr.auto_mask),
                 );
                 let auto_mask = cx.s.dlss_nr.auto_mask;
-                cx.keywords("DLSS 5 NR skin").row(
-                    "Skin structure",
-                    "Detail strength on skin surfaces (only applies with Automatic skin mask on). At the far left (Auto), follows Local structure. Rebuilds the feature briefly after you release the slider.",
+                let skin_auto = tr!("ui-options-dlss-nr-skin-structure-auto");
+                let skin_disabled = tr!("ui-options-dlss-nr-skin-structure-disabled");
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-skin-structure"),
+                    tr!("ui-options-dlss-nr-skin-structure-help"),
                     &field!(dlss_nr.skin_structure),
                     |ui, s| {
                         let r = ui.add_enabled_ui(auto_mask, |ui| {
@@ -2027,13 +2045,7 @@ fn image(cx: &mut Cx) {
                                 egui::Slider::new(&mut shown, -0.05..=2.0)
                                     .custom_parser(aurora_i18n::parse_number)
                                     .step_by(0.05)
-                                    .custom_formatter(|v, _| {
-                                        if v < 0.0 {
-                                            "Auto".to_owned()
-                                        } else {
-                                            format!("{v:.2}")
-                                        }
-                                    })
+                                    .custom_formatter(|v, _| if v < 0.0 { skin_auto.to_owned() } else { format!("{v:.2}") })
                                     .trailing_fill(true),
                             );
                             if s_resp.changed() {
@@ -2041,14 +2053,13 @@ fn image(cx: &mut Cx) {
                             }
                             s_resp.changed()
                         });
-                        r.response
-                            .on_disabled_hover_text("Only applies when Automatic skin mask is enabled.");
+                        r.response.on_disabled_hover_text(skin_disabled);
                         r.inner
                     },
                 );
-                cx.keywords("DLSS 5 NR detail transfer").row(
-                    "Detail transfer",
-                    "How much of the neural luminance detail blends onto the HDR frame (updates immediately).",
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-detail-transfer"),
+                    tr!("ui-options-dlss-nr-detail-transfer-help"),
                     &field!(dlss_nr.transfer_strength),
                     |ui, s| {
                         ui.add(
@@ -2061,9 +2072,9 @@ fn image(cx: &mut Cx) {
                         .changed()
                     },
                 );
-                cx.keywords("DLSS 5 NR color colour transfer").row(
-                    "Color transfer",
-                    "How much of the neural color/hue blends onto the HDR frame (updates immediately).",
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-color-transfer"),
+                    tr!("ui-options-dlss-nr-color-transfer-help"),
                     &field!(dlss_nr.colour_strength),
                     |ui, s| {
                         ui.add(
@@ -2076,9 +2087,9 @@ fn image(cx: &mut Cx) {
                         .changed()
                     },
                 );
-                cx.keywords("DLSS 5 NR highlight guard").row(
-                    "Highlight guard",
-                    "Maximum brightening ratio allowed per pixel (updates immediately).",
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-highlight-guard"),
+                    tr!("ui-options-dlss-nr-highlight-guard-help"),
                     &field!(dlss_nr.max_ratio),
                     |ui, s| {
                         ui.add(
@@ -2092,9 +2103,9 @@ fn image(cx: &mut Cx) {
                         .changed()
                     },
                 );
-                cx.keywords("DLSS 5 NR exposure trim white point").row(
-                    "Exposure trim",
-                    "Adjusts the HDR white point handed to the model (updates immediately).",
+                cx.keywords("DLSS 5 NR").row(
+                    tr!("ui-options-dlss-nr-exposure-trim"),
+                    tr!("ui-options-dlss-nr-exposure-trim-help"),
                     &field!(dlss_nr.trim),
                     |ui, s| {
                         ui.add(
@@ -2108,9 +2119,9 @@ fn image(cx: &mut Cx) {
                         .changed()
                     },
                 );
-                cx.keywords("DLSS 5 NR motion vectors flip").toggle(
-                    "Flip motion vectors",
-                    "Inverts the motion-vector sign sent to Feature 18 (updates immediately).",
+                cx.keywords("DLSS 5 NR").toggle(
+                    tr!("ui-options-dlss-nr-flip-mv"),
+                    tr!("ui-options-dlss-nr-flip-mv-help"),
                     &field!(dlss_nr.flip_mv),
                 );
             });
