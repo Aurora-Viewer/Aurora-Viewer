@@ -126,6 +126,10 @@ pub struct MuteList {
     /// is only loaded because the user changed it first (updateAdd keeps
     /// MLS_NONE).
     from_server: bool,
+    /// The entries the user added, changed or removed before the server's
+    /// list came, by id and by name: told to the server already, they win
+    /// over the list it sends (`apply_early`).
+    early: (BTreeSet<Uuid>, BTreeSet<String>),
     /// MuteListLimit: adding an entry past it is refused (`set_limit`).
     limit: usize,
 }
@@ -139,6 +143,7 @@ impl Default for MuteList {
             version: 0,
             agent: Uuid::nil(),
             from_server: false,
+            early: Default::default(),
             limit: MUTE_LIMIT_DEFAULT,
         }
     }
@@ -258,16 +263,9 @@ impl MuteList {
                 return;
             }
         };
-        // entries added before the list arrived stay (they were sent already)
-        let pending: Vec<Mute> = if self.is_loaded() {
-            Vec::new()
-        } else {
-            self.mutes.values().cloned().collect()
-        };
+        let (mutes, legacy) = (std::mem::take(&mut self.mutes), std::mem::take(&mut self.legacy));
         self.load_text(&text);
-        for m in pending {
-            self.mutes.entry(m.id).or_insert(m);
-        }
+        self.apply_early(&mutes, &legacy);
         self.state = LoadState::Loaded;
         self.from_server = true;
         log::info!("mute list: {} entries, {} by name", self.mutes.len(), self.legacy.len());
@@ -284,9 +282,10 @@ impl MuteList {
     fn on_server_empty(&mut self, cache_dir: Option<&Path>) {
         if self.state == LoadState::Degraded && !(self.mutes.is_empty() && self.legacy.is_empty()) {
             log::warn!("mute list: the server says it is empty, but our cached copy is not; dropping it");
-            self.mutes.clear();
-            self.legacy.clear();
+            let (mutes, legacy) = (std::mem::take(&mut self.mutes), std::mem::take(&mut self.legacy));
+            self.apply_early(&mutes, &legacy);
         }
+        self.early = Default::default();
         self.version += 1;
         self.state = LoadState::Loaded;
         self.from_server = true;
@@ -295,6 +294,27 @@ impl MuteList {
             self.mutes.len() + self.legacy.len()
         );
         self.save(cache_dir);
+    }
+
+    /// What the user did before the server's list came (`early`), as the list
+    /// had it then (`mutes`, `legacy`): kept over the one just read. A
+    /// difference from LLMuteList::loadFromFile, which forgets it for the
+    /// session: a resident just blocked was heard again.
+    fn apply_early(&mut self, mutes: &BTreeMap<Uuid, Mute>, legacy: &BTreeSet<String>) {
+        let (ids, names) = std::mem::take(&mut self.early);
+        for id in ids {
+            match mutes.get(&id) {
+                Some(m) => self.mutes.insert(id, m.clone()),
+                None => self.mutes.remove(&id),
+            };
+        }
+        for name in names {
+            if legacy.contains(&name) {
+                self.legacy.insert(name);
+            } else {
+                self.legacy.remove(&name);
+            }
+        }
     }
 
     /// LLMuteList::loadFromFile: lines " %d %254s %254[^|]| %u".
@@ -315,9 +335,11 @@ impl MuteList {
         self.version += 1;
     }
 
-    /// LLMuteList::saveToFile (never from the degraded state, like cache()).
+    /// LLMuteList::saveToFile (never from the degraded state, like cache(),
+    /// nor before the server's list came: a file with the one block just
+    /// added would replace the whole list kept for the next login).
     pub fn save(&self, cache_dir: Option<&Path>) {
-        if self.state != LoadState::Loaded || self.agent.is_nil() {
+        if self.state != LoadState::Loaded || !self.from_server || self.agent.is_nil() {
             return;
         }
         let Some(dir) = cache_dir else {
@@ -479,6 +501,9 @@ impl MuteList {
             if !self.legacy.insert(mute.name.clone()) {
                 return Err(AddError::Duplicate);
             }
+            if !self.from_server {
+                self.early.1.insert(mute.name.clone());
+            }
             self.changed();
             return Ok(NetCommand::UpdateMute {
                 id: Uuid::nil(),
@@ -530,6 +555,9 @@ impl MuteList {
             kind: m.kind as i32,
             flags: m.flags,
         };
+        if !self.from_server {
+            self.early.0.insert(m.id);
+        }
         self.mutes.insert(m.id, m);
         self.changed();
         Ok(cmd)
@@ -539,6 +567,9 @@ impl MuteList {
     /// entry). Legacy entries are matched by name.
     pub fn remove(&mut self, id: &Uuid, name: &str, flags: u32) -> Option<NetCommand> {
         if let Some(mut m) = self.mutes.remove(id) {
+            if !self.from_server {
+                self.early.0.insert(m.id);
+            }
             let cmd = if flags != 0 {
                 m.flags |= flags;
                 if m.flags == flag::ALL {
@@ -566,6 +597,9 @@ impl MuteList {
             return Some(cmd);
         }
         if self.legacy.remove(name) {
+            if !self.from_server {
+                self.early.1.insert(name.to_owned());
+            }
             self.changed();
             return Some(NetCommand::RemoveMute {
                 id: Uuid::nil(),
@@ -857,6 +891,48 @@ mod tests {
         assert!(!m.is_muted(&Uuid::nil(), "Spammer Bob", 0));
         assert!(crate::saves::wait_for(&file, crate::saves::BEFORE_READ));
         assert_eq!(std::fs::read_to_string(&file).expect("cache rewritten"), "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What the user blocks or unblocks before the server's list comes stays
+    /// done once it comes, also over the cached copy of a timeout, and that
+    /// lone entry never replaces the cached copy.
+    #[test]
+    fn a_change_made_before_the_servers_list_outlives_it() {
+        let dir = cache_dir("early");
+        let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
+        let block = |id, name: &str, kind| Mute {
+            id,
+            name: name.into(),
+            kind,
+            flags: 0,
+        };
+        let served = format!("1 {b} Jane Doe|0\n1 {c} John Doe|0\n0 {} Spammer Bob|\n", Uuid::nil());
+        for timed_out in [false, true] {
+            let mut m = list();
+            let file = MuteList::cache_file(&dir, &Uuid::from_u128(99));
+            std::fs::write(&file, &served).expect("cache file");
+            m.request(Some(&dir));
+            if timed_out {
+                m.state = LoadState::Requested(Instant::now() - std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS + 1));
+                assert!(m.check_timeout(Some(&dir)));
+                assert!(m.remove(&b, "Jane Doe", 0).is_some());
+                assert!(m.remove(&Uuid::nil(), "Spammer Bob", 0).is_some());
+            }
+            m.add(block(a, "Jane Roe", MuteType::Agent), 0).unwrap();
+            m.add(block(Uuid::nil(), "Loud Box", MuteType::ByName), 0).unwrap();
+            m.save(Some(&dir));
+            assert!(crate::saves::wait_for(&file, crate::saves::BEFORE_READ));
+            assert_eq!(std::fs::read_to_string(&file).expect("cache"), served, "timed out: {timed_out}");
+            m.on_server(aurora_net::MuteListSource::File(served.clone()), None);
+            assert!(m.text_muted(&a, "") && m.text_muted(&c, ""), "timed out: {timed_out}");
+            assert!(m.is_muted(&Uuid::nil(), "Loud Box", 0));
+            assert_eq!(m.text_muted(&b, ""), !timed_out);
+            assert_eq!(m.is_muted(&Uuid::nil(), "Spammer Bob", 0), !timed_out);
+            // a later answer of the server is taken as it is
+            m.on_server(aurora_net::MuteListSource::File(served.clone()), None);
+            assert!(!m.text_muted(&a, "") && m.text_muted(&b, ""));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1434,6 +1434,40 @@ fn a_notice_draft_and_an_identity_edit_stay_with_their_group() {
     assert_eq!(draft.as_deref(), Some("Tonight"));
 }
 
+/// Another officer's change, met while the identity page is open: it shows,
+/// and Save does not undo it; what the user edited stays.
+#[test]
+fn an_open_identity_page_follows_another_officers_change() {
+    use aurora_net::groups::GroupInfo;
+    let was = GroupInfo {
+        charter: "Welcome".into(),
+        membership_fee: 10,
+        open_enrollment: true,
+        ..Default::default()
+    };
+    let now = GroupInfo {
+        charter: "Welcome back".into(),
+        membership_fee: 0,
+        ..was.clone()
+    };
+    // nothing edited: nothing to save
+    let (mut info, mut base) = (was.clone(), was.clone());
+    administration::follow_saved(&mut info, &mut base, &now);
+    assert!(info == now && base == now);
+    // the fee and the enrollment edited: only the charter follows
+    let (mut info, mut base) = (was.clone(), was);
+    info.membership_fee = 25;
+    info.open_enrollment = false;
+    administration::follow_saved(&mut info, &mut base, &now);
+    assert_eq!(
+        (info.charter.as_str(), info.membership_fee, info.open_enrollment),
+        ("Welcome back", 25, false)
+    );
+    // and stays through the next frames
+    administration::follow_saved(&mut info, &mut base, &now);
+    assert_eq!((info.membership_fee, info.open_enrollment), (25, false));
+}
+
 #[test]
 fn the_group_data_keeps_the_groups_shown() {
     use crate::demo::DEMO_GROUP2;

@@ -102,8 +102,9 @@ pub struct AdminState {
     pub changes: BTreeMap<Uuid, RoleUpdate>,
     dialog: Option<Dialog>,
     open_sets: HashSet<usize>,
-    /// The group's identity being edited.
-    pub identity: Option<GroupInfo>,
+    /// The group's identity being edited, with the saved one it was edited
+    /// from (`follow_saved`).
+    pub identity: Option<(GroupInfo, GroupInfo)>,
     /// The ability chosen in "Abilities".
     ability: Option<u32>,
     bans_asked: Option<Uuid>,
@@ -916,7 +917,8 @@ fn identity(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, acti
         allow_publish: g.allow_publish,
         mature_publish: g.mature_publish,
     };
-    let info = st.admin.identity.get_or_insert_with(|| saved.clone());
+    let (info, base) = st.admin.identity.get_or_insert_with(|| (saved.clone(), saved.clone()));
+    follow_saved(info, base, &saved);
     let ident = v.can(powers::GROUP_CHANGE_IDENTITY);
     let options = v.can(powers::MEMBER_OPTIONS);
     crate::ui::scroll_area::ScrollArea::vertical()
@@ -962,6 +964,28 @@ fn identity(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, acti
     if save || cancel {
         st.admin.identity = None;
     }
+}
+
+/// The group's identity changed while the page is open (another officer's
+/// change, a refresh): what the user did not edit follows it. Save sends
+/// every field, so an old one would undo that change.
+pub(super) fn follow_saved(info: &mut GroupInfo, base: &mut GroupInfo, saved: &GroupInfo) {
+    if base == saved {
+        return;
+    }
+    fn field<T: PartialEq + Clone>(edited: &mut T, base: &T, saved: &T) {
+        if edited == base {
+            edited.clone_from(saved);
+        }
+    }
+    field(&mut info.charter, &base.charter, &saved.charter);
+    field(&mut info.show_in_list, &base.show_in_list, &saved.show_in_list);
+    field(&mut info.insignia, &base.insignia, &saved.insignia);
+    field(&mut info.membership_fee, &base.membership_fee, &saved.membership_fee);
+    field(&mut info.open_enrollment, &base.open_enrollment, &saved.open_enrollment);
+    field(&mut info.allow_publish, &base.allow_publish, &saved.allow_publish);
+    field(&mut info.mature_publish, &base.mature_publish, &saved.mature_publish);
+    base.clone_from(saved);
 }
 
 /// How the identity cards ask the content rating.
@@ -1605,7 +1629,7 @@ impl AdminState {
             self.to_ban = ids;
         }
         if let Some(texture) = self.texture.show_live(ctx, p, world, images)
-            && let Some(info) = self.identity.as_mut()
+            && let Some((info, _)) = self.identity.as_mut()
         {
             info.insignia = texture;
         }
