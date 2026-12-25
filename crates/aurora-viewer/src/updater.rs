@@ -502,34 +502,13 @@ impl Updater {
             // (dropping the runtime waits for its blocking tasks), so
             // quitting never waits for it, and sign-in waits at most
             // PROBE_TIMEOUT more; Update then shows and the click's own
-            // check decides. One probe at a time: later checks do not pile
-            // threads up behind a stuck one.
+            // check decides. One probe for all the checks: one that replaces
+            // another waits for the same answer.
             let blocked = match result {
                 Ok(Some(_)) if packaged || !aurora_updater::installs_here() => {
                     blocked_without_probe(packaged, aurora_updater::installs_here())
                 }
-                Ok(Some(_)) if cfg!(target_os = "linux") && !PROBING.swap(true, Ordering::AcqRel) => {
-                    let (answer, probed) = tokio::sync::oneshot::channel();
-                    let spawned = std::thread::Builder::new().name("update-probe".into()).spawn(move || {
-                        let _ = answer.send(cannot_update_here());
-                        PROBING.store(false, Ordering::Release);
-                    });
-                    if spawned.is_err() {
-                        PROBING.store(false, Ordering::Release);
-                    }
-                    match spawned {
-                        Ok(_) => tokio::time::timeout(PROBE_TIMEOUT, probed)
-                            .await
-                            .map_err(|_| log::warn!("update: the installation folder did not answer in time"))
-                            .ok()
-                            .and_then(Result::ok)
-                            .flatten(),
-                        Err(e) => {
-                            log::warn!("update probe: {e}");
-                            None
-                        }
-                    }
-                }
+                Ok(Some(_)) if cfg!(target_os = "linux") => PROBE.ask(cannot_update_here, PROBE_TIMEOUT).await,
                 _ => None,
             };
             let _ = tx.send(Event::Checked {
@@ -938,21 +917,52 @@ fn install_folder() -> Result<std::path::PathBuf, Failure> {
     Ok(parent.to_owned())
 }
 
-/// A probe of the installation folder is running (`spawn_check`).
-static PROBING: AtomicBool = AtomicBool::new(false);
+/// The probe of the installation folder (`spawn_check`), once per run: it
+/// writes beside the installation, and periodic checks come every few minutes.
+static PROBE: std::sync::LazyLock<FolderProbe> = std::sync::LazyLock::new(FolderProbe::default);
+
+#[derive(Default)]
+struct FolderProbe {
+    started: AtomicBool,
+    /// Set once answered: why this installation cannot be updated, if so.
+    answer: tokio::sync::watch::Sender<Option<Option<Failure>>>,
+}
+
+impl FolderProbe {
+    /// Its answer: `look` runs on a thread of its own for the first check that
+    /// asks, and the others wait for it too. None as well when it does not
+    /// come within `wait`.
+    async fn ask(&'static self, look: fn() -> Option<Failure>, wait: Duration) -> Option<Failure> {
+        let mut answer = self.answer.subscribe();
+        if !self.started.swap(true, Ordering::AcqRel) {
+            let spawned = std::thread::Builder::new().name("update-probe".into()).spawn(move || {
+                self.answer.send_replace(Some(look()));
+            });
+            if let Err(e) = spawned {
+                log::warn!("update probe: {e}");
+                self.started.store(false, Ordering::Release);
+                return None;
+            }
+        }
+        match tokio::time::timeout(wait, answer.wait_for(Option::is_some)).await {
+            Ok(found) => found.ok().and_then(|found| *found).flatten(),
+            Err(_) => {
+                log::warn!("update: the installation folder did not answer in time");
+                None
+            }
+        }
+    }
+}
 
 /// Whether this installation cannot replace itself because something else
 /// owns it (a system package, a sandbox: `Failure::Protected`), asked when
 /// a check finds a release, so that the window says so before Update is
-/// clicked (#4290). The other refusals keep coming from the click. Found
-/// once per run: the probe writes beside the installation, and periodic
-/// checks come every few minutes.
+/// clicked (#4290). The other refusals keep coming from the click.
 fn cannot_update_here() -> Option<Failure> {
-    static FOUND: std::sync::OnceLock<Option<Failure>> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(|| match install_folder() {
+    match install_folder() {
         Err(Failure::Protected) => Some(Failure::Protected),
         _ => None,
-    })
+    }
 }
 
 /// What a found release cannot be installed by, known without touching the
@@ -1763,6 +1773,31 @@ mod tests {
         ] {
             assert_eq!(packaged_value(value.map(std::ffi::OsStr::new)), set, "{value:?}");
         }
+    }
+
+    /// A check given up for another one leaves its probe running: the new
+    /// check gets that answer, and the folder is looked at once.
+    #[test]
+    fn a_check_that_replaces_another_gets_the_answer_of_its_probe() {
+        static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn protected() -> Option<Failure> {
+            LOOKS.fetch_add(1, Ordering::AcqRel);
+            std::thread::sleep(Duration::from_millis(200));
+            Some(Failure::Protected)
+        }
+        let probe: &'static FolderProbe = Box::leak(Box::default());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        rt.block_on(async {
+            assert!(
+                probe.ask(protected, Duration::from_millis(1)).await.is_none(),
+                "not answered in time"
+            );
+            for _ in 0..2 {
+                let found = probe.ask(protected, Duration::from_secs(30)).await;
+                assert!(matches!(found, Some(Failure::Protected)));
+            }
+        });
+        assert_eq!(LOOKS.load(Ordering::Acquire), 1);
     }
 
     #[test]
