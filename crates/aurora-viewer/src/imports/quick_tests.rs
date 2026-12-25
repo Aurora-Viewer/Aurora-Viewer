@@ -756,9 +756,11 @@ fn the_window_upload_takes_its_unreadable_rows_a_quick_import_none() {
     let broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
     let broken_id = broken.id;
     f.imports.entries = vec![texture("a.png", 16), broken];
+    // rows land in the inventory's root, as a load puts them (`Worker::Loaded`)
+    f.imports.entries.iter_mut().for_each(|entry| entry.folder = f.world.inventory.root);
     f.frame();
     f.imports.start_confirmed(&f.world, &f.inventory, &f.prefs, &f.prices);
-    assert!(f.imports.busy(), "the window's upload starts");
+    assert!(f.imports.busy(), "the window's upload starts: {}", f.imports.message);
     assert_eq!(f.imports.left_out, [broken_id]);
     // a quick import's upload records none, even a row the window's kind accepts
     let mut f = fixture(10);
@@ -784,8 +786,9 @@ fn a_reload_that_fails_after_the_upload_keeps_its_row() {
     let uploaded = texture("a.png", 16);
     let uploaded_id = uploaded.id;
     f.imports.entries = vec![uploaded, broken];
+    f.imports.entries.iter_mut().for_each(|entry| entry.folder = f.world.inventory.root);
     f.imports.start_confirmed(&f.world, &f.inventory, &f.prefs, &f.prices);
-    assert!(f.imports.busy());
+    assert!(f.imports.busy(), "the window's upload starts: {}", f.imports.message);
     assert!(f.imports.left_out.is_empty(), "a row reloading is not left out");
     // a.png goes up while the reload still reads
     f.imports.current = None;
