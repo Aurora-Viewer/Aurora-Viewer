@@ -11,9 +11,10 @@
 //! lost device. So they never turn themselves on while the PC is short of
 //! memory ([`set_room_check`]). Vulkan does not confirm such a loss: it
 //! never turns the markers on, and on a device where they had turned
-//! themselves on it turns them off for good. Vulkan's word on it takes some
-//! two seconds, and the recovery may open the next device sooner: until it
-//! is in, they stay off ([`in_doubt`]).
+//! themselves on it turns them off, for the session and the next starts,
+//! until a later session has a loss that Vulkan confirms. Vulkan's word on
+//! it takes some two seconds, and the recovery may open the next device
+//! sooner: until it is in, they stay off ([`in_doubt`]).
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
@@ -37,7 +38,7 @@ static STATE: AtomicU8 = AtomicU8::new(State::Idle as u8);
 pub enum Remember {
     /// Vulkan lost the device: the next starts record.
     Loss,
-    /// The recording is off for good: nor do the next starts.
+    /// The recording is off until the viewer ends: nor do the next starts.
     Nothing,
 }
 

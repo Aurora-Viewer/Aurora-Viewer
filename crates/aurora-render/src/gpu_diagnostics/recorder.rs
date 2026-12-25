@@ -145,12 +145,19 @@ impl Recorder {
     /// the recorder holds (both are this device's). Once a loss: the pass
     /// row and the driver's report go by the same word, and the driver's
     /// report waits for no second probe.
-    fn vulkan_lost(&self) -> bool {
+    fn vulkan_lost(&self, wait: std::time::Duration) -> bool {
         match (&self.native, &self.markers) {
-            (Some(native), _) => native.vulkan_lost(),
-            (None, Some(markers)) => markers.device_lost(),
-            (None, None) => self.probe.as_ref().is_some_and(vulkan::Probe::vulkan_lost),
+            (Some(native), _) => native.vulkan_lost(wait),
+            (None, Some(markers)) => markers.device_lost(wait),
+            (None, None) => self.probe.as_ref().is_some_and(|probe| probe.vulkan_lost(wait)),
         }
+    }
+
+    /// How long Vulkan may take to confirm a loss: long only where the
+    /// device has something to read, the markers, or the driver's report
+    /// at the `first` loss. The recovery opens the next device meanwhile.
+    fn loss_wait(&self, first: bool) -> std::time::Duration {
+        loss_wait(self.markers.is_some(), first && self.native.is_some())
     }
 
     /// The device writes the pass markers.
@@ -251,6 +258,14 @@ impl FrameMarkers {
     }
 }
 
+fn loss_wait(markers: bool, report: bool) -> std::time::Duration {
+    if markers || report {
+        vulkan::LOSS_PROBE_WAIT
+    } else {
+        vulkan::LOSS_PROBE_SHORT
+    }
+}
+
 struct Job {
     recorder: Arc<Recorder>,
     confirmed: bool,
@@ -275,7 +290,7 @@ const JOBS: usize = 4;
 
 /// The thread that reads the report, made with the first device. It is
 /// never joined: a driver stuck in the read leaves the report pending, and
-/// keeps only that device alive.
+/// keeps alive only that device and those lost after it.
 fn reader() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
     static READER: OnceLock<Option<std::sync::mpsc::SyncSender<Job>>> = OnceLock::new();
     READER
@@ -299,7 +314,7 @@ fn read(job: Job) {
     let mut report = job.report;
     // wgpu calls a device lost for errors of its own too, the GPU still
     // running then: Vulkan's word settles it, asked once for both rows
-    let lost = job.confirmed && job.recorder.vulkan_lost();
+    let lost = job.confirmed && job.recorder.vulkan_lost(job.recorder.loss_wait(job.later.is_none()));
     // before anything that can wait: the recovery opens the next device
     // meanwhile, and asks whether to record on it
     if job.confirmed
@@ -385,6 +400,13 @@ mod tests {
             lost: AtomicBool::new(false),
             sent: AtomicU32::new(0),
         })
+    }
+
+    #[test]
+    fn a_lost_device_with_nothing_to_read_is_let_go_soon() {
+        assert!(loss_wait(false, false) <= std::time::Duration::from_millis(100));
+        assert!(loss_wait(true, false) >= std::time::Duration::from_secs(1));
+        assert!(loss_wait(false, true) >= std::time::Duration::from_secs(1));
     }
 
     /// The only test that loses a recorder's device: the counts, the

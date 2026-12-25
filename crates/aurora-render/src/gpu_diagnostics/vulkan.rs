@@ -271,8 +271,12 @@ impl Offers {
 }
 
 /// How long a loss wgpu reported waits for Vulkan's own word
-/// ([`vulkan_lost`]), on the reader thread, and how often it asks.
-const LOSS_PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// ([`vulkan_lost`]), on the reader thread, and how often it asks. The
+/// lost device is kept meanwhile, beside the one the recovery opens.
+pub(super) const LOSS_PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// The wait where nothing is to be read from the device: a lost device
+/// that has not said so by then only leaves the pass markers off.
+pub(super) const LOSS_PROBE_SHORT: std::time::Duration = std::time::Duration::from_millis(100);
 const LOSS_PROBE_STEP: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// Vulkan itself has lost the device of `probe`. On a lost device one call
@@ -280,17 +284,17 @@ const LOSS_PROBE_STEP: std::time::Duration = std::time::Duration::from_millis(20
 /// returning SUCCESS or ERROR_DEVICE_LOST in the end (the Vulkan
 /// specification, `vkGetFenceStatus`): the probe, never submitted, says
 /// NOT_READY while the device lives, so anything else is a loss, and a
-/// NOT_READY is asked again for at most [`LOSS_PROBE_WAIT`].
+/// NOT_READY is asked again for at most `wait`.
 ///
 /// # Safety
 ///
 /// `probe` is a live fence of `raw`, never submitted.
-unsafe fn vulkan_lost(raw: &ash::Device, probe: vk::Fence) -> bool {
+unsafe fn vulkan_lost(raw: &ash::Device, probe: vk::Fence, wait: std::time::Duration) -> bool {
     let start = std::time::Instant::now();
     loop {
         // SAFETY: the caller's: a live fence of this device, never submitted.
         match unsafe { raw.get_fence_status(probe) } {
-            Ok(false) if start.elapsed() < LOSS_PROBE_WAIT => std::thread::sleep(LOSS_PROBE_STEP),
+            Ok(false) if start.elapsed() < wait => std::thread::sleep(LOSS_PROBE_STEP),
             Ok(false) => return false,
             Ok(true) | Err(vk::Result::ERROR_DEVICE_LOST) => return true,
             // (out of memory: not a word on the loss)
@@ -347,9 +351,9 @@ impl Native {
     }
 
     /// Vulkan itself has lost the device ([`vulkan_lost`]).
-    pub(super) fn vulkan_lost(&self) -> bool {
+    pub(super) fn vulkan_lost(&self, wait: std::time::Duration) -> bool {
         // SAFETY: a live fence of this device, never submitted.
-        unsafe { vulkan_lost(&self.raw, self.loss_probe) }
+        unsafe { vulkan_lost(&self.raw, self.loss_probe, wait) }
     }
 
     /// Reads the driver's fault report into `report`, its addresses and
@@ -472,9 +476,9 @@ impl Probe {
     }
 
     /// Vulkan itself has lost the device ([`vulkan_lost`]).
-    pub(super) fn vulkan_lost(&self) -> bool {
+    pub(super) fn vulkan_lost(&self, wait: std::time::Duration) -> bool {
         // SAFETY: a live fence of this device, never submitted.
-        unsafe { vulkan_lost(&self.raw, self.loss_probe) }
+        unsafe { vulkan_lost(&self.raw, self.loss_probe, wait) }
     }
 }
 
@@ -603,9 +607,9 @@ impl Markers {
 
     /// Vulkan lost the device ([`vulkan_lost`]; wgpu also calls a device
     /// lost for errors of its own, the GPU still running then).
-    pub(super) fn device_lost(&self) -> bool {
+    pub(super) fn device_lost(&self, wait: std::time::Duration) -> bool {
         // SAFETY: a live fence of this device, never submitted.
-        unsafe { vulkan_lost(&self.raw, self.loss_probe) }
+        unsafe { vulkan_lost(&self.raw, self.loss_probe, wait) }
     }
 
     /// The words as the GPU left them. After a loss only: Vulkan leaves
@@ -904,7 +908,7 @@ mod tests {
             let words = markers.words();
             assert_eq!(&words[..4], &[42, 42, 41, 0], "{name}");
             // a running device is never read as lost
-            assert!(!markers.device_lost(), "{name}");
+            assert!(!markers.device_lost(LOSS_PROBE_WAIT), "{name}");
             assert_eq!(
                 super::super::model::pass_at_loss(&words, 42),
                 (super::super::model::MarkerStatus::InPass, 2),
