@@ -489,6 +489,8 @@ pub struct Camera {
     shoulder: bool,
     /// On the way from the shoulder to the eyes (`anim`).
     leaving_shoulder: bool,
+    /// On the way from the shoulder back to the third person (`anim`).
+    shoulder_to_third: bool,
     /// RLVa just ended the shoulder view: no glide this frame, whatever else
     /// starts one.
     cut_to_eyes: bool,
@@ -663,6 +665,7 @@ impl Default for Camera {
             last_mode: CameraMode::ThirdPerson,
             shoulder: false,
             leaving_shoulder: false,
+            shoulder_to_third: false,
             cut_to_eyes: false,
             shoulder_reach: 0.0,
             shoulder_fraction: 1.0,
@@ -832,9 +835,17 @@ impl Camera {
     }
 
     /// The camera is at the shoulder, or still on its way from there to the
-    /// eyes: what starts now starts from that view (the 360° capture).
+    /// eyes.
     pub fn at_or_leaving_shoulder(&self) -> bool {
         self.mouselook() && (self.shoulder || self.leaving_shoulder && self.anim.is_some())
+    }
+
+    /// The place shown is one the shoulder view gave: what is taken from
+    /// there and stays there (the 360° capture) is held to RLVa's distance
+    /// limits as that view is, on its way out to the eyes or to the third
+    /// person too. (A glide that has just ended is where it was going.)
+    pub fn placed_by_shoulder(&self) -> bool {
+        self.at_or_leaving_shoulder() && !self.first_person_view() || self.shoulder_to_third && self.anim.is_some()
     }
 
     /// RLVa holds the camera nearer to the avatar than the shoulder view
@@ -1248,7 +1259,8 @@ impl Camera {
             // out of the shoulder view, or of the glide from it to the eyes,
             // the camera goes back from where it is, over the usual
             // transition (Megapahit's CAMERA_MODE_OTS is no mouselook here)
-            if self.mode == CameraMode::Mouselook && !self.at_or_leaving_shoulder() {
+            self.shoulder_to_third = self.at_or_leaving_shoulder();
+            if self.mode == CameraMode::Mouselook && !self.shoulder_to_third {
                 // zooms out of the head
                 self.current_distance = MIN_CAMERA_DISTANCE;
                 self.target_distance = MIN_CAMERA_DISTANCE;
@@ -2916,6 +2928,7 @@ impl Camera {
         self.rlva_at_min = false;
         self.rlva_at_max = false;
         self.leaving_shoulder &= self.anim.is_some();
+        self.shoulder_to_third &= self.anim.is_some();
         self.rlva_boom = None;
         self.boom_direction = None;
         // Only the actual preference changing invalidates a retained lens.
@@ -2945,7 +2958,9 @@ impl Camera {
         // plus the head's distance from the root (the triangle inequality):
         // never closer than the camera can get at any pitch, so the shoulder
         // view never stays past the limit (stricter, never looser)
-        self.shoulder_reach = Vec3::new(s.ots_distance, s.ots_side, s.ots_height).length() + self.posed_head(f).distance(self.avatar.root);
+        // (this frame's avatar: the update that reads it comes after)
+        let avatar = avatar_frame(world, &settings, f.now);
+        self.shoulder_reach = Vec3::new(s.ots_distance, s.ots_side, s.ots_height).length() + avatar.head(f).distance(avatar.root);
         if self.shoulder_refused(&world.rlva) && self.at_or_leaving_shoulder() {
             // at once: a camera still gliding from the shoulder to the eyes
             // would be past the limit until it is there, and so would the
@@ -3051,8 +3066,7 @@ impl Camera {
     /// Our head joint as last posed (LLVOAvatar's mHeadp), or where the rest
     /// pose has it.
     fn posed_head(&self, f: &FrameInput) -> Vec3 {
-        let head = f.head_offset.filter(|p| p.is_finite()).unwrap_or(Vec3::Z * 0.65);
-        self.avatar.render_root + self.avatar.render_rotation * head
+        self.avatar.head(f)
     }
 
     /// What the avatar's own view is measured from: the avatar's root and
@@ -4218,6 +4232,14 @@ impl Camera {
 const HEAD_HEIGHT: f32 = 0.7;
 
 /// Our avatar's root, position and seat this frame.
+impl AvatarFrame {
+    /// The head as it is drawn (`Camera::posed_head`).
+    fn head(&self, f: &FrameInput) -> Vec3 {
+        let head = f.head_offset.filter(|p| p.is_finite()).unwrap_or(Vec3::Z * 0.65);
+        self.render_root + self.render_rotation * head
+    }
+}
+
 fn avatar_frame(world: &World, s: &CameraSettings, now: Instant) -> AvatarFrame {
     let agent = &world.agent;
     let fallback = AvatarFrame {
@@ -8439,6 +8461,60 @@ mod tests {
         assert!(camera.first_person_view(), "the eyes are reached only at the end");
         camera.update(&mut world, &s, &frame(1.0 / 60.0));
         assert!(!camera.at_or_leaving_shoulder());
+    }
+
+    /// A 360° capture started while the camera goes from the shoulder back
+    /// to the third person is still taken from a place of the shoulder's.
+    #[test]
+    fn the_way_out_of_the_shoulder_is_still_its_place() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            ..Default::default()
+        };
+        for to_eyes in [false, true] {
+            let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+            let mut camera = Camera::default();
+            settle(&mut camera, &mut world, &s);
+            assert!(!camera.placed_by_shoulder());
+            camera.toggle_mouselook(&mut world.agent, &s);
+            settle(&mut camera, &mut world, &s);
+            assert!(camera.placed_by_shoulder());
+            if to_eyes {
+                camera.change_to_mouselook(&mut world.agent, &s, true);
+            } else {
+                camera.toggle_mouselook(&mut world.agent, &s);
+            }
+            assert!(camera.anim.is_some() && camera.placed_by_shoulder(), "to the eyes: {to_eyes}");
+            settle(&mut camera, &mut world, &s);
+            assert!(!camera.placed_by_shoulder(), "arrived, to the eyes: {to_eyes}");
+        }
+    }
+
+    /// The avatar's own height counts from the frame it changes in.
+    #[test]
+    fn the_shoulders_reach_is_measured_on_this_frames_avatar() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.0,
+            hover_affects_camera: false,
+            ..Default::default()
+        };
+        let mut world = hover_world(false);
+        rlva_command(&mut world, "@setcam_avdistmax:50=n");
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        let before = camera.shoulder_reach;
+        world.hover_height.preview(1.5);
+        let f = frame(1.0 / 60.0);
+        camera.update(&mut world, &s, &f);
+        assert!(camera.shoulder_reach > before + 1.0, "{} after {before}", camera.shoulder_reach);
+        let expected = Vec3::new(s.ots_distance, s.ots_side, s.ots_height).length() + camera.posed_head(&f).distance(camera.avatar.root);
+        assert!(
+            (camera.shoulder_reach - expected).abs() < 1e-3,
+            "{} not {expected}",
+            camera.shoulder_reach
+        );
     }
 
     /// M out of the shoulder view: the camera goes back from where it is,

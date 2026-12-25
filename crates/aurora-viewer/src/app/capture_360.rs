@@ -340,8 +340,7 @@ impl App {
         self.capture_360.epoch += 1;
         self.capture_360.look = self.capture_360_look(plan.face_size);
         self.capture_360.plan = Some(plan.clone());
-        // (a glide from the shoulder that has just ended is at the eyes)
-        self.capture_360.shoulder = self.camera.at_or_leaving_shoulder() && !self.camera.first_person_view();
+        self.capture_360.shoulder = self.camera.placed_by_shoulder();
         let face = (plan.face_size, plan.face_size);
         let mut noted = self.photo_noted(crash_photo::Kind::Pano, face, renderer);
         noted.size = plan.output;
