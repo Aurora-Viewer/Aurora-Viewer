@@ -2032,7 +2032,9 @@ impl BuildTool {
             if let Some(StretchStep::Later { sent: last, at, .. }) = self.stretch_stack.get_mut(index)
                 && now.saturating_duration_since(*at) < STRETCH_EDIT_GAP
             {
-                *last = my_sent;
+                // Keep the other moved prims' poses: each keeps its own marker.
+                last.retain(|s| !my_sent.iter().any(|m| m.region == s.region && m.local_id == s.local_id));
+                last.extend(my_sent);
                 *at = now;
             } else {
                 self.stretch_stack.push(StretchStep::Later {

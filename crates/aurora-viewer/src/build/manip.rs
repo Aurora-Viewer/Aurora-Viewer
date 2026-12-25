@@ -297,6 +297,9 @@ pub struct Drag {
     edge_pan_blocked: bool,
     started: bool,
     linked: bool,
+    /// "Stretch both sides" was on at the grab: a face stretch stays centred
+    /// on the anchor instead of pinning the opposite face.
+    both_sides: bool,
     /// A shift-drag copy refused for want of copy rights: the first root,
     /// for the build tool's NoCopyPermsNoObject notice (`take_copy_refused`).
     copy_refused: Option<ObjKey>,
@@ -698,6 +701,7 @@ impl Manip {
             edge_pan_blocked: false,
             started: false,
             linked,
+            both_sides: s.scale_uniform,
             copy_refused: None,
             limits: world.prim_limits(),
             axis: Vec3::X,
@@ -2274,9 +2278,10 @@ fn scale_target(d: &Drag, m: &Mover) -> (Vec3, Quat, Vec3) {
 }
 
 /// New transforms of the drag's movers. A linkset face stretch corrects the
-/// root movement so the opposite face stays at the anchor with the actual
-/// post-stretch bounds: the approximated sizes of a turned child
-/// (`child_factors`) do not scale its extent by the factor.
+/// root movement so the opposite face (or, with "Stretch both sides", the
+/// middle of the bounds) stays at the anchor with the actual post-stretch
+/// bounds: the approximated sizes of a turned child (`child_factors`) do not
+/// scale its extent by the factor.
 fn drag_targets(d: &Drag) -> Vec<(Vec3, Quat, Vec3)> {
     let mut targets: Vec<(Vec3, Quat, Vec3)> = d
         .movers
@@ -2292,8 +2297,17 @@ fn drag_targets(d: &Drag) -> Vec<(Vec3, Quat, Vec3)> {
         && let Part::Face(i, pos) = d.part
     {
         let axis = d.bounds.rotation * unit(i);
-        let extreme = stretch_face_extreme(d, &targets, i, pos);
-        let shift = axis * (d.anchor.dot(axis) - extreme);
+        let (lo, hi) = stretch_face_bounds(d, &targets, i);
+        // Both sides: the stretch stays centred on the anchor. One side: the
+        // opposite face stays at it.
+        let pinned = if d.both_sides {
+            (lo + hi) * 0.5
+        } else if pos {
+            lo
+        } else {
+            hi
+        };
+        let shift = axis * (d.anchor.dot(axis) - pinned);
         for t in &mut targets {
             t.0 += shift;
         }
@@ -2301,27 +2315,21 @@ fn drag_targets(d: &Drag) -> Vec<(Vec3, Quat, Vec3)> {
     targets
 }
 
-/// Extreme of a linkset face stretch along the dragged box axis, on the side
-/// of the opposite (anchored) face: the minimum for the positive face and the
-/// maximum for the negative one. It mirrors `apply` with the targets as they
-/// are before the anchor correction.
-fn stretch_face_extreme(d: &Drag, targets: &[(Vec3, Quat, Vec3)], i: usize, pos: bool) -> f32 {
+/// Bounds of a linkset face stretch along the dragged box axis, as the
+/// targets before the anchor correction put them: (minimum, maximum). It
+/// mirrors `apply`, turned children's approximated sizes included.
+fn stretch_face_bounds(d: &Drag, targets: &[(Vec3, Quat, Vec3)], i: usize) -> (f32, f32) {
     let axis = d.bounds.rotation * unit(i);
     let frame_rot = d.bounds.rotation;
-    let half_along = |rot: Quat, scale: Vec3, hud: f32| (glam::Mat3::from_quat(rot).abs() * (scale * (0.5 * hud))).dot(axis).abs();
-    let mut extreme = if pos { f32::INFINITY } else { f32::NEG_INFINITY };
+    // the prim's oriented half-axes projected onto the stretch axis
+    let half_along = |rot: Quat, scale: Vec3, hud: f32| (rot.inverse() * axis).abs().dot(scale * (0.5 * hud));
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
     let mut consider = |center: Vec3, rot: Quat, scale: Vec3, hud: f32| {
         let c = center.dot(axis);
-        let v = if pos {
-            c - half_along(rot, scale, hud)
-        } else {
-            c + half_along(rot, scale, hud)
-        };
-        if pos {
-            extreme = extreme.min(v);
-        } else {
-            extreme = extreme.max(v);
-        }
+        let h = half_along(rot, scale, hud);
+        lo = lo.min(c - h);
+        hi = hi.max(c + h);
     };
     for (m, &(wp, _wr, sc)) in d.movers.iter().zip(targets) {
         consider(wp, m.rot, sc, m.visual_scale);
@@ -2341,7 +2349,7 @@ fn stretch_face_extreme(d: &Drag, targets: &[(Vec3, Quat, Vec3)], i: usize, pos:
             consider(center, c.world_rot, d.limits.clamp3(c.scale * factor), m.visual_scale);
         }
     }
-    extreme
+    (lo, hi)
 }
 
 /// Factor bounds of a face stretch so every prim stays within the size
@@ -4466,6 +4474,96 @@ mod tests {
         let o = world.objects.get(drag.movers[0].idx).unwrap();
         assert!((o.scale.x - 2.0).abs() < 1e-5, "{:?}", o.scale);
         assert!(after.half[0] > before.half[0], "the linkset widened");
+    }
+
+    /// A rotated root keeps the opposite face at the anchor: the half-extent
+    /// along the stretch axis is the prim's oriented half-axis projected on
+    /// it, not its world-axis-aligned extent.
+    #[test]
+    fn a_linkset_face_stretch_keeps_the_opposite_face_with_a_turned_root() {
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.snap = false;
+        settings.stretch_linksets = true;
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+        let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+        let rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+        {
+            let r = world.objects.get_mut(root).unwrap();
+            r.rotation = rot;
+            r.scale = Vec3::ONE;
+        }
+        {
+            let c = world.objects.get_mut(child).unwrap();
+            c.rotation = rot;
+            c.position = Vec3::new(2.0, 0.0, 0.0);
+            c.scale = Vec3::new(0.2, 0.2, 0.2);
+        }
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let now = Instant::now();
+        let sel = tool.selection.clone();
+        let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
+        let drag = manip.drag.take().unwrap();
+        let anchor = drag.anchor;
+        let targets = drag_targets(&drag);
+        apply(&mut world, &drag, &targets);
+        let after = bounds_of(&world, &sel, false, now).unwrap();
+        let anchored = after.center - after.rotation * unit(0) * after.half[0];
+        assert!(
+            anchored.abs_diff_eq(anchor, 1e-4),
+            "the opposite face stays with a turned root: {anchored:?} vs {anchor:?}"
+        );
+    }
+
+    /// With "Stretch both sides" the stretch stays centred on the anchor: the
+    /// middle of the bounds is pinned, not the opposite face, and a factor of
+    /// one does not translate the linkset.
+    #[test]
+    fn a_both_sides_linkset_face_stretch_stays_centred_on_the_anchor() {
+        for factor in [Vec3::ONE, Vec3::new(2.0, 1.0, 1.0)] {
+            let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+            settings.snap = false;
+            settings.stretch_linksets = true;
+            let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+            let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+            {
+                let r = world.objects.get_mut(root).unwrap();
+                r.rotation = Quat::IDENTITY;
+                r.scale = Vec3::ONE;
+            }
+            {
+                let c = world.objects.get_mut(child).unwrap();
+                c.rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+                c.position = Vec3::new(2.0, 0.0, 0.0);
+                c.scale = Vec3::ONE;
+            }
+            tool.click_select(&mut world, &settings, Some(root), false);
+            let now = Instant::now();
+            let sel = tool.selection.clone();
+            let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, factor, now);
+            let mut drag = manip.drag.take().unwrap();
+            drag.both_sides = true;
+            drag.anchor = drag.bounds.center;
+            let anchor = drag.anchor;
+            let targets = drag_targets(&drag);
+            apply(&mut world, &drag, &targets);
+            let after = bounds_of(&world, &sel, false, now).unwrap();
+            let near = after.center - after.rotation * unit(0) * after.half[0];
+            let far = after.center + after.rotation * unit(0) * after.half[0];
+            let mid = (near + far) * 0.5;
+            assert!(
+                (mid - anchor).dot(after.rotation * unit(0)).abs() < 1e-4,
+                "factor {factor:?}: the middle stays at the anchor: {mid:?} vs {anchor:?}"
+            );
+            if factor == Vec3::ONE {
+                for m in &drag.movers {
+                    let o = world.objects.get(m.idx).unwrap();
+                    assert!(
+                        o.position.abs_diff_eq(m.pos - m.region_off, 1e-6),
+                        "factor one does not translate the linkset"
+                    );
+                }
+            }
+        }
     }
 
     /// A second linkset turned relative to the selection's box takes its

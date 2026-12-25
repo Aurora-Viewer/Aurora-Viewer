@@ -1500,6 +1500,85 @@ fn a_joint_move_after_two_stretches_is_a_later_step_for_each_linkset() {
     assert_eq!(second, all, "the next undo names each linkset's children");
 }
 
+/// A joint stretch of two linksets, then a move of each root alone: the
+/// Later marker keeps both moved roots, so undoing only one names its root
+/// alone and undoing both names both roots.
+#[test]
+fn two_root_moves_after_a_joint_stretch_keep_both_later_poses() {
+    let run = |select_a_only: bool| -> (Vec<uuid::Uuid>, uuid::Uuid, uuid::Uuid) {
+        let (mut world, mut tool, mut settings) = fixture();
+        let ctx = egui::Context::default();
+        let (root_key, root_id, child_key, _child_id) = linked_child(&mut world, &tool);
+        let other_root_idx = world
+            .objects
+            .iter()
+            .find(|(_, o)| !o.is_avatar() && o.parent_id == 0 && o.key != root_key && o.key != child_key)
+            .unwrap()
+            .0;
+        let other_root = (
+            world.objects.get(other_root_idx).unwrap().key,
+            world.objects.get(other_root_idx).unwrap().full_id,
+        );
+        let other_child_idx = world
+            .objects
+            .iter()
+            .find(|(i, o)| *i != other_root_idx && !o.is_avatar() && o.key != root_key && o.key != child_key && o.parent_id == 0)
+            .unwrap()
+            .0;
+        let other_child = {
+            let c = world.objects.get_mut(other_child_idx).unwrap();
+            c.parent_id = other_root.0.local_id;
+            c.parent_region = other_root.0.region;
+            c.key
+        };
+        let stretch_update = |key: crate::world::objects::ObjKey, pos: Vec3| TransformUpdate {
+            local_id: key.local_id,
+            position: Some(pos),
+            rotation: None,
+            scale: Some(Vec3::splat(2.0)),
+            linked: false,
+            uniform: false,
+        };
+        tool.selection = vec![root_key];
+        tool.send(aurora_net::build::BuildCmd::Transform {
+            handle: root_key.region,
+            updates: vec![
+                stretch_update(root_key, Vec3::ZERO),
+                stretch_update(child_key, Vec3::X),
+                stretch_update(other_root.0, Vec3::ZERO),
+                stretch_update(other_child, Vec3::X),
+            ],
+        });
+        let move_root = |key: crate::world::objects::ObjKey| TransformUpdate {
+            local_id: key.local_id,
+            position: Some(Vec3::Y),
+            rotation: None,
+            scale: None,
+            linked: true,
+            uniform: false,
+        };
+        tool.send(aurora_net::build::BuildCmd::Transform {
+            handle: root_key.region,
+            updates: vec![move_root(root_key)],
+        });
+        tool.send(aurora_net::build::BuildCmd::Transform {
+            handle: root_key.region,
+            updates: vec![move_root(other_root.0)],
+        });
+        tool.selection = if select_a_only {
+            vec![root_key]
+        } else {
+            vec![root_key, other_root.0]
+        };
+        let ids = history_ids(&ctx, &mut world, &mut tool, &mut settings, false);
+        (ids, root_id, other_root.1)
+    };
+    let (ids, root_id, _) = run(true);
+    assert_eq!(ids, vec![root_id], "undoing only a names its moved root alone");
+    let (ids, root_id, other_root_id) = run(false);
+    assert_eq!(ids, vec![root_id, other_root_id], "undoing both names both moved roots");
+}
+
 #[test]
 fn a_typed_spinner_value_past_the_displayed_decimals_is_committed() {
     let ctx = egui::Context::default();
