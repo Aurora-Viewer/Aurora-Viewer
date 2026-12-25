@@ -738,7 +738,7 @@ fn a_set_waits_for_the_disk_and_an_older_file_does_not_replace_it() {
     let gone = Uuid::from_u128(0xF00);
     world.avatar_cache.insert_set(gone, set(today));
     world.avatar_cache.saved.insert(gone, (Some(1), now));
-    world.avatar_cache.writing.insert(gone);
+    world.avatar_cache.writing.insert(gone, 2);
     world.read_worn_sets(now);
     assert!(world.avatar_cache.sets.contains_key(&gone));
     let (jobs, _todo) = std::sync::mpsc::channel();
@@ -748,18 +748,30 @@ fn a_set_waits_for_the_disk_and_an_older_file_does_not_replace_it() {
         jobs,
         done: std::sync::Mutex::new(results),
     });
-    // refused: written again later, and let go
-    done.send(Done::Written(gone, false)).unwrap();
+    // an earlier write of theirs, over: the last one is still under way
+    done.send(Done::Written((gone, 1), true)).unwrap();
+    world.read_worn_sets(now);
+    assert!(world.avatar_cache.sets.contains_key(&gone));
+    // refused: the only copy stays, to be written again when they are back
+    done.send(Done::Written((gone, 2), false)).unwrap();
     // an avatar here whose set was captured while its file was read, and
     // one whose file is still awaited
     world.avatar_cache.insert_set(OTHER, set(today));
-    done.send(Done::Read(OTHER, Some(set(today - 60)))).unwrap();
+    world.avatar_cache.reading.insert(OTHER, 3);
+    done.send(Done::Read((OTHER, 3), Some(set(today - 60)))).unwrap();
     world.avatar_cache.sets.insert(ME, None);
-    done.send(Done::Read(ME, Some(set(today - 60)))).unwrap();
+    world.avatar_cache.reading.insert(ME, 5);
+    // (an earlier read of the same file counts no more)
+    done.send(Done::Read((ME, 4), Some(set(today - 90)))).unwrap();
+    done.send(Done::Read((ME, 5), Some(set(today - 60)))).unwrap();
     world.read_worn_sets(now);
     let cache = &world.avatar_cache;
     assert_eq!(cache.saved[&gone].0, None);
-    assert!(!cache.sets.contains_key(&gone));
+    assert!(cache.sets.contains_key(&gone));
     assert_eq!(cache.sets[&OTHER].as_ref().unwrap().saved_at, today);
     assert_eq!(cache.sets[&ME].as_ref().unwrap().saved_at, today - 60);
+    // on the disk at last: let go
+    done.send(Done::Written((gone, 2), true)).unwrap();
+    world.read_worn_sets(now);
+    assert!(!world.avatar_cache.sets.contains_key(&gone));
 }

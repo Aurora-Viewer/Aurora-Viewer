@@ -121,20 +121,35 @@ pub fn read(bytes: &[u8]) -> Vec<Entry> {
     out
 }
 
-/// The file's entries for the parcels `saved` holds none for.
-fn add_missing(saved: &mut Vec<Entry>, loaded: Vec<Entry>) {
+/// What was removed before the file's entries came: they stay removed.
+#[derive(Debug, Clone, Default)]
+struct Removed {
+    all: bool,
+    places: Vec<(Uuid, i32)>,
+}
+
+impl Removed {
+    fn holds(&self, place: &Place) -> bool {
+        self.all || self.places.contains(&(place.region, place.local_id))
+    }
+}
+
+/// The file's entries for the parcels `saved` holds none for, but those
+/// removed meanwhile.
+fn add_missing(saved: &mut Vec<Entry>, loaded: Vec<Entry>, removed: &Removed) {
     for entry in loaded {
-        if !saved.iter().any(|e| e.place.same_id(&entry.place)) {
+        if !removed.holds(&entry.place) && !saved.iter().any(|e| e.place.same_id(&entry.place)) {
             saved.push(entry);
         }
     }
 }
 
 /// The list to write. Not `whole`: made before the file's entries came, which
-/// it then lacks.
+/// it then lacks, but for those `removed` since.
 struct Write {
     entries: Vec<Entry>,
     whole: bool,
+    removed: Removed,
 }
 
 /// How long until a file that could not be read is tried again.
@@ -178,6 +193,7 @@ pub struct Saves {
     entries: Vec<Entry>,
     /// The file's entries came.
     whole: bool,
+    removed: Removed,
     storage: Option<Storage>,
 }
 
@@ -216,7 +232,7 @@ impl Saves {
                 let write = |asked: &Write| {
                     let mut all = asked.entries.clone();
                     if !asked.whole {
-                        add_missing(&mut all, file.clone());
+                        add_missing(&mut all, file.clone(), &asked.removed);
                     }
                     if let Some(parent) = path.parent() {
                         std::fs::create_dir_all(parent)?;
@@ -265,10 +281,11 @@ impl Saves {
     /// the file is written again with both.
     pub fn poll(&mut self) {
         if let Some(loaded) = self.storage.as_ref().and_then(|s| s.loaded.try_recv().ok()) {
-            let saved_before = !self.entries.is_empty();
+            let removed = std::mem::take(&mut self.removed);
+            let changed_before = !self.entries.is_empty() || removed.all || !removed.places.is_empty();
             self.whole = true;
-            add_missing(&mut self.entries, loaded);
-            if saved_before {
+            add_missing(&mut self.entries, loaded, &removed);
+            if changed_before {
                 self.changed();
             }
         }
@@ -283,6 +300,9 @@ impl Saves {
         let before = self.entries.len();
         self.entries.retain(|e| !(e.place.region == region && e.place.local_id == local_id));
         if self.entries.len() != before {
+            if !self.whole {
+                self.removed.places.push((region, local_id));
+            }
             self.changed();
         }
     }
@@ -291,6 +311,7 @@ impl Saves {
     pub fn clear(&mut self) {
         if !self.entries.is_empty() {
             self.entries.clear();
+            self.removed.all = !self.whole;
             self.changed();
         }
     }
@@ -300,6 +321,7 @@ impl Saves {
             let _ = writer.send(Write {
                 entries: self.entries.clone(),
                 whole: self.whole,
+                removed: self.removed.clone(),
             });
         }
     }
@@ -875,6 +897,39 @@ mod tests {
         drop(saves);
         let written = read(&std::fs::read(&path).unwrap());
         assert_eq!(written, [entry(place(3), 4), entry(place(4), 2)], "both are in the file");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What is removed before the file's entries came does not come back
+    /// with them.
+    #[test]
+    fn what_is_removed_before_the_file_is_read_stays_removed() {
+        let dir = std::env::temp_dir().join(format!("aurora-parcel-env-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(file_name("agni"));
+        let old = serde_json::to_vec(&[entry(place(3), 2), entry(place(4), 2)]).unwrap();
+        // (`polled`: the entries come before the end, or only the worker
+        // puts them together)
+        for (polled, all) in [(false, false), (false, true), (true, false), (true, true)] {
+            std::fs::write(&path, &old).unwrap();
+            let mut saves = Saves::load(path.clone());
+            saves.store(entry(place(3), 4));
+            if all {
+                saves.clear();
+                saves.store(entry(place(5), 1));
+            } else {
+                saves.forget(place(3).region, place(3).local_id);
+            }
+            if polled {
+                while saves.storage.as_ref().is_some_and(|s| s.loaded.is_empty()) {
+                    std::thread::yield_now();
+                }
+                saves.poll();
+            }
+            drop(saves);
+            let left = if all { entry(place(5), 1) } else { entry(place(4), 2) };
+            assert_eq!(read(&std::fs::read(&path).unwrap()), [left], "polled {polled}, all {all}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

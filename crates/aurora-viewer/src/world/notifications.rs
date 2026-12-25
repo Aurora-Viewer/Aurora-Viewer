@@ -834,13 +834,16 @@ impl Notifications {
             // ask without end. Nothing but offers left, news that need no
             // answer (a friend online, a message, the complexity notice) and
             // a script's question go themselves, and only another offer takes
-            // the oldest one's place
+            // the oldest one's place. The first three go before a script's
+            // question too, which an alert does replace
             let (older, new) = self.list.split_at(MAX);
             let news = |n: &Notification| !n.interactive() || matches!(n.data, Data::Complexity { .. });
             let script = |n: &Notification| matches!(n.data, Data::Dialog { .. } | Data::TextBox { .. } | Data::Url { .. });
+            let passing = |n: &Notification| matches!(n.data, Data::Presence { .. } | Data::Message { .. } | Data::Complexity { .. });
             let i = older
                 .iter()
                 .position(news)
+                .or_else(|| new.iter().all(passing).then_some(MAX))
                 .or_else(|| older.iter().position(script))
                 .unwrap_or(if new.iter().all(|n| news(n) || script(n)) { MAX } else { 0 });
             self.list.remove(i);
@@ -1448,6 +1451,16 @@ mod tests {
         assert_eq!(n.list.len(), MAX);
         assert!(held(&n, offer) && held(&n, alert));
         assert!(!held(&n, menus[0]) && held(&n, menus[MAX + 19]), "the oldest menus went");
+        // a friend online, a message do not take the place of a question
+        let mut full = Notifications::default();
+        let menus: Vec<u64> = (0..MAX)
+            .map(|i| full.push(Kind::Url, format!("Menu {i}"), "", Data::Url("https://example.com".into())))
+            .collect();
+        let who = Uuid::from_u128(500);
+        full.push_presence(who, "Jane Doe is online", true);
+        full.push_message(who, who, "Jane Doe", "Hello", false);
+        full.replace_complexity(Some(("Complexity".into(), String::new())), 10);
+        assert!(menus.iter().all(|id| held(&full, *id)));
         // the next one that needs no answer goes before any question
         let menu = n.push(Kind::Url, "Menu", "", Data::Url("https://example.com".into()));
         assert!(held(&n, offer) && held(&n, menu) && !held(&n, alert));

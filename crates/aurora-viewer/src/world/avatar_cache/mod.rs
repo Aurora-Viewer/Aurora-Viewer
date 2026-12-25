@@ -94,15 +94,19 @@ const REWRITE_AFTER: Duration = Duration::from_secs(120);
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 
 enum Job {
-    Read(Uuid, PathBuf),
-    Write(Uuid, PathBuf, Vec<u8>),
+    Read(Ask, PathBuf),
+    Write(Ask, PathBuf, Vec<u8>),
 }
+
+/// An avatar, and the number of what was asked for them: only the answer to
+/// the last one asked counts.
+type Ask = (Uuid, u64);
 
 /// What the thread did.
 enum Done {
-    Read(Uuid, Option<KeptAvatar>),
+    Read(Ask, Option<KeptAvatar>),
     /// A set written, or refused by the disk.
-    Written(Uuid, bool),
+    Written(Ask, bool),
 }
 
 /// The store files, read and written by a thread of their own.
@@ -187,8 +191,13 @@ pub struct AvatarCache {
     /// when: no signature when the disk refused it, so that it is written
     /// again.
     saved: HashMap<Uuid, (Option<u64>, Instant)>,
-    /// The avatars whose set is on its way to the disk: the only copy.
-    writing: HashSet<Uuid>,
+    /// The avatars whose set is on its way to the disk, or was refused by
+    /// it: the only copy. With the number of its write.
+    writing: HashMap<Uuid, u64>,
+    /// The avatars whose file is being read, with the number of the read.
+    reading: HashMap<Uuid, u64>,
+    /// The number of the last read or write asked.
+    asked: u64,
     next_local: u32,
     last_capture: Option<Instant>,
     /// Counts for the log line at the end of a login's restore.
@@ -213,6 +222,8 @@ impl AvatarCache {
         AvatarCache {
             enabled: self.enabled,
             io: self.io.take(),
+            // (what was asked for this session is still answered)
+            asked: self.asked,
             ..AvatarCache::default()
         }
     }
@@ -380,15 +391,21 @@ impl World {
             while let Ok(result) = done.try_recv() {
                 match result {
                     // (one captured since it was asked is newer)
-                    Done::Read(avatar, set) => {
-                        if let Some(waiting @ None) = cache.sets.get_mut(&avatar) {
-                            *waiting = set.filter(|s| fresh(s.saved_at, today)).map(Arc::new);
+                    Done::Read((avatar, number), set) => {
+                        if cache.reading.get(&avatar) == Some(&number) {
+                            cache.reading.remove(&avatar);
+                            if let Some(waiting @ None) = cache.sets.get_mut(&avatar) {
+                                *waiting = set.filter(|s| fresh(s.saved_at, today)).map(Arc::new);
+                            }
                         }
                     }
-                    Done::Written(avatar, written) => {
-                        cache.writing.remove(&avatar);
-                        if !written && let Some((signature, _)) = cache.saved.get_mut(&avatar) {
-                            *signature = None;
+                    Done::Written((avatar, number), written) => {
+                        if cache.writing.get(&avatar) == Some(&number) {
+                            if written {
+                                cache.writing.remove(&avatar);
+                            } else if let Some((signature, _)) = cache.saved.get_mut(&avatar) {
+                                *signature = None;
+                            }
                         }
                     }
                 }
@@ -403,7 +420,9 @@ impl World {
         // and its set is read again, once it is on the disk
         if cache.io.is_some() {
             let writing = &cache.writing;
-            cache.sets.retain(|id, _| *id == me || present.contains(id) || writing.contains(id));
+            cache
+                .sets
+                .retain(|id, _| *id == me || present.contains(id) || writing.contains_key(id));
         }
         for (_, id, _) in avatars {
             cache.first_seen.entry(id).or_insert(now);
@@ -411,8 +430,10 @@ impl World {
                 && let Some(io) = &cache.io
             {
                 let path = io.path(&id);
-                if io.jobs.send(Job::Read(id, path)).is_ok() {
+                cache.asked += 1;
+                if io.jobs.send(Job::Read((id, cache.asked), path)).is_ok() {
                     // (none until it is read)
+                    cache.reading.insert(id, cache.asked);
                     cache.sets.insert(id, None);
                 }
             }
@@ -759,10 +780,12 @@ impl World {
             }
             let set = capture::capture(self, idx, today);
             let bytes = file::encode(&set);
+            let number = self.avatar_cache.asked + 1;
             let Some(io) = &self.avatar_cache.io else { return };
-            if io.jobs.send(Job::Write(id, io.path(&id), bytes)).is_ok() {
+            if io.jobs.send(Job::Write((id, number), io.path(&id), bytes)).is_ok() {
+                self.avatar_cache.asked = number;
                 self.avatar_cache.saved.insert(id, (Some(signature), now));
-                self.avatar_cache.writing.insert(id);
+                self.avatar_cache.writing.insert(id, number);
                 // what a return to this avatar later in the session draws
                 self.avatar_cache.sets.insert(id, Some(Arc::new(set)));
                 written += 1;
