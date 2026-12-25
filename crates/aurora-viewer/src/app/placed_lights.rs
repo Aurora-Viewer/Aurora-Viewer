@@ -1,0 +1,317 @@
+//! The photo mode's studio lights in the app (`snapshot::placed_lights`):
+//! when they shine and the frame's lights they give.
+//!
+//! They shine while the viewfinder is open and only then: closing it puts
+//! them out, opening it again brings them back, and the logout ends them.
+//! RLVa's @setenv and @setsphere put them out too: they own the scene's
+//! light, and a lamp of one's own would light an imposed darkness.
+
+use super::App;
+use crate::camera::presets::{from_global, to_global};
+use crate::ik_edit::gizmo::{DEFAULT_SENSITIVITY, Geometry, Pose, Tool};
+use crate::snapshot::placed_lights::{Kind, Orbit, PlacedLight, Tint};
+use crate::theme::Palette;
+use crate::ui::hud::Projector;
+use crate::ui::viewfinder::placed_lights::PlacedView;
+use aurora_render::{PointLight, Renderer};
+use glam::{Quat, Vec3};
+use std::time::Instant;
+
+impl App {
+    /// RLVa holds the scene's light: no studio light.
+    pub(super) fn placed_locked(&self) -> bool {
+        self.world.rlva.has("setenv") || self.world.rlva.has("setsphere")
+    }
+
+    /// The studio lights shine. Not in the Avatar Studio, whose stage has
+    /// its own lights and none of the world's, nor in the Director's track
+    /// and films.
+    fn placed_shine(&self) -> bool {
+        let directed = self.director_playing() || self.director_filming();
+        self.viewfinder_on() && self.in_world() && !self.avatar_studio.active && !directed && !self.placed_locked()
+    }
+
+    /// No studio light left, nor a handle held: the session ends.
+    pub(super) fn placed_reset(&mut self) {
+        self.snapshots.ui.placed = Default::default();
+        self.snapshots.placed_gizmo.cancel();
+        self.snapshots.placed_from = None;
+    }
+
+    /// What a light is aimed at: the avatar or the point in focus (the first
+    /// of a group), else our avatar's head, else what the camera looks at.
+    fn placed_subject(&self) -> Vec3 {
+        let now = Instant::now();
+        let v = &self.snapshots.vf;
+        // (not a point left behind by a teleport, of a group or not: the
+        // light would shine out of sight)
+        let near = |p: &Vec3| p.distance(self.camera.position) < self.settings.draw_distance;
+        // a click on anything but an avatar leaves its point there
+        let clicked = || v.last_point.filter(near);
+        v.subjects
+            .first()
+            .and_then(|s| self.vf_subject_at(s, now))
+            .filter(near)
+            .or_else(clicked)
+            .or_else(|| self.scene.head_world(&self.world, &self.world.agent_id, now))
+            .unwrap_or(self.camera.target)
+    }
+
+    /// What the light panel places the studio lights with; None in the
+    /// Avatar Studio and out of the world.
+    pub(super) fn placed_view(&self) -> Option<PlacedView> {
+        if self.avatar_studio.active || !self.in_world() {
+            return None;
+        }
+        let origin = self.world.main_origin()?;
+        Some(PlacedView {
+            eye: to_global(origin, self.camera.position),
+            subject: to_global(origin, self.placed_subject()),
+            locked: self.placed_locked(),
+            shadows: self.photo_shadow_quality() > 0,
+        })
+    }
+
+    /// The studio lights over the scene while their page is open: a bulb
+    /// where each one in view stands, and the build tools' move handles on
+    /// the one the panel shows. Drawn with the viewfinder, so in no photo.
+    /// The Poser's handles come first while it poses.
+    pub(super) fn placed_handles(&mut self, ctx: &egui::Context, p: &Palette, projector: &Projector) {
+        let posing = self.ik_editor.open && self.ik_editor.posing();
+        let origin = self.world.main_origin();
+        let page = self.snapshots.vf.light && self.snapshots.vf.studio;
+        let Some(origin) = origin.filter(|_| page && self.placed_shine() && !posing) else {
+            self.snapshots.placed_gizmo.cancel();
+            self.snapshots.placed_from = None;
+            return;
+        };
+        let snapshots = &mut self.snapshots;
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("vf_placed_lights")));
+        for l in &snapshots.ui.placed.lights {
+            if let Some((at, _)) = projector.project(from_global(origin, l.position)) {
+                let glyph = egui::Rect::from_center_size(at, egui::Vec2::splat(18.0));
+                let tint = if l.on { p.ink } else { p.muted };
+                crate::ui::viewfinder::icon(&painter, "bulb-filled", glyph.translate(egui::vec2(0.0, 1.0)), p.navy);
+                crate::ui::viewfinder::icon(&painter, "bulb-filled", glyph, tint);
+            }
+        }
+        let Some(light) = snapshots.ui.placed.current() else {
+            snapshots.placed_gizmo.cancel();
+            snapshots.placed_from = None;
+            return;
+        };
+        let position = from_global(origin, light.position);
+        // none for a light at the camera or behind it: the sliders move it.
+        // A drag that took it there ends: kept, it would go on from the
+        // pointer once the light is in view again, and Escape would undo
+        // what the sliders did since
+        let Some(geometry) = Geometry::new(projector, position, Quat::IDENTITY, Tool::Move) else {
+            snapshots.placed_gizmo.cancel();
+            snapshots.placed_from = None;
+            return;
+        };
+        let pose = Pose {
+            position,
+            rotation: Quat::IDENTITY,
+        };
+        let (owns, change) = snapshots.placed_gizmo.show(ctx, p, geometry, pose, true, DEFAULT_SENSITIVITY);
+        if !snapshots.placed_gizmo.dragging() {
+            snapshots.placed_from = None;
+        } else if snapshots.placed_from.is_none() {
+            snapshots.placed_from = Some((light.slot, light.position));
+        }
+        if let Some((moved, _)) = change {
+            light.move_to(to_global(origin, moved.position));
+        }
+        // the press is the handles', not the autofocus's nor a walk
+        // (as `ui::director_drag::key_gizmo`)
+        if owns && let Some(at) = ctx.input(|i| i.pointer.hover_pos()) {
+            let id = egui::Id::unique("vf_placed_handles");
+            crate::ui::widgets::solid_background(ctx, id);
+            egui::Area::new(id)
+                .order(egui::Order::Background)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .fixed_pos(at)
+                .constrain(false)
+                .show(ctx, |ui| {
+                    ui.allocate_response(egui::Vec2::splat(24.0), egui::Sense::click_and_drag())
+                });
+        }
+    }
+
+    /// Escape while a handle is held: the light goes back where it was, the
+    /// photo mode stays. True when taken.
+    pub(super) fn placed_escape(&mut self) -> bool {
+        let Some((slot, from)) = self.snapshots.placed_from.take() else {
+            return false;
+        };
+        self.snapshots.placed_gizmo.cancel();
+        if let Some(light) = self.snapshots.ui.placed.lights.iter_mut().find(|l| l.slot == slot) {
+            light.position = from;
+        }
+        true
+    }
+
+    /// Every frame, before the renderer's settings: how many spots ask for a
+    /// shadow map, and the reflections drawn again once the lights go out
+    /// (a probe keeps the light it was captured in until its next turn).
+    pub(super) fn placed_update(&mut self) {
+        self.placed_demo();
+        // closed with a handle held: Escape has nothing to put back. Nor may
+        // a drag go on into another region: it counts in the metres of the
+        // one it began in
+        let crossed = self
+            .world
+            .main_origin()
+            .is_some_and(|origin| self.snapshots.vf.follow_origin(origin));
+        if crossed || !self.viewfinder_on() {
+            self.snapshots.placed_gizmo.cancel();
+            self.snapshots.placed_from = None;
+        }
+        let lights = self.placed_point_lights(0);
+        let lit = !lights.is_empty();
+        self.snapshots.ui.light.placed_spots = lights.iter().filter(|l| l.projector.is_some()).count() as u8;
+        if std::mem::replace(&mut self.snapshots.placed_lit, lit) && !lit {
+            self.probes.refresh();
+        }
+    }
+
+    /// `AURORA_DEMO_PLACED_LIGHTS=bulb|spot|angled|four[:panel]`, with the
+    /// viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`): at frame 605, a
+    /// front light on our avatar, or a set of four; `panel` opens their page
+    /// of the light panel. With `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or
+    /// `save-object`), the presets saved at 610 keep them, they are taken
+    /// away at 650 and the preset applied at 660 brings them back: the log
+    /// gives where they are at 605 and 700. At 780 they are aimed at the
+    /// subject: with `viewfinder-point-focus`, the point in focus.
+    fn placed_demo(&mut self) {
+        if !self.demo || !matches!(self.frame_count, 605 | 650 | 700 | 780) || !self.viewfinder_on() {
+            return;
+        }
+        let Ok(asked) = std::env::var("AURORA_DEMO_PLACED_LIGHTS") else {
+            return;
+        };
+        match self.frame_count {
+            650 if std::env::var_os("AURORA_DEMO_CAMERA_PRESETS").is_some() => self.placed_reset(),
+            605 => self.placed_demo_add(&asked),
+            // "Aim at subject", once the `focus` of frame 700 has locked
+            780 if let Some(view) = self.placed_view() => {
+                let lights = self.snapshots.ui.placed.lights.iter_mut();
+                lights.for_each(|l| l.aim_at(view.subject));
+            }
+            _ => {}
+        }
+        let places: Vec<_> = self
+            .snapshots
+            .ui
+            .placed
+            .lights
+            .iter()
+            .map(|l| (l.slot, l.position, l.target))
+            .collect();
+        log::info!("studio lights demo: frame {}, {places:.2?}", self.frame_count);
+    }
+
+    /// The lights `asked` for, added (`placed_demo`).
+    fn placed_demo_add(&mut self, asked: &str) {
+        let (scenario, panel) = match asked.split_once(':') {
+            Some((scenario, word)) => (scenario, word == "panel"),
+            None => (asked, false),
+        };
+        let front = PlacedLight {
+            brightness: 0.8,
+            ..Default::default()
+        };
+        let spot = PlacedLight {
+            kind: Kind::Spot,
+            brightness: 1.0,
+            beam: 40.0,
+            ..front
+        };
+        let set: &[(PlacedLight, [f32; 3])] = &match scenario {
+            "bulb" => vec![(front, [25.0, 15.0, 2.5])],
+            "spot" => vec![(spot, [40.0, 25.0, 3.0])],
+            "angled" => vec![(
+                PlacedLight {
+                    tilt: -20.0,
+                    turn: 25.0,
+                    ..spot
+                },
+                [40.0, 25.0, 3.0],
+            )],
+            "four" => vec![
+                (spot, [40.0, 25.0, 3.0]),
+                (
+                    PlacedLight {
+                        brightness: 0.2,
+                        tint: Tint::Kelvin(3200.0),
+                        ..front
+                    },
+                    [-50.0, 5.0, 3.0],
+                ),
+                (
+                    PlacedLight {
+                        tint: Tint::Kelvin(9000.0),
+                        ..spot
+                    },
+                    [155.0, 30.0, 3.0],
+                ),
+                (
+                    PlacedLight {
+                        tint: Tint::Rgb([150, 60, 255]),
+                        ..front
+                    },
+                    [-130.0, -10.0, 2.0],
+                ),
+            ],
+            _ => {
+                log::warn!("AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled or four, then :panel");
+                return;
+            }
+        };
+        let Some(view) = self.placed_view() else {
+            return;
+        };
+        let placed = &mut self.snapshots.ui.placed;
+        for &(like, [around, height, distance]) in set {
+            if placed.add(view.eye, view.subject).is_some()
+                && let Some(light) = placed.current()
+            {
+                let PlacedLight {
+                    slot, position, target, ..
+                } = *light;
+                *light = PlacedLight {
+                    slot,
+                    position,
+                    target,
+                    ..like
+                };
+                light.set_orbit(Orbit { around, height, distance }, view.eye);
+            }
+        }
+        self.snapshots.vf.light |= panel;
+        self.snapshots.vf.studio |= panel;
+        log::info!("studio lights demo: {} placed", placed.lights.len());
+    }
+
+    /// The studio lights that shine here, the spots through the image in
+    /// slot `beam`; none while they are out.
+    fn placed_point_lights(&self, beam: u32) -> Vec<PointLight> {
+        let Some(origin) = self.world.main_origin().filter(|_| self.placed_shine()) else {
+            return Vec::new();
+        };
+        let placed = &self.snapshots.ui.placed;
+        placed.point_lights(origin, beam, self.camera.position, self.settings.draw_distance)
+    }
+
+    /// The frame's studio lights (the beam's image is made with the first
+    /// spot).
+    pub(super) fn placed_lights_frame(&mut self, renderer: &mut Renderer) -> Vec<PointLight> {
+        let lights = self.placed_point_lights(0);
+        if lights.iter().all(|l| l.projector.is_none()) {
+            return lights;
+        }
+        let beam = self.scene.light_beam.slot(renderer);
+        self.placed_point_lights(beam)
+    }
+}

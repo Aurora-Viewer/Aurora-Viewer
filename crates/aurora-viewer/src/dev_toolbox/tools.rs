@@ -16,7 +16,7 @@ pub enum Kind {
     Live,
     /// Opens a window (or a short menu of actions).
     Window,
-    /// Does one thing at once (T2 reloads the shaders).
+    /// Does one thing at once (T2 reloads the shaders, V1 shows a gift).
     Action,
 }
 
@@ -39,16 +39,18 @@ pub enum Group {
     Rendering,
     Objects,
     Network,
+    Prompts,
 }
 
 impl Group {
-    pub const ALL: [Group; 6] = [
+    pub const ALL: [Group; 7] = [
         Group::Favorites,
         Group::Reports,
         Group::Live,
         Group::Rendering,
         Group::Objects,
         Group::Network,
+        Group::Prompts,
     ];
 
     /// Its key in the saved layout.
@@ -60,6 +62,7 @@ impl Group {
             Group::Rendering => "rendering",
             Group::Objects => "objects",
             Group::Network => "network",
+            Group::Prompts => "prompts",
         }
     }
 
@@ -123,6 +126,12 @@ const TOOLS: &[Tool] = &[
     t("P5", K::Toggle, "route", G::Network),
     t("P6", K::Toggle, "clock-filled", G::Network),
     t("M1", K::Toggle, "movie", G::Network),
+    t("V1", K::Action, "gift-filled", G::Prompts),
+    t("V2", K::Action, "gift-filled", G::Prompts),
+    t("V3", K::Action, "map-pin-filled", G::Prompts),
+    t("V4", K::Action, "send-filled", G::Prompts),
+    t("V5", K::Action, "heart-filled", G::Prompts),
+    t("V6", K::Action, "sparkles-filled", G::Prompts),
 ];
 
 /// The tools of development builds only (`dev`, `ci`, `debugging`): a
@@ -201,6 +210,12 @@ pub fn label(id: &str) -> &'static str {
         "M1" => tr!("dev-toolbox-m1"),
         "T1" => tr!("dev-toolbox-t1"),
         "T2" => tr!("dev-toolbox-t2"),
+        "V1" => tr!("dev-toolbox-v1"),
+        "V2" => tr!("dev-toolbox-v2"),
+        "V3" => tr!("dev-toolbox-v3"),
+        "V4" => tr!("dev-toolbox-v4"),
+        "V5" => tr!("dev-toolbox-v5"),
+        "V6" => tr!("dev-toolbox-v6"),
         _ => "?",
     }
 }
@@ -227,6 +242,7 @@ pub fn group_title(g: Group) -> (&'static str, &'static str) {
         Group::Rendering => (tr!("dev-toolbox-group-rendering"), tr!("dev-toolbox-group-rendering-hint")),
         Group::Objects => (tr!("dev-toolbox-group-objects"), tr!("dev-toolbox-group-objects-hint")),
         Group::Network => (tr!("dev-toolbox-group-network"), ""),
+        Group::Prompts => (tr!("dev-toolbox-group-prompts"), tr!("dev-toolbox-group-prompts-hint")),
     }
 }
 

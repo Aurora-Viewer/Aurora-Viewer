@@ -4,7 +4,9 @@
 //! five. `dnd` plays it with do not disturb on (the paused bell), `legacy`
 //! with Firestorm's toasts (Preferences › Aurora › Notifications); `list`
 //! opens the list once the burst has folded in, `history` shows its
-//! History tab after answering a few cards. `group-notice` (and
+//! History tab after answering a few cards. `legacy-list` opens
+//! Firestorm's list (To do), `legacy-cleared` the same after its "Clear
+//! all" (#6326): the information gone to the history, the offers kept. `group-notice` (and
 //! `legacy-group-notice`) sends two group notices, one with its group's
 //! insignia and an attachment; `group-notice-saved` saves that attachment,
 //! `group-notice-chat` closes both cards and shows the Aurora Builders

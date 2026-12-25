@@ -3987,6 +3987,48 @@ impl BuildTool {
         highlights
     }
 
+    /// The outlines that are no selection of the build tools: the prims a menu
+    /// or Inspect marks (true = root colour) first, then the object of a Pay,
+    /// Buy or Open window. A prim of both keeps its mark, so that Inspect's
+    /// highlighted row stays the one in the root's colour.
+    pub fn add_outlines(
+        &self,
+        highlights: &mut ObjectHighlights,
+        s: &BuildSettings,
+        marked: impl IntoIterator<Item = (usize, bool)>,
+        window: impl FnOnce() -> Vec<(usize, bool)>,
+    ) {
+        for (idx, current) in marked {
+            if !highlights.contours.contains_key(&idx) {
+                highlights.wire.entry(idx).or_insert(current);
+            }
+        }
+        self.add_window_outline(highlights, s, window);
+    }
+
+    /// Add the objects a Pay, Buy or Open window is about
+    /// (`Interactions::outline`), drawn as the selection a right click makes:
+    /// the style chosen for selections, "Show highlight" asked, and never
+    /// through walls (LLSelectMgr::renderSilhouettes, a transient node;
+    /// Firestorm, indra/newview/llselectmgr.cpp). It keeps the root and child
+    /// colours of that right-click outline, where Firestorm gives a transient
+    /// selection the single ContextSilhouetteColor. There is one selection in
+    /// Firestorm: a real one takes its place, and here the outline comes back
+    /// once it is gone if the window is still up. `outline` gathers the
+    /// object's prims: it runs only when they are drawn.
+    fn add_window_outline(&self, highlights: &mut ObjectHighlights, s: &BuildSettings, outline: impl FnOnce() -> Vec<(usize, bool)>) {
+        if !s.show_highlight || !self.selection.is_empty() {
+            return;
+        }
+        for (idx, root) in outline() {
+            if self.wireframe_supported && s.show_detailed_selection {
+                highlights.wire.entry(idx).or_insert(root);
+            } else if !highlights.wire.contains_key(&idx) {
+                highlights.contours.insert(idx, root);
+            }
+        }
+    }
+
     /// LLToolCompCreate uses Shift / Ctrl to select instead of placing.
     /// The local loading hologram is an Aurora placement aid (#854).
     pub fn creation_preview_enabled(&self, s: &BuildSettings, over_ui: bool, mods: Mods) -> bool {
