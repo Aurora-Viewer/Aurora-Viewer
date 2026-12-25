@@ -3221,6 +3221,7 @@ mod tests {
         inv.items.get_mut(&id(100)).unwrap().group_owned = false;
         // the Library's can be copied, never deleted, moved or shared
         inv.folders.get_mut(&id(10)).unwrap().library = true;
+        inv.lib_owner = id(77);
         let library = inv.items.get_mut(&id(100)).unwrap();
         library.owner = id(77);
         library.owner_mask = 0;
