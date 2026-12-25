@@ -127,9 +127,9 @@ pub struct MuteList {
     /// MLS_NONE).
     from_server: bool,
     /// The entries the user added, changed or removed before the server's
-    /// list came, by id and by name: told to the server already, they win
-    /// over the list it sends (`apply_early`).
-    early: (BTreeSet<Uuid>, BTreeSet<String>),
+    /// list came, by id with the properties (`flag`) they chose, and by name:
+    /// they win over the list it sends (`apply_early`).
+    early: (BTreeMap<Uuid, u32>, BTreeSet<String>),
     /// MuteListLimit: adding an entry past it is refused (`set_limit`).
     limit: usize,
 }
@@ -251,25 +251,26 @@ impl MuteList {
         true
     }
 
-    /// From the server (file, "use your cache" or "empty").
-    pub fn on_server(&mut self, src: aurora_net::MuteListSource, cache_dir: Option<&Path>) {
+    /// From the server (file, "use your cache" or "empty"). What it is to be
+    /// told in return (`apply_early`).
+    pub fn on_server(&mut self, src: aurora_net::MuteListSource, cache_dir: Option<&Path>) -> Vec<NetCommand> {
         let text = match src {
             aurora_net::MuteListSource::File(t) => t,
             aurora_net::MuteListSource::UseCache => Self::read_cache(cache_dir, &self.agent)
                 .and_then(|b| String::from_utf8(b).ok())
                 .unwrap_or_default(),
             aurora_net::MuteListSource::ServerEmpty => {
-                self.on_server_empty(cache_dir);
-                return;
+                return self.on_server_empty(cache_dir);
             }
         };
         let (mutes, legacy) = (std::mem::take(&mut self.mutes), std::mem::take(&mut self.legacy));
         self.load_text(&text);
-        self.apply_early(&mutes, &legacy);
+        let told = self.apply_early(&mutes, &legacy);
         self.state = LoadState::Loaded;
         self.from_server = true;
         log::info!("mute list: {} entries, {} by name", self.mutes.len(), self.legacy.len());
         self.save(cache_dir);
+        told
     }
 
     /// LLDispatchEmptyMuteList (llmutelist.cpp): the server holds no block
@@ -279,11 +280,12 @@ impl MuteList {
     /// stay. Then the list is loaded from the
     /// server (MLS_SERVER_EMPTY), so the cache file is written again, empty
     /// when nothing stays (LLMuteList::cache).
-    fn on_server_empty(&mut self, cache_dir: Option<&Path>) {
+    fn on_server_empty(&mut self, cache_dir: Option<&Path>) -> Vec<NetCommand> {
+        let mut told = Vec::new();
         if self.state == LoadState::Degraded && !(self.mutes.is_empty() && self.legacy.is_empty()) {
             log::warn!("mute list: the server says it is empty, but our cached copy is not; dropping it");
             let (mutes, legacy) = (std::mem::take(&mut self.mutes), std::mem::take(&mut self.legacy));
-            self.apply_early(&mutes, &legacy);
+            told = self.apply_early(&mutes, &legacy);
         }
         self.early = Default::default();
         self.version += 1;
@@ -294,19 +296,48 @@ impl MuteList {
             self.mutes.len() + self.legacy.len()
         );
         self.save(cache_dir);
+        told
     }
 
     /// What the user did before the server's list came (`early`), as the list
     /// had it then (`mutes`, `legacy`): kept over the one just read. A
     /// difference from LLMuteList::loadFromFile, which forgets it for the
     /// session: a resident just blocked was heard again.
-    fn apply_early(&mut self, mutes: &BTreeMap<Uuid, Mute>, legacy: &BTreeSet<String>) {
+    ///
+    /// Of an entry both have, only the properties the user chose are theirs
+    /// (blocking the voice of someone whose text the server's list blocks
+    /// keeps both). The server was told the entry without what its list adds
+    /// (UpdateMuteListEntry carries every property): the commands returned
+    /// tell it the whole one.
+    fn apply_early(&mut self, mutes: &BTreeMap<Uuid, Mute>, legacy: &BTreeSet<String>) -> Vec<NetCommand> {
         let (ids, names) = std::mem::take(&mut self.early);
-        for id in ids {
-            match mutes.get(&id) {
-                Some(m) => self.mutes.insert(id, m.clone()),
-                None => self.mutes.remove(&id),
+        let mut told = Vec::new();
+        for (id, chosen) in ids {
+            let (ours, theirs) = (mutes.get(&id), self.mutes.get(&id));
+            let Some(mut m) = ours.or(theirs).cloned() else {
+                continue;
             };
+            // (an entry that is not there blocks nothing)
+            let flags = |m: Option<&Mute>| m.map_or(flag::ALL, |m| m.flags);
+            m.flags = (flags(theirs) & !chosen) | (flags(ours) & chosen);
+            let whole = m.flags & flag::ALL == flag::ALL;
+            if m.flags != flags(ours) {
+                told.push(if whole {
+                    NetCommand::RemoveMute { id, name: m.name.clone() }
+                } else {
+                    NetCommand::UpdateMute {
+                        id,
+                        name: m.name.clone(),
+                        kind: m.kind as i32,
+                        flags: m.flags,
+                    }
+                });
+            }
+            if whole {
+                self.mutes.remove(&id);
+            } else {
+                self.mutes.insert(id, m);
+            }
         }
         for name in names {
             if legacy.contains(&name) {
@@ -315,6 +346,7 @@ impl MuteList {
                 self.legacy.remove(&name);
             }
         }
+        told
     }
 
     /// LLMuteList::loadFromFile: lines " %d %254s %254[^|]| %u".
@@ -556,7 +588,7 @@ impl MuteList {
             flags: m.flags,
         };
         if !self.from_server {
-            self.early.0.insert(m.id);
+            *self.early.0.entry(m.id).or_default() |= if flags != 0 { flags } else { flag::ALL };
         }
         self.mutes.insert(m.id, m);
         self.changed();
@@ -568,7 +600,7 @@ impl MuteList {
     pub fn remove(&mut self, id: &Uuid, name: &str, flags: u32) -> Option<NetCommand> {
         if let Some(mut m) = self.mutes.remove(id) {
             if !self.from_server {
-                self.early.0.insert(m.id);
+                *self.early.0.entry(m.id).or_default() |= if flags != 0 { flags } else { flag::ALL };
             }
             let cmd = if flags != 0 {
                 m.flags |= flags;
@@ -934,6 +966,54 @@ mod tests {
             assert!(!m.text_muted(&a, "") && m.text_muted(&b, ""));
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One property chosen before the server's list came leaves the others as
+    /// that list has them, and the server is told the whole entry.
+    #[test]
+    fn a_property_chosen_early_keeps_the_others_of_the_servers_entry() {
+        let a = Uuid::from_u128(1);
+        let resident = || Mute {
+            id: a,
+            name: "Jane Doe".into(),
+            kind: MuteType::Agent,
+            flags: 0,
+        };
+        let served = |flags: u32| aurora_net::MuteListSource::File(format!("1 {a} Jane Doe|{flags}\n"));
+        // the voice blocked here, the text there: both
+        let mut m = list();
+        m.request(None);
+        m.add(resident(), flag::VOICE_CHAT).unwrap();
+        let told = m.on_server(served(flag::ALL & !flag::TEXT_CHAT), None);
+        assert!(m.text_muted(&a, "") && m.is_muted(&a, "", flag::VOICE_CHAT));
+        assert!(!m.is_muted(&a, "", flag::PARTICLES));
+        let both = flag::ALL & !flag::TEXT_CHAT & !flag::VOICE_CHAT;
+        assert!(matches!(told[..], [NetCommand::UpdateMute { id, kind: 1, flags, .. }] if id == a && flags == both));
+        // the server's list has it already: nothing to tell
+        let mut m = list();
+        m.request(None);
+        m.add(resident(), flag::VOICE_CHAT).unwrap();
+        assert!(m.on_server(served(flag::ALL & !flag::VOICE_CHAT), None).is_empty());
+        // the text unblocked here, over a list that blocks everything
+        let mut m = list();
+        m.request(None);
+        m.add(resident(), 0).unwrap();
+        m.early = Default::default();
+        m.remove(&a, "", flag::TEXT_CHAT);
+        m.on_server(served(0), None);
+        assert!(!m.text_muted(&a, "") && m.is_muted(&a, "", flag::VOICE_CHAT));
+        // the whole block, added or removed, is whole
+        let mut m = list();
+        m.request(None);
+        m.add(resident(), 0).unwrap();
+        assert!(m.on_server(served(flag::ALL & !flag::TEXT_CHAT), None).is_empty());
+        assert!(m.is_muted(&a, "", flag::VOICE_CHAT));
+        let mut m = list();
+        m.request(None);
+        m.add(resident(), 0).unwrap();
+        m.remove(&a, "", 0);
+        assert!(m.on_server(served(0), None).is_empty());
+        assert!(!m.is_muted(&a, "", 0));
     }
 
     #[test]

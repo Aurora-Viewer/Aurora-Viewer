@@ -1451,21 +1451,31 @@ fn an_open_identity_page_follows_another_officers_change() {
         ..was.clone()
     };
     // nothing edited: nothing to save
-    let (mut info, mut base) = (was.clone(), was.clone());
-    administration::follow_saved(&mut info, &mut base, &now);
-    assert!(info == now && base == now);
+    let mut draft = administration::IdentityDraft::new(&was);
+    draft.follow(&now);
+    assert!(draft.info == now);
     // the fee and the enrollment edited: only the charter follows
-    let (mut info, mut base) = (was.clone(), was);
-    info.membership_fee = 25;
-    info.open_enrollment = false;
-    administration::follow_saved(&mut info, &mut base, &now);
-    assert_eq!(
-        (info.charter.as_str(), info.membership_fee, info.open_enrollment),
-        ("Welcome back", 25, false)
-    );
+    let mut draft = administration::IdentityDraft::new(&was);
+    draft.info.membership_fee = 25;
+    draft.info.open_enrollment = false;
+    draft.follow(&now);
+    let shown = |draft: &administration::IdentityDraft| {
+        let info = &draft.info;
+        (info.charter.clone(), info.membership_fee, info.open_enrollment)
+    };
+    assert_eq!(shown(&draft), ("Welcome back".into(), 25, false));
     // and stays through the next frames
-    administration::follow_saved(&mut info, &mut base, &now);
-    assert_eq!((info.membership_fee, info.open_enrollment), (25, false));
+    draft.follow(&now);
+    assert_eq!(shown(&draft), ("Welcome back".into(), 25, false));
+    // the other officer chooses the same fee, then another one: still ours
+    for (membership_fee, charter) in [(25, "Hello"), (10, "Hello again")] {
+        draft.follow(&GroupInfo {
+            membership_fee,
+            charter: charter.into(),
+            ..now.clone()
+        });
+        assert_eq!(shown(&draft), (charter.into(), 25, false));
+    }
 }
 
 #[test]
