@@ -20967,7 +20967,8 @@ With `AURORA_PROFILE=1` (or while the resource monitor is open), the
 background walk writes, for example in the demo
 `AURORA_DEMO_INVENTORY=big:400000,fetch`:
 
-- `inventory timing: login submitted`, once per login.
+- `inventory timing: login submitted`, once per grid login, not in the
+  demo.
 - `inventory progress:` every 3 s and once at the end: seconds walked,
   items, folders and those read, `queued` steps, `active` reads, retry
   batches and the age of the oldest read, then the HTTP attempts by kind

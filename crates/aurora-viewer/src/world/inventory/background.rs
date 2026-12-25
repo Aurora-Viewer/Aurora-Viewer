@@ -44,12 +44,13 @@ const LEGACY_BATCH: usize = 10;
 /// bulkFetch's max_concurrent_fetches.
 const LEGACY_IN_FLIGHT: usize = 12;
 /// How long a read may stay unanswered before its slot is freed and it is
-/// tried again like a throttled one: beyond the HTTP layer's own worst case
-/// (ais.rs `get`: six tries of 60 s to send and 60 s to read the body, and
-/// up to five waits of a `Retry-After` capped at 60 s, about 1,020 s; a
-/// subtree read has its own, [`TREE_DEADLINE`]). A reply that never comes
-/// (a task lost, a connection dropped without an error) never holds one of
-/// the pool's slots for the rest of the session.
+/// tried again like a throttled one. A shallow walk read ends before that by
+/// itself (ais.rs `WALK_FOLDER_TOTAL`, 1,100 s), a bound over the HTTP
+/// layer's own worst case (six tries of 60 s to send and 60 s to read the
+/// body, and up to five waits of a `Retry-After` capped at 60 s, about
+/// 1,020 s). A subtree read has its own, [`TREE_DEADLINE`]. A reply that
+/// never comes (a task lost, a connection dropped without an error) never
+/// holds one of the pool's slots for the rest of the session.
 const READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1200);
 /// A subtree read's deadline: one 180 s try (ais.rs `TREE_TIMEOUT`, no
 /// second one) and a throttle's waits; past it the read is split.
