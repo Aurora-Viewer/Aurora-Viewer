@@ -411,7 +411,7 @@ pub(super) fn show(
             // painted, so named for screen readers, and whole on hover when the
             // row cuts it short
             let label = aurora_i18n::tr!("ui-inventory-dialogs-replace-links-old");
-            old_row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{label} {}", it.name)));
+            old_row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label} {}", it.name)));
             old_row.on_hover_text(format!("{}\n{path}", it.name));
         }
         #[cfg(test)]
@@ -470,7 +470,7 @@ pub(super) fn show(
                     &path,
                 );
                 let label = aurora_i18n::tr!("ui-inventory-dialogs-replace-links-new");
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{label} {}", it.name)));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{label} {}", it.name)));
                 response.on_hover_text(format!("{}\n{path}", it.name));
             }
             None => {
