@@ -223,9 +223,7 @@ impl BuildTool {
             if kept && material.diffuse_alpha_mode == stored {
                 continue;
             }
-            let material = kept.then_some(material);
-            self.ui.legacy_pending.insert((object, face), (te.material_id, material.clone()));
-            puts.push((idx, face, material));
+            puts.push((idx, face, kept.then_some(material)));
         }
         if !puts.is_empty() {
             self.legacy_put(world, puts);

@@ -2287,6 +2287,83 @@ mod tests {
         }
     }
 
+    /// The region has not answered yet: the face still has the material id of
+    /// the material before, and that one is still loaded.
+    #[test]
+    fn a_picture_chosen_right_after_a_paste_keeps_the_pasted_material() {
+        use super::super::texture::{copy_faces, paste_faces, selected};
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        use crate::ui::context::flags::{OBJECT_COPY, OBJECT_TRANSFER};
+        for dropped in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                let pasted = LegacyMaterial {
+                    normal_st: [5.0, 1.0, 0.0, 0.0],
+                    diffuse_alpha_mode: NONE,
+                    env_intensity: 9,
+                    ..Default::default()
+                };
+                env.scene.legacy_mats.insert(Uuid::from_u128(701), pasted.clone());
+                set_texture(world, prims[1], 0, OPAQUE);
+                for &idx in prims {
+                    let o = world.objects.get_mut(idx).unwrap();
+                    o.update_flags |= OBJECT_COPY | OBJECT_TRANSFER;
+                    let props = aurora_net::build::ObjectProps {
+                        object_id: o.full_id,
+                        full: true,
+                        owner_id: world.agent_id,
+                        creator_id: world.agent_id,
+                        ..Default::default()
+                    };
+                    tool.props.insert(o.full_id, props);
+                }
+                let both = std::mem::take(&mut tool.selection);
+                tool.selection = vec![both[1]];
+                let sel = selected(tool, world);
+                tool.ui.face_clipboard = Some(copy_faces(tool, env, world, &sel));
+                tool.selection = vec![both[0]];
+                let sel = selected(tool, world);
+                paste_faces(tool, world, env, &sel);
+                assert_eq!(texture(world, prims[0], 0), OPAQUE);
+                choose(tool, world, env, prims[0], dropped);
+                let te = *world.objects.get(prims[0]).unwrap().te.as_ref().unwrap().face(0);
+                let followed = LegacyMaterial {
+                    diffuse_alpha_mode: BLEND,
+                    ..pasted
+                };
+                assert_eq!(tool.face_legacy(env, world, prims[0], 0, &te), Some(followed), "dropped: {dropped}");
+            });
+        }
+    }
+
+    /// "Occlude water" removes the material this way.
+    #[test]
+    fn a_picture_chosen_right_after_a_material_was_removed_does_not_bring_it_back() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        for dropped in [false, true] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[NONE, NONE]);
+                tool.selection.truncate(1);
+                tool.legacy_put(world, vec![(prims[0], 0, None)]);
+                assert_eq!(modes_sent(tool), [None]);
+                choose(tool, world, env, prims[0], dropped);
+                assert_eq!(modes_sent(tool), [], "dropped: {dropped}");
+            });
+        }
+    }
+
+    /// The picture with holes, dropped on the face or confirmed in the picker.
+    fn choose(tool: &mut BuildTool, world: &mut World, env: &mut Env, idx: usize, dropped: bool) {
+        if dropped {
+            tool.apply_inventory_surface_with(world, env, idx, &[0], HOLES, false, false, true);
+        } else {
+            open(tool, world, env, PickTarget::Diffuse);
+            tool.preview_texture(world, env, HOLES);
+            tool.dismiss_texture_picker();
+        }
+        update(tool, world, env);
+    }
+
     #[test]
     fn reopening_a_local_projector_shows_the_file_without_committing_the_server_value() {
         fixture(|world, tool, env, prims| {

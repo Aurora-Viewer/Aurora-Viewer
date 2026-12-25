@@ -122,7 +122,9 @@ impl BuildTool {
 
     /// RenderMaterials PUT of the Blinn-Phong maps of some faces
     /// (`None`: no material). The simulator answers with new material ids
-    /// in the texture entries.
+    /// in the texture entries: until then each material counts as its face's
+    /// own (`legacy_pending`), so that a change made right after it starts from
+    /// it, not from the one before.
     pub fn legacy_put(&mut self, world: &World, faces: Vec<(usize, u8, Option<LegacyMaterial>)>) {
         let mut by_region: HashMap<RegionHandle, Vec<(u8, u32, Option<LegacyMaterial>)>> = HashMap::new();
         for (idx, face, m) in faces {
@@ -130,6 +132,9 @@ impl BuildTool {
                 continue;
             }
             let Some(o) = world.objects.get(idx) else { continue };
+            if let Some(te) = o.te.as_ref().and_then(|te| te.faces.get(face as usize)) {
+                self.ui.legacy_pending.insert((o.full_id, face), (te.material_id, m.clone()));
+            }
             by_region.entry(o.key.region).or_default().push((face, o.key.local_id, m));
         }
         for (handle, list) in by_region {
