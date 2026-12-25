@@ -1012,8 +1012,13 @@ impl ProfileUi {
             if shown.is_some() && !own {
                 give_drop(ctx, p, &win_id, &name, w.id, &mut actions);
             }
-            if let Some(rights) = w.rights_edit {
-                rights_dialog(ctx, p, w, &name, rights, &mut actions);
+            if let Some(edited) = w.rights_edit {
+                // (closes when they are no longer a friend, as fillRightsData)
+                w.rights_edit = world
+                    .social
+                    .friends
+                    .get(&w.id)
+                    .and_then(|friend| rights_dialog(ctx, p, w.id, &name, friend.rights_given, edited, &mut actions));
             }
             photo_window(ctx, p, world, pics, images, w);
             close_or_confirm(w, open);
@@ -2022,13 +2027,23 @@ fn copy_menu(ui: &mut egui::Ui, p: &Palette, world: &World, scope: NameScope, id
     });
 }
 
-/// LLFloaterProfilePermissions: the rights we grant a friend.
-fn rights_dialog(ctx: &egui::Context, p: &Palette, w: &mut Window, name: &str, rights: i32, actions: &mut Vec<ProfileAction>) {
-    let mut r = rights;
+/// LLFloaterProfilePermissions: the rights we grant a friend, `given` as the
+/// friend has them and `edited` as the boxes show them. Returns the boxes'
+/// rights while the window stays open.
+fn rights_dialog(
+    ctx: &egui::Context,
+    p: &Palette,
+    id: Uuid,
+    name: &str,
+    given: i32,
+    edited: i32,
+    actions: &mut Vec<ProfileAction>,
+) -> Option<i32> {
+    let mut r = edited;
     let mut open = true;
     let mut done = false;
     let screen = ctx.content_rect();
-    let win_id = format!("profile-rights-{}", w.id);
+    let win_id = format!("profile-rights-{id}");
     Floater::new(
         &win_id,
         aurora_i18n::tr!("common-rights"),
@@ -2049,7 +2064,7 @@ fn rights_dialog(ctx: &egui::Context, p: &Palette, w: &mut Window, name: &str, r
         ] {
             let mut on = r & bit != 0;
             if widgets::checkbox(ui, p, &mut on, label).changed() {
-                r = if on { r | bit } else { r & !bit };
+                r = crate::ui::contacts::rights_after(r, bit, on);
             }
         }
         ui.add_space(4.0);
@@ -2058,14 +2073,33 @@ fn rights_dialog(ctx: &egui::Context, p: &Palette, w: &mut Window, name: &str, r
                 done = true;
             }
             if flat_button(ui, p, aurora_i18n::tr!("common-ok")).clicked() {
-                if r != rights {
-                    actions.push(ProfileAction::Net(NetCommand::GrantUserRights { friend: w.id, rights: r }));
-                }
+                actions.extend(rights_actions(id, given, r));
                 done = true;
             }
         });
     });
-    w.rights_edit = if done || !open { None } else { Some(r) };
+    (!done && open).then_some(r)
+}
+
+/// What OK does (onApplyRights): the online status and map rights are sent at
+/// once; the right to modify our objects is asked first, as everywhere else
+/// it changes (confirmModifyRights, which asks when the box is clicked).
+/// Answering No to that question keeps the other changes.
+fn rights_actions(friend: Uuid, given: i32, edited: i32) -> Vec<ProfileAction> {
+    use crate::world::social::rights::MODIFY_OBJECTS;
+    let mut actions = Vec::new();
+    let sent = (edited & !MODIFY_OBJECTS) | (given & MODIFY_OBJECTS);
+    if sent != given {
+        actions.push(ProfileAction::Net(NetCommand::GrantUserRights { friend, rights: sent }));
+    }
+    if edited != sent {
+        actions.push(ProfileAction::ModifyRights {
+            friend,
+            rights: edited,
+            grant: edited & MODIFY_OBJECTS != 0,
+        });
+    }
+    actions
 }
 
 /// LLPanelProfileWeb: [WEB_PROFILE_URL]<username>/?feed_only=true.
@@ -2830,6 +2864,72 @@ fn notes_tab(ui: &mut egui::Ui, c: &TabCtx, w: &mut Window, profile: Option<&Ava
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Rights window: a box ticked in one frame and OK clicked in a later
+    /// one send the change, the right to modify our objects asked first.
+    #[test]
+    fn the_rights_window_sends_what_was_ticked() {
+        let friend = Uuid::from_u128(1);
+        let sent = |given, edited| {
+            rights_actions(friend, given, edited)
+                .into_iter()
+                .map(|action| match action {
+                    ProfileAction::Net(NetCommand::GrantUserRights { friend: to, rights }) if to == friend => (rights, None),
+                    ProfileAction::ModifyRights { friend: to, rights, grant } if to == friend => (rights, Some(grant)),
+                    _ => panic!("another action"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sent(1, 1), []);
+        assert_eq!(sent(1, 0), [(0, None)], "the online status taken back");
+        assert_eq!(sent(1, 5), [(5, Some(true))], "the objects: asked, not sent");
+        assert_eq!(sent(5, 1), [(1, Some(false))]);
+        assert_eq!(sent(1, 7), [(3, None), (7, Some(true))], "the map at once, the objects asked");
+    }
+
+    /// Ticking a box, then OK in the frames after it, as a user does.
+    #[test]
+    fn ok_in_the_rights_window_compares_with_what_the_friend_has() {
+        use crate::ui::widgets::elide_tests::Frames;
+        use egui::{Event, Modifiers, PointerButton};
+
+        let p = crate::theme::Theme::default().palette();
+        let friend = Uuid::from_u128(1);
+        let mut frames = Frames::new();
+        let mut edited = Some(1);
+        let mut actions = Vec::new();
+        for label in [aurora_i18n::tr!("ui-profile-see-when-i-am-online"), aurora_i18n::tr!("common-ok")] {
+            let mut draw = |ui: &mut egui::Ui| {
+                if let Some(rights) = edited {
+                    edited = rights_dialog(ui.ctx(), &p, friend, "Jane Doe", 1, rights, &mut actions);
+                }
+            };
+            for _ in 0..3 {
+                frames.run(Vec::new(), &mut draw);
+            }
+            let at = frames
+                .run(Vec::new(), &mut draw)
+                .iter()
+                .find(|t| t.source == label)
+                .expect("the control's text")
+                .rect
+                .center();
+            for pressed in [true, false] {
+                let click = Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                frames.run(vec![Event::PointerMoved(at), click], &mut draw);
+            }
+        }
+        assert_eq!(edited, None, "OK closed the window");
+        assert!(matches!(
+            actions[..],
+            [ProfileAction::Net(NetCommand::GrantUserRights { rights: 0, .. })]
+        ));
+    }
 
     #[test]
     fn profile_rich_text_copies_colour_emoji() {
