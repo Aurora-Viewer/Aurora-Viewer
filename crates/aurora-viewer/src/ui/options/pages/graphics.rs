@@ -1842,9 +1842,9 @@ fn image(cx: &mut Cx) {
             let blocked = (!ready && !restart).then(unavailable);
             let greyed = (!on && !ready && !aurora_render::dlss_fg_restart(true)).then(unavailable);
             let help = if cfg!(windows) {
-                tr!("ui-options-dlss-fg-help-windows")
+                tr!("ui-options-dlss-fg-help-library")
             } else {
-                tr!("ui-options-dlss-fg-help")
+                tr!("ui-options-dlss-fg-help-screen")
             };
             cx.experimental().row(tr!("ui-options-dlss-fg"), help, &field!(dlss_fg), |ui, s| {
                 // (the switch shows what runs under `AURORA_DLSS_FG`, as
@@ -1866,9 +1866,40 @@ fn image(cx: &mut Cx) {
             if restart {
                 cx.note(tr!("ui-options-dlss-fg-restart"));
             }
+            // How many frames it makes: 2x to 6x, those the card or an
+            // older sl-ngx cannot make greyed, the reason on hover. The list
+            // shows what runs under `AURORA_DLSS_FG_FRAMES`, as the switch
+            // does; a pick saves the setting
+            let chosen = aurora_render::dlss_fg_frames_wanted(u32::from(cx.s.dlss_fg_frames));
+            let choices: Vec<(u8, String, Option<String>)> = (1..=aurora_render::DLSS_FG_FRAMES_MOST as u8)
+                .map(|n| {
+                    let why = aurora_render::dlss_fg_frames_blocked(u32::from(n)).map(fg_frames_blocked_text);
+                    (n, fg_times(u32::from(n)), why)
+                })
+                .collect();
+            let mut words: Vec<&str> = choices.iter().map(|(_, l, _)| l.as_str()).collect();
+            words.push("DLSS");
+            cx.keywords(&words.join(" "));
+            cx.experimental().row(
+                tr!("ui-options-dlss-fg-frames"),
+                tr!("ui-options-dlss-fg-frames-help"),
+                &field!(dlss_fg_frames),
+                |ui, s| {
+                    let mut v = aurora_render::dlss_fg_frames_wanted(u32::from(s.dlss_fg_frames)) as u8;
+                    let list: Vec<(u8, &str, Option<&str>)> = choices.iter().map(|(n, l, why)| (*n, l.as_str(), why.as_deref())).collect();
+                    let picked = crate::ui::options::combo_blocked_pick(ui, &mut v, &list).filter(|v| *v != s.dlss_fg_frames);
+                    if let Some(v) = picked {
+                        s.dlss_fg_frames = v;
+                    }
+                    picked.is_some()
+                },
+            );
             // what runs once it is on, in a line (`fg_status_line`)
             if on && ready && !restart {
                 cx.note(&fg_status_line(&aurora_render::dlss_fg_status()));
+                if let Some(line) = fg_count_line(chosen, aurora_render::dlss_fg_count()) {
+                    cx.note(&line);
+                }
                 cx.ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }
             if let Some(line) = dlss_update_line(&aurora_render::dlss_update()) {
@@ -2585,6 +2616,40 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
     }
 }
 
+/// Frame generation's frames as its name has them: "4x" for three generated
+/// for each one drawn.
+fn fg_times(frames: u32) -> String {
+    let times = (frames + 1).to_string();
+    aurora_i18n::tr!("ui-options-dlss-fg-frames-times", times = times.as_str())
+}
+
+/// Why a number of frames is greyed: what the card makes at most, or what
+/// shows them.
+fn fg_frames_blocked_text(why: aurora_render::DlssFgFewer) -> String {
+    use aurora_i18n::tr;
+    match why {
+        aurora_render::DlssFgFewer::Card => tr!("ui-options-dlss-fg-frames-card").to_owned(),
+        _ => tr!("ui-options-dlss-fg-frames-presenter").to_owned(),
+    }
+}
+
+/// Preferences' line on the frames shown for each one drawn, while frame
+/// generation runs (`aurora_render::dlss_fg_count`): only when they are fewer
+/// than `chosen`, and why.
+fn fg_count_line(chosen: u32, count: Option<aurora_render::DlssFgCount>) -> Option<String> {
+    use aurora_i18n::tr;
+    use aurora_render::DlssFgFewer as F;
+    let count = count?;
+    let (now, chosen) = (fg_times(count.frames), fg_times(chosen));
+    let (now, chosen) = (now.as_str(), chosen.as_str());
+    Some(match count.fewer? {
+        F::Card => tr!("ui-options-dlss-fg-count-card", now = now, chosen = chosen),
+        F::Presenter => tr!("ui-options-dlss-fg-count-presenter", now = now, chosen = chosen),
+        F::Memory => tr!("ui-options-dlss-fg-count-memory", now = now, chosen = chosen),
+        F::Rate => tr!("ui-options-dlss-fg-count-rate", now = now, chosen = chosen),
+    })
+}
+
 /// Preferences' line on sl-ngx's update for this viewer
 /// (`aurora_render::dlss_update`), if there is one to say; the dialog the
 /// update opens says it too (app.rs).
@@ -2726,6 +2791,28 @@ mod fg_status_tests {
         assert!(text_in("en", "ui-options-dlss-fg-status-presenter").contains("presenter"));
         assert!(!line.contains('\n') && !line.contains("Reflex"), "{line}");
         assert!(!line.contains("118") && !line.contains("60"), "{line}");
+    }
+
+    #[test]
+    fn the_count_is_said_only_when_it_is_fewer_than_chosen() {
+        use super::{fg_count_line, fg_times};
+        use aurora_render::{DlssFgCount as Count, DlssFgFewer as F};
+        assert_eq!(fg_count_line(3, None), None, "not running");
+        assert_eq!(fg_count_line(3, Some(Count { frames: 3, fewer: None })), None);
+        for why in [F::Card, F::Presenter, F::Memory, F::Rate] {
+            let line = fg_count_line(
+                3,
+                Some(Count {
+                    frames: 1,
+                    fewer: Some(why),
+                }),
+            )
+            .expect("fewer");
+            assert!(line.contains(&fg_times(1)) && line.contains(&fg_times(3)), "{line}");
+        }
+        assert_eq!(tr_in!("en", "ui-options-dlss-fg-frames-times", times = "4"), "4x");
+        let rate = tr_in!("en", "ui-options-dlss-fg-count-rate", now = "2x", chosen = "4x");
+        assert!(rate.contains("30") && rate.contains("frame rate limit"), "{rate}");
     }
 
     #[test]

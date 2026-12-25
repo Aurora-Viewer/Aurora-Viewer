@@ -154,7 +154,7 @@ pub(crate) fn draws_capture(wanted: Option<&Capture>, in_parts: bool) -> bool {
 
 /// Window surface as the main thread wants it for a frame; the render
 /// thread reconfigures the swapchain when it differs from what it has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SurfaceState {
     pub width: u32,
     pub height: u32,
@@ -162,6 +162,9 @@ pub(crate) struct SurfaceState {
     /// DLSS frame generation may run: the window is in front, or a timed
     /// run (`MainThread::set_frame_generation_allowed`).
     pub fg_allowed: bool,
+    /// What the rate its frames are shown at is held to
+    /// (`MainThread::set_frame_generation_rate`).
+    pub fg_rate: crate::fg_count::FgRate,
     /// The window is minimised (0 x 0): no image is asked of the swapchain,
     /// which cannot be created at that size (Vulkan: `imageExtent` must be
     /// the window's current extent, (0, 0) once minimised).

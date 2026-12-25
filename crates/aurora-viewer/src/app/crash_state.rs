@@ -594,6 +594,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(dlss && s.dlss_rr, "dlss-rr", None);
     word(dlss && s.dlss_rr, "dlss-rr-model", Some(u32::from(s.dlss_rr_model)));
     word(dlss && s.dlss_fg, "dlss-fg", None);
+    word(dlss && s.dlss_fg, "dlss-fg-frames", Some(u32::from(s.dlss_fg_frames)));
     word(dlss, "reflex", Some(u32::from(s.dlss_reflex)));
     // FSR's sharpening replaces the one below; its frame generation needs
     // TAA or FSR (`aa5`, `aa7`), is hidden under DLSS and on macOS

@@ -3976,6 +3976,9 @@ pub(crate) struct Backend {
     fg_paced: bool,
     /// The main thread lets frame generation run (`SurfaceState::fg_allowed`).
     fg_allowed: bool,
+    /// What the rate its frames are shown at is held to
+    /// (`SurfaceState::fg_rate`).
+    fg_rate: crate::fg_count::FgRate,
     /// Presentation modes of the surface, read when it was created.
     present_modes: Vec<wgpu::PresentMode>,
     settings: RenderSettings,
@@ -8768,6 +8771,7 @@ impl Backend {
             direct_offered,
             fg_paced: false,
             fg_allowed: true,
+            fg_rate: Default::default(),
             present_modes,
             settings,
             taa: None,
@@ -13055,7 +13059,7 @@ impl Backend {
     }
     /// Follow the window: size and vsync wanted for the frame being drawn.
     fn apply_surface(&mut self, s: SurfaceState) {
-        self.fg_allowed = s.fg_allowed;
+        (self.fg_allowed, self.fg_rate) = (s.fg_allowed, s.fg_rate);
         let resize = (s.width, s.height) != (self.config.width, self.config.height);
         // Windows' frame generation presents without vsync: NVIDIA supports
         // vsync with it on Direct3D 12 only (DLSS-G guide §22.5, "Vulkan:
@@ -14273,6 +14277,23 @@ impl Backend {
         self.fg_allowed && self.fg_wanted() && self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
     }
 
+    /// How many frames are generated for one drawn, and why fewer than
+    /// chosen (fg_count.rs).
+    fn fg_count(&self) -> crate::fg_count::FgCount {
+        let (card, presenter) = crate::fg_count::most();
+        // (without sl-ngx's presenter Linux shows two images a frame)
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let presenter = if self.fg_presenter.is_some() { presenter } else { 1 };
+        let chosen = crate::dlss_fg_frames_wanted(self.settings.dlss_fg_frames);
+        // (a test's count is not held back for the rate drawn)
+        let shown = if crate::fg_count::forced().is_some() {
+            0.0
+        } else {
+            self.fg_rate.ceiling(cfg!(target_os = "linux"))
+        };
+        crate::fg_count::count(chosen, card, presenter, shown)
+    }
+
     /// Linux: sl-ngx's presenter runs for Reflex alone, real frames only
     /// (no frame generated, the hand-over's first frame left empty): Reflex
     /// On or On + Boost (`RenderSettings::dlss_reflex`, `AURORA_DLSS_REFLEX`)
@@ -14803,20 +14824,20 @@ impl Backend {
     }
 
     /// Linux: this frame handed to sl-ngx's presenter, once submitted:
-    /// the generated frame as shown, if one was made, and the real one.
-    /// True when it was taken (it will be presented).
+    /// the `generated` frames made, as shown, and the real one. True when it
+    /// was taken (it will be presented).
     #[cfg(all(feature = "dlss", target_os = "linux"))]
-    fn fg_hand_over(&mut self, generated: bool) -> bool {
+    fn fg_hand_over(&mut self, generated: usize) -> bool {
         let (Some(presenter), Some(fg)) = (&mut self.fg_presenter, &mut self.fg) else {
             return false;
         };
         let size = fg.size();
-        let shown = fg.shown().filter(|_| generated).map(|t| (t, size));
-        let r = presenter.hand_over(&self.queue, shown, (fg.real(), size), FG_HAND_OVER_WAIT);
+        let shown: Vec<_> = fg.shown().iter().take(generated).map(|t| (t, size)).collect();
+        let r = presenter.hand_over(&self.queue, &shown, (fg.real(), size), FG_HAND_OVER_WAIT);
         match r {
             Ok(Some(value)) => {
                 fg.handed(value);
-                fg.presented_generated += u64::from(generated);
+                fg.presented_generated += generated as u64;
                 fg.presented_real += 1;
                 true
             }
@@ -17256,13 +17277,17 @@ impl Backend {
                 .flatten();
             // (sl-ngx's presenter: the interface alone, as the real frame)
             if fg_presented && let Some(fg) = &self.fg {
-                fg.for_presenter(&mut encoder, false);
+                fg.for_presenter(&mut encoder, 0);
+            }
+            // (none generated: the frame rate limit is not divided)
+            if window_frame {
+                crate::fg_count::set_running(None);
             }
             cmds.push(encoder.finish());
             crate::device_lost::submit_frame(&self.lost, &self.queue, index, [None, upload_cmds], cmds);
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             if fg_presented {
-                stats.presented = self.fg_hand_over(false);
+                stats.presented = self.fg_hand_over(0);
                 self.present_gate.untracked();
             }
             let may_be_shown = surface_tex.may_be_shown();
@@ -25012,8 +25037,15 @@ impl Backend {
         // between the last and this one, last in the frame (its commands
         // follow the encoder's, which leaves its inputs in their layouts)
         let mut fg_cmds = Vec::new();
-        let mut fg_generated = false;
+        let mut fg_generated = 0usize;
         let mut fg_ran = false;
+        // (with sl-ngx's presenter: the last commands that lay a generated
+        // frame into its image, those that read NGX's before it writes the
+        // next one there)
+        let mut fg_shown: Option<wgpu::CommandEncoder> = None;
+        let fg_count = self.fg_count();
+        #[cfg(not(windows))]
+        let mut fg_made = fg_count;
         // (its GPU time from here to its last command, after the frame's
         // last timestamp: `GpuTimer::fg_query`, with the marks)
         #[cfg(windows)]
@@ -25038,78 +25070,149 @@ impl Backend {
         {
             fg.copy_back(&self.device, &mut encoder, &present_view);
             let reset = !fg.chained(index);
-            // (not while the old size's feature, or the one that failed, is
-            // still owed back, its release having found Streamline busy:
-            // this evaluate would make the new size's on the old viewport,
-            // and the release that follows would give that one back)
-            let evaluated = if self.fg_release_owed.is_some() {
-                Ok(None)
+            // (as many as the slot has images for)
+            let count = if fg_presented {
+                fg.fit_shown(&self.device, fg_count.frames as usize, || crate::dlss::fg_room(&self.device))
             } else {
-                dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset)
+                1
             };
-            match evaluated {
-                // (not made for want of video memory, said once by
-                // `dlss::fg_room_for`, or a release owed: the
-                // frame as drawn)
-                Ok(None) => {}
-                Ok(Some((commands, generated))) => {
-                    fg_ran = true;
-                    fg.ran();
-                    self.fg_gave_up.ran();
-                    fg.generated += u64::from(generated);
-                    fg_generated = generated;
-                    if fg.runs == 1 || fg.runs.is_multiple_of(600) {
-                        log::info!(
-                            "DLSS frame generation: {} runs, {} frames generated; presented {} generated, {} real; {} not taken by the presenter",
-                            fg.runs,
-                            fg.generated,
-                            fg.presented_generated,
-                            fg.presented_real,
-                            fg.not_taken
-                        );
-                        // (sl-ngx's presenter's own numbers)
-                        #[cfg(all(feature = "dlss", target_os = "linux"))]
-                        if let Some(line) = self.fg_presenter.as_ref().and_then(|p| p.stats_line()) {
-                            log::info!("DLSS frame generation: {line}");
+            #[cfg(not(windows))]
+            {
+                fg_made = crate::fg_count::FgCount {
+                    frames: count as u32,
+                    fewer: if count < fg_count.frames as usize && fg_presented {
+                        Some(crate::fg_count::FgFewer::Memory)
+                    } else {
+                        fg_count.fewer
+                    },
+                };
+            }
+            for nth in 1..=count {
+                // (not while the old size's feature, or the one that failed, is
+                // still owed back, its release having found Streamline busy:
+                // this evaluate would make the new size's on the old viewport,
+                // and the release that follows would give that one back)
+                let evaluated = if self.fg_release_owed.is_some() {
+                    Ok(None)
+                } else {
+                    let before = fg_shown.as_mut().unwrap_or(&mut encoder);
+                    dlss.generate(before, &fg.hudless, &fg.out, reset, (nth as u32, count as u32))
+                };
+                fg_cmds.extend(fg_shown.take().map(wgpu::CommandEncoder::finish));
+                match evaluated {
+                    // (not made for want of video memory, said once by
+                    // `dlss::fg_room_for`, or a release owed: the
+                    // frame as drawn)
+                    Ok(None) => {
+                        fg_generated = 0;
+                        fg_ran = false;
+                        break;
+                    }
+                    Ok(Some((commands, generated))) => {
+                        fg_cmds.push(commands);
+                        if nth == 1 {
+                            fg_ran = true;
+                            fg.runs += 1;
                         }
-                        // (and its pace before the input: dlss.rs `present_pace`)
-                        #[cfg(all(feature = "dlss", target_os = "linux"))]
-                        if let Some(st) = self.fg_presenter.as_ref().and_then(|p| p.pace_stats()) {
-                            log::info!(
-                                "DLSS frame generation: the presenter's pace {}, {} frames paced, {} timed out; frames queued \
-                                 {:.2} ms, the presenter idle {:.2} ms, waiting on the GPU {:.2} ms",
-                                if st.pacing != 0 { "on" } else { "off" },
-                                st.paced_frames,
-                                st.pace_timeouts,
-                                st.queued_ms,
-                                st.idle_ms,
-                                st.ready_wait_ms
+                        // (once all of them are made: the first of a set
+                        // that fails further on, or made alone as the
+                        // history starts afresh after it, would hide that
+                        // the failures go on)
+                        if nth == count {
+                            fg.ran();
+                            self.fg_gave_up.ran();
+                        }
+                        if !generated {
+                            fg_generated = 0;
+                            break;
+                        }
+                        fg_generated = nth;
+                        // the generated frame under the real frame's
+                        // interface into the slot's image, its world labels
+                        // moved onto it first (fg_labels.rs)
+                        if fg_presented && let Some(shown) = fg.shown().get(nth - 1) {
+                            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("DLSS FG for the presenter"),
+                            });
+                            let moved = fg.moved_target(&self.device, &mut encoder).is_some_and(|target| {
+                                self.label_depth.render_moved_at(
+                                    &self.device,
+                                    &self.queue,
+                                    &mut encoder,
+                                    target,
+                                    &self.egui,
+                                    (nth as u32, count as u32),
+                                )
+                            });
+                            fg.present_into(&self.device, &mut encoder, shown, true, moved);
+                            if let Some(dump) = fg.encode_dump(&self.device, nth as u32, count as u32) {
+                                fg_cmds.extend([encoder.finish(), dump]);
+                                // (for the next one's barriers, after the
+                                // dump's copy of NGX's frame)
+                                encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                    label: Some("DLSS FG after the dump"),
+                                });
+                            }
+                            fg_shown = Some(encoder);
+                        }
+                    }
+                    Err(failed) => {
+                        // (the frame alone: those made before it would be
+                        // shown at another one's moment)
+                        fg_generated = 0;
+                        fg_ran = false;
+                        // (the first of a run of failures, then one in 600:
+                        // `runs` does not move while it fails)
+                        if let Some(n) = fg.failed() {
+                            log::error!(
+                                "DLSS frame generation failed after {} runs ({n} in a row): {}",
+                                fg.runs,
+                                failed.error
                             );
                         }
+                        // (off from the next frame: `fg_on`)
+                        if self.fg_gave_up.failed() {
+                            // (said here for the crash report: the next frames
+                            // may end before they say it, the render targets
+                            // short of video memory)
+                            crate::dlss_fg::set_running(false);
+                            log::error!("{}", self.fg_gave_up.off_line(&failed.error));
+                        }
+                        // (what the evaluate recorded, the feature's creation
+                        // among it: `dlss::FgFailed`)
+                        fg_cmds.extend(failed.commands);
+                        break;
                     }
-                    fg_cmds.push(commands);
                 }
-                Err(failed) => {
-                    // (the first of a run of failures, then one in 600:
-                    // `runs` does not move while it fails)
-                    if let Some(n) = fg.failed() {
-                        log::error!(
-                            "DLSS frame generation failed after {} runs ({n} in a row): {}",
-                            fg.runs,
-                            failed.error
-                        );
-                    }
-                    // (off from the next frame: `fg_on`)
-                    if self.fg_gave_up.failed() {
-                        // (said here for the crash report: the next frames
-                        // may end before they say it, the render targets
-                        // short of video memory)
-                        crate::dlss_fg::set_running(false);
-                        log::error!("{}", self.fg_gave_up.off_line(&failed.error));
-                    }
-                    // (what the evaluate recorded, the feature's creation
-                    // among it: `dlss::FgFailed`)
-                    fg_cmds.extend(failed.commands);
+            }
+            fg.generated += fg_generated as u64;
+            if fg_ran && (fg.runs == 1 || fg.runs.is_multiple_of(600)) {
+                log::info!(
+                    "DLSS frame generation: {} runs, {} frames generated; presented {} generated, {} real; {} not taken by the presenter",
+                    fg.runs,
+                    fg.generated,
+                    fg.presented_generated,
+                    fg.presented_real,
+                    fg.not_taken
+                );
+                // (sl-ngx's presenter's own numbers)
+                #[cfg(all(feature = "dlss", target_os = "linux"))]
+                if let Some(line) = self.fg_presenter.as_ref().and_then(|p| p.stats_line()) {
+                    log::info!("DLSS frame generation: {line}");
+                }
+                // (and its pace before the input: dlss.rs `present_pace`)
+                #[cfg(all(feature = "dlss", target_os = "linux"))]
+                if let Some(st) = self.fg_presenter.as_ref().and_then(|p| p.pace_stats()) {
+                    log::info!(
+                        "DLSS frame generation: the presenter's pace {}, {} frames paced, {} timed out; frames queued \
+                         {:.2} ms, the presenter idle {:.2} ms, waiting on the GPU {:.2} ms",
+                        if st.pacing != 0 { "on" } else { "off" },
+                        st.paced_frames,
+                        st.pace_timeouts,
+                        st.queued_ms,
+                        st.idle_ms,
+                        st.ready_wait_ms
+                    );
                 }
             }
             prof.mark("fg");
@@ -25121,33 +25224,26 @@ impl Backend {
                 label: Some("DLSS FG present"),
             });
             // (its world labels moved onto it first: fg_labels.rs)
-            let moved = fg_generated
+            let generated = fg_generated > 0;
+            let moved = generated
                 && fg
                     .moved_target(&self.device, &mut encoder)
                     .is_some_and(|target| self.label_depth.render_moved(&self.device, &mut encoder, target, &self.egui));
-            fg.present_into(&self.device, &mut encoder, &held.texture, fg_generated, moved);
+            fg.present_into(&self.device, &mut encoder, &held.texture, generated, moved);
             fg_cmds.push(encoder.finish());
-            if fg_ran {
-                fg_cmds.extend(fg.encode_dump(&self.device));
+            if generated {
+                fg_cmds.extend(fg.encode_dump(&self.device, 1, 1));
             }
         }
-        // with sl-ngx's presenter, the generated frame under the real
-        // frame's interface into the slot's, then both left for it to read
-        if fg_presented && let Some(fg) = &mut self.fg {
-            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("DLSS FG for the presenter"),
+        // with sl-ngx's presenter, the frame's images left for it to read
+        if fg_presented && let Some(fg) = &self.fg {
+            let mut encoder = fg_shown.take().unwrap_or_else(|| {
+                self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("DLSS FG for the presenter"),
+                })
             });
-            if fg_generated && let Some(shown) = fg.shown() {
-                let moved = fg
-                    .moved_target(&self.device, &mut encoder)
-                    .is_some_and(|target| self.label_depth.render_moved(&self.device, &mut encoder, target, &self.egui));
-                fg.present_into(&self.device, &mut encoder, shown, true, moved);
-            }
             fg.for_presenter(&mut encoder, fg_generated);
             fg_cmds.push(encoder.finish());
-            if fg_ran {
-                fg_cmds.extend(fg.encode_dump(&self.device));
-            }
         }
         // Windows' frame generation: the interface alone drawn from the
         // frame as shown, then it and the image before the interface
@@ -25169,9 +25265,23 @@ impl Backend {
                 fg_interface.map(|i| i.hudless()),
                 fg_interface.and_then(|i| i.ui()),
                 fg_on,
+                fg_count.frames,
             )
         {
             fg_cmds.push(commands);
+        }
+        // (what the frame rate limit is divided by, app.rs `drawn_cap`)
+        if window_frame {
+            #[cfg(windows)]
+            let made = self
+                .taa
+                .as_ref()
+                .and_then(|t| t.dlss.as_ref())
+                .is_some_and(|(dlss, _)| fg_on && dlss.fg_asked())
+                .then_some(fg_count);
+            #[cfg(not(windows))]
+            let made = fg_ran.then_some(fg_made);
+            crate::fg_count::set_running(made);
         }
         if let (Some(t), Some(slot)) = (&self.timer, fg_timer_slot) {
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -25359,7 +25469,7 @@ impl Backend {
             // in a second window image (under Fifo, a refresh later)
             crate::present_apart::show(&self.queue, held);
             self.present_gate.untracked();
-            if fg_generated {
+            if fg_generated > 0 {
                 prof.mark("fg present");
                 let second = self.surface.get_current_texture();
                 prof.mark("fg acquire");

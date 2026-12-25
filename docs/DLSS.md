@@ -366,17 +366,17 @@ resolution there.
 
 Preferences › Graphics › Image › NVIDIA DLSS › **Frame generation**
 (experimental, off by default; Windows: *Frame generation on Windows*,
-below) has DLSS make a frame between each two the viewer draws, shown
-before the drawn one. The frame is drawn aside, into a texture in the
-window's format.
+below) has DLSS make a frame between each two the viewer draws, or up to
+five of them (*How many frames*, below), shown before the drawn one. The
+frame is drawn aside, into a texture in the window's format.
 
 **sl-ngx's presenter** shows the frames when it can. The viewer lets go of
 the window's surface and makes a new one, which it hands to sl-ngx
 (`slngxPresenterCreate`) without making a swapchain on it. At each frame's
-end it hands over the generated frame and the drawn one, in a ring of
+end it hands over the generated frames and the drawn one, in a ring of
 three. A thread of sl-ngx, on a queue of its own, copies them into its own
-swapchain and presents the generated frame first and the drawn one half a
-frame later, under Fifo, with Reflex where the driver has
+swapchain and presents the generated frames first, then the drawn one,
+spread evenly over the time between two drawn frames, under Fifo, with Reflex where the driver has
 `VK_NV_low_latency2` and `VK_KHR_present_id` (at least On, or the Reflex
 setting's On + Boost:
 *Reflex*, below). Turned off, the presenter stops and the window
@@ -414,6 +414,32 @@ last frame (`slngxPresenterSetGate`), and gives its frame up where it has
 not. The log says when it starts (`sl-ngx's presenter is
 behind`) and when it ends (`keeps up again`, with the frames skipped).
 
+**How many frames.** *Frames shown per frame drawn*, under the switch, on
+Linux and Windows: 2x (the default) to 6x, one to five frames generated for
+each one drawn. Those the card, or an older sl-ngx, cannot make are
+greyed, with the reason on hover. What runs can be fewer than chosen, and a
+line under the list then says why (`crates/aurora-render/src/fg_count.rs`):
+
+- the card makes no more: an RTX 40 makes 2x, an RTX 50 up to 6x, as the
+  driver and NVIDIA's library say: on Linux when DLSS starts, on Windows
+  once frame generation runs (until then nothing is greyed);
+- on Linux, an sl-ngx from before multi frame generation, or the fallback's
+  two presents: 2x;
+- the rate shown leaves too few drawn frames. The frame rate limit counts
+  the frames shown, and on Linux the screen shows no more than its refresh
+  rate, so at 4x on a 120 Hz screen the viewer draws 30 a second. The
+  count is the largest that leaves about 30 (29.5) drawn a second under
+  those two; 2x is never refused. A limit of 60 therefore gives 2x whatever
+  is chosen. The rate the card reaches plays no part: a heavy place does not
+  change the count;
+- on Linux, no video memory for the images: each generated frame has one of
+  the window's size in each of the ring's three slots (at 3840 x 2160,
+  32 MiB each: 95 MiB at 2x, 475 MiB at 6x).
+
+More generated frames make motion smoother, not the controls: those answer
+at the rate drawn. On Linux NGX makes each frame in a run of its own, so the
+cost on the card grows with the count.
+
 **Turned off after failures in a row.** Ten frames in a row that frame
 generation fails on turn it off, as if its setting were: NGX's feature is
 let go, the presenter stops, its images are let go and the vsync setting's
@@ -444,17 +470,17 @@ fallback way, and Preferences says why.
 DLSS makes the frame from the drawn one before
 the interface; the interface on the generated frame is the drawn frame's,
 laid over it wherever the interface drew, except the world labels (name
-tags, floating texts): those are drawn again on the generated frame, each
-moved half way back to where the last drawn frame drew it, so that they
-move with the scene (`fg_labels.rs`; `AURORA_FG_LABELS=0` lays the
+tags, floating texts): those are drawn again on each generated frame, each
+moved back toward where the last drawn frame drew it, as far as that frame
+stands between the two (half way at 2x), so that they move with the scene (`fg_labels.rs`; `AURORA_FG_LABELS=0` lays the
 drawn frame's over it, as before). While it runs the window presents under Fifo,
 whatever the vsync setting (not an `AURORA_PRESENT_MODE` forced for a
 test: *For a test*, below). The frame rate limit of Preferences counts the
-frames shown, as the top bar does: the viewer draws half of it (the
+frames shown, as the top bar does: at 2x the viewer draws half of it (the
 background limit, `--fps-limit` and the screen's rate outside the world
 count the frames shown too). With no limit, or one at the refresh rate or
-above, the screen paces the pairs, so the viewer draws at half the refresh
-rate and shows a frame at every refresh. It stops
+above, the screen paces the frames, so at 2x the viewer draws at half the
+refresh rate, at 3x at a third, and shows a frame at every refresh. It stops
 while the viewer is not in front (neither its window nor one of its windows
 outside has the focus), so the window presents in the vsync setting's mode
 behind another workspace, and starts again with the focus; a capture or an
@@ -609,8 +635,7 @@ Windows.
   generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
   presents in the vsync-off mode until it is turned off, the window is
   behind, or DLSS goes. The frame rate limit stays in effect and counts
-  the frames shown: the viewer draws half of it, a third or a quarter with
-  `AURORA_DLSS_FG_FRAMES` at 2 or 3.
+  the frames shown: the viewer draws half of it at 2x, a third at 3x.
 - **Vsync off presents under `Immediate`** whenever Streamline is loaded
   (the window, the windows outside, the VR mirror), not under `Mailbox` as
   without it: its frame generation plugin makes every swapchain itself once
@@ -621,10 +646,10 @@ Windows.
   Firestorm. `AURORA_PRESENT_MODE=mailbox` still forces the old mode.
 - **Needs** an RTX 40 or 50 card, Windows 10 20H1 or later, and
   hardware-accelerated GPU scheduling on (Windows' Graphics settings).
-  RTX 40 makes one frame per frame drawn (2x); `AURORA_DLSS_FG_FRAMES=<n>`
-  asks for `n` generated frames per frame drawn for a test (1 for 2x, 3
-  for 4x), at most what the card says, read before the first ask: one
-  less than the log's `up to <n>x here`.
+  RTX 40 makes one frame per frame drawn (2x), RTX 50 more: *How many
+  frames*, above. The most is what Streamline says, read before the first
+  ask (the log's `up to <n>x here`), and it is never asked for more. Only
+  the frame rate limit lowers the count here: vsync is not applied.
 - **The log.** `DLSS: frame generation supported here` (or why not) at the
   start; `DLSS frame generation: on` when it is first asked for; then at the
   first present with it, each 600th and at each change, its status (`ok`,
@@ -790,8 +815,10 @@ more than K does.
   `AURORA_DLSS_FG_DUMP=<folder>` writes three frames' images as PPM
   (docs/TESTING.md). `AURORA_DLSS_FG_FAIL=<from>[-<to>]` fails
   those generations (on Windows, those asks for one), to see it turned off
-  after failures in a row. On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
-  generated frames per frame drawn (1 by default).
+  after failures in a row. `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
+  generated frames per frame drawn (1 to 5: 2x to 6x) for one launch,
+  whatever the setting and however few frames that leaves drawn; no more
+  than the card makes, the presenter takes and the video memory holds.
 - `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) runs
   Reflex Off, On or On + Boost for one launch, whatever the setting
   (*Reflex*, above); frame generation still raises Off to On. On Windows

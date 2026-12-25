@@ -89,15 +89,12 @@ pub(crate) fn fg_rates() -> Option<(f32, f32)> {
         .or_else(aurora_render::fsr_fg_rates)
 }
 
-/// Frames shown per frame drawn by frame generation over the last second,
-/// while it shows frames: DLSS's from its frames shown per real frame
-/// presented (frames drawn that its presenter did not take do not lower
-/// it), FSR's from its pacing thread's rates.
+/// Frames shown per frame drawn while frame generation shows frames: DLSS's
+/// as it makes them (frames drawn that its presenter did not take do not
+/// lower it), FSR's over the last second, from its pacing thread's rates.
 pub(crate) fn fg_shown_per_drawn() -> Option<f32> {
-    use aurora_render::DlssFgShown as S;
-    let fg = aurora_render::dlss_fg_status();
-    if matches!(fg.shown, S::Presenter | S::TwoPresents(_) | S::Streamline(None)) && fg.per_drawn > 0.0 {
-        return Some(fg.per_drawn);
+    if let Some(count) = aurora_render::dlss_fg_count() {
+        return Some((count.frames + 1) as f32);
     }
     aurora_render::fsr_fg_rates()
         .filter(|(_, drawn)| *drawn > 0.0)

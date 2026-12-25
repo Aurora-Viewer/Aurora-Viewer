@@ -66,6 +66,7 @@ mod dedicated;
 mod device_lost;
 mod dlss;
 mod dlss_fg;
+mod fg_count;
 /// What the user runs to install NVIDIA's DLSS files (docs/DLSS.md).
 pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-setup.sh" };
 /// Whether DLSS draws now: Preferences reads it each frame, since Streamline can
@@ -397,6 +398,13 @@ pub use dlss_fg::running as dlss_fg_running;
 pub use dlss_fg::{
     FgHeld as DlssFgHeld, FgRefusal as DlssFgRefusal, FgShown as DlssFgShown, FgStatus as DlssFgStatus, ReflexAlone as DlssReflexAlone,
     reflex_alone as dlss_reflex_alone, status as dlss_fg_status,
+};
+
+/// How many frames DLSS frame generation makes for each one drawn, and why
+/// fewer than chosen (fg_count.rs).
+pub use fg_count::{
+    FG_FRAMES_MOST as DLSS_FG_FRAMES_MOST, FgCount as DlssFgCount, FgFewer as DlssFgFewer, dlss_fg_count, dlss_fg_frames_blocked,
+    dlss_fg_frames_wanted,
 };
 
 /// The DLSS folder's sl-ngx against this viewer's (Linux; dlss.rs): one

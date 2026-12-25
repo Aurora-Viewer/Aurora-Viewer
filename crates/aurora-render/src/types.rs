@@ -2048,9 +2048,12 @@ pub struct RenderSettings {
     /// the renderer's place, from guides the scene pass draws
     /// ([`Self::rr_guides`]).
     pub dlss_rr: bool,
-    /// With DLSS: its frame generation shows a frame made between each two
+    /// With DLSS: its frame generation shows frames made between each two
     /// drawn, paced by the screen ([`Self::frame_generation`]).
     pub dlss_fg: bool,
+    /// How many: 1 to 5 for each one drawn (2x to 6x), fewer where they
+    /// cannot be had (fg_count.rs).
+    pub dlss_fg_frames: u32,
     /// With DLSS: NVIDIA Reflex, at least On while frame generation runs
     /// ([`DlssReflex::with_fg`]).
     pub dlss_reflex: DlssReflex,
@@ -2177,7 +2180,8 @@ impl RenderSettings {
     /// DLSS frame generation runs (`dlss_fg`, unless `AURORA_DLSS_FG` says
     /// otherwise): DLSS draws the FSR frames and Streamline, started on the
     /// device, supports it. On Linux (sl-ngx, a prototype) the renderer
-    /// draws the frame aside and presents two, under Fifo (dlss_fg.rs); on
+    /// draws the frame aside and presents it after the generated ones, under
+    /// Fifo (dlss_fg.rs); on
     /// Windows Streamline, which loaded it at its start, makes the frames
     /// at the present (dlss.rs, `Dlss::fg_present`).
     pub fn frame_generation(&self) -> bool {
@@ -2205,6 +2209,7 @@ impl Default for RenderSettings {
             metalfx_reactive: false,
             dlss_rr: false,
             dlss_fg: false,
+            dlss_fg_frames: 1,
             dlss_reflex: DlssReflex::Off,
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
