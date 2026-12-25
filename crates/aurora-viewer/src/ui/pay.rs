@@ -189,6 +189,12 @@ pub struct PayUi {
     /// The balance the last payment leaves, on a grid that names no
     /// transaction.
     expected: Option<i32>,
+    /// The server named the last payment and took it: no later refusal is
+    /// its own.
+    confirmed: bool,
+    /// This grid names its transactions: a balance without one, asked for
+    /// something else, answers no payment.
+    names_transactions: bool,
     /// AURORA_DEMO_PAY=hold: a hold drawn at this fraction, for captures.
     demo_hold: Option<f32>,
     /// AURORA_DEMO_PAY=button: the Pay button for this run, whatever
@@ -289,6 +295,7 @@ impl PayUi {
             Some(b) if b >= amount => {
                 self.last_amount = amount;
                 self.expected = Some(b - amount);
+                self.confirmed = false;
                 actions.push(PayAction::Send(Box::new(NetCommand::PayResident {
                     to: payee.id,
                     group: payee.group,
@@ -325,15 +332,19 @@ impl PayUi {
     /// The outcome of a transaction (MoneyBalanceReply's TransactionInfo);
     /// `mine`: the agent paid, not another resident one of our vendors.
     pub fn on_transaction(&mut self, success: bool, kind: i32, mine: bool, dest: Uuid, description: &str) {
+        self.names_transactions = true;
         let ours = self.payee.as_mut().filter(|payee| kind == TRANS_GIFT && dest == payee.id);
         self.balance_of = Some(match ours {
             Some(payee) => {
                 match payee.stage {
                     Stage::Sending { amount, .. } | Stage::Unanswered { amount } if success => {
                         payee.stage = Stage::Sent { amount, balance: None };
+                        self.confirmed = true;
                     }
-                    // (Sent: a balance that came first was taken for the answer)
-                    Stage::Sending { .. } | Stage::Unanswered { .. } | Stage::Sent { .. } if !success => {
+                    // a balance that came first was taken for the answer
+                    Stage::Sent { .. } if success => self.confirmed = true,
+                    // (confirmed: the refusal is of an earlier payment)
+                    Stage::Sending { .. } | Stage::Unanswered { .. } | Stage::Sent { .. } if !success && !self.confirmed => {
                         payee.stage = Stage::Failed(description.to_owned());
                     }
                     _ => {}
@@ -351,13 +362,14 @@ impl PayUi {
     /// that names none and did not go down by the payment.
     pub fn on_balance(&mut self, balance: i32) {
         let of = self.balance_of.take();
+        let unnamed = of.is_none() && !self.names_transactions;
         if let Some(shown) = self.object_receipt.as_mut() {
-            shown.answered |= matches!(of, None | Some(Transaction::Object));
+            shown.answered |= unnamed || of == Some(Transaction::Object);
         }
         if let Some(payee) = self.payee.as_mut() {
             match payee.stage {
                 Stage::Sending { amount, .. } | Stage::Unanswered { amount }
-                    if of.is_none() && self.expected.is_none_or(|left| balance <= left) =>
+                    if unnamed && self.expected.is_none_or(|left| balance <= left) =>
                 {
                     payee.stage = Stage::Sent {
                         amount,
@@ -2198,6 +2210,16 @@ mod tests {
         pay.on_transaction(true, TRANS_GIFT, true, to, "");
         pay.on_balance(75);
         assert_eq!(stage(&pay), sent(Some(75)));
+        // a late refusal is an earlier payment's
+        pay.on_transaction(false, TRANS_GIFT, true, to, "Refused");
+        assert_eq!(stage(&pay), sent(Some(75)));
+        // this grid names its transactions: an upload's cost is no answer
+        pay.payee.as_mut().unwrap().stage = Stage::Edit;
+        pay.give(25, &world, &mut Vec::new());
+        pay.on_balance(40);
+        assert!(matches!(stage(&pay), Stage::Sending { .. }));
+        pay.on_transaction(false, TRANS_GIFT, true, to, "Refused");
+        assert_eq!(stage(&pay), Stage::Failed("Refused".into()));
     }
 
     #[test]
