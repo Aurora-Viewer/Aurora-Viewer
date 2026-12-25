@@ -347,7 +347,7 @@ fn days_in_month(y: i64, m: u32) -> i64 {
     days_from_civil(ny, nm, 1) - days_from_civil(y, m, 1)
 }
 
-fn split(secs: f64) -> (i64, u32, u32) {
+pub(crate) fn split(secs: f64) -> (i64, u32, u32) {
     civil_from_days((secs / 86_400.0).floor() as i64)
 }
 

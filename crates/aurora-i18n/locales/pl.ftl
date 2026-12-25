@@ -3708,18 +3708,7 @@ ui-options-toast-friends-seconds-hint = Jak długo tosty Legacy Viewer pokazują
 ui-options-toast-friends-seconds-aurora = Dla tostów Legacy Viewer (Ustawienia › Aurora › Powiadomienia): centrum powiadomień Aurora ma własny czas
 ui-options-toast-gap = Odstęp między tostami
 ui-options-toast-gap-hint = Odstęp między dwoma ułożonymi w stos tostami i kartami powiadomień
-ui-options-friend-request-prompt = Propozycje znajomości na środku ekranu
-ui-options-friend-request-prompt-hint = Duża karta ze zdjęciem rezydenta zamiast tostu; Później zostawia propozycję pod dzwonkiem
-ui-friend-prompt-wants = proponuje znajomość
-ui-friend-prompt-note = Obie strony będą widzieć nawzajem swój status online.
 ui-friend-prompt-later = Później
-ui-friend-prompt-later-hint = Zostawia propozycję pod dzwonkiem, aby odpowiedzieć później
-ui-friend-prompt-more = { $count ->
-    [one] Czeka jeszcze jedna propozycja znajomości
-    [few] Czekają jeszcze { $count } propozycje znajomości
-    [many] Czeka jeszcze { $count } propozycji znajomości
-   *[other] Czeka jeszcze { $count } propozycji znajomości
-    }
 ui-options-region-message-prompt = Wiadomości regionu na środku ekranu
 ui-options-region-message-prompt-hint = Karta zamykana przyciskiem OK zamiast tostu; wiadomość nadal trafia do czatu w pobliżu
 ui-region-message-prompt-sent = przesyła wiadomość do regionu

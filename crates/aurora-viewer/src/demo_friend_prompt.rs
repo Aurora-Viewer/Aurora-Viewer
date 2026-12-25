@@ -9,11 +9,12 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! AURORA_DEMO_FRIEND_PROMPT=1: the friendship offer in the middle of the
-//! screen (#465), turned on for the run without saving it. Nova offers
-//! friendship with a message, then Tess without one: Nova's card shows
-//! that one more offer waits, Tess's comes once Nova's is answered or put
-//! off (`later`: put off at `LATER_AT`).
+//! AURORA_DEMO_FRIEND_PROMPT: the friendship offer in the middle of the view
+//! (#465), turned on for the run without saving it. Orion, who stands in the
+//! plaza, offers friendship with a message; with `queue`, `next`, `later`
+//! and `decline` Nova and Tess, who are elsewhere, ask after them. `sent`: we
+//! ask Orion instead, who accepts. `card`: the first is put off, then the
+//! conversation opens on its card.
 
 use aurora_net::NetEvent;
 use uuid::Uuid;
@@ -25,8 +26,20 @@ pub fn mode() -> Option<String> {
         .filter(|m| !m.is_empty() && m != "0")
 }
 
-/// Frame at which `later` puts Nova's offer off.
-pub const LATER_AT: u64 = 900;
+pub const FIRST_AT: u64 = 700;
+/// Frame at which the first offer is answered.
+pub const ANSWER_AT: u64 = 1100;
+/// Frame at which Orion accepts our offer.
+const ACCEPTED_AT: u64 = 900;
+
+/// IM_FRIENDSHIP_ACCEPTED: `from` takes the friendship we offered.
+fn accepted(agent: Uuid, from: Uuid, name: &str) -> NetEvent {
+    let mut event = offer(agent, from, name, 4, "");
+    if let NetEvent::InstantMessage(im) = &mut event {
+        im.dialog = crate::world::notifications::im::FRIENDSHIP_ACCEPTED;
+    }
+    event
+}
 
 /// IM_FRIENDSHIP_OFFERED (llinstantmessage.h): its session id is the
 /// transaction the answer carries.
@@ -45,22 +58,23 @@ fn offer(agent: Uuid, from: Uuid, name: &str, tx: u128, text: &str) -> NetEvent 
     })
 }
 
+/// Who asks first: a resident of the plaza, to be seen when they do.
+pub const ORION: Uuid = crate::demo::DEMO_LOUP;
 /// Residents who are not friends yet. The demo's display names follow the
 /// last byte of the id: 4 is "Nova ♪", 7 "Tess ✨".
-const NOVA: Uuid = Uuid::from_u128(0xF41E_0000_0000_0000_0000_0000_0000_0004);
-const TESS: Uuid = Uuid::from_u128(0xF41E_0000_0000_0000_0000_0000_0000_0007);
+pub const NOVA: Uuid = Uuid::from_u128(0xF41E_0000_0000_0000_0000_0000_0000_0004);
+pub const TESS: Uuid = Uuid::from_u128(0xF41E_0000_0000_0000_0000_0000_0000_0007);
 
 /// The events of `frame`, at 60 frames a second.
-pub fn events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
+pub fn events(mode: &str, frame: u64, agent: Uuid) -> Vec<NetEvent> {
+    let several = matches!(mode, "queue" | "next" | "later" | "decline");
+    let hello = aurora_i18n::tr!("demo-friend-prompt-message");
     match frame {
-        700 => vec![offer(
-            agent,
-            NOVA,
-            "Nova Example",
-            1,
-            aurora_i18n::tr!("demo-friend-prompt-message"),
-        )],
-        760 => vec![offer(agent, TESS, "Tess Touch", 2, "")],
+        FIRST_AT if mode == "sent" => Vec::new(),
+        ACCEPTED_AT if mode == "sent" => vec![accepted(agent, ORION, "Orion Example")],
+        FIRST_AT => vec![offer(agent, ORION, "Orion Example", 1, hello)],
+        860 if several => vec![offer(agent, NOVA, "Nova Example", 2, hello)],
+        900 if several => vec![offer(agent, TESS, "Tess Touch", 3, "")],
         _ => Vec::new(),
     }
 }

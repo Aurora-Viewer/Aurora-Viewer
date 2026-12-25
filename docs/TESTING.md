@@ -236,6 +236,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_TEXTURE_BUDGET_MB=256..32768` | Manual texture memory budget for this launch |
 | `AURORA_MAX_TEXTURE_RES=512\|1024\|2048` | Overrides "Maximum texture resolution" (Graphics › Distance and detail) |
 | `AURORA_DEMO_TEXTURE_RES=1` | Boards with 2048 px streamed textures, tinted by the resolution shown |
+| `AURORA_TEST_GIFT_LIGHT=1` | F8 plays the light of a gift around our avatar, F9 a gift of ours to the nearest avatar in view; on the grid too, nothing is sent |
 | `AURORA_TEST_NEUTRAL_POSE=1` | Local neutral-pose comparison in the online or demo Hover Height floater |
 | `AURORA_LOG_NAME=<name>` | Name of the log file |
 | `AURORA_EMOJI_FONT=<path>` | Uses another emoji font than the built-in one (PNG bitmaps: CBDT or sbix) |
@@ -8782,7 +8783,9 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_NOTIF_WIDTH=<px>` | Aurora's notification center widened to that width for the run, nothing saved |
 | `AURORA_DEMO_DELIVERY=1\|several\|open\|history` | A Marketplace delivery arriving in Received items: its card under the bell, several at once, "Show in inventory", its history entry |
 | `AURORA_DEMO_PRESENCE=<place>` | Friends' online / offline toasts at one of their six places, waiting under the bell's cards and list |
-| `AURORA_DEMO_FRIEND_PROMPT=1\|later` | Friendship offers in the middle of the screen (#465), one waiting behind the other |
+| `AURORA_DEMO_FRIEND_PROMPT=1\|plain\|look\|queue\|accept\|next\|later\|decline\|sent\|card` | Friendship offers in the middle of the view (#465), with others joining the line, without pictures, and each answer |
+| `AURORA_DEMO_GIFT=1\|several\|far\|plain\|plain-light\|accept\|later\|decline\|all\|look\|sent\|sent-again` | A resident's gift in the middle of the view, with others joining it, without a picture, and each answer |
+| `AURORA_DEMO_TELEPORT_OFFER=1\|plain\|wide\|near\|two\|look\|accept\|local\|fail\|cancel\|later\|decline\|request\|request-plain\|request-look\|request-invite\|request-decline` | A resident's teleport offer in the middle of the view, with a picture of the place, or their request to join us, and what follows each answer |
 | `AURORA_DEMO_REGION_MESSAGE=1` | Messages to the whole region in the middle of the screen (#1404), one waiting behind the other |
 | `AURORA_DEMO_SIM_VERSION=1\|on` | The region's simulator version changes during the run: no notice by default, one with `on` |
 | `AURORA_DEMO_OBJECT_IM=off\|region\|parcel\|strict[,returns]` | Objects' messages from near and far, with the filter of Preferences › Privacy set for this run; an object returned, its message hidden with `,returns` |
@@ -10297,16 +10300,85 @@ Viewer's upload window.
   `AURORA_WINDOW_SIZE`; capture with `AURORA_FPS_LIMIT=60` at
   `790,1100,1390,1560,1610,2000`. A very low window (`1280,360`) shows only
   the newest toasts that fit.
-- **`AURORA_DEMO_FRIEND_PROMPT=1|later`**: the friendship offer in the
-  middle of the screen (#465), turned on for this run only (Preferences ›
-  Chat › Toasts is not changed). Nova offers friendship with a message at
-  frame 700, Tess without one at 760: Nova's card arrives (it rises, the
-  picture pops in, rings pulse, hearts rise for four seconds) and says one
-  more offer is waiting; neither offer gets a toast, both wait under the
-  bell. With `later`, Nova's offer is put off at 900 and Tess's card
-  arrives. Capture with `AURORA_FPS_LIMIT=60` at 800 (and 960 with
-  `later`), in `--language en` and `fr`; Preferences › Interface › "Reduce
-  animations" leaves the card still.
+- **`AURORA_DEMO_GIFT=1|…`**: a resident's gift in the middle of the view,
+  turned on for this run only (Preferences › Chat › Immersive notifications is
+  not changed; the prompt shows whoever gives).
+  The nearest resident in front of the camera gives a red cardigan at frame
+  700: light gathers at them, a spark flies to the middle, opens into a line,
+  and the picture rises from it, with the northern lights and the light on
+  the ground in its colours. `several` and `all`: two more gifts come at 960
+  and 1000 and join the line without moving the first. `far`: the giver is
+  not around, the spark comes from the edge of the screen. `plain`: no
+  picture, a gift icon and Aurora's colours. `plain-light`: both options of
+  the light off. `accept`, `later`, `decline`, `all` answer at 1300;
+  `look`: its details show as if the pointer were on it. A pulse sweeps
+  down our avatar and out over the ground, without a stop at the feet, as
+  each gift lands: capture at `800,820,840,850,880,925`.
+  `sent`: we give to that resident at 700 (a spark goes to them), who
+  accepts at 900 (it comes back to us): capture at `715,745,770,790,925,960`.
+  As it lands (about 780) a small flash goes with the wave below, its light
+  grows out of it and winds down around them in three bands, lighting what
+  they wear, then disperses over the ground in a mist, and a soft wave in the
+  air bends the view around them. `sent-again` gives every 330 frames instead,
+  to watch it: from near with `AURORA_DEMO_CAMERA=zoom-resident`, capture at
+  `790,805,825,850,880,910,940,985`. The names, the texts and the windows do
+  not bend. Reduce animations, "Light nearby objects" off, a photo drawn in
+  parts and the VR headset show none of it.
+  Capture with `AURORA_FPS_LIMIT=60` at
+  `715,745,790,860,1000,1290,1320,1420`. Check that a hidden giver
+  (RLVa) and Reduce animations show no spark from an avatar.
+- **`AURORA_DEMO_TELEPORT_OFFER=1|…`**: a resident's teleport offer in the
+  middle of the view, turned on for this run only (Preferences › Chat ›
+  Immersive notifications is not changed). It comes at frame 700, with a drawn
+  picture of the place. `plain`: no picture, a map pin. `wide`: a
+  picture twice as wide as high, its middle shown in the same square. `near`: a resident of
+  the plaza invites us, the spark leaves them. `two`: another offer at 1000
+  waits under the bell and does not take its place; about 30 seconds without
+  the pointer on the first, it goes under the bell too and the second opens.
+  `look`: the region and who
+  is there show as if the pointer were on the picture. The others answer at
+  1100: `accept` goes to another region (the line closes, the usual teleport
+  screen, then the welcome with a pulse),
+  `local` stays in the region (no teleport screen), `fail` and `cancel` give
+  the view back without a welcome, `later`, and `decline`
+  (the question shows, answered 120 frames later). `look` moves a pointer round the
+  picture: the light on its edge follows it. Capture with
+  `AURORA_FPS_LIMIT=60` at `790,850,1000,1125,1140,1160,1200,1300,1400,1450`
+  (`local`: `1165,1185,1210`). Under `@showloc` the place, its picture and
+  the message are hidden. `request`: Orion asks to join us instead, with a
+  round picture (`request-plain`: a lit person icon; `request-look`: where
+  they would come and how many are here). `request-invite` answers at 1100:
+  the line closes into a spark that goes to them, and at 1300 they are said
+  to have come: a light gathers at them (capture at
+  `1000,1125,1150,1180,1290,1335,1380`). `request-decline` closes the line without
+  a question.
+- **The prompts in the middle of the view together** (`AURORA_DEMO_GIFT`,
+  `AURORA_DEMO_TELEPORT_OFFER` and `AURORA_DEMO_FRIEND_PROMPT` in one run):
+  one at a time, the teleport offer first, then the friendship offer, then
+  the gift, 0.6 s apart. One nobody answers goes under the bell after 30 s
+  without the pointer on it, and the next one opens: with
+  `AURORA_FPS_LIMIT=60`, capture at `1000,2700,3000`.
+- **`AURORA_DEMO_FRIEND_PROMPT=1|plain|look|queue|accept|next|later|decline|sent|card`**:
+  the friendship offer in the middle of the view (#465), turned on for this
+  run only. Orion, who stands in the plaza, offers friendship at frame 700
+  with a message: a spark leaves him and opens into the line of light, in
+  rose and violet, his round picture rises, and hearts rise behind it for
+  four seconds. `plain`: no profile pictures, a lit person icon. `look`:
+  when he joined and how far he is, on either side of his picture. With
+  `queue`, `next`, `later` and `decline`, Nova (860) and Tess (900) ask too
+  and wait further down the line. The first offer is answered at 1100:
+  `accept` brings our own picture beside his, with a badge between them,
+  hearts, and "You're now friends with", and the line closes three seconds
+  later into a spark that goes to him; `next` is the same with others
+  waiting, who follow; `later` leaves it under the bell; `decline` asks
+  first and declines at 1220. `sent`: we ask Orion instead at 700 (a spark
+  goes to him), who accepts at 900 (it comes back to us): capture at
+  `715,745,770,790,925,960`. `card`: the first is left for later at 1100, and
+  the conversation opens on its card at 1190 (capture at `1240`). No offer
+  gets a toast. Capture with
+  `AURORA_FPS_LIMIT=60` at `760,830,1000` and, for the answers, at
+  `1110,1135,1160,1200,1310`; Preferences › Interface › "Reduce animations"
+  leaves it still.
 - **`AURORA_DEMO_REGION_MESSAGE=1`**: messages to the whole region in the
   middle of the screen (#1404), turned on for this run only (Preferences ›
   Chat › Toasts is not changed). Orion, the estate manager, announces a
