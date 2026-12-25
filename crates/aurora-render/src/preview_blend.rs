@@ -29,7 +29,7 @@ pub(crate) struct Exact {
 }
 
 /// The shader that lights and files a fragment.
-fn once_source(samples: u32) -> String {
+pub(crate) fn once_source(samples: u32) -> String {
     let depth = if samples > 1 {
         "texture_depth_multisampled_2d"
     } else {
@@ -44,7 +44,7 @@ fn once_source(samples: u32) -> String {
     .join("\n")
 }
 
-fn compose_source() -> String {
+pub(crate) fn compose_source() -> String {
     [&blend_exact::order_source(), include_str!("shaders/preview_compose.wgsl")].join("\n")
 }
 

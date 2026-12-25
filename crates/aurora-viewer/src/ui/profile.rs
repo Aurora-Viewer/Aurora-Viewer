@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Firestorm sources (indra/):
+// Second Life viewer and Firestorm sources (indra/):
 //   [Firestorm] newview/llavataractions.cpp, newview/llavataractions.h,
 //   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
 //   llmessage/llcachename.cpp, llmessage/llcachename.h, llui/llfloater.cpp,
@@ -16,6 +16,9 @@
 //     originally LGPL 2.1 only
 //     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
 //     PanteraPolnocy (FS:PP, contact sets in profiles)
+//   [Second Life viewer] newview/skins/default/xui/en/floater_profile.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   [Firestorm] newview/skins/default/xui/en/notifications.xml,
 //   newview/skins/default/xui/en/panel_profile_classified.xml,
 //   newview/skins/default/xui/en/panel_profile_pick.xml
@@ -806,6 +809,7 @@ impl ProfileUi {
         let Some(w) = self.windows.iter_mut().find(|w| w.id == id) else {
             return;
         };
+        let classic = option.split(':').any(|part| part == "classic");
         // several at once: "edit:3", "compact:2"
         for option in option.split(':') {
             match option {
@@ -830,6 +834,21 @@ impl ProfileUi {
                     let pos = ctx.content_rect().center() - size * 0.5;
                     widgets::place_floater(ctx, &aurora::window_id(id), pos, size);
                 }
+                // the narrowest window that keeps the full header (just
+                // above `COMPACT_W`; the classic window's least width), where
+                // the header's status line has to go under the birth date
+                // (#6729)
+                "narrow" => {
+                    let (win, size) = if classic {
+                        (format!("profile-{id}"), Vec2::new(500.0, 650.0))
+                    } else {
+                        (aurora::window_id(id), Vec2::new(660.0, 640.0))
+                    };
+                    let pos = ctx.content_rect().center() - size * 0.5;
+                    widgets::place_floater(ctx, &win, pos, size);
+                }
+                // the app opens the other demo residents too (#6658)
+                "stack" => {}
                 tab => w.tab = tab.parse::<usize>().unwrap_or(TAB_SL).min(TAB_NOTES),
             }
         }
@@ -878,8 +897,15 @@ impl ProfileUi {
         let mut actions = Vec::new();
         let screen = ctx.content_rect();
         let mut pick_picture: Option<(PictureSlot, Uuid)> = None;
-        for (i, w) in self.windows.iter_mut().enumerate() {
+        for w in self.windows.iter_mut() {
             if !world.rlva_shows_name(w.scope, w.id) {
+                // back where it was once the restriction lifts
+                let win_id = if classic {
+                    format!("profile-{}", w.id)
+                } else {
+                    aurora::window_id(w.id)
+                };
+                widgets::floater_held(ctx, &win_id);
                 continue;
             }
             // Done and the close confirmation also work from other tabs. Merge
@@ -927,7 +953,7 @@ impl ProfileUi {
                     pick_picture: &mut pick_picture,
                     friend_rights,
                 };
-                let open = aurora::window(ctx, &mut env, w, i);
+                let open = aurora::window(ctx, &mut env, w);
                 photo_window(ctx, p, world, pics, images, w);
                 close_or_confirm(w, open);
                 if !w.open {
@@ -952,11 +978,13 @@ impl ProfileUi {
             }
             let name = world.social.name_in(w.scope, &w.id);
             world.social.avatar_names.want(&w.id);
-            // floater_profile.xml: 485 x 510 (480 x 510 at least), centered
+            // floater_profile.xml: 485 x 510 (480 x 510 at least), centered;
+            // each next one a step down and right from the last one shown,
+            // the reference viewers' LLFloaterReg cascade (#6658)
             let size = Vec2::new(540.0, 650.0);
-            let pos = screen.center() - size * 0.5 + Vec2::splat(24.0 * (i % 6) as f32);
             let mut open = true;
-            let mut floater = Floater::new(&win_id, name.clone(), pos, size);
+            let mut floater = Floater::new(&win_id, name.clone(), screen.center() - size * 0.5, size)
+                .cascade(widgets::CascadeGroup::Person { classic: true });
             floater.min_size = Vec2::new(500.0, 580.0);
             let own = w.id == world.agent_id;
             let shown = floater.show(ctx, p, &mut open, |ui| {
@@ -1625,18 +1653,34 @@ fn second_life_tab(
     // key row: the UUID, then the online status of the others
     ui.horizontal(|ui| {
         label(ui, p, aurora_i18n::tr!("ui-profile-key"));
-        let key_w = (ui.available_width() - if own { 8.0 } else { 100.0 }).max(80.0);
-        inset(ui, p, key_w, 20.0, |ui| {
-            ui.add(egui::Label::new(RichText::new(id.to_string()).size(11.5).monospace().color(p.ink)).selectable(true));
-        });
-        if !own {
+        let status = (!own).then(|| {
             let status = profiles::online_status(profile, own, friend.map(|f| (f.online, f.rights_has & 1 != 0)));
             let (text, col) = match status {
                 Online::Yes => (aurora_i18n::tr!("ui-profile-connected"), p.success),
                 Online::No => (aurora_i18n::tr!("ui-profile-disconnected"), p.muted),
                 Online::Unknown => (aurora_i18n::tr!("common-unknown"), p.warn),
             };
-            ui.add_sized([80.0, 18.0], egui::Label::new(RichText::new(text).size(12.0).color(col)));
+            RichText::new(text).size(12.0).color(col)
+        });
+        // the status takes the room of its own text (a translation can be
+        // longer than the 80 px it had, and ran out of its box), the key
+        // field the rest; at most half the row, cut with "…" past it (#6729)
+        let room = ui.available_width();
+        let status_w = status.as_ref().map_or(0.0, |t| {
+            let w = egui::WidgetText::from(t.clone())
+                .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                .size()
+                .x;
+            // max before min: clamp panics on a row narrower than 160 points
+            w.max(80.0).min(room * 0.5)
+        });
+        let key_w = (room - if own { 8.0 } else { status_w + 20.0 }).max(80.0);
+        inset(ui, p, key_w, 20.0, |ui| {
+            ui.add(egui::Label::new(RichText::new(id.to_string()).size(11.5).monospace().color(p.ink)).selectable(true));
+        });
+        if let Some(text) = status {
+            let max = ui.available_width().min(status_w).max(20.0);
+            ui.add(widgets::elided_label(ui, text, max));
         }
     });
     ui.add_space(2.0);
