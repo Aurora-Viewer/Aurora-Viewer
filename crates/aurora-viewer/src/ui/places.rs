@@ -155,12 +155,10 @@ pub struct Row {
     pub folder: Option<bool>,
 }
 
-/// The Favorites or Landmarks folder of our inventory.
+/// The Favorites or Landmarks folder of our inventory, the one the rail lists
+/// (`model::folders`) when an account has two.
 pub(crate) fn system_folder(inv: &Inventory, kind: i32) -> Option<Uuid> {
-    inv.folders
-        .values()
-        .find(|f| !f.library && f.info.type_default == kind)
-        .map(|f| f.info.id)
+    inv.system_folder(kind)
 }
 
 fn matches(name: &str, filter: &str) -> bool {
