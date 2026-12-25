@@ -1816,14 +1816,25 @@ mod dlss_nr_q4_tests {
     use super::*;
 
     #[test]
-    fn default_config_and_skin_structure_mapping_are_finite() {
+    fn default_config_values_are_finite() {
         let cfg = DlssNrConfig::default();
         assert!(cfg.intensity.is_finite());
         assert!(cfg.local_structure.is_finite());
         assert!(cfg.local_tone.is_finite());
         assert!(cfg.skin_structure.is_finite());
-        let ngx_skin = cfg.ngx_skin_structure();
-        assert!(ngx_skin.is_finite());
+    }
+
+    #[test]
+    fn resolved_config_maps_negative_skin_structure_to_auto() {
+        let mut resolved = effective_config();
+        resolved.skin_structure = -1.0;
+        assert_eq!(resolved.ngx_skin_structure().to_bits(), (-1.0_f32).to_bits());
+        resolved.skin_structure = -0.25;
+        assert_eq!(resolved.ngx_skin_structure().to_bits(), (-1.0_f32).to_bits());
+        resolved.skin_structure = 0.0;
+        assert_eq!(resolved.ngx_skin_structure().to_bits(), 0.0_f32.to_bits());
+        resolved.skin_structure = 1.25;
+        assert_eq!(resolved.ngx_skin_structure().to_bits(), 1.25_f32.to_bits());
     }
 
     #[test]
