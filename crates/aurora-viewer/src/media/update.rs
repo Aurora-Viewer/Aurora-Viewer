@@ -945,6 +945,7 @@ impl MediaManager {
     /// terms, i.e. the bottom rows of our top-down textures).
     fn upload_textures(&mut self, renderer: &mut Renderer, textures: &mut TextureStreamer) {
         let mut budget = UPLOAD_BUDGET;
+        let mut next_mask_write = self.next_mask_write;
         for m in &mut self.impls {
             let Some(p) = m.plugin.as_mut() else {
                 continue;
@@ -994,10 +995,12 @@ impl MediaManager {
             let (mw, mh) = (frame.media_width.min(tw), frame.media_height.min(th));
             // A stopped page restarts with its mask cleared, and a resize
             // can keep the power-of-two slot: the mask starts over at
-            // this frame's size and the frame uploads whole. The displayed
-            // mask (`mask`) is only replaced once the renderer confirms
-            // this write; the new alpha is built in `next_mask`.
-            let resize = m.texture.mask.dims() != (mw, mh);
+            // this frame's size and the frame uploads whole. Only a page's
+            // alpha (transparency on) has a mask; with it off the slot
+            // keeps its plain in-place upload. The displayed mask (`mask`)
+            // is only replaced once the renderer confirms this write; the
+            // new alpha is built in `next_mask`.
+            let resize = preserve_alpha && m.texture.mask.dims() != (mw, mh);
             if !fresh && !reclassify && !resize && p.dirty().is_none() {
                 continue;
             }
@@ -1014,7 +1017,7 @@ impl MediaManager {
             };
             let (x0, x1, y0, y1) = rect;
             let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
-            if !fresh && !reclassify && !resize && (w as usize * h as usize * 4) > budget {
+            if !fresh && !reclassify && (w as usize * h as usize * 4) > budget {
                 // over budget: next frame
                 continue;
             }
@@ -1112,7 +1115,12 @@ impl MediaManager {
                     let y = if bottom_up { th - y1 } else { y0 };
                     if renderer.update_texture_region(m.texture.slot, x0, y, w, h, &self.scratch[..need]) {
                         budget = budget.saturating_sub(need);
-                        m.texture.pending = Some(next_mask);
+                        m.texture.pending = Some(PendingMask {
+                            mask: next_mask,
+                            slot: m.texture.slot,
+                            token: next_mask_write,
+                        });
+                        next_mask_write += 1;
                     } else {
                         // the renderer refused the write: drop this frame's
                         // alpha, keep the displayed mask and the old texels,
@@ -1126,6 +1134,7 @@ impl MediaManager {
             p.reset_dirty();
             m.texture.ready = true;
         }
+        self.next_mask_write = next_mask_write;
     }
 
     /// Texture overrides for the scene; objects whose faces change are rebuilt.
@@ -1314,22 +1323,81 @@ mod tests {
         let mut next = AlphaMask::default();
         next.reset(4, 4);
         next.set(0, 0, true);
-        m.impls[0].texture.pending = Some(next);
+        m.impls[0].texture.pending = Some(PendingMask {
+            mask: next,
+            slot: 7,
+            token: 1,
+        });
         assert!(!m.impls[0].texture.mask.transparent(0, 0), "unconfirmed alpha is not displayed");
         m.texture_writes_confirmed(&[9]);
         assert!(m.impls[0].texture.pending.is_some(), "another slot's write does not confirm it");
         m.texture_writes_confirmed(&[7]);
-        assert!(m.impls[0].texture.mask.transparent(0, 0), "the confirmed write's alpha is displayed");
+        assert!(
+            m.impls[0].texture.mask.transparent(0, 0),
+            "the confirmed write's alpha is displayed"
+        );
         assert!(m.impls[0].texture.pending.is_none());
         // a lost write keeps the displayed mask and discards the pending alpha
         let mut lost = AlphaMask::default();
         lost.reset(4, 4);
         lost.set(1, 1, true);
-        m.impls[0].texture.pending = Some(lost);
+        m.impls[0].texture.pending = Some(PendingMask {
+            mask: lost,
+            slot: 7,
+            token: 2,
+        });
+        m.note_lost_textures(&[7]);
         assert!(m.texture_lost(7));
         assert!(m.impls[0].texture.pending.is_none());
         assert!(m.impls[0].texture.mask.transparent(0, 0), "the displayed mask stays in force");
         assert!(!m.impls[0].texture.mask.transparent(1, 1));
+    }
+
+    #[test]
+    fn a_delayed_loss_does_not_touch_a_new_owner_of_the_slot() {
+        let mut m = MediaManager::default();
+        let mut media = MediaImpl::new(MediaKey::Parcel, String::new(), "text/html".into());
+        media.texture.slot = 7;
+        media.texture.size = (4, 4);
+        media.texture.mask.reset(4, 4);
+        media.texture.pending = Some(PendingMask {
+            mask: {
+                let mut mask = AlphaMask::default();
+                mask.reset(4, 4);
+                mask.set(0, 0, true);
+                mask
+            },
+            slot: 7,
+            token: 3,
+        });
+        m.impls.push(media);
+        // the renderer reports the loss now: the waiting entry keeps this
+        // write's token, then the media face is replaced in the same slot
+        m.note_lost_textures(&[7]);
+        let mut fresh = MediaImpl::new(MediaKey::Parcel, String::new(), "text/html".into());
+        fresh.texture.slot = 7;
+        fresh.texture.size = (4, 4);
+        fresh.texture.mask.reset(4, 4);
+        fresh.texture.mask.set(2, 2, true);
+        fresh.texture.pending = Some(PendingMask {
+            mask: {
+                let mut mask = AlphaMask::default();
+                mask.reset(4, 4);
+                mask.set(1, 1, true);
+                mask
+            },
+            slot: 7,
+            token: 4,
+        });
+        m.impls[0] = fresh;
+        assert!(m.texture_lost(7), "the old loss is handled");
+        assert!(m.impls[0].texture.pending.is_some(), "the new owner's write is untouched");
+        assert_eq!(m.impls[0].texture.size, (4, 4), "the new owner's frame is not made fresh");
+        // a healthy displayed frame with no recorded loss is untouched too
+        m.impls[0].texture.pending = None;
+        assert!(!m.texture_lost(7));
+        assert_eq!(m.impls[0].texture.size, (4, 4));
+        assert!(m.impls[0].texture.mask.transparent(2, 2));
     }
 
     #[test]

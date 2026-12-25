@@ -32,7 +32,12 @@ param(
     [Parameter(Mandatory)][string]$Out,
     [Parameter(Mandatory)][string]$Version,
     [string]$Configuration = 'Release',
-    [ValidateSet('windows', 'linux', 'macos')][string]$Platform = 'windows'
+    [ValidateSet('windows', 'linux', 'macos')][string]$Platform = 'windows',
+    # pinned upstream commit built (the checkout may hold the Aurora patch
+    # committed on top of it)
+    [string]$UpstreamCommit = '',
+    # Aurora patch applied on top of that commit, recorded in the manifest
+    [string]$Patch = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -228,13 +233,17 @@ function Get-PackageVersion([string]$Name) {
 }
 $built = [ordered]@{ dullahan = Get-PackageVersion 'dullahan' }
 if ($Platform -ne 'linux') { $built['vlc-bin'] = Get-PackageVersion 'vlc-bin' }
+$head = (git -C $Source rev-parse HEAD).Trim()
+$sourceInfo = [ordered]@{
+    repository = (git -C $Source remote get-url origin).Trim()
+    commit     = if ($UpstreamCommit) { $UpstreamCommit } else { $head }
+}
+if ($UpstreamCommit) { $sourceInfo['built_commit'] = $head }
+if ($Patch) { $sourceInfo['patch'] = $Patch }
 $manifest = [ordered]@{
     schema   = 1
     version  = $Version
-    source   = [ordered]@{
-        repository = (git -C $Source remote get-url origin).Trim()
-        commit     = (git -C $Source rev-parse HEAD).Trim()
-    }
+    source   = $sourceInfo
     packages = $built
 }
 $manifestPath = Join-Path (Resolve-Path -LiteralPath $Out).Path 'aurora-media-plugins.json'

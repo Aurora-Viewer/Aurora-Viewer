@@ -98,7 +98,7 @@ jobs:
         shell: pwsh
         run: |
           $dir = "Aurora-Media-Plugins-$env:PACK_VERSION-windows-x64"
-          ./scripts/package-media-plugins.ps1 -Source fs -Build fs/build-vc170-64 -Out $dir -Version $env:PACK_VERSION
+          ./scripts/package-media-plugins.ps1 -Source fs -Build fs/build-vc170-64 -Out $dir -Version $env:PACK_VERSION -UpstreamCommit $env:FIRESTORM_SHA -Patch packaging/media-plugins/cef-transparent-background.patch
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
           $hash = (Get-FileHash -LiteralPath "$dir.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $dir.zip" | Set-Content -LiteralPath "$dir.zip.sha256" -Encoding utf8NoBOM
@@ -180,7 +180,7 @@ jobs:
         shell: pwsh
         run: |
           $dir = "Aurora-Media-Plugins-$env:PACK_VERSION-linux-x64"
-          ./scripts/package-media-plugins.ps1 -Platform linux -Source fs -Build fs/build-linux-x86_64 -Out $dir -Version $env:PACK_VERSION
+          ./scripts/package-media-plugins.ps1 -Platform linux -Source fs -Build fs/build-linux-x86_64 -Out $dir -Version $env:PACK_VERSION -UpstreamCommit $env:FIRESTORM_SHA -Patch packaging/media-plugins/cef-transparent-background.patch
           & zip -r -q "$dir.zip" $dir
           if ($LASTEXITCODE -ne 0) { throw 'zip failed' }
           $hash = (Get-FileHash -LiteralPath "$dir.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -250,7 +250,7 @@ jobs:
         shell: pwsh
         run: |
           $dir = "Aurora-Media-Plugins-$env:PACK_VERSION-macos-universal"
-          ./scripts/package-media-plugins.ps1 -Platform macos -Source fs -Build fs/build-darwin-universal -Out $dir -Version $env:PACK_VERSION
+          ./scripts/package-media-plugins.ps1 -Platform macos -Source fs -Build fs/build-darwin-universal -Out $dir -Version $env:PACK_VERSION -UpstreamCommit $env:FIRESTORM_SHA -Patch packaging/media-plugins/cef-transparent-background.patch
           & zip -r -q "$dir.zip" $dir
           if ($LASTEXITCODE -ne 0) { throw 'zip failed' }
           $hash = (Get-FileHash -LiteralPath "$dir.zip" -Algorithm SHA256).Hash.ToLowerInvariant()

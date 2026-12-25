@@ -90,6 +90,7 @@ impl App {
         let now = Instant::now();
         self.send_demo_pages(renderer, now);
         let lost_now = renderer.take_lost_textures();
+        self.media.note_lost_textures(&lost_now);
         self.media.texture_writes_confirmed(&renderer.take_written_textures());
         self.scene.textures.note_lost_local(&lost_now);
         let lost = &mut self.lost_textures.staging;
