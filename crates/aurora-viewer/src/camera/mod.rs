@@ -1871,6 +1871,8 @@ impl Camera {
             *free = FreeCamera::from_view(free.position, point);
         }
         self.target = point;
+        // (it looks there now, not on the way: `framing`)
+        self.travel.1 = Vec3::ZERO;
     }
 
     /// Whether the camera has computed its view since the last `snap` (its
@@ -5621,6 +5623,28 @@ mod tests {
         settle(&mut cam, &mut world, &ordinary);
         assert!(cam.flycam_lens.is_none());
         assert!((cam.fov_y - ordinary.fov).abs() < 1e-6);
+    }
+
+    /// The Director's lock turns the view to its point after the update: the
+    /// framing noted looks there too, during a glide as well.
+    #[test]
+    fn the_framing_looks_where_the_directors_lock_aims() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        assert_eq!(cam.framing(), (cam.position, cam.target), "at rest");
+        let (eye, at) = (Vec3::new(140.0, 135.0, 32.0), Vec3::new(128.0, 131.0, 26.0));
+        cam.set_view(eye, at, &mut w.agent, &s);
+        for _ in 0..3 {
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        }
+        assert!(cam.position.distance(eye) > 0.5, "the glide is over");
+        assert!(cam.framing().0.distance(eye) < 0.01 && cam.framing().1.distance(at) < 0.01);
+        let point = Vec3::new(120.0, 120.0, 27.0);
+        cam.aim_at(point);
+        assert_eq!(cam.framing().1, point);
+        assert!(cam.framing().0.distance(eye) < 0.01, "the camera still goes to the shot");
     }
 
     /// #5098: Escape after a photo left the free camera on the last shot.

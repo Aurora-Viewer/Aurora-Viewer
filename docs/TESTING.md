@@ -1023,10 +1023,9 @@ change after closing Photo Mode.
 
 The shot comes back as it was composed: keep a level shot, tilt the
 ordinary camera with the Controls window's roll and reopen the viewfinder,
-and it is level again. Close the viewfinder again while the camera still
-glides to the shot (a high Smoothing in Preferences › Camera makes it
-long): the next opening goes to the composed shot, not to the view on the
-way.
+and it is level again. Press Escape, then open and close the viewfinder at
+once, several times, while the camera still glides to the shot: the next
+opening goes to the composed shot, not to the view on the way.
 
 On a seat with a camera of its own (#6937), add
 `AURORA_DEMO_CAMERA=sit-stay` (a sit camera) or `scripted-sit-stay` (a
