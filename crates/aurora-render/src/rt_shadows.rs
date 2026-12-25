@@ -5750,6 +5750,12 @@ impl Targets {
             return None;
         }
         let size = (width.max(1), height.max(1));
+        // (AURORA_GPU_OOM_RT)
+        let mask_usage = if crate::gpu_alloc::rt_targets_refused() {
+            wgpu::TextureUsages::empty()
+        } else {
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING
+        };
         let mask = |label: &'static str| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -5763,7 +5769,7 @@ impl Targets {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: RESULT_FORMAT,
-                    usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                    usage: mask_usage,
                     view_formats: &[],
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())

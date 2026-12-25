@@ -229,6 +229,27 @@ fn blas_refused() -> bool {
     window.is_some_and(|w| w.active(Instant::now()))
 }
 
+/// `AURORA_GPU_OOM_RT=<seconds>[,<after seconds>]`: for that long after
+/// ray tracing's render targets are first asked for (or after that delay),
+/// they come back invalid as if video memory were full (testing): made with
+/// no usage, as for `AURORA_GPU_OOM_TARGETS`, so whatever set they are part
+/// of is refused, and one without them is not. The [`scoped`] they are made
+/// in is told it was the memory: wgpu's own words for them are those of a bug
+/// ([`memory_refused`]).
+pub fn rt_targets_refused() -> bool {
+    static WINDOW: OnceLock<Option<InjectedOom>> = OnceLock::new();
+    let window = *WINDOW.get_or_init(|| {
+        std::env::var("AURORA_GPU_OOM_RT")
+            .ok()
+            .and_then(|v| parse_blas_oom(&v, Instant::now()))
+    });
+    let refused = window.is_some_and(|w| w.active(Instant::now()));
+    if refused && let Some(scope) = enclosing() {
+        scope.oom.store(true, Ordering::Relaxed);
+    }
+    refused
+}
+
 /// `<seconds>[,<after seconds>]` of `AURORA_GPU_OOM_BLAS`, from `now`: the
 /// window of [`parse_oom`], for every size.
 fn parse_blas_oom(value: &str, now: Instant) -> Option<InjectedOom> {
