@@ -533,9 +533,15 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     if contents_selection::shortcuts(ctx, tool, world) {
         return;
     }
-    if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+    // A focused text field keeps Ctrl+Z / Ctrl+Y (LLLineEditor). A leftover
+    // click on a numeric spinner is not typing: those keys undo the object,
+    // as a press in the world would after LLTool::handleAnyMouseClick
+    // cleared the keyboard. A button or list that has the keyboard is not
+    // typing either.
+    if egui::Popup::is_any_open(ctx) || (ctx.text_edit_focused() && !common::idle_spinner_history(ctx)) {
         return;
     }
+    let wants_keyboard = ctx.egui_wants_keyboard_input();
     if tool.replacement_active() {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             tool.cancel_replacement(world);
@@ -568,9 +574,18 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
             if command == Shortcut::Close && (tool.ui.color_picker.is_open() || crate::ui::texture_picker::pipette::armed(ctx)) {
                 continue;
             }
-            // Nor does Delete reach the world under another question, the
-            // menu's own Delete one first of all: the modal has the keys.
-            if command == Shortcut::Delete && ctx.memory(|m| m.top_modal_layer()).is_some() {
+            if wants_keyboard && !matches!(command, Shortcut::History(_)) {
+                continue;
+            }
+            // Nor do Delete or history reach the world under another
+            // question, the menu's own Delete one first of all: the modal has
+            // the keys. egui's `top_modal_layer()` names only the previous
+            // pass's modal, so the app's pending modal covers the pass one
+            // opens in (the VR restart offer, the exit prompt, the DLSS
+            // update, the interface notice).
+            if matches!(command, Shortcut::Delete | Shortcut::History(_))
+                && (ctx.memory(|m| m.top_modal_layer()).is_some() || crate::ui::widgets::modal_pending(ctx))
+            {
                 continue;
             }
             if !repeat || matches!(command, Shortcut::History(_)) {

@@ -66,26 +66,37 @@ fn wheel_targets(ui: &egui::Ui, r: &egui::Response) -> (bool, bool) {
         ui.data_mut(|d| d.remove::<bool>(typed_id));
         return (false, false);
     }
-    let typed = ui.data(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false)
-        || ui.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(
-                    e,
-                    egui::Event::Text(_)
-                        | egui::Event::Paste(_)
-                        | egui::Event::Cut
-                        | egui::Event::Key {
-                            key: egui::Key::Backspace | egui::Key::Delete,
-                            pressed: true,
-                            ..
-                        }
-                )
-            })
-        });
+    let typed = ui.data(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false) || field_typing(ui);
     if typed {
         ui.data_mut(|d| d.insert_temp(typed_id, true));
     }
     (true, typed)
+}
+
+/// Text entered in a focused field this pass: typing, paste, cut, Backspace
+/// or Delete (egui-winit sends no Event::Text for the last four).
+fn field_typing(ui: &egui::Ui) -> bool {
+    field_typing_now(ui.ctx())
+}
+
+/// Whether this frame carries a field edit (text, paste, cut, backspace or
+/// delete), read before the fields are drawn.
+pub(super) fn field_typing_now(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Text(_)
+                    | egui::Event::Paste(_)
+                    | egui::Event::Cut
+                    | egui::Event::Key {
+                        key: egui::Key::Backspace | egui::Key::Delete,
+                        pressed: true,
+                        ..
+                    }
+            )
+        })
+    })
 }
 
 /// How a build field's keyboard entry stands this pass.
@@ -128,6 +139,58 @@ pub(crate) fn field_end(ui: &egui::Ui, r: &egui::Response) -> FieldEnd {
     }
     ui.data_mut(|d| d.insert_temp(ended_id, pass));
     if escape_pressed(ui) { FieldEnd::Revert } else { FieldEnd::Commit }
+}
+
+/// A numeric spinner that has the keyboard this pass: leftover focus is not
+/// typing. Ctrl+Z then undoes the object, as a press in the world would.
+fn spinner_kb_id() -> egui::Id {
+    egui::Id::unique("build_spinner_kb")
+}
+
+#[derive(Clone, Copy)]
+struct SpinnerKb {
+    id: egui::Id,
+    typed: bool,
+    pass: u64,
+}
+
+pub(crate) fn note_spinner_keyboard(ui: &egui::Ui, r: &egui::Response) {
+    if !r.has_focus() {
+        return;
+    }
+    let key = spinner_kb_id();
+    let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let typed_text = field_typing(ui);
+    let typed = typed_text
+        || ui.data(|d| {
+            d.get_temp::<SpinnerKb>(key)
+                .is_some_and(|prev| prev.id == r.id && prev.typed && (prev.pass == pass || prev.pass + 1 == pass))
+        });
+    ui.data_mut(|d| {
+        d.insert_temp(key, SpinnerKb { id: r.id, typed, pass });
+    });
+}
+
+/// A leftover click on a spinner is not LLLineEditor: Ctrl+Z / Ctrl+Y undo
+/// the object. Typing a number in it still keeps those keys in the field.
+/// Why this exists: after a one-axis linkset stretch the first Ctrl+Z must
+/// reach the object, but the Object tab's spinners keep the keyboard focus
+/// from the drag; without this check a click that typed nothing would
+/// swallow the keys and the press would do nothing.
+pub(crate) fn idle_spinner_history(ctx: &egui::Context) -> bool {
+    // A Paste followed by Ctrl+Z in one frame, before the spinners draw:
+    // the field's typing has not been noted yet, and the keys are the field's.
+    if field_typing_now(ctx) {
+        return false;
+    }
+    let Some(focused) = ctx.memory(|m| m.focused()) else {
+        return false;
+    };
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| {
+        d.get_temp::<SpinnerKb>(spinner_kb_id())
+            .is_some_and(|s| s.id == focused && !s.typed && (s.pass == pass || s.pass + 1 == pass))
+    })
 }
 
 /// What a value control did this frame: changed (live) and / or must be
@@ -353,6 +416,7 @@ fn spinner(
     });
     let row_rect = row.response.rect;
     let (r, step) = row.inner;
+    note_spinner_keyboard(ui, &r);
     // A typed draft and a drag keep the number they already own. The wheel
     // over the row is still eaten, so the panel does not jump underneath.
     // Deliberate difference: LLSpinCtrl::handleScrollWheel calls onUpBtn /
@@ -361,6 +425,17 @@ fn spinner(
     // while typing does (the AV plan). With the window's "wheel on hover" off
     // (the default) only the field clicked into takes the wheel, and steps
     // while nothing is typed there yet (`wheel_targets`).
+    // Whether the user typed text in this field since it took the focus: an
+    // explicit typed commit may differ only past the displayed decimals and
+    // must still go out, unlike a rounding restatement of the shown number.
+    let entry_id = r.id.with("build_spinner_entry");
+    if r.has_focus() && field_typing(ui) {
+        ui.data_mut(|d| d.insert_temp(entry_id, true));
+    }
+    let typed_entry = r.lost_focus() && ui.data(|d| d.get_temp::<bool>(entry_id)).unwrap_or(false);
+    if r.lost_focus() {
+        ui.data_mut(|d| d.remove::<bool>(entry_id));
+    }
     let (take, typed_keeps) = wheel_targets(ui, &r);
     let protect = typed_keeps || r.dragged() || r.drag_stopped() || draft.is_some();
     let wheel = crate::ui::widgets::spin_wheel(ui, row_rect, r.id, take, !protect);
@@ -404,10 +479,18 @@ fn spinner(
         ..Edit::default()
     };
     // TextEdit also reports changed while only its uncommitted text changed.
+    // DragValue may round a number that is only shown to the field's decimals.
+    // That is not a user edit: LLPanelObject::sendScale sends a value that
+    // differs from the object's, so keep the incoming value and send nothing.
     if r.changed() && *v != before {
-        e.changed = true;
-        if !r.dragged() {
-            e.commit = true;
+        let display_same = crate::ui::widgets::clamp_precision(*v, decimals) == crate::ui::widgets::clamp_precision(before, decimals);
+        if display_same && !typed_entry && !r.dragged() && !r.drag_stopped() {
+            *v = before;
+        } else {
+            e.changed = true;
+            if !r.dragged() {
+                e.commit = true;
+            }
         }
     }
     if r.drag_stopped() {
@@ -448,6 +531,7 @@ pub fn spin_i(ui: &mut egui::Ui, v: &mut i32, range: std::ops::RangeInclusive<i3
     });
     let row_rect = row.response.rect;
     let (r, step) = row.inner;
+    note_spinner_keyboard(ui, &r);
     let (take, typed_keeps) = wheel_targets(ui, &r);
     let protect = typed_keeps || r.dragged() || r.drag_stopped();
     let wheel = crate::ui::widgets::spin_wheel(ui, row_rect, r.id, take, !protect);

@@ -455,6 +455,13 @@ impl App {
     /// A click from the mouse or from a demo script. Behind a click that
     /// still waits for its depth, it waits in turn.
     pub(super) fn click(&mut self, click: Click) {
+        // LLTool::handleAnyMouseClick clears the keyboard when the input
+        // arrives, not when the depth is answered: a field focused during the
+        // pick wait keeps its focus. Demo scripts reach Press, Build and World
+        // through here too.
+        if matches!(click, Click::Press | Click::Build | Click::World) {
+            self.surrender_world_keyboard();
+        }
         if self.clicks.waiting() {
             self.clicks.hold(Held::Click(click));
         } else {
@@ -725,6 +732,19 @@ impl App {
             }
             self.drain_held();
         }
+    }
+
+    /// LLTool::handleAnyMouseClick: a press in the world takes the keyboard
+    /// from the fields. Returns whether a text field had it, so the caller
+    /// can let that field commit before the world click runs.
+    pub(super) fn surrender_world_keyboard(&self) -> bool {
+        let typing = self.egui_ctx.text_edit_focused();
+        self.egui_ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        typing
     }
 
     /// A world press made while a text field had the keyboard: taken from

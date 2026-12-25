@@ -518,6 +518,39 @@ fn typed_transforms_require_effective_move_rights_before_local_preview_or_commit
 }
 
 #[test]
+fn a_previewed_transform_still_commits_its_same_value_and_a_small_rotation_changes() {
+    let (mut world, mut tool, settings) = fixture();
+    let idx = object(&world, 99610);
+    tool.click_select(&mut world, &settings, Some(idx), false);
+    tool.out.clear();
+    let before = world.objects.get(idx).unwrap().position;
+    let target = before + Vec3::new(0.25, 0.0, 0.0);
+    tool.set_transform(&mut world, &settings, Some(target), None, None, false);
+    assert!(tool.out.is_empty(), "a preview sends nothing yet");
+    assert!(world.objects.get(idx).unwrap().position.abs_diff_eq(target, 1e-5));
+    tool.set_transform(&mut world, &settings, Some(target), None, None, true);
+    assert!(
+        matches!(tool.out.as_slice(), [NetCommand::Build(BuildCmd::Transform { updates, .. })] if updates.len() == 1),
+        "the commit of the previewed value goes out: {:?}",
+        tool.out
+    );
+    // Restating the same value again, with no preview waiting, sends nothing.
+    tool.out.clear();
+    tool.set_transform(&mut world, &settings, Some(target), None, None, true);
+    assert!(tool.out.is_empty());
+    // A tenth of a degree is the field's smallest step: it must be applied.
+    let quarter = Quat::from_rotation_z(0.1f32.to_radians());
+    let turned = (quarter * world.objects.get(idx).unwrap().rotation).normalize();
+    tool.out.clear();
+    tool.set_transform(&mut world, &settings, None, None, Some(turned), true);
+    assert!(
+        matches!(tool.out.as_slice(), [NetCommand::Build(BuildCmd::Transform { updates, .. })] if updates.len() == 1),
+        "0.1 degree must not be dropped as unchanged: {:?}",
+        tool.out
+    );
+}
+
+#[test]
 fn linked_world_transforms_inherit_root_rights_even_when_child_flags_differ() {
     use crate::ui::context::flags::{OBJECT_MODIFY, OBJECT_MOVE};
     let (mut world, mut tool, mut settings) = fixture();
