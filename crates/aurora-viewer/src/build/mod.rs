@@ -2064,16 +2064,18 @@ impl BuildTool {
                 local_id: s.local_id,
             };
             if let Some(StretchStep::Later { sent: last, times, .. }) = self.stretch_stack.get_mut(index) {
-                let recent = times.iter().any(|(_, at)| now.saturating_duration_since(*at) < STRETCH_EDIT_GAP);
                 let mut fresh_keys: Vec<ObjKey> = Vec::new();
                 let mut fresh: Vec<StretchSent> = Vec::new();
                 let mut stale_keys: Vec<ObjKey> = Vec::new();
                 let mut stale: Vec<StretchSent> = Vec::new();
                 for s in my_sent {
                     let k = key_of(&s);
+                    // A prim of this marker with no time was closed by Undo
+                    // or Redo (`undo` drops its time): a new move opens its own
+                    // marker, even while another prim keeps this one active.
                     let key_fresh = match times.iter().find(|(tk, _)| *tk == k) {
                         Some((_, at)) => now.saturating_duration_since(*at) < STRETCH_EDIT_GAP,
-                        None => recent,
+                        None => false,
                     };
                     if key_fresh {
                         fresh_keys.push(k);

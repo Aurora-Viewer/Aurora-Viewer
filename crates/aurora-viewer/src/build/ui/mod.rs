@@ -579,8 +579,13 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
             }
             // Nor do Delete or history reach the world under another
             // question, the menu's own Delete one first of all: the modal has
-            // the keys.
-            if matches!(command, Shortcut::Delete | Shortcut::History(_)) && ctx.memory(|m| m.top_modal_layer()).is_some() {
+            // the keys. egui's `top_modal_layer()` names only the previous
+            // pass's modal, so the app's pending modal covers the pass one
+            // opens in (the VR restart offer, the exit prompt, the DLSS
+            // update, the interface notice).
+            if matches!(command, Shortcut::Delete | Shortcut::History(_))
+                && (ctx.memory(|m| m.top_modal_layer()).is_some() || crate::ui::widgets::modal_pending(ctx))
+            {
                 continue;
             }
             if !repeat || matches!(command, Shortcut::History(_)) {

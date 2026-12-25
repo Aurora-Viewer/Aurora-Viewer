@@ -23166,6 +23166,17 @@ impl App {
                             &self.build,
                         ));
                         self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
+                        // A modal the app asked for and draws later this pass:
+                        // egui's `top_modal_layer()` names only the previous
+                        // pass's modal, so the build shortcuts' guard needs
+                        // this app-side state on the opening pass.
+                        if self.exit_prompt.open
+                            || self.vr_restart_offer
+                            || self.dlss_update_dialog.is_some()
+                            || self.toolbar_ui.notice.open
+                        {
+                            ui::widgets::note_modal_pending(&ctx);
+                        }
                         crate::build::ui::shortcuts(&ctx, &mut self.build, &mut self.world, &mut self.settings.build);
                     }
                     self.build

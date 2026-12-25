@@ -1155,6 +1155,96 @@ fn object_history_stays_inactive_under_a_modal() {
     assert!(tool.out.is_empty(), "a modal owns Ctrl+Z and Ctrl+Y: {:?}", tool.out);
 }
 
+#[test]
+fn object_history_stays_inactive_when_a_modal_is_requested_this_pass() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let ctx = egui::Context::default();
+    let (root_key, _root_id, child_key, _child_id) = linked_child(&mut world, &tool);
+    tool.selection = vec![root_key];
+    stretch_linkset(&mut tool, root_key, child_key, Vec3::splat(2.0));
+    tool.out.clear();
+    // The app's pending-modal state: the dialog is drawn later in the pass,
+    // which egui's `top_modal_layer()` cannot name yet.
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            events: vec![history_key(egui::Key::Z, false, false)],
+            focused: true,
+            ..Default::default()
+        },
+        |ui| {
+            crate::ui::widgets::note_modal_pending(ui.ctx());
+            super::super::shortcuts(ui.ctx(), &mut tool, &mut world, &mut settings);
+        },
+    );
+    output.textures_delta.clear();
+    assert!(tool.out.is_empty(), "a requested modal owns Ctrl+Z and Ctrl+Y: {:?}", tool.out);
+}
+
+/// An Undo closes one linkset's edit in a Later marker shared with another
+/// linkset; a move of the closed linkset after that opens its own step even
+/// while the other linkset's time is still fresh.
+#[test]
+fn a_move_after_undo_does_not_reopen_a_shared_marker_closed_for_its_linkset() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let ctx = egui::Context::default();
+    let (root_a, root_a_id, child_a, _) = linked_child(&mut world, &tool);
+    let root_a_idx = world.objects.index_of(&root_a).unwrap();
+    let child_a_idx = world.objects.index_of(&child_a).unwrap();
+    let free: Vec<usize> = world
+        .objects
+        .iter()
+        .filter(|(idx, o)| *idx != root_a_idx && *idx != child_a_idx && !o.is_avatar() && o.parent_id == 0 && o.key.region == root_a.region)
+        .map(|(idx, _)| idx)
+        .collect();
+    assert!(free.len() >= 2, "the demo world holds a second linkset");
+    let (root_b_idx, child_b_idx) = (free[0], free[1]);
+    let root_b = world.objects.get(root_b_idx).unwrap().key;
+    {
+        let child = world.objects.get_mut(child_b_idx).unwrap();
+        child.parent_id = root_b.local_id;
+        child.parent_region = root_b.region;
+    }
+    let child_b = world.objects.get(child_b_idx).unwrap().key;
+    let update = |key: crate::world::objects::ObjKey, position: Option<Vec3>, scale: Option<Vec3>, linked: bool| TransformUpdate {
+        local_id: key.local_id,
+        position,
+        rotation: None,
+        scale,
+        linked,
+        uniform: false,
+    };
+    // One stretch of both linksets: the two share its step.
+    tool.send(aurora_net::build::BuildCmd::Transform {
+        handle: root_a.region,
+        updates: vec![
+            update(root_a, Some(Vec3::ZERO), Some(Vec3::splat(2.0)), false),
+            update(child_a, Some(Vec3::X), Some(Vec3::splat(2.0)), false),
+            update(root_b, Some(Vec3::new(0.0, 0.0, 1.0)), Some(Vec3::splat(2.0)), false),
+            update(child_b, Some(Vec3::new(1.0, 0.0, 1.0)), Some(Vec3::splat(2.0)), false),
+        ],
+    });
+    let move_roots = |tool: &mut BuildTool, keys: &[crate::world::objects::ObjKey], y: f32| {
+        tool.send(aurora_net::build::BuildCmd::Transform {
+            handle: keys[0].region,
+            updates: keys.iter().map(|k| update(*k, Some(Vec3::new(0.0, y, 0.0)), None, true)).collect(),
+        })
+    };
+    tool.selection = vec![root_a];
+    move_roots(&mut tool, &[root_a, root_b], 1.0);
+    // B's move lands in the shared marker while A's time is still fresh...
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    move_roots(&mut tool, &[root_b], 2.0);
+    // ...then A's first move passes the 400 ms gap while B's is fresh: A gets
+    // its own Later marker, which the Undo takes back and closes.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    move_roots(&mut tool, &[root_a], 3.0);
+    assert_eq!(history_ids(&ctx, &mut world, &mut tool, &mut settings, false), vec![root_a_id]);
+    // Inside B's 400 ms window: A's new move must not reopen the shared marker.
+    move_roots(&mut tool, &[root_a], 4.0);
+    assert_eq!(history_ids(&ctx, &mut world, &mut tool, &mut settings, false), vec![root_a_id]);
+    assert_eq!(history_ids(&ctx, &mut world, &mut tool, &mut settings, false), vec![root_a_id]);
+}
+
 fn linked_child(
     world: &mut World,
     tool: &BuildTool,
