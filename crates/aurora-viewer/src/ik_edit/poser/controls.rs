@@ -630,14 +630,22 @@ impl Editor {
             return;
         };
         value[axis] = to;
+        // the joints switched off stay where the animation shows them
+        let shown = self.poser.sessions.get(&self.poser.subject).map(|s| s.pose.drawn(rig, frame));
         // neither the last drag's undo step nor that of the one this press
         // begins
         self.end_drag_state();
         self.apply_joint_value(rig, frame, bone, value);
         self.end_drag_state();
-        if let Some(session) = self.poser.sessions.get(&self.poser.subject) {
-            let model = frame.model;
-            frame.joints = session.pose.matrices(rig, model).into_iter().map(|joint| model * joint).collect();
+        if let (Some(session), Some(shown)) = (self.poser.sessions.get(&self.poser.subject), shown) {
+            let (model, pose) = (frame.model, &session.pose);
+            let mut now = pose.resolved(rig, model);
+            for bone in (0..rig.len()).filter(|b| !pose.enabled[*b]) {
+                now.rotations[bone] = shown.rotations[bone];
+                now.positions[bone] = shown.positions[bone];
+            }
+            let joints = rig.world_with(&now.rotations, Vec3::ZERO, &now.positions, &pose.scales);
+            frame.joints = joints.into_iter().map(|joint| model * joint).collect();
         }
     }
     fn end_drag_state(&mut self) {

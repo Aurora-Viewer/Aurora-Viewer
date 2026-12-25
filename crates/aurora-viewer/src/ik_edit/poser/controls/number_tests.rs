@@ -2,6 +2,7 @@
 
 use super::super::tests::{projector, render, selected_fixture};
 use super::super::*;
+use super::{Typed, typed_id};
 use crate::ui::widgets::elide_tests::{Frames, Text, painted};
 use egui::{Event, Key, Modifiers, Pos2};
 
@@ -833,7 +834,8 @@ fn the_longest_number_and_its_unit_fit_in_both_windows() {
     let longest = [Vec3::splat(-178.88), Vec3::splat(-4.8888), Vec3::splat(9.8888)];
     let shown = [("-178.88", "°"), ("-4.8888", "m"), ("9.8888", "×")];
     for (window, size) in [
-        ("poser", egui::vec2(720.0, 480.0)),
+        // (the narrowest; at the least height the largest text scrolls to Z)
+        ("poser", egui::vec2(720.0, 560.0)),
         ("poser", egui::vec2(880.0, 760.0)),
         ("poser-compact", compact::COMPACT_SIZE),
     ] {
@@ -893,5 +895,52 @@ fn the_longest_number_and_its_unit_fit_in_both_windows() {
                 }
             }
         }
+    }
+}
+
+/// The frame a typed number is applied in goes on with the joints switched
+/// off where the animation has them, not at their stored place.
+#[test]
+fn a_number_applied_below_a_switched_off_joint_keeps_the_animations_place() {
+    for (transform, text) in [(0, "12.5"), (1, "-0.0125"), (2, "1.25")] {
+        let mut b = Bench::new("mHead", transform, false);
+        let (neck, head) = (b.bone("mNeck"), b.bone("mHead"));
+        b.editor.toggle_pose_joint(neck);
+        b.idle();
+        b.type_in(text);
+        let rig = b.world.avatar_lib.rig.clone();
+        let mut frame = b.editor.editor_frame(&b.world).unwrap();
+        // the animation turns the neck
+        let pose = b.session().pose.clone();
+        assert!(!pose.enabled[neck] && pose.enabled[head]);
+        let mut shown = pose.resolved(&rig, frame.model);
+        shown.rotations[neck] = (shown.rotations[neck] * Quat::from_rotation_z(0.6)).normalize();
+        let joints = rig.world_with(&shown.rotations, Vec3::ZERO, &shown.positions, &pose.scales);
+        frame.joints = joints.into_iter().map(|joint| frame.model * joint).collect();
+        let before = frame.joints.clone();
+
+        let ctx = b.frames.ctx.clone();
+        let typed = ctx.data(|d| d.get_temp::<Typed>(typed_id(0))).expect("typed");
+        ctx.memory_mut(|m| m.surrender_focus(typed.field));
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                typed_id(0),
+                Typed {
+                    left: true,
+                    apply: true,
+                    ..typed
+                },
+            )
+        });
+        b.editor.settle_typed(&ctx, &rig, &mut frame);
+        assert!(b.session().pose != pose, "transform {transform}: applied");
+        assert!(
+            frame.joints[neck].abs_diff_eq(before[neck], 1e-4),
+            "transform {transform}: the neck stays"
+        );
+        assert!(
+            !frame.joints[head].abs_diff_eq(before[head], 1e-4),
+            "transform {transform}: the head follows"
+        );
     }
 }
