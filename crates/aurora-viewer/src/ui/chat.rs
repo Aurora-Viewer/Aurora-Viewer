@@ -1638,19 +1638,24 @@ pub(crate) fn text_with_links_emoji(
     let (scope, wording) = (scope.names, scope);
     let segs = segments(text);
     let color_emoji = emoji.is_some();
-    let mut plain = |ui: &mut egui::Ui, t: &str| {
-        if !t.is_empty() {
-            if let Some(emoji) = emoji.as_deref_mut() {
-                super::notifications::text::show_emoji(ui, p, emoji, t, names, size, color, scope);
-            } else {
-                super::notifications::text::show(ui, p, t, names, size, color, false, true, scope);
-            }
-        }
-    };
     if segs.iter().all(|s| matches!(s, Seg::Text(_))) {
-        plain(ui, text);
+        if text.is_empty() {
+            return;
+        }
+        if let Some(emoji) = emoji {
+            super::notifications::text::show_emoji(ui, p, emoji, text, names, size, color, scope);
+        } else {
+            super::notifications::text::show(ui, p, text, names, size, color, false, true, scope);
+        }
         return;
     }
+    // a piece between two links: the next one goes on after its last row
+    let mut plain = |ui: &mut egui::Ui, t: &str| match emoji.as_deref_mut() {
+        Some(emoji) if t.chars().any(|c| emoji.has(c)) => {
+            super::notifications::text::show_emoji(ui, p, emoji, t, names, size, color, scope);
+        }
+        _ => super::notifications::text::show_piece(ui, p, t, names, size, color, scope),
+    };
     let k = super::colors::get();
     let mut wanted = HashSet::new();
     let draw = |ui: &mut egui::Ui| {
@@ -7260,6 +7265,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A web link after a text that names someone: its mark, then its address,
+    /// on the row the text leaves off at, as after a text without a name.
+    #[test]
+    fn a_link_goes_on_after_a_text_that_names_someone() {
+        use crate::world::notifications::{NameLink, NameTarget};
+        let size = 12.0;
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let owner = NameLink {
+            name: "Demo Resident".into(),
+            target: NameTarget::Avatar(uuid::Uuid::from_u128(0x8981)),
+        };
+        // where the address is drawn, and the height of a row
+        let address = |text: &str, names: &[NameLink]| {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, 1.0);
+            let mut row = 0.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(size)));
+                    text_with_links(ui, &p, &world, NameScope::World.into(), text, names, size, p.ink);
+                },
+            );
+            output.textures_delta.clear();
+            let drawn = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("https://") => {
+                    let glyph = t
+                        .galley
+                        .rows
+                        .iter()
+                        .find_map(|r| r.glyphs.first().map(|g| r.pos + g.pos.to_vec2()))?;
+                    Some(egui::pos2(t.pos.x + glyph.x, t.pos.y + glyph.y))
+                }
+                _ => None,
+            });
+            (drawn.unwrap_or_else(|| panic!("no address in {text:?}")), row)
+        };
+        for text in [
+            "Owner: Demo Resident\nVisit our shop\nhttps://example.invalid/shop",
+            "Owner: Demo Resident\nhttps://example.invalid/shop",
+            "Demo Resident: https://example.invalid/shop",
+        ] {
+            let (plain, row) = address(text, &[]);
+            let (named, _) = address(text, std::slice::from_ref(&owner));
+            assert!(
+                (named - plain).abs().max_elem() < row * 0.25,
+                "{text:?}: {named:?} against {plain:?}"
+            );
+        }
+        // the first row of the text above it, then a row for each line
+        let (one, row) = address("Owner: Demo Resident\nhttps://example.invalid/shop", std::slice::from_ref(&owner));
+        let (two, _) = address(
+            "Owner: Demo Resident\nVisit our shop\nhttps://example.invalid/shop",
+            std::slice::from_ref(&owner),
+        );
+        assert!((two.x - one.x).abs() < 0.5, "both addresses start their row: {one:?}, {two:?}");
+        assert!(
+            (two.y - one.y - row).abs() < row * 0.25,
+            "one row lower: {one:?}, {two:?}, row {row}"
+        );
     }
 
     /// #898: a script dialog's agent and group links show the names, not
