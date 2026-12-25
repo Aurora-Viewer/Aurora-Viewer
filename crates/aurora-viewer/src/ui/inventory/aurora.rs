@@ -1382,13 +1382,24 @@ mod tests {
         h.frames(3);
         assert_eq!(text(&h), typed, "Tab does not complete the folder now in that row");
 
-        // a fresh choice with the arrows is taken
+        // a fresh choice with the arrows is taken (the guard does not block
+        // more than the vanished row)
         let mut h = setup();
         h.run(vec![key(egui::Key::ArrowDown)]);
         h.frames(2);
         h.run(vec![key(egui::Key::Enter)]);
         h.frames(3);
         assert_eq!(h.st.browse, newcomer, "the row chosen again opens");
+
+        // Up with no row picked picks nothing, so Enter still waits
+        let mut h = setup();
+        let (browse, typed) = (h.st.browse, text(&h));
+        h.run(vec![key(egui::Key::ArrowUp)]);
+        h.frames(2);
+        h.run(vec![key(egui::Key::Enter)]);
+        h.frames(3);
+        assert_eq!(h.st.browse, browse, "Up is not a fresh choice");
+        assert_eq!(text(&h), typed, "the field still waits");
     }
 
     #[test]

@@ -844,7 +844,11 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
         if up {
             edit.pick = row.and_then(|n| n.checked_sub(1)).map(|n| options[n].id);
         }
-        edit.pick_gone = false;
+        // only a row picked again is a fresh choice: Up with no row picked
+        // picks nothing, so the next Tab or Enter still waits
+        if edit.pick.is_some() {
+            edit.pick_gone = false;
+        }
     }
     if tab && std::mem::take(&mut edit.pick_gone) {
         edit.focus = true;
