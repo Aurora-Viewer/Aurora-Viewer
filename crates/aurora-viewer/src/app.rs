@@ -388,6 +388,7 @@ mod stand_fly;
 mod stream_list;
 mod suggest_demo;
 mod task_notecards;
+pub(crate) mod teleport_keyboard;
 mod teleport_lookup;
 mod teleport_moment;
 mod teleport_screen;
@@ -5685,6 +5686,9 @@ impl App {
                 self.send(NetCommand::SetAlwaysRun(self.walk_run()));
                 // (a border crossing leaves the camera where it is)
                 if !self.world.arrived_by_crossing {
+                    if arrived_before {
+                        self.release_keyboard_for_teleport(teleport_keyboard::Moment::Landing);
+                    }
                     self.vr_rebase_after_travel();
                     let local = self.world.arrived_by_local_teleport;
                     self.keep_look_at_on_arrival();
@@ -10725,6 +10729,7 @@ impl App {
         let dest = self.tp_dest.take().unwrap_or_default();
         self.tp_overlay = Some(TpOverlay::new(dest, false));
         self.was_teleporting = true;
+        self.release_keyboard_for_teleport(teleport_keyboard::Moment::Leaving);
     }
 
     /// Teleport to `dest`, a place of the navigation history the arrows or
@@ -18108,7 +18113,7 @@ impl App {
         // Wait until login's loading fade is over, so the demo exercises a
         // teleport from the visible world even on a very fast machine.
         if self.demo
-            && self.frame_count >= 240
+            && self.frame_count >= crate::demo::tp_frame()
             && !self.demo_tp_triggered
             && matches!(self.screen, Screen::World)
             && self.tp_overlay.is_none()

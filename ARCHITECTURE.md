@@ -1132,6 +1132,11 @@ the transient master mute immediately to the audio mixer, parcel/prim media,
 chat video previews and microphone transmission. Saved volumes, channel mutes
 and the microphone toggle are preserved when the window is restored.
 
+`app/teleport_keyboard.rs` gives the keyboard back to the world when the
+teleport screen opens and on arrival, so that the inventory row, the button
+or the web page clicked before no longer gets the movement keys. On arrival a
+text field in use keeps it, and an open dialog always does.
+
 `ui/inventory/hover.rs` resolves photo and metadata pictures for the inventory's
 shared item/folder responses. Each window finishes its hovered response against
 the asynchronous UI image cache; only an actually displayed tooltip requests

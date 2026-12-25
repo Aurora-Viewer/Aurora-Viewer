@@ -2270,6 +2270,33 @@ mod tests {
         }
     }
 
+    /// #7277: the row clicked before a teleport kept the movement keys.
+    #[test]
+    fn a_teleport_gives_the_movement_keys_back_and_keeps_the_selection() {
+        use crate::app::teleport_keyboard::{Moment, release};
+        for classic in [false, true] {
+            for moment in [Moment::Leaving, Moment::Landing] {
+                let mut h = Harness::new();
+                h.classic = classic;
+                for _ in 0..4 {
+                    h.frame(Vec::new());
+                }
+                h.select(id(8100), false);
+                assert!(h.ctx.egui_wants_keyboard_input());
+                let selection = h.st.selection.clone();
+                assert!(release(&h.ctx, &mut h.st, moment));
+                for _ in 0..4 {
+                    h.frame(Vec::new());
+                    assert!(!h.ctx.egui_wants_keyboard_input(), "movement keys belong to the avatar");
+                }
+                assert_eq!(h.st.selection, selection);
+                // a click in the list takes the keyboard again
+                h.select(id(8100), false);
+                assert!(h.ctx.egui_wants_keyboard_input());
+            }
+        }
+    }
+
     #[test]
     fn delete_after_inventory_rez_targets_the_world_until_the_inventory_is_clicked_again() {
         use crate::build::{BuildSettings, BuildTool, FLAGS_CREATE_SELECTED, Mods, Tool};

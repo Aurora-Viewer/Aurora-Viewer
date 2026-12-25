@@ -279,6 +279,14 @@ impl WebView {
         }
     }
 
+    /// The page lets the keyboard go, as when a click lands elsewhere.
+    pub fn release_keyboard(&mut self) {
+        self.focused = false;
+        if let Some(p) = self.plugin.as_mut() {
+            p.focus(false);
+        }
+    }
+
     /// Stop the browser (window closed).
     pub fn close(&mut self) {
         self.plugin = None;

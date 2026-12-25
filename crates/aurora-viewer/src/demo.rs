@@ -5675,6 +5675,13 @@ pub fn tp_cancel_flags() -> u32 {
     }
 }
 
+/// The first frame of AURORA_DEMO_TP's teleport. AURORA_DEMO_TP_AFTER=<frame>:
+/// a later one, after what another scenario does.
+pub fn tp_frame() -> u64 {
+    let after = std::env::var("AURORA_DEMO_TP_AFTER").ok().and_then(|v| v.trim().parse().ok());
+    after.unwrap_or(0).max(240)
+}
+
 /// AURORA_DEMO_TP_CANCEL=1: the teleport screen's Cancel is pressed 1.5 s
 /// into the demo teleport.
 pub fn tp_cancel_pressed() -> bool {

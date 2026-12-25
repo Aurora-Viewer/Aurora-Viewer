@@ -1473,6 +1473,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_MOUSELOOK_COMBAT=1` | Mouselook combat aids and target markers on for the session (see Details) |
 | `AURORA_DEMO_HOVER_HEIGHT=<scenario>` | Manual/automatic avatar grounding and camera toggle |
 | `AURORA_DEMO_TP=1` or `"x,y,z"` or `remote` | Teleport after loading |
+| `AURORA_DEMO_TP_AFTER=<frame>` | The demo teleport waits for that frame |
 | `AURORA_DEMO_TP_CAM=alt\|alt-off` | The camera on a point before the demo teleport, "Return after a teleport in the region" on or off |
 | `AURORA_TP_SCREEN=legacy` or `alt` | The teleport screen of before 2026-10-17, to compare |
 | `AURORA_DEMO_TP_NO_ARRIVAL=1` | The region never confirms the demo teleport |
@@ -2085,6 +2086,15 @@ when unfocused") is ignored during a screenshot.
   server, so that picture is checked on an OpenSim var region of at least
   512 m: loading screen after a teleport, About Land's header, and
   Region/Estate's overview. A 256 m region stays one tile.
+- **`AURORA_DEMO_TP_AFTER`** (issue #7277): with `AURORA_DEMO_TP`, the
+  teleport starts at that frame (240 at the earliest), after what another
+  scenario does. With `AURORA_DEMO_INVENTORY=keyboard-down` (or
+  `aurora-keyboard-down`), which clicks an inventory row at frame 650 and
+  moves the selection until 688, `AURORA_DEMO_TP_AFTER=760` shows that a
+  teleport gives the keyboard back to the world: the log says `teleport: the
+  keyboard goes back to the world (Leaving)` with `AURORA_DEMO_TP=remote`,
+  `(Landing)` with `AURORA_DEMO_TP=1`, which has no loading screen. The row
+  stays selected and W, A, S, D and the arrow keys move the avatar.
 - **`AURORA_DEMO_TP_CAM`** (issue #2828): with `AURORA_DEMO_TP`, the camera
   is put on a point 8 m ahead just before the teleport, as with Alt and a
   click. `alt` keeps Preferences › Camera › "Return after a teleport in the

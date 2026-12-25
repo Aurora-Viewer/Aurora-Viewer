@@ -1315,8 +1315,8 @@ pub struct AnimationStats {
 }
 
 impl InventoryUi {
-    /// A successful scene drop gives movement keys back to the world while
-    /// keeping inventory windows and their selections open.
+    /// A successful scene drop, or a teleport, gives movement keys back to
+    /// the world while keeping inventory windows and their selections open.
     pub fn release_world_drag_focus(&mut self, ctx: &egui::Context) {
         self.list_focus_frame = None;
         ctx.memory_mut(|m| {
