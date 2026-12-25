@@ -1366,6 +1366,7 @@ fn the_price_of_a_new_classified_is_the_one_typed() {
     let publish = aurora_i18n::tr!("ui-profile-aurora-publish-button");
     let (mut f, _) = classic_classifieds();
     classified_click(&mut f, aurora_i18n::tr!("ui-profile-new-2"));
+    f.profiles.windows[0].classified_edit.as_mut().expect("the form").0.name = "Open studio".into();
     classified_click(&mut f, aurora_i18n::tr!("ui-profile-aurora-publish-ellipsis"));
     let price = |f: &PhotoFixture| f.profiles.windows[0].publish.as_ref().expect("the price asked").price.clone();
     assert_eq!(price(&f), "50");
