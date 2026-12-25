@@ -59,8 +59,8 @@ pub struct SpellingPage {
 /// What is lost for good once it is done, so asked first.
 #[derive(Clone, PartialEq)]
 enum Ask {
-    /// The list of that name.
-    Delete(String),
+    /// The list at that place, if it still has that name.
+    Delete(usize, String),
     /// Every list, for the bundled ones.
     Defaults,
 }
@@ -101,10 +101,10 @@ impl SpellingPage {
     /// The lists once `ask` is answered yes; the list chosen stays chosen.
     fn answered(&mut self, ask: &Ask, mut lists: Vec<List>) -> Vec<List> {
         match ask {
-            Ask::Delete(name) => {
-                if let Some(i) = lists.iter().position(|list| list.name == *name) {
-                    lists.remove(i);
-                    if self.list > i {
+            Ask::Delete(i, name) => {
+                if lists.get(*i).is_some_and(|list| list.name == *name) {
+                    lists.remove(*i);
+                    if self.list > *i {
                         self.list -= 1;
                     }
                 }
@@ -418,7 +418,7 @@ fn lists(ui: &mut egui::Ui, p: &Palette, st: &mut SpellingPage) {
             }
             // onDeleteList: asked first unless it is empty
             Some((i, Move::Delete)) => {
-                let ask = Ask::Delete(current[i].name.clone());
+                let ask = Ask::Delete(i, current[i].name.clone());
                 if current[i].replacements.is_empty() {
                     edited = Some(st.answered(&ask, current.as_ref().clone()));
                 } else {
@@ -522,8 +522,8 @@ pub fn frame(ctx: &egui::Context, p: &Palette, options: &mut OptionsUi, open: bo
     };
     let current = crate::autoreplace::lists();
     let (title, text, icon, button) = match &ask {
-        Ask::Delete(name) => {
-            let Some(list) = current.iter().find(|list| list.name == *name) else {
+        Ask::Delete(i, name) => {
+            let Some(list) = current.get(*i).filter(|list| list.name == *name) else {
                 return;
             };
             (
@@ -576,6 +576,7 @@ fn keywords(ui: &mut egui::Ui, p: &Palette, st: &mut SpellingPage) {
     use aurora_i18n::tr;
     let current = crate::autoreplace::lists();
     let Some(list) = current.get(st.list) else {
+        st.follow_list("");
         ui.label(RichText::new(tr!("ui-options-auto-replace-no-list")).size(12.0).color(p.muted));
         return;
     };
@@ -721,9 +722,10 @@ mod tests {
             list: 2,
             ..Default::default()
         };
-        let left = st.answered(&Ask::Delete("A".into()), lists());
+        let left = st.answered(&Ask::Delete(0, "A".into()), lists());
         assert_eq!((left.len(), left[st.list].name.as_str()), (2, "C"));
-        let left = st.answered(&Ask::Delete("gone".into()), lists());
+        // another list came to its place while the question was open
+        let left = st.answered(&Ask::Delete(0, "gone".into()), lists());
         assert_eq!((left.len(), st.list), (3, 1));
         assert_eq!(st.answered(&Ask::Defaults, lists()), *crate::autoreplace::defaults().as_ref());
         assert_eq!(st.list, 0);
