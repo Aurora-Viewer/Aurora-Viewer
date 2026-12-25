@@ -917,6 +917,19 @@ impl MediaManager {
         }
     }
 
+    /// The simulator refused the change of ours made as `version`: what the
+    /// object has is asked for again and taken whatever its version. Until
+    /// then the change goes on playing, and counts as out of date.
+    pub fn change_refused(&mut self, object: &Uuid, version: u32) {
+        if let Some(o) = self.objects.get_mut(object).filter(|o| o.local_version == Some(version)) {
+            (o.local_version, o.fetched_version, o.asked_version) = (None, None, None);
+            if let Some(data) = o.data.as_mut() {
+                data.version = 0;
+            }
+            self.rescan = true;
+        }
+    }
+
     /// Offline demo: media on a face without the capability, autoplaying.
     pub fn demo_entry(&mut self, object: Uuid, face: u8, url: &str) {
         self.demo_face(object, face, url, false);

@@ -363,6 +363,9 @@ pub struct FloaterState {
     /// When the media of these objects were last asked for, or first seen
     /// out of date (`BuildTool::ask_media`).
     pub media_asked: HashMap<Uuid, std::time::Instant>,
+    /// Our media changes the simulator refused, with their version, for the
+    /// media manager (`MediaManager::change_refused`).
+    pub media_refused: Vec<(Uuid, u32)>,
     /// Blinn-Phong material just sent per (object, face), shown until the
     /// face's material id changes and its replacement loads (or is cleared):
     /// (material id when sent, material).

@@ -2105,9 +2105,11 @@ pub(super) fn copy_faces(tool: &mut BuildTool, env: &Env, world: &World, sel: &[
                 media: if x.te.media_flags & MF_HAS_MEDIA == 0 {
                     Some(None)
                 } else {
-                    // (not known yet: asked for, and Paste says so)
+                    // (not known, or older than the object's: asked for,
+                    // and Paste says to copy again)
                     tool.ask_media(world, env, x.idx);
-                    tool.face_media(env.media, world, x.idx, x.face).map(Some)
+                    tool.media_known(env.media, world, x.idx)
+                        .then(|| tool.face_media(env.media, world, x.idx, x.face))
                 },
             }
         })
@@ -2155,6 +2157,25 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Se
     };
     if waiting {
         world.system_notice(aurora_i18n::tr!("build-ui-texture-paste-wait-contents"), Topic::Items);
+        return;
+    }
+    // the media too, before anything changes: `set_media` sends nothing while
+    // those of one of the objects are not known
+    let gives_media = |i: usize, x: &Sel| {
+        let media = pick(i).media.as_ref();
+        media.is_some_and(|media| media.is_some() || x.te.media_flags & MF_HAS_MEDIA != 0)
+    };
+    let unknown: std::collections::BTreeSet<usize> = sel
+        .iter()
+        .enumerate()
+        .filter(|(i, x)| gives_media(*i, x) && !tool.media_known(env.media, world, x.idx))
+        .map(|(_, x)| x.idx)
+        .collect();
+    if !unknown.is_empty() {
+        for idx in unknown {
+            tool.ask_media(world, env, idx);
+        }
+        tool.status = aurora_i18n::tr!("build-ui-texture-media-not-loaded").into();
         return;
     }
     if clip.iter().any(|c| ids(c).iter().any(|a| !a.full)) {
@@ -2238,8 +2259,9 @@ fn paste_faces(tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Se
     });
     tool.set_media(world, env, media.collect());
     if (0..sel.len()).any(|i| pick(i).media.is_none()) {
-        // copied before its media were known: the faces keep their own
-        tool.status = aurora_i18n::tr!("build-ui-texture-media-not-loaded").into();
+        // copied before its media were known: the faces keep their own, and
+        // the copy never learns them
+        tool.status = aurora_i18n::tr!("build-ui-texture-media-copy-again").into();
     }
 }
 
@@ -2434,7 +2456,7 @@ impl BuildTool {
                 }
             }
             data.version = data.version.max(announced).saturating_add(1);
-            self.media_update(world, idx, &data.faces);
+            self.media_update(world, idx, &data);
             self.ui.media_data.insert(id, data.clone());
             env.media.set_object_media(id, data, env.demo);
         }

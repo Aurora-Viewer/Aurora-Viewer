@@ -79,9 +79,9 @@ pub struct MediaSettingsState {
     faces: Option<Vec<(uuid::Uuid, u8, Option<MediaEntry>)>>,
     /// `entry` and `mixed` as filled: what was changed since is the user's.
     filled: (MediaEntry, Mixed),
-    /// The media of every face it shows is known (`BuildTool::media_known`):
-    /// until then there is nothing to give them.
-    known: bool,
+    /// The media of every face it shows were known once
+    /// (`BuildTool::media_known`): `filled` is theirs.
+    loaded: bool,
     tab: usize,
     whitelist_sel: Option<usize>,
     /// The "Whitelist entry" dialog, open with its text.
@@ -93,16 +93,16 @@ impl MediaSettingsState {
     /// initValues, called by each refresh of the Texture tab): at once for
     /// another selection, whose faces must not get the settings of the one
     /// before; when the media of the same faces changes, as long as nothing
-    /// was edited here. What was edited over media not `known` yet gives way
-    /// to them.
+    /// was edited here. What was edited before they were ever `known` gives
+    /// way to them; what was edited since stays while they are read again.
     fn follow(&mut self, faces: Vec<(uuid::Uuid, u8, Option<MediaEntry>)>, known: bool) {
-        let loaded = known && !self.known;
-        self.known = known;
+        let key = |faces: &[(uuid::Uuid, u8, Option<MediaEntry>)]| faces.iter().map(|(id, face, _)| (*id, *face)).collect::<Vec<_>>();
+        let same = self.faces.as_deref().is_some_and(|shown| key(shown) == key(&faces));
+        let loaded = known && !(same && self.loaded);
+        self.loaded = known || same && self.loaded;
         if self.faces.as_ref() == Some(&faces) && !loaded {
             return;
         }
-        let key = |faces: &[(uuid::Uuid, u8, Option<MediaEntry>)]| faces.iter().map(|(id, face, _)| (*id, *face)).collect::<Vec<_>>();
-        let same = self.faces.as_deref().is_some_and(|shown| key(shown) == key(&faces));
         if same && !loaded && (&self.entry, &self.mixed) != (&self.filled.0, &self.filled.1) {
             return;
         }
@@ -1282,6 +1282,7 @@ mod media_settings_tests {
     /// lost its media since does not get them back.
     #[test]
     fn faces_not_edited_keep_the_media_the_object_has_now() {
+        use crate::build::edits::CapPurpose;
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         for event in crate::demo::events().into_iter().chain(crate::demo::face_selection_events(false)) {
             world.apply(event);
@@ -1318,7 +1319,7 @@ mod media_settings_tests {
             "object_id" => id,
             "object_media_data" => aurora_llsd::Llsd::Array(vec![own.to_llsd(); 3]),
         };
-        tool.on_media_reply(&mut world, crate::build::edits::CapPurpose::MediaGet(id), Ok(answer.clone()));
+        tool.on_media_reply(&mut world, CapPurpose::MediaGet(id, 4), Ok(answer.clone()));
         assert_eq!(tool.ui.media_data[&id].version, 4);
         assert!(tool.set_media(&mut world, &mut env, vec![(idx, 0, Some(edit.clone()))]));
         let saved = &tool.ui.media_data[&id];
@@ -1326,8 +1327,17 @@ mod media_settings_tests {
         assert_eq!(saved.faces[..3], [Some(edit.clone()), Some(own.clone()), None]);
         // an answer from before the edit does not undo it
         world.objects.get_mut(idx).unwrap().media_url = "x-mv:0000000005/".into();
-        tool.on_media_reply(&mut world, crate::build::edits::CapPurpose::MediaGet(id), Ok(answer));
+        tool.on_media_reply(&mut world, CapPurpose::MediaGet(id, 4), Ok(answer.clone()));
         assert_eq!(tool.ui.media_data[&id].faces[0], Some(edit));
+        // a refused change is given up, unless a later one took its place
+        tool.out.clear();
+        tool.on_media_reply(&mut world, CapPurpose::MediaUpdate(id, 4), Err("refused".into()));
+        assert!(tool.ui.media_data.contains_key(&id) && tool.out.is_empty());
+        tool.on_media_reply(&mut world, CapPurpose::MediaUpdate(id, 5), Err("refused".into()));
+        assert_eq!(tool.ui.media_refused, [(id, 5)]);
+        assert_eq!(tool.out.len(), 1, "the object's own are asked for");
+        tool.on_media_reply(&mut world, CapPurpose::MediaGet(id, 5), Ok(answer));
+        assert_eq!(tool.ui.media_data[&id].faces[0], Some(own));
     }
 
     /// Issue #4030: OK with an empty home page keeps the other settings, as
@@ -1442,6 +1452,11 @@ mod media_settings_tests {
         st.entry.auto_zoom = true;
         st.follow(vec![(one, 0, Some(page("https://a.example/", true)))], true);
         assert!(st.entry.auto_loop && !st.entry.auto_zoom);
+        // read again after a change by a script: what was edited stays
+        st.entry.auto_zoom = true;
+        st.follow(vec![(one, 0, Some(page("https://a.example/", true)))], false);
+        st.follow(vec![(one, 0, Some(page("https://b.example/", true)))], true);
+        assert!(st.entry.auto_zoom && st.entry.home_url == "https://a.example/");
     }
 
     /// A page only some of the selected faces have is mixed: OK gives the
