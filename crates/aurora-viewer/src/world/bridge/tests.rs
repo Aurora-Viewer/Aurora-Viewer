@@ -1058,6 +1058,39 @@ fn detachment_uses_firestorm_settle_delay_even_without_an_inventory_asset_update
     );
 }
 
+/// The bridge taken off to be saved is worn again after a teleport made
+/// while the simulator saved it.
+#[test]
+fn a_region_change_while_the_bridge_is_saved_still_wears_it_again() {
+    let mut sim = Simulator::new();
+    sim.starting();
+    sim.event(sim.demo.handshake(&sim.bridge, &sim.world).expect("first hello"));
+    sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    let command = sim.bridge.commands.pop().expect("detach");
+    let replies = sim
+        .demo
+        .reply(&sim.bridge, &sim.world, &command, false, false, false)
+        .expect("save");
+    for reply in replies {
+        sim.event(reply);
+    }
+    sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    assert_eq!(sim.bridge.phase, Phase::Store);
+    sim.world.main_region = Some(sim.world.main_region.expect("region") + 65536);
+    sim.now += Duration::from_secs(1);
+    sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    assert_eq!(sim.bridge.phase, Phase::Store, "it is in the inventory, still being saved");
+    sim.now += STORE_DELAY;
+    sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    assert_eq!(sim.bridge.phase, Phase::Restore);
+    assert!(
+        sim.bridge
+            .commands
+            .iter()
+            .any(|command| matches!(command, NetCommand::RezAttachments(_)))
+    );
+}
+
 #[test]
 fn save_delay_starts_when_detachment_is_observed_not_when_it_is_requested() {
     let mut sim = Simulator::new();

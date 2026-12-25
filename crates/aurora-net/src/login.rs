@@ -18,6 +18,12 @@
 //   newview/llxmlrpctransaction.cpp, newview/llxmlrpctransaction.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpanellogin.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/fspanellogin.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Second Life viewer] llcorehttp/_httpoprequest.cpp
 //     Copyright (C) 2012-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -347,9 +353,15 @@ fn refusal(v: &Llsd) -> LoginError {
     }
 }
 
-fn split_username(username: &str) -> (String, String) {
+/// The first and last names of what is typed. Second Life also takes
+/// "first_last"; another grid's names may hold an underscore, so it is no
+/// separator there (LLPanelLogin::getFields, newview/llpanellogin.cpp;
+/// FSPanelLogin::getFields, newview/fspanellogin.cpp).
+fn split_username(username: &str, second_life: bool) -> (String, String) {
     let t = username.trim();
-    let mut parts = t.split([' ', '.']).filter(|s| !s.is_empty());
+    let mut parts = t
+        .split(|c| matches!(c, ' ' | '.') || (second_life && c == '_'))
+        .filter(|s| !s.is_empty());
     let first = parts.next().unwrap_or("").to_owned();
     let last = parts.next().unwrap_or("Resident").to_owned();
     (first, last)
@@ -525,7 +537,7 @@ fn go_on(from: &str, to: &str, accepted: &[String]) -> Result<(), LoginError> {
 /// are those this server gets (`device_id_for`), the password's form that
 /// of the account's grid.
 fn build_params(req: &LoginRequest, uri: &str) -> Llsd {
-    let (first, last) = split_username(&req.username);
+    let (first, last) = split_username(&req.username, is_linden_grid(&req.login_uri));
     let mut p = Map::new();
     p.insert("first".into(), first.into());
     p.insert("last".into(), last.into());
@@ -807,9 +819,14 @@ mod tests {
 
     #[test]
     fn username_split() {
-        assert_eq!(split_username("jane"), ("jane".into(), "Resident".into()));
-        assert_eq!(split_username("Jane Doe"), ("Jane".into(), "Doe".into()));
-        assert_eq!(split_username("jane.doe"), ("jane".into(), "doe".into()));
+        for second_life in [true, false] {
+            let split = |name| split_username(name, second_life);
+            assert_eq!(split("jane"), ("jane".into(), "Resident".into()));
+            assert_eq!(split("Jane Doe"), ("Jane".into(), "Doe".into()));
+            assert_eq!(split("jane.doe"), ("jane".into(), "doe".into()));
+        }
+        assert_eq!(split_username("jane_doe", true), ("jane".into(), "doe".into()));
+        assert_eq!(split_username("jane_x doe", false), ("jane_x".into(), "doe".into()));
     }
 
     #[test]

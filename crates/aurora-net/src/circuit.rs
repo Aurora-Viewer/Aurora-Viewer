@@ -458,6 +458,10 @@ impl Circuit {
             self.dropped.push(seq);
             stats.dropped_reliable.fetch_add(1, Ordering::Relaxed);
         }
+        // in the order they were first sent (LLCircuitData keeps them in a map
+        // by packet id): the parts of a long message, or two edits of an
+        // object, lost together do not arrive swapped
+        to_resend.sort_unstable();
         for seq in to_resend {
             let Some(u) = self.unacked.get_mut(&seq) else {
                 continue;
@@ -1147,6 +1151,32 @@ mod tests {
         assert!(!c.is_unacked(seq), "given up after the third resend's wait");
         assert_eq!(c.take_dropped(), vec![seq]);
         assert_eq!(stats.resent.load(Ordering::Relaxed), 3);
+    }
+
+    /// Keeps the packet ids in the order they are written.
+    #[derive(Default)]
+    struct Order(std::cell::RefCell<Vec<u32>>);
+
+    impl DatagramOut for Order {
+        fn try_send_to(&self, buf: &[u8], _: SocketAddr) -> std::io::Result<usize> {
+            let id = buf.get(1..5).and_then(|id| id.try_into().ok()).map(u32::from_be_bytes);
+            self.0.borrow_mut().extend(id);
+            Ok(buf.len())
+        }
+    }
+
+    /// Packets lost together go again in the order they were first sent.
+    #[test]
+    fn packets_lost_together_are_resent_in_their_order() {
+        let (out, stats) = (Order::default(), NetStats::default());
+        let mut c = circuit();
+        c.ping_delay_averaged = PING_MIN;
+        let message = aurora_msg::msgs::UseCircuitCode::default();
+        let sent: Vec<u32> = (0..40).map(|_| c.send(&out, &stats, &message, true)).collect();
+        out.0.borrow_mut().clear();
+        rewind(&mut c, Duration::from_millis(1_001));
+        c.tick(&out, &stats);
+        assert_eq!(*out.0.borrow(), sent);
     }
 
     /// A socket that refuses the first `refused` datagrams and counts the

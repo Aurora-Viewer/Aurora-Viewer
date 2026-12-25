@@ -1077,9 +1077,14 @@ impl Bridge {
             self.query_upload = None;
             // An explicit resume/repair must still discover and rez an absent
             // inventory item, even when the region changed while paused.
+            // Taken off to be saved, it is in the inventory, not on the
+            // avatar: it still waits for its save, then is worn again here.
+            let storing = self.phase == Phase::Store && world.worn_attachment(&self.item).is_none();
             self.enter(
                 if self.item.is_nil() || self.phase == Phase::Inventory {
                     Phase::Inventory
+                } else if storing {
+                    Phase::Store
                 } else {
                     Phase::Attach
                 },
