@@ -149,6 +149,7 @@ pub const AUTHORS: &[&str] = &[
     "Sébastien Lagarde",
     "Sei Lisa",
     "Selo Jacobus",
+    "shadoskill",
     "Shyotl Kuhr",
     "Sione Lomu",
     "Stephen Hill",

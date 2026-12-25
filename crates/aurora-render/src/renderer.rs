@@ -3861,6 +3861,9 @@ pub(crate) struct Backend {
     /// The texture table's slots whose texture writes could not be made
     /// since the last result (write_staging.rs `Staged::lost`).
     lost_textures: Vec<u32>,
+    /// Slots whose texture writes the frame carried, since the last result
+    /// (write_staging.rs `Staged::written`).
+    written_textures: Vec<u32>,
     /// Once the fixed texels failed to upload we cannot assume their
     /// alpha is one, even after handing the lost slots back for a retry.
     lost_fixed_alpha: Arc<AtomicBool>,
@@ -8364,6 +8367,7 @@ impl Backend {
                 staging
             },
             lost_textures: Vec::new(),
+            written_textures: Vec::new(),
             lost_fixed_alpha,
             outside: Default::default(),
         };
@@ -14551,6 +14555,7 @@ impl Backend {
             films,
             rt: self.rt.as_ref().map_or(0, |rt| rt.made),
             lost_textures: std::mem::take(&mut self.lost_textures),
+            written_textures: std::mem::take(&mut self.written_textures),
             spent,
         }
     }
@@ -15861,6 +15866,7 @@ impl Backend {
         let mut staged = sink.finish_staged();
         let fringe_test = fringe_after_uploads(&self.lost_fixed_alpha, &staged.lost);
         crate::write_staging::merge_slots(&mut self.lost_textures, std::mem::take(&mut staged.lost));
+        crate::write_staging::merge_slots(&mut self.written_textures, std::mem::take(&mut staged.written));
         let replay_ms = t_writes.elapsed().as_secs_f32() * 1000.0;
         let upload_cmds = frame_uploads.take_commands();
         let writes_ms = t_writes.elapsed().as_secs_f32() * 1000.0;

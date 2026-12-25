@@ -1,10 +1,19 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/lltoolpie.cpp, newview/lltoolpie.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by shadoskill (Second Life viewer PR #6015: click, hover
+//     and wheel pass-through on fully transparent page pixels)
 //   newview/llviewermediafocus.cpp, newview/llviewermediafocus.h,
 //   newview/llvovolume.cpp, newview/llvovolume.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llviewermedia.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by shadoskill (Second Life viewer PR #6015:
+//     LLViewerMediaImpl::isTransparentAt)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -124,6 +133,12 @@ impl MediaManager {
     /// picked depth).
     /// `picked`: the object the click's own pick found (a HUD's): only its
     /// faces count, as LLToolPie::handleMediaClick looks at mPick's face.
+    /// A hit on a fully transparent page pixel is filtered out by the
+    /// raycast itself (later triangles, of this face or faces behind
+    /// it, still count): the page painted nothing there, so the press
+    /// belongs to whatever is behind (LLToolPie::handleMediaClick
+    /// defers likewise in Second Life viewer PR #6015 by shadoskill,
+    /// indra/newview/lltoolpie.cpp, originally LGPL 2.1 only).
     pub fn hit_test(
         &mut self,
         world: &World,
@@ -206,10 +221,30 @@ impl MediaManager {
                     accel: None,
                 })
             });
-            let Some(hit) = pick::ray_faces_with_sidedness(tris, model, origin, dir, |face| scene.face_double_sided(world, o, face)) else {
+            // One filtered pass: a fully transparent pixel never becomes
+            // this object's hit, and later triangles of the same face
+            // (a mesh folding over itself) still count.
+            let Some(hit) = pick::ray_faces_filtered(
+                tris,
+                model,
+                origin,
+                dir,
+                |face| scene.face_double_sided(world, o, face),
+                |hit| {
+                    let tf = o.te.as_ref().map(|te| *te.face(hit.face)).unwrap_or_default();
+                    let st = pick::te_transform(hit.uv, [tf.scale_s, tf.scale_t], [tf.offset_s, tf.offset_t], tf.rotation);
+                    !self.is_transparent_at(
+                        &MediaKey::Prim {
+                            object: id,
+                            face: hit.face as u8,
+                        },
+                        st,
+                    )
+                },
+            ) else {
                 continue;
             };
-            if best.is_some_and(|b| hit.t >= b.t) {
+            if best.is_some_and(|b: MediaHit| hit.t >= b.t) {
                 continue;
             }
             let tf = o.te.as_ref().map(|te| *te.face(hit.face)).unwrap_or_default();
@@ -223,10 +258,10 @@ impl MediaManager {
                 t: hit.t,
             });
         }
-        // hidden behind something closer
-        match (best, depth_t) {
-            (Some(b), Some(d)) if d < b.t - 0.15 => None,
-            (b, _) => b,
+        match best {
+            // hidden behind something closer
+            Some(hit) if depth_t.is_some_and(|d| d < hit.t - 0.15) => None,
+            first => first,
         }
     }
 
@@ -240,6 +275,53 @@ impl MediaManager {
             return None;
         }
         Some(pick::media_pixel(st, tex, media))
+    }
+
+    /// The displayed frame's pixel under texture coordinates is fully
+    /// transparent (the page painted no background there), so the
+    /// click, hover and wheel belong to whatever is behind the face.
+    /// Reads the alpha mask kept in step with the texture upload
+    /// (`upload_textures`), never the plugin's newer frame: an upload
+    /// deferred for budget leaves the displayed frame's alpha in
+    /// force. Port of LLViewerMediaImpl::isTransparentAt (Second Life
+    /// viewer PR #6015 by shadoskill, indra/newview/llviewermedia.cpp,
+    /// originally LGPL 2.1 only).
+    ///
+    /// Justified difference from the rendering reference: the Second Life
+    /// viewer's Default release has no transparent media background and
+    /// keeps every click on the page (AGENTS.md section 2). The behaviour
+    /// follows that open PR instead, behind the off-by-default
+    /// `transparent_background` setting; with the setting off this returns
+    /// false and the page keeps the Default release's result.
+    fn is_transparent_at(&self, key: &MediaKey, st: Vec2) -> bool {
+        if !self.transparent_background {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(test) = self.test_transparent {
+            return test(key, st);
+        }
+        let Some(m) = self.find(key) else {
+            return false;
+        };
+        if !m.texture.ready || m.plugin.is_none() {
+            // stopped or unloaded: publish drops the texture override, so
+            // the old mask must not catch clicks on the visible fallback
+            return false;
+        }
+        let (mw, mh) = m.texture.mask.dims();
+        if mw == 0 || mh == 0 {
+            return false;
+        }
+        let (x, y) = pick::media_pixel(st, (m.texture.size.0 as i32, m.texture.size.1 as i32), (mw as i32, mh as i32));
+        m.texture.mask.transparent(x, y)
+    }
+
+    /// Whether the displayed frame of `object`'s `face` is fully
+    /// transparent at texture coordinates `st` (the HUD picks'
+    /// filter, `scene::hud`).
+    pub fn pixel_transparent(&self, object: Uuid, face: u8, st: Vec2) -> bool {
+        self.is_transparent_at(&MediaKey::Prim { object, face }, st)
     }
 
     /// May the agent click this face (RLVa)? perms_interact is not checked
@@ -879,6 +961,161 @@ mod tests {
             .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None)
             .expect("the same face takes the click once it is visible");
         assert!(matches!(hit.key, MediaKey::Prim { face: 0, .. }));
+    }
+
+    /// A fully transparent page pixel (the page painted no background
+    /// there) is not a media hit, even on a visible, touchable face:
+    /// the hit goes to the media face behind it, and with every face
+    /// transparent there, to the world (on_click then unfocuses and
+    /// lets the press fall through). `test_transparent` stands in for
+    /// the running page's alpha.
+    #[test]
+    fn a_fully_transparent_page_pixel_lets_the_hit_through_to_the_face_behind() {
+        let library = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = World::new(library.clone());
+        for event in crate::demo::events().into_iter().chain(crate::demo::action_events()) {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(970)).unwrap();
+        let object = world.objects.get_mut(idx).unwrap();
+        object.position = Vec3::X * 3.0;
+        object.rotation = glam::Quat::from_rotation_z(std::f32::consts::PI);
+        object.scale = Vec3::ONE;
+        object.click_action = 0;
+        object.update_flags = crate::ui::context::flags::HANDLE_TOUCH;
+        let id = object.full_id;
+        let cache_key = object.visual_volume().cache_key() ^ (3u64 << 60);
+        let scene = Scene::new(std::path::PathBuf::new(), library);
+        let entry = || {
+            Some(MediaEntry {
+                current_url: "https://example.invalid/media".into(),
+                ..Default::default()
+            })
+        };
+        let mut media = MediaManager::default();
+        media.objects.insert(
+            id,
+            ObjMedia {
+                idx,
+                data: Some(ObjectMediaData {
+                    faces: vec![entry(), entry()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let quad = |x: f32| {
+            Some(CpuFace {
+                positions: vec![[x, -0.5, -0.5], [x, 0.5, -0.5], [x, 0.5, 0.5], [x, -0.5, 0.5]],
+                uvs: vec![[0.0; 2]; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+            })
+        };
+        // local +X, after the half turn, is toward the ray's origin:
+        // face 0 is the nearer media face, face 1 behind it
+        media.pick_cache.insert(id, (cache_key, Arc::new(vec![quad(0.25), quad(0.0)])));
+        let front = MediaKey::Prim { object: id, face: 0 };
+        let back = MediaKey::Prim { object: id, face: 1 };
+        // both faces opaque: the front one takes the hit
+        let hit = media
+            .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None)
+            .expect("the front face takes the hit");
+        assert_eq!(hit.key, front);
+        // with the setting off the page keeps its opaque canvas
+        media.test_transparent = Some(|_, _| true);
+        assert!(
+            media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_some(),
+            "the setting off keeps the page opaque"
+        );
+        media.transparent_background = true;
+        // the front page transparent at the pixel: the face behind takes it
+        media.test_transparent = Some(|k, _| matches!(k, MediaKey::Prim { face: 0, .. }));
+        let hit = media
+            .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None)
+            .expect("the face behind takes the hit through the transparent pixel");
+        assert_eq!(hit.key, back);
+        // every face transparent there: no media hit at all
+        media.test_transparent = Some(|_, _| true);
+        assert!(media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_none());
+    }
+
+    /// Near and far triangles of one material face: the near quad's
+    /// pixels (st.x < 0.5) are transparent, the far quad behind it
+    /// (same face, st.x >= 0.5 there) is the hit, in one filtered pass.
+    #[test]
+    fn a_transparent_triangle_lets_the_far_triangle_of_the_same_face_take_the_hit() {
+        let library = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = World::new(library.clone());
+        for event in crate::demo::events().into_iter().chain(crate::demo::action_events()) {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(970)).unwrap();
+        let object = world.objects.get_mut(idx).unwrap();
+        object.position = Vec3::X * 3.0;
+        object.rotation = glam::Quat::from_rotation_z(std::f32::consts::PI);
+        object.scale = Vec3::ONE;
+        object.click_action = 0;
+        let id = object.full_id;
+        let mut te = object.te.as_deref().cloned().unwrap_or_default();
+        te.faces[0].color[3] = 1.0;
+        object.te = Some(Arc::new(te));
+        let cache_key = object.visual_volume().cache_key() ^ (3u64 << 60);
+        let scene = Scene::new(std::path::PathBuf::new(), library);
+        let mut media = MediaManager::default();
+        media.objects.insert(
+            id,
+            ObjMedia {
+                idx,
+                data: Some(ObjectMediaData {
+                    faces: vec![Some(MediaEntry {
+                        current_url: "https://example.invalid/media".into(),
+                        ..Default::default()
+                    })],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        // one face, two quads: the near quad (local x 0.25, uvs 0..0.5)
+        // folds over the far quad (local x 0, uvs 0.5..1) of the same face
+        let face = CpuFace {
+            positions: vec![
+                [0.25, -0.5, -0.5],
+                [0.25, 0.5, -0.5],
+                [0.25, 0.5, 0.5],
+                [0.25, -0.5, 0.5],
+                [0.0, -0.5, -0.5],
+                [0.0, 0.5, -0.5],
+                [0.0, 0.5, 0.5],
+                [0.0, -0.5, 0.5],
+            ],
+            uvs: vec![
+                [0.0, 0.0],
+                [0.5, 0.0],
+                [0.5, 1.0],
+                [0.0, 1.0],
+                [0.5, 0.0],
+                [1.0, 0.0],
+                [1.0, 1.0],
+                [0.5, 1.0],
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+        };
+        media.pick_cache.insert(id, (cache_key, Arc::new(vec![Some(face)])));
+        // nothing transparent: the near quad takes the hit
+        let hit = media
+            .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None)
+            .expect("the near quad takes the hit");
+        assert!(hit.t < 2.9, "near hit at t {}, expected the near quad", hit.t);
+        // the near quad's pixels transparent: the far quad of the same
+        // face takes the hit, no second cast and no other face needed
+        media.transparent_background = true;
+        media.test_transparent = Some(|_, st| st.x < 0.5);
+        let hit = media
+            .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None)
+            .expect("the far quad of the same face takes the hit");
+        assert_eq!(hit.key, MediaKey::Prim { object: id, face: 0 });
+        assert!(hit.t > 2.9, "far hit at t {}, expected the far quad", hit.t);
     }
 
     #[test]

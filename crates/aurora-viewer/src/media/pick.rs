@@ -92,6 +92,9 @@ pub fn ray_triangle(o: Vec3, d: Vec3, p0: Vec3, p1: Vec3, p2: Vec3, two_sided: b
 /// Nearest intersection of a world ray with the faces, with each
 /// face's back-face policy. HUDs use the same
 /// winding as the rasterizer; invisible backs must not intercept buttons.
+/// Kept for the pick tests: the viewer's hit test now uses
+/// `ray_faces_filtered` directly.
+#[cfg(test)]
 pub fn ray_faces_with_sidedness<'a>(
     faces: impl Iterator<Item = FaceTris<'a>>,
     model: Mat4,

@@ -147,11 +147,14 @@ impl App {
     }
 
     pub(super) fn activate_object_action(&mut self, target: Target, idx: usize, point: Vec3, ray: Option<(Vec3, Vec3)>) {
-        self.activate_object_action_at(target, idx, point, ray, None);
+        self.activate_object_action_at(target, idx, point, ray, None, None);
     }
 
     /// `shown`: the touched surface when it was read from the faces the GPU
     /// drew (a rigged mesh, which the CPU cannot trace: scene/drawn.rs).
+    /// `picked`: the surface of the press's own CPU pick when a filter chose
+    /// it (a HUD face selected behind a fully transparent media pixel): the
+    /// touch and the held updates keep that face.
     pub(super) fn activate_object_action_at(
         &mut self,
         target: Target,
@@ -159,6 +162,7 @@ impl App {
         point: Vec3,
         ray: Option<(Vec3, Vec3)>,
         shown: Option<aurora_net::TouchSurface>,
+        picked: Option<aurora_net::TouchSurface>,
     ) {
         let now = Instant::now();
         // FSBlockClickSit (LLToolPie::handleLeftClickPick): a sit click goes
@@ -223,6 +227,7 @@ impl App {
             Action::Play => self.media.toggle_parcel(&self.world, &self.settings.media),
             Action::OpenMedia => {
                 let face = shown
+                    .or(picked)
                     .or_else(|| ray.and_then(|r| self.scene.left_touch_surface(&self.world, idx, r)))
                     .map_or(-1, |s| s.face);
                 self.interactions.media_url = self.media.click_open_media(&self.world, idx, face, &self.settings.media);
@@ -252,6 +257,7 @@ impl App {
                 // so dragging a child does not make a linked object jump.
                 let offset = rot.inverse() * (pos - clicked) / self.world.hud_scale(idx);
                 let surface = shown
+                    .or(picked)
                     .or_else(|| ray.and_then(|r| self.scene.left_touch_surface(&self.world, idx, r)))
                     .unwrap_or_default();
                 let physical = self
@@ -337,7 +343,7 @@ impl App {
                     self.world
                         .objects
                         .index_of(&h.target.key)
-                        .and_then(|idx| self.scene.left_touch_surface(&self.world, idx, ray))
+                        .and_then(|idx| self.held_touch_surface(idx, ray))
                         .unwrap_or_default()
                 })
                 .unwrap_or(if h.shown { h.latest.0 } else { h.surface });
@@ -396,7 +402,7 @@ impl App {
         } else {
             self.scene
                 .object_cursor_ray(idx, self.cursor_pos, renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1))
-                .and_then(|ray| self.scene.left_touch_surface(&self.world, idx, ray))
+                .and_then(|ray| self.held_touch_surface(idx, ray))
                 .unwrap_or_default()
         };
         let Some(h) = self.interactions.held.as_mut() else { return };

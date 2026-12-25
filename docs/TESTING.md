@@ -15840,7 +15840,7 @@ What the inventory must show with these scenarios:
 
 | Variable | Effect |
 |---|---|
-| `AURORA_DEMO_MEDIA=<url>`, `1`, `mini` or `links` | Media on a prim; `mini` uses Mini controls (buttons, no address), `links` is the `secondlife://` link reproduction page |
+| `AURORA_DEMO_MEDIA=<url>`, `1`, `mini`, `links` or `transparent` | Media on a prim; `mini` uses Mini controls (buttons, no address), `links` is the `secondlife://` link reproduction page, `transparent` a page with a transparent background (opaque, half-transparent and fully clear divs) |
 | `AURORA_DEMO_PARCEL_MEDIA=<url>` or `1` | Parcel media |
 | `AURORA_DEMO_MEDIA_CLICK="x,y[,x2,y2][,edit\|paste]"` | Clicks on the media |
 | `AURORA_DEMO_MEDIA_CLICK_FRAME=<n>` | Starting frame of these clicks |
@@ -16242,6 +16242,17 @@ What the inventory must show with these scenarios:
   nearby chat; a click on a place link opens that place's profile. This is
   the reproduction of #3518 (a `secondlife://` link of a media-on-a-prim
   page did nothing).
+- **`AURORA_DEMO_MEDIA=transparent`**: the same screen shows a page with
+  a transparent background: an opaque red div (clickable, it turns green
+  and reads "Clicked!"), a half-transparent blue div and a fully clear
+  div outlined in yellow. What the page paints nothing on shows the
+  world behind the prim and clicks pass through it to the world (at
+  alpha 0 only; the blue div's clicks reach the page). The scenario
+  turns on the "Transparent web pages" setting for this run (off by
+  default; Preferences › Media) without changing the user's file. Needs
+  the media plugins pack with Aurora's transparent-canvas CEF patch (it
+  advertises the capability in its texture params); with an older pack
+  the clear areas read white and take the clicks, as before.
 - **Media plugins.** The media scenarios need Aurora's media plugins pack
   (SLPlugin, CEF, LibVLC; on Linux GStreamer instead of LibVLC, from the
   system). A viewer that finds no plugins asks first (the card "Download

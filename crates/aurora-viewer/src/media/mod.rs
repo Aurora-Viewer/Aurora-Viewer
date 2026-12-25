@@ -153,6 +153,72 @@ pub enum MediaKey {
     Prim { object: Uuid, face: u8 },
 }
 
+/// Fully transparent pixels of the frame a media texture displays,
+/// one bit per media pixel (1 = alpha 0). Uploads keep it in step
+/// with the texels they stage (`upload_textures`); picking reads it,
+/// never the plugin's possibly newer frame, so a deferred upload
+/// leaves the displayed frame's transparency in force. Empty (no
+/// frame displayed) reads as opaque everywhere.
+#[derive(Default, Clone)]
+struct AlphaMask {
+    width: u32,
+    height: u32,
+    bits: Vec<u8>,
+}
+
+impl AlphaMask {
+    /// A new displayed frame of this size: everything opaque until
+    /// its pixels are staged.
+    fn reset(&mut self, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+        self.bits.clear();
+        self.bits.resize((width as usize * height as usize).div_ceil(8), 0);
+    }
+
+    /// No frame displayed (texture or plugin replaced or lost).
+    fn clear(&mut self) {
+        self.width = 0;
+        self.height = 0;
+        self.bits.clear();
+    }
+
+    fn set(&mut self, x: u32, y: u32, transparent: bool) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let idx = (y * self.width + x) as usize;
+        let byte = &mut self.bits[idx / 8];
+        let bit = 1u8 << (idx % 8);
+        if transparent {
+            *byte |= bit;
+        } else {
+            *byte &= !bit;
+        }
+    }
+
+    fn transparent(&self, x: i32, y: i32) -> bool {
+        if x < 0 || y < 0 || x as u32 >= self.width || y as u32 >= self.height {
+            return false;
+        }
+        let idx = (y as u32 * self.width + x as u32) as usize;
+        self.bits.get(idx / 8).is_some_and(|b| b & (1u8 << (idx % 8)) != 0)
+    }
+
+    fn dims(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+}
+
+/// A queued texture write whose alpha mask awaits confirmation.
+struct PendingMask {
+    mask: AlphaMask,
+    slot: u32,
+    /// Identifies this exact write: a delayed loss report is matched by it,
+    /// never by the slot's current owner alone.
+    token: u64,
+}
+
 /// The GPU texture of a media.
 struct MediaTexture {
     /// Media texture id (a local texture of the streamer).
@@ -161,10 +227,30 @@ struct MediaTexture {
     size: (u32, u32),
     /// Holds a frame: faces may show it.
     ready: bool,
+    /// Alpha classification the slot carries (blended for a page's
+    /// alpha, opaque otherwise); a plugin switch at the same size
+    /// re-registers (`upload_textures`).
+    blend: bool,
+    /// Fully transparent pixels of the displayed frame, confirmed by the
+    /// renderer (`texture_writes_confirmed`); picking reads this.
+    mask: AlphaMask,
+    /// The mask of a texture write queued and not yet confirmed: it becomes
+    /// `mask` when the renderer reports the write made, and is dropped on a
+    /// loss or a refused write, the displayed mask staying in force.
+    pending: Option<PendingMask>,
     /// Its texture refused a layer (video memory or the page table full):
     /// not made again before then (`upload_textures`), rather than a
     /// full-size black frame built and dropped every frame.
     retry_at: Option<Instant>,
+}
+
+impl MediaTexture {
+    /// No frame displayed (texture or plugin replaced or lost): picking
+    /// reads opaque, and a pending write's alpha is dropped.
+    fn clear_mask(&mut self) {
+        self.mask.clear();
+        self.pending = None;
+    }
 }
 
 pub struct MediaImpl {
@@ -242,6 +328,9 @@ impl MediaImpl {
                 slot: 0,
                 size: (0, 0),
                 ready: false,
+                blend: false,
+                mask: AlphaMask::default(),
+                pending: None,
                 retry_at: None,
             },
             interest: 0.0,
@@ -384,6 +473,20 @@ pub struct MediaSettings {
     pub prim_media: bool,
     /// MediaShowOnOthers: media on other avatars' attachments.
     pub show_on_others: bool,
+    /// Aurora's own: honor a web page's alpha on prims and HUDs, so
+    /// the world shows through where the page paints nothing and fully
+    /// transparent pixels let clicks through (off by default; needs the
+    /// patched CEF plugin).
+    ///
+    /// Off by default: the Second Life viewer's Default release (the
+    /// rendering reference, AGENTS.md section 2) draws every media page
+    /// opaque and has no default to copy here; the transparent behaviour
+    /// comes from Second Life viewer PR #6015 by shadoskill, still open
+    /// against its `develop`. With the setting off, Aurora keeps the
+    /// Default release's result (a white canvas that takes every click),
+    /// so existing screens and HUDs whose pages paint no background do
+    /// not change. The user turns the setting on to get the feature.
+    pub transparent_background: bool,
     /// PluginInstancesTotal.
     pub max_instances: usize,
     /// PermAllowScriptedMedia: let scripts start the parcel media.
@@ -424,6 +527,7 @@ impl Default for MediaSettings {
             enabled: true,
             prim_media: true,
             show_on_others: false,
+            transparent_background: false,
             max_instances: 8,
             allow_scripted: false,
             first_click_interact: true,
@@ -525,6 +629,12 @@ pub struct MediaManager {
     parcel_objects: IndexSet,
     parcel_bounds: Vec<(Vec3, f32)>,
     pending_free: Vec<(u32, Uuid, Instant)>,
+    /// Next token handed to a queued texture write (`PendingMask::token`).
+    next_mask_write: u64,
+    /// Writes reported lost by the renderer, before their delayed recovery:
+    /// paired with the token of the write that owned the slot at report time,
+    /// so recovery cannot hit a later owner of the same slot.
+    lost_mask_writes: Vec<(u32, u64)>,
     scratch: Vec<u8>,
     last_parcel_key: Option<(Option<u64>, i32)>,
     /// Offline demo: media entries without the capability.
@@ -543,6 +653,15 @@ pub struct MediaManager {
     last_diag: Instant,
     /// Picking geometry of media objects (shape key, faces).
     pick_cache: HashMap<Uuid, (u64, std::sync::Arc<Vec<Option<interact::CpuFace>>>)>,
+    /// This launch's `MediaSettings::transparent_background`: whether a
+    /// page's alpha is honored on prim faces and in picking (set by
+    /// `update` from the settings).
+    transparent_background: bool,
+    /// Tests only: whether a face's page pixel at texture coordinates
+    /// reads as fully transparent (`is_transparent_at`), standing in
+    /// for a running page.
+    #[cfg(test)]
+    test_transparent: Option<fn(&MediaKey, Vec2) -> bool>,
     /// Last media pixel under the cursor (focused media).
     last_pixel: Option<(i32, i32)>,
     last_surface: Option<Vec3>,
@@ -576,6 +695,8 @@ impl Default for MediaManager {
             parcel_objects: IndexSet::default(),
             parcel_bounds: Vec::new(),
             pending_free: Vec::new(),
+            next_mask_write: 0,
+            lost_mask_writes: Vec::new(),
             scratch: Vec::new(),
             last_parcel_key: None,
             local_entries: HashMap::new(),
@@ -586,6 +707,9 @@ impl Default for MediaManager {
             force_autoplay: false,
             last_diag: Instant::now() - Duration::from_secs(15),
             pick_cache: HashMap::new(),
+            transparent_background: false,
+            #[cfg(test)]
+            test_transparent: None,
             last_pixel: None,
             last_surface: None,
             openid: openid::OpenId::default(),
@@ -766,20 +890,80 @@ impl MediaManager {
         for m in &mut self.impls {
             m.texture.slot = 0;
             m.texture.ready = false;
+            m.texture.clear_mask();
             m.texture.retry_at = None;
         }
         self.pending_free.clear();
+        self.lost_mask_writes.clear();
     }
 
-    /// The renderer could not stage this slot's texels: the media holding
-    /// it fills it again from its next frame, whole (`upload_textures`: a
-    /// texture of another size is fresh).
+    /// Remember which queued write lost each slot just reported by the
+    /// renderer (before the recovery wait). The write's token is resolved
+    /// now, while it still owns the slot; a later media face given the same
+    /// slot has another token and is left untouched.
+    pub fn note_lost_textures(&mut self, lost: &[u32]) {
+        let mut found = Vec::new();
+        for m in &self.impls {
+            if let Some(p) = &m.texture.pending
+                && lost.contains(&p.slot)
+            {
+                found.push((p.slot, p.token));
+            }
+        }
+        for entry in found {
+            if !self.lost_mask_writes.contains(&entry) {
+                self.lost_mask_writes.push(entry);
+            }
+        }
+    }
+
+    /// The renderer could not stage this slot's texels: its queued write
+    /// (matched by the token recorded in `note_lost_textures`) fills the slot
+    /// again from its next frame, whole (`upload_textures`: a texture of
+    /// another size is fresh). An in-place write that was lost leaves the
+    /// older texels displayed, so their mask stays in force and the
+    /// unconfirmed one is dropped. A slot reported lost for no recorded
+    /// write, or now owned by another media face, is left alone.
     pub fn texture_lost(&mut self, slot: u32) -> bool {
-        let Some(m) = self.impls.iter_mut().find(|m| slot != 0 && m.texture.slot == slot) else {
+        let Some(pos) = self.lost_mask_writes.iter().position(|&(s, _)| s == slot) else {
             return false;
         };
-        m.texture.size = (0, 0);
+        let (_, token) = self.lost_mask_writes.remove(pos);
+        if let Some(m) = self
+            .impls
+            .iter_mut()
+            .find(|m| m.texture.pending.as_ref().is_some_and(|p| p.slot == slot && p.token == token))
+        {
+            m.texture.size = (0, 0);
+            m.texture.pending = None;
+        }
         true
+    }
+
+    /// The renderer answered: the queued texture writes of these slots were
+    /// made. Each media texture's pending pick mask is committed to the
+    /// displayed one; a write that was lost is never confirmed and is
+    /// dropped by `texture_lost`.
+    pub fn texture_writes_confirmed(&mut self, written: &[u32]) {
+        let mut confirmed = Vec::new();
+        for m in &mut self.impls {
+            let slot = m.texture.slot;
+            if slot == 0 || !written.contains(&slot) {
+                continue;
+            }
+            let Some(p) = &m.texture.pending else {
+                continue;
+            };
+            if p.slot != slot {
+                continue;
+            }
+            let token = p.token;
+            if let Some(pending) = m.texture.pending.take() {
+                m.texture.mask = pending.mask;
+                confirmed.push(token);
+            }
+        }
+        self.lost_mask_writes.retain(|&(_, t)| !confirmed.contains(&t));
     }
 
     /// SLPlugin / llplugin (searched once per configured folder and per state

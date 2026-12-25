@@ -147,7 +147,7 @@ impl App {
                 && gun_acts_on(target.action)
             {
                 let surface = self.scene.drawn_surface(&self.world, &d);
-                self.activate_object_action_at(target, d.idx, d.hit.point, ray, surface);
+                self.activate_object_action_at(target, d.idx, d.hit.point, ray, surface, None);
             }
             return;
         }

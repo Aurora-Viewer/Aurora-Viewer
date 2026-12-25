@@ -921,10 +921,10 @@ impl super::Scene {
         self.hover.needs_drawn = candidates.drawn;
         let t_index = profile.then(Instant::now);
         // The left-click action point, each step over its own candidates.
-        let ignored = self.ignored_before(world, ray, depth, far, now, Some(&candidates.ignore));
+        let ignored = self.ignored_before(world, ray, depth, far, now, Some(&candidates.ignore), None);
         let point = if ignored {
             self.pick.candidates(&probe, &mut candidates.all);
-            self.point_behind_ignored_mode(world, ray, far, now, Some(&candidates.all), super::picking::FacePick::Left)
+            self.point_behind_ignored_mode(world, ray, far, now, Some(&candidates.all), super::picking::FacePick::Left, None)
         } else {
             self.transparent_action_point_mode(
                 world,
@@ -934,6 +934,7 @@ impl super::Scene {
                 far,
                 Some(&candidates.see_through),
                 super::picking::FacePick::Left,
+                None,
             )
         };
         let blend = self.blend_hit(world, ray, point, far, Some(&candidates.see_through));
@@ -988,7 +989,7 @@ impl super::Scene {
     /// Ordinary picks keep their hierarchies.
     fn full_hover_pick(&self, world: &crate::world::World, ray: (Vec3, Vec3), depth: Option<Vec3>, far: f32) -> HoverHit {
         let _linear = self.linear_reference();
-        let point = self.action_point_among(world, ray, depth, far, None);
+        let point = self.action_point_among(world, ray, depth, far, None, None);
         let object = point.and_then(|point| self.interaction_at_ray_among(world, point, ray, true, None));
         self.hover_through_clear(world, ray, far, (point, object), None)
     }
@@ -1011,7 +1012,7 @@ impl super::Scene {
         if self.gpu.get(idx).is_some_and(|g| g.owner_avatar.is_some()) || self.touch_wins_alpha(world, idx) {
             return answer;
         }
-        match self.visible_action_point(world, ray, point, far, candidates) {
+        match self.visible_action_point(world, ray, point, far, candidates, None) {
             Some(p) => (Some(p), self.left_interaction_among(world, p, ray, candidates).or(Some(idx))),
             None => answer,
         }

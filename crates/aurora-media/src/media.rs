@@ -10,6 +10,9 @@
 //   media_plugins/cef/media_plugin_cef.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by shadoskill (Second Life viewer PR #6015: transparent
+//     canvas in media_plugin_cef.cpp, transparent_background in the texture
+//     params, LLViewerMediaImpl::isTransparentAt)
 //   newview/skins/default/xui/en/mime_types.xml,
 //   newview/skins/default/xui/en/mime_types_linux.xml,
 //   newview/skins/default/xui/en/mime_types_mac.xml
@@ -223,6 +226,42 @@ pub struct Frame<'a> {
     pub data: &'a [u8],
 }
 
+/// True when the media pixel at browser coordinates (`x`, `y` from the
+/// top) is fully transparent (alpha exactly 0: a partly transparent
+/// pixel still belongs to the page). Outside the media is not
+/// transparent: the texture padding around it is not page either.
+/// Port of the sampling of LLViewerMediaImpl::isTransparentAt
+/// (Second Life viewer PR #6015 by shadoskill, indra/newview/
+/// llviewermedia.cpp, originally LGPL 2.1 only), with the row flip of
+/// OpenGL-coordinate plugins (rows bottom-up in the shared buffer).
+pub fn frame_transparent(frame: &Frame<'_>, x: i32, y: i32) -> bool {
+    if x < 0 || y < 0 || x as u32 >= frame.media_width || y as u32 >= frame.media_height {
+        return false;
+    }
+    let row = if frame.bottom_up {
+        frame.media_height - 1 - y as u32
+    } else {
+        y as u32
+    };
+    let idx = (row * frame.texture_width + x as u32) as usize * 4 + 3;
+    frame.data.get(idx).is_some_and(|&a| a == 0)
+}
+
+/// One premultiplied channel back to straight alpha. The CEF plugin's
+/// buffer is premultiplied (verified against the packaged plugin:
+/// `rgba(255,0,0,0.5)` arrives as BGRA `(0, 0, 128, 128)` and
+/// `rgba(0,255,0,0.25)` as `(0, 64, 0, 64)`), while the viewer's
+/// textures blend straight, so uploads divide the alpha back out.
+pub fn unpremultiply(c: u8, a: u8) -> u8 {
+    if a == 0 {
+        0
+    } else if a == 255 {
+        c
+    } else {
+        ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
+    }
+}
+
 pub fn next_power_of_2(v: i32) -> i32 {
     if v <= 1 {
         return 1;
@@ -287,6 +326,10 @@ pub struct MediaPlugin {
     file_picker: Option<FilePicker>,
     queue: VecDeque<PluginMessage>,
     texture_params_received: bool,
+    /// The plugin advertises a transparent canvas in its texture
+    /// params (Aurora's patched CEF plugin): only then may the viewer
+    /// honor a page's alpha. Older plugins keep the opaque canvas.
+    transparent_background: bool,
     depth: i32,
     format: u32,
     coords_opengl: bool,
@@ -423,6 +466,7 @@ impl MediaPlugin {
             file_picker: None,
             queue: VecDeque::new(),
             texture_params_received: false,
+            transparent_background: false,
             depth: 0,
             format: 0,
             coords_opengl: false,
@@ -751,6 +795,20 @@ impl MediaPlugin {
         self.format == 0x80E1
     }
 
+    /// The plugin advertises a transparent canvas (`transparent_background`
+    /// in its texture params) and is the CEF browser: only then may the
+    /// viewer honor a page's alpha. A video plugin's fourth byte is not
+    /// a page alpha, and an older CEF plugin paints an opaque canvas.
+    pub fn transparent_capable(&self) -> bool {
+        self.plugin_name == "media_plugin_cef" && self.transparent_background
+    }
+
+    /// Fully transparent page pixel at browser coordinates (x, y from
+    /// the top). False without a frame or the capability above.
+    pub fn is_transparent_at(&self, x: i32, y: i32) -> bool {
+        self.transparent_capable() && self.frame().is_some_and(|f| frame_transparent(&f, x, y))
+    }
+
     // ---------------------------------------------------------------- input
 
     /// Mouse event; `x`, `y` in media pixels, y from the top.
@@ -967,6 +1025,7 @@ impl MediaPlugin {
                 self.default_width = m.s32("default_width");
                 self.default_height = m.s32("default_height");
                 self.allow_downsample = m.boolean("allow_downsample");
+                self.transparent_background = m.boolean("transparent_background");
                 self.padding = m.s32("padding");
                 self.set_size_internal();
                 self.texture_params_received = true;
@@ -1347,5 +1406,54 @@ mod tests {
                 .get("event_chars")
                 .is_undef()
         );
+    }
+
+    #[test]
+    fn a_fully_transparent_page_pixel_passes_and_a_partly_one_does_not() {
+        // 4x3 media in a 5x4 texture (padding right and bottom), BGRA
+        // rows; alpha set per pixel through (buffer row, x).
+        fn frame<'a>(data: &'a [u8], bottom_up: bool) -> Frame<'a> {
+            Frame {
+                media_width: 4,
+                media_height: 3,
+                texture_width: 5,
+                texture_height: 4,
+                bottom_up,
+                data,
+            }
+        }
+        let set_alpha = |data: &mut [u8], row: usize, x: usize, a: u8| data[(row * 5 + x) * 4 + 3] = a;
+        // top-down rows: transparent everywhere except (1, 0) opaque and (2, 0) half
+        let mut data = vec![0u8; 5 * 4 * 4];
+        set_alpha(&mut data, 0, 1, 255);
+        set_alpha(&mut data, 0, 2, 128);
+        let f = frame(&data, false);
+        assert!(frame_transparent(&f, 0, 0));
+        assert!(!frame_transparent(&f, 1, 0));
+        assert!(!frame_transparent(&f, 2, 0), "only a fully transparent pixel passes");
+        assert!(frame_transparent(&f, 3, 2));
+        // outside the media (texture padding, negative, past the edges)
+        assert!(!frame_transparent(&f, 4, 0));
+        assert!(!frame_transparent(&f, 0, 3));
+        assert!(!frame_transparent(&f, -1, 0));
+        assert!(!frame_transparent(&f, 0, -1));
+        // bottom-up rows (OpenGL coordinates): browser row 0 is the last
+        // media row of the buffer
+        let mut up = vec![0u8; 5 * 4 * 4];
+        set_alpha(&mut up, 2, 0, 255);
+        let f = frame(&up, true);
+        assert!(!frame_transparent(&f, 0, 0));
+        assert!(frame_transparent(&f, 0, 2), "the browser's bottom row is buffer row 0");
+    }
+
+    #[test]
+    fn premultiplied_channels_convert_back_to_straight_alpha() {
+        // the packaged plugin's bytes for known CSS colors
+        assert_eq!(unpremultiply(128, 128), 255, "rgba(255,0,0,0.5) red");
+        assert_eq!(unpremultiply(64, 64), 255, "rgba(0,255,0,0.25) green");
+        assert_eq!(unpremultiply(100, 200), 128, "half of 200, rounded");
+        assert_eq!(unpremultiply(200, 255), 200, "opaque passes through");
+        assert_eq!(unpremultiply(0, 0), 0, "transparent has no color");
+        assert_eq!(unpremultiply(255, 128), 255, "clamped, never wraps");
     }
 }

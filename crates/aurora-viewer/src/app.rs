@@ -2075,6 +2075,11 @@ fn test_variables_at_start(settings: &mut Settings) {
         settings.defaults_follow_reported_layout = true;
     }
     apply_test_overrides(settings);
+    // AURORA_DEMO_MEDIA=transparent: the transparent web pages setting for
+    // this run, without changing the user's file
+    if std::env::var_os("AURORA_DEMO").is_some() && std::env::var("AURORA_DEMO_MEDIA").is_ok_and(|v| v == "transparent") {
+        settings.media.transparent_background = true;
+    }
     // AURORA_DEMO_OMNIFILTER: on, on the demo's rules, for this run
     if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
         && let Some(omnifilter) = crate::demo::omnifilter::settings()
@@ -6931,6 +6936,48 @@ impl App {
         Some((self.world.objects.index_of_uuid(&id)?, point))
     }
 
+    /// Media-pixel filter for the HUD and world left picks: an intersection
+    /// counts only when the displayed media pixel there is not fully
+    /// transparent (a face without media always counts). A clear pixel lets
+    /// the next surface behind it take the click.
+    fn media_pick_accepts(&self) -> impl Fn(usize, u8, glam::Vec2) -> bool + '_ {
+        let media = &self.media;
+        let world = &self.world;
+        move |idx, face, st| {
+            let Some(o) = world.objects.get(idx) else {
+                return true;
+            };
+            !media.pixel_transparent(o.full_id, face, st)
+        }
+    }
+
+    /// Whether a drawn face's displayed media pixel is not fully transparent.
+    /// A face without media or without a mapped object counts.
+    fn drawn_media_accepts(&self, drawn: &aurora_render::DrawnFace) -> bool {
+        let Some((idx, Some(face))) = self.scene.record_object(drawn.record) else {
+            return true;
+        };
+        let Some(o) = self.world.objects.get(idx) else {
+            return true;
+        };
+        let tf = o.te.as_ref().map(|te| *te.face(face)).unwrap_or_default();
+        let st = crate::media::pick::te_transform(drawn.st, [tf.scale_s, tf.scale_t], [tf.offset_s, tf.offset_t], tf.rotation);
+        !self.media.pixel_transparent(o.full_id, face as u8, st)
+    }
+
+    /// Touch surface of a held HUD face under `ray`, with the press's media
+    /// pixel filter: a held touch stays on the face the press selected behind
+    /// a fully transparent page pixel instead of recasting to the front media
+    /// face.
+    fn held_touch_surface(&self, idx: usize, ray: (Vec3, Vec3)) -> Option<aurora_net::TouchSurface> {
+        if self.scene.gpu.get(idx).is_some_and(|g| g.hud) {
+            let accepts = self.media_pick_accepts();
+            self.scene.hud_touch_surface_filtered(&self.world, idx, ray, &accepts)
+        } else {
+            self.scene.left_touch_surface(&self.world, idx, ray)
+        }
+    }
+
     /// Left press on the world, past the build tools (LLToolPie).
     fn on_left_press(&mut self) {
         self.click(click_pick::Click::World);
@@ -6961,7 +7008,11 @@ impl App {
             return;
         }
         let (x, y) = self.cursor_pos;
-        if let Some((idx, point, hud_ray)) = self.scene.hud_click_pick(&self.world, (x, y))
+        let hud_picked = {
+            let accepts = self.media_pick_accepts();
+            self.scene.hud_click_touch_pick_filtered(&self.world, (x, y), &accepts)
+        };
+        if let Some((idx, point, hud_ray, hud_surface)) = hud_picked
             && !(self.alt && self.world.hud_move_locked(idx))
         {
             self.media.build_mode = self.build.open;
@@ -6989,7 +7040,7 @@ impl App {
                     return;
                 }
                 if let Some(target) = crate::interaction::target(&self.world, idx, &self.interactions.props) {
-                    self.activate_object_action(target, idx, point, Some(hud_ray));
+                    self.activate_object_action_at(target, idx, point, Some(hud_ray), None, Some(hud_surface));
                 }
             }
             return;
@@ -7020,18 +7071,37 @@ impl App {
             self.scene
                 .touch_depth(&self.world, &picked.drawn, ray, depth, self.settings.draw_distance)
         };
-        let hit = if alt {
-            picked.visible_point()
-        } else if picked.through_ignored && !self.build.open {
-            ray.and_then(|r| self.scene.drawn_action_point(&self.world, r, depth, self.settings.draw_distance))
-        } else {
-            self.scene
-                .action_point(&self.world, ray, depth, self.build.open, self.settings.draw_distance)
+        let hit = {
+            let accepts = self.media_pick_accepts();
+            if alt {
+                picked.visible_point()
+            } else if picked.through_ignored && !self.build.open {
+                ray.and_then(|r| {
+                    self.scene
+                        .drawn_action_point_filtered(&self.world, r, depth, self.settings.draw_distance, Some(&accepts))
+                })
+            } else {
+                self.scene.action_point_filtered(
+                    &self.world,
+                    ray,
+                    depth,
+                    self.build.open,
+                    self.settings.draw_distance,
+                    Some(&accepts),
+                )
+            }
         };
         // a rigged mesh, a worn mesh or a worn prim with an action shown
-        // there: what the GPU drew at the click (scene/drawn.rs)
+        // there: what the GPU drew at the click (scene/drawn.rs), without a
+        // face whose displayed media pixel is fully transparent
+        let mut filtered = picked.clone();
+        if !alt {
+            filtered.drawn.blend = filtered.drawn.blend.filter(|f| self.drawn_media_accepts(f));
+            filtered.drawn.opaque = filtered.drawn.opaque.filter(|f| self.drawn_media_accepts(f));
+        }
+        let drawn = if alt { &picked.drawn } else { &filtered.drawn };
         let shown = (!alt)
-            .then(|| self.designate(crate::scene::drawn::Gesture::Touch, &picked, hit, None))
+            .then(|| self.designate(crate::scene::drawn::Gesture::Touch, &filtered, hit, None))
             .flatten();
         let hit = shown.map_or(hit, |d| Some(d.hit.point));
         // Only our displayed body takes the press, not empty space inside
@@ -7042,7 +7112,7 @@ impl App {
                 // The depth is older than the posed surface. Only a surface
                 // actually found by the CPU can occlude that newer answer.
                 let found = hit.filter(|p| Some(*p) != picked.depth);
-                return self.scene.own_avatar_surface(&self.world, &picked.drawn, (o, d), found);
+                return self.scene.own_avatar_surface(&self.world, drawn, (o, d), found);
             }
             let (t0, t1, axis) = self.own_avatar_ray(o, d)?;
             match hit.map(|p| (p - o).dot(d)) {
@@ -7124,7 +7194,7 @@ impl App {
             if target.action == crate::interaction::Action::Disabled {
                 self.arm_world_mouse_walk();
             }
-            self.activate_object_action_at(target, d.idx, d.hit.point, ray, surface);
+            self.activate_object_action_at(target, d.idx, d.hit.point, ray, surface, None);
             return;
         }
         // a prim we wear takes the click before our avatar does
@@ -7137,7 +7207,11 @@ impl App {
             && !self.camera.mouselook()
             && let Some(point) = hit
             && let Some(pick_ray) = ray
-            && let Some(idx) = self.scene.left_interaction_at_ray(&self.world, point, pick_ray, true)
+            && let Some(idx) = {
+                let accepts = self.media_pick_accepts();
+                self.scene
+                    .left_interaction_at_ray_filtered(&self.world, point, pick_ray, true, Some(&accepts))
+            }
             && (!on_avatar || self.own_attachment(idx))
             && let Some(target) = crate::interaction::target(&self.world, idx, &self.interactions.props)
         {
@@ -14406,7 +14480,7 @@ impl App {
                     let depth = point.map(|p| (p - ray.0).dot(ray.1));
                     let (ray, depth, hud) = self
                         .scene
-                        .hud_click_pick(&self.world, self.cursor_pos)
+                        .hud_click_pick_filtered(&self.world, self.cursor_pos, &self.media_pick_accepts())
                         .map_or((ray, depth, false), |(_, p, r)| (r, Some((p - r.0).dot(r.1)), true));
                     if let Some(c) = self.media.on_hover(&self.world, &self.scene, ray, depth, mods, hud) {
                         self.media_cursor = Some(match c.as_str() {
@@ -29012,7 +29086,8 @@ impl ApplicationHandler for App {
                 }
             }
             // AURORA_DEMO_MEDIA=<url> (1: a test page, links: the
-            // secondlife:// link reproduction page): a screen with media on
+            // secondlife:// link reproduction page, transparent: a page
+            // with a transparent background): a screen with media on
             // a prim east of the start position, playing at once
             if let Some(v) = std::env::var_os("AURORA_DEMO_MEDIA") {
                 let v = v.to_string_lossy().into_owned();
@@ -29022,6 +29097,7 @@ impl ApplicationHandler for App {
                 let url = match v.as_str() {
                     "1" | "" | "mini" => crate::demo::demo_media_page().to_string(),
                     "links" => crate::demo::demo_media_links_page(),
+                    "transparent" => crate::demo::demo_media_transparent_page(),
                     _ => v,
                 };
                 let (ev, object, face) = crate::demo::media_screen();
@@ -29215,7 +29291,12 @@ impl ApplicationHandler for App {
                     }
                 }
                 if matches!(mode.as_str(), "media" | "media-scale") {
-                    let item = self.demo_hud_media(crate::demo::demo_media_page());
+                    let url = if std::env::var("AURORA_DEMO_MEDIA").is_ok_and(|v| v == "transparent") {
+                        crate::demo::demo_media_transparent_page()
+                    } else {
+                        crate::demo::demo_media_page().to_string()
+                    };
+                    let item = self.demo_hud_media(&url);
                     self.demo_worn_item(item, self.world.agent_id);
                 }
             }
@@ -30116,7 +30197,7 @@ impl ApplicationHandler for App {
                     Some(ray) => {
                         let (ray, depth, hud) = self
                             .scene
-                            .hud_click_pick(&self.world, self.cursor_pos)
+                            .hud_click_pick_filtered(&self.world, self.cursor_pos, &self.media_pick_accepts())
                             .map_or((ray, None, false), |(_, p, r)| (r, Some((p - r.0).dot(r.1)), true));
                         self.media.on_scroll(&self.world, &self.scene, ray, depth, steps, mods, hud)
                     }

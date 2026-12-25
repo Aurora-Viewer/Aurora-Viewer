@@ -8790,6 +8790,16 @@ pub fn demo_media_links_page() -> String {
     format!("data:text/html;base64,{}", base64::engine::general_purpose::STANDARD.encode(html))
 }
 
+/// `AURORA_DEMO_MEDIA=transparent`: a page with a transparent background
+/// (opaque red div, half-transparent blue div, fully clear div and bare
+/// text): what the page does not paint shows the world behind the prim,
+/// and a click on a fully transparent pixel passes through to it.
+pub fn demo_media_transparent_page() -> String {
+    use base64::Engine as _;
+    let html = include_str!("demo_media_transparent.html");
+    format!("data:text/html;base64,{}", base64::engine::general_purpose::STANDARD.encode(html))
+}
+
 /// AURORA_DEMO_MEDIA: a 4 × 2.25 m screen ahead-left of the start position whose
 /// west face (towards the avatar) carries media. Returns the update, the
 /// object id and the face index.

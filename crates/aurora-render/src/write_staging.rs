@@ -405,6 +405,10 @@ pub struct Staged {
     /// met (writes that named none left out): their textures are to be
     /// sent again.
     pub lost: Vec<u32>,
+    /// The texture table's slots of the writes that were made, each once,
+    /// in the order met (writes that named none left out): the owners may
+    /// rely on the staged texels once the frame is answered.
+    pub written: Vec<u32>,
 }
 
 /// The staging buffers of the render thread.
@@ -660,6 +664,7 @@ impl WriteStaging {
             textures: Vec::new(),
             staged_slots: HashSet::new(),
             lost_slots: HashSet::new(),
+            written_slots: HashSet::new(),
             own: Vec::new(),
             refused: None,
             staged: Staged::default(),
@@ -758,6 +763,9 @@ pub struct StagedSink<'a, S> {
     staged_slots: HashSet<u32>,
     /// The slots in `staged.lost`, so a long refusal stays linear.
     lost_slots: HashSet<u32>,
+    /// The slots in `staged.written`, so a slot written twice in a frame is
+    /// reported once.
+    written_slots: HashSet<u32>,
     /// The staging buffers of their own of the texture copies, mapped until
     /// the copies are submitted.
     own: Vec<wgpu::Buffer>,
@@ -874,10 +882,21 @@ impl<S: WriteSink<wgpu::Buffer, wgpu::Texture, wgpu::CommandEncoder>> StagedSink
     /// for it earlier in the frame not made either (the mip levels before
     /// a refused one: the texture would show the new texels at some levels
     /// and the old at the others until it is sent again).
+    /// Notes that `slot`'s write was staged (or made directly): reported
+    /// once per frame in `staged.written`.
+    fn note_written(&mut self, slot: u32) {
+        if slot != NO_SLOT && self.written_slots.insert(slot) {
+            self.staged.written.push(slot);
+        }
+    }
+
     fn lose(&mut self, slot: u32) {
         self.staged.refused += 1;
         if slot != NO_SLOT && self.lost_slots.insert(slot) {
             self.staged.lost.push(slot);
+            if self.written_slots.remove(&slot) {
+                self.staged.written.retain(|&s| s != slot);
+            }
             if !self.staged_slots.remove(&slot) {
                 return;
             }
@@ -1010,6 +1029,7 @@ impl<S: WriteSink<wgpu::Buffer, wgpu::Texture, wgpu::CommandEncoder>> WriteSink<
     fn write_slot_texture(&mut self, texture: &wgpu::Texture, dst: TexelDst, data: &[u8], slot: u32) {
         if !self.on {
             self.inner.write_slot_texture(texture, dst, data, slot);
+            self.note_written(slot);
             return;
         }
         if dst.width == 0 || dst.height == 0 || data.len() < dst.bytes() {
@@ -1040,10 +1060,12 @@ impl<S: WriteSink<wgpu::Buffer, wgpu::Texture, wgpu::CommandEncoder>> WriteSink<
             // (the next write starts 4-aligned: `len` is whole texels)
             open.cursor += len;
             self.staged.textures += 1;
+            self.note_written(slot);
             return;
         }
         if self.stage_own(texture, dst, data, slot) {
             self.staged.own += 1;
+            self.note_written(slot);
         } else {
             self.lose(slot);
         }

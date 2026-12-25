@@ -585,6 +585,9 @@ pub struct Renderer {
     /// Slots whose texture writes the render thread could not make, until
     /// the caller takes them (`take_lost_textures`).
     lost_textures: Vec<u32>,
+    /// Slots whose texture writes an answered frame carried, until the
+    /// caller takes them (`take_written_textures`).
+    written_textures: Vec<u32>,
     /// The second camera's view to draw after the next frame
     /// (second_view.rs); asked again every frame the window is open.
     pub second_view: Option<crate::second_view::SecondViewJob>,
@@ -1225,6 +1228,7 @@ impl Renderer {
             thumbnails: Vec::new(),
             shore_maps: Vec::new(),
             lost_textures: Vec::new(),
+            written_textures: Vec::new(),
             second_view: None,
             present_gate: None,
             lost,
@@ -1897,6 +1901,14 @@ impl Renderer {
         std::mem::take(&mut self.lost_textures)
     }
 
+    /// The texture slots whose writes the answered frames carried, each
+    /// once until taken: the texels they staged are displayed. With
+    /// `take_lost_textures` it tells an owner whether its queued texture
+    /// write survived.
+    pub fn take_written_textures(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.written_textures)
+    }
+
     /// A lost slot of the renderer's own (`take_lost_textures`): white, the
     /// flat normal, the placeholders, the terrain ramp. They are written at
     /// start-up, before anything else is on the GPU, and sent again here.
@@ -1975,6 +1987,7 @@ impl Renderer {
             log::debug!("{back} textures whose texels were not written show the loading placeholder until sent again");
         }
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
+        crate::write_staging::merge_slots(&mut self.written_textures, r.written_textures.drain(..));
         self.last_stats = r.stats;
         self.rt_made = r.rt;
         self.fresh = true;
