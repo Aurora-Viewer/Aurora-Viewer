@@ -2172,6 +2172,42 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_confirmed_unchanged_keeps_the_memory_of_the_mode_chosen() {
+        use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
+        // tried in the picker before it closes; none: dropped on the face
+        for tried in [&[HOLES][..], &[OPAQUE, HOLES], &[]] {
+            fixture(|world, tool, env, prims| {
+                store_modes(world, env, prims, &[BLEND, BLEND]);
+                for &idx in prims {
+                    set_texture(world, idx, 0, HOLES);
+                }
+                let sel = super::super::texture::selected(tool, world);
+                tool.set_alpha_mode(env, world, &sel, NONE);
+                if tried.is_empty() {
+                    for &idx in prims {
+                        tool.apply_inventory_surface_with(world, env, idx, &[0], HOLES, false, false, true);
+                    }
+                } else {
+                    open(tool, world, env, PickTarget::Diffuse);
+                    for &id in tried {
+                        tool.preview_texture(world, env, id);
+                    }
+                    tool.dismiss_texture_picker();
+                }
+                update(tool, world, env);
+                // the texture store drops the picture
+                env.scene.textures.unregister_local(&HOLES);
+                assert_eq!(env.scene.textures.picture_alpha(&HOLES), None);
+                open(tool, world, env, PickTarget::Diffuse);
+                tool.preview_texture(world, env, LEAVES);
+                tool.dismiss_texture_picker();
+                update(tool, world, env);
+                assert_eq!(modes(tool, world, env, prims), [Some(NONE); 2], "{tried:?}");
+            });
+        }
+    }
+
+    #[test]
     fn a_none_chosen_for_several_faces_stays_only_where_the_picture_had_alpha() {
         use crate::scene::legacy_mat::alpha_mode::{BLEND, NONE};
         fixture(|world, tool, env, prims| {

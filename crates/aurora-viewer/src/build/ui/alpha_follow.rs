@@ -102,9 +102,9 @@ impl BuildTool {
     }
 
     /// The face's choice of picture is kept: `from` (`mode_picture`) became
-    /// `to`.
+    /// `to`. The same picture again, with none waited for, changes nothing:
+    /// the memory of the mode chosen on it stays too.
     pub(super) fn picture_given(&mut self, object: Uuid, face: u8, from: Uuid, had_alpha: Option<bool>, to: Uuid) {
-        self.ui.modes_chosen.remove(&(object, face));
         let since = Instant::now();
         match self.ui.new_pictures.entry((object, face)) {
             // (the stored mode is still the one of the picture before both)
@@ -112,8 +112,9 @@ impl BuildTool {
             Entry::Vacant(new) if from != to => {
                 new.insert(NewPicture { to, had_alpha, since });
             }
-            Entry::Vacant(_) => {}
+            Entry::Vacant(_) => return,
         }
+        self.ui.modes_chosen.remove(&(object, face));
     }
 
     /// `picture_given` for faces changed in one go; `sel` as before it.
