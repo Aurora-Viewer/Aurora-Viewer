@@ -73,6 +73,9 @@ const MAX_DECODED_CLIPS: usize = 60;
 /// minutes of sound). A sound dropped is decoded again from the disk cache
 /// when it is wanted again; one playing or waiting to play is never dropped.
 const DECODED_BUDGET: usize = 128 << 20;
+/// How often those limits are looked at while no sound arrives: what a
+/// sound that ends lets go counts too.
+const TRIM_EVERY: Duration = Duration::from_secs(5);
 
 /// Collision sounds (LLMaterialTable::isCollisionSound: SL and OpenSim
 /// material pairs, llmessage/sound_ids.cpp): EnableCollisionSounds.
@@ -436,6 +439,8 @@ pub struct SoundManager {
     /// World voices whose stop the mixer's full command queue dropped:
     /// resent by `update` until the stop lands.
     stops_retry: Vec<u64>,
+    /// When the decoded sounds were last held against their limits.
+    trimmed: Option<Instant>,
 }
 
 /// The disk cache file of sound `id` in the store `cache_dir`.
@@ -486,6 +491,7 @@ impl SoundManager {
             doppler: Default::default(),
             heard: Default::default(),
             stops_retry: Vec::new(),
+            trimmed: None,
         }
     }
 
@@ -748,10 +754,11 @@ impl SoundManager {
                 }
             }
         }
-        if decoded {
+        let now = Instant::now();
+        if decoded || self.trimmed.is_none_or(|t| now.duration_since(t) >= TRIM_EVERY) {
+            self.trimmed = Some(now);
             self.drop_unused_clips(MAX_DECODED_CLIPS, DECODED_BUDGET);
         }
-        let now = Instant::now();
         for (id, c) in self.clips.iter_mut() {
             if c.retry_at.is_some_and(|t| now < t) {
                 continue;
@@ -820,7 +827,9 @@ impl SoundManager {
         let wanted: HashSet<Uuid> = self
             .sources
             .values()
-            .flat_map(|s| [Some(s.sound), s.queued])
+            // (an object keeps its last sound's entry once it is over, for
+            // as long as it is there: that sound is idle)
+            .flat_map(|s| [(s.playing.is_some() || s.pending.is_some()).then_some(s.sound), s.queued])
             .flatten()
             .chain(self.triggered.iter().map(|t| t.sound))
             .chain(self.previews.keys().copied())
@@ -1773,6 +1782,14 @@ mod tests {
         }
         assert!(!in_memory(&sounds, 6) && !in_memory(&sounds, 7));
         assert!(sounds.asset_settled(&Uuid::from_u128(6)), "a dropped sound stays known as good");
+
+        // the object's sound is over: idle like any other, though the
+        // object is still there, and read again when it plays it again
+        sounds.sources.get_mut(&Uuid::from_u128(100)).expect("source").pending = None;
+        sounds.drop_unused_clips(4, usize::MAX);
+        assert!(!in_memory(&sounds, 1) && in_memory(&sounds, 2));
+        sounds.set_attached(None, Uuid::from_u128(100), Uuid::from_u128(1), 1.0, 0);
+        assert_eq!(sounds.clips[&Uuid::from_u128(1)].state, 0);
 
         // wanted again: read from the cache again
         sounds.want(Uuid::from_u128(6));
