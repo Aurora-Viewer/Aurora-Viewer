@@ -370,3 +370,24 @@ fn a_surface_alone_is_lit_whole_by_a_softbox_gpu() {
         }
     });
 }
+
+/// The edge of a shadow on a slanted floor is as light as on a flat one: each
+/// sample is compared with the floor's own plane where it falls, or the floor
+/// uphill of the point would count as its caster. A surface alone does not
+/// show it: none of its texels brings a shadow to the point, so no sample is
+/// compared.
+#[test]
+fn a_softbox_shadow_keeps_its_edge_on_a_slanted_floor_gpu() {
+    on_gpu(|gpu| {
+        for degrees in [30.0, 60.0, 75.0_f32] {
+            let tilt = Quat::from_rotation_x(degrees.to_radians());
+            let (a, b, n) = (tilt * Vec3::X, tilt * Vec3::Y, tilt * Vec3::Z);
+            let mut casters = quad(-2.0 * a - 1.5 * b, 4.0 * a, 3.0 * b).to_vec();
+            // 1.6 m up over the half where x < 0: above the floor's high end
+            casters.extend(quad(Vec3::new(-10.0, -10.0, 1.6), Vec3::X * 10.0, Vec3::Y * 20.0));
+            let points: Vec<(Vec3, f32)> = (0..TURNS).map(|i| (Vec3::ZERO, i as f32 / TURNS as f32)).collect();
+            let lit = gpu.light(&casters, n, &points).iter().sum::<f32>() / TURNS as f32;
+            assert!((lit - 0.5).abs() < 0.05, "tilted by {degrees} degrees: {lit}, not 0.5");
+        }
+    });
+}
