@@ -21,7 +21,8 @@
 //! `blocked-empty`: nobody blocked, the server's "emptymutelist" answer;
 //! with AURORA_BLOCK_NOTES=1 their notes and dates, and `blocked-why` the
 //! "Why?" dialog of a block just made, `blocked-legacy` the same tab in the
-//! Legacy layout).
+//! Legacy layout). `friends-legacy` and `sets-legacy`: the Friends and Contact
+//! sets tabs in Firestorm's look.
 
 use super::{DEMO_LOUP, HANDLE, IDLE_ANIM, floor_at, prim, shape, te};
 use crate::world::radar::{ANIM_AGENT_SIT_GROUND, ANIM_AGENT_TYPE};
@@ -60,7 +61,7 @@ pub fn mode() -> Option<Mode> {
             "crowd-hover" => Some(Mode::CrowdHover),
             "sheet" | "fiche" => Some(Mode::Sheet),
             "legacy" => Some(Mode::Legacy),
-            "friends" | "amis" | "friends-symbols" => Some(Mode::Friends),
+            "friends" | "amis" | "friends-symbols" | "friends-legacy" => Some(Mode::Friends),
             "groups" | "groupes" | "groups-hover" | "groups-hover-active" => Some(Mode::Groups),
             "sets" | "sets-import" | "cercles" | "visuals" | "visuals-stack" | "visuals-legacy" => Some(Mode::Sets),
             "recent" | "récent" | "recent-save" | "recent-restore" => Some(Mode::Recent),
@@ -160,6 +161,9 @@ pub fn tab() -> u8 {
 pub fn window_size() -> Option<(f32, f32)> {
     if let Some(width) = width_override() {
         return Some((width, 600.0));
+    }
+    if legacy_tab() {
+        return Some(crate::ui::people::DEFAULT_SIZE.into());
     }
     match mode()? {
         Mode::Sheet | Mode::Friends => Some((860.0, 600.0)),
@@ -266,8 +270,9 @@ pub fn seed(world: &mut crate::world::World) {
         sets.add_to_set(&members, name, is_friend);
     }
     // the contact sets tab: the wolf's display name is his nickname; each
-    // set its badge and look, so that their tiles show the four cases
-    if mode() == Some(Mode::Sets) {
+    // set its badge and look, so that their tiles show the four cases (the
+    // Legacy look's friends list too: its names take the sets' colours)
+    if mode() == Some(Mode::Sets) || legacy_tab() {
         use crate::world::contact_sets::{MarkerScope, Visuals};
         sets.set_pseudonym(&[DEMO_LOUP], aurora_i18n::tr!("demo-orion-the-great"), is_friend);
         if !visuals() {
@@ -435,10 +440,20 @@ fn every_badge(state: &mut State) {
     state.note = true;
 }
 
-/// `legacy`: Firestorm's table for this run, whatever the preference says.
+/// `friends-legacy` and `sets-legacy`: these tabs in Firestorm's look.
+fn legacy_tab() -> bool {
+    static TAB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TAB.get_or_init(|| {
+        std::env::var("AURORA_DEMO_PEOPLE")
+            .is_ok_and(|v| matches!(v.split(':').next().map(str::trim), Some("friends-legacy" | "sets-legacy")))
+    })
+}
+
+/// `legacy`, `friends-legacy`, `sets-legacy`: Firestorm's look for this run,
+/// whatever the preference says.
 pub fn legacy() -> bool {
     // AURORA_DEMO_RADAR_MARKS=legacy shows its marks in the same table
-    mode() == Some(Mode::Legacy) || blocked_legacy() || crate::ui::avatar_marks::demo_legacy()
+    legacy_tab() || mode() == Some(Mode::Legacy) || blocked_legacy() || crate::ui::avatar_marks::demo_legacy()
 }
 
 /// `blocked-legacy`: the Blocked tab of the Legacy layout, with its notes.
