@@ -194,6 +194,20 @@ impl Thumbnails {
         }
     }
 
+    /// `count` conversations open beside the chat bar, for a test.
+    #[cfg(test)]
+    pub(crate) fn open_for_test(&mut self, count: u128, scroll: bool) {
+        self.place = ChatThumbnails::ChatBar;
+        self.plus_n = !scroll;
+        self.items = (1..=count).map(|id| (Uuid::from_u128(id), 0)).collect();
+    }
+
+    /// Where the last bar kept the strip, for a test.
+    #[cfg(test)]
+    pub(crate) fn reserved_for_test(&self) -> Option<Rect> {
+        self.slot.map(|slot| slot.rect)
+    }
+
     /// Would the strip in `room` be a lone "+N" (one square for several
     /// conversations, no arrows)? The rooms beside a chat block skip such a
     /// room while another shows faces (`sizing::room_beside_chat`, #3552).
@@ -684,9 +698,10 @@ fn row(
     let mut moving = false;
     // The whole strip takes the pointer, the room between two squares too, or
     // the block spacing under it would show its tip and take a drag there
-    // (#3552). Before the squares, which stand over it.
+    // (#3552). Before the squares, which stand over it. Drags alone: a click
+    // beside a square still goes to that square.
     if slot.clip.is_none() {
-        ui.interact(slot.rect, egui::Id::unique("conversation_thumbnails_strip"), slot.sense());
+        ui.interact(slot.rect, egui::Id::unique("conversation_thumbnails_strip"), Sense::DRAG);
     }
     if arrows {
         let (mut start, count) = window(items.len(), scrolled, st.thumbnails.scroll);
@@ -1228,6 +1243,7 @@ mod tests {
         slot: Slot,
         time: f64,
         events: Vec<egui::Event>,
+        spacing_under: bool,
     ) -> (bool, bool) {
         let p = crate::theme::Theme::default().palette();
         let mut under = (false, false);
@@ -1239,8 +1255,10 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let spacing = ui.interact(slot.rect.expand(12.0), egui::Id::unique("spacing"), Sense::click_and_drag());
-                under = (spacing.hovered(), spacing.dragged());
+                if spacing_under {
+                    let spacing = ui.interact(slot.rect.expand(12.0), egui::Id::unique("spacing"), Sense::click_and_drag());
+                    under = (spacing.hovered(), spacing.dragged());
+                }
                 st.thumbnails.slot = Some(Slot {
                     layer: Some(ui.layer_id()),
                     ..slot
@@ -1306,7 +1324,7 @@ mod tests {
                 let mut time = 0.0;
                 let mut frame = |events| {
                     time += 0.1;
-                    over_a_spacing(&ctx, &mut world, &mut st, &mut panels, slot, time, events)
+                    over_a_spacing(&ctx, &mut world, &mut st, &mut panels, slot, time, events, true)
                 };
                 frame(vec![]);
                 frame(vec![egui::Event::PointerMoved(at)]);
@@ -1326,10 +1344,27 @@ mod tests {
                 let between = Pos2::new(slot.square(0).right() + 2.0, slot.rect.center().y);
                 let (ctx, mut world, mut st, mut panels) = bench();
                 for (i, events) in [vec![], vec![egui::Event::PointerMoved(between)], vec![]].into_iter().enumerate() {
-                    let (hovered, _) = over_a_spacing(&ctx, &mut world, &mut st, &mut panels, slot, 0.1 * (i + 1) as f64, events);
+                    let (hovered, _) = over_a_spacing(&ctx, &mut world, &mut st, &mut panels, slot, 0.1 * (i + 1) as f64, events, true);
                     assert!(i < 2 || !hovered, "the spacing answers between two squares");
                 }
                 assert_eq!(ctx.data(|d| d.get_temp::<Rect>(strip_id())), Some(slot.rect));
+                // with nothing under the strip, a click just beside a square
+                // still opens its conversation
+                let beside = Pos2::new(slot.square(0).right() + 1.0, slot.rect.center().y);
+                let (ctx, mut world, mut st, mut panels) = bench();
+                for (i, events) in [
+                    vec![],
+                    vec![egui::Event::PointerMoved(beside)],
+                    vec![button(beside, left, true)],
+                    vec![button(beside, left, false)],
+                    vec![],
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    over_a_spacing(&ctx, &mut world, &mut st, &mut panels, slot, 0.1 * (i + 1) as f64, events, false);
+                }
+                assert!(panels.chat, "a click between two squares opens the nearer conversation");
             }
             // a square: its click, then its right click
             let at = slot.rect.center() + Vec2::new(-6.0, 0.0);
@@ -1345,7 +1380,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 {
-                    over_a_spacing(&ctx, &mut world, &mut st, &mut panels, slot, 0.1 * (i + 1) as f64, events);
+                    over_a_spacing(&ctx, &mut world, &mut st, &mut panels, slot, 0.1 * (i + 1) as f64, events, true);
                 }
                 assert_eq!(panels.chat, press == left, "a click opens the conversation");
                 assert_eq!(egui::Popup::is_any_open(&ctx), press == right, "a right click its menu");

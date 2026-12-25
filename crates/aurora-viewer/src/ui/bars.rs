@@ -4301,6 +4301,8 @@ fn toolbar_row_dyn(
                         .is_some_and(|strip| strip.intersects(rect));
                 let (painter, center) = if over {
                     let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("separator_glyph_over"));
+                    // (a layer that is no area: scaled with the bars)
+                    crate::ui::bar_scale::mark_local(ui.ctx(), layer);
                     let painter = ui.ctx().layer_painter(layer).with_clip_rect(ui.clip_rect());
                     (painter, egui::pos2(rect.right() - 6.0, rect.center().y))
                 } else {

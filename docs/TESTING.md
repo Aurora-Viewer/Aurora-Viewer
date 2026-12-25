@@ -11279,9 +11279,9 @@ Viewer's upload window.
   the thumbnails with arrows" for the run, the setting left alone (off by
   default). `off`: as before #3552, a "+N" slot lists the conversations
   that do not fit, the strip takes the room it needs and the dock or the
-  Legacy bar's buttons stand after it, the chat bar block too. `on`: left and right scroll arrows step
-  one thumbnail per click, per wheel notch over the strip, or while an
-  arrow is held, when
+  Legacy bar's buttons stand after it, the chat bar block too. `on`: left
+  and right scroll arrows step one thumbnail per click, per wheel notch
+  over the strip, or while an arrow is held, when
   both arrows and one square fit (unread behind an arrow shows above that
   arrow; else the "+N" slot), beside the chat bar and at the top right;
   and a screen-centred dock with no aligned block or stretch separator

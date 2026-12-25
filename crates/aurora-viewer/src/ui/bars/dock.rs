@@ -1788,6 +1788,34 @@ mod tests {
         }
     }
 
+    /// #3552, #4026: the option reaches the dock. Off, the thumbnails stand
+    /// before it and move it, the chat block too; on, it keeps its place.
+    #[test]
+    fn the_dock_keeps_its_place_for_the_thumbnails_only_with_the_option() {
+        let button = |command: &str| crate::ui::skin::ToolButton {
+            icon: String::new(),
+            command: command.into(),
+            tooltip: String::new(),
+        };
+        let dock = |count: u128, scroll: bool| {
+            let mut bench = Bench::new();
+            bench.buttons = Some(vec![button("bar_chat"), button("map"), button("bar_inventory")]);
+            bench.chat.thumbnails.open_for_test(count, scroll);
+            for _ in 0..3 {
+                bench.frame(vec![]);
+            }
+            let dock = bench.ctx.read_response(Id::unique("toolbar_background")).unwrap().rect;
+            (dock, bench.chat.thumbnails.reserved_for_test())
+        };
+        let (empty, _) = dock(0, false);
+        let (off, strip) = dock(30, false);
+        assert!(off.left() > empty.left(), "{off:?} {empty:?}");
+        assert!(strip.unwrap().right() <= off.left(), "{strip:?} {off:?}");
+        let (on, strip) = dock(30, true);
+        assert_eq!(on, empty);
+        assert!(strip.is_some_and(|strip| strip.width() > 0.0), "{strip:?}");
+    }
+
     /// The chat island's Conversations button wears the minimized bar's
     /// mark while it flashes. Its right click opens the window, or leaves
     /// nearby chat out of the flash (the app keeps the choice).
