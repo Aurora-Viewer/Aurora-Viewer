@@ -169,6 +169,8 @@ pub mod light_tiles;
 pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
+#[cfg(test)]
+mod metal_shader_tests;
 mod metalfx;
 mod metalfx_fg;
 mod motion_blur;
