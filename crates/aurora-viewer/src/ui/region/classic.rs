@@ -171,8 +171,9 @@ fn panel(
     match s.classic_tab {
         // LLPanelRegionGeneralInfo: the region's facts over its rules (on
         // the tab the three viewers have them, panel_region_general.xml, in
-        // the order of the overview's card), the telehub; its teleports
-        // home and message are with the other interventions on Debug
+        // the order of the overview's card; its type is in the header), the
+        // telehub; its teleports home and message are with the other
+        // interventions on Debug
         Tab::Region => {
             facts(ui, |ui| overview::region_facts(ui, p, v, world, true));
             manage::rules(ui, p, s, v, world);
@@ -280,6 +281,8 @@ mod tests {
         world.estate.open(v.handle);
         // nothing answered yet: the position alone is known
         let t = texts(Tab::Region, &v, &mut world);
+        // the header has the type: no line repeats it
+        assert_eq!(after(&t, aurora_i18n::tr!("region-type")), None);
         assert_eq!(after(&t, aurora_i18n::tr!("region-grid-position")), Some("(1012, 998)"));
         assert_eq!(after(&t, aurora_i18n::tr!("region-server")), Some("—"));
         assert_eq!(

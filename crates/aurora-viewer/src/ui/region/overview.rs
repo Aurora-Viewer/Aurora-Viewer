@@ -893,6 +893,14 @@ fn health_card(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, v: &View, world
     });
     ui.add_space(6.0);
     card_title(ui, p, "info-circle-filled", aurora_i18n::tr!("ui-land-overview-info"), None);
+    kv(ui, p, aurora_i18n::tr!("region-type"), |ui| {
+        let product = if v.product.is_empty() {
+            aurora_i18n::tr!("region-type-unknown").to_owned()
+        } else {
+            crate::ui::land::product_name(&v.product)
+        };
+        value(ui, p, product);
+    });
     region_facts(ui, p, v, world, false);
     kv(ui, p, aurora_i18n::tr!("ui-land-mod-experiences"), |ui| {
         let text = match &world.estate.experiences {
@@ -908,21 +916,13 @@ fn health_card(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, v: &View, world
     });
 }
 
-/// What the region is (LLPanelRegionGeneralInfo's facts): its type, its
-/// estate ID, its grid position and its server version. The overview's
-/// information card and the classic window's Region tab show the same lines.
+/// Facts of LLPanelRegionGeneralInfo: the region's estate ID, its grid
+/// position and its server version, for the overview's information card and
+/// the classic window's Region tab (its type is in the classic header).
 /// `plain_id` writes the ID as the reference viewers do, without the
 /// thousands' separators of the card.
 pub(super) fn region_facts(ui: &mut egui::Ui, p: &Palette, v: &View, world: &World, plain_id: bool) {
     let details = world.estate.region.as_ref();
-    kv(ui, p, aurora_i18n::tr!("region-type"), |ui| {
-        let product = if v.product.is_empty() {
-            aurora_i18n::tr!("region-type-unknown").to_owned()
-        } else {
-            crate::ui::land::product_name(&v.product)
-        };
-        value(ui, p, product);
-    });
     kv(ui, p, aurora_i18n::tr!("region-estate-id"), |ui| {
         value(
             ui,
