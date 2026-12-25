@@ -19,17 +19,46 @@ use super::App;
 use crate::dof::{self, FocusMode};
 use aurora_render::{DepthOfField, Renderer};
 
-/// AURORA_DEMO_DOF=<f-number>:<focus distance m>[:debug]: the effect on,
-/// at that aperture, focused at that distance (no transition).
-fn demo_lens() -> Option<(f32, f32, bool)> {
-    static DEMO: std::sync::OnceLock<Option<(f32, f32, bool)>> = std::sync::OnceLock::new();
-    *DEMO.get_or_init(|| {
-        let v = std::env::var("AURORA_DEMO_DOF").ok()?;
+/// AURORA_DEMO_DOF=<f-number>:<focus distance m>[:<largest blur>][:debug]:
+/// the effect on, at that aperture, focused at that distance (no
+/// transition), its largest blur (pixels of the window) Preferences' unless
+/// given.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DemoLens {
+    f_number: f32,
+    distance: f32,
+    largest: Option<f32>,
+    debug: bool,
+}
+
+impl DemoLens {
+    fn parse(v: &str) -> Option<DemoLens> {
         let mut parts = v.split(':');
-        let n = parts.next()?.parse().ok()?;
-        let d = parts.next()?.parse().ok()?;
-        Some((n, d, parts.next() == Some("debug")))
-    })
+        let f_number = parts.next()?.parse().ok()?;
+        let distance = parts.next()?.parse().ok()?;
+        let rest: Vec<&str> = parts.collect();
+        Some(DemoLens {
+            f_number,
+            distance,
+            largest: rest.first().and_then(|v| v.parse().ok()),
+            debug: rest.last() == Some(&"debug"),
+        })
+    }
+
+    /// The user's settings `s` with this lens.
+    fn applied(&self, s: &dof::Settings) -> dof::Settings {
+        dof::Settings {
+            enabled: true,
+            f_number: self.f_number,
+            max_coc: self.largest.unwrap_or(s.max_coc),
+            ..s.clone()
+        }
+    }
+}
+
+fn demo_lens() -> Option<DemoLens> {
+    static DEMO: std::sync::OnceLock<Option<DemoLens>> = std::sync::OnceLock::new();
+    *DEMO.get_or_init(|| DemoLens::parse(&std::env::var("AURORA_DEMO_DOF").ok()?))
 }
 
 impl App {
@@ -37,11 +66,8 @@ impl App {
     /// `window` (pixels): None when no depth of field may be drawn (the lens
     /// `dof_frame` gives, without its conditions of the moment).
     pub(super) fn photo_dof_max_coc(&self, size: (u32, u32), window: (u32, u32)) -> Option<f32> {
-        let s = if self.demo && demo_lens().is_some() {
-            dof::Settings {
-                enabled: true,
-                ..self.settings.dof.clone()
-            }
+        let s = if let Some(demo) = self.demo.then(demo_lens).flatten() {
+            demo.applied(&self.settings.dof)
         } else if self.panels.snapshot {
             self.settings.snapshot.dof.applied(&self.settings.dof).0
         } else {
@@ -57,12 +83,9 @@ impl App {
     /// window's, or a photo's).
     pub(super) fn dof_frame(&mut self, renderer: &mut Renderer, dt: f32, view: dof::View) -> Option<DepthOfField> {
         let demo = self.demo.then(demo_lens).flatten();
-        if let Some((n, d, debug)) = demo {
-            let s = dof::Settings {
-                enabled: true,
-                f_number: n,
-                ..self.settings.dof.clone()
-            };
+        if let Some(demo) = demo {
+            let s = demo.applied(&self.settings.dof);
+            let (n, d) = (demo.f_number, demo.distance);
             self.dof_focus.set(d);
             if self.frame_count == 600 {
                 // the scene's distances along the view axis, to read the captures
@@ -76,11 +99,12 @@ impl App {
                     .map(|(_, a)| format!("{:.1}", dof::distance_along(eye, at, a.position)))
                     .collect();
                 log::info!(
-                    "dof demo: f/{n}, focus {d} m; own avatar at {avatar:.1} m, other avatars at {} m",
+                    "dof demo: f/{n}, focus {d} m, largest blur {} px; own avatar at {avatar:.1} m, other avatars at {} m",
+                    s.max_coc,
                     others.join(", ")
                 );
             }
-            return Some(dof::lens(&s, d, view, debug));
+            return Some(dof::lens(&s, d, view, demo.debug));
         }
         // the Director's lens while its window is open with its depth of
         // field on: at its own aperture, focused on the lock's target or at
@@ -233,7 +257,24 @@ fn posing_turns_dof_off(posing: bool, poser_dof: bool, photo_open: bool) -> bool
 
 #[cfg(test)]
 mod tests {
-    use super::posing_turns_dof_off;
+    use super::{DemoLens, posing_turns_dof_off};
+
+    #[test]
+    fn the_demo_lens_takes_a_largest_blur() {
+        let lens = |largest, debug| {
+            Some(DemoLens {
+                f_number: 1.4,
+                distance: 7.9,
+                largest,
+                debug,
+            })
+        };
+        assert_eq!(DemoLens::parse("1.4:7.9"), lens(None, false));
+        assert_eq!(DemoLens::parse("1.4:7.9:debug"), lens(None, true));
+        assert_eq!(DemoLens::parse("1.4:7.9:48"), lens(Some(48.0), false));
+        assert_eq!(DemoLens::parse("1.4:7.9:48:debug"), lens(Some(48.0), true));
+        assert_eq!(DemoLens::parse("1.4"), None);
+    }
 
     #[test]
     fn the_photo_window_keeps_its_depth_of_field_while_posing() {

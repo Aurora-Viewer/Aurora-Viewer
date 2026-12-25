@@ -1127,7 +1127,8 @@ tile is drawn with a guard band of 128 pixels on the sides it shares with
 another, its edges on multiples of 64, then cropped, so a forced side gives
 more tiles than the photo divided by it: 15 tiles of 640 x 600 for
 3200 x 1800 with `AURORA_DEMO_SNAPSHOT_TILE=1024`. The bloom widens the band
-to 346 pixels, the depth of field to its largest blur and 66 pixels, and the
+to 346 pixels, the depth of field to its largest blur in the photo's pixels
+and 70 to 102 more (the tiles of 32 pixels its blur is looked for in), and the
 contact shadows to their rays and 3 pixels (60 pixels times the photo's
 height over the viewfinder's, at most 480), at
 most a quarter of the forced side: with `AURORA_BLOOM=1`, compare a
@@ -5663,7 +5664,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_ENV_EDITOR=<mode>` | Sky, water and day cycle editors |
 | `AURORA_DEMO_ENV_KEYS=u\|y\|n\|x\|j[:hdr][:<frame>]` | World › Environment shortcut pressed (Ctrl+Shift + the letter); `hdr`: the presets' skies lit by the reflection probes |
 | `AURORA_DEMO_WEATHER_WINDOW=rain\|snow\|night` | Aurora Weather window open on a weather of its own |
-| `AURORA_DEMO_DOF=<f>:<m>[:debug]` | Depth of field at this aperture and focus distance |
+| `AURORA_DEMO_DOF=<f>:<m>[:<largest blur>][:debug]` | Depth of field at this aperture and focus distance, and with this largest blur |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
 | `AURORA_DEMO_BLEND_ORDER_SWITCH=<frame>:<order>[,…]` | Order of transparent surfaces changed at these frames, as Preferences would: the log gives the longest frame |
@@ -6041,18 +6042,23 @@ both open states and the selection count. Capture at frame 620.
   missing groups do not match, and exceptions do not extend automatic discovery.
   Parcel isolation is local rendering; it does not stop simulator object updates.
 
-- **`AURORA_DEMO_DOF=<f-number>:<distance>[:debug]`**: the depth of field on
-  whatever Preferences say, at that aperture, focused at that distance (m,
-  along the view axis, no transition). At frame 600 the log gives the
-  scene's distances: `dof demo: … own avatar at 3.3 m, other avatars at
-  7.9 m` (the foreground, the subject with its panels; the sphere and the
-  hills are the background, 15 to 40 m). Compare `1.4:3.3` (the avatar
+- **`AURORA_DEMO_DOF=<f-number>:<distance>[:<largest blur>][:debug]`**: the
+  depth of field on whatever Preferences say, at that aperture, focused at
+  that distance (m, along the view axis, no transition), its largest blur
+  (pixels of the window) Preferences' unless given. At frame 600 the log
+  gives the scene's distances: `dof demo: … own avatar at 3.3 m, other
+  avatars at 7.9 m` (the foreground, the subject with its panels; the sphere
+  and the hills are the background, 15 to 40 m). Compare `1.4:3.3` (the avatar
   sharp, the rest blurred), `1.4:7.9` (the subject sharp, the avatar a soft
   blur that spreads over it) and `8:7.9` (barely any blur), under MSAA
   (`AURORA_AA=3`) and SMAA (`AURORA_AA=6`): no halo around a sharp edge in
   front of a blurred background, no staircase on a blurred foreground's
-  edge. `:debug` paints the circle of confusion: near red, far blue, sharp
-  grey.
+  edge. With `0.2:7.9:64` (a circle of about 60 pixels on the own avatar in
+  a view 1,022 pixels high, as wide open as no setting goes: a subject much
+  closer to the camera gets it), its soft edge fades out evenly all around
+  it, never cut or in steps of 32 pixels, in the view and in a
+  `save-quality:3840x2044` photo. `:debug` paints the circle of confusion:
+  near red, far blue, sharp grey.
 - **`AURORA_DEMO_PARTICLES=wind|smoke|both|legacy|…`**: wind streaks of the
   motorbike and parameters of the smoke script received through compressed
   updates, in front of a dark panel; extended glow format (`legacy`:
