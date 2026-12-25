@@ -1412,8 +1412,14 @@ fn face_pbr(o: &Object, overrides: Option<&[(u8, PbrOverride)]>, streamer: &mut 
         .collect()
 }
 
-/// `material` with only the textures of `written`.
+/// `material` with only the textures of `written`. The transparent texture
+/// left out leaves its alpha, 0 everywhere: the face it hides stays hidden,
+/// in "Skip transparent" (`model::skip_face`) and in the file.
 fn with_textures(mut material: PbrMaterial, written: &HashSet<Uuid>) -> PbrMaterial {
+    let clear = aurora_prim::te::TRANSPARENT_TEXTURE;
+    if material.base_color_texture == Some(clear) && !written.contains(&clear) {
+        material.base_color_factor[3] = 0.0;
+    }
     for slot in [
         &mut material.base_color_texture,
         &mut material.normal_texture,
@@ -1537,6 +1543,35 @@ mod tests {
         assert_eq!(std::fs::read_to_string(out.join("wood.png")).unwrap(), "previous image");
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The transparent texture, not saved, still hides the faces it hid.
+    #[test]
+    fn the_transparent_texture_left_out_keeps_the_face_transparent() {
+        let clear = aurora_prim::te::TRANSPARENT_TEXTURE;
+        let material = |base| PbrMaterial {
+            base_color_texture: Some(base),
+            alpha_mode: aurora_assets::material::AlphaMode::Blend,
+            ..Default::default()
+        };
+        let skipped = |material| {
+            let pbr = model::Pbr {
+                name: "Clear".into(),
+                material,
+            };
+            model::skip_face(
+                &Settings {
+                    skip_transparent: true,
+                    ..Default::default()
+                },
+                &Default::default(),
+                &Some(Arc::new(pbr)),
+            )
+        };
+        let none = HashSet::new();
+        assert!(skipped(with_textures(material(clear), &none)));
+        assert!(skipped(with_textures(material(clear), &HashSet::from([clear]))));
+        assert!(!skipped(with_textures(material(Uuid::from_u128(1)), &none)));
     }
 
     /// A PBR face in a glTF file asks for its material's textures, not its

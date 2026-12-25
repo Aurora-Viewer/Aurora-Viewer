@@ -682,7 +682,7 @@ fn pbr_material(
         "doubleSided": m.double_sided,
     });
     if m.alpha_mode == AlphaMode::Mask {
-        out["alphaCutoff"] = json!(unit(m.alpha_cutoff, 0.5));
+        out["alphaCutoff"] = json!(if m.alpha_cutoff.is_finite() { m.alpha_cutoff.max(0.0) } else { 0.5 });
     }
     for (key, info) in [("normalTexture", normal), ("occlusionTexture", orm), ("emissiveTexture", emissive)] {
         if let Some(info) = info {
@@ -1357,7 +1357,7 @@ mod tests {
         material.emissive_factor = [f32::INFINITY, 3.0, 0.5];
         material.metallic_factor = f32::NAN;
         material.roughness_factor = -0.5;
-        material.alpha_cutoff = 7.0;
+        material.alpha_cutoff = -7.0;
         material.transforms[0].rotation = f32::NAN;
         let pbr = super::super::model::Pbr {
             name: "Odd".into(),
@@ -1370,7 +1370,7 @@ mod tests {
         assert_eq!(metal["baseColorFactor"], json!([1.0, 1.0, 0.0, 0.5]));
         assert_eq!((&metal["metallicFactor"], &metal["roughnessFactor"]), (&json!(1.0), &json!(0.0)));
         assert_eq!(m["emissiveFactor"], json!([0.0, 1.0, 0.5]));
-        assert_eq!(m["alphaCutoff"], json!(1.0));
+        assert_eq!(m["alphaCutoff"], json!(0.0));
         assert_eq!(metal["baseColorTexture"], json!({ "index": 0 }));
         assert!(!used);
     }
