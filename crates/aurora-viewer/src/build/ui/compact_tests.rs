@@ -1434,6 +1434,72 @@ fn object_history_advances_only_the_selected_linksets_stretch_steps() {
     assert_eq!(history_ids(&ctx, &mut world, &mut tool, &mut settings, true), all);
 }
 
+/// A joint move of two stretched linksets is a later step for each of
+/// them: the first Ctrl+Z names both moved roots alone, the next names each
+/// linkset's children.
+#[test]
+fn a_joint_move_after_two_stretches_is_a_later_step_for_each_linkset() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let ctx = egui::Context::default();
+    let (root_key, root_id, child_key, child_id) = linked_child(&mut world, &tool);
+    let other_root_idx = world
+        .objects
+        .iter()
+        .find(|(_, o)| !o.is_avatar() && o.parent_id == 0 && o.key != root_key && o.key != child_key)
+        .unwrap()
+        .0;
+    let other_root = (
+        world.objects.get(other_root_idx).unwrap().key,
+        world.objects.get(other_root_idx).unwrap().full_id,
+    );
+    let other_child_idx = world
+        .objects
+        .iter()
+        .find(|(i, o)| *i != other_root_idx && !o.is_avatar() && o.key != root_key && o.key != child_key && o.parent_id == 0)
+        .unwrap()
+        .0;
+    let other_child = {
+        let c = world.objects.get_mut(other_child_idx).unwrap();
+        c.parent_id = other_root.0.local_id;
+        c.parent_region = other_root.0.region;
+        (c.key, c.full_id)
+    };
+    stretch_linkset(&mut tool, root_key, child_key, Vec3::splat(2.0));
+    stretch_linkset(&mut tool, other_root.0, other_child.0, Vec3::splat(3.0));
+    tool.send(aurora_net::build::BuildCmd::Transform {
+        handle: root_key.region,
+        updates: vec![
+            TransformUpdate {
+                local_id: root_key.local_id,
+                position: Some(Vec3::Y),
+                rotation: None,
+                scale: None,
+                linked: true,
+                uniform: false,
+            },
+            TransformUpdate {
+                local_id: other_root.0.local_id,
+                position: Some(Vec3::Y),
+                rotation: None,
+                scale: None,
+                linked: true,
+                uniform: false,
+            },
+        ],
+    });
+    tool.selection = vec![root_key, other_root.0];
+    assert_eq!(
+        history_ids(&ctx, &mut world, &mut tool, &mut settings, false),
+        vec![root_id, other_root.1],
+        "the first undo names the moved roots alone"
+    );
+    let mut second = history_ids(&ctx, &mut world, &mut tool, &mut settings, false);
+    second.sort_unstable();
+    let mut all = vec![root_id, other_root.1, child_id, other_child.1];
+    all.sort_unstable();
+    assert_eq!(second, all, "the next undo names each linkset's children");
+}
+
 #[test]
 fn a_typed_spinner_value_past_the_displayed_decimals_is_committed() {
     let ctx = egui::Context::default();

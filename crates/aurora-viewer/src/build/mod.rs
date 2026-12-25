@@ -1951,11 +1951,20 @@ impl BuildTool {
             // A restated packet of a drag already open keeps its Later marker
             // alive, so a still handle does not split one edit in two.
             let now = Instant::now();
-            if let Some((index, _)) = self.touched_stretch(handle, updates)
-                && let Some(StretchStep::Later { at, .. }) = self.stretch_stack.get_mut(index)
-                && now.saturating_duration_since(*at) < STRETCH_EDIT_GAP
-            {
-                *at = now;
+            let keys: Vec<ObjKey> = updates
+                .iter()
+                .map(|u| ObjKey {
+                    region: handle,
+                    local_id: u.local_id,
+                })
+                .collect();
+            for step in &mut self.stretch_stack {
+                if let StretchStep::Later { prims, at, .. } = step
+                    && prims.iter().any(|k| keys.contains(k))
+                    && now.saturating_duration_since(*at) < STRETCH_EDIT_GAP
+                {
+                    *at = now;
+                }
             }
             return;
         }
@@ -1983,28 +1992,55 @@ impl BuildTool {
             })
             .collect();
         let sent: Vec<StretchSent> = updates.iter().map(|u| StretchSent::from_update(handle, u)).collect();
-        let Some((index, prims)) = self.touched_stretch(handle, updates) else {
+        // A Transform of prims from more than one linkset (a joint move of two
+        // selected roots) is a later step for each linkset it moves: each gets
+        // its own marker and sent poses, so undoing one names its moved roots
+        // alone instead of the children of its newest stretch step.
+        let mut covered: Vec<ObjKey> = Vec::new();
+        let mut markers: Vec<(usize, Vec<ObjKey>, Vec<StretchSent>)> = Vec::new();
+        for (index, step) in self.stretch_stack.iter().enumerate().rev() {
+            let prims = step.prims();
+            let mine: Vec<ObjKey> = keys.iter().filter(|k| prims.contains(k) && !covered.contains(k)).copied().collect();
+            if mine.is_empty() {
+                continue;
+            }
+            covered.extend(mine.iter().copied());
+            let my_sent: Vec<StretchSent> = sent
+                .iter()
+                .filter(|s| mine.iter().any(|k| k.region == s.region && k.local_id == s.local_id))
+                .cloned()
+                .collect();
+            markers.push((index, prims.to_vec(), my_sent));
+        }
+        if markers.is_empty() {
             // A move after an undone stretch: the simulator cleared that redo
             // on the moved prims, so the stretch branch they were in is gone.
             self.stretch_redo.retain(|step| !shares_prims(step.prims(), &keys));
             self.stretch_sent = sent;
             return;
-        };
+        }
         self.stretch_sent = sent.clone();
+        let touched: Vec<ObjKey> = markers.iter().flat_map(|(_, prims, _)| prims.clone()).collect();
         self.stretch_redo
-            .retain(|step| !shares_prims(step.prims(), &prims) && !shares_prims(step.prims(), &keys));
+            .retain(|step| !shares_prims(step.prims(), &touched) && !shares_prims(step.prims(), &keys));
         // Streamed packets of one edit sit on one Later marker, not one each,
         // and edits more than STRETCH_EDIT_GAP apart get their own marker (as
         // the simulator's 400 ms edit boundary in demo_sim.rs). The undo
         // before the stretch still names the children.
         let now = Instant::now();
-        if let Some(StretchStep::Later { sent: last, at, .. }) = self.stretch_stack.get_mut(index)
-            && now.saturating_duration_since(*at) < STRETCH_EDIT_GAP
-        {
-            *last = sent;
-            *at = now;
-        } else {
-            self.stretch_stack.push(StretchStep::Later { prims, sent, at: now });
+        for (index, prims, my_sent) in markers.into_iter().rev() {
+            if let Some(StretchStep::Later { sent: last, at, .. }) = self.stretch_stack.get_mut(index)
+                && now.saturating_duration_since(*at) < STRETCH_EDIT_GAP
+            {
+                *last = my_sent;
+                *at = now;
+            } else {
+                self.stretch_stack.push(StretchStep::Later {
+                    prims,
+                    sent: my_sent,
+                    at: now,
+                });
+            }
         }
     }
 
@@ -2015,17 +2051,6 @@ impl BuildTool {
                     .iter()
                     .any(|sent| sent.region == handle && sent.local_id == u.local_id && sent.matches(u))
             })
-    }
-
-    /// The newest step about the prims these updates touch, with its prims.
-    fn touched_stretch(&self, handle: RegionHandle, updates: &[TransformUpdate]) -> Option<(usize, Vec<ObjKey>)> {
-        self.stretch_stack.iter().enumerate().rev().find_map(|(index, step)| {
-            let prims = step.prims();
-            updates
-                .iter()
-                .any(|u| prims.iter().any(|k| k.region == handle && k.local_id == u.local_id))
-                .then(|| (index, prims.to_vec()))
-        })
     }
 
     /// Prims of the newest stretch step (walking through Later markers).

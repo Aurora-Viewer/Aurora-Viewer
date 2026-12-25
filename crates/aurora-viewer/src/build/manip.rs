@@ -252,6 +252,7 @@ fn in_quad(m: Pos2, q: [Pos2; 4]) -> bool {
 struct Mover {
     idx: usize,
     key: ObjKey,
+    full_id: uuid::Uuid,
     root: bool,
     pos: Vec3,
     rot: Quat,
@@ -274,6 +275,7 @@ struct Mover {
 #[derive(Debug, Clone, Copy)]
 struct Child {
     idx: usize,
+    full_id: uuid::Uuid,
     world_pos: Vec3,
     world_rot: Quat,
     local_pos: Vec3,
@@ -536,7 +538,11 @@ impl Manip {
     pub fn restore_cancelled(&mut self, world: &mut World) {
         let Some(d) = self.cancelled.take() else { return };
         for m in &d.movers {
-            if let Some(o) = world.objects.get_mut(m.idx) {
+            // The object store recycles a freed slot: restore only the object
+            // the drag saved, never a replacement that took its index.
+            if let Some(o) = world.objects.get_mut(m.idx)
+                && o.full_id == m.full_id
+            {
                 o.position = match m.parent {
                     Some((pp, pr)) => pr.inverse() * (m.pos - pp) / m.position_scale,
                     None => m.pos - m.region_off,
@@ -546,7 +552,9 @@ impl Manip {
                 o.render.needs_records = true;
             }
             for c in &m.children {
-                if let Some(o) = world.objects.get_mut(c.idx) {
+                if let Some(o) = world.objects.get_mut(c.idx)
+                    && o.full_id == c.full_id
+                {
                     o.position = c.local_pos;
                     o.scale = c.scale;
                     o.render.needs_records = true;
@@ -1519,6 +1527,7 @@ fn save_movers(world: &World, sel: &[ObjKey], linked: bool, mode: EditMode, now:
                 if let (Some(co), Some((cp, cr, _))) = (world.objects.get(c), Scene::object_transform(world, c, now, 0)) {
                     children.push(Child {
                         idx: c,
+                        full_id: co.full_id,
                         world_pos: cp,
                         world_rot: cr,
                         local_pos: co.position,
@@ -1530,6 +1539,7 @@ fn save_movers(world: &World, sel: &[ObjKey], linked: bool, mode: EditMode, now:
         out.push(Mover {
             idx,
             key: o.key,
+            full_id: o.full_id,
             root,
             pos,
             rot,
@@ -1559,6 +1569,7 @@ fn save_movers(world: &World, sel: &[ObjKey], linked: bool, mode: EditMode, now:
 #[derive(Debug, Clone)]
 struct TexSave {
     idx: usize,
+    full_id: uuid::Uuid,
     scale: Vec3,
     faces: Vec<(f32, f32)>,
     /// Per face with a glTF material: its override's texture scales and
@@ -1598,6 +1609,7 @@ fn save_textures(world: &World, movers: &[Mover]) -> Vec<TexSave> {
             .collect();
         out.push(TexSave {
             idx,
+            full_id: o.full_id,
             scale: o.scale,
             faces: te.faces.iter().map(|f| (f.scale_s, f.scale_t)).collect(),
             gltf,
@@ -1615,6 +1627,10 @@ fn adjust_textures(world: &mut World, saved: &[TexSave], stretch: bool) -> bool 
     let mut changed = false;
     for save in saved {
         let Some(o) = world.objects.get_mut(save.idx) else { continue };
+        // The store recycles a freed slot: never edit a replacement's textures.
+        if o.full_id != save.full_id {
+            continue;
+        }
         let scale = o.scale;
         let key = o.key;
         let Some(te) = o.te.as_deref() else { continue };
@@ -2062,15 +2078,7 @@ fn drag_update(
         Part::Face(i, pos) => scale_face(d, s, cam, o, dir, cursor, i, pos),
     }
     // new transforms
-    let targets: Vec<(Vec3, Quat, Vec3)> = d
-        .movers
-        .iter()
-        .map(|m| match d.mode {
-            EditMode::Move | EditMode::Face | EditMode::Align => (m.pos + d.delta, m.rot, m.scale),
-            EditMode::Rotate => (d.pivot + d.rotation * (m.pos - d.pivot), (d.rotation * m.rot).normalize(), m.scale),
-            EditMode::Stretch => scale_target(d, m),
-        })
-        .collect();
+    let targets = drag_targets(d);
     let targets = if d.mode == EditMode::Move && cam.hud.is_none() {
         clamp_world_moves(world, &d.movers, targets)
     } else {
@@ -2263,6 +2271,77 @@ fn scale_target(d: &Drag, m: &Mover) -> (Vec3, Quat, Vec3) {
         }
         _ => (m.pos, m.rot, m.scale),
     }
+}
+
+/// New transforms of the drag's movers. A linkset face stretch corrects the
+/// root movement so the opposite face stays at the anchor with the actual
+/// post-stretch bounds: the approximated sizes of a turned child
+/// (`child_factors`) do not scale its extent by the factor.
+fn drag_targets(d: &Drag) -> Vec<(Vec3, Quat, Vec3)> {
+    let mut targets: Vec<(Vec3, Quat, Vec3)> = d
+        .movers
+        .iter()
+        .map(|m| match d.mode {
+            EditMode::Move | EditMode::Face | EditMode::Align => (m.pos + d.delta, m.rot, m.scale),
+            EditMode::Rotate => (d.pivot + d.rotation * (m.pos - d.pivot), (d.rotation * m.rot).normalize(), m.scale),
+            EditMode::Stretch => scale_target(d, m),
+        })
+        .collect();
+    if d.mode == EditMode::Stretch
+        && linkset_stretch(d)
+        && let Part::Face(i, pos) = d.part
+    {
+        let axis = d.bounds.rotation * unit(i);
+        let extreme = stretch_face_extreme(d, &targets, i, pos);
+        let shift = axis * (d.anchor.dot(axis) - extreme);
+        for t in &mut targets {
+            t.0 += shift;
+        }
+    }
+    targets
+}
+
+/// Extreme of a linkset face stretch along the dragged box axis, on the side
+/// of the opposite (anchored) face: the minimum for the positive face and the
+/// maximum for the negative one. It mirrors `apply` with the targets as they
+/// are before the anchor correction.
+fn stretch_face_extreme(d: &Drag, targets: &[(Vec3, Quat, Vec3)], i: usize, pos: bool) -> f32 {
+    let axis = d.bounds.rotation * unit(i);
+    let frame_rot = d.bounds.rotation;
+    let half_along = |rot: Quat, scale: Vec3, hud: f32| (glam::Mat3::from_quat(rot).abs() * (scale * (0.5 * hud))).dot(axis).abs();
+    let mut extreme = if pos { f32::INFINITY } else { f32::NEG_INFINITY };
+    let mut consider = |center: Vec3, rot: Quat, scale: Vec3, hud: f32| {
+        let c = center.dot(axis);
+        let v = if pos {
+            c - half_along(rot, scale, hud)
+        } else {
+            c + half_along(rot, scale, hud)
+        };
+        if pos {
+            extreme = extreme.min(v);
+        } else {
+            extreme = extreme.max(v);
+        }
+    };
+    for (m, &(wp, _wr, sc)) in d.movers.iter().zip(targets) {
+        consider(wp, m.rot, sc, m.visual_scale);
+        if !m.root {
+            continue;
+        }
+        let f = sc / m.scale.max(Vec3::splat(1e-6));
+        let uniform = (f.x - f.y).abs() < 1e-6 && (f.y - f.z).abs() < 1e-6;
+        for c in &m.children {
+            let local = linkset_child_offset(m.rot, frame_rot, c.local_pos, d.factor);
+            let center = wp + m.rot * (local * m.visual_scale);
+            let factor = if uniform || !d.stretch_linksets || d.linked {
+                f
+            } else {
+                child_factors(m.rot, c.world_rot, f)
+            };
+            consider(center, c.world_rot, d.limits.clamp3(c.scale * factor), m.visual_scale);
+        }
+    }
+    extreme
 }
 
 /// Factor bounds of a face stretch so every prim stays within the size
@@ -3952,6 +4031,7 @@ mod tests {
         o.te = Some(std::sync::Arc::new(te));
         let saved = [TexSave {
             idx,
+            full_id: world.objects.get(idx).unwrap().full_id,
             scale: Vec3::new(1.0, 2.0, 4.0),
             faces: vec![(1.0, 1.0); 8],
             gltf: vec![None, None, None, None, None, None, None, None],
@@ -3996,6 +4076,7 @@ mod tests {
         };
         let saved = [TexSave {
             idx,
+            full_id: world.objects.get(idx).unwrap().full_id,
             scale: Vec3::new(1.0, 2.0, 4.0),
             faces: vec![(1.0, 1.0); 8],
             gltf: vec![Some(g), None, None, None, None, None, None, None],
@@ -4318,7 +4399,7 @@ mod tests {
                 drag.factor[0]
             );
             assert!(drag.factor[0] * 2.0 < max, "pos={pos}: the root is still below its limit");
-            let targets: Vec<(Vec3, Quat, Vec3)> = drag.movers.iter().map(|m| scale_target(&drag, m)).collect();
+            let targets = drag_targets(&drag);
             apply(&mut world, &drag, &targets);
             let cs = world.objects.get(child).unwrap().scale;
             let factor = max / 30.0;
@@ -4329,17 +4410,62 @@ mod tests {
             );
             let rs = world.objects.get(root).unwrap().scale;
             assert!((rs.x - expect).abs() < 1e-4, "pos={pos}: root X: {rs:?}");
-            // the root still moves about the anchor along the dragged axis
-            let mover = drag.movers[0].clone();
-            let expect_root = mover.pos + axis * ((mover.pos - drag.anchor).dot(axis)) * (drag.factor[0] - 1.0);
-            let rp = world.objects.get(mover.idx).unwrap();
+            // the anchored face stays put with the actual post-stretch
+            // bounds, even for the turned child whose sizes follow projected axes
+            let after = bounds_of(&world, &sel, false, now).unwrap();
+            let anchored = if pos {
+                after.center - after.rotation * unit(0) * after.half[0]
+            } else {
+                after.center + after.rotation * unit(0) * after.half[0]
+            };
             assert!(
-                rp.position.abs_diff_eq(expect_root - mover.region_off, 1e-3),
-                "pos={pos}: root at {:?}, want {:?}",
-                rp.position,
-                expect_root - mover.region_off
+                anchored.abs_diff_eq(drag.anchor, 1e-3),
+                "pos={pos}: anchored face {anchored:?}, want {:?}",
+                drag.anchor
             );
         }
+    }
+
+    /// The opposite face stays at the anchor with a turned child: its sizes
+    /// (`child_factors`) do not scale its extent by the factor, so the root
+    /// movement is corrected from the actual post-stretch bounds.
+    #[test]
+    fn a_linkset_face_stretch_keeps_the_opposite_face_with_a_turned_child() {
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.snap = false;
+        settings.stretch_linksets = true;
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+        let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+        {
+            let r = world.objects.get_mut(root).unwrap();
+            r.rotation = Quat::IDENTITY;
+            r.scale = Vec3::ONE;
+        }
+        {
+            let c = world.objects.get_mut(child).unwrap();
+            c.rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+            c.position = Vec3::new(-20.0, 0.0, 0.0);
+            c.scale = Vec3::new(2.0, 2.0, 1.0);
+        }
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let now = Instant::now();
+        let sel = tool.selection.clone();
+        let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
+        let mut drag = manip.drag.take().unwrap();
+        let before = bounds_of(&world, &sel, false, now).unwrap();
+        let anchor = before.center - before.rotation * unit(0) * before.half[0];
+        drag.anchor = anchor;
+        let targets = drag_targets(&drag);
+        apply(&mut world, &drag, &targets);
+        let after = bounds_of(&world, &sel, false, now).unwrap();
+        let anchored = after.center - after.rotation * unit(0) * after.half[0];
+        assert!(
+            anchored.abs_diff_eq(anchor, 1e-4),
+            "the opposite face stays with a turned child: {anchored:?} vs {anchor:?}"
+        );
+        let o = world.objects.get(drag.movers[0].idx).unwrap();
+        assert!((o.scale.x - 2.0).abs() < 1e-5, "{:?}", o.scale);
+        assert!(after.half[0] > before.half[0], "the linkset widened");
     }
 
     /// A second linkset turned relative to the selection's box takes its
@@ -4424,6 +4550,76 @@ mod tests {
         assert_eq!(
             over_after.transforms[0].offset, over_before.transforms[0].offset,
             "the saved glTF offset comes back exactly"
+        );
+    }
+
+    /// A cancelled preview restores only the objects it saved: a slot the
+    /// store recycled for another object keeps the other object's pose and
+    /// textures.
+    #[test]
+    fn restoring_a_cancelled_preview_skips_a_recycled_slot() {
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.snap = false;
+        settings.stretch_linksets = true;
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+        let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let now = Instant::now();
+        let sel = tool.selection.clone();
+        let key = world.objects.get(root).unwrap().key;
+        let mut te = aurora_prim::te::TextureEntry::default();
+        te.faces[0].media_flags = 2;
+        te.faces[0].scale_s = 1.5;
+        te.faces[0].scale_t = 2.0;
+        world.objects.get_mut(root).unwrap().te = Some(std::sync::Arc::new(te));
+        let mut over = aurora_assets::material::PbrOverride::default();
+        over.transforms[0].offset = [0.4, 0.3];
+        over.transforms[0].scale = [1.2, 0.8];
+        world.gltf_overrides.insert(key, std::sync::Arc::from(vec![(0u8, over)]));
+        world
+            .objects
+            .get_mut(root)
+            .unwrap()
+            .extra
+            .render_materials
+            .push((0, uuid::Uuid::from_u128(9)));
+        let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
+        let drag = manip.drag.as_mut().unwrap();
+        drag.textures = save_textures(&world, &drag.movers);
+        let targets = drag_targets(drag);
+        apply(&mut world, drag, &targets);
+        adjust_textures(&mut world, &drag.textures, drag.stretch_textures);
+        let preview_over = super::super::BuildTool::gltf_override(&world, root, 0);
+        assert_ne!(preview_over.transforms[0].scale, [1.2, 0.8], "the preview stretched the textures");
+        let preview_root = {
+            let o = world.objects.get(root).unwrap();
+            (o.position, o.scale)
+        };
+        let preview_child = {
+            let o = world.objects.get(child).unwrap();
+            (o.position, o.scale)
+        };
+        // another object now holds both slots
+        let replacement = uuid::Uuid::from_u128(0xdead_beef);
+        world.objects.get_mut(root).unwrap().full_id = replacement;
+        world.objects.get_mut(child).unwrap().full_id = replacement;
+        manip.cancel();
+        manip.restore_cancelled(&mut world);
+        let o = world.objects.get(root).unwrap();
+        assert_eq!(o.full_id, replacement);
+        assert!(
+            o.position.abs_diff_eq(preview_root.0, 1e-6) && o.scale.abs_diff_eq(preview_root.1, 1e-6),
+            "the replacement keeps its pose"
+        );
+        let over_after = super::super::BuildTool::gltf_override(&world, root, 0);
+        assert_eq!(
+            over_after.transforms[0].scale, preview_over.transforms[0].scale,
+            "the replacement keeps its textures"
+        );
+        let c = world.objects.get(child).unwrap();
+        assert!(
+            c.position.abs_diff_eq(preview_child.0, 1e-6) && c.scale.abs_diff_eq(preview_child.1, 1e-6),
+            "the recycled child slot stays unchanged"
         );
     }
 

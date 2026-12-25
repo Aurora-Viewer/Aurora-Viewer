@@ -577,6 +577,30 @@ impl DemoSim {
                 // viewer records it as its own step, so the edit closes here
                 // and a later move within EDIT_GAP is a step of its own.
                 let stretch_packet = updates.len() >= 2 && updates.iter().any(|u| u.scale.is_some()) && updates.iter().all(|u| !u.linked);
+                // A stretch step snapshots every prim together: a prim whose
+                // change is under the restatement tolerance still takes part
+                // in the step the viewer records, and a whole-packet
+                // restatement takes none.
+                let stretch_step = stretch_packet
+                    && updates.iter().any(|update| {
+                        let Some(id) = Self::uuids(world, *handle, &[update.local_id]).first().copied() else {
+                            return false;
+                        };
+                        let Some(o) = world.objects.index_of_uuid(&id).and_then(|i| world.objects.get(i)) else {
+                            return false;
+                        };
+                        let before = self
+                            .history
+                            .get(&id)
+                            .and_then(|h| h.placed)
+                            .unwrap_or((o.position, o.rotation, o.scale));
+                        let after = (
+                            update.position.unwrap_or(before.0),
+                            update.rotation.unwrap_or(before.1),
+                            update.scale.unwrap_or(before.2),
+                        );
+                        !same_placement(before, after)
+                    });
                 let mut objects = Vec::new();
                 for update in updates {
                     let Some(id) = Self::uuids(world, *handle, &[update.local_id]).first().copied() else {
@@ -595,7 +619,12 @@ impl DemoSim {
                         update.scale.unwrap_or(before.2),
                     );
                     let now = Instant::now();
-                    if !same_placement(before, after) {
+                    if stretch_packet {
+                        if stretch_step {
+                            history.undo.push(before);
+                            history.redo.clear();
+                        }
+                    } else if !same_placement(before, after) {
                         if history.last.is_none_or(|at| now - at > EDIT_GAP) {
                             history.undo.push(before);
                             history.redo.clear();
@@ -1710,6 +1739,98 @@ mod tests {
             child.position,
             child.scale
         );
+    }
+
+    /// A stretch step snapshots every prim together: a prim whose change is
+    /// under the restatement tolerance still takes part in the step, so the
+    /// first Ctrl+Z does not pop the prim's older move.
+    #[test]
+    fn a_linkset_stretch_step_snapshots_every_prim_together() {
+        let mut world = world();
+        let (id, local, handle, original) = prim(&world, 99610);
+        let (other_local, other_id, other_orig) = world
+            .objects
+            .iter()
+            .find(|(_, o)| !o.is_avatar() && o.key.region == handle && o.key.local_id != local)
+            .map(|(_, o)| (o.key.local_id, o.full_id, (o.position, o.rotation, o.scale)))
+            .unwrap();
+        let mut sim = DemoSim::default();
+        apply(
+            &mut world,
+            &mut sim,
+            BuildCmd::Select {
+                handle,
+                local_ids: vec![local, other_local],
+            },
+        );
+        // an earlier move of the root
+        let moved_pos = original.0 + Vec3::X;
+        let idx = world.objects.index_of_uuid(&id).unwrap();
+        world.objects.get_mut(idx).unwrap().position = moved_pos;
+        apply(
+            &mut world,
+            &mut sim,
+            BuildCmd::Transform {
+                handle,
+                updates: vec![TransformUpdate {
+                    local_id: local,
+                    position: Some(moved_pos),
+                    rotation: None,
+                    scale: None,
+                    linked: true,
+                    uniform: false,
+                }],
+            },
+        );
+        // the stretch: the root changes under POSE_POS_EPS, the child above it
+        let root_after = original.2 + Vec3::X * 1e-5;
+        let other_after = other_orig.2 + Vec3::X * 1e-3;
+        world.objects.get_mut(idx).unwrap().scale = root_after;
+        let oidx = world.objects.index_of_uuid(&other_id).unwrap();
+        world.objects.get_mut(oidx).unwrap().scale = other_after;
+        apply(
+            &mut world,
+            &mut sim,
+            BuildCmd::Transform {
+                handle,
+                updates: vec![
+                    TransformUpdate {
+                        local_id: local,
+                        position: Some(moved_pos),
+                        rotation: Some(original.1),
+                        scale: Some(root_after),
+                        linked: false,
+                        uniform: false,
+                    },
+                    TransformUpdate {
+                        local_id: other_local,
+                        position: Some(other_orig.0),
+                        rotation: Some(other_orig.1),
+                        scale: Some(other_after),
+                        linked: false,
+                        uniform: false,
+                    },
+                ],
+            },
+        );
+        apply(
+            &mut world,
+            &mut sim,
+            BuildCmd::Undo {
+                handle,
+                ids: vec![id, other_id],
+                group_id: Uuid::nil(),
+            },
+        );
+        let o = world.objects.get(world.objects.index_of_uuid(&id).unwrap()).unwrap();
+        assert!(
+            o.position.abs_diff_eq(moved_pos, 1e-6) && o.scale.abs_diff_eq(original.2, 1e-6),
+            "the undo restores the pose before the stretch, not the older move: {:?} {:?}",
+            o.position,
+            o.scale
+        );
+        let other = world.objects.get(world.objects.index_of_uuid(&other_id).unwrap()).unwrap();
+        assert!(other.scale.abs_diff_eq(other_orig.2, 1e-6), "{:?}", other.scale);
     }
 
     /// Float noise from restating the live numbers is not a second undo step.
