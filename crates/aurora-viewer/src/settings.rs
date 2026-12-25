@@ -7489,7 +7489,7 @@ mod tests {
     }
 
     /// The Lines style's plain text messages are on for a new install since
-    /// version 58 (#6086): an earlier file with the Lines style keeps its
+    /// version 59 (#6086): an earlier file with the Lines style keeps its
     /// header strips, one with another style takes the new default, and a
     /// choice saved since stays.
     #[test]
