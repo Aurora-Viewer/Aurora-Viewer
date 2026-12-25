@@ -432,11 +432,13 @@ impl RenderJob {
         }
         let time = self.film_time(self.next, self.sub);
         let at = self.base.0 + Duration::from_secs_f32(time);
+        // (never two window frames running for the interface: on a slow card,
+        // where one takes this long by itself, the film would stand still)
         let film = self.titles_until.is_none()
             && self.next < self.schedule.count()
             && self.asked.len() < IN_FLIGHT
             && self.backlog.is_empty()
-            && now.saturating_duration_since(self.last_window) < WINDOW_EVERY
+            && (now.saturating_duration_since(self.last_window) < WINDOW_EVERY || matches!(self.step, Some(Step::Window { .. })))
             && at <= now;
         let step = if film {
             Step::Film {
@@ -817,5 +819,36 @@ mod tests {
         // two seconds: at least one window frame every quarter second
         assert!(window >= 7, "{window} window frames");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_card_too_slow_for_a_window_frame_in_time_still_draws_the_film() {
+        // each frame of the viewer takes longer than the window may wait
+        for frame in [WINDOW_EVERY, WINDOW_EVERY * 4] {
+            let root = std::env::temp_dir().join(format!("aurora-render-slow-{}-{}", frame.as_millis(), std::process::id()));
+            let base = Instant::now() - Duration::from_secs(600);
+            let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+            let start = job.started;
+            let (mut film, mut window) = (0, 0);
+            for i in 0..40 {
+                match job.plan(start + frame * i) {
+                    Step::Film { n, .. } => {
+                        assert_eq!(n, film, "each frame once, in order");
+                        film += 1;
+                        let tag = job.asked(n);
+                        job.answer(tag, Some((2, 2, vec![0; 16]))).expect("drawn");
+                    }
+                    Step::Window { .. } => window += 1,
+                }
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !job.backlog.is_empty() && Instant::now() < deadline {
+                    let _ = job.feed();
+                    std::thread::yield_now();
+                }
+            }
+            assert_eq!(film, job.schedule.count(), "{frame:?} a frame: {window} window frames");
+            assert!(window >= film - 1, "the interface keeps its turn: {window} window frames");
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 }
