@@ -5906,3 +5906,58 @@ fn rotation_x_typed_at_y_90_stays_in_its_field() {
         assert!(!shows(&mut inspector, "30.0"), "legacy={legacy}: the typed X stayed");
     }
 }
+
+/// A face whose Blinn-Phong material is not loaded yet, in both styles: its
+/// controls are greyed and a line says why; both end when it is there. The
+/// panel asks the region for it, also on a face showing its PBR material.
+#[test]
+fn the_blinn_phong_controls_wait_for_the_faces_material() {
+    let id = uuid::Uuid::from_u128(0x7992);
+    let material = crate::scene::legacy_mat::LegacyMaterial {
+        normal_map: texture::DEFAULT_NORMAL,
+        specular_map: texture::DEFAULT_SPECULAR,
+        specular_exp: 123,
+        ..Default::default()
+    };
+    let line = aurora_i18n::tr!("build-material-loading");
+    for legacy in [false, true] {
+        let mut inspector = material_inspector();
+        inspector.settings.legacy_window = legacy;
+        inspector.tool.tab = 3;
+        inspector.tool.ui.tex_tab = 0;
+        inspector.tool.edit_mode = EditMode::Face;
+        inspector.tool.faces.insert(inspector.tool.selection[0], vec![0]);
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        let object = inspector.world.objects.get_mut(idx).unwrap();
+        let region = object.key.region;
+        Arc::make_mut(object.te.as_mut().unwrap()).faces[0].material_id = id;
+        let caps = [("RenderMaterials".to_owned(), "https://region.example/materials".to_owned())];
+        inspector.world.regions.get_mut(&region).unwrap().caps = Arc::new(caps.into_iter().collect());
+        let slot = egui::Id::unique(("material_preview", "Normal".to_owned()));
+        for loaded in [false, true] {
+            if loaded {
+                inspector.scene.legacy_mats.insert(id, material.clone());
+                inspector.frame += 60;
+            }
+            let mut texts = Vec::new();
+            for _ in 0..5 {
+                texts = resize_inspector(&mut inspector, vec2(430.0, 1500.0)).1;
+            }
+            let case = format!("legacy: {legacy}, loaded: {loaded}");
+            assert_eq!(texts.iter().any(|(text, _)| text == line), !loaded, "{case}");
+            assert_eq!(texts.iter().any(|(text, _)| text == "123"), loaded, "{case}");
+            if !loaded {
+                for frame in 0..60 {
+                    let texts = inspector.show(vec![]).1;
+                    assert!(texts.iter().any(|(text, _)| text == line), "{case}: the line stays, frame {frame}");
+                }
+            }
+            let point = inspector.ctx.data(|d| d.get_temp::<egui::Rect>(slot)).unwrap().center();
+            click_at(&mut inspector, point);
+            assert_eq!(inspector.tool.ui.picker.open, loaded, "{case}: the Normal slot");
+            if !loaded {
+                assert_eq!(inspector.scene.legacy_mats.counts().1, 1, "{case}: asked");
+            }
+        }
+    }
+}

@@ -2252,6 +2252,15 @@ fn shift_display_pose(local: Mat4, out: &mut [[[f32; 4]; 4]]) {
     }
 }
 
+/// Where a region gives its Blinn-Phong materials.
+pub fn materials_cap<'a>(world: &'a World, region: &aurora_net::RegionHandle) -> Option<legacy_mat::RegionCap<'a>> {
+    let region = world.regions.get(region)?;
+    region.caps.get("RenderMaterials").map(|url| legacy_mat::RegionCap {
+        url,
+        limits: region.materials_limits,
+    })
+}
+
 impl Scene {
     /// At exit, as `ObjectStore::leak_at_exit`: lets go of what a long
     /// session gathers without freeing it block by block on the main thread
@@ -5987,12 +5996,7 @@ impl Scene {
             let local_specular = o.local_texture(fi, crate::world::objects::LocalTextureSlot::Specular);
             if mat_id.is_none() && (!tf.material_id.is_nil() || local_normal.is_some() || local_specular.is_some()) {
                 g.material_ids.push(tf.material_id);
-                let cap = world.regions.get(&o.key.region).and_then(|r| {
-                    r.caps.get("RenderMaterials").map(|url| legacy_mat::RegionCap {
-                        url,
-                        limits: r.materials_limits,
-                    })
-                });
+                let cap = materials_cap(world, &o.key.region);
                 let loaded = (!tf.material_id.is_nil())
                     .then(|| self.legacy_mats.get(&tf.material_id, cap))
                     .flatten();

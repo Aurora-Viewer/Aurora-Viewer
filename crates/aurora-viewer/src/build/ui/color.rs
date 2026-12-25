@@ -115,6 +115,12 @@ impl BuildTool {
         if same {
             return;
         }
+        if target == ColorTarget::Specular {
+            let sel = super::texture::selected(self, world);
+            if self.edit_must_wait(env.scene, world, &sel) {
+                return;
+            }
+        }
         let mut saved = Vec::new();
         if let ColorTarget::Light(id) = target {
             if let Some(idx) = world.objects.index_of_uuid(&id)
@@ -194,6 +200,38 @@ impl BuildTool {
         self.discard_color_edit();
         if session.applied {
             self.set_session_color(world, &session, None);
+        }
+    }
+
+    /// Every frame of an open specular colour picker: the materials its faces
+    /// have by now. A picker can close, and restore the colour, without a
+    /// scene at hand.
+    pub(in crate::build) fn follow_color_materials(&mut self, world: &World, scene: &crate::scene::Scene) {
+        let session = self
+            .ui
+            .color_edit
+            .as_ref()
+            .filter(|session| session.target == ColorTarget::Specular);
+        let Some(session) = session else {
+            self.ui.color_materials.clear();
+            return;
+        };
+        for saved in &session.saved {
+            let Some(idx) = world.objects.index_of_uuid(&saved.object) else {
+                continue;
+            };
+            let te = world.objects.get(idx).and_then(|o| o.te.as_ref());
+            let Some(te) = te.and_then(|te| te.faces.get(saved.face as usize)) else {
+                continue;
+            };
+            let key = (saved.object, saved.face);
+            // (while a new one is loading the entry keeps the id before it,
+            // so `color_material` sees that it is out of date)
+            let loaded = !self.material_missing(scene, world, idx, te);
+            if loaded || !self.ui.color_materials.contains_key(&key) {
+                let material = scene.legacy_mats.peek(&te.material_id).map(|m| (*m).clone());
+                self.ui.color_materials.insert(key, (te.material_id, loaded.then_some(material)));
+            }
         }
     }
 
@@ -305,12 +343,15 @@ impl BuildTool {
                     else {
                         continue;
                     };
-                    let current = self
-                        .ui
-                        .legacy_pending
-                        .get(&(saved.object, saved.face))
-                        .and_then(|(_, m)| m.clone())
-                        .or_else(|| original.clone());
+                    let Some(current) = self.color_material(saved.object, saved.face, te.material_id) else {
+                        if rgb.is_none() {
+                            self.say_material_left();
+                        } else {
+                            self.say_material_loading();
+                        }
+                        continue;
+                    };
+                    let current = current.or_else(|| original.clone());
                     let mut material = current.clone().unwrap_or_default();
                     let color = bytes.unwrap_or_else(|| {
                         original
@@ -324,10 +365,9 @@ impl BuildTool {
                     } else {
                         Some(material)
                     };
+                    // (`legacy_put` notes it: one not sent must not count as
+                    // the face's own once somebody else changes the face)
                     legacy_changed |= current != material;
-                    self.ui
-                        .legacy_pending
-                        .insert((saved.object, saved.face), (te.material_id, material.clone()));
                     legacy.push((idx, saved.face, material));
                 }
                 Original::Light(original) => {
@@ -787,5 +827,118 @@ mod tests {
         assert_eq!(light.color, [0.1, 0.2, 0.3, 0.8]);
         assert_eq!(light.radius, 9.0);
         assert_eq!(tool.out.len(), 1);
+    }
+
+    /// The colour picker of the specular colour starts from the material the
+    /// face has, not from one sent before somebody else changed it, and waits
+    /// while that one is loading.
+    #[test]
+    fn a_specular_colour_goes_into_the_material_the_face_has_now() {
+        let (mut world, mut tool, _) = fixture(ColorTarget::Specular);
+        let settings = BuildSettings::default();
+        let mut scene = crate::scene::Scene::new(std::env::temp_dir(), world.avatar_lib.clone());
+        let saved = tool
+            .ui
+            .color_edit
+            .as_ref()
+            .unwrap()
+            .saved
+            .first()
+            .map(|s| (s.object, s.face))
+            .unwrap();
+        let idx = world.objects.index_of_uuid(&saved.0).unwrap();
+        let mine = |exp| LegacyMaterial {
+            specular_map: Uuid::from_u128(861),
+            specular_exp: exp,
+            ..Default::default()
+        };
+        let session = tool.ui.color_edit.as_mut().unwrap();
+        session.saved.truncate(1);
+        session.saved[0].original = Original::Specular(Some(mine(3)));
+        tool.legacy_put(&world, vec![(idx, saved.1, Some(mine(5)))]);
+        let requests = |tool: &mut BuildTool| {
+            tool.out
+                .drain(..)
+                .filter_map(|command| match command {
+                    NetCommand::Build(BuildCmd::Cap { cap, body, tag, .. }) if cap == "RenderMaterials" => {
+                        Some((tag, crate::scene::legacy_mat::unzip_llsd(body.get("Zipped").as_binary()).unwrap()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let tag = requests(&mut tool)[0].0;
+        let elsewhere = Uuid::from_u128(750);
+        let o = world.objects.get_mut(idx).unwrap();
+        Arc::make_mut(o.te.as_mut().unwrap()).faces[saved.1 as usize].material_id = elsewhere;
+        tool.on_cap_reply(&mut world, tag, Err("refused".into()));
+        tool.status.clear();
+        let frame = |tool: &mut BuildTool, world: &mut World, scene: &crate::scene::Scene| {
+            tool.update(world, &settings, Some(scene), (0.0, 0.0), false, crate::build::Mods::default());
+        };
+        frame(&mut tool, &mut world, &scene);
+        tool.color_event(&mut world, Event::Preview([1.0, 0.0, 0.0]));
+        tool.commit_color_edit();
+        assert!(requests(&mut tool).is_empty(), "the face's material is not loaded");
+        assert!(!tool.status.is_empty());
+        scene.legacy_mats.insert(elsewhere, mine(7));
+        frame(&mut tool, &mut world, &scene);
+        tool.color_event(&mut world, Event::Preview([0.0, 1.0, 0.0]));
+        tool.commit_color_edit();
+        let sent = requests(&mut tool);
+        let material = LegacyMaterial::from_llsd(sent.last().unwrap().1.get("FullMaterialsPerFace").as_array()[0].get("Material"));
+        assert_eq!(material.specular_exp, 7);
+        assert_eq!(material.specular_color[..3], [0, 255, 0]);
+    }
+
+    /// OK after the colour was stored sends nothing, so it must not leave a
+    /// material that counts as the face's own when somebody else changes it.
+    /// And a face whose material the region does not know gets the colour.
+    #[test]
+    fn a_confirmed_specular_colour_does_not_hide_a_later_change_and_an_unknown_material_does_not_wait() {
+        for unknown in [false, true] {
+            let (mut world, mut tool, _) = fixture(ColorTarget::Specular);
+            let settings = BuildSettings::default();
+            let mut scene = crate::scene::Scene::new(std::env::temp_dir(), world.avatar_lib.clone());
+            let session = tool.ui.color_edit.as_mut().unwrap();
+            session.saved.truncate(1);
+            let (object, face) = (session.saved[0].object, session.saved[0].face);
+            let mine = LegacyMaterial {
+                specular_map: Uuid::from_u128(861),
+                ..Default::default()
+            };
+            session.saved[0].original = Original::Specular(Some(mine.clone()));
+            let idx = world.objects.index_of_uuid(&object).unwrap();
+            let give = |world: &mut World, id: u128| {
+                let te = world.objects.get_mut(idx).unwrap().te.as_mut().unwrap();
+                Arc::make_mut(te).faces[face as usize].material_id = Uuid::from_u128(id);
+            };
+            let te = |world: &World| world.objects.get(idx).unwrap().te.as_ref().unwrap().faces[face as usize];
+            let frame = |tool: &mut BuildTool, world: &mut World, scene: &crate::scene::Scene| {
+                tool.update(world, &settings, Some(scene), (0.0, 0.0), false, crate::build::Mods::default());
+            };
+            give(&mut world, 750);
+            if unknown {
+                scene.legacy_mats.unknown_to_the_region(Uuid::from_u128(750));
+            } else {
+                scene.legacy_mats.insert(Uuid::from_u128(750), mine);
+            }
+            frame(&mut tool, &mut world, &scene);
+            tool.out.clear();
+            tool.color_event(&mut world, Event::Preview([1.0, 0.0, 0.0]));
+            tool.commit_color_edit();
+            assert!(!tool.out.is_empty(), "unknown: {unknown}");
+            let sent = tool.ui.legacy_pending[&(object, face)].1.clone().unwrap();
+            assert_eq!(sent.specular_color[..3], [255, 0, 0], "unknown: {unknown}");
+            // the region stores it, and the panel has seen it
+            give(&mut world, 751);
+            scene.legacy_mats.insert(Uuid::from_u128(751), sent.clone());
+            frame(&mut tool, &mut world, &scene);
+            assert_eq!(tool.stored_legacy(&scene, &world, idx, face, &te(&world)), Some(sent));
+            tool.color_event(&mut world, Event::Accept([1.0, 0.0, 0.0]));
+            assert!(tool.ui.color_edit.is_none());
+            give(&mut world, 752);
+            assert!(tool.material_loading(&scene, &world, idx, face, &te(&world)), "unknown: {unknown}");
+        }
     }
 }

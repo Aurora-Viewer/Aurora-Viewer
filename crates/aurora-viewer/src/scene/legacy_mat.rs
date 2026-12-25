@@ -267,6 +267,8 @@ enum State {
     /// Forgotten at `retry_at` (the next `get` asks again).
     Failed {
         retry_at: Instant,
+        /// The region answered without it: it does not know the material.
+        unknown: bool,
     },
 }
 
@@ -350,6 +352,16 @@ impl LegacyMaterials {
         self.changed.push(id);
     }
 
+    /// The region was asked for the material and does not know it.
+    pub fn is_unknown(&self, id: &Uuid) -> bool {
+        matches!(self.entries.get(id), Some(State::Failed { unknown: true, .. }))
+    }
+
+    #[cfg(test)]
+    pub fn unknown_to_the_region(&mut self, id: Uuid) {
+        Self::fail(&mut self.entries, &mut self.next_expiry, id, Instant::now() + UNKNOWN_RETRY, true);
+    }
+
     /// The materials that arrived since the last call (mat_changes.rs).
     pub fn take_changed(&mut self, into: &mut Vec<Uuid>) {
         into.append(&mut self.changed);
@@ -429,7 +441,7 @@ impl LegacyMaterials {
                 // asked but not in the answer: unknown to this region
                 for id in asked {
                     if matches!(self.entries.get(&id), Some(State::Fetching)) {
-                        Self::fail(&mut self.entries, &mut self.next_expiry, id, now + UNKNOWN_RETRY);
+                        Self::fail(&mut self.entries, &mut self.next_expiry, id, now + UNKNOWN_RETRY, true);
                     }
                 }
                 if let Some(q) = q
@@ -452,7 +464,7 @@ impl LegacyMaterials {
                 }
                 for id in asked {
                     if matches!(self.entries.get(&id), Some(State::Fetching)) {
-                        Self::fail(&mut self.entries, &mut self.next_expiry, id, now + FAILED_RETRY);
+                        Self::fail(&mut self.entries, &mut self.next_expiry, id, now + FAILED_RETRY, false);
                     }
                 }
                 if let Some(q) = q {
@@ -468,8 +480,8 @@ impl LegacyMaterials {
 
     /// A material the region did not give: asked again once `retry_at` has
     /// come.
-    fn fail(entries: &mut HashMap<Uuid, State>, next_expiry: &mut Option<Instant>, id: Uuid, retry_at: Instant) {
-        entries.insert(id, State::Failed { retry_at });
+    fn fail(entries: &mut HashMap<Uuid, State>, next_expiry: &mut Option<Instant>, id: Uuid, retry_at: Instant, unknown: bool) {
+        entries.insert(id, State::Failed { retry_at, unknown });
         *next_expiry = Some(next_expiry.map_or(retry_at, |t| t.min(retry_at)));
     }
 
@@ -481,8 +493,8 @@ impl LegacyMaterials {
         if self.next_expiry.is_some_and(|t| now >= t) {
             let mut next = None;
             self.entries.retain(|_, s| match s {
-                State::Failed { retry_at } if now >= *retry_at => false,
-                State::Failed { retry_at } => {
+                State::Failed { retry_at, .. } if now >= *retry_at => false,
+                State::Failed { retry_at, .. } => {
                     next = Some(next.map_or(*retry_at, |t: Instant| t.min(*retry_at)));
                     true
                 }
