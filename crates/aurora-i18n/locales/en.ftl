@@ -4612,6 +4612,7 @@ ui-context-information-options = Avatar information
 ui-context-reset-options = Reset
 ui-context-moderation-options = Moderation
 ui-context-clicked-object = Clicked object
+ui-context-wearer = Avatar
 ui-audio-disable = Disable
 common-disabled = Off
 ui-options-disabled = Off
