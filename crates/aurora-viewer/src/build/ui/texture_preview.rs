@@ -2459,6 +2459,34 @@ mod tests {
         });
     }
 
+    /// The object is out of view when the region refuses the material, and
+    /// comes back unchanged.
+    #[test]
+    fn a_refused_material_does_not_wait_for_an_object_out_of_view() {
+        use crate::scene::legacy_mat::alpha_mode::NONE;
+        fixture(|world, tool, env, prims| {
+            store_modes(world, env, prims, &[NONE, NONE]);
+            let object = world.objects.get(prims[0]).unwrap();
+            let (key, id) = (object.key, object.full_id);
+            let te = *object.te.as_ref().unwrap().face(0);
+            let own = tool.face_legacy(env, world, prims[0], 0, &te);
+            tool.legacy_put(world, vec![(prims[0], 0, None)]);
+            let tags = material_requests(tool);
+            world.objects.remove(&key);
+            assert_eq!(world.objects.index_of_uuid(&id), None);
+            tool.on_cap_reply(world, tags[0], Err("refused".into()));
+            for event in crate::demo::events() {
+                if matches!(event, aurora_net::NetEvent::ObjectUpdates { .. }) {
+                    world.apply(event);
+                }
+            }
+            let idx = world.objects.index_of_uuid(&id).unwrap();
+            let back = world.objects.get_mut(idx).unwrap();
+            Arc::make_mut(back.te.as_mut().unwrap()).faces[0] = te;
+            assert_eq!(tool.face_legacy(env, world, idx, 0, &te), own);
+        });
+    }
+
     /// Only the last material sent for a face counts, whatever the order of
     /// the region's answers.
     #[test]

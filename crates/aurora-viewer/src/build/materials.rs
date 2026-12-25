@@ -161,7 +161,8 @@ impl BuildTool {
     /// Answer to a `legacy_put`. Refused, the faces still have the material
     /// they had: the one sent no longer counts, unless another was sent for
     /// the face since. A face with a new material id keeps it until that
-    /// material is loaded: an answer can be lost after the region stored it.
+    /// material is loaded: an answer can be lost after the region stored it. Out
+    /// of view, an object comes back with what the region has.
     pub(super) fn on_legacy_put_reply(&mut self, world: &World, tag: u64, faces: &[(Uuid, u8)], result: Result<Llsd, String>) {
         for face in faces {
             if self.ui.legacy_requests.get(face) != Some(&tag) {
@@ -173,7 +174,8 @@ impl BuildTool {
                 .index_of_uuid(&face.0)
                 .and_then(|idx| world.objects.get(idx)?.te.as_ref()?.faces.get(face.1 as usize))
                 .map(|te| te.material_id);
-            if result.is_err() && self.ui.legacy_pending.get(face).is_some_and(|(sent_for, _)| Some(*sent_for) == id) {
+            let replaced = |sent_for: Uuid| id.is_some_and(|id| id != sent_for);
+            if result.is_err() && self.ui.legacy_pending.get(face).is_some_and(|(sent_for, _)| !replaced(*sent_for)) {
                 self.ui.legacy_pending.remove(face);
             }
         }
