@@ -156,7 +156,13 @@ impl Key for PosKey {
         }
     }
     fn from_old(time: f32, position: Vec3) -> Self {
-        Self { time, position }
+        // LLKeyframeMotion::deserialize ("MAINT-6162"): no farther than a
+        // version 1.0 key reaches. (f32::clamp keeps a NaN, left out then)
+        let reach = |v: f32| v.clamp(-LL_MAX_PELVIS_OFFSET, LL_MAX_PELVIS_OFFSET);
+        Self {
+            time,
+            position: Vec3::new(reach(position.x), reach(position.y), reach(position.z)),
+        }
     }
     fn time(&self) -> f32 {
         self.time
@@ -1559,7 +1565,7 @@ mod tests {
                 [f32::NAN, 0.0, 0.0, 0.0],
                 [1.5, 0.3, 0.2, 0.1],
             ],
-            &[[0.123_456_7, 7.5, -9.25, 0.001]],
+            &[[0.123_456_7, 2.123_456_7, -4.999_999, 0.001]],
         );
         let (stored, _) = parse_animation_with_constraints(&data).expect("version 0.1");
         let joint = &stored.joints[0];
@@ -1571,18 +1577,31 @@ mod tests {
             "sorted, the NaN left out"
         );
         assert_eq!(rot[1].rotation, ll_euler(Vec3::new(0.3, 0.2, 0.1)), "the last at one time counts");
-        assert_eq!(
-            joint.position_at(0.0),
-            Some(Vec3::new(7.5, -9.25, 0.001)),
-            "past the 5 m a 16-bit key reaches"
-        );
+        assert_eq!(joint.position_at(0.0), Some(Vec3::new(2.123_456_7, -4.999_999, 0.001)));
         assert_stored_samples_match(joint);
     }
 
+    /// "MAINT-6162": an old file cannot put an avatar farther than a new one.
+    #[test]
+    fn positions_of_an_old_file_stay_within_reach() {
+        let data = build_old_keys(
+            &[],
+            &[
+                [0.0, 7.5, -9.25, 0.001],
+                [0.5, f32::INFINITY, 1.0e30, -5.0],
+                [1.0, f32::NAN, 0.0, 0.0],
+            ],
+        );
+        let animation = parse_animation(&data).expect("version 0.1");
+        let keys: Vec<_> = animation.joints[0].pos_keys.iter().map(|k| k.position).collect();
+        assert_eq!(keys, [Vec3::new(5.0, -5.0, 0.001), Vec3::new(5.0, 5.0, -5.0)], "the NaN left out");
+    }
+
     /// The bits are those the parser gave when it still unpacked every key at
-    /// load. They are written out, not worked out here, so a wrong field, range
-    /// or rounding in the shared steps shows. The numbers are ones that round
-    /// the same however a processor adds up and divides when it normalizes.
+    /// load, but for the reach of the version 0.1 position. They are written
+    /// out, not worked out here, so a wrong field, range or rounding in the
+    /// shared steps shows. The numbers are ones that round the same however a
+    /// processor adds up and divides when it normalizes.
     #[test]
     fn stored_keys_unpack_to_the_known_bits() {
         let mut new = build_keys(&[(0, 0); 2], &[(0, 0); 2]);
@@ -1609,7 +1628,7 @@ mod tests {
                 "version 0.1",
                 old,
                 vec![(0x3fc0_0000, [0x3e13_be7a, 0x3f28_7977, 0xbdcf_dd08, 0x3f3b_6272])],
-                vec![(0x3f00_0000, [0x40f0_0000, 0xc114_0000, 0x3a83_126f])],
+                vec![(0x3f00_0000, [0x40a0_0000, 0xc0a0_0000, 0x3a83_126f])],
             ),
         ];
         for (version, data, rot, pos) in files {
