@@ -2363,6 +2363,7 @@ mod tests {
                 tool.selection.truncate(1);
                 let edited = LegacyMaterial {
                     normal_st: [5.0, 1.0, 0.0, 0.0],
+                    diffuse_alpha_mode: NONE,
                     ..Default::default()
                 };
                 tool.legacy_put(world, vec![(prims[0], 0, Some(edited))]);
