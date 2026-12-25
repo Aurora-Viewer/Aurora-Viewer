@@ -919,6 +919,7 @@ fn identity(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, acti
     let draft = st.admin.identity.get_or_insert_with(|| IdentityDraft::new(&saved));
     draft.follow(&saved);
     let info = &mut draft.info;
+    let mut picking = false;
     let ident = v.can(powers::GROUP_CHANGE_IDENTITY);
     let options = v.can(powers::MEMBER_OPTIONS);
     crate::ui::scroll_area::ScrollArea::vertical()
@@ -934,9 +935,15 @@ fn identity(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, acti
             };
             if identity_cards(ui, c, info, Rating::Switch, fields, &mut st.admin.texture) {
                 st.admin.texture.open(aurora_i18n::tr!("ui-group-admin-insignia"), info.insignia);
+                picking = true;
             }
         });
-    let dirty = *info != saved;
+    if picking {
+        draft.picking();
+    }
+    // a field kept from following the saved identity can be let go by
+    // Cancel, also when both are the same just now
+    let (dirty, edited) = (draft.info != saved, draft.edited());
     let (mut save, mut cancel) = (false, false);
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -952,13 +959,13 @@ fn identity(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, acti
                 dirty,
             )
             .clicked();
-            cancel = widgets::action_button_if(ui, p, "", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size, dirty).clicked();
+            cancel = widgets::action_button_if(ui, p, "", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size, edited).clicked();
         });
     });
     if save {
         actions.push(GroupAction::UpdateInfo {
             group: v.id,
-            info: info.clone(),
+            info: draft.info.clone(),
         });
     }
     if save || cancel {
@@ -975,6 +982,9 @@ pub struct IdentityDraft {
     /// the order of `follow`: theirs from then on, also once the saved value
     /// happens to be the one they chose.
     kept: [bool; 7],
+    /// The insignia as it was when its texture picker opened, when the user
+    /// had already chosen it: what the picker's Cancel puts back.
+    insignia_before: Option<Uuid>,
 }
 
 impl IdentityDraft {
@@ -983,7 +993,28 @@ impl IdentityDraft {
             info: saved.clone(),
             base: saved.clone(),
             kept: [false; 7],
+            insignia_before: None,
         }
+    }
+
+    /// There is something to cancel: a field that differs from the saved
+    /// identity, or one kept from following it.
+    pub(super) fn edited(&self) -> bool {
+        self.info != self.base || self.kept.contains(&true)
+    }
+
+    /// The insignia's texture picker opens.
+    pub(super) fn picking(&mut self) {
+        let chosen = self.kept[2] || self.info.insignia != self.base.insignia;
+        self.insignia_before = chosen.then_some(self.info.insignia);
+    }
+
+    /// The texture picker was cancelled: the insignia chosen before it, or
+    /// the saved one, which may have changed while it previewed others.
+    pub(super) fn picking_cancelled(&mut self) {
+        let before = self.insignia_before.take();
+        self.kept[2] &= before.is_some();
+        self.info.insignia = before.unwrap_or(self.base.insignia);
     }
 
     /// The group's identity changed while the page is open (another
@@ -1652,10 +1683,13 @@ impl AdminState {
         if let Some(ids) = self.picker.show(ctx, p, world) {
             self.to_ban = ids;
         }
-        if let Some(texture) = self.texture.show_live(ctx, p, world, images)
-            && let Some(draft) = self.identity.as_mut()
-        {
-            draft.info.insignia = texture;
+        let shown = self.texture.show_live(ctx, p, world, images);
+        if let Some(draft) = self.identity.as_mut() {
+            if self.texture.cancelled() {
+                draft.picking_cancelled();
+            } else if let Some(texture) = shown {
+                draft.info.insignia = texture;
+            }
         }
         std::mem::take(&mut self.texture.wanted_images)
     }

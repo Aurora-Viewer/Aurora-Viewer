@@ -46,7 +46,8 @@ impl World {
             self.groups.out.push(cmd);
             self.request_groups_once();
         }
-        if self.mutes.check_timeout(self.cache_dir.as_deref()) {
+        if let Some(told) = self.mutes.check_timeout(self.cache_dir.as_deref()) {
+            self.groups.out.extend(told);
             self.restore_deferred_group_chats();
         }
         self.request_offline_messages_once();

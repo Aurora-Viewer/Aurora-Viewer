@@ -130,6 +130,10 @@ pub struct MuteList {
     /// list came, by id with the properties (`flag`) they chose, and by name:
     /// they win over the list it sends (`apply_early`).
     early: (BTreeMap<Uuid, u32>, BTreeSet<String>),
+    /// When the list still awaited was asked for, once a change of the
+    /// user's made the state Loaded meanwhile (`changed`): the cached copy
+    /// still stands in for it when the server stays silent (`check_timeout`).
+    unanswered: Option<Instant>,
     /// MuteListLimit: adding an entry past it is refused (`set_limit`).
     limit: usize,
 }
@@ -144,6 +148,7 @@ impl Default for MuteList {
             agent: Uuid::nil(),
             from_server: false,
             early: Default::default(),
+            unanswered: None,
             limit: MUTE_LIMIT_DEFAULT,
         }
     }
@@ -235,25 +240,36 @@ impl MuteList {
     }
 
     /// The server did not answer in time: our cached copy, if any
-    /// (LLMuteList::tryLoadCacheFallback). True when the state changed.
-    pub fn check_timeout(&mut self, cache_dir: Option<&Path>) -> bool {
-        let LoadState::Requested(t) = self.state else {
-            return false;
+    /// (LLMuteList::tryLoadCacheFallback), under what the user changed since
+    /// the request (the reference then keeps that change alone, the cached
+    /// blocks missing for the session). None while there is nothing to do,
+    /// else what the server is to be told (`apply_early`).
+    pub fn check_timeout(&mut self, cache_dir: Option<&Path>) -> Option<Vec<NetCommand>> {
+        let asked = match self.state {
+            LoadState::Requested(at) => at,
+            _ => self.unanswered?,
         };
-        if t.elapsed().as_secs() < REQUEST_TIMEOUT_SECS {
-            return false;
+        if asked.elapsed().as_secs() < REQUEST_TIMEOUT_SECS {
+            return None;
         }
         log::warn!("mute list request timed out; using the cached copy");
+        self.unanswered = None;
         let text = Self::read_cache(cache_dir, &self.agent).and_then(|b| String::from_utf8(b).ok());
+        let (mutes, legacy) = (std::mem::take(&mut self.mutes), std::mem::take(&mut self.legacy));
         self.load_text(text.as_deref().unwrap_or(""));
+        // (still the user's over the server's list, if it comes after all)
+        let early = self.early.clone();
+        let told = self.apply_early(&mutes, &legacy);
+        self.early = early;
         self.state = LoadState::Degraded;
         self.from_server = false;
-        true
+        Some(told)
     }
 
     /// From the server (file, "use your cache" or "empty"). What it is to be
     /// told in return (`apply_early`).
     pub fn on_server(&mut self, src: aurora_net::MuteListSource, cache_dir: Option<&Path>) -> Vec<NetCommand> {
+        self.unanswered = None;
         let text = match src {
             aurora_net::MuteListSource::File(t) => t,
             aurora_net::MuteListSource::UseCache => Self::read_cache(cache_dir, &self.agent)
@@ -646,6 +662,9 @@ impl MuteList {
         // LLMuteList::updateAdd: the server may never answer when it has no
         // file, so any change makes the list "loaded"
         if !self.is_loaded() {
+            if let LoadState::Requested(at) = self.state {
+                self.unanswered = Some(at);
+            }
             self.state = LoadState::Loaded;
         }
     }
@@ -702,7 +721,7 @@ mod tests {
         let mut m = list();
         m.request(None);
         m.state = LoadState::Requested(Instant::now() - std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS + 1));
-        assert!(m.check_timeout(None));
+        assert!(m.check_timeout(None).is_some());
         assert!(m.is_loaded() && !m.is_loaded_from_server());
         // the server answering late still makes it the server's
         m.on_server(aurora_net::MuteListSource::UseCache, None);
@@ -913,7 +932,7 @@ mod tests {
         m.request(Some(&dir));
         // the request timed out: our cached copy, degraded
         m.state = LoadState::Requested(Instant::now() - std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS + 1));
-        assert!(m.check_timeout(Some(&dir)));
+        assert!(m.check_timeout(Some(&dir)).is_some());
         assert_eq!(m.state, LoadState::Degraded);
         assert!(m.text_muted(&a, ""));
         // the late "emptymutelist": the cached entries are outdated
@@ -947,7 +966,7 @@ mod tests {
             m.request(Some(&dir));
             if timed_out {
                 m.state = LoadState::Requested(Instant::now() - std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS + 1));
-                assert!(m.check_timeout(Some(&dir)));
+                assert!(m.check_timeout(Some(&dir)).is_some());
                 assert!(m.remove(&b, "Jane Doe", 0).is_some());
                 assert!(m.remove(&Uuid::nil(), "Spammer Bob", 0).is_some());
             }
@@ -965,6 +984,44 @@ mod tests {
             m.on_server(aurora_net::MuteListSource::File(served.clone()), None);
             assert!(!m.text_muted(&a, "") && m.text_muted(&b, ""));
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A resident blocked while the server stays silent: the cached blocks
+    /// still come at the timeout, under that change, and the server's own
+    /// list later wins over the cached ones only.
+    #[test]
+    fn a_block_made_while_waiting_does_not_lose_the_cached_ones() {
+        let dir = std::env::temp_dir().join(format!("aurora-mutes-waiting-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
+        let block = |id, name: &str| Mute {
+            id,
+            name: name.into(),
+            kind: MuteType::Agent,
+            flags: 0,
+        };
+        let mut m = list();
+        let file = MuteList::cache_file(&dir, &Uuid::from_u128(99));
+        let cached = format!("1 {b} Jane Doe|0\n1 {c} John Doe|{}\n", flag::ALL & !flag::TEXT_CHAT);
+        std::fs::write(&file, &cached).expect("cache file");
+        m.request(Some(&dir));
+        m.state = LoadState::Requested(Instant::now() - std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS + 1));
+        m.add(block(a, "Jane Roe"), 0).unwrap();
+        m.add(block(c, "John Doe"), flag::VOICE_CHAT).unwrap();
+        assert!(m.state == LoadState::Loaded && !m.text_muted(&b, ""));
+        let told = m.check_timeout(Some(&dir)).expect("timed out");
+        assert!(m.state == LoadState::Degraded && !m.is_loaded_from_server());
+        assert!(m.text_muted(&a, "") && m.text_muted(&b, "") && m.text_muted(&c, ""));
+        assert!(m.is_muted(&c, "", flag::VOICE_CHAT));
+        // the voice block said nothing of the text one: told whole
+        assert!(matches!(told.as_slice(), [NetCommand::UpdateMute { id, flags, .. }]
+            if *id == c && *flags == flag::ALL & !(flag::TEXT_CHAT | flag::VOICE_CHAT)));
+        assert!(m.check_timeout(Some(&dir)).is_none(), "once");
+        // the server's list after all, without the resident only cached
+        let served = format!("1 {c} John Doe|{}\n", flag::ALL & !(flag::TEXT_CHAT | flag::VOICE_CHAT));
+        assert!(m.on_server(aurora_net::MuteListSource::File(served), None).is_empty());
+        assert!(m.text_muted(&a, "") && !m.text_muted(&b, "") && m.text_muted(&c, ""));
         let _ = std::fs::remove_dir_all(dir);
     }
 
