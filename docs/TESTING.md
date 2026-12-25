@@ -97,6 +97,7 @@ the table rows that start with `AURORA_DEMO_<NAME>=1` and shows their second
 column: it must stay short.
 
 Contents: [Automated windows](#automated-test-windows-on-windows) ·
+[Account in the title](#main-window-account-title) ·
 [Windows SLurl handoff](#windows-slurl-handoff) ·
 [General](#general) · [Screenshots](#screenshots) ·
 [Camera, movement and pointer](#camera-movement-and-pointer) ·
@@ -156,6 +157,26 @@ does, that viewer shows the crash window and the watcher leaves the session
 alone. Whichever claims first owns the session, so this is expected, not a
 regression; give each test viewer its own crash root (`AURORA_DEMO_CRASH_DIR`)
 to avoid it.
+
+## Main window account title
+
+Inspect the native title bar or query the title of the viewer window by
+process ID. A renderer capture contains the client area only. Use
+`--title "Test account-title"` and the automation marker and outline above
+when driving the window automatically.
+
+- `AURORA_DEMO=1 AURORA_DEMO_LOGIN=connecting` stays generic while login is pending.
+- `AURORA_DEMO=1 AURORA_DEMO_EXIT=logout` shows the synthetic account
+  `Aurora Demo` after the custom title, with the build profile next to the
+  version. At the automatic logout (frame 800), the title returns to its
+  generic form.
+- `AURORA_DEMO=1 AURORA_DEMO_GPU_LOST=600 AURORA_GPU_RECOVERY=1` recreates
+  the native window. Check that the account and test title appear on
+  the replacement window. Run the simulated loss separately from logout.
+
+For a private grid check, sign in, verify the account name during loading
+and in world, then log out and sign in to another account. The title is
+generic between sessions and identifies only the newly authenticated account.
 
 ## Windows SLurl handoff
 
@@ -1012,7 +1033,9 @@ says), with the depth of field on at f/1.8 in AF-S on the Avatar area;
 words joined by `-` add to it: `essential` or `hidden` the display level,
 `menu`, `help`, `drawer` or `light` (the dock's light panel) a panel open, `mf` or `afc` the focus mode
 (`mf` focused by hand at 3.3 m, the sharp edges outlined by the focus
-peaking), `point` the Point area, `sharp` the aperture ring on All sharp (the
+peaking), `aperture` the lens ring on the aperture (thirds of a stop from
+f/0.5 to f/128, then All sharp; with `drawer`, the drawer scrolled to the
+depth of field), `point` the Point area, `sharp` the aperture ring on All sharp (the
 window's depth of field off), `prefsdof` Preferences › Graphics › Depth of
 field on at f/1 and 100 mm (with `sharp`, the view stays sharp: the
 Preferences' blur never comes back under the photo mode), `pad` the camera pad shown, `timer` the
@@ -1123,8 +1146,12 @@ message filled in, and sends the photo at `AURORA_DEMO_SNAPSHOT_FRAME`: the
 JPEG is encoded (log `photo: postcard of <n> bytes`), nothing leaves the PC
 and the window says "Email sent!"; `postcard-fail` answers as a server
 refusing a photo too big.
-`dof` opens the window with its depth of field on (f/1.4, focused by hand
-at 3.3 m, the own avatar), `full-dof` the full-frame view with the aperture
+`dof[:<f-number>[:<largest blur>[:<quality>]]]` opens the window with its
+depth of field on (f/1.4 by default, focused by hand at 3.3 m, the own
+avatar; the largest blur in pixels and the quality are Preferences' unless
+given: compare `dof:0.7:10` with `dof:0.7:48`, the same aperture, the
+background far more blurred in the second), its settings scrolled to the
+depth of field, `full-dof` the full-frame view with the aperture
 in its strip: the view, the preview and the photos are blurred, while
 Preferences › Graphics › Depth of field stays off. `prefs-dof` turns
 Preferences › Graphics › Depth of field on (f/1, 100 mm) and leaves the window's own off
@@ -6349,7 +6376,8 @@ both open states and the selection count. Capture at frame 620.
   flies that way, `slow` the pictures come a few a second, `towns` what was
   seen of the regions around from above (houses and towers drawn as plain
   blocks), `objects` the same towns as light objects (houses with roofs and
-  see-through trees, in place of the blocks), a number alone the distance in km (16). A red sign hangs 70 m over
+  see-through trees, in place of the blocks), `cliff` those and one huge one,
+  a rock as large as a region 140 m east of the plaza, a number alone the distance in km (16). A red sign hangs 70 m over
   the plaza; `30:flat:90d:10p:256w:4` with
   `AURORA_DEMO_FAR_SURVEY=<file.png>` surveys the demo's region in 16 squares
   (about 30 s, `far survey:` in the log) and writes what it keeps, where the
@@ -6370,6 +6398,12 @@ both open states and the selection count. Capture at frame 620.
   no hole in a wall, far houses thinning out with the distance, and the
   demo's own objects giving way to their light copies past the draw distance
   after about 15 s, with nothing missing and nothing twice.
+  With `cliff`, what is near can still be pointed at although the sphere
+  around the rock holds it (#7170): `30:flat:350w:4:cliff` with
+  `AURORA_DEMO_CAM=1` (the camera stays behind the avatar),
+  `AURORA_DEMO_SNAPSHOT=viewfinder-focus` and
+  `AURORA_DEMO_SNAPSHOT_FRAME=1100`, the log gives `viewfinder: focus asked
+  at 3.0 m` or so, not `1000.00 m`.
   Capture from `AURORA_CAPTURE_FRAMES=1000` (the map answers one block
   a second; `AURORA_DEMO_UI_FEATURE=off` hides the interface).
 - **`AURORA_DEMO_CLOUDS=fair|broken|stratocumulus|overcast`**: turns on

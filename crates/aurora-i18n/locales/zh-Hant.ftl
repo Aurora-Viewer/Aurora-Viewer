@@ -8320,7 +8320,6 @@ photo-vf-help-adjust = 無需移開視線即可調整
 photo-vf-help-wheel = 滾輪
 photo-vf-help-wheel-text = 相機縮放，與取景器外相同（單獨按 Ctrl 或 Shift 時仍調整相機高度）
 photo-vf-help-alt-shift-wheel = Alt + Shift + 滾輪
-photo-vf-help-alt-shift-wheel-text = 光圈（f/1.4 至 f/22）
 photo-vf-help-alt-wheel = Alt + 滾輪
 photo-vf-help-alt-wheel-text = 調節底部工具列中帶有底線的數值（預設初始為焦距）。點選數值可加上底線，在上方拖動或轉動滾輪可進行調節；調整對焦距離將切換至手動對焦
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + 滾輪
