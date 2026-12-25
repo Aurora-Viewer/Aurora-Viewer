@@ -474,6 +474,8 @@ impl PlacesUi {
     fn withdraw_search_question(&mut self, location_hidden: bool) {
         if location_hidden && matches!(self.confirm, Some(Confirm::Landmark { from_search: true, .. })) {
             self.confirm = None;
+            // a box ticked for this question is not the next one's answer
+            self.dont_ask = false;
         }
     }
 
@@ -1961,10 +1963,11 @@ mod tests {
         let asset = Uuid::from_u128(5);
         let mut ui = PlacesUi::default();
         ui.confirm_search_landmark(asset, "Plage".into());
+        ui.dont_ask = true;
         ui.withdraw_search_question(false);
-        assert!(ui.confirm.is_some());
+        assert!(ui.confirm.is_some() && ui.dont_ask);
         ui.withdraw_search_question(true);
-        assert!(ui.confirm.is_none());
+        assert!(ui.confirm.is_none() && !ui.dont_ask);
         ui.confirm_landmark(asset, "Plage".into());
         ui.withdraw_search_question(true);
         assert!(ui.confirm.is_some(), "other entries, as before");
