@@ -441,6 +441,13 @@ impl WeatherSettings {
         self.snowing() && self.fall() > 0.0
     }
 
+    /// Snow that settles falls, or some still lies (`snow_lying`, the
+    /// renderer's memory), whatever the footprints' switch says: the ground
+    /// cover then presses no prints of its own.
+    pub fn snow_about(&self, snow_lying: bool) -> bool {
+        self.enabled && self.snow_settles && self.snow_falling() || snow_lying
+    }
+
     /// The footprints are pressed this frame (`SnowTrails::press`: the
     /// avatars' skeletons, a scan of the moving prims and ground rays):
     /// with the window's main switch on, while snow falls or still lies
@@ -1018,6 +1025,11 @@ mod tests {
             ..snow
         };
         assert!(!no_settling.in_effect().footprints_pressed(true));
+        // snow about does not hang on the footprints' switch (the ground
+        // cover's own prints stop with the snow, not with it)
+        assert!(no_prints.in_effect().snow_about(false));
+        assert!(card_off.snow_about(true) && !card_off.snow_about(false));
+        assert!(!no_settling.in_effect().snow_about(false) && !main_off.snow_about(false));
     }
 
     #[test]

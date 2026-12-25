@@ -15169,9 +15169,10 @@ impl App {
         // The ground cover (off by default) presses its grass with the same prints
         // (aurora-render ground_cover.rs): with no snow they spring back,
         // the counter that fills them running on time instead
-        // (`GRASS_SPRING`). Under lying snow it takes the snow's prints
+        // (`GRASS_SPRING`). With snow about it takes the snow's prints
         // only, so the Weather window's footprints switch still rules them.
         let snow_prints = self.weather_now.footprints_pressed(gfx.renderer.snow_lying());
+        let snow_about = self.weather_now.snow_about(gfx.renderer.snow_lying());
         let ground_cover = aurora_render::ground_cover::look(
             self.settings.ground_cover,
             aurora_render::ground_cover::Look {
@@ -15179,10 +15180,8 @@ impl App {
                 distance: self.settings.ground_cover_distance,
             },
         );
-        self.scene
-            .snow_trails
-            .follow_grass(ground_cover.is_some(), snow_prints || gfx.renderer.snow_lying());
-        let grass_prints = ground_cover.is_some() && !gfx.renderer.snow_lying();
+        self.scene.snow_trails.follow_grass(ground_cover.is_some(), snow_about);
+        let grass_prints = ground_cover.is_some() && !snow_about;
         if self.in_world() && !scene_paused && (snow_prints || grass_prints) {
             let reach = self.weather_now.footprints_reach() * 0.5 - 1.0;
             let centre = self.trail_centre();

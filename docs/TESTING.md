@@ -17681,8 +17681,8 @@ What the inventory must show with these scenarios:
   sparse grass and pebbles; snow-coloured ground grows dead grass with
   snow-capped tips; sand near the water grows little; steep slopes grow
   less, and no pebble stays on a cliff face. Nothing grows under a floor, paving or an object
-  whose top is less than 3.5 m over the terrain; under a higher roof or a
-  tree it does. Look at a mainland field from a few metres: the tufts take the
+  whose top is less than 3.5 m over the terrain; under a higher one (a roof,
+  a tree's crown) it does. Look at a mainland field from a few metres: the tufts take the
   terrain's colour and light (classic sky and EEP), bushes fade in with a
   dither at the edge of their range, and walking through them lays the
   grass flat, a third of the way back up in about 4 s and nearly all in
