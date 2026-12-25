@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Firestorm sources (indra/):
+// Second Life viewer and Firestorm sources (indra/):
+//   [Second Life viewer] newview/llpanelgroup.cpp, newview/llpanelgroup.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Firestorm] newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
@@ -7,7 +10,6 @@
 //   newview/llfloatergroupinvite.cpp,
 //   newview/llfloatergroupinvite.h, newview/llgroupactions.cpp,
 //   newview/llgroupactions.h, newview/llgroupmgr.cpp, newview/llgroupmgr.h,
-//   newview/llpanelgroup.cpp, newview/llpanelgroup.h,
 //   newview/llpanelgroupbulkban.cpp, newview/llpanelgroupbulkban.h,
 //   newview/llpanelgroupexperiences.cpp, newview/llpanelgroupexperiences.h,
 //   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h,
