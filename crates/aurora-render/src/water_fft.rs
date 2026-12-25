@@ -6,8 +6,9 @@
 //! diamonds; the long swell (water_sea.rs) stays a single refracted train
 //! on top of it.
 //!
-//! The FFTs run on the CPU every frame (one scoped thread per map) and their maps are uploaded
-//! to the bathymetry texture: the shaders and the CPU's samplers (buoyancy,
+//! The FFTs run on the CPU every frame (a cascade to a thread, on threads
+//! made once: `sea_pool`) and their maps are uploaded to the bathymetry
+//! texture: the shaders and the CPU's samplers (buoyancy,
 //! contacts, boats) read the very same maps, with no readback from the GPU.
 //!
 //! Each map texel holds, per cascade, the horizontal displacement and the
@@ -180,6 +181,18 @@ pub fn omega(len: f32) -> f64 {
     ((G as f64 * k * (1.0 + k * k * TENSION_L2)).sqrt() / step).floor() * step
 }
 
+/// A wave's phase ω t at `time`, wrapped to a turn (rad), the time taken
+/// modulo `OCEAN_LOOP` and the phase kept in f64 (hours of time). The turns
+/// are taken off with a floor rather than `%`: on an Apple M4 `fmod` takes
+/// 12 ns on a performance core and 27 on an efficiency core, the floor 2 to
+/// 3, and the sea's waves called it once per wave and field, 131 000 times
+/// a frame and 197 000 near a lake (more than half a core in Instruments'
+/// Time Profiler).
+fn loop_phase(omega: f64, time: f64) -> f32 {
+    let turns = omega * time.rem_euclid(OCEAN_LOOP) / std::f64::consts::TAU;
+    ((turns - turns.floor()) * std::f64::consts::TAU) as f32
+}
+
 /// Water's capillary length squared (m²): its surface tension over its
 /// density and gravity (0.0728 N/m / (1000 kg/m³ · 9.81 m/s²)).
 const TENSION_L2: f64 = 7.42e-6;
@@ -295,6 +308,9 @@ pub struct Ocean {
     foam: Vec<f32>,
     /// The same, for the foam riding on with the crests (`FOAM_RIDE`).
     ride: Vec<f32>,
+    /// Per cascade: its four packed pairs of fields, kept between frames
+    /// (`cascade_fields`).
+    cascades: Vec<[Vec<C>; 4]>,
     foam_time: Option<f64>,
     fine: std::sync::Arc<FineSpectrum>,
     pub maps: std::sync::Arc<OceanMaps>,
@@ -351,6 +367,7 @@ impl Ocean {
             laid: None,
             foam: vec![0.0; count],
             ride: vec![0.0; count],
+            cascades: Vec::new(),
             foam_time: None,
             fine: std::sync::Arc::default(),
             maps: std::sync::Arc::new(OceanMaps::default()),
@@ -510,32 +527,39 @@ impl Ocean {
         };
         let height = raw * scale;
         let n = OCEAN_N;
+        // one job per cascade: its spectrum at `time`, then its fields'
+        // inverse FFTs (real fields: A + iB comes back as a + ib), into
+        // buffers kept from frame to frame (the lakes' cascade only where
+        // some water takes it)
         let h0 = &self.h0;
-        // one job per cascade and packed pair of fields: the spectrum at
-        // `time`, then its inverse FFT (real fields: A + iB comes back as
-        // a + ib)
-        // (the lakes' cascade only where some water takes it)
-        let grids: Vec<Option<Vec<C>>> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = (0..OCEAN_TILES.len() * 4)
-                .map(|job| (lakes || job / 4 != LAKE).then(|| scope.spawn(move || field(h0, job / 4, job % 4, time, chop, scale))))
-                .collect();
-            jobs.into_iter()
-                .map(|j| j.map(|j| j.join().unwrap_or_else(|_| vec![C::default(); n * n])))
-                .collect()
-        });
+        self.cascades.resize_with(OCEAN_TILES.len(), Default::default);
+        let mut jobs = self.cascades.iter_mut().enumerate().filter(|&(c, _)| lakes || c != LAKE);
+        match sea_pool() {
+            Some(pool) => pool.in_place_scope(|scope| {
+                let here = jobs.next();
+                for (c, out) in jobs {
+                    scope.spawn(move |_| cascade_fields(h0, c, time, chop, scale, out));
+                }
+                if let Some((c, out)) = here {
+                    cascade_fields(h0, c, time, chop, scale, out);
+                }
+            }),
+            None => jobs.for_each(|(c, out)| cascade_fields(h0, c, time, chop, scale, out)),
+        }
         let mut texels = vec![[0.0f32; 4]; OCEAN_TILES.len() * OCEAN_BLOCKS * n * n];
-        for (job, grid) in grids.iter().enumerate() {
-            let Some(grid) = grid else {
+        for (c, fields) in self.cascades.iter().enumerate() {
+            if !lakes && c == LAKE {
                 continue;
-            };
-            let (c, f) = (job / 4, job % 4);
-            // fields 0, 1 fill `disp` (xy, zw), 2, 3 fill `slope`
-            let rows = c * OCEAN_BLOCKS * n + (f / 2) * n;
-            let lane = (f % 2) * 2;
-            for (i, v) in grid.iter().enumerate() {
-                let t = &mut texels[rows * n + i];
-                t[lane] = v.0;
-                t[lane + 1] = v.1;
+            }
+            for (f, grid) in fields.iter().enumerate() {
+                // fields 0, 1 fill `disp` (xy, zw), 2, 3 fill `slope`
+                let rows = c * OCEAN_BLOCKS * n + (f / 2) * n;
+                let lane = (f % 2) * 2;
+                for (i, v) in grid.iter().enumerate() {
+                    let t = &mut texels[rows * n + i];
+                    t[lane] = v.0;
+                    t[lane + 1] = v.1;
+                }
             }
         }
         self.linger(&mut texels, time, toward, speed);
@@ -723,47 +747,66 @@ impl Ocean {
     }
 }
 
-/// Packed pair `f` of cascade `c`'s fields at `time`, brought back to the
-/// tile by an inverse FFT: 0 (Dx, Dy), 1 (h, ∂Dx/∂y), 2 (∂h/∂x, ∂h/∂y),
-/// 3 (∂Dx/∂x, ∂Dy/∂y).
-fn field(h0: &[C], c: usize, f: usize, time: f64, chop: f32, scale: f32) -> Vec<C> {
+/// Cascade `c`'s four packed pairs of fields at `time`, each brought back to
+/// the tile by an inverse FFT, into `out` (made `OCEAN_N`² long): 0 (Dx,
+/// Dy), 1 (h, ∂Dx/∂y), 2 (∂h/∂x, ∂h/∂y), 3 (∂Dx/∂x, ∂Dy/∂y). Each wave's
+/// h(k, t) is worked out once for the four (one pass for each pair took
+/// its phase, sine and cosine four times over).
+fn cascade_fields(h0: &[C], c: usize, time: f64, chop: f32, scale: f32, out: &mut [Vec<C>; 4]) {
     let n = OCEAN_N;
     let tile = OCEAN_TILES[c];
-    let mut grid: Vec<C> = (0..n * n)
-        .map(|i| {
-            let (x, y) = (i % n, i / n);
-            let k = wave(x, y, tile);
-            let len = k.length();
-            if len < 1e-6 {
-                return C::default();
-            }
-            // h(k, t) = h0(k) e^{-iωt} + conj(h0(-k)) e^{iωt}: with the
-            // field brought back as Σ h(k) e^{ik·x}, a wave of vector k then
-            // travels along k, downwind (with Tessendorf's e^{+iωt} it went
-            // upwind, against everything the wind drives), the phase
-            // kept in f64 (hours of time)
-            let phase = ((omega(len) * time.rem_euclid(OCEAN_LOOP)) % std::f64::consts::TAU) as f32;
-            let (s, co) = phase.sin_cos();
-            let mirror = ((n - x) % n, (n - y) % n);
-            let a = h0[(c * n + y) * n + x];
-            let b = h0[(c * n + mirror.1) * n + mirror.0];
-            let h = a.mul(C(co, -s)).add(b.conj().mul(C(co, s))).scale(scale);
-            // displacement toward the crests, D = i k/|k| h (a train
-            // cos(kx) moves by -sin(kx), as a Gerstner train): its
-            // divergence folds the crests together, as the Gerstner
-            // trains' (the Jacobian falls below 1 on them)
-            let ih = h.i().scale(chop / len);
-            match f {
-                0 => ih.scale(k.x).add(ih.scale(k.y).i()),
-                1 => h.add(h.scale(-k.x * k.y * chop / len).i()),
-                2 => h.i().scale(k.x).add(h.i().scale(k.y).i()),
-                // ∂Dx/∂x = i kx · i kx/|k| h = -kx²/|k| h
-                _ => h.scale(-k.x * k.x * chop / len).add(h.scale(-k.y * k.y * chop / len).i()),
-            }
-        })
-        .collect();
-    inverse_fft_2d(&mut grid, n);
-    grid
+    for grid in out.iter_mut() {
+        grid.clear();
+        grid.resize(n * n, C::default());
+    }
+    let [disp, height, slope, fold] = out;
+    for i in 0..n * n {
+        let (x, y) = (i % n, i / n);
+        let k = wave(x, y, tile);
+        let len = k.length();
+        if len < 1e-6 {
+            continue;
+        }
+        // h(k, t) = h0(k) e^{-iωt} + conj(h0(-k)) e^{iωt}: with the field
+        // brought back as Σ h(k) e^{ik·x}, a wave of vector k then travels
+        // along k, downwind (with Tessendorf's e^{+iωt} it went upwind,
+        // against everything the wind drives)
+        let (s, co) = loop_phase(omega(len), time).sin_cos();
+        let mirror = ((n - x) % n, (n - y) % n);
+        let a = h0[(c * n + y) * n + x];
+        let b = h0[(c * n + mirror.1) * n + mirror.0];
+        let h = a.mul(C(co, -s)).add(b.conj().mul(C(co, s))).scale(scale);
+        // displacement toward the crests, D = i k/|k| h (a train cos(kx)
+        // moves by -sin(kx), as a Gerstner train): its divergence folds the
+        // crests together, as the Gerstner trains' (the Jacobian falls
+        // below 1 on them)
+        let ih = h.i().scale(chop / len);
+        disp[i] = ih.scale(k.x).add(ih.scale(k.y).i());
+        height[i] = h.add(h.scale(-k.x * k.y * chop / len).i());
+        slope[i] = h.i().scale(k.x).add(h.i().scale(k.y).i());
+        // ∂Dx/∂x = i kx · i kx/|k| h = -kx²/|k| h
+        fold[i] = h.scale(-k.x * k.x * chop / len).add(h.scale(-k.y * k.y * chop / len).i());
+    }
+    for grid in out.iter_mut() {
+        inverse_fft_2d(grid, n);
+    }
+}
+
+/// The sea's threads, made once: one fewer than the cascades, the caller
+/// working one out itself (8 threads, 12 near a lake, were started and ended
+/// for each frame's maps). `None` when they could not be made: the cascades are then
+/// worked out one after another.
+fn sea_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(OCEAN_TILES.len() - 1)
+            .thread_name(|i| format!("aurora-sea-{i}"))
+            .build()
+            .inspect_err(|e| log::warn!("water sea: no threads for the spectrum's cascades ({e}), worked out one after another"))
+            .ok()
+    })
+    .as_ref()
 }
 
 /// In-place inverse FFT of a power-of-two length (no 1/n: the spectrum's
@@ -800,19 +843,19 @@ fn inverse_fft(data: &mut [C]) {
     }
 }
 
-/// The inverse FFT of an `n`-square grid, rows then columns.
+/// The inverse FFT of an `n`-square grid, rows then columns (the grid
+/// turned over its diagonal in place and back, without a second grid).
 fn inverse_fft_2d(grid: &mut [C], n: usize) {
     grid.chunks_mut(n).for_each(inverse_fft);
-    let mut columns: Vec<C> = vec![C::default(); n * n];
+    transpose(grid, n);
+    grid.chunks_mut(n).for_each(inverse_fft);
+    transpose(grid, n);
+}
+
+fn transpose(grid: &mut [C], n: usize) {
     for y in 0..n {
-        for x in 0..n {
-            columns[x * n + y] = grid[y * n + x];
-        }
-    }
-    columns.chunks_mut(n).for_each(inverse_fft);
-    for x in 0..n {
-        for y in 0..n {
-            grid[y * n + x] = columns[x * n + y];
+        for x in y + 1..n {
+            grid.swap(y * n + x, x * n + y);
         }
     }
 }
@@ -820,6 +863,97 @@ fn inverse_fft_2d(grid: &mut [C], n: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The former per-field spectrum (one pass and one FFT for each packed
+    /// pair), which `cascade_fields` must match: pair `f` of cascade `c` at `time`: 0 (Dx, Dy), 1 (h, ∂Dx/∂y), 2 (∂h/∂x, ∂h/∂y),
+    /// 3 (∂Dx/∂x, ∂Dy/∂y).
+    fn reference_field(h0: &[C], c: usize, f: usize, time: f64, chop: f32, scale: f32) -> Vec<C> {
+        let n = OCEAN_N;
+        let tile = OCEAN_TILES[c];
+        let mut grid: Vec<C> = (0..n * n)
+            .map(|i| {
+                let (x, y) = (i % n, i / n);
+                let k = wave(x, y, tile);
+                let len = k.length();
+                if len < 1e-6 {
+                    return C::default();
+                }
+                // h(k, t) = h0(k) e^{-iωt} + conj(h0(-k)) e^{iωt}: with the
+                // field brought back as Σ h(k) e^{ik·x}, a wave of vector k then
+                // travels along k, downwind (with Tessendorf's e^{+iωt} it went
+                // upwind, against everything the wind drives), the phase
+                // kept in f64 (hours of time)
+                let phase = ((omega(len) * time.rem_euclid(OCEAN_LOOP)) % std::f64::consts::TAU) as f32;
+                let (s, co) = phase.sin_cos();
+                let mirror = ((n - x) % n, (n - y) % n);
+                let a = h0[(c * n + y) * n + x];
+                let b = h0[(c * n + mirror.1) * n + mirror.0];
+                let h = a.mul(C(co, -s)).add(b.conj().mul(C(co, s))).scale(scale);
+                // displacement toward the crests, D = i k/|k| h (a train
+                // cos(kx) moves by -sin(kx), as a Gerstner train): its
+                // divergence folds the crests together, as the Gerstner
+                // trains' (the Jacobian falls below 1 on them)
+                let ih = h.i().scale(chop / len);
+                match f {
+                    0 => ih.scale(k.x).add(ih.scale(k.y).i()),
+                    1 => h.add(h.scale(-k.x * k.y * chop / len).i()),
+                    2 => h.i().scale(k.x).add(h.i().scale(k.y).i()),
+                    // ∂Dx/∂x = i kx · i kx/|k| h = -kx²/|k| h
+                    _ => h.scale(-k.x * k.x * chop / len).add(h.scale(-k.y * k.y * chop / len).i()),
+                }
+            })
+            .collect();
+        inverse_fft_2d(&mut grid, n);
+        grid
+    }
+
+    #[test]
+    fn one_pass_per_cascade_gives_each_packed_field_as_one_pass_per_field_did() {
+        let mut ocean = Ocean::new();
+        ocean.lay(Vec2::new(0.8, 0.6), 9.0, Spectrum::Jonswap, FETCH);
+        let mut out: [Vec<C>; 4] = Default::default();
+        for c in 0..OCEAN_TILES.len() {
+            for time in [3.7, 900.25] {
+                cascade_fields(&ocean.h0, c, time, 0.9, 1.3, &mut out);
+                for (f, got) in out.iter().enumerate() {
+                    let want = reference_field(&ocean.h0, c, f, time, 0.9, 1.3);
+                    let peak = want.iter().map(|v| v.0.abs().max(v.1.abs())).fold(0.0f32, f32::max);
+                    assert!(peak > 0.0, "cascade {c} field {f} is flat");
+                    // (a NaN would pass the comparison below: f32::max drops it)
+                    assert!(
+                        got.iter().all(|v| v.0.is_finite() && v.1.is_finite()),
+                        "cascade {c} field {f} is not finite"
+                    );
+                    let off = got
+                        .iter()
+                        .zip(&want)
+                        .map(|(a, b)| (a.0 - b.0).abs().max((a.1 - b.1).abs()))
+                        .fold(0.0f32, f32::max);
+                    assert!(off <= peak * 1e-4, "cascade {c} field {f} at {time} s: {off} off a peak of {peak}");
+                }
+            }
+        }
+    }
+
+    /// A wave's phase is the remainder of ω t by a turn, for every wave of
+    /// every cascade and over the whole loop, to well under a texel's worth
+    /// of a crest.
+    #[test]
+    fn the_phase_is_omega_t_modulo_a_turn_over_the_whole_loop() {
+        for (c, &tile) in OCEAN_TILES.iter().enumerate() {
+            for (x, y) in [(1, 0), (0, 1), (3, 7), (40, 9), (64, 64), (127, 1), (90, 127)] {
+                let w = omega(wave(x, y, tile).length());
+                for time in [0.0, 0.016, 1.5, 37.25, 511.9, 1023.99, 1024.0, 5000.3, 86_400.7] {
+                    let looped = f64::rem_euclid(time, OCEAN_LOOP);
+                    let want = (w * looped) % std::f64::consts::TAU;
+                    let got = f64::from(loop_phase(w, time));
+                    let off = (got - want).abs();
+                    let off = off.min(std::f64::consts::TAU - off);
+                    assert!(off < 1e-4, "cascade {c} ({x}, {y}) at {time} s: {got} for {want}");
+                }
+            }
+        }
+    }
 
     /// Each copy of a cascade's displacement is the mean of the one before,
     /// side by side in its rows, for every cascade, along both axes: a wave
