@@ -1,15 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer, Firestorm and Alchemy sources (indra/):
-//   llmath/llbbox.cpp
+//   [Firestorm] llmath/llbbox.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaterimport.cpp
+//   [Firestorm] newview/fsfloaterimport.cpp
 //     Copyright (c) 2013 Techwolf Lupindo
 //     originally LGPL 2.1 only
-//   newview/fsfloaterimport.h
+//   [Firestorm] newview/fsfloaterimport.h
 //     Copyright (c) 2012 Techwolf Lupindo
 //     originally LGPL 2.1 only
-//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   [Firestorm] newview/llagentcamera.cpp, newview/llagentcamera.h,
 //   newview/llfloatertools.cpp, newview/llfloatertools.h,
 //   newview/llglsandbox.cpp, newview/llmanip.cpp, newview/llmanip.h,
 //   newview/llmanipscale.cpp, newview/llmanipscale.h,
@@ -45,26 +45,35 @@
 //     Maxsted, InWorldz viewer), Kadah Coba (FS:KC, Copy Keys, toolbox
 //     expander, new prim defaults), Zi Ree (FS:Zi, attachment spinners),
 //     Cinder Roxley (FS:CR, decimal precision), Beq Janus (FS:Beq, physics
-//     shape in edit), Alexie Birman (patch, rez under land group) and Armin
-//     Weatherwax (AW, OpenSim limits)
-//   newview/qtoolalign.cpp, newview/qtoolalign.h
+//     shape in edit), Alexie Birman (patch, rez under land group), Armin
+//     Weatherwax (AW, OpenSim limits) and Kitty Barnett (RLVa:KB, what RLVa
+//     keeps from Delete)
+//   [Firestorm] newview/qtoolalign.cpp, newview/qtoolalign.h
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Qarl Fizz (Qarl's align tool) and Liny Odell (FS:LO,
 //     Firestorm port)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/app_settings/settings.xml,
+//   [Firestorm] newview/app_settings/settings.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, default build
 //     preferences of new objects)
-//   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
+//   [Second Life viewer] newview/llselectmgr.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by Kadah Coba (Alchemy commit, worn child spinners)
+//   [Alchemy] newview/llpanelobject.cpp, newview/llselectmgr.cpp,
+//   newview/llviewerobject.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kadah Coba (Alchemy commit, worn child spinners) and
+//     Kitty Barnett (RLVa:KB, what RLVa keeps from Delete)
+//   [Alchemy] newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
@@ -94,6 +103,8 @@ pub mod contents_drop;
 pub mod costs;
 mod cycle;
 pub mod deep_perms;
+#[cfg(test)]
+mod delete_tests;
 pub mod demo;
 pub mod demo_sim;
 pub mod draw;
@@ -891,6 +902,15 @@ pub struct PendingTake {
     waiting_since: Option<Instant>,
     near: Option<Box<TakeNearSurface>>,
     pub warning: crate::ui::context::TakeWarning,
+}
+
+/// A Delete that is waiting for the user's answer: the roots the question
+/// was asked about, by the id they keep when they cross into another region,
+/// and what it warned of (LLSelectMgr::selectDelete).
+#[derive(Debug, Clone)]
+pub struct PendingDelete {
+    roots: Vec<Uuid>,
+    pub warning: crate::ui::context::DeleteWarning,
 }
 
 impl PendingTake {
@@ -2885,21 +2905,98 @@ impl BuildTool {
         self.contents_changed(from);
     }
 
-    /// Whether `delete` sends anything: objects selected, none of them worn
-    /// (the Second Life viewer's, Firestorm's and Alchemy's
-    /// LLSelectMgr::canDoDelete, which greys Delete out otherwise).
+    /// Whether the Delete key does anything: objects selected, none of them
+    /// worn, and at least one that is ours, modifiable or no one's (the
+    /// Second Life viewer's, Firestorm's and Alchemy's
+    /// LLSelectMgr::canDoDelete, which greys Delete out otherwise). None may
+    /// be one that RLVa keeps from it (rlvCanDeleteOrReturn,
+    /// indra/newview/rlvcommon.cpp, there too in Firestorm and Alchemy).
+    /// Unlike canDoDelete, it does not ask for every face to be selected, nor
+    /// leave out the navmesh objects of other regions (isPermanentEnforced).
     pub fn can_delete(&self, world: &World) -> bool {
-        !self.attachment_selected(world) && !self.roots(world).is_empty()
+        let roots = self.roots(world);
+        !self.attachment_selected(world)
+            && roots
+                .iter()
+                .filter_map(|&r| world.objects.get(r))
+                .any(|o| crate::ui::context::deletable(o.update_flags))
+            && roots.iter().all(|&r| world.rlva_can_delete_or_return(r))
     }
 
-    /// Delete (to the trash): roots only (LLSelectMgr::selectDelete).
+    /// The Delete key: LLSelectMgr::selectDelete (indra/newview/
+    /// llselectmgr.cpp) asks the same question in the Second Life viewer,
+    /// Firestorm and Alchemy when a selected object is locked, not copyable
+    /// or not ours, else deletes at once. The rights are each root's: a
+    /// child prim answers with its root's (LLViewerObject::permMove,
+    /// permCopy and permYouOwner, indra/newview/llviewerobject.cpp).
+    /// Returns the question; the selection stays while it is open.
+    pub fn request_delete(&mut self, world: &mut World) -> Option<PendingDelete> {
+        if !self.can_delete(world) {
+            return None;
+        }
+        let roots = self.roots(world);
+        let pending = Self::pending_delete(world, &roots);
+        if pending.is_none() {
+            self.delete(world);
+        }
+        pending
+    }
+
+    fn pending_delete(world: &World, roots: &[usize]) -> Option<PendingDelete> {
+        let objects = || roots.iter().filter_map(|&r| world.objects.get(r));
+        let warning = crate::ui::context::DeleteWarning::from_flags(objects().map(|o| o.update_flags))?;
+        Some(PendingDelete {
+            roots: objects().map(|o| o.full_id).collect(),
+            warning,
+        })
+    }
+
+    /// LLSelectMgr::confirmDelete (indra/newview/llselectmgr.cpp), once the
+    /// user said yes. Like there, what left the selection meanwhile is not
+    /// deleted; unlike there, neither is what the question was not about:
+    /// what joined the selection, or objects that now need a warning it did
+    /// not give, which are asked about again (the returned question).
+    pub fn confirm_delete(&mut self, world: &mut World, pending: &PendingDelete) -> Option<PendingDelete> {
+        if !self.can_delete(world) {
+            return None;
+        }
+        let asked: HashSet<Uuid> = pending.roots.iter().copied().collect();
+        let mut roots = self.roots(world);
+        roots.retain(|&r| world.objects.get(r).is_some_and(|o| asked.contains(&o.full_id)));
+        if roots.is_empty() {
+            return None;
+        }
+        if let Some(now) = Self::pending_delete(world, &roots)
+            && !pending.warning.covers(now.warning)
+        {
+            return Some(now);
+        }
+        let deleted: HashSet<usize> = roots.iter().copied().collect();
+        let units: Vec<ObjKey> = self
+            .selection
+            .iter()
+            .copied()
+            .filter(|key| world.objects.index_of(key).is_some_and(|i| deleted.contains(&root_of(world, i))))
+            .collect();
+        self.send_delete(world, &roots);
+        self.drop_selected(world, &units);
+        None
+    }
+
+    /// Delete (to the trash), already confirmed when it has to be: roots
+    /// only (LLSelectMgr::confirmDelete).
     /// The active group goes in DeRezObject, like LLSelectMgr::packDeRezHeader
     /// (indra/newview/llselectmgr.cpp), regardless of the parcel group.
     pub fn delete(&mut self, world: &mut World) {
-        if !self.can_delete(world) {
+        let roots = self.roots(world);
+        if self.attachment_selected(world) || roots.is_empty() {
             return;
         }
-        let roots = self.roots(world);
+        self.send_delete(world, &roots);
+        self.deselect_all(world);
+    }
+
+    fn send_delete(&mut self, world: &mut World, roots: &[usize]) {
         let trash = Self::folder_of_type(world, 14);
         let own = world.agent_id;
         let not_owned = roots
@@ -2911,7 +3008,7 @@ impl BuildTool {
                 })
             })
             .count();
-        for (handle, ids) in self.group_by_region(world, &roots) {
+        for (handle, ids) in self.group_by_region(world, roots) {
             self.send(BuildCmd::DeRez {
                 handle,
                 local_ids: ids,
@@ -2930,7 +3027,6 @@ impl BuildTool {
         } else {
             String::new()
         };
-        self.deselect_all(world);
     }
 
     fn take_seat(world: &World) -> Option<usize> {
@@ -4330,6 +4426,48 @@ impl BuildTool {
             }
         }
         highlights
+    }
+
+    /// The outlines that are no selection of the build tools: the prims a menu
+    /// or Inspect marks (true = root colour) first, then the object of a Pay,
+    /// Buy or Open window. A prim of both keeps its mark, so that Inspect's
+    /// highlighted row stays the one in the root's colour.
+    pub fn add_outlines(
+        &self,
+        highlights: &mut ObjectHighlights,
+        s: &BuildSettings,
+        marked: impl IntoIterator<Item = (usize, bool)>,
+        window: impl FnOnce() -> Vec<(usize, bool)>,
+    ) {
+        for (idx, current) in marked {
+            if !highlights.contours.contains_key(&idx) {
+                highlights.wire.entry(idx).or_insert(current);
+            }
+        }
+        self.add_window_outline(highlights, s, window);
+    }
+
+    /// Add the objects a Pay, Buy or Open window is about
+    /// (`Interactions::outline`), drawn as the selection a right click makes:
+    /// the style chosen for selections, "Show highlight" asked, and never
+    /// through walls (LLSelectMgr::renderSilhouettes, a transient node;
+    /// Firestorm, indra/newview/llselectmgr.cpp). It keeps the root and child
+    /// colours of that right-click outline, where Firestorm gives a transient
+    /// selection the single ContextSilhouetteColor. There is one selection in
+    /// Firestorm: a real one takes its place, and here the outline comes back
+    /// once it is gone if the window is still up. `outline` gathers the
+    /// object's prims: it runs only when they are drawn.
+    fn add_window_outline(&self, highlights: &mut ObjectHighlights, s: &BuildSettings, outline: impl FnOnce() -> Vec<(usize, bool)>) {
+        if !s.show_highlight || !self.selection.is_empty() {
+            return;
+        }
+        for (idx, root) in outline() {
+            if self.wireframe_supported && s.show_detailed_selection {
+                highlights.wire.entry(idx).or_insert(root);
+            } else if !highlights.wire.contains_key(&idx) {
+                highlights.contours.insert(idx, root);
+            }
+        }
     }
 
     /// LLToolCompCreate uses Shift / Ctrl to select instead of placing.
