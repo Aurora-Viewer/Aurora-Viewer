@@ -726,10 +726,14 @@ pub fn claimed(id: &str, claimed: &HashSet<&str>) -> bool {
 /// body, a headless surface has no bar to replace, and a claimed window
 /// belongs to its button. Borrowed from `entries`, never cloned.
 pub fn orphans<'a>(entries: &'a [Entry], in_bars: &HashSet<&str>) -> Vec<&'a Entry> {
-    entries
+    let mut out: Vec<&Entry> = entries
         .iter()
         .filter(|e| !e.compact && !e.headless && !claimed(&e.id, in_bars))
-        .collect()
+        .collect();
+    // oldest open window first: the instance number rises with each open
+    // lifetime, not with the draw order of the frame
+    out.sort_by_key(|e| e.instance);
+    out
 }
 
 #[cfg(test)]
@@ -819,6 +823,21 @@ mod tests {
         let orphans = orphans(&entries, &claimed);
         let got: Vec<&str> = orphans.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(got, ["script_editor_00000000-0000-0000-0000-000000000000_8102", "people"]);
+    }
+
+    /// The tray lists windows by when they opened, oldest first, not in
+    /// the frame's draw order.
+    #[test]
+    fn orphans_are_ordered_by_open_time() {
+        let mut first = entry("profile-1");
+        first.instance = 1;
+        let mut second = entry("notecard-2");
+        second.instance = 2;
+        let mut third = entry("im-3");
+        third.instance = 3;
+        let entries = vec![third, second, first];
+        let got: Vec<&str> = orphans(&entries, &HashSet::new()).iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(got, ["profile-1", "notecard-2", "im-3"]);
     }
 
     #[test]

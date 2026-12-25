@@ -1570,6 +1570,11 @@ mod tests {
             filled.reserved(),
             filled_bare.reserved()
         );
+        // the stand/fly panel sits above the reserved room: clear of the tray
+        assert!(
+            s.bottom() - filled.reserved() <= filled.tray.top(),
+            "the reserved room keeps the stand panel above the tray"
+        );
     }
 
     /// A chicklet click lands on the release frame, never the press:
