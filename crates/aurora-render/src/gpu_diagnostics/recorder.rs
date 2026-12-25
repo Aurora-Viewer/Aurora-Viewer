@@ -176,9 +176,8 @@ impl Recorder {
 
     /// The device is lost; `confirmed` unless the loss is simulated. The
     /// driver's report is read at the first loss of the process alone, the
-    /// markers at each. Called from wgpu's loss
-    /// callback too: it takes no lock that waits, calls neither Vulkan nor
-    /// wgpu, and writes no file.
+    /// markers at each. Called from wgpu's loss callback too: it takes no
+    /// lock that waits, calls neither Vulkan nor wgpu, and writes no file.
     pub(crate) fn lost(self: &Arc<Self>, confirmed: bool) {
         if self.lost.swap(true, Ordering::Relaxed) {
             return;

@@ -14,6 +14,11 @@ const FILE: &str = "gpu-lost-at";
 /// viewers opened together would use up at once.
 const KEPT_S: u64 = 7 * 24 * 60 * 60;
 
+/// The memory the PC must have free for the markers to turn themselves on:
+/// they take up to a quarter of a gigabyte, and a scene still to load takes
+/// two or more.
+const ROOM: u64 = 4 << 30;
+
 /// The folder of the file. A demo run keeps it only in a folder of its own
 /// (`AURORA_DEMO_CRASH_DIR`): the demo runs of a PC share the other one, and
 /// a loss forced in one must not change what the next ones measure.
@@ -27,6 +32,11 @@ fn own_folder() -> Option<PathBuf> {
 
 /// Before the first renderer: a recent loss turns the markers on.
 pub(super) fn at_start() {
+    aurora_render::gpu_diagnostics::set_room_check(|| {
+        use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+        let memory = RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram());
+        System::new_with_specifics(memory).available_memory() >= ROOM
+    });
     if own_folder().is_some_and(|root| recent(&root, super::unix_now())) {
         aurora_render::gpu_diagnostics::after_earlier_loss();
     }

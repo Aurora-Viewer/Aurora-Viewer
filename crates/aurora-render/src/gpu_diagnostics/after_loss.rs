@@ -5,11 +5,14 @@
 //! that a repeat loss names its pass. A session with no such loss before it
 //! records nothing.
 //!
-//! The markers need more command pools than the frame has without them, and
-//! wgpu takes a pool refused for lack of memory as a lost device. Such a
-//! loss is one that Vulkan does not confirm: it never turns the markers on,
-//! and on a device where they had turned themselves on it turns them off
-//! for good.
+//! The markers need more command pools than the frame has without them
+//! (some 220 MB of system memory on Mesa's RADV, 50 to 110 MB on NVIDIA's
+//! Windows driver), and wgpu takes a pool refused for lack of memory as a
+//! lost device. So they never turn themselves on while the PC is short of
+//! memory ([`set_room_check`]). Vulkan does not confirm such a loss: it
+//! never turns the markers on, and on a device where they had turned
+//! themselves on it turns them off for good.
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// What the losses so far say.
@@ -63,6 +66,15 @@ pub fn after_earlier_loss() {
     STATE.store(State::On as u8, Ordering::Release);
 }
 
+static ROOM: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// Whether the PC has the memory to spare for the markers, asked before
+/// they turn themselves on for a device. Set once by the crash reporter,
+/// before any device opens; not set, there is room.
+pub fn set_room_check(room: fn() -> bool) {
+    let _ = ROOM.set(room);
+}
+
 /// A real loss was checked with Vulkan. Called on the reader thread alone.
 pub(super) fn checked(confirmed: bool, by_itself: bool) -> Option<Remember> {
     let (state, remember) = State::load().after(confirmed, by_itself);
@@ -72,14 +84,23 @@ pub(super) fn checked(confirmed: bool, by_itself: bool) -> Option<Remember> {
 
 /// Whether the next device is asked for the markers, and whether by itself.
 pub(super) fn asked() -> (bool, bool) {
-    asked_of(std::env::var("AURORA_GPU_MARKERS").ok().as_deref(), State::load())
+    asked_of(std::env::var("AURORA_GPU_MARKERS").ok().as_deref(), State::load(), || {
+        let room = ROOM.get().is_none_or(|room| room());
+        if !room {
+            log::info!("GPU pass markers: not turned on after a GPU loss, the PC is short of memory");
+        }
+        room
+    })
 }
 
-fn asked_of(variable: Option<&str>, state: State) -> (bool, bool) {
+fn asked_of(variable: Option<&str>, state: State, room: impl FnOnce() -> bool) -> (bool, bool) {
     match variable.map(str::trim) {
         Some("1") => (true, false),
         Some("0") => (false, false),
-        _ => (state == State::On, state == State::On),
+        _ => {
+            let on = state == State::On && room();
+            (on, on)
+        }
     }
 }
 
@@ -90,11 +111,11 @@ mod tests {
     #[test]
     fn the_markers_turn_themselves_on_only_after_a_loss_vulkan_confirmed() {
         // no loss: off, as before
-        assert_eq!(asked_of(None, State::Idle), (false, false));
+        assert_eq!(asked_of(None, State::Idle, || true), (false, false));
         // out of memory, called a loss by wgpu alone: still off
         assert_eq!(State::Idle.after(false, false), (State::Idle, None));
         assert_eq!(State::Idle.after(true, false), (State::On, Some(Remember::Loss)));
-        assert_eq!(asked_of(None, State::On), (true, true));
+        assert_eq!(asked_of(None, State::On, || true), (true, true));
         // the rest of the session, a later loss included
         assert_eq!(State::On.after(true, true), (State::On, Some(Remember::Loss)));
     }
@@ -102,7 +123,7 @@ mod tests {
     #[test]
     fn a_loss_vulkan_did_not_confirm_while_recording_by_itself_ends_the_recording() {
         assert_eq!(State::On.after(false, true), (State::Barred, Some(Remember::Nothing)));
-        assert_eq!(asked_of(None, State::Barred), (false, false));
+        assert_eq!(asked_of(None, State::Barred, || true), (false, false));
         // no later loss turns it on again, nor remembers it
         assert_eq!(State::Barred.after(true, false), (State::Barred, None));
         // a device opened without them says nothing of the recording
@@ -110,13 +131,22 @@ mod tests {
     }
 
     #[test]
+    fn a_pc_short_of_memory_records_only_when_told_to() {
+        assert_eq!(asked_of(None, State::On, || false), (false, false));
+        assert_eq!(asked_of(Some("1"), State::On, || false), (true, false));
+        // no loss, or forbidden: the memory is not even read
+        assert_eq!(asked_of(None, State::Idle, || unreachable!()), (false, false));
+        assert_eq!(asked_of(Some("0"), State::On, || unreachable!()), (false, false));
+    }
+
+    #[test]
     fn the_variable_decides_over_the_losses() {
         for state in [State::Idle, State::On, State::Barred] {
-            assert_eq!(asked_of(Some("1"), state), (true, false));
-            assert_eq!(asked_of(Some(" 0 "), state), (false, false));
+            assert_eq!(asked_of(Some("1"), state, || true), (true, false));
+            assert_eq!(asked_of(Some(" 0 "), state, || true), (false, false));
         }
         // any other value is as unset
-        assert_eq!(asked_of(Some(""), State::Idle), (false, false));
-        assert_eq!(asked_of(Some("yes"), State::On), (true, true));
+        assert_eq!(asked_of(Some(""), State::Idle, || true), (false, false));
+        assert_eq!(asked_of(Some("yes"), State::On, || true), (true, true));
     }
 }

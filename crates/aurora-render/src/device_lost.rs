@@ -844,11 +844,12 @@ pub(crate) static DEMO_RENDERERS: std::sync::atomic::AtomicUsize = std::sync::at
 
 /// `AURORA_DEMO_GPU_HANG=<frame>,<frame>…`: a real GPU hang, for the
 /// recovery's test on a real driver reset; one for each renderer of the run,
-/// as `AURORA_DEMO_GPU_LOST`'s list ([`demo_frame_of`]). One compute dispatch whose loop runs about 12 s
-/// on a recent card: the driver's watchdog resets the GPU first (a Windows
-/// TDR after 2 s, amdgpu's lockup timeout on Linux), as in the crash
-/// reports; the loop ends by itself where no watchdog does. Other programs
-/// using the GPU may lose their work in flight with it.
+/// as `AURORA_DEMO_GPU_LOST`'s list ([`demo_frame_of`]). One compute
+/// dispatch whose loop runs about 12 s on a recent card: the driver's
+/// watchdog resets the GPU first (a Windows TDR after 2 s, amdgpu's lockup
+/// timeout on Linux), as in the crash reports; the loop ends by itself where
+/// no watchdog does. Other programs using the GPU may lose their work in
+/// flight with it.
 pub(crate) fn demo_hang(device: &wgpu::Device, queue: &wgpu::Queue) {
     const SHADER: &str = "
         @group(0) @binding(0) var<storage, read_write> out: array<f32>;

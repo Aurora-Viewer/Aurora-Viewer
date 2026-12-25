@@ -10,7 +10,7 @@
 //! Ported from KanikaBreed's GPU breadcrumbs (#2649).
 mod after_loss;
 mod model;
-pub use after_loss::{Remember, after_earlier_loss};
+pub use after_loss::{Remember, after_earlier_loss, set_room_check};
 pub(crate) use model::pass;
 pub use model::{LaterLoss, Report};
 #[cfg(not(target_os = "macos"))]

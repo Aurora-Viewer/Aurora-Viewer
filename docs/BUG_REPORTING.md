@@ -287,8 +287,8 @@ What each part tells the one who fixes it:
   keeping that the loss happened.
 - **GPU pass at the first loss**: only when the viewer was recording its
   passes at that loss: it does so by itself for seven days after a GPU loss
-  (one that Vulkan confirmed), or with `AURORA_GPU_MARKERS=1`; never with
-  `=0`. Off otherwise, as the markers cost a little every frame. The render
+  (one that Vulkan confirmed) unless the PC is short of memory, or with
+  `AURORA_GPU_MARKERS=1`; never with `=0`. Off otherwise, as the markers cost a little every frame. The render
   pass the card stopped in at the first loss of the session, as for the
   driver's report (the GPU
   work row's loss can be a later one, after a recovery). It is inferred
