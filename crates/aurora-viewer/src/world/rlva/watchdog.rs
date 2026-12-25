@@ -56,6 +56,9 @@ pub struct Watchdog {
     pub rejected: BTreeSet<Uuid>,
     pub wears: BTreeMap<Uuid, Wear>,
     pub expected_detach: BTreeMap<Uuid, Instant>,
+    /// Attachments killed since the last pass while locked, some by their
+    /// own `@detach=n`, which goes with them.
+    pub locked_kills: BTreeSet<Uuid>,
     pub next_seq: u64,
     saved: BTreeMap<Uuid, Instant>,
     initialized: bool,
@@ -133,15 +136,17 @@ impl Watchdog {
         if !self.initialized {
             self.known = current;
             self.initialized = true;
+            self.locked_kills.clear();
             return Vec::new();
         }
         let mut notices = Vec::new();
+        let locked_kills = std::mem::take(&mut self.locked_kills);
         for (&item, &attachment) in &self.known {
             if current.get(&item).is_some_and(|a| a.point == attachment.point) {
                 continue;
             }
             let expected = self.expected_detach.remove(&item).is_some();
-            let locked = !expected && locked_removed.contains(&item);
+            let locked = !expected && (locked_removed.contains(&item) || locked_kills.contains(&item));
             if locked && item_exists(&item) {
                 self.pending.entry(item).or_insert(Reattach {
                     attachment,

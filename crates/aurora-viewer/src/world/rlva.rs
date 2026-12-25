@@ -1344,6 +1344,12 @@ impl Rlva {
         }
         if was_environment_locked && !self.has("setenv") {
             self.clear_environment();
+            // Firestorm ran the forces received under the lock at once, and
+            // the release cleared what they made
+            // (RlvBehaviourToggleHandler<RLV_BHVR_SETENV>, rlvhandler.cpp)
+            self.pending.retain(|(_, queued)| {
+                !(queued.environment_locked && queued.param == Param::Force && queued.behaviour.starts_with("setenv_"))
+            });
         }
         if was_fov_locked && !self.has("setcam_fovmin") && !self.has("setcam_fovmax") {
             self.camera_values.remove("setcam_fov");

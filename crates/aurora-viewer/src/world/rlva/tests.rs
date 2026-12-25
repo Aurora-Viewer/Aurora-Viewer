@@ -3711,6 +3711,53 @@ fn rlva_killed_attachment_clears_the_rules_rooted_on_it_but_not_during_a_telepor
         3,
         "the other attachment's rule and the listener's two"
     );
+    // its own @detach=n locked it: it is put back at its point
+    world.rlva_watchdog_tick(std::time::Instant::now());
+    assert_eq!(world.rlva.watchdog.pending.get(&root).map(|p| p.attachment.point), Some(5));
+
+    // one nothing locks stays off, whatever other rule it held
+    let other_local = parity_local(&world, other);
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![other_local],
+    });
+    world.rlva_watchdog_tick(std::time::Instant::now());
+    assert!(!world.rlva.watchdog.pending.contains_key(&other));
+}
+
+/// @fly=n refuses every take-off (LLAgent::setFlying), an arrival with "fly
+/// after teleport" included, and leaves the flight its issuer forced.
+#[test]
+fn rlva_fly_refuses_a_take_off_whatever_asks_for_it() {
+    let mut world = parity_demo_world();
+    world.set_flying(true);
+    assert!(world.agent.flying);
+    world.set_flying(false);
+    command(&mut world.rlva, A, "@fly=n");
+    world.set_flying(true);
+    assert!(!world.agent.flying);
+    let handle = world.main_region.unwrap();
+    world.fly_after_teleport = true;
+    world.apply(aurora_net::NetEvent::TeleportFinished { handle, flying: false });
+    assert!(!world.agent.flying);
+    world.agent.flying = true;
+    world.set_flying(true);
+    assert!(world.agent.flying, "a flight already there");
+    world.set_flying(false);
+    assert!(!world.agent.flying);
+}
+
+/// A sky forced under the object's own lock goes with the lock, even when
+/// both come before the queue runs.
+#[test]
+fn rlva_a_sky_forced_under_a_lock_goes_with_it() {
+    let mut world = parity_demo_world();
+    command(&mut world.rlva, A, "@setenv=n,setenv_ambient:0.2/0.4/0.6=force,setenv=y");
+    assert!(world.rlva.pending.is_empty());
+    world.rlva_pending();
+    assert!(world.rlva.environment.is_none());
+    command(&mut world.rlva, A, "@setenv_ambient:0.2/0.4/0.6=force");
+    assert_eq!(world.rlva.pending.len(), 1, "without a lock, the user's own sky");
 }
 
 /// RlvObject::RlvObject: the issuer is looked up when its first rule is
