@@ -11,8 +11,9 @@
 //       https://github.com/optiscaler/OptiScaler
 //       https://github.com/Dagherbou/OptiScaler_DLSSNR
 //       https://github.com/wilsjo2/OptiScaler-DLSSNR-PreSR-Multipass
-//   - Public Vulkan resource struct layout (NVSDK_NGX_Resource_VK) from
-//     NVIDIA NGX SDK headers (nvsdk_ngx_defs.h, MIT).
+//   - Minimal #[repr(C)] Vulkan ABI struct layout (NVSDK_NGX_Resource_VK)
+//     for binary interoperability with the user-supplied nvngx_dlssnr.dll
+//     runtime (no NVIDIA header code or binaries are included).
 
 //! Native Vulkan DLSS 5 Neural Rendering (NGX Feature 18) for Windows x86-64.
 //!

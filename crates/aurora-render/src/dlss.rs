@@ -10687,3 +10687,21 @@ mod tests {
         assert_eq!(render_size((1, 1), 3.0), (1, 1));
     }
 }
+
+#[cfg(test)]
+mod dlss_nr_shader_tests {
+    #[test]
+    fn dlss_nr_wgsl_parses_validates_and_lowers_to_spirv() {
+        let source = include_str!("shaders/dlss_nr.wgsl");
+        let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module)
+            .expect("dlss_nr.wgsl should pass naga validation");
+        let spv = naga::back::spv::write_vec(&module, &info, &naga::back::spv::Options::default(), None)
+            .expect("dlss_nr.wgsl should compile to SPIR-V");
+        assert!(!spv.is_empty());
+        let entries: Vec<&str> = module.entry_points.iter().map(|e| e.name.as_str()).collect();
+        assert!(entries.contains(&"cs_encode"), "missing cs_encode entry point: {entries:?}");
+        assert!(entries.contains(&"cs_resolve"), "missing cs_resolve entry point: {entries:?}");
+    }
+}

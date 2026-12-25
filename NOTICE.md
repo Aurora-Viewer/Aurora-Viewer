@@ -709,6 +709,44 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## DLSS 5 Neural Rendering (OptiScaler and RenoDX)
+
+The optional DLSS 5 Neural Rendering integration in
+`crates/aurora-render/src/dlss_nr.rs` (built only with the `dlss` feature on
+Windows) follows the Vulkan NGX Feature 18 lifecycle and forwarder ABI of
+OptiScaler / OptiScaler_DLSSNR (<https://github.com/optiscaler/OptiScaler>,
+<https://github.com/Dagherbou/OptiScaler_DLSSNR>,
+<https://github.com/wilsjo2/OptiScaler-DLSSNR-PreSR-Multipass>), GPL-3.0, and
+uses minimal Rust ABI struct definitions to interoperate with the user-supplied
+runtime DLLs (no NVIDIA or OptiScaler binaries are included in this program).
+
+The encode and resolve compute passes in
+`crates/aurora-render/src/shaders/dlss_nr.wgsl` port and adapt SoftKnee proxy
+encoding and HDR neural resolve from OptiScaler / OptiScaler_DLSSNR (Copyright
+(C) OptiScaler / OptiScaler_DLSSNR contributors, GPL-3.0) together with
+tone-map upgrade, OkLab hue preservation and gamut clamping from RenoDX
+(<https://github.com/clshortfuse/renodx>), MIT License:
+
+Copyright (c) 2025 Carlos Lopez Jr.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## Vulkan glTF PBR by Sascha Willems
 
 The physically based shading of `crates/aurora-render/src/shaders/common.wgsl`,
@@ -1109,6 +1147,7 @@ are these, each with the permission notice that follows the list:
 - Tabler Icons: Copyright (c) 2020-2026 Paweł Kuna
 - LSL and SLua keyword definitions (secondlife/lsl-definitions): Copyright (c)
   2025 Linden Research, Inc.
+- RenoDX: Copyright (c) 2025 Carlos Lopez Jr.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
