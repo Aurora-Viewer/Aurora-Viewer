@@ -1,0 +1,133 @@
+//! Which blocks go to the machine of the caller: all those that it can take, but for the narrow ones that are decoded faster one by one.
+
+use super::maker::by_hand::{Header, blocks_of};
+use super::{PROOF, Untidy};
+use crate::block::{Blocks, Job};
+use crate::general::Decoder;
+use crate::picture::Limits;
+
+/// A machine that counts the blocks that it is given.
+#[derive(Default)]
+struct Counted {
+    machine: Untidy,
+    blocks: usize,
+}
+
+impl Blocks for Counted {
+    unsafe fn run(&mut self, jobs: &[Job], done: &mut dyn FnMut(usize, u64)) {
+        self.blocks += jobs.len();
+        // SAFETY: as the caller vouches
+        unsafe { self.machine.run(jobs, done) }
+    }
+}
+
+/// Blocks of 13 planes, all alike.
+struct Blocky {
+    /// How many there are across and down, and log2 of their sides.
+    count: (u32, u32),
+    side: (u8, u8),
+    /// Bytes and passes of each: 1 or 37 to 39.
+    length: usize,
+    passes: u32,
+    style: u8,
+    more_planes: u8,
+}
+
+const USUAL: Blocky = Blocky {
+    count: (8, 8),
+    side: (6, 6),
+    length: 100,
+    passes: 37,
+    style: 0,
+    more_planes: 0,
+};
+
+impl Blocky {
+    /// How many of them go to the machine.
+    #[track_caller]
+    fn given(&self) -> u32 {
+        let (count, side) = (self.count, self.side);
+        let header = Header {
+            components: 1,
+            levels: 0,
+            block: side,
+            block_style: self.style,
+            guard_bits: 5 + self.more_planes,
+            ..Header::of_one_tile(count.0 << side.0, count.1 << side.1)
+        };
+        let bytes: Vec<u8> = (0..self.length).map(|index| (index * 37 % 101) as u8).collect();
+        let file = header.file(&blocks_of(&bytes, count.0, count.1, 1, self.passes));
+        let mut machine = Counted::default();
+        let made = Decoder::default().decode(&file, 0, PROOF, &Limits::default(), &mut machine, &mut vec![]);
+        assert!(made.is_ok_and(|made| made.has_enough));
+        machine.blocks as u32
+    }
+}
+
+#[test]
+fn a_machine_gets_the_blocks_that_it_can_take() {
+    let all = 64;
+    for (what, blocks, expected) in [
+        ("usual ones", USUAL, all),
+        ("a few", Blocky { count: (2, 1), ..USUAL }, 2),
+        ("14 planes", Blocky { more_planes: 1, ..USUAL }, all),
+        ("15 planes", Blocky { more_planes: 2, ..USUAL }, 0),
+        ("a side of 128", Blocky { side: (7, 5), ..USUAL }, 0),
+        // passes that look at what comes below, but not below a block of one stripe
+        ("causal passes", Blocky { style: 8, ..USUAL }, 0),
+        (
+            "causal passes of four rows",
+            Blocky {
+                style: 8,
+                side: (6, 2),
+                ..USUAL
+            },
+            all,
+        ),
+        // contexts that start again after each pass
+        ("passes that forget", Blocky { style: 2, ..USUAL }, 0),
+        (
+            "a single one of them",
+            Blocky {
+                style: 2,
+                passes: 1,
+                ..USUAL
+            },
+            all,
+        ),
+    ] {
+        assert_eq!(blocks.given(), expected, "{what}");
+    }
+}
+
+/// Narrow blocks: when they are short, or when there are too few of them for a machine that has many open at a time.
+#[test]
+fn the_narrow_blocks_stay_here_when_that_is_faster() {
+    let narrow = |count: (u32, u32), side: (u8, u8), length: usize| {
+        let blocks = Blocky {
+            count,
+            side,
+            length,
+            ..USUAL
+        };
+        (blocks.given(), count.0 * count.1)
+    };
+    for (count, side, length, stay) in [
+        ((8, 8), (3, 3), 48, true),
+        ((8, 8), (3, 3), 49, false),
+        ((8, 8), (3, 6), 49, false),
+        ((8, 8), (2, 2), 49, false),
+        ((31, 1), (3, 3), 49, true),
+        ((32, 1), (3, 3), 49, false),
+        // (wider ones are for the machine, whatever they are)
+        ((8, 8), (4, 2), 5, false),
+        ((1, 1), (4, 4), 49, false),
+    ] {
+        let (given, all) = narrow(count, side, length);
+        assert_eq!(
+            given,
+            if stay { 0 } else { all },
+            "{count:?} blocks of 2^{side:?} samples, {length} bytes each"
+        );
+    }
+}

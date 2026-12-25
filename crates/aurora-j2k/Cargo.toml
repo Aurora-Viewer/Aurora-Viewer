@@ -1,0 +1,13 @@
+[package]
+name = "aurora-j2k"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aurora-bc7 = { path = "../aurora-bc7" }
+
+[lints]
+workspace = true

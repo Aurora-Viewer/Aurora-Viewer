@@ -112,6 +112,14 @@ fn j2k(data: &[u8]) {
         let _ = aurora_assets::bytes_for_discard(&info, discard % 6);
     }
     let _ = aurora_assets::decode_j2k(body, discard % 6);
+    // The same bytes by Aurora's own decoder, which the viewer does not use yet.
+    let _ = own_j2k(body, discard % 6);
+}
+
+fn own_j2k(body: &[u8], discard: u8) -> Result<Vec<u8>, aurora_j2k::picture::Error> {
+    let limits = aurora_j2k::picture::Limits::default();
+    let (_, pixels) = aurora_j2k::one_picture::Decoder::default().picture(body, u32::from(discard), &limits)?;
+    Ok(pixels)
 }
 
 // The same codestreams decoded by OpenJPEG alone, behind the viewer's checks.
@@ -722,6 +730,7 @@ mod tests {
         assert!(j2k.len() >= 4, "{} j2k seeds", j2k.len());
         for s in &j2k {
             aurora_assets::decode_j2k(&s[1..], 0).expect("j2k seed");
+            own_j2k(&s[1..], 0).expect("j2k seed, our decoder");
             aurora_assets::j2k::decode_j2k_openjpeg(&s[1..], 0).expect("j2k seed, OpenJPEG alone");
         }
         let mesh = mesh_seeds();

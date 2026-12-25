@@ -563,6 +563,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-bc7"
+version = "0.1.0"
+
+[[package]]
 name = "aurora-build-gate"
 version = "0.1.0"
 
@@ -589,6 +593,13 @@ dependencies = [
  "fluent-syntax",
  "log",
  "sys-locale",
+]
+
+[[package]]
+name = "aurora-j2k"
+version = "0.1.0"
+dependencies = [
+ "aurora-bc7",
 ]
 
 [[package]]
@@ -722,6 +733,10 @@ dependencies = [
  "wgpu",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "aurora-texture-pack"
+version = "0.1.0"
 
 [[package]]
 name = "aurora-updater"
