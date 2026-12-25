@@ -352,6 +352,7 @@ mod photo_isolate;
 mod photo_reel;
 mod phototools;
 mod physics_editor;
+mod placed_lights;
 mod plate_click;
 mod pointing;
 mod pose_stand;
@@ -4358,6 +4359,7 @@ impl App {
     fn back_to_login(&mut self, error: Option<String>) {
         self.vf_end_session();
         self.attention.title.set_account(None);
+        self.placed_reset();
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
@@ -6624,6 +6626,10 @@ impl App {
 
     /// A key or a bindable mouse button changed state.
     fn on_input(&mut self, input: Input, pressed: bool) {
+        // a studio light's handle let go: it goes back where it was
+        if pressed && input == Input::key(winit::keyboard::KeyCode::Escape) && self.placed_escape() {
+            return;
+        }
         // the Director's playback (or a held playhead) ends on Escape,
         // whatever Escape is bound to
         if pressed && input == Input::key(winit::keyboard::KeyCode::Escape) && self.director_escape() {
@@ -7708,9 +7714,6 @@ impl App {
         // conversations by their IM mode (LLIMMgr::addMessage), never in
         // do not disturb; "in front" = shown in the focused window
         let dnd = w.status.dnd;
-        // only people's lines count and alert (#741; AURORA_DEMO_OBJECT_CHAT=…:on
-        // for the run)
-        w.quiet_automated_chat = self.settings.compact_automated_chat || (self.demo && crate::demo::object_chat::on());
         // FSShowMutedChatHistory (AURORA_DEMO_MUTED_CHAT=…:<mode>: for the run)
         w.blocked_chat = match crate::demo::muted_chat::scene() {
             Some((_, Some(mode))) if self.demo => mode,
@@ -12878,6 +12881,19 @@ impl App {
         self.world.payments.direct_above = self.settings.notify_direct_above.then_some(self.settings.notify_direct_threshold);
         self.world.payments.received_above = self.settings.notify_money_above.then_some(self.settings.notify_money_threshold);
         self.world.received_items.enabled_since = self.settings.received_items_since;
+        // given before the network events below, which read them: a line
+        // that arrives the frame after an option is switched follows the new
+        // choice. Only people's lines count and alert (#741;
+        // AURORA_DEMO_OBJECT_CHAT=…:on or AURORA_DEMO_KEYWORDS=quiet for the run)
+        self.world.quiet_automated_chat =
+            self.settings.compact_automated_chat || (self.demo && (crate::demo::object_chat::on() || crate::demo::keywords::quiet()));
+        // a keyword in those lines still alerts (#6291); AURORA_DEMO_KEYWORDS=
+        // quiet and quiet-alerts force it off and on for the run, nothing saved
+        self.world.compact_keyword_alerts = if self.demo {
+            crate::demo::keywords::compact_keyword_alerts(self.settings.compact_keyword_alerts)
+        } else {
+            self.settings.compact_keyword_alerts
+        };
         if self.demo
             && self.frame_count == 700
             && std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| mode.ends_with("received-filing"))
@@ -12915,6 +12931,7 @@ impl App {
                 ap.shift(shift);
             }
             self.scene.tumbleweeds.shift(shift);
+            self.worn_complete.shift(shift);
             // the weather's memory of the ground (snow, wet, footprints)
             if let Some(gfx) = &mut self.gfx {
                 gfx.renderer.shift_world(shift);
@@ -14136,15 +14153,14 @@ impl App {
             self.build.wireframe_supported = gfx.renderer.supports_selection_wireframe();
             let mut highlights = self.build.prepare_highlights(&self.world, &self.settings.build, bare);
             if !bare {
+                // the object of the open Pay, Buy or Open window
+                let window = || self.interactions.outline(&self.world, self.camera.mouselook());
                 // another avatar's attachment the open menu is about, outlined
                 // like a child prim of a selection, when the menu could not
                 // select it
                 let menu = self.menu_outline().into_iter().map(|idx| (idx, false));
-                for (idx, current) in menu.chain(self.inspect_outline()) {
-                    if !highlights.contours.contains_key(&idx) {
-                        highlights.wire.entry(idx).or_insert(current);
-                    }
-                }
+                let marked = menu.chain(self.inspect_outline());
+                self.build.add_outlines(&mut highlights, &self.settings.build, marked, window);
             }
             if !self.build.wireframe_supported {
                 highlights.contours.extend(highlights.wire.drain());
@@ -15058,6 +15074,7 @@ impl App {
             t_part = Instant::now();
         }
         let (lights, spot_shadows) = if in_world && !scene_paused && studio_view.is_none() {
+            let placed = self.placed_lights_frame(&mut gfx.renderer);
             let view = crate::scene::lights::LightView {
                 eye: self.camera.position,
                 forward: self.camera.forward(),
@@ -15068,13 +15085,14 @@ impl App {
                 projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
                 projector_shadow_limit: aurora_render::projector_shadows::effective_limit(
                     Settings::shadow_params_of(self.photo_shadow_quality()).0,
-                    self.settings.projector_shadow_limit,
+                    crate::snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
                     gfx.renderer.max_texture_dimension(),
                 ),
+                placed_shadows: self.photo_shadow_quality() > 0,
                 others_attached_lights: self.settings.others_attached_lights,
                 max_lights: self.settings.local_light_count as usize,
             };
-            self.scene.local_lights(&self.world, &mut gfx.renderer, &view)
+            self.scene.local_lights(&self.world, &mut gfx.renderer, &view, &placed)
         } else {
             (Vec::new(), [None; aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS])
         };
@@ -17021,7 +17039,17 @@ impl App {
                     }
                 }
             }
-            if self.frame_count == crate::demo::notifs::LIST_AT && matches!(mode.as_str(), "list" | "history" | "dnd" | "legacy-history") {
+            // "Clear all" of the Firestorm-style list (#6326): what the
+            // notification well holds leaves for the history
+            if self.frame_count == crate::demo::notifs::ANSWER_AT && mode == "legacy-cleared" {
+                self.world.notifications.clear_all();
+            }
+            if self.frame_count == crate::demo::notifs::LIST_AT
+                && matches!(
+                    mode.as_str(),
+                    "list" | "history" | "dnd" | "legacy-history" | "legacy-list" | "legacy-cleared"
+                )
+            {
                 self.notif_ui.open = true;
                 if mode.ends_with("history") {
                     self.notif_ui.center.tab = ui::notification_center::Tab::History;
@@ -23360,8 +23388,10 @@ impl App {
                 }
                 self.chat_ui.timestamps_nearby = self.settings.chat_timestamps_nearby;
                 self.chat_ui.timestamps_im = self.settings.chat_timestamps_im;
-                // AURORA_DEMO_OBJECT_CHAT=…:on: for the run, nothing saved
-                self.chat_ui.compact_automated = self.settings.compact_automated_chat || (self.demo && crate::demo::object_chat::on());
+                // AURORA_DEMO_OBJECT_CHAT=…:on or AURORA_DEMO_KEYWORDS=quiet:
+                // for the run, nothing saved
+                self.chat_ui.compact_automated = self.settings.compact_automated_chat
+                    || (self.demo && (crate::demo::object_chat::on() || crate::demo::keywords::quiet()));
                 self.chat_ui.compact_im_notices =
                     self.settings.compact_im_system_lines || (self.demo && crate::demo::object_chat::scene().is_some_and(|s| s.im_lines));
                 // AURORA_DEMO_EMOTES=…:on: for the run, nothing saved
@@ -23833,6 +23863,7 @@ impl App {
                 // the preferences at once
                 self.settings.radar.alert_sounds = self.settings.audio.ui.radar_sounds();
                 let people_before = (self.settings.radar.clone(), self.settings.friends_list.clone());
+                let colorize_before = self.settings.contacts.colorize_friends;
                 let mut radar = ui::people::RadarData {
                     radar: &self.radar,
                     settings: &mut self.settings.radar,
@@ -23852,6 +23883,7 @@ impl App {
                     &mut self.settings.friends_list,
                     ui::people::ContactsParts {
                         ui: &mut self.contacts_ui,
+                        settings: &mut self.settings.contacts,
                         images: &self.ui_images,
                     },
                     &mut people_map,
@@ -23860,7 +23892,9 @@ impl App {
                 if self.settings.radar.alert_sounds != people_before.0.alert_sounds {
                     self.settings.audio.ui.set_radar_sounds(self.settings.radar.alert_sounds);
                 }
-                if people_before != (self.settings.radar.clone(), self.settings.friends_list.clone()) {
+                if people_before != (self.settings.radar.clone(), self.settings.friends_list.clone())
+                    || colorize_before != self.settings.contacts.colorize_friends
+                {
                     self.settings.save();
                 }
                 // (and those of Conversations › Contacts, the same tab)
@@ -23870,6 +23904,7 @@ impl App {
                             self.open_conversation_to_type(id);
                         }
                         ui::people::PeopleAction::OfferTeleport(id) => a.offer_tp.push(id),
+                        ui::people::PeopleAction::Contacts(c) => self.on_contacts_action(c, &mut a),
                         ui::people::PeopleAction::Profile(id) => self.profile_ui.open(&mut self.world, id),
                         ui::people::PeopleAction::RosterProfile(id) => {
                             self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id);
