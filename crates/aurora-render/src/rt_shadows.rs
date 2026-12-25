@@ -11507,24 +11507,32 @@ fn rule(v: vec4<f32>) -> f32 {{
     #[test]
     fn a_lamp_s_shadow_on_the_body_that_casts_it_keeps_its_history() {
         let shader = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
-        // one body, what casts and what receives: no movement
-        assert!(shader.contains("return select(by, 0.0, receiver_body(origin, flat) == body);"));
         // asked only of a shadow that moves, cast by a part of a body, and
         // never with the rule out
-        assert!(shader.contains("if (by <= 0.0 || body == 0u || (u32(params.tuning.w) & 32u) != 0u) {\n        return by;"));
+        assert!(shader.contains("return by > 0.0 && caster_body(custom) != 0u && (u32(params.tuning.w) & 32u) == 0u;"));
         // the pixel's own surface: the nearest of the posed level behind
         // where its rays start, as far as their lift may leave it, which
         // grows with the distance
-        assert!(shader.contains("let reach = max(BODY_REACH, 2.0 * ray_lift(distance(origin, params.camera.xyz)));"));
-        assert!(shader.contains("rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, reach, origin, -flat));"));
-        // and nothing of what stands before it: a wall is no part of the
-        // body behind it
-        assert!(shader.contains("rayQueryInitialize(&rq, scene_tlas, RayDesc(before, 0xFFu, 0.0, under.t, origin, -flat));"));
-        // both stretches of a lamp's ray, and nothing reads the caster's
-        // movement past the rule
-        let ruled = "*shift = max(*shift, shadow_shift(hit.instance_custom_data, origin, dir, hit.t, flat));";
-        assert_eq!(shader.matches(ruled).count(), 2);
+        assert!(shader.contains("return max(BODY_REACH, 2.0 * ray_lift(distance(origin, params.camera.xyz)));"));
+        let own = "rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, body_reach(origin), origin, -flat));";
+        // one body, with nothing of what stands before it (a wall is no
+        // part of the body behind it): no movement
+        let same = "caster_body(under.instance_custom_data) == caster_body(stopper)";
+        let before = "rayQueryInitialize(&rq, scene_tlas, RayDesc(before, 0xFFu, 0.0, under.t, origin, -flat));";
+        let (own, same, before) = (shader.find(own), shader.find(same), shader.find(before));
+        assert!(own.is_some() && own < same && same < before, "{own:?} {same:?} {before:?}");
+        // either stretch of a lamp's ray comes to the rule, and nothing
+        // reads the caster's movement past it
+        assert_eq!(shader.matches("stopper = hit.instance_custom_data;").count(), 2);
+        assert_eq!(shader.matches("stopped = hit.t;").count(), 2);
         assert_eq!(shader.matches("caster_shift(").count(), 1);
+        assert!(shader.contains("var by = caster_shift(stopper, origin + dir * stopped);"));
+        // the one query of the ray serves: a second one in the shader cost
+        // the lamps' rays a third more, asked or not
+        let trace = &shader[shader.find("fn lamp_trace(").expect("lamp_trace")..];
+        let trace = &trace[..trace.find("\nfn ").expect("the next function")];
+        assert_eq!(trace.matches("var rq: ray_query;").count(), 1);
+        assert_eq!(shader.matches("var rq: ray_query;").count(), 1);
         // the switch's bit, apart from the other one of the same word
         assert!(shader.contains("if ((u32(params.tuning.w) & 16u) != 0u) {"));
     }

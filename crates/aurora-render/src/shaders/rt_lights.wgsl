@@ -139,7 +139,7 @@ struct Params {
     // to the sun from a pixel the view just uncovered (rt_shadows.rs
     // `uncovered_rays`), and 16 more for the history read at its old place
     // (rt_shadows.rs `ab_off`: the diagnosis `AURORA_RT_AB`), and 32 more
-    // for a body's own shadows counted as ones that move (`shadow_shift`,
+    // for a body's own shadows counted as ones that move (`body_asked`,
     // rt_shadows.rs `ab_body_off`).
     tuning: vec4<f32>,
     // x: the most frames the history averages, 0 for HISTORY's (1 under
@@ -535,70 +535,42 @@ fn light_fresh(i: u32) -> f32 {
 }
 
 // The least way behind where a pixel's rays start that its own surface is
-// looked for in the posed level (m, `receiver_body`): a centimetre is where
-// a ray starts off a pose that waits (rt_view.wgsl `LIFT_LATE`), and a level
+// looked for in the posed level (m, `body_reach`): a centimetre is where a
+// ray starts off a pose that waits (rt_view.wgsl `LIFT_LATE`), and a level
 // stands as far from its pose at most (rt_shadows.rs `drift_allowed`).
 const BODY_REACH: f32 = 0.03;
 
-// The body the pixel whose rays start at `origin`, off a surface turned
-// `flat`, is part of (rt_common.wgsl `caster_body`), 0 for none: the
-// nearest face of the posed level behind the start, any kind, either side,
-// within twice the rays' lift there (a level stands under the part of the
-// lift that is along the normal, which grows with the distance: 3.8 cm at
-// 25 m) and `BODY_REACH` at least. Nothing before the start counts, and
-// nothing behind a face of what stands: a wall an avatar leans on from
-// the other side, a cushion it sinks in, are no part of it.
-fn receiver_body(origin: vec3<f32>, flat: vec3<f32>) -> u32 {
-    let reach = max(BODY_REACH, 2.0 * ray_lift(distance(origin, params.camera.xyz)));
-    var rq: ray_query;
-    rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, reach, origin, -flat));
-    while (rayQueryProceed(&rq)) {
-    }
-    let under = rayQueryGetCommittedIntersection(&rq);
-    if (under.kind == RAY_QUERY_INTERSECTION_NONE) {
-        return 0u;
-    }
-    let before = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE;
-    rayQueryInitialize(&rq, scene_tlas, RayDesc(before, 0xFFu, 0.0, under.t, origin, -flat));
-    while (rayQueryProceed(&rq)) {
-    }
-    if (rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE) {
-        return 0u;
-    }
-    return caster_body(under.instance_custom_data);
+// How far behind where a pixel's rays start (`origin`) its own surface is
+// looked for in the posed level (m): twice the rays' lift there (a level
+// stands under the part of the lift that is along the normal, which grows
+// with the distance: 3.8 cm at 25 m), and `BODY_REACH` at least.
+fn body_reach(origin: vec3<f32>) -> f32 {
+    return max(BODY_REACH, 2.0 * ray_lift(distance(origin, params.camera.xyz)));
 }
 
-// How far the shadow that the posed level's instance `custom` casts moved
-// on the pixel's surface since last frame (m), the ray from `origin`, off a
-// surface turned `flat`, having met it `t` along `dir`: how far what casts
-// it moved (rt_common.wgsl `caster_shift`), or nothing where the pixel is
-// part of the same body, an avatar's rigged meshes and what it wears
-// (`receiver_body`).
+// Whether the shadow that the posed level's instance `custom` casts, which
+// moved by `by` (m, rt_common.wgsl `caster_shift`), is looked up for the
+// body it falls on (`lamp_trace`): one that moves, cast by a part of a body
+// (rt_common.wgsl `caster_body`), and not with `AURORA_RT_AB`'s `body`
+// taken out.
 //
-// What casts and what receives then move together: the shadow stays where
-// it is on the surface however far the body went in the world, and its
-// history is a still shadow's. `caster_shift` measures the caster alone,
-// as on a surface that stands: by it, every shadow an avatar that sways in
-// an idle animation casts on itself counted as one that moves, at the pace
-// of its fastest joint, and kept a frame or two of history. Under one lamp
-// the rays around a pixel agree and nothing shows; under several, each
-// frame's ray goes to another lamp, and with nothing to average them over
-// the lamps' share was a grain on the avatar's skin, hair and clothes,
-// worse the softer the shadows, the room around it clean (2026-12-24, grid
-// report: a room lit by 64 lamps, gone with one). A limb's shadow that
-// does cross the body it belongs to is averaged as a still one's, over
-// `HISTORY` frames at most.
+// On the body that casts it, what casts and what receives move together:
+// the shadow stays where it is on the surface however far the body went in
+// the world, and its history is a still shadow's. `caster_shift` measures
+// the caster alone, as on a surface that stands: by it, every shadow an
+// avatar that sways in an idle animation casts on itself counted as one
+// that moves, at the pace of its fastest joint, and kept a frame or two of
+// history. Under one lamp the rays around a pixel agree and nothing shows;
+// under several, each frame's ray goes to another lamp, and with nothing to
+// average them over the lamps' share was a grain on the avatar's skin, hair
+// and clothes, worse the softer the shadows, the room around it clean
+// (2026-12-24, grid report: a room lit by 64 lamps, gone with one). A
+// limb's shadow that does cross the body it belongs to is averaged as a
+// still one's, over `HISTORY` frames at most.
 //
 // A shadow from another body, or on what stands, is told as before.
-fn shadow_shift(custom: u32, origin: vec3<f32>, dir: vec3<f32>, t: f32, flat: vec3<f32>) -> f32 {
-    let by = caster_shift(custom, origin + dir * t);
-    let body = caster_body(custom);
-    // (a shadow that stands, a part of no body, or `AURORA_RT_AB`'s `body`
-    // taken out)
-    if (by <= 0.0 || body == 0u || (u32(params.tuning.w) & 32u) != 0u) {
-        return by;
-    }
-    return select(by, 0.0, receiver_body(origin, flat) == body);
+fn body_asked(custom: u32, by: f32) -> bool {
+    return by > 0.0 && caster_body(custom) != 0u && (u32(params.tuning.w) & 32u) == 0u;
 }
 
 // The shadow ray of a lamp (`light_ray`) from `origin`, a pixel of the
@@ -630,7 +602,7 @@ fn shadow_shift(custom: u32, origin: vec3<f32>, dir: vec3<f32>, t: f32, flat: ve
 // moved since last frame where the ray met it (m, rt_common.wgsl
 // `caster_shift`), where it is one of the posed level's (an avatar, what
 // it wears, a part that moves) and the pixel, turned `flat`, is no part of
-// the same body (`shadow_shift`), left as it is otherwise; never in xyz,
+// the same body (`body_asked`), left as it is otherwise; never in xyz,
 // which is light and nothing else.
 // Whether the lamp's rays meet what an avatar wears blended (`STRANDS`):
 // a projector's, as in the Second Life viewer's maps (pipeline.cpp
@@ -662,6 +634,10 @@ fn lamp_trace(
     glass_weighed = 0u;
     let mask = select(SOLID | GLASS, SOLID, own_ray) | select(0u, STRANDS, strands_cast);
     var rq: ray_query;
+    // where the ray was stopped, and by which instance of the posed level
+    // (its custom index, never 0), in either stretch
+    var stopped = -1.0;
+    var stopper = 0u;
     if (reach > 0.0) {
         // (the curved pixel's own mesh is sorted by `shadows`, so its ray
         // meets the faces from both sides)
@@ -687,16 +663,16 @@ fn lamp_trace(
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
             if (moves) {
-                *shift = max(*shift, shadow_shift(hit.instance_custom_data, origin, dir, hit.t, flat));
+                stopper = hit.instance_custom_data;
             }
             if (counted) {
                 glass_tally(false);
             }
-            return vec4<f32>(0.0, 0.0, 0.0, hit.t);
+            stopped = hit.t;
         }
     }
     let near = max(reach, 0.0);
-    if (past) {
+    if (stopped < 0.0 && past) {
         let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_NO_OPAQUE | select(SHADOW_CULL, RAY_FLAG_NONE, curved);
         let ray = RayDesc(flags, mask, near, last, origin, dir);
         rayQueryInitialize(&rq, scene_tlas, ray);
@@ -719,13 +695,43 @@ fn lamp_trace(
         }
         if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
             if (moves) {
-                *shift = max(*shift, shadow_shift(hit.instance_custom_data, origin, dir, hit.t, flat));
+                stopper = hit.instance_custom_data;
             }
             if (counted) {
                 glass_tally(false);
             }
-            return vec4<f32>(0.0, 0.0, 0.0, hit.t);
+            stopped = hit.t;
         }
+    }
+    if (stopped >= 0.0) {
+        if (stopper != 0u) {
+            // how far the shadow moved on the pixel's surface: what casts
+            // it, or nothing on its own body (`body_asked`)
+            var by = caster_shift(stopper, origin + dir * stopped);
+            if (body_asked(stopper, by)) {
+                // the pixel's own surface: the nearest face of the posed
+                // level behind where its rays start, any kind, either side
+                // (nothing before the start counts)
+                rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, body_reach(origin), origin, -flat));
+                while (rayQueryProceed(&rq)) {
+                }
+                let under = rayQueryGetCommittedIntersection(&rq);
+                if (under.kind != RAY_QUERY_INTERSECTION_NONE && caster_body(under.instance_custom_data) == caster_body(stopper)) {
+                    // and no face of what stands before it: a wall an
+                    // avatar leans on from the other side, a cushion it
+                    // sinks in, are no part of it
+                    let before = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE;
+                    rayQueryInitialize(&rq, scene_tlas, RayDesc(before, 0xFFu, 0.0, under.t, origin, -flat));
+                    while (rayQueryProceed(&rq)) {
+                    }
+                    if (rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_NONE) {
+                        by = 0.0;
+                    }
+                }
+            }
+            *shift = max(*shift, by);
+        }
+        return vec4<f32>(0.0, 0.0, 0.0, stopped);
     }
     // the glass's own ray (a curved pixel, much glass), over the same way:
     // every pane is a candidate, none is committed
