@@ -27,8 +27,9 @@
 //! setting's bounds are those of a settings file, and a value its type refuses
 //! is refused with the reason. No sanity warning (SanityCheck): the bounds
 //! already apply. A change is saved at once, as Quick preferences and
-//! Phototools do: the Legacy window leaves it to the next save of the
-//! settings file, and a crash before that loses it (#7273).
+//! Phototools do: Firestorm, Alchemy and the Second Life viewer leave it to
+//! the next save of the settings file, and a crash before that loses it
+//! (#7273).
 
 use super::widgets::{self, ActionKind, Floater};
 use crate::settings::Settings;
