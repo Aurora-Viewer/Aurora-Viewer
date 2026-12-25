@@ -845,9 +845,18 @@ pub struct EqEvent {
 #[derive(Debug, Clone)]
 pub enum EqMessage {
     Event(EqEvent),
+    /// The poll loop started for this simulator (a profile-timeline
+    /// milestone; the session forwards it to the viewer).
+    Started(std::net::SocketAddr),
+    /// The loop's first poll got a successful reply.
+    FirstReply(std::net::SocketAddr),
+    /// The simulator closed the queue, with the HTTP status that
+    /// closed it.
+    Closed(std::net::SocketAddr, Option<u16>),
     /// The poll of this simulator stopped after too many errors in a row:
-    /// nothing it sends through the queue will arrive any more.
-    Lost(std::net::SocketAddr),
+    /// nothing it sends through the queue will arrive any more. The
+    /// status is the last poll's, where it had one.
+    Lost(std::net::SocketAddr, Option<u16>),
 }
 
 /// Which request of the grid a reading of its clock came from (the log
@@ -1041,6 +1050,12 @@ pub async fn event_queue_loop(
     stats: std::sync::Arc<crate::NetStats>,
 ) {
     use std::sync::atomic::Ordering;
+    // the queue's milestones for the profile timeline: it started,
+    // its first poll succeeded, it was closed or lost (with status)
+    if tx.send(EqMessage::Started(sim)).is_err() {
+        return;
+    }
+    let mut first_reply = false;
     let mut ack: Llsd = Llsd::Undef;
     let mut errors = 0u32;
     loop {
@@ -1088,6 +1103,16 @@ pub async fn event_queue_loop(
             Err(e) => (PollEnd::Transport, e.without_url().to_string()),
         };
         let held = started.elapsed();
+        let status = match end {
+            PollEnd::Status(s) => Some(s),
+            _ => None,
+        };
+        if end == PollEnd::Reply && !first_reply {
+            first_reply = true;
+            if tx.send(EqMessage::FirstReply(sim)).is_err() {
+                return;
+            }
+        }
         match after_poll(end, held, &mut errors) {
             Next::Again => {
                 if end != PollEnd::Reply {
@@ -1096,6 +1121,7 @@ pub async fn event_queue_loop(
             }
             Next::Closed => {
                 log::info!("event queue for {sim} closed ({why})");
+                let _ = tx.send(EqMessage::Closed(sim, status));
                 return;
             }
             Next::Wait(wait) => {
@@ -1116,7 +1142,7 @@ pub async fn event_queue_loop(
             Next::GiveUp => {
                 stats.eq_errors.fetch_add(1, Ordering::Relaxed);
                 log::warn!("event queue for {sim}: {why}, giving up after {MAX_ERRORS} errors in a row");
-                let _ = tx.send(EqMessage::Lost(sim));
+                let _ = tx.send(EqMessage::Lost(sim, status));
                 return;
             }
         }
@@ -1284,10 +1310,17 @@ mod tests {
         event_queue_loop(http, url, sim, tx, stats.clone()).await;
         let snap = stats.snapshot();
         assert_eq!((snap.eq_errors, snap.eq_idle_polls), (1, 0));
+        // the queue's milestones ride the same channel, in order:
+        // started, the event itself, the first successful reply, then
+        // closed by the 404 (and the channel ends: a closed queue is
+        // not a lost one)
+        assert!(matches!(rx.recv().await, Some(EqMessage::Started(s)) if s == sim));
         let Some(EqMessage::Event(e)) = rx.recv().await else {
             panic!("event");
         };
         assert_eq!((e.sim, e.message.as_str(), e.body["n"].as_i32()), (sim, "TeleportFinish", 1));
+        assert!(matches!(rx.recv().await, Some(EqMessage::FirstReply(s)) if s == sim));
+        assert!(matches!(rx.recv().await, Some(EqMessage::Closed(s, Some(404))) if s == sim));
         assert!(rx.recv().await.is_none(), "a closed queue is not a lost one");
         let bodies = server.await.expect("server");
         assert_eq!(bodies.len(), 4);

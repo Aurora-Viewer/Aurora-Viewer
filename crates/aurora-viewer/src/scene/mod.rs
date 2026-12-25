@@ -158,6 +158,7 @@ pub mod texture_importance;
 mod texture_load;
 pub mod texture_loading;
 mod texture_ui;
+use crate::frame_profile::Part;
 use terrain_surface::SurfaceGpu;
 pub mod textures;
 pub mod water;
@@ -1035,6 +1036,14 @@ pub struct SceneStats {
     pub avatars_within: usize,
     pub avatars_well_within: usize,
     pub avatars_within_radius: f32,
+    /// Candidates visited by the last list build, and draws emitted.
+    pub list_candidates: usize,
+    pub list_draws: usize,
+    /// Network events queued after the last pump, the oldest applied
+    /// age (ms), and the events applied that frame (trace counters).
+    pub net_queue: usize,
+    pub net_oldest_ms: usize,
+    pub net_processed: usize,
 }
 
 /// How the avatars of a frame's lists are drawn (`avatar summary`).
@@ -1553,6 +1562,14 @@ pub struct Scene {
     /// Streaming time of the frame by part (AURORA_PROFILE `s_*`), taken by
     /// the frame profile at the end of the frame.
     pub parts: crate::frame_profile::Parts,
+    /// Costliest object syncs of the frame (`AURORA_PROFILE_EXTRA=objects`):
+    /// (when it started, its local id's name, ms it took), taken by the
+    /// frame profile at the end of the frame.
+    pub slow_syncs: Vec<(Instant, String, f32)>,
+    /// Costliest avatar poses of the frame (`AURORA_PROFILE_EXTRA=avatars`):
+    /// (when it started, the avatar's owner, ms it took); named by the
+    /// frame profile, for these retained entries only.
+    pub slow_poses: Vec<(Instant, Uuid, f32)>,
     /// Rest skeleton (shape + joint offsets of worn meshes) per skeleton owner.
     skeletons: FastMap<Uuid, AvatarSkeleton>,
     /// Scratch for comparing the current mesh IDs and skin revisions.
@@ -2640,6 +2657,8 @@ impl Scene {
             geom_waiting_spare: Vec::new(),
             geom_delayed: VecDeque::new(),
             parts: Default::default(),
+            slow_syncs: Vec::new(),
+            slow_poses: Vec::new(),
             skeletons: Default::default(),
             skeleton_bindings: Vec::new(),
             rig_extents: Default::default(),
@@ -4322,6 +4341,7 @@ impl Scene {
         self.touched_tmp = touched;
         self.sync_parcel_crossings(world);
         step(&mut slow, "touched");
+        let t_part = self.parts.lap(Part::SyncPrep, t0);
         // a new material generation: the faces using materials are rebuilt
         let mat_gen = self.materials.generation;
         if mat_gen != self.sets.seen_mat_gen {
@@ -4345,6 +4365,7 @@ impl Scene {
             }
             self.mat_changes.checked();
         }
+        let t_part = self.parts.lap(Part::SyncMaterials, t_part);
         // detail level checks: by events, or the slice of every object
         let events = !sync_sets::slice_mode();
         let dt = self.last_sync.replace(now).map_or(0.0, |last| (now - last).as_secs_f32());
@@ -4353,6 +4374,7 @@ impl Scene {
         if events {
             self.note_hud_changes(world);
         }
+        let t_part = self.parts.lap(Part::SyncLod, t_part);
         let list = {
             let state = FrameState {
                 gpu: &self.gpu,
@@ -4380,7 +4402,7 @@ impl Scene {
         if let Some(c) = &mut check {
             c.listed(list.sources, list.lod_checked);
         }
-        let t_part = self.parts.lap(Part::SyncList, t0);
+        let t_part = self.parts.lap(Part::SyncList, t_part);
         step(&mut slow, "list");
 
         // (the animated objects' boxes first: their rigged meshes' level)
@@ -4416,7 +4438,7 @@ impl Scene {
         // what the avatars' attachments show of their bakes, for those the
         // loop below syncs in full and that need it looked at again
         self.bom_ready = self.bom_masks_due(world, &plans);
-        let t_part = self.parts.lap(Part::SyncMasks, t_part);
+        self.parts.lap(Part::SyncMasks, t_part);
         step(&mut slow, "masks");
         let mut synced: Vec<usize> = plans.iter().map(|(idx, _)| *idx).collect();
         // Moves and avatars are applied whatever they cost. The other full
@@ -4439,6 +4461,9 @@ impl Scene {
             };
             match plan {
                 Plan::Move(m) => {
+                    // the clock only feeds the profile's parts and
+                    // trace samples: unread while nothing measures
+                    let started = crate::frame_profile::collecting().then(Instant::now);
                     note(if m.changed {
                         sync_check::Outcome::Moved
                     } else {
@@ -4447,7 +4472,14 @@ impl Scene {
                     if let Some(s) = &mut slow {
                         s.moved();
                     }
-                    self.apply_move(renderer, world, idx, m)
+                    self.apply_move(renderer, world, idx, m);
+                    if let Some(started) = started {
+                        let took = started.elapsed().as_secs_f32() * 1000.0;
+                        self.parts.add(Part::SyncMoves, took);
+                        if crate::frame_profile::objects_active() {
+                            self.note_slow_object_ms(world, idx, started, took);
+                        }
+                    }
                 }
                 Plan::Full { xf, interim } => {
                     let avatar = self.gpu.get(idx).is_some_and(|g| g.is_avatar) || world.objects.get(idx).is_some_and(|o| o.is_avatar());
@@ -4466,8 +4498,10 @@ impl Scene {
                         self.sets.backlog.remove(idx);
                         self.sync_object(renderer, world, idx, now, view, xf);
                         self.after_full_sync(world, idx, mat_gen);
+                        let took = started.elapsed().as_secs_f32() * 1000.0;
+                        self.parts.add(Part::SyncFulls, took);
                         if avatar {
-                            self.parts.add(Part::SyncAvatars, started.elapsed().as_secs_f32() * 1000.0);
+                            self.parts.add(Part::SyncAvatars, took);
                         }
                         if let Some(s) = &mut slow {
                             let kind = if avatar { sync_slow::Full::Avatar } else { sync_slow::Full::Listed };
@@ -4476,10 +4510,25 @@ impl Scene {
                         if !now_or_never {
                             budget.spend(started.elapsed());
                         }
+                        // (after the charge: profiler bookkeeping does
+                        // not spend the sync budget; the sample ranks
+                        // by `took`, measured at the sync's end, not
+                        // re-read after the charge)
+                        if crate::frame_profile::objects_active() {
+                            self.note_slow_object_ms(world, idx, started, took);
+                        }
                     } else {
                         note(sync_check::Outcome::Waiting);
                         if let Some(m) = interim {
+                            let started = crate::frame_profile::collecting().then(Instant::now);
                             self.apply_move(renderer, world, idx, m);
+                            if let Some(started) = started {
+                                let took = started.elapsed().as_secs_f32() * 1000.0;
+                                self.parts.add(Part::SyncMoves, took);
+                                if crate::frame_profile::objects_active() {
+                                    self.note_slow_object_ms(world, idx, started, took);
+                                }
+                            }
                         }
                         let distance = xf.map_or(0.0, |(pos, _, _)| pos.distance(view.eye));
                         self.sets.backlog.push(idx, distance);
@@ -4495,9 +4544,13 @@ impl Scene {
         // keep the other half.
         step(&mut slow, "apply");
         let reserve = budget.left() / 2;
-        let (before, started) = (synced.len(), Instant::now());
+        let timed = crate::frame_profile::collecting() || slow.is_some();
+        let (before, started) = (synced.len(), timed.then(Instant::now));
         self.sync_arrivals(renderer, world, now, view, mat_gen, &mut budget, reserve, &mut synced);
-        if let Some(s) = &mut slow {
+        if let Some(started) = started {
+            self.parts.add(Part::SyncArrivals, started.elapsed().as_secs_f32() * 1000.0);
+        }
+        if let (Some(s), Some(started)) = (&mut slow, started) {
             s.fulls(sync_slow::Full::Arrival, synced.len() - before, started);
         }
         step(&mut slow, "arrivals");
@@ -4512,10 +4565,16 @@ impl Scene {
             if let Some(s) = &mut slow {
                 s.full(sync_slow::Full::Backlog, idx, started);
             }
+            let took = started.elapsed().as_secs_f32() * 1000.0;
+            self.parts.add(Part::SyncBacklog, took);
             budget.spend(started.elapsed());
+            if crate::frame_profile::objects_active() {
+                self.note_slow_object_ms(world, idx, started, took);
+            }
         }
         step(&mut slow, "backlog");
-        let (before, started) = (synced.len(), Instant::now());
+        let timed = crate::frame_profile::collecting() || slow.is_some();
+        let (before, started) = (synced.len(), timed.then(Instant::now));
         self.sync_arrivals(
             renderer,
             world,
@@ -4526,11 +4585,15 @@ impl Scene {
             std::time::Duration::ZERO,
             &mut synced,
         );
-        if let Some(s) = &mut slow {
+        if let Some(started) = started {
+            self.parts.add(Part::SyncArrivalsAfter, started.elapsed().as_secs_f32() * 1000.0);
+        }
+        if let (Some(s), Some(started)) = (&mut slow, started) {
             s.fulls(sync_slow::Full::Arrival, synced.len() - before, started);
         }
         step(&mut slow, "arrivals");
         self.stats.sync_backlog = self.sets.backlog.len() + self.sets.arrivals.len();
+        let started_c = crate::frame_profile::collecting().then(Instant::now);
         if let Some(c) = &mut check {
             let range = c.sweep_range(self.gpu.len());
             let end = range.end >= self.gpu.len();
@@ -4540,8 +4603,14 @@ impl Scene {
             }
         }
         self.sync_check = check;
+        if let Some(started_c) = started_c {
+            self.parts.add(Part::SyncCheck, started_c.elapsed().as_secs_f32() * 1000.0);
+        }
         step(&mut slow, "check");
-        let t_part = self.parts.lap(Part::SyncApply, t_part);
+        // (the plan loop above is measured by its branches and the
+        // arrivals and backlog by accumulation; the lap chain
+        // resumes at the anchors)
+        let t_part = Instant::now();
         self.update_anchors(renderer, world, now, self.sync_check.is_some());
         let t_part = self.parts.lap(Part::SyncAnchors, t_part);
         step(&mut slow, "anchors");
@@ -4604,10 +4673,11 @@ impl Scene {
                 world.objects.parent_of(o),
             );
         }
+        let t_part = self.parts.lap(Part::SyncTables, t_part);
         step(&mut slow, "tables");
 
         self.geom_gc(renderer);
-        let t_part = self.parts.lap(Part::SyncApply, t_part);
+        let t_part = self.parts.lap(Part::SyncGeomGc, t_part);
         step(&mut slow, "geom_gc");
         self.stats.objects = world.objects.len();
         self.stats.geometries = self.geoms.len();
@@ -5013,15 +5083,27 @@ impl Scene {
             // (the clock is read once for a few objects: a first sync that
             // only asks for a geometry takes a fraction of a microsecond)
             let started = Instant::now();
+            // (the same boundary as the listed and backlog syncs: from
+            // the sync to after its follow-up; the cost is captured
+            // here but ranked after the batch charge below, so the
+            // profiler's formatting never spends the arrival budget)
+            let mut timed: Vec<(usize, Instant, f32)> = Vec::new();
             for _ in 0..ARRIVALS_PER_CLOCK {
                 let Some(idx) = self.sets.arrivals.pop() else {
                     break;
                 };
+                let item = crate::frame_profile::objects_active().then(Instant::now);
                 self.sync_object(renderer, world, idx, now, view, None);
                 self.after_full_sync(world, idx, mat_gen);
+                if let Some(started) = item {
+                    timed.push((idx, started, started.elapsed().as_secs_f32() * 1000.0));
+                }
                 synced.push(idx);
             }
             budget.spend(started.elapsed());
+            for (idx, started, ms) in timed {
+                self.note_slow_object_ms(world, idx, started, ms);
+            }
         }
     }
 
@@ -5077,6 +5159,17 @@ impl Scene {
         }
         let rigged = g.moves_with_skeleton(self.anchors.of(idx));
         self.sets.synced(&world.objects, world.agent_id, idx, rigged);
+    }
+
+    /// Note one synced object for the trace's slow-object samples,
+    /// ranked by the duration its own branch measured at the
+    /// sync's end (`ms`): re-reading the clock after the label is
+    /// prepared (and, for listed and backlog syncs, after the
+    /// budget charge) would rank the bookkeeping delay, not the
+    /// sync, against the arrivals.
+    fn note_slow_object_ms(&mut self, world: &World, idx: usize, started: Instant, ms: f32) {
+        let local = world.objects.get(idx).map_or(0, |o| o.key.local_id);
+        crate::frame_profile::note_slow_ms(&mut self.slow_syncs, format!("sync_obj {local}"), started, ms);
     }
 
     /// Where a full sync places the object (`xf` when it was planned), its
@@ -6716,7 +6809,13 @@ impl Scene {
     /// AURORA_CPU_CULL=1) every object is visited and every list built here.
     pub fn build_lists(&mut self, renderer: &mut Renderer, view: &CullView, shadows: bool) {
         let t0 = Instant::now();
+        let mut t_stage = t0;
         self.lists.clear();
+        // the trace's list counters describe this build: reset at
+        // its start (set again below), so a build that stops early
+        // cannot leave the last frame's counts standing
+        self.stats.list_candidates = 0;
+        self.stats.list_draws = 0;
         self.lists.selection_occlusion = self.selection_occlusion;
         self.lists.portal_clipping = !self.portals.planes.is_empty();
         self.last_cull = Some(*view);
@@ -6784,6 +6883,7 @@ impl Scene {
                 .water
                 .extend(self.water.draws(view, self.water_effects.geometry, self.planet_radius));
         }
+        t_stage = self.parts.lap(Part::ListsTerrain, t_stage);
 
         // Full avatars (our own first), then impostors. Adaptive mode
         // prioritises the camera's subjects within RenderAvatarMaxNonImpostors.
@@ -6943,6 +7043,7 @@ impl Scene {
                 }
             }
         }
+        t_stage = self.parts.lap(Part::ListsAvatars, t_stage);
         let reflections = self.reflections;
         let refl_dist = dd.min(128.0);
 
@@ -7160,6 +7261,8 @@ impl Scene {
             visible: 0,
             usage: Vec::new(),
         };
+        self.stats.list_candidates = visit.len();
+        t_stage = self.parts.lap(Part::ListsCandidates, t_stage);
         let parts = frame_par::fold_mut(&visit, LISTS_GRAIN, new_local, |l: &mut Local, &(idx, usage)| {
             let Some(g) = self.gpu.get(idx) else {
                 return;
@@ -7547,6 +7650,7 @@ impl Scene {
                 }
             }
         });
+        t_stage = self.parts.lap(Part::ListsFaces, t_stage);
         let mut parts = parts.into_iter();
         let mut result = parts.next().unwrap_or_else(new_local);
         let rest = parts.as_slice();
@@ -7723,6 +7827,36 @@ impl Scene {
             self.stats.visible_objects = result.visible;
         }
 
+        let t_stage = self.parts.lap(Part::ListsMerge, t_stage);
+        // the lists `build_lists` fills on the CPU path all count:
+        // the land overlays and the reflection and probe lists
+        // built beside `reflection` are draws the frame emits too
+        // (impostor draws ride `plan.captures`, not a list, and
+        // stay out, as do the HUD, debug and selection lists,
+        // built elsewhere)
+        self.stats.list_draws = self.lists.opaque.len()
+            + self.lists.opaque_two_sided.len()
+            + self.lists.mask.len()
+            + self.lists.mask_two_sided.len()
+            + self.lists.blend.len()
+            + self.lists.blend_under_water.len()
+            + self.lists.glow.len()
+            + self.lists.glow_alpha.len()
+            + self.lists.shadow_casters.len()
+            + self.lists.shelter_casters.len()
+            + self.lists.reflection.len()
+            + self.lists.reflection_blend.len()
+            + self.lists.reflection_terrain.len()
+            + self.lists.reflection_terrain_pbr.len()
+            + self.lists.probe.len()
+            + self.lists.terrain.len()
+            + self.lists.terrain_pbr.len()
+            + self.lists.terrain_mask.len()
+            + self.lists.land_overlay.len()
+            + self.lists.water.len()
+            + self.lists.water_exclusion.len()
+            + self.lists.terrain_shadow_casters.len();
+
         // texture usage: a thirtieth of the objects each frame, wants
         // recomputed once all were seen
         for (id, px, in_view, owner) in result.usage {
@@ -7746,6 +7880,7 @@ impl Scene {
             }
             self.textures.recompute_wants();
         }
+        self.parts.lap(Part::ListsUsage, t_stage);
         self.stats.cull_ms = t0.elapsed().as_secs_f32() * 1000.0;
     }
 
@@ -7764,15 +7899,16 @@ impl Scene {
     /// Per-frame streaming work.
     pub fn stream(&mut self, renderer: &mut Renderer, net: &NetClient, world: &World, texture_budget: u64, frame: std::time::Duration) {
         use crate::frame_profile::Part;
-        let t = Instant::now();
         let va = world.viewer_asset_url();
         let va = va.as_deref();
         // Sample before submitting this frame's requests. A continuous
         // supply of short texture jobs otherwise hides spare time on small pools.
         let spare_before =
             self.lod_lighten && self.meshes.after_load && self.meshes.held() > 0 && self.jobs.idle_workers() > 1 && self.job_rx.is_empty();
-        self.textures.update(&self.jobs, &net.fetcher, va);
-        let t = self.parts.lap(Part::TexUpdate, t);
+        self.textures.set_agent(&world.agent_id);
+        self.textures.update(&self.jobs, &net.fetcher, va, &mut self.parts);
+        // (the texture update measured its own parts inside)
+        let t = Instant::now();
         let rig = self.avatar_lib.rig.clone();
         self.meshes.repair = self.lod_repair;
         self.meshes.budgets = lod_error_budgets(self.lod_factor, self.screen_height);
@@ -7935,6 +8071,7 @@ impl Scene {
     /// to the simulator (LLVOAvatarSelf::requestStopMotion).
     pub fn update_poses(&mut self, world: &mut World, eye: Vec3, now: Instant) -> Vec<Uuid> {
         self.loading.pose_eye = eye;
+        let mut t_stage = Instant::now();
         let mut completed = Vec::new();
         // free palettes of owners that disappeared
         if self.last_palette_gc.elapsed().as_secs_f32() > 2.0 {
@@ -8241,6 +8378,7 @@ impl Scene {
             .filter_map(|w| world.objects.index_of_uuid(&w.3))
             .collect();
         self.update_foot_support(world, &grounded, now);
+        t_stage = self.parts.lap(Part::PoseSetup, t_stage);
         // Keep the scene available for read-only support traces on pose workers.
         let mut pal = std::mem::take(&mut self.palettes);
         let mut chunks: Vec<Option<&mut [[[f32; 4]; 4]]>> = pal.chunks_mut(anim::PALETTE_JOINTS).map(Some).collect();
@@ -8276,10 +8414,19 @@ impl Scene {
             Some((id, model.inverse() * shift * model))
         });
         let support_rays = hover::SupportRays::new(&self.pick, &self.gpu, self.anchors.members().len());
+        // (per-avatar pose times, only when asked for and recording:
+        // one timer per pose on the workers, sent back over a channel
+        // and cut to the frame's slowest below; the workers send the
+        // owner, never a formatted name)
+        let pose_timing = crate::frame_profile::avatars_active();
+        let pose_channel = pose_timing.then(std::sync::mpsc::channel::<(Instant, Uuid, f32)>);
+        let pose_tx = pose_channel.as_ref().map(|(tx, _)| tx);
+        t_stage = self.parts.lap(Part::PosePrep, t_stage);
         frame_par::for_each_mut(
             &mut jobs,
             POSES_GRAIN,
             |(chunk, (_, motions, base, owner, pose_now, physics), dst)| {
+                let pose_started = pose_timing.then(Instant::now);
                 // (the anchors after the joints are the sync's)
                 for m in chunk.iter_mut().take(anim::ANCHOR_BASE).skip(rig.len()) {
                     *m = Mat4::IDENTITY.to_cols_array_2d();
@@ -8325,8 +8472,21 @@ impl Scene {
                         .zip(&rig.default_world_inv)
                         .map(|(m, inv)| skin_binds::checked_pose(m) * *inv),
                 );
+                if let (Some(tx), Some(started)) = (pose_tx, pose_started) {
+                    let _ = tx.send((started, *owner, started.elapsed().as_secs_f32() * 1000.0));
+                }
             },
         );
+        if let Some((_, rx)) = &pose_channel {
+            let mut posed: Vec<(Instant, Uuid, f32)> = Vec::new();
+            while let Ok(item) = rx.try_recv() {
+                posed.push(item);
+            }
+            posed.sort_by(|a, b| b.2.total_cmp(&a.2));
+            posed.truncate(3);
+            self.slow_poses = posed;
+        }
+        t_stage = self.parts.lap(Part::PoseEval, t_stage);
         drop(jobs);
         drop(chunks);
         self.palettes = pal;
@@ -8391,6 +8551,7 @@ impl Scene {
             next.truncate(residents);
         }
         self.attachment_poses = next;
+        self.parts.lap(Part::PosePublish, t_stage);
         completed
     }
 }

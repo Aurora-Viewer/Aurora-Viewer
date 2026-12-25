@@ -195,6 +195,7 @@ pub const TOOL_PREFIXES: &[(&str, &str)] = &[
     ("P3", "slow sync:"),
     ("P4", "still check:"),
     ("P5", "sync check:"),
+    ("P7", "profile trace:"),
     ("P6", "perf summary:"),
     ("P6", "net summary:"),
     ("O9", "sculpt watch:"),

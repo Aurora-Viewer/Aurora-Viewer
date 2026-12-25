@@ -79,6 +79,9 @@ impl App {
         for delivery in link.frame(now, keys, dt) {
             match delivery {
                 Delivery::Event(ev, received) => {
+                    // the timeline lane, before the world consumes
+                    // it, at its received time (see `receive_event`)
+                    self.frame_profile.note_network_event_at(&ev, received);
                     if let Some(e) = self.world.apply_received(*ev, received) {
                         self.on_app_event(e);
                     }

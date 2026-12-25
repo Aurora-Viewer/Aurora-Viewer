@@ -36,7 +36,7 @@ impl App {
 
     /// One received event, the self-test first: a relay's handshake and the
     /// answers to the test's own inventory requests go no further.
-    pub(super) fn receive_event(&mut self, event: NetEvent, sent: Instant) {
+    pub(super) fn receive_event(&mut self, event: NetEvent, sent: Instant, observed: Instant) {
         if self.rlva_selftest.runner.event(&mut self.world, &event) {
             return;
         }
@@ -50,6 +50,15 @@ impl App {
         if matches!(event, NetEvent::ObjectUpdates { .. }) {
             self.flush_object_sounds();
         }
+        // the timeline's login / network lane, noted here: before
+        // the world consumes the event (a handshake, capabilities,
+        // terrain and object updates never reach the app handler),
+        // at the time the session read it (`observed`), however
+        // long it waited in the queue. `sent` may be shifted to a
+        // director render's clock for the world's own use; the
+        // trace runs on the real clock. Forwarded events are noted
+        // only here, never again in the app handler.
+        self.frame_profile.note_network_event_at(&event, observed);
         // (named only while profiling: a slow one says which event it was)
         let name = self.frame_profile.enabled().then(|| crate::frame_profile::debug_head(&event, 48));
         let started = Instant::now();
@@ -77,7 +86,8 @@ impl App {
             return false;
         };
         for event in events {
-            self.receive_event(event, Instant::now());
+            let now = Instant::now();
+            self.receive_event(event, now, now);
         }
         true
     }
@@ -99,7 +109,7 @@ impl App {
                     self.send(command);
                     self.rlva_selftest.runner.probe(false);
                 }
-                Out::Hear(event) => self.receive_event(event, now),
+                Out::Hear(event) => self.receive_event(event, now, now),
                 Out::Fly(on) => {
                     if self.world.agent.flying != on {
                         self.toggle_fly();

@@ -78,10 +78,14 @@ impl<J: Send + 'static, R: Send + 'static> Helpers<J, R> {
     }
 
     /// Run `a` and `b` on the helpers while `own` runs here; the results in
-    /// that order. None for a job whose helper died on it.
-    pub fn pair<O>(&self, a: J, b: J, own: impl FnOnce() -> O) -> (Option<R>, Option<R>, O) {
+    /// that order. None for a job whose helper died on it. `own_done`
+    /// runs between `own` and the wait for the helpers (the profile's
+    /// mark separating the caller's own finish from that wait; a
+    /// no-op when profiling is off).
+    pub fn pair<O>(&self, a: J, b: J, own: impl FnOnce() -> O, own_done: impl FnOnce()) -> (Option<R>, Option<R>, O) {
         let (a, b) = (self.hand(0, a), self.hand(1, b));
         let own = own();
+        own_done();
         (self.take(a), self.take(b), own)
     }
 }
@@ -116,7 +120,7 @@ mod tests {
     fn the_three_jobs_run_and_come_back_in_order() {
         let h = Helpers::new(2, "test-helper", square);
         for n in 20..70u64 {
-            assert_eq!(h.pair(n, n + 1, || n + 2), (Some(n * n), Some((n + 1) * (n + 1)), n + 2));
+            assert_eq!(h.pair(n, n + 1, || n + 2, || {}), (Some(n * n), Some((n + 1) * (n + 1)), n + 2));
         }
     }
 
@@ -127,7 +131,7 @@ mod tests {
         }
         let h = Helpers::new(2, "test-helper", name);
         let here = std::thread::current().id();
-        let (a, b, own) = h.pair((), (), || std::thread::current().id());
+        let (a, b, own) = h.pair((), (), || std::thread::current().id(), || {});
         assert_eq!(a.as_deref(), Some("test-helper-0"));
         assert_eq!(b.as_deref(), Some("test-helper-1"));
         assert_eq!(own, here);
@@ -137,15 +141,15 @@ mod tests {
     fn a_dead_helper_is_reported_then_replaced_by_the_caller() {
         let h = Helpers::new(2, "test-helper", square);
         // the job it dies on is missing, the others still come back
-        assert_eq!(h.pair(13, 3, || 1), (None, Some(9), 1));
+        assert_eq!(h.pair(13, 3, || 1, || {}), (None, Some(9), 1));
         // from then on its jobs are done by the caller: no frame is lost
-        assert_eq!(h.pair(4, 5, || 2), (Some(16), Some(25), 2));
-        assert_eq!(h.pair(6, 7, || 3), (Some(36), Some(49), 3));
+        assert_eq!(h.pair(4, 5, || 2, || {}), (Some(16), Some(25), 2));
+        assert_eq!(h.pair(6, 7, || 3, || {}), (Some(36), Some(49), 3));
     }
 
     #[test]
     fn without_helpers_the_caller_does_everything() {
         let h = Helpers::new(0, "test-helper", square);
-        assert_eq!(h.pair(2, 3, || 4), (Some(4), Some(9), 4));
+        assert_eq!(h.pair(2, 3, || 4, || {}), (Some(4), Some(9), 4));
     }
 }

@@ -44,6 +44,7 @@ use super::legacy_mat::alpha_mode;
 use super::texture_budget::{self, Foreground, Pressure, Recovery};
 use super::texture_cache::{self, Transcoded};
 use super::texture_load::{DecodeMeter, LoadTotals, LoadWatch};
+use crate::frame_profile::{Part, Parts};
 use aurora_assets::J2kInfo;
 use aurora_net::fetch::ByteRange;
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
@@ -4166,10 +4167,11 @@ impl TextureStreamer {
     /// arriving), the table is walked in its own order instead, without a
     /// lookup each. A texture is visited at each frame while it waits for a
     /// retry delay, a decode slot or its upload, as it was before the list.
-    pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>) {
+    pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, parts: &mut Parts) {
         if !self.cache_writes.recovery_ready() {
             return;
         }
+        let t = Instant::now();
         self.update_legacy_bumps(jobs);
         if !self.waiting_reads.is_empty() {
             let upgrade =
@@ -4183,13 +4185,19 @@ impl TextureStreamer {
         for (key, priority) in self.moved.drain(..) {
             fetcher.reprioritise(key, priority);
         }
+        let mut t = parts.lap(Part::TexBump, t);
         let now = Instant::now();
         let mode = todo_mode();
         if mode == TodoMode::Check {
             self.checks = self.checks.wrapping_add(1);
             // (a thirtieth of the frames: the check walks every texture)
             if self.checks.is_multiple_of(30) {
+                let started = Instant::now();
                 self.verify();
+                parts.add(Part::TexVerify, started.elapsed().as_secs_f32() * 1000.0);
+                // the walk's timer restarts here, so the verification
+                // is not counted in it a second time
+                t = Instant::now();
             }
         }
         let TextureStreamer {
@@ -4438,6 +4446,7 @@ impl TextureStreamer {
                 *todo = listed;
             }
         }
+        let t = parts.lap(Part::TexWalk, t);
         // Decode slots go to what shows nothing yet, then to the largest on
         // screen, as the uploads to the GPU do (`UploadPriority`). They went
         // in the order of the work list, so on an arrival a texture out of
@@ -4529,6 +4538,7 @@ impl TextureStreamer {
             log::info!("refreshing {} textures: downloaded again", forgotten.len());
             cache_writes.queue(jobs, cache_dir, forgotten.drain(..));
         }
+        parts.lap(Part::TexQueue, t);
         self.stats.total = self.entries.len();
         let Counts {
             loaded,
@@ -10250,7 +10260,7 @@ mod tests {
             e.cache_state = 0;
             TextureStreamer::settle(&mut self.s.todo, &mut self.s.counts, id, &mut e);
             self.s.entries.insert(id, e);
-            self.s.update(&self.jobs, &self.fetcher, None);
+            self.s.update(&self.jobs, &self.fetcher, None, &mut Parts::default());
             let until = Instant::now() + Duration::from_secs(10);
             while (self.s.entries[&id].cache_state == 1 || self.jobs.pending() > 0) && Instant::now() < until {
                 if let Ok(result) = self.results.recv_timeout(Duration::from_millis(20)) {
@@ -10301,7 +10311,7 @@ mod tests {
         /// One `update`, then its jobs to the end (their results are
         /// dropped: these tests look at the entries and the files).
         fn update(&mut self) {
-            self.s.update(&self.jobs, &self.fetcher, None);
+            self.s.update(&self.jobs, &self.fetcher, None, &mut Parts::default());
             let until = Instant::now() + Duration::from_secs(10);
             while self.jobs.pending() > 0 && Instant::now() < until {
                 let _ = self.results.recv_timeout(Duration::from_millis(20));
@@ -10333,7 +10343,7 @@ mod tests {
             s.entries.insert(id, e);
         }
         // The current-thread runtime never runs the fetcher.
-        s.update(&b.jobs, &b.fetcher, Some("https://offline.invalid/"));
+        s.update(&b.jobs, &b.fetcher, Some("https://offline.invalid/"), &mut Parts::default());
         assert_eq!(s.decodes, s.max_decodes);
         assert!(s.entries[&partial].fetching && !s.entries[&partial].decoding);
         assert!(!s.entries[&complete].fetching && !s.entries[&complete].decoding);
@@ -10466,7 +10476,7 @@ mod tests {
         b.s.on_job(JobResult::TextureFailed { id, rejection: None });
         assert!(!b.dir.join(CacheWrites::REJECTED).exists(), "no disk work on the first failure");
         b.s.entries.get_mut(&id).unwrap().retry_at = None;
-        b.s.update(&b.jobs, &b.fetcher, None);
+        b.s.update(&b.jobs, &b.fetcher, None, &mut Parts::default());
         let retry = b.results.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(matches!(
             &retry,
@@ -11146,7 +11156,7 @@ mod tests {
         let e = b.s.entries.get_mut(&id).unwrap();
         assert_eq!(e.cache_state, 0);
         assert!(e.retry_at.take().is_some());
-        b.s.update(&b.jobs, &b.fetcher, None);
+        b.s.update(&b.jobs, &b.fetcher, None, &mut Parts::default());
         b.s.on_job(b.results.recv_timeout(Duration::from_secs(10)).unwrap());
         let e = &b.s.entries[&id];
         assert_eq!(&**e.data, b"fresh");
@@ -11165,7 +11175,7 @@ mod tests {
         b.range_error(id);
         for retry in [false, true] {
             assert!(b.s.entries.get_mut(&id).unwrap().retry_at.take().is_some());
-            b.s.update(&b.jobs, &b.fetcher, None);
+            b.s.update(&b.jobs, &b.fetcher, None, &mut Parts::default());
             let result = b.results.recv_timeout(Duration::from_secs(10)).unwrap();
             let JobResult::TextureFailed { rejection, .. } = &result else {
                 panic!("invalid JPEG 2000")
