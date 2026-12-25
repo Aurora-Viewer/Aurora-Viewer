@@ -268,6 +268,8 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
             st.selection.clear();
             st.selected = None;
             st.focus = None;
+            st.anchor = None;
+            clipboard::release_focus(ui, st);
             continue;
         }
         let here = st.focus.or(st.selected).and_then(|id| order.iter().position(|row| *row == id));

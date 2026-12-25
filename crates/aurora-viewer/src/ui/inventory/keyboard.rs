@@ -83,6 +83,7 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
         }
         navigated || selected_by_key
     });
+    clipboard::keep_escape(ui, st);
     selected_after_delete || selected_by_key
 }
 

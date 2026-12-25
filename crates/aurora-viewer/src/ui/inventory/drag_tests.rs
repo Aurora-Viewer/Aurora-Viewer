@@ -488,6 +488,7 @@ fn inventory_drag_hover_opens_the_destination_and_escape_cancels_without_moving(
     f.button(to, false, false);
     assert!(f.actions.is_empty());
     assert!(!egui::DragAndDrop::has_any_payload(&f.ctx));
+    assert_eq!(f.state.selection, HashSet::from([id(100), id(101)]), "that Esc is the drag's");
 }
 
 #[test]

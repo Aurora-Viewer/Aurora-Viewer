@@ -181,15 +181,35 @@ fn request_focus_ctx(ctx: &egui::Context, st: &mut InventoryUi) {
     });
 }
 
-/// The keys the focused list keeps from egui's focus moves: the arrows, and
-/// Tab in the split view (`split_tab`).
+/// The keys the focused list keeps from egui's focus moves: the arrows, Tab
+/// in the split view (`split_tab`), and Esc while it deselects
+/// (`keep_escape`).
 fn list_filter(st: &InventoryUi) -> egui::EventFilter {
     egui::EventFilter {
         vertical_arrows: true,
         horizontal_arrows: true,
         tab: st.other_pane.is_some(),
-        ..Default::default()
+        escape: st.takes_escape,
     }
+}
+
+/// Keeps the next Esc for the list while it has a selection to clear: egui
+/// otherwise takes the keyboard from the list before the pass that would act
+/// on the key (`select_keys::handle`, #7272). An open menu and a pending cut
+/// have their own Esc.
+pub(super) fn keep_escape(ui: &egui::Ui, st: &mut InventoryUi) {
+    st.takes_escape =
+        list_has_focus(ui, st) && st.rename.is_none() && !(st.cut || st.cut_cancelled) && (!st.selection.is_empty() || st.focus.is_some());
+    if st.takes_escape {
+        ui.memory_mut(|m| m.set_focus_lock_filter(focus_id(st), list_filter(st)));
+    }
+}
+
+/// Esc deselected: the list lets go of the keyboard too, so that one Esc
+/// still gives the walking keys back to the world.
+pub(super) fn release_focus(ui: &egui::Ui, st: &mut InventoryUi) {
+    st.list_focus_frame = None;
+    ui.memory_mut(|m| m.surrender_focus(focus_id(st)));
 }
 
 /// The split view: Tab (or Shift+Tab) in one pane's list gives the keyboard
@@ -281,6 +301,8 @@ pub(super) fn blank_click(ui: &egui::Ui, st: &mut InventoryUi, response: &egui::
 pub(super) fn list_focus(ui: &mut egui::Ui, st: &mut InventoryUi, height: f32) {
     let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
     let response = ui.interact(rect, focus_id(st), egui::Sense::click());
+    // a list without selection keys (Marketplace listings) never keeps Esc
+    st.takes_escape = false;
     if ui.memory(|m| m.has_focus(focus_id(st))) {
         let now = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
         let explorer = st.aurora.is_some_and(|frame| frame.explorer);
@@ -1590,6 +1612,117 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// #7272: Esc selects nothing in every layout and gives the keyboard
+    /// back, pressed as the window gets it: nothing requests the list's
+    /// focus again, which egui takes on Esc from a widget that does not keep
+    /// the key.
+    #[test]
+    fn escape_selects_nothing_in_every_layout_and_lets_go_of_the_keyboard() {
+        for (classic, width) in [(true, 680.0), (false, 440.0), (false, 800.0), (false, 1180.0)] {
+            let mut h = Harness::new();
+            h.classic = classic;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(width, 950.0));
+            h.st.show_original(&h.world.inventory, id(8100));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            h.select(id(8100), false);
+            h.frame(Vec::new());
+            assert_eq!(h.st.selected, Some(id(8100)), "{classic}, {width}");
+            assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.st))), "{classic}, {width}");
+            h.frame(vec![rename_key(egui::Key::Escape)]);
+            assert_eq!(h.st.selected, None, "{classic}, {width}");
+            assert!(h.st.selection.is_empty(), "{classic}, {width}");
+            let inv = &h.world.inventory;
+            assert_eq!(
+                h.st.new_folder_target(inv, inv.root, Some(crate::ui::inventory::aurora::Layout::Compact)),
+                (inv.root, true),
+                "New folder goes to the top level: {classic}, {width}"
+            );
+            h.frame(Vec::new());
+            assert!(
+                h.ctx.memory(|m| m.focused().is_none()),
+                "one Esc gives the keyboard back: {classic}, {width}"
+            );
+        }
+    }
+
+    /// An Esc that closes a menu or cancels a cut is spent on it: the list
+    /// keeps its selection.
+    #[test]
+    fn escape_for_a_menu_or_a_cut_keeps_the_selection() {
+        for case in ["toolbar menu", "row menu", "cut"] {
+            let mut h = Harness::new();
+            h.classic = false;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(1180.0, 950.0));
+            h.st.show_original(&h.world.inventory, id(8100));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            h.select(id(8100), false);
+            h.frame(Vec::new());
+            match case {
+                // drawn before the list
+                "toolbar menu" => {
+                    let new = h.text(aurora_i18n::tr!("inventory-new")).center();
+                    h.click(new, Default::default());
+                }
+                "row menu" => {
+                    let pos = h.row(id(8100));
+                    for pressed in [true, false] {
+                        h.frame(vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Secondary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ]);
+                    }
+                }
+                _ => {
+                    h.frame(vec![Event::Cut]);
+                    assert!(h.st.cut, "the cut is pending");
+                }
+            }
+            h.frame(Vec::new());
+            assert_eq!(egui::Popup::is_any_open(&h.ctx), case != "cut", "{case}");
+            h.frame(vec![rename_key(egui::Key::Escape)]);
+            h.frame(Vec::new());
+            assert!(!egui::Popup::is_any_open(&h.ctx) && !h.st.cut, "{case}");
+            assert_eq!(h.st.selection, HashSet::from([id(8100)]), "{case}");
+        }
+    }
+
+    /// A list that reads no selection keys (the Marketplace listings) does
+    /// not keep Esc: egui takes the keyboard from it as before.
+    #[test]
+    fn escape_leaves_a_list_without_selection_keys() {
+        let ctx = egui::Context::default();
+        let mut st = InventoryUi {
+            selected: Some(id(5)),
+            selection: HashSet::from([id(5)]),
+            ..Default::default()
+        };
+        let mut frame = |st: &mut InventoryUi, events| {
+            crate::ui::login::test_output(ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| list_focus(ui, st, 100.0),
+            ));
+        };
+        ctx.memory_mut(|m| m.request_focus(focus_id(&st)));
+        frame(&mut st, Vec::new());
+        frame(&mut st, Vec::new());
+        assert!(ctx.memory(|m| m.has_focus(focus_id(&st))));
+        frame(&mut st, vec![rename_key(egui::Key::Escape)]);
+        assert!(ctx.memory(|m| m.focused().is_none()));
+        assert_eq!(st.selection, HashSet::from([id(5)]));
     }
 
     /// The rows click like LLFolderViewItem::handleMouseDown /

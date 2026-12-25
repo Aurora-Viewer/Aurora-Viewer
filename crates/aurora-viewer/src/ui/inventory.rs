@@ -1149,6 +1149,9 @@ pub struct InventoryUi {
     /// Last actual scroll offset and viewport height of this window's list.
     list_viewport: Option<(f32, f32)>,
     list_focus_frame: Option<u64>,
+    /// The focused list has something for Esc to deselect
+    /// (`clipboard::keep_escape`).
+    takes_escape: bool,
     /// Which row order the list drew last, for the work done outside it.
     shown_order: keyboard::ShownOrder,
     /// The list's focus target that opened this document window, so closing
