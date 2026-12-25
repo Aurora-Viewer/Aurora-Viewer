@@ -341,6 +341,33 @@ pub fn compose(
     global: &HashMap<i32, f32>,
     images: &HashMap<Uuid, Arc<Image>>,
 ) -> Result<Vec<u8>, String> {
+    compose_impl(defs, region, size, worn, global, images, false)
+}
+
+/// The same composition on a white base, using only the target's own
+/// texture layers: a system item photographed without changing the avatar's
+/// outfit. Default layers (skin, shape tints) are left out; a translucent
+/// target blends over white instead of over black.
+pub fn compose_neutral(
+    defs: &Definitions,
+    region: &Region,
+    size: u32,
+    worn: &[Worn],
+    global: &HashMap<i32, f32>,
+    images: &HashMap<Uuid, Arc<Image>>,
+) -> Result<Vec<u8>, String> {
+    compose_impl(defs, region, size, worn, global, images, true)
+}
+
+fn compose_impl(
+    defs: &Definitions,
+    region: &Region,
+    size: u32,
+    worn: &[Worn],
+    global: &HashMap<i32, f32>,
+    images: &HashMap<Uuid, Arc<Image>>,
+    neutral: bool,
+) -> Result<Vec<u8>, String> {
     let mut output = vec![0u8; (size * size * 4) as usize];
     // Publishing a bake UUID also enables the system skirt mesh. An empty
     // universal's optional skirt slot must therefore remain transparent;
@@ -358,8 +385,27 @@ pub fn compose(
     {
         return Ok(output);
     }
-    output.par_chunks_exact_mut(4).for_each(|p| p[3] = 255);
-    for layer in region.layers.iter().filter(|layer| !layer.visibility) {
+    if neutral {
+        output.fill(255);
+    } else {
+        output.par_chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    }
+    // In a neutral picture keep only layers the target garment drives: its
+    // own texture slots, and layers whose alpha parameters it owns (such as
+    // the skirt's parameter-driven fabric alpha).
+    let neutral_layer = |layer: &Layer| {
+        layer.local.is_some()
+            || layer.alphas.iter().any(|param| {
+                defs.owners
+                    .get(&param.id)
+                    .is_some_and(|kind| worn.iter().any(|w| w.value.kind == *kind))
+            })
+    };
+    for layer in region
+        .layers
+        .iter()
+        .filter(|layer| !layer.visibility && (!neutral || neutral_layer(layer)))
+    {
         let instances: Vec<Option<&Worn>> = if let Some((_, kind)) = layer.local {
             worn.iter().filter(|w| w.value.kind == kind).map(Some).collect()
         } else {
@@ -448,7 +494,11 @@ pub fn compose(
             });
         }
     }
-    let visibility: Vec<_> = region.layers.iter().filter(|layer| layer.visibility).collect();
+    let visibility: Vec<_> = region
+        .layers
+        .iter()
+        .filter(|layer| layer.visibility && (!neutral || neutral_layer(layer)))
+        .collect();
     if region.clear_alpha || !visibility.is_empty() {
         output.par_chunks_exact_mut(4).for_each(|p| p[3] = 255);
     }
@@ -601,6 +651,35 @@ mod tests {
                 assert_ne!(before, after, "kind {kind}, slot {slot} must visibly change the composite");
             }
         }
+    }
+
+    #[test]
+    fn neutral_compose_preserves_the_garments_parameter_alpha_layer() {
+        let defs = definitions().expect("definitions");
+        let region = defs.regions.iter().find(|region| region.te == 19).expect("skirt region");
+        let tex = Uuid::from_u128(501);
+        let asset = crate::world::inventory::wearable::create(12, "Skirt", Uuid::nil()).expect("asset");
+        let mut value = Wearable::parse(&asset).expect("wearable");
+        value.textures.insert(18, tex);
+        let images = HashMap::from([(tex, solid([255, 255, 255, 255]))]);
+        let render = |length: f32| {
+            let weights = HashMap::from([(858, length), (859, 1.0), (860, 1.0)]);
+            compose_neutral(
+                defs,
+                region,
+                32,
+                &[Worn {
+                    value: value.clone(),
+                    weights: weights.clone(),
+                }],
+                &weights,
+                &images,
+            )
+            .expect("neutral skirt")
+        };
+        let short = render(0.01);
+        let long = render(1.0);
+        assert_ne!(short, long, "skirt length alpha still shapes the neutral picture");
     }
 
     #[test]

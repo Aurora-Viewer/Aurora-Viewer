@@ -88,6 +88,14 @@ pub(super) enum Purpose {
     Portrait {
         preview: bool,
     },
+    /// An attachable inventory item's automatic picture
+    /// (`app::inventory_auto_image`): the small preview, or the photo shown
+    /// for confirmation.
+    InventoryImage {
+        preview: bool,
+        /// The auto image session that asked for the picture.
+        session: Uuid,
+    },
 }
 
 impl Purpose {
@@ -104,18 +112,23 @@ impl Purpose {
             Purpose::Outfit(_) => Kind::Outfit,
             Purpose::Portrait { preview: false } => Kind::Portrait,
             Purpose::Portrait { preview: true } => Kind::PortraitPreview,
+            Purpose::InventoryImage { preview: false, .. } => Kind::InventoryImage,
+            Purpose::InventoryImage { preview: true, .. } => Kind::InventoryImagePreview,
         }
     }
 
     /// A preview, drawn again and again: not logged, not "busy".
     fn quiet(&self) -> bool {
-        matches!(self, Purpose::Preview | Purpose::Portrait { preview: true })
+        matches!(
+            self,
+            Purpose::Preview | Purpose::Portrait { preview: true } | Purpose::InventoryImage { preview: true, .. }
+        )
     }
 
     /// An outfit's picture: square, never the interface, the HUDs or the
-    /// photo quality.
+    /// photo quality. An item's picture follows the same rules.
     fn outfit(&self) -> bool {
-        matches!(self, Purpose::Outfit(_) | Purpose::Portrait { .. })
+        matches!(self, Purpose::Outfit(_) | Purpose::Portrait { .. } | Purpose::InventoryImage { .. })
     }
 }
 
@@ -306,6 +319,13 @@ pub(super) enum DrawFailure {
 /// Ray Reconstruction too once refused for the photos (`rr_refused`, with
 /// DLSS still on: the frame it was refused in was FSR's, the next is not),
 /// and FSR takes MetalFX's place (`follow_metalfx`).
+fn inventory_session(purpose: &Purpose) -> Option<Uuid> {
+    match purpose {
+        Purpose::InventoryImage { session, .. } => Some(*session),
+        _ => None,
+    }
+}
+
 fn photo_upscaler(drawing: Option<aurora_render::DlssDrawing>, rr_refused: bool) -> Option<aurora_render::DlssDrawing> {
     use aurora_render::DlssDrawing::{Dlaa, Dlss, MetalFx, Rr};
     match drawing {
@@ -1169,10 +1189,14 @@ impl App {
             }
         }
         if job.asked {
+            let inventory_session = inventory_session(&job.purpose);
             if renderer.failed() || renderer.device_lost() {
                 // the frame asked never came back (the render thread is gone)
                 log::warn!("photo: the frame of part {} was not drawn", job.next + 1);
                 s.give_up(DrawFailure::Lost);
+                if let Some(session) = inventory_session {
+                    self.inventory_auto_image_photo_failed(session, &DrawFailure::Lost.message());
+                }
                 return None;
             }
             // the GPU still had the frame before (the photo quality just
@@ -1189,6 +1213,9 @@ impl App {
                 );
                 renderer.drop_snapshot();
                 s.give_up(DrawFailure::Late);
+                if let Some(session) = inventory_session {
+                    self.inventory_auto_image_photo_failed(session, &DrawFailure::Late.message());
+                }
                 return None;
             }
             if job.waited == 0 {
@@ -1305,6 +1332,7 @@ impl App {
             job.waited = 0;
         }
         job.waiting = None;
+        let inventory_session = inventory_session(&job.purpose);
         if let ContextPass::Pending(size) = job.context {
             // (its pixels are not the photo's; a frame that did not come
             // back leaves the tiles without it, as before)
@@ -1370,6 +1398,9 @@ impl App {
                 DrawFailure::NoPicture
             };
             self.snapshots.give_up(why);
+            if let Some(session) = inventory_session {
+                self.inventory_auto_image_photo_failed(session, &why.message());
+            }
             return;
         };
         // the device lost under the pass: nothing it read back is the photo
@@ -1380,6 +1411,9 @@ impl App {
                 job.tiles.len()
             );
             self.snapshots.give_up(DrawFailure::Lost);
+            if let Some(session) = inventory_session {
+                self.inventory_auto_image_photo_failed(session, &DrawFailure::Lost.message());
+            }
             return;
         }
         if job.tiles.len() == 1 {
@@ -1435,6 +1469,9 @@ impl App {
                 self.prepare_inventory_photo(request, job.size.0, job.size.1, job.pixels);
             }
             Purpose::Portrait { preview } => self.outfit_portrait_drawn(preview, job.size, job.pixels, job.cutout),
+            Purpose::InventoryImage { preview, session } => {
+                self.inventory_auto_image_drawn(session, preview, job.size, job.pixels, job.cutout)
+            }
         }
     }
 
@@ -1734,7 +1771,7 @@ impl App {
     }
 
     /// Start a photo of the destination's size.
-    pub(super) fn photo_job(&mut self, purpose: Purpose, renderer: &Renderer) {
+    pub(super) fn photo_job(&mut self, purpose: Purpose, renderer: &Renderer) -> bool {
         // a 360° capture owns the renderer's snapshot slot and the frozen
         // world until its panorama is made: a photo would be taken for a face
         let capturing = self.capture_360.capturing();
@@ -1744,11 +1781,14 @@ impl App {
         if capturing {
             self.snapshots.draw_failures.set(purpose, DrawFailure::Busy);
             log::info!("photo: not started, a 360° capture is under way");
-            return;
+            return false;
         }
         let window = renderer.size();
         let outfit = purpose.outfit();
-        let full = if purpose == (Purpose::Portrait { preview: false }) {
+        let full = if matches!(
+            purpose,
+            Purpose::Portrait { preview: false } | Purpose::InventoryImage { preview: false, .. }
+        ) {
             // (the HD picture is chosen once the photo is shown)
             (snapshot::portrait::SHOT_SIDE, snapshot::portrait::SHOT_SIDE)
         } else if outfit {
@@ -1845,7 +1885,7 @@ impl App {
             paused: Default::default(),
         });
         if !looks {
-            return;
+            return true;
         }
         let stack = self.settings.snapshot.looks.clone();
         let settings = self.settings.snapshot.look_settings.clone();
@@ -1853,6 +1893,7 @@ impl App {
         if let Some(job) = &mut self.snapshots.job {
             job.looks = resolved;
         }
+        true
     }
 
     /// What costs most in a photo, as the crash report's effect words, with

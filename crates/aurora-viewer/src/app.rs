@@ -322,7 +322,9 @@ mod inspect;
 mod interest_list;
 mod interface_notice;
 mod inventory;
+pub(crate) mod inventory_auto_image;
 mod inventory_drag;
+mod inventory_folder_image;
 mod inventory_hover;
 mod inventory_thumbnail;
 mod joystick;
@@ -1639,6 +1641,14 @@ pub struct App {
     inventory_images: inventory_thumbnail::ImageJobs,
     /// The outfit's auto portrait or square photo mode under way.
     outfit_portrait: Option<outfit_portrait::Session>,
+    /// An attachable inventory item's automatic picture under way.
+    inventory_auto_image: Option<inventory_auto_image::Session>,
+    /// Temporary wears made for automatic pictures that still have to be
+    /// taken off after their session ended before the wear settled.
+    inventory_auto_image_restores: Vec<inventory_auto_image::Restore>,
+    /// A confirmed exit waiting for the temporary picture wear cleanup,
+    /// with the deadline after which the normal logout and exit path runs.
+    exit_after_restore: Option<(ui::exit::Action, Instant)>,
     /// The outfits' batch portraits, from their window's opening.
     outfit_batch: Option<outfit_batch::Batch>,
     appearance_ui: ui::appearance::AppearanceUi,
@@ -3050,6 +3060,9 @@ impl App {
             demo_script_experiences: Default::default(),
             inventory_images: Default::default(),
             outfit_portrait: None,
+            inventory_auto_image: None,
+            inventory_auto_image_restores: Vec::new(),
+            exit_after_restore: None,
             outfit_batch: None,
             appearance_ui,
             shape_ui: Default::default(),
@@ -4368,6 +4381,31 @@ impl App {
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
         self.panels.pose_stand = false;
+        // The auto image session and any folder picture belong to the account
+        // that leaves: restore the scene now and give the bake texture slots
+        // back before the world is cleared.
+        self.cancel_inventory_auto_image_upload();
+        self.close_inventory_auto_image();
+        if !self.inventory_auto_image_restores.is_empty() {
+            log::warn!(
+                "inventory auto image: {} temporary wear restoration(s) abandoned at logout",
+                self.inventory_auto_image_restores.len()
+            );
+            self.inventory_auto_image_restores.clear();
+        }
+        self.cancel_folder_auto_image();
+        debug_assert!(
+            self.inventory_images.auto_image.is_none() && self.inventory_images.folder_upload.is_none(),
+            "a cancelled upload still holds the shared picture slot"
+        );
+        if let Some(gfx) = &mut self.gfx {
+            for (id, slot) in std::mem::take(&mut self.inventory_images.retired_bakes) {
+                self.scene.textures.unregister_local(&id);
+                gfx.renderer.free_texture(slot);
+            }
+        } else {
+            self.inventory_images.retired_bakes.clear();
+        }
         self.legacy_lists_reset();
         self.parcel_music.enter(false);
         self.stream_url.clear();
@@ -4997,6 +5035,13 @@ impl App {
         }
         if let NetEvent::InventoryPreview { item, asset, result } = &ev {
             self.local_bakes.loaded(*item, *asset, result);
+            // This block always returns below, so the auto-image wearable
+            // reply has to be claimed here, before the editors and the
+            // generic preview handler consume it.
+            if self.wearable_photo_pending(*item, *asset) {
+                self.wearable_loaded(*item, result.clone());
+                return;
+            }
         }
         if let NetEvent::InventoryPreview { item, asset, result } = ev {
             self.toolbar_notecard_preview(item, asset, &result);
@@ -5120,6 +5165,7 @@ impl App {
             return;
         }
         if let NetEvent::OutfitUpdated { request, result } = ev {
+            let ok = result.is_ok();
             if self.appearance_ui.pending.is_some_and(|(id, _)| id == request) {
                 let sync = self.appearance_ui.pending.take().is_some_and(|(_, sync)| sync);
                 let actor = std::mem::take(&mut self.appearance_ui.pending_actor);
@@ -5155,6 +5201,8 @@ impl App {
                     }
                 }
             }
+            self.inventory_auto_image_restores
+                .retain_mut(|restore| restore.answered(request, ok, Instant::now()));
             return;
         }
         match ev {
@@ -5620,10 +5668,13 @@ impl App {
             }
             NetEvent::TeleportStarted { .. } => {
                 self.vr_rebase_after_travel();
+                // an item worn for its picture is put back before we travel
+                self.close_inventory_auto_image();
             }
             NetEvent::TeleportFinished { .. } => {
                 self.scene.textures.start_arrival();
                 self.vr_rebase_after_travel();
+                self.close_inventory_auto_image();
                 self.stop_local_typing();
                 // (TeleportFinish is the arrival in another region)
                 self.start_draw_stepping("teleport");
@@ -8704,6 +8755,22 @@ impl App {
         self.world.status.save_confirmed(Instant::now(), true);
     }
 
+    /// Send the logout request once the temporary picture wears are gone.
+    fn send_logout_request(&mut self) {
+        self.record_inventory_logout();
+        self.want_scene_capture = true;
+        self.release_bridge();
+        self.send_waiting_rights();
+        self.net.send(NetCommand::Logout);
+    }
+
+    /// Wait for temporary picture wear cleanup before logout or quit, with
+    /// a bounded deadline so an unanswered outfit request cannot block exit.
+    fn wait_for_inventory_auto_image_restore(&mut self, action: ui::exit::Action) {
+        log::info!("inventory auto image: waiting for temporary wear cleanup before logout");
+        self.exit_after_restore = Some((action, Instant::now() + inventory_auto_image::RESTORE_EXIT_WAIT));
+    }
+
     fn confirm_exit(&mut self, action: ui::exit::Action) {
         if action != ui::exit::Action::Cancel
             && (!self.close_wearable_editor() || !self.script_editors.prepare_exit() || !self.texture_library.prepare_exit(&self.egui_ctx))
@@ -8714,15 +8781,20 @@ impl App {
         if !self.exit_prompt.confirm(action, Instant::now()) {
             return;
         }
+        // never leave the grid with an item worn only for a picture
+        self.close_inventory_auto_image();
+        if action != ui::exit::Action::Cancel && self.in_world() && !self.demo && !self.inventory_auto_image_restores.is_empty() {
+            // The temporary wear has not settled (or been taken off) yet:
+            // keep processing the grid until cleanup finishes or the bounded
+            // wait ends, then logout.
+            self.wait_for_inventory_auto_image_restore(action);
+            return;
+        }
         if action == ui::exit::Action::Quit {
             self.hide_windows_for_exit();
         }
         if self.in_world() && !self.demo {
-            self.record_inventory_logout();
-            self.want_scene_capture = true;
-            self.release_bridge();
-            self.send_waiting_rights();
-            self.net.send(NetCommand::Logout);
+            self.send_logout_request();
         }
     }
 
@@ -8731,6 +8803,7 @@ impl App {
         // no frame is drawn from here on (Jobs::run_skipped_at_quit)
         self.scene.jobs.no_more_frames();
         self.hide_windows_for_exit();
+        self.close_inventory_auto_image();
         self.instances.leave();
         // closed while the graphics card still holds a frame, from its
         // notice or not: reported, and the next start offers the safe
@@ -12767,7 +12840,32 @@ impl App {
         self.resolve_clicks();
         self.frame_profile.lap(Lap::Between);
         let now = Instant::now();
-        if let Some(action) = self.exit_prompt.finish(!self.in_world() || self.demo, now) {
+        if let Some((action, deadline)) = self.exit_after_restore {
+            self.inventory_auto_image_restore_frame(now);
+            if inventory_auto_image::restore_exit_ready(self.inventory_auto_image_restores.len(), deadline, now) {
+                if !self.inventory_auto_image_restores.is_empty() {
+                    log::warn!(
+                        "inventory auto image: temporary wear cleanup deadline passed, {} restoration(s) abandoned",
+                        self.inventory_auto_image_restores.len()
+                    );
+                    self.inventory_auto_image_restores.clear();
+                }
+                self.exit_after_restore = None;
+                if action == ui::exit::Action::Quit {
+                    self.hide_windows_for_exit();
+                }
+                if self.in_world() && !self.demo {
+                    self.send_logout_request();
+                }
+                self.exit_prompt.restart_wait(now);
+            }
+        }
+        let exit_action = if self.exit_after_restore.is_some() {
+            None
+        } else {
+            self.exit_prompt.finish(!self.in_world() || self.demo, now)
+        };
+        if let Some(action) = exit_action {
             match action {
                 ui::exit::Action::Quit => {
                     self.shutdown(event_loop);
@@ -13341,6 +13439,8 @@ impl App {
         self.capture_360_frame(&mut gfx.renderer);
         self.outfit_batch_frame();
         self.outfit_portrait_frame(&gfx.renderer);
+        self.inventory_auto_image_frame(&mut gfx.renderer);
+        self.folder_image_frame(&mut gfx.renderer);
         self.photo_update(&mut gfx.renderer);
         self.studio_photo_frame(&mut gfx.renderer);
         // Keep an already-open viewfinder's rendered framing after the
@@ -14013,6 +14113,7 @@ impl App {
                 .pose_layers_with_base(&self.world, |id| self.scene.skeleton_base(&id));
             self.scene.poser = poser;
             self.outfit_portrait_pose();
+            self.inventory_auto_image_pose();
             self.ik_editor.tick_pose_storage(&self.scene.jobs, &self.egui_ctx, &self.world);
             if !self.scene.poser.is_empty() {
                 self.scene.ik_edit = Default::default();
@@ -16778,6 +16879,40 @@ impl App {
             let item = uuid::Uuid::from_u128(8101);
             self.inventory_ui.thumbnail.pending = Some(request);
             self.inventory_image_action(request, item, ui::inventory::thumbnail::Input::Capture);
+        }
+        // AURORA_DEMO_INVENTORY=auto-image: the whole flow without a grid —
+        // the demo's worn backpack stands in for the item being attached.
+        if self.demo && std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| v == "auto-image") {
+            match self.frame_count {
+                1500 => self.open_inventory_auto_image(uuid::Uuid::from_u128(8100)),
+                1700 => self.begin_inventory_auto_image(),
+                1900 => self.inventory_auto_image_shoot(),
+                2100 => self.inventory_auto_image_use(),
+                _ => {}
+            }
+        }
+        // AURORA_DEMO_INVENTORY=auto-image-wearable: a system shirt on a white
+        // avatar, with no simulator and no change to the real outfit.
+        if self.demo && std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| v == "auto-image-wearable") {
+            const SHIRT: uuid::Uuid = uuid::Uuid::from_u128(84_000);
+            if self.frame_count == 1500 {
+                self.world.inventory.add_items(vec![aurora_net::inventory::InvItem {
+                    id: SHIRT,
+                    parent: self.world.inventory.root,
+                    name: "Demo shirt".into(),
+                    asset_type: 5,
+                    inv_type: 18,
+                    flags: 4,
+                    owner: self.world.agent_id,
+                    ..Default::default()
+                }]);
+                self.open_inventory_auto_image(SHIRT);
+            }
+            match self.frame_count {
+                1700 | 1900 => self.inventory_auto_image_shoot(),
+                2100 => self.inventory_auto_image_use(),
+                _ => {}
+            }
         }
         if self.demo
             && let Some(big) = crate::world::inventory::demo::big()
@@ -19548,10 +19683,15 @@ impl App {
             }
             BarAction::Logout => {
                 self.ik_editor.stop_editing();
-                self.want_scene_capture = true;
-                self.release_bridge();
-                self.send_waiting_rights();
-                self.net.send(NetCommand::Logout);
+                self.close_inventory_auto_image();
+                if self.in_world() && !self.demo && !self.inventory_auto_image_restores.is_empty() {
+                    self.wait_for_inventory_auto_image_restore(ui::exit::Action::Logout);
+                } else {
+                    self.want_scene_capture = true;
+                    self.release_bridge();
+                    self.send_waiting_rights();
+                    self.net.send(NetCommand::Logout);
+                }
                 self.world.system_message(aurora_i18n::tr!("app-logging-out"));
             }
             BarAction::Quit => {
@@ -24112,6 +24252,7 @@ impl App {
                 self.panels.appearance = open;
                 timed!("wearable_favorites_window", self.wearable_favorites_window(&ctx, &p));
                 timed!("outfit_portrait_window", self.outfit_portrait_window(&ctx, &p));
+                timed!("inventory_auto_image_window", self.inventory_auto_image_window(&ctx, &p));
                 timed!("outfit_batch_window", self.outfit_batch_window(&ctx, &p));
                 timed!("update_demo_shape_mesh", self.update_demo_shape_mesh());
                 timed!("shape_ui.update", self.shape_ui.update(&mut self.world, &self.scene, &ctx));

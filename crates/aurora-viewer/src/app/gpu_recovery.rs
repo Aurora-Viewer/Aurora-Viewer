@@ -338,13 +338,22 @@ impl App {
     /// way. The new renderer numbers its tickets from the start again, so an
     /// old ticket could be answered with another request's result.
     fn forget_gpu_requests(&mut self) {
+        self.inventory_auto_image_forget_gpu();
         self.clicks.forget_pending();
         self.snapshots.vf.pick = None;
         self.snapshots.isolate_picks.clear();
         if let Some(held) = self.interactions.held.as_mut() {
             held.drawn = None;
         }
+        let inventory_session = self.inventory_auto_image.as_ref().map(|session| session.id);
         self.snapshots.gpu_lost();
+        // the auto image shot under way was given up with the lost job:
+        // clear its pending shot instead of leaving it waiting with no answer
+        if let Some(session) = inventory_session {
+            let purpose = super::snapshot::Purpose::InventoryImage { preview: false, session };
+            let why = self.snapshots.failure_message(&purpose);
+            self.inventory_auto_image_photo_failed(session, &why);
+        }
         // an item's picture under way: failed, or the world would stay drawn
         // bare (`photo_pending`) with no answer to come
         if let Some(request) = self.inventory_images.capturing.take() {

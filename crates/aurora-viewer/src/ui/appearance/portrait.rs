@@ -356,7 +356,8 @@ pub(super) fn pay_or_back(ui: &mut egui::Ui, p: &Palette, text: &str, balance: O
 
 /// One choice: its title, then its options side by side, or one under the
 /// other when they do not fit (a narrow window, a large text).
-fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, p: &Palette, title: &str, value: &mut T, all: &[T], labels: &[&str]) {
+/// One choice, shared with the inventory's auto image window.
+pub(crate) fn choice<T: Copy + PartialEq>(ui: &mut egui::Ui, p: &Palette, title: &str, value: &mut T, all: &[T], labels: &[&str]) {
     ui.add_space(4.0);
     ui.label(RichText::new(title).size(12.0).family(fonts::semibold(ui.ctx())).color(p.muted));
     let mut selected = all.iter().position(|v| v == value).unwrap_or(0);

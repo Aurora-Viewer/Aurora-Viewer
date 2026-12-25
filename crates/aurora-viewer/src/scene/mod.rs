@@ -1311,6 +1311,9 @@ pub struct Scene {
     /// Those bake slots, found for the avatars the apply step of this
     /// frame's sync gives a full sync (`bom_masks_due`); empty outside it.
     bom_ready: FastMap<usize, u64>,
+    /// The materials' generation and PBR toggle the photo isolation last
+    /// classified worn meshes with: a change refreshes every object.
+    photo_bom_state: (u64, bool),
     /// What the lists look for in each object slot (list_index.rs).
     list_index: list_index::ListIndex,
     /// Objects with light parameters (kept by `sync_object`, which sees every
@@ -2169,6 +2172,91 @@ fn shift_display_pose(local: Mat4, out: &mut [[[f32; 4]; 4]]) {
     }
 }
 
+fn display_material_for(pbr_enabled: bool, m: &mut aurora_assets::PbrMaterial) {
+    if !pbr_enabled {
+        m.normal_texture = None;
+        m.metallic_roughness_texture = None;
+        m.emissive_texture = None;
+        m.metallic_factor = 0.0;
+        m.roughness_factor = 1.0;
+        m.emissive_factor = [0.0; 3];
+    }
+}
+
+/// The bake slots one object shows, from its texture entry and the resolved
+/// PBR maps (including face overrides and local appearances).
+fn bom_object_mask_with(world: &World, idx: usize, materials: &meshes::MaterialStreamer, pbr_enabled: bool) -> u64 {
+    let Some(o) = world.objects.get(idx) else {
+        return 0;
+    };
+    let Some(te) = &o.te else {
+        return 0;
+    };
+    let mut mask = 0u64;
+    let mark = |bits: &mut u64, texture: Uuid| {
+        if let Some((slot, _)) = avatar::bake_slot_for(&texture) {
+            *bits |= 1u64 << slot.min(63);
+        }
+    };
+    let material = |bits: &mut u64, fi: usize, mid: Uuid| {
+        let appearance = o.local_appearance(fi);
+        let ov = world
+            .gltf_overrides
+            .get(&o.key)
+            .and_then(|s| s.iter().rev().find(|(face, _)| *face as usize == fi))
+            .map(|(_, ov)| ov)
+            .filter(|_| o.takes_simulator_override(fi));
+        let status = materials.status(&mid);
+        let mut m = meshes::render_material(&status, ov);
+        if let Some(appearance) = appearance {
+            appearance.apply_pbr(&mut m);
+        }
+        display_material_for(pbr_enabled, &mut m);
+        for id in [
+            m.base_color_texture,
+            m.normal_texture,
+            m.metallic_roughness_texture,
+            m.emissive_texture,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            mark(bits, id);
+        }
+    };
+    // (a local mesh preview draws its own materials: the slow path reads what
+    // is drawn)
+    if o.render.local_appearance.is_empty() && o.render.local_volume.is_none() && te.faces.len() <= u64::BITS as usize {
+        // The decoded entry usually repeats its default over many slots.
+        let mut previous = Uuid::nil();
+        for face in &te.faces {
+            if face.texture != previous {
+                previous = face.texture;
+                mark(&mut mask, previous);
+            }
+        }
+        // visual_material takes the first match, even if it is nil.
+        let mut seen = o.render.blinn_phong_faces;
+        for &(face, mid) in &o.extra.render_materials {
+            if face as usize >= te.faces.len() || seen & (1u64 << face) != 0 {
+                continue;
+            }
+            seen |= 1u64 << face;
+            if !mid.is_nil() {
+                material(&mut mask, face as usize, mid);
+            }
+        }
+    } else {
+        for fi in 0..te.faces.len() {
+            mark(&mut mask, o.visual_texture_face(fi).texture);
+            if let Some(mid) = o.visual_material(fi) {
+                material(&mut mask, fi, mid);
+            }
+        }
+    }
+    mask
+}
+
 impl Scene {
     /// At exit, as `ObjectStore::leak_at_exit`: lets go of what a long
     /// session gathers without freeing it block by block on the main thread
@@ -2214,14 +2302,7 @@ impl Scene {
     /// all its coverage data. Aurora also draws it with diffuse lighting.
     /// Only the resolved copy is simplified, after overrides and previews.
     fn display_material(&self, m: &mut aurora_assets::PbrMaterial) {
-        if !self.pbr_enabled {
-            m.normal_texture = None;
-            m.metallic_roughness_texture = None;
-            m.emissive_texture = None;
-            m.metallic_factor = 0.0;
-            m.roughness_factor = 1.0;
-            m.emissive_factor = [0.0; 3];
-        }
+        display_material_for(self.pbr_enabled, m);
     }
 
     /// LLViewHighlightTransparent / LLPipeline::rebuildDrawInfo: invisible
@@ -2521,6 +2602,7 @@ impl Scene {
             fresh_usage: Default::default(),
             bom_stale: Default::default(),
             bom_ready: Default::default(),
+            photo_bom_state: (u64::MAX, true),
             list_index: Default::default(),
             light_objects: Default::default(),
             light_textures: HashMap::new(),
@@ -4019,6 +4101,9 @@ impl Scene {
         use crate::snapshot::isolate;
         let iso = &world.photo_isolation;
         let types = self.hidden_types;
+        let materials = &self.materials;
+        let pbr_enabled = self.pbr_enabled;
+        let material_state = (materials.generation, pbr_enabled);
         // (hidden, unseen); a HUD is no rendering type: it stays
         let preview = world.has_preview_copy();
         let left_out = |idx: usize, hud: bool| {
@@ -4027,7 +4112,8 @@ impl Scene {
             if (!hud && types.hides_object(world, idx)) || (preview && world.on_ao_preview(idx)) {
                 return (true, false);
             }
-            match isolate::object_view(world, idx) {
+            let bom = |i: usize| bom_object_mask_with(world, i, materials, pbr_enabled) != 0;
+            match isolate::object_view_with(world, idx, bom) {
                 isolate::View::Drawn => (false, false),
                 isolate::View::Unseen => (false, true),
                 isolate::View::Gone => (true, false),
@@ -4042,11 +4128,13 @@ impl Scene {
             || self.hidden_types_applied != types
             || self.studio_visible != world.avatar_studio
             || self.studio_roots != studio_roots
+            || self.photo_bom_state != material_state
         {
             self.photo_isolation_version = iso.version;
             self.hidden_types_applied = types;
             self.studio_visible = world.avatar_studio;
             self.studio_roots = studio_roots;
+            self.photo_bom_state = material_state;
             for (idx, g) in self.gpu.iter_mut().enumerate() {
                 let out = left_out(idx, g.hud);
                 if (g.hidden, g.unseen) != out {
@@ -5482,6 +5570,131 @@ impl Scene {
         self.palette_slots.get(owner).map(|s| *s * anim::PALETTE_JOINTS as u32)
     }
 
+    /// Posed world bounds of a rigged object's own geometry. `ObjGpu::wide`
+    /// is the wearer's whole-skeleton extent (the culling sphere), which is
+    /// useless for framing one garment: it makes the camera orbit the
+    /// avatar's root while the item hangs at its shoulder. This uses the
+    /// same joint boxes and palette matrices as the draw path
+    /// (`SyncContext::placement`), so the centre follows the pose.
+    pub fn posed_object_bounds(&self, world: &World, idx: usize) -> Option<(Vec3, f32)> {
+        let key = self.gpu.get(idx)?.geom?;
+        let geom = self.geom_ready(&key)?;
+        if geom.joint_bounds.is_empty() {
+            return None;
+        }
+        let (owner, owner_idx) = Self::skeleton_owner(world, idx)?;
+        let binds = match key {
+            GeomKey::Mesh { id, .. } => self.skin_binds.base_of(&id)?,
+            _ => return None,
+        };
+        let slot = *self.palette_slots.get(&owner)?;
+        let (pos, rot, _) = Self::object_transform(world, owner_idx, std::time::Instant::now(), 0)?;
+        let model = anchors::skeleton_model(world, &self.meshes, owner_idx, pos, rot, 1.0);
+        animesh::posed_bounds(&geom.joint_bounds, |j| {
+            let b = self.skin_binds.list().get(binds as usize + j as usize)?;
+            let p = self.palettes.get(slot as usize * anim::PALETTE_JOINTS + b.joint[0] as usize)?;
+            Some(model * Mat4::from_cols_array_2d(p) * Mat4::from_cols_array_2d(&b.inverse_bind))
+        })
+    }
+
+    /// Volume of a skinned joint's bind-space vertex box: the joint carrying
+    /// most of a rigged mesh is the one with the largest such box.
+    fn joint_extent(j: &animesh::JointBounds) -> f32 {
+        let s = j.max - j.min;
+        (s.x * s.y * s.z).abs()
+    }
+
+    /// Bones named for the torso or head, whose local +Y follows the body.
+    /// A limb bone's +Y runs along the limb, so a garment weighted mostly to
+    /// a leg or an arm still faces the way the avatar faces and must not
+    /// decide which joint describes its front.
+    fn joint_faces_forward(name: &str) -> bool {
+        let n = name.to_ascii_uppercase();
+        const LIMB: &[&str] = &[
+            "LEG", "ARM", "FOOT", "HAND", "KNEE", "WRIST", "ELBOW", "SHOULDER", "CLAVICLE", "HIP", "TOE",
+        ];
+        if LIMB.iter().any(|part| n.contains(part)) {
+            return false;
+        }
+        const BODY: &[&str] = &[
+            "PELVIS", "TORSO", "CHEST", "SPINE", "BELLY", "BACK", "HEAD", "NECK", "SKULL", "BUTT", "WAIST",
+        ];
+        BODY.iter().any(|part| n.contains(part))
+    }
+
+    /// Bind-space extent and posed world axis of the mesh's most useful
+    /// skinned joint: the largest vertex box whose bone belongs to the torso
+    /// or head. A rigged item can hang from a generic point while its geometry
+    /// is weighted to a foot, a leg or a hand; those limb bones point along
+    /// the limb, so the caller ignores them and uses the wearer's bind front
+    /// for garments like shorts. Reads the same joint boxes and palette
+    /// matrices as `posed_object_bounds`.
+    pub fn posed_joint_front(&self, world: &World, idx: usize) -> Option<(f32, Vec3)> {
+        let key = self.gpu.get(idx)?.geom?;
+        let geom = self.geom_ready(&key)?;
+        let meta = match key {
+            GeomKey::Mesh { id, .. } => self.meshes.meta(&id),
+            _ => None,
+        };
+        let names = meta
+            .as_ref()
+            .and_then(|meta| meta.skin.as_ref())
+            .map(|skin| skin.joint_names.as_slice());
+        let dominant = geom
+            .joint_bounds
+            .iter()
+            .filter(|j| {
+                names
+                    .and_then(|names| names.get(j.joint as usize))
+                    .is_some_and(|name| Self::joint_faces_forward(name))
+            })
+            .max_by(|a, b| Self::joint_extent(a).total_cmp(&Self::joint_extent(b)))?;
+        let (_, q, _) = self.joint_matrix(world, idx, dominant.joint)?.to_scale_rotation_translation();
+        let front = q * Vec3::Y;
+        (front.is_finite() && front.length_squared() > 1e-6).then_some((Self::joint_extent(dominant), front))
+    }
+
+    /// The matrix that places a mesh's bind-space point in the world through
+    /// one of its skinned joints, as the draw path does.
+    fn joint_matrix(&self, world: &World, idx: usize, joint: u8) -> Option<Mat4> {
+        let key = self.gpu.get(idx)?.geom?;
+        let binds = match key {
+            GeomKey::Mesh { id, .. } => self.skin_binds.base_of(&id)?,
+            _ => return None,
+        };
+        let (owner, owner_idx) = Self::skeleton_owner(world, idx)?;
+        let slot = *self.palette_slots.get(&owner)?;
+        let (pos, rot, _) = Self::object_transform(world, owner_idx, Instant::now(), 0)?;
+        let model = anchors::skeleton_model(world, &self.meshes, owner_idx, pos, rot, 1.0);
+        let bind = self.skin_binds.list().get(binds as usize + joint as usize)?;
+        let p = self.palettes.get(slot as usize * anim::PALETTE_JOINTS + bind.joint[0] as usize)?;
+        Some(model * Mat4::from_cols_array_2d(p) * Mat4::from_cols_array_2d(&bind.inverse_bind))
+    }
+
+    /// World centre of a rigged mesh's own geometry. The union of skinned
+    /// joint boxes used for culling is skewed by wide, heavily overlapping
+    /// boxes, which leaves a garment off centre in its picture; the mesh's
+    /// bind-space centre posed by its largest joint follows the visible mesh.
+    pub fn posed_subject_center(&self, world: &World, idx: usize) -> Option<Vec3> {
+        let geom = self.geom_ready(&self.gpu.get(idx)?.geom?)?;
+        let joint = geom
+            .joint_bounds
+            .iter()
+            .max_by(|a, b| Self::joint_extent(a).total_cmp(&Self::joint_extent(b)))?
+            .joint;
+        let center = self.joint_matrix(world, idx, joint)?.transform_point3((geom.min + geom.max) * 0.5);
+        center.is_finite().then_some(center)
+    }
+
+    /// Half the diagonal of a mesh's bind-space box. The union of skinned
+    /// joint boxes is much larger than the garment for densely weighted
+    /// meshes, so the photo's framing uses this as an upper bound on size.
+    pub fn bind_radius(&self, idx: usize) -> Option<f32> {
+        let key = self.gpu.get(idx)?.geom?;
+        let geom = self.geom_ready(&key)?;
+        Some((geom.max - geom.min).length() * 0.5)
+    }
+
     /// Palette base (first matrix index) for a skeleton owner.
     fn palette_base(&mut self, owner: Uuid) -> u32 {
         if let Some(s) = self.palette_slots.get(&owner) {
@@ -6132,74 +6345,7 @@ impl Scene {
         };
         let mut mask = 0u64;
         let mut scan = |i: usize| {
-            if let Some(o) = world.objects.get(i)
-                && let Some(te) = &o.te
-            {
-                let mark = |bits: &mut u64, texture: Uuid| {
-                    if let Some((slot, _)) = avatar::bake_slot_for(&texture) {
-                        *bits |= 1u64 << slot.min(63);
-                    }
-                };
-                let material = |bits: &mut u64, fi: usize, mid: Uuid| {
-                    let appearance = o.local_appearance(fi);
-                    let ov = world
-                        .gltf_overrides
-                        .get(&o.key)
-                        .and_then(|s| s.iter().rev().find(|(face, _)| *face as usize == fi))
-                        .map(|(_, ov)| ov)
-                        .filter(|_| o.takes_simulator_override(fi));
-                    let status = self
-                        .materials
-                        .peek(&mid)
-                        .map_or(meshes::MaterialStatus::Pending, meshes::MaterialStatus::Loaded);
-                    let mut m = meshes::render_material(&status, ov);
-                    if let Some(appearance) = appearance {
-                        appearance.apply_pbr(&mut m);
-                    }
-                    self.display_material(&mut m);
-                    for id in [
-                        m.base_color_texture,
-                        m.normal_texture,
-                        m.metallic_roughness_texture,
-                        m.emissive_texture,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        mark(bits, id);
-                    }
-                };
-                // (a local mesh preview draws its own materials: the slow
-                // path reads what is drawn)
-                if o.render.local_appearance.is_empty() && o.render.local_volume.is_none() && te.faces.len() <= u64::BITS as usize {
-                    // The decoded entry usually repeats its default over many slots.
-                    let mut previous = Uuid::nil();
-                    for face in &te.faces {
-                        if face.texture != previous {
-                            previous = face.texture;
-                            mark(&mut mask, previous);
-                        }
-                    }
-                    // visual_material takes the first match, even if it is nil.
-                    let mut seen = o.render.blinn_phong_faces;
-                    for &(face, mid) in &o.extra.render_materials {
-                        if face as usize >= te.faces.len() || seen & (1u64 << face) != 0 {
-                            continue;
-                        }
-                        seen |= 1u64 << face;
-                        if !mid.is_nil() {
-                            material(&mut mask, face as usize, mid);
-                        }
-                    }
-                } else {
-                    for fi in 0..te.faces.len() {
-                        mark(&mut mask, o.visual_texture_face(fi).texture);
-                        if let Some(mid) = o.visual_material(fi) {
-                            material(&mut mask, fi, mid);
-                        }
-                    }
-                }
-            }
+            mask |= bom_object_mask_with(world, i, &self.materials, self.pbr_enabled);
         };
         for &att in world.objects.children_of(&av.key) {
             if Self::skeleton_owner(world, att).is_some_and(|(_, i)| i != avatar_idx) {
@@ -9915,6 +10061,25 @@ mod tests {
             scene.bom_mask(&world, avatar),
             legacy_mask,
             "the preview's material, not the simulator's"
+        );
+        // A missing material keeps its simulator override, so a bake used
+        // only there still marks the mesh as BOM.
+        let missing = Uuid::from_u128(1795);
+        scene.materials.resolve(&missing);
+        scene.materials.on_material(missing, None);
+        let missing_override = aurora_assets::material::PbrOverride {
+            textures: [maps[0].2, Uuid::nil(), Uuid::nil(), Uuid::nil()],
+            ..Default::default()
+        };
+        let object = world.objects.get_mut(att).unwrap();
+        object.render.local_volume = None;
+        object.render.local_mesh_materials = None;
+        object.extra.render_materials = vec![(0, missing)];
+        world.gltf_overrides.insert(key, vec![(0u8, missing_override)].into());
+        assert_eq!(
+            scene.bom_mask(&world, avatar),
+            legacy_mask | (1u64 << maps[0].0),
+            "a missing material's override textures still mark a BOM mesh"
         );
     }
 
