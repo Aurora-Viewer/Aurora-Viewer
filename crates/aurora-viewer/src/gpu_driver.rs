@@ -21,6 +21,8 @@
 //! NvidiaDriverPage / AMDDriverPage / IntelDriverPage links): a modal at
 //! start, "Yes / No / don't ask again", but its test compares the OpenGL
 //! version with an expected one that is always zero, so it never shows.
+//! It also names the cards Windows has turned on for a start where Vulkan
+//! lists none (`present`, app/graphics_start.rs).
 //! Here the minimums are written below, and the warning is a card of the
 //! login screen rather than a modal.
 
@@ -66,6 +68,15 @@ impl Vendor {
             Vendor::Nvidia => "NVIDIA",
             Vendor::Amd => "AMD",
             Vendor::Intel => "Intel",
+        }
+    }
+
+    /// The vendor's website, as a message names it.
+    pub fn site(self) -> &'static str {
+        match self {
+            Vendor::Nvidia => "nvidia.com",
+            Vendor::Amd => "amd.com",
+            Vendor::Intel => "intel.com",
         }
     }
 
@@ -274,6 +285,78 @@ pub fn installed(_gpu: &str) -> Option<Installed> {
     None
 }
 
+/// A graphics card Windows has turned on, whether or not Vulkan lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Present {
+    pub vendor: Vendor,
+    /// The name of its display driver: the card's, or "Microsoft Basic
+    /// Display Adapter" when no driver of its maker is installed.
+    pub name: String,
+}
+
+impl Present {
+    /// The card of a display device's name and hardware id
+    /// (`PCI\VEN_10DE&DEV_2705&…`). None for what is no card of these
+    /// makers: a virtual monitor (`ROOT\DISPLAY\0000`), a remote session.
+    fn of(name: &str, id: &str) -> Option<Self> {
+        let id = id.to_ascii_uppercase();
+        let vendor = id.strip_prefix(r"PCI\VEN_")?.get(..4)?;
+        let vendor = Vendor::from_id(u32::from_str_radix(vendor, 16).ok()?)?;
+        let name = name.trim();
+        (!name.is_empty()).then(|| Self { vendor, name: name.into() })
+    }
+
+    /// The card as a message names it: its maker too where the name is
+    /// Microsoft's.
+    pub fn label(&self) -> String {
+        if self.name.to_ascii_uppercase().contains(&self.vendor.name().to_ascii_uppercase()) {
+            self.name.clone()
+        } else {
+            format!("{} ({})", self.vendor.name(), self.name)
+        }
+    }
+}
+
+/// The cards among these display devices (name, hardware id), once each:
+/// Windows lists a card once per output.
+fn cards_among(devices: impl IntoIterator<Item = (String, String)>) -> Vec<Present> {
+    let mut cards = Vec::new();
+    for (name, id) in devices {
+        if let Some(card) = Present::of(&name, &id)
+            && !cards.contains(&card)
+        {
+            cards.push(card);
+        }
+    }
+    cards
+}
+
+/// The graphics cards Windows has turned on, without asking Vulkan.
+#[cfg(windows)]
+pub fn present() -> Vec<Present> {
+    use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+    let text = |chars: &[u16]| String::from_utf16_lossy(&chars[..chars.iter().position(|&c| c == 0).unwrap_or(chars.len())]);
+    // (a few cards with their outputs; the bound is for a driver that would
+    // never say there are no more)
+    let devices = (0..64).map_while(|i| {
+        let mut device = DISPLAY_DEVICEW {
+            cb: size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `device` is a live structure of the size its `cb` gives; a
+        // null name asks for the display adapters.
+        let found = unsafe { EnumDisplayDevicesW(std::ptr::null(), i, &mut device, 0) };
+        (found != 0).then(|| (text(&device.DeviceString), text(&device.DeviceID)))
+    });
+    cards_among(devices)
+}
+
+/// Not asked elsewhere: the message this names the cards in is Windows'.
+#[cfg(not(windows))]
+pub fn present() -> Vec<Present> {
+    Vec::new()
+}
+
 /// `AURORA_DEMO_GPU_DRIVER=old|old-linux|aged`: a GeForce GTX 1060 on an
 /// NVIDIA driver of 2023 (`old`, under the minimum), the same card on a
 /// Linux driver of 2024 (`old-linux`, under the Linux minimum), or an AMD
@@ -332,6 +415,39 @@ mod tests {
             }),
             today: (2026, 10, 25),
         }
+    }
+
+    /// The devices of #4190: a card with four outputs beside a virtual
+    /// monitor's.
+    #[test]
+    fn the_cards_windows_shows_are_named_once_without_the_virtual_ones() {
+        let rtx = ("NVIDIA GeForce RTX 4070 Ti SUPER", r"PCI\VEN_10DE&DEV_2705&SUBSYS_00000000&REV_A1");
+        let devices = [
+            rtx,
+            rtx,
+            ("Meta Virtual Monitor", r"ROOT\DISPLAY\0000"),
+            rtx,
+            ("AMD Radeon(TM) Graphics", r"pci\ven_1002&dev_164e&subsys_00000000&rev_c1"),
+            ("Microsoft Basic Display Adapter", r"PCI\VEN_8086&DEV_9A49"),
+            ("Some server's card", r"PCI\VEN_1A03&DEV_2000"),
+            ("", r"PCI\VEN_10DE&DEV_2705"),
+            ("A cut id", r"PCI\VEN_1"),
+            ("No id", ""),
+        ];
+        let cards = cards_among(devices.map(|(name, id)| (name.to_owned(), id.to_owned())));
+        let labels: Vec<String> = cards.iter().map(Present::label).collect();
+        assert_eq!(
+            labels,
+            [
+                "NVIDIA GeForce RTX 4070 Ti SUPER",
+                "AMD Radeon(TM) Graphics",
+                "Intel (Microsoft Basic Display Adapter)"
+            ]
+        );
+        assert_eq!(
+            cards.iter().map(|c| c.vendor).collect::<Vec<_>>(),
+            [Vendor::Nvidia, Vendor::Amd, Vendor::Intel]
+        );
     }
 
     #[test]

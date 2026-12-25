@@ -534,8 +534,8 @@ are planned or in progress: they are not in the viewer yet.
 - **Windows that get out of the way**: double-click a window's title to
   collapse it into a movable bar, then restore it with its size and content.
   Hold Alt while dragging to attach windows together; Alt+Shift+U hides or
-  restores the interface, Alt+Shift+H the HUDs, and the bars hide
-  automatically in mouselook.
+  restores the interface, Alt+Shift+H or Alt+Shift+C the HUDs, and the bars
+  hide automatically in mouselook.
 - **Ready for your keyboard**: movement keys adapt to the keyboard layout on
   first launch (WASD or ZQSD), and letter shortcuts use the key that carries
   their letter (M is M on AZERTY too). The Legacy Viewer's menu shortcuts
@@ -904,7 +904,9 @@ Open **Appearance**, click the gear menu and choose **Export my appearance XMLâ€
 Choose where to save `appearance.xml`. The option becomes available when your
 own appearance has loaded. The file uses the Legacy Viewerâ€™s appearance XML
 format, including the shape parameters its wearable editor can import. It
-contains no texture or mesh files and does not change what you are wearing.
+holds the settings of everything you wear, items you may not modify included,
+as in the Second Life viewer. It contains no texture or mesh files and does
+not change what you are wearing.
 
 ### Hover height
 
@@ -1337,8 +1339,11 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `--uninstall` | Removes what Aurora registered on this computer, prints it and the folders left, then exits, with no window |
 | `--safe` | Starts on the safe graphics (the Potato level); your graphics settings are kept aside and the login screen offers them back |
 
-- `--title`: the build profile ends the title (Dev, Release, Debug); the log
-  file is `aurora-<text>.log` (`aurora-demo-<text>.log` in demo mode).
+- `--title`: adds a custom title and names the log file
+  `aurora-<text>.log` (`aurora-demo-<text>.log` in demo mode).
+  After login, the main window shows the build profile next to the version,
+  then the custom title and the authenticated account. Returning to the login
+  screen removes the account name.
 - `--fps-limit`: applies an extra limit to this process, including captures
   and online sessions; a lower user preference remains effective.
 - `--safe`: for graphics that leave the window black or close the viewer at
