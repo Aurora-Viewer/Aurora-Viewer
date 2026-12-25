@@ -20973,7 +20973,9 @@ background walk writes, for example in the demo
   batches and the age of the oldest read, then the HTTP attempts by kind
   (`item`, `folder-direct`, `folder-walk`, `subtree`; `folder` adds up
   the two folder kinds), counted since the
-  probes came on. `queued=0` with one `active` read is a wait for the
+  probes came on. The HTTP counters cover AIS reads only: they stay at 0
+  in the offline demo, which sends no request, and on a grid without AIS
+  such as OpenSim. `queued=0` with one `active` read is a wait for the
   server, not a slow walk.
 - `inventory snapshot apply:` for a reply that took 8 ms or more to apply.
 

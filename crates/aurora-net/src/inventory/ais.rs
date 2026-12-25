@@ -163,8 +163,9 @@ pub const TREE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180
 /// A subtree read's whole time, its retries and their waits included:
 /// under the walk's own deadline (background.rs TREE_DEADLINE, 240 s).
 pub const TREE_TOTAL: std::time::Duration = std::time::Duration::from_secs(210);
-/// Keep shallow reads under the walk's 1,200 second deadline.
-const WALK_FOLDER_TOTAL: std::time::Duration = std::time::Duration::from_secs(1100);
+/// A shallow walk read's whole time: over its own worst case, under the
+/// walk's deadline (background.rs READ_DEADLINE, 1,200 s).
+pub const WALK_FOLDER_TOTAL: std::time::Duration = std::time::Duration::from_secs(1100);
 
 /// Why an inventory read failed, enough for the background walk to decide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -760,6 +761,17 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    /// Every try timed out on its headers and its body, with the longest
+    /// waits between them: the bound never cuts off a try `get_with` allows.
+    #[test]
+    fn a_shallow_walk_reads_bound_leaves_room_for_every_try() {
+        let tries = REQUEST_TIMEOUT * 2 * (RETRY_ATTEMPTS + 1);
+        let waits: std::time::Duration = (1..=RETRY_ATTEMPTS)
+            .map(|attempt| retry_backoff(attempt, Some(std::time::Duration::MAX)))
+            .sum();
+        assert!(tries + waits < WALK_FOLDER_TOTAL, "{tries:?} + {waits:?}");
     }
 
     #[tokio::test]

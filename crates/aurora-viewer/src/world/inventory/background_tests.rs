@@ -265,6 +265,45 @@ fn skeleton(tree: &[(u128, u128, i32)]) -> Inventory {
     inv
 }
 
+/// The network side gives up first: a slot is never freed while its
+/// request still runs.
+#[test]
+fn a_read_ends_before_the_walk_frees_its_slot() {
+    use aurora_net::inventory::ais::{TREE_TOTAL, WALK_FOLDER_TOTAL};
+    for (total, deadline) in [(TREE_TOTAL, TREE_DEADLINE), (WALK_FOLDER_TOTAL, READ_DEADLINE)] {
+        assert!(total < deadline, "{total:?} against {deadline:?}");
+    }
+}
+
+#[test]
+fn the_walk_starts_once_when_cache_and_capabilities_are_ready() {
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.agent_id = AGENT;
+    world.inventory = skeleton(&[]);
+    world.main_region = Some(1);
+    world.ensure_region(1, (256, 256));
+    let (cache_read, reader) = crossbeam_channel::bounded(1);
+    world.inventory_cache = Some((reader, Instant::now()));
+
+    assert!(world.start_inventory_background().is_empty(), "neither is ready");
+    world.ensure_region(1, (256, 256)).caps = std::sync::Arc::new([("InventoryAPIv3".to_owned(), "x".to_owned())].into_iter().collect());
+    assert!(world.start_inventory_background().is_empty(), "the cache is still being read");
+    assert!(!world.inventory_background.started());
+
+    cache_read.send(None).expect("cache read");
+    world.poll_inventory_cache();
+    let first = world.start_inventory_background();
+    let root_reads = first
+        .iter()
+        .filter(|c| matches!(c, NetCommand::FetchInventoryTree { parent, .. } if *parent == id(1)))
+        .count();
+    assert_eq!(root_reads, 1);
+    assert!(
+        world.start_inventory_background().is_empty(),
+        "the half-second poll carries the walk on"
+    );
+}
+
 struct Read {
     parent: Uuid,
     children: Vec<Uuid>,
