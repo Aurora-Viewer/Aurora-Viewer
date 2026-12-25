@@ -2910,10 +2910,10 @@ app-graphics-start-lacks =
     Aurora Viewer menemukan { $gpu }, tetapi tidak dapat memakainya: { $why }
 
     Yang dapat dicoba:
-    • pasang driver terbaru untuk kartu ini dari situs web pembuatnya (intel.com, amd.com, atau nvidia.com): driver dari pembuat komputer atau dari Windows Update bisa lebih lama, atau tidak memiliki yang dibutuhkan Aurora Viewer;
+    • pasang driver terbaru untuk kartu ini dari situs web pembuatnya (intel.com, amd.com, atau nvidia.com): driver dari pembuat komputer atau dari Windows Update bisa lebih usang, atau tidak memiliki yang dibutuhkan Aurora Viewer;
     • mulai ulang PC.
 
-    Jika driver terbaru masih belum memilikinya, kartu ini terlalu lama untuk Aurora Viewer.
+    Jika driver terbaru masih belum memilikinya, kartu ini terlalu tua untuk Aurora Viewer.
 app-graphics-start-lacks-other =
     Aurora Viewer menemukan { $gpu }, tetapi tidak dapat memakainya: { $why }
 
@@ -2921,7 +2921,7 @@ app-graphics-start-lacks-other =
     • perbarui driver grafis: di Linux, Mesa terbaru untuk kartu Intel dan AMD, atau driver resmi NVIDIA untuk kartu NVIDIA;
     • mulai ulang komputer.
 
-    Jika driver terbaru masih belum memilikinya, kartu ini terlalu lama untuk Aurora Viewer.
+    Jika driver terbaru masih belum memilikinya, kartu ini terlalu tua untuk Aurora Viewer.
 app-graphics-start-lacks-dozen =
     Aurora Viewer tidak dapat memakai { $gpu }: { $why }
 
@@ -4971,7 +4971,7 @@ ui-options-surface-color-help = Warna bar, bidang, dan tombol mengikutinya.
 ui-options-text-color = Teks
 ui-options-text-color-help = Teks sekunder mengikuti dari teks utama. Teks ini akan lebih terang atau gelap jika diperlukan untuk tetap dapat dibaca di latar belakang.
 ui-options-teal-color = Warna sorotan
-ui-options-teal-color-help = Warna teal tema: tag item yang dipakai atau aktif, judul grup pada tag nama, ikon notifikasi, tag pada menu, dan ujung bilah kemajuan. Tautan dalam obrolan memiliki warna sendiri, di tab Warna.
+ui-options-teal-color-help = Warna teal tema: tag item yang dikenakan atau aktif, judul grup pada tag nama, ikon notifikasi, tag pada menu, dan ujung bilah kemajuan. Tautan dalam obrolan memiliki warna sendiri, di tab Warna.
 ui-options-all-interface-colors = Setiap warna antarmuka
 ui-options-reset-all = Reset semua
 ui-options-interface-colors-text-adjusted = Teksnya disesuaikan untuk tetap dapat dibaca pada latar belakang ini (kontras 4.5:1 setidaknya).
@@ -8513,7 +8513,7 @@ login-safe-graphics-active = Aurora berjalan pada tingkat Kentang sejak kartu gr
 login-safe-graphics-asked = Aurora dimulai dengan grafis aman (tingkat Kentang), sesuai permintaan --safe. Pengaturan Anda disimpan terpisah: kembalikan di sini setelah penyebabnya diperbaiki (driver diperbarui, overlay dimatikan).
 login-safe-graphics-older = Aurora berjalan dengan grafis aman (tingkat Kentang), tetapi pengaturan Anda saat ini tidak dapat disimpan terpisah. Pulihkan grafis saya mengembalikan pengaturan lama yang disimpan sebelumnya.
 login-safe-graphics-unread = Pengaturan yang disimpan terpisah tidak dapat dibaca, sehingga tidak ada yang diubah. Coba Pulihkan grafis saya lagi sebentar lagi (program lain mungkin menahan berkasnya), atau pilih Tetap pakai grafis aman untuk membuangnya.
-login-safe-graphics-not-kept = Aurora berjalan dengan grafis aman (tingkat Kentang), tetapi pengaturan Anda tidak dapat disimpan terpisah, sehingga tidak ada yang dapat dikembalikan. Setelah penyebabnya diperbaiki (driver diperbarui, overlay dimatikan), pilih lagi tingkat Anda di Pengaturan › Grafik.
+login-safe-graphics-not-kept = Aurora berjalan dengan grafis aman (tingkat Kentang), tetapi pengaturan Anda tidak dapat disimpan terpisah, sehingga tidak ada yang dapat dikembalikan. Setelah penyebabnya diperbaiki (driver diperbarui, overlay dimatikan), pilih lagi tingkat Anda di Preferensi › Grafis.
 login-safe-graphics-restore = Pulihkan grafik saya
 login-safe-graphics-stay = Tetap gunakan grafik aman
 login-photo-quality-off-title = Kualitas foto dimatikan
@@ -12291,7 +12291,7 @@ web-browser-secure = Sambungan aman (https)
 web-browser-not-secure = Sambungan tidak aman
 web-browser-loading = Memuat…
 web-view-copy-link-address = Salin alamat tautan
-web-view-open-link-external = Buka tautan di browser eksternal
+web-view-open-link-external = Buka tautan di peramban eksternal
 marketplace-unavailable = Marketplace tampil di sini setelah tersambung ke Second Life.
 ui-bars-avatar-welcome-pack = Avatar Welcome Pack…
 avatar-welcome-unavailable = Grid ini tidak memiliki paket sambutan avatar.
@@ -16095,7 +16095,7 @@ livemesh-connected-maya = Maya { $version } tersambung
 livemesh-summary-changed = Revisi { $revision } · berubah { $ago } yang lalu
 livemesh-summary-nothing = Belum ada yang dikirim
 livemesh-summary-waiting = Sambungkan dari panel Aurora di Blender atau Maya
-livemesh-summary-off = Aktifkan untuk melihat mesh Anda pada Anda, secara langsung
+livemesh-summary-off = Aktifkan untuk melihat mesh Anda pada avatar Anda, secara langsung
 livemesh-figure-objects = Objek
 livemesh-figure-prims = Prim
 livemesh-figure-triangles = Segitiga
@@ -16117,7 +16117,7 @@ livemesh-show-static = Statis
 livemesh-no-match = Tidak ada objek yang cocok dengan pencarian.
 livemesh-no-match-filter = Tidak ada objek jenis ini: Tampilan hanya menampilkan objek ber-rig atau hanya objek statis.
 livemesh-empty-off = Pratinjau nonaktif
-livemesh-empty-off-text = Aktifkan di atas, lalu sambungkan dari Blender atau Maya. Mesh Anda tampil pada Anda, secara langsung.
+livemesh-empty-off-text = Aktifkan di atas, lalu sambungkan dari Blender atau Maya. Mesh Anda tampil pada avatar Anda, secara langsung.
 livemesh-empty-waiting = Belum ada apa pun dari plugin
 livemesh-empty-waiting-text = Di Blender, pilih mesh Anda, lalu buka Sidebar › Aurora › Connect to Aurora. Di Maya, buka LiveMesh dari rak Aurora.
 livemesh-open-setup = Buka Penyiapan
@@ -16130,7 +16130,7 @@ livemesh-row-prims = { $prims ->
        *[other] { $prims } prim
     } · { $triangles }
 livemesh-follows-avatar = Mengikuti avatar Anda
-livemesh-follows-avatar-text = Mesh ber-rig Anda kenakan secara lokal. Tekuk siku dan lutut Anda untuk memeriksa bobot.
+livemesh-follows-avatar-text = Mesh ber-rig dikenakan pada Anda, secara lokal. Tekuk siku dan lutut Anda untuk memeriksa bobot.
 livemesh-check-weights = Periksa bobot
 livemesh-import-note = Terbuka di pengimpor dengan tingkat detailnya, siap dihitung harganya.
 livemesh-import-tip = Blender atau Maya menyiapkan tingkat detailnya, lalu pengimpor terbuka dengannya
@@ -16148,7 +16148,7 @@ livemesh-step-install = Pasang plugin
 livemesh-step-install-text = Aurora mencari Blender dan memasangnya untuk Anda
 livemesh-step-connect = Sambungkan dari Blender
 livemesh-step-connect-text = Pilih mesh Anda, lalu Sidebar › Aurora › Connect to Aurora
-livemesh-step-see = Lihat pada Anda, secara langsung
+livemesh-step-see = Lihat pada avatar Anda, secara langsung
 livemesh-step-see-text = Setiap suntingan di Blender tampil di sini dalam sekejap. Hanya Anda yang melihatnya.
 livemesh-blender = Blender
 livemesh-maya = Maya
@@ -17520,7 +17520,7 @@ ui-options-build-uploads = Unggahan
 ui-options-build-import-bar = Unggah dengan bilah impor mengambang
 ui-options-build-import-bar-hint = Jendela impor lalu tidak memiliki tombol Tambah berkas dan Folder: berkas berasal dari bilah impor mengambang (ditampilkan dengan pintasannya atau tombol bilah alatnya), atau dijatuhkan ke jendela.
 ui-options-build-editing = Menyunting
-ui-options-about-build-page = Bagaimana objek baru dimulai, cara alat bangun memilih dan menyunting, serta penyunting skrip.
+ui-options-about-build-page = Keadaan awal objek baru, cara alat bangun memilih dan menyunting, serta penyunting skrip.
 ui-options-build-tab-editing = Pemilihan dan penyuntingan
 ui-options-build-create-tool = Alat Buat
 ui-options-build-keep-creating-hint = Alat Buat tetap terpilih setelah setiap objek baru.
@@ -18234,9 +18234,9 @@ import-try-selection = Pada pilihan saya
 import-try-remove-preview = Hapus Pratinjau
 import-try-refresh = Segarkan otomatis: ditampilkan lagi setiap kali berkas disimpan
 import-try-look-full = Material
-import-try-look-full-tip = Seluruh material berkas: normal, metalik dan kekasaran, kilau. Unggahan mesh hanya menyimpan warna dan tekstur: materialnya diunggah dan diterapkan tersendiri.
+import-try-look-full-tip = Seluruh material berkas: normal, metalik dan kekasaran, pendaran. Unggahan mesh hanya menyimpan warna dan tekstur: materialnya diunggah dan diterapkan tersendiri.
 import-try-look-upload = Unggahan
-import-try-look-upload-tip = Yang disimpan unggahan mesh: warna sisi-sisinya, dan teksturnya jika Termasuk tekstur.
+import-try-look-upload-tip = Yang disimpan unggahan mesh: warna sisi-sisinya, dan teksturnya dengan Sertakan tekstur.
 import-try-placing-short = Klik di dunia untuk menempatkannya
 import-try-live = Buat pratinjau item di dunia
 import-try-shown-count = { $count ->
@@ -18401,7 +18401,7 @@ import-loop-repeats = Mengulang { $start } dtk sampai { $end } dtk sampai dihent
 import-priority-value = Prioritas { $value }
 import-loop-point-frame = frame { $frame } · { $percent } %
 import-loop-point-percent = { $percent } %
-import-playback-drag-hint = Seret loop dan ramp pada pemutar pratinjau, tempat Anda menontonnya.
+import-playback-drag-hint = Seret loop dan transisi pada pemutar pratinjau, tempat Anda menontonnya.
 import-handle-at = { $name } { $at } dtk
 import-handle-at-frame = { $name } { $at } dtk · frame { $frame }
 import-checks = Sudah diperiksa untuk Anda
@@ -18435,7 +18435,7 @@ import-check-large = Lebih besar dari 1024 × 1024
 import-check-large-detail = Dikenai biaya yang lebih besar. Pada 1024, biayanya berkurang L$ { $saved } dan tetap tampak tajam dari jarak beberapa meter.
 import-check-large-fix = Unggah pada 1024
 import-check-large-done = Diunggah paling besar 1024
-import-check-blend = Membaur tanpa apa pun yang bisa terlihat tembus
+import-check-blend = Memakai pembauran padahal tidak ada yang tembus pandang
 import-check-blend-detail = Tidak ada bagian yang transparan. Pembauran tetap dapat menggambarnya dalam urutan yang salah terhadap benda transparan lain.
 import-check-blend-fix = Jadikan buram
 import-check-blend-done = Buram, tidak memiliki transparansi
@@ -18455,7 +18455,7 @@ import-check-loop = Ini tampaknya sebuah loop
 import-check-loop-detail = Pose terakhirnya sama dengan pose pertamanya.
 import-check-loop-fix = Jadikan loop
 import-check-loop-done = Mengulang sepanjang seluruh durasinya
-import-check-loop-done-detail = Ease in dan out tetap berlaku di awal dan akhir.
+import-check-loop-done-detail = Perlahan masuk dan keluar tetap berlaku di awal dan akhir.
 import-set-help = Sudah diatur untuk Anda. Ubah pada kartu di bawah.
 import-set-from-blender = Dari Blender
 import-set-rigged = Bobot kulit aktif, model ber-rig
@@ -18617,9 +18617,9 @@ import-li-fix-done = Selesai. Tekan Hitung harga lagi untuk melihat angka Second
 import-li-about = sekitar { $delta }
 import-collision-note-worn = item yang dikenakan tidak pernah bertabrakan: hanya dipakai saat di-rez
 import-li-worn-note = saat di-rez; jika dikenakan, tidak dihitung
-import-li-figures = Dampak tanah adalah yang terberat dari ketiganya, dibulatkan pada parcel. Perolehan di samping perbaikan adalah perkiraan viewer; menekannya meminta angka Second Life sendiri.
+import-li-figures = Dampak tanah adalah yang terberat dari ketiganya, dibulatkan pada parcel. Penghematan di samping perbaikan adalah perkiraan viewer; menekannya meminta angka Second Life sendiri.
 import-rig-card = Rigging
-import-rig-card-note = bagaimana mengikuti avatar
+import-rig-card-note = cara mengikuti gerak avatar
 import-rig-pill = { $bones ->
     [one] satu tulang
    *[other] { $bones } tulang
