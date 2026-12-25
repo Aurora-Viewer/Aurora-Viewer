@@ -523,6 +523,7 @@ impl Window {
         ));
         self.pick_sel = Some(Uuid::nil());
         self.confirm_delete = false;
+        true
     }
 
     /// A new pick or an explicit relocation asks the simulator for the parcel
