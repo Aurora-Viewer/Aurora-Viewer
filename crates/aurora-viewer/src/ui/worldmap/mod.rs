@@ -1,12 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
-//   llui/llfloaterreg.h, newview/llfloaterworldmap.cpp,
-//   newview/llfloaterworldmap.h, newview/llworldmapview.cpp,
+//   [Firestorm] llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h, newview/llfloaterworldmap.h,
 //   newview/llworldmapview.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/rlvui.cpp
+//   [Firestorm] newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
 //   [Firestorm] newview/llcallingcard.cpp, newview/llfloaterworldmap.cpp,
@@ -31,8 +30,8 @@
 //! around the pointer, drag pan, click to track, double-click to teleport.
 //! Two layouts (Preferences › Aurora › World map): the map filling the
 //! window with its controls floating over it (`overlay.rs`, the default),
-//! or Firestorm's right panel with the legend, friends, landmarks, region search,
-//! the coordinates and the teleport / SLurl buttons.
+//! or Firestorm's right panel with the friends, landmarks and region search,
+//! the legend (last here), the coordinates and the teleport / SLurl buttons.
 //!
 //! Ported from Firestorm's llworldmapview.cpp / llfloaterworldmap.cpp
 //! (originally LGPL 2.1, Linden Research, Inc.).
