@@ -2284,7 +2284,7 @@ mod tests {
                 h.select(id(8100), false);
                 assert!(h.ctx.egui_wants_keyboard_input());
                 let selection = h.st.selection.clone();
-                assert!(release(&h.ctx, &mut h.st, moment));
+                assert!(release(&h.ctx, &mut h.st, moment, false));
                 for _ in 0..4 {
                     h.frame(Vec::new());
                     assert!(!h.ctx.egui_wants_keyboard_input(), "movement keys belong to the avatar");

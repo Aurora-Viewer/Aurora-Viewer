@@ -839,6 +839,10 @@ pub struct App {
     alt_cursor: cursor_hold::AltCursor,
     /// The pointer hidden while a text field takes typing (#3211).
     typing_pointer: typing_pointer::TypingPointer,
+    /// The sentence being typed, which a teleport leaves its keyboard.
+    teleport_typing: teleport_keyboard::Typing,
+    /// A teleport takes the keyboard after this frame's interface.
+    teleport_keyboard_due: Option<teleport_keyboard::Moment>,
     /// The cursor confined to the window by a title drag (window_drag_cursor.rs).
     window_drag_confined: bool,
     numeric_drag: ui::numeric_drag::NumericDrag,
@@ -2611,6 +2615,8 @@ impl App {
             cursor_hold: Default::default(),
             alt_cursor: Default::default(),
             typing_pointer: Default::default(),
+            teleport_typing: Default::default(),
+            teleport_keyboard_due: None,
             window_drag_confined: false,
             numeric_drag: Default::default(),
             text_menu: Default::default(),
@@ -16003,6 +16009,7 @@ impl App {
         {
             self.inventory_ui.clipboard_changed(egui_state.clipboard_text().as_deref());
         }
+        self.teleport_typing.events(&ctx, &raw.events, Instant::now());
         self.text_menu.prepare_clipboard(|| egui_state.clipboard_text());
         self.text_menu.before(&ctx, &mut raw.events, self.demo.then_some(self.frame_count));
         let mut inventory_drop = Vec::new();
@@ -16065,6 +16072,7 @@ impl App {
         if self.capture.is_none() {
             self.layout_autosave.after_pass(&ctx, Instant::now());
         }
+        self.release_teleport_keyboard();
         // what the windows outside copy or open leaves with the viewer's
         // own output: the same rules, and one clipboard
         full.platform_output.commands.splice(0..0, self.outside.take_commands());
@@ -18113,8 +18121,8 @@ impl App {
         // Wait until login's loading fade is over, so the demo exercises a
         // teleport from the visible world even on a very fast machine.
         if self.demo
-            && self.frame_count >= crate::demo::tp_frame()
             && !self.demo_tp_triggered
+            && self.frame_count >= crate::demo::tp_frame()
             && matches!(self.screen, Screen::World)
             && self.tp_overlay.is_none()
         {
@@ -30000,6 +30008,9 @@ impl ApplicationHandler for App {
                             crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
                         });
                         w.key_sent(code, pressed, ke.repeat, sent);
+                        if pressed && sent && edit.is_none() {
+                            self.teleport_typing.page_key(ke.text.as_deref(), Instant::now());
+                        }
                         if edit.is_some() || sent || pressed {
                             return;
                         }
@@ -30019,6 +30030,7 @@ impl ApplicationHandler for App {
                             .on_key(&self.world, letter, code, scancode, pressed, ke.repeat, ke.text.as_deref(), mods)
                             && pressed
                         {
+                            self.teleport_typing.page_key(ke.text.as_deref(), Instant::now());
                             return;
                         }
                     }

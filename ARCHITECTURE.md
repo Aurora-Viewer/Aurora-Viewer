@@ -1133,9 +1133,10 @@ chat video previews and microphone transmission. Saved volumes, channel mutes
 and the microphone toggle are preserved when the window is restored.
 
 `app/teleport_keyboard.rs` gives the keyboard back to the world when the
-teleport screen opens and on arrival, so that the inventory row, the button
-or the web page clicked before no longer gets the movement keys. On arrival a
-text field in use keeps it, and an open dialog always does.
+teleport screen opens and on arrival, so that the inventory row or the web
+page clicked before no longer gets the movement keys. A sentence being typed
+keeps its field or page, a text field in use on arrival keeps it too, and an
+open dialog keeps it until it is answered.
 
 `ui/inventory/hover.rs` resolves photo and metadata pictures for the inventory's
 shared item/folder responses. Each window finishes its hovered response against
