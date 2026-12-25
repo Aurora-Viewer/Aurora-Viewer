@@ -39,8 +39,10 @@ type Flags = BTreeMap<String, bool>;
 /// Trailing slashes on a non-empty path are kept: the login client keys
 /// accounts by the stored URI string, so `/cgi-bin/login.cgi` and
 /// `/cgi-bin/login.cgi/` must not collapse. An empty path is written as `/`
-/// so `https://host` and `https://host/` share one key. Bare non-URL grid
-/// labels are left trimmed only (no forced lowercasing of the whole string).
+/// so `https://host` and `https://host/` share one key, and so do a query or
+/// fragment with and without that slash (`https://host?mode=Grid` and
+/// `https://host/?mode=Grid`). Bare non-URL grid labels are left trimmed only
+/// (no forced lowercasing of the whole string).
 fn normalize_grid_uri(grid: &str) -> String {
     let grid = grid.trim();
     let Some(scheme_end) = grid.find("://") else {
@@ -71,11 +73,12 @@ fn normalize_grid_uri(grid: &str) -> String {
         out.push('@');
     }
     out.push_str(&hostport);
-    if after.is_empty() {
+    // Empty remainder, or a query/fragment with no path, needs the root slash
+    // so `https://host?x` and `https://host/?x` (and `#frag` / `/#frag`) match.
+    if after.is_empty() || after.starts_with('?') || after.starts_with('#') {
         out.push('/');
-    } else {
-        out.push_str(after);
     }
+    out.push_str(after);
     out
 }
 
@@ -362,6 +365,38 @@ mod tests {
             account_key("https://login.example.org", login),
             account_key("https://login.example.org/", login),
             "an empty URL path and a root slash must share one key"
+        );
+    }
+
+    #[test]
+    fn grid_uri_key_treats_query_and_fragment_without_a_slash_as_root() {
+        let login = "ada.lovelace";
+        assert_eq!(
+            account_key("https://login.example.org?mode=Grid", login),
+            account_key("https://login.example.org/?mode=Grid", login),
+            "a query with no path must share the root-slash key"
+        );
+        assert_eq!(
+            account_key("https://login.example.org#frag", login),
+            account_key("https://login.example.org/#frag", login),
+            "a fragment with no path must share the root-slash key"
+        );
+        assert_eq!(
+            normalize_grid_uri("https://login.example.org?mode=Grid"),
+            "https://login.example.org/?mode=Grid"
+        );
+        assert_eq!(
+            normalize_grid_uri("https://login.example.org#frag"),
+            "https://login.example.org/#frag"
+        );
+        assert_eq!(
+            normalize_grid_uri("https://login.example.org/?mode=Grid"),
+            "https://login.example.org/?mode=Grid"
+        );
+        assert_ne!(
+            account_key("https://login.example.org/cgi-bin/login.cgi?mode=Grid", login),
+            account_key("https://login.example.org/?mode=Grid", login),
+            "a non-root path with a query must stay distinct from the root"
         );
     }
 
