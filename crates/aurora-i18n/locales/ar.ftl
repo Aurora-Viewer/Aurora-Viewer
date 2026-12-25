@@ -3029,6 +3029,7 @@ demo-aurora-viewer-rust-metal = { "Aurora Viewer\u000ARust · Metal" }
 ui-login-aurora-viewer-v = Aurora Viewer v{ $value0 }
 cli-aurora-viewer = { "Aurora Viewer " }{ $version }
 cli-aurora-viewer-2 = { "Aurora Viewer " }{ $version }{ " - " }{ $t }
+window-title-account-separator = { " - " }
 common-aurora-viewer = { "Aurora Viewer " }{ $value0 }
 app-aurora-viewer-unable-to-initialize-vulkan = { "Aurora Viewer: تعذر تهيئة Vulkan: " }{ $e }
 splash-starting = جارٍ البدء…
@@ -3602,6 +3603,7 @@ common-loading-region = جارٍ تحميل المنطقة…
 app-loading-scene = جارٍ تحميل المشهد…
 ui-inventory-dialogs-loading-image = جارٍ تحميل الصورة…
 ui-inventory-dialogs-loading-all-folders-before-replacing = تحميل جميع المجلدات قبل الاستبدال...
+ui-inventory-dialogs-loading-all-folders-before-deleting = جارٍ تحميل جميع المجلدات قبل الحذف…
 ui-object-actions-loading-object-information = جارٍ تحميل معلومات المجسم…
 ui-object-actions-loading-suggested-amounts = جارٍ تحميل المبالغ المقترحة…
 ui-inventory-dialogs-loading-animation-statistics = جارٍ تحميل إحصاءات الحركة…
@@ -5938,7 +5940,7 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = فتح �
 ui-profile-this-user-has-no-picks = لا توجد اختيارات
 ui-profile-this-user-has-no-classified-listings = لا توجد إعلانات مبوبة
 ui-inventory-controls-library = المكتبة
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = يمكن للكاميرا أن تتجاوز مسافة الرسم، وأن تنزل تحت الأرض وتقترب أكثر من المجسمات
+ui-options-camera-the-camera-can-go-below-ground-and-closer-to = يمكن للكاميرا أن تنزل تحت الأرض وأن تقترب أكثر من المجسمات، وأن تبتعد أكثر عند التصغير.
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = بعد الانتقال الفوري داخل المنطقة، تعود الكاميرا خلف الأفاتار. وعند إيقاف هذا الخيار تبقى حيث هي.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = تتبع الكاميرا الأفاتار بتأخير: القيم الأعلى تحركها بسلاسة وبطء أكبر. الافتراضي 1. القيمة 0 تلغي التأخير.
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = تتبع الكاميرا المجسم الذي تركز عليه عندما يتحرك
@@ -6683,6 +6685,9 @@ world-mutes-empty-name = الاسم فارغ
 ui-options-probe-count = عدد المجسات
 ui-options-probe-range = مدى المجسات
 ui-options-probe-range-help = المسافة حولك التي يحصل فيها المشهد على مسبارات انعكاس، ضمن مسافة الرسم (المسافة الأبعد لا تكلف شيئًا إضافيًا في ذاكرة الفيديو).
+ui-options-probe-refresh = معدل تحديث المسابر
+ui-options-probe-refresh-help = عدد أوجه المسابر التي يُعاد التقاطها في الثانية بعد أن يحصل كل مسبار على التقاطه. القيمة الأقل توفّر من وقت الرسوميات، لكن الانعكاسات تواكب تغيّرات المشهد ببطء أكبر. المسابر الجديدة تُلتقط فورًا أيًّا كان المعدل.
+ui-options-probe-refresh-suffix = { " /s" }
 ui-options-maximum-pages-videos-loaded-at-once-plugininstancestotal = الحد الأقصى للصفحات/الفيديوهات المحملة في وقت واحد (PluginInstancesTotal)
 ui-options-maximum-particles-0-disabled = الحد الأقصى للجسيمات (صفر = معطل)
 ui-options-names = الأسماء
@@ -7569,6 +7574,20 @@ ui-inventory-dialogs-replace-links-drop = اسحب عنصرًا هنا من نا
 ui-inventory-dialogs-replace-links-filter = تصفية العناصر حسب الاسم…
 ui-inventory-dialogs-replace-links-none = لا يوجد عنصر من هذا النوع يطابق عامل التصفية.
 ui-inventory-dialogs-replace-links-refused = لا يمكن لهذا العنصر أن يحل محل هذه الروابط: اختر عنصرًا من النوع نفسه، خارج سلة المهملات والمكتبة.
+ui-inventory-dialogs-replace-links-delete-only = حذف الروابط فقط
+ui-inventory-dialogs-replace-links-delete-to = حذف الروابط إلى «{ $value0 }»
+ui-inventory-dialogs-replace-links-delete-help = يُحذف كل رابط لهذا العنصر دون وضع شيء مكانه، باستثناء الروابط الموجودة في مجلد الزي الحالي وفي سلة المهملات. لا تُنقل الروابط إلى سلة المهملات ولا يمكن استرجاعها بالتراجع. ويبقى العنصر نفسه.
+ui-inventory-dialogs-replace-links-delete-found =
+    { $count ->
+        [zero] لم يُعثر على روابط ({ $number })
+        [one] عُثر على رابط واحد ({ $number })
+        [two] عُثر على رابطين ({ $number })
+        [few] عُثر على { $number } روابط
+        [many] عُثر على { $number } رابطًا
+       *[other] عُثر على { $number } رابط
+    }
+ui-inventory-dialogs-replace-links-delete = حذف الروابط
+ui-inventory-dialogs-replace-links-delete-body-part = هذه روابط لجزء من الجسم. انقر «حذف الروابط» مرة أخرى لحذفها.
 ui-inventory-dialogs-replace-links-found =
     { $count ->
         [zero] { $number } رابط للاستبدال
@@ -8861,7 +8880,7 @@ login-vr-start-off = أغلق Aurora بشكل غير متوقع في المرة 
 login-vr-start-off-ok = موافق
 login-vr-start-off-back-on = إعداد VR عند البدء
 login-camera-limits-title = عادت قيود الكاميرا إلى العمل
-login-camera-limits = كما في العارض التقليدي، تبقى الكاميرا من جديد ضمن مسافة الرسم وتتوقف أمام الجدران والمجسمات. لتعطيل هذه القيود مجددًا، فعّل «كاميرا غير مقيدة» و«تعطيل اصطدامات الكاميرا» في التفضيلات › الكاميرا › السلوك.
+login-camera-limits-stays-above-ground-again = تبقى الكاميرا من جديد فوق الأرض وعلى مسافة قليلة من المجسمات، وتتوقف أمام الجدران. لتعطيل هذه القيود مجددًا، فعّل «كاميرا غير مقيدة» و«تعطيل اصطدامات الكاميرا» في التفضيلات › الكاميرا › السلوك.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = تفضيلات الكاميرا
 common-teleport-2 = انتقال فوري
@@ -9249,7 +9268,6 @@ photo-section-resolution = الدقة
 photo-section-destination = الوجهة
 photo-section-in-image = في الصورة
 photo-section-camera = الكاميرا
-photo-section-file = الملف والمجلد
 photo-aspect-window = نافذة
 photo-resolution-window = نافذة
 photo-resolution-custom = مخصص
@@ -9541,6 +9559,8 @@ ui-options-world-look-choose-help = يفتح نافذة مرشحات العال�
 ui-options-world-look-open = اختيار…
 photo-lut-mine = جداول LUT الخاصة بي
 photo-lut-failed = تعذرت قراءة LUT: { $error }
+photo-lut-importing = ما زالت جداول LUT المختارة قيد الاستيراد: أعد المحاولة بعد لحظات.
+photo-lut-import-stopped = توقف استيراد جداول LUT قبل أن يكتمل
 photo-look-a-fine-grain = حبيبات دقيقة
 photo-look-a-fine-grain-tip = حبيبات فيلمية خفيفة، أكثر ظهوراً في النغمات الوسطى
 photo-look-a-silver-grain = أبيض وأسود فضي
@@ -9774,7 +9794,7 @@ photo-vf-help-adjust = الضبط دون إبعاد النظر
 photo-vf-help-wheel = عجلة
 photo-vf-help-wheel-text = تقريب الكاميرا، كما هو خارج محدد المنظر (Ctrl أو Shift وحدهما يحتفظان بوظيفة ارتفاع الكاميرا)
 photo-vf-help-alt-shift-wheel = Alt + Shift + العجلة
-photo-vf-help-alt-shift-wheel-text = فتحة العدسة (ف/1.4 إلى ف/22)
+photo-vf-help-aperture-text = فتحة العدسة (ف/0.5 إلى ف/128)
 photo-vf-help-alt-wheel = Alt + عجلة
 photo-vf-help-alt-wheel-text = القيمة المسطّرة في الشريط السفلي (البعد البؤري في البداية). النقر على قيمة يضع خطًا تحتها، والسحب أو تدوير العجلة فوقها يغيرها؛ وتتحول المسافة إلى التركيز اليدوي
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + العجلة
@@ -9885,6 +9905,7 @@ photo-guide-center = الوسط
 photo-guide-off = لا دليل
 photo-save-dialog = حفظ الصورة
 photo-folder-dialog = مجلد الصور
+photo-dialog-already-open = النافذة «{ $dialog }» مفتوحة بالفعل: أنهِ العمل فيها أو أغلقها أولًا.
 photo-images = الصور
 keybinds-photo-window = نافذة الصور
 keybinds-photo-to-disk = أخذ صورة إلى القرص
@@ -12834,6 +12855,8 @@ web-browser-stop = إيقاف التحميل
 web-browser-secure = الاتصال المأمون (https)
 web-browser-not-secure = الاتصال غير آمن
 web-browser-loading = جارٍ التحميل…
+web-view-copy-link-address = نسخ عنوان الرابط
+web-view-open-link-external = فتح الرابط في متصفح خارجي
 marketplace-unavailable = يظهر Marketplace هنا بعد الاتصال بـ Second Life.
 ui-bars-avatar-welcome-pack = حزمة ترحيب الأفاتار…
 avatar-welcome-unavailable = لا توجد في هذه الشبكة حزمة ترحيب للأفاتار.
