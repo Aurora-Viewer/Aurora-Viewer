@@ -375,6 +375,10 @@ What each part tells the one who fixes it:
 - **XR runtime**: the VR runtime of the session, as a fixed name (SteamVR,
   Meta, Virtual Desktop, Monado, Windows Mixed Reality or other), and
   whether it created the Vulkan device. Only shown when one was loaded.
+- **OpenXR layers kept out** (Windows): the OpenXR layers of other programs
+  kept out of that session, by the viewer or by a variable the user set,
+  from the viewer's own fixed list (OpenKneeboard's). It does not say that
+  they are installed. Only shown beside the XR runtime.
 - **Last state**: screen, frame rate, frame time, window size, graphics
   preset, memory (the viewer's working set, and what it has committed,
   resident or paged out; of that, on Windows, what its own allocator has

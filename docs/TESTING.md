@@ -16624,6 +16624,7 @@ What the inventory must show with these scenarios:
 | `AURORA_GPU_DEVICE_FAULT=0` | Opens the graphics card without the driver's fault report (`VK_EXT_device_fault`) |
 | `AURORA_GPU_MARKERS=1` | Writes a marker after each render pass, to name the pass a GPU device loss stopped in (`VK_AMD_buffer_marker`) |
 | `AURORA_VULKAN_LAYERS=keep` | Loads the third-party Vulkan layers the viewer keeps out (Overwolf's, and the other overlays' unless allowed in Preferences) |
+| `AURORA_OPENXR_LAYERS=keep` | Windows: loads OpenKneeboard's OpenXR layer in VR, which the viewer keeps out because it crashes it |
 | `AURORA_VULKAN_DRIVERS=keep` | Loads Dozen (Vulkan on Direct3D 12) when installed, which the viewer keeps out |
 | `AURORA_GPU=<number>`, `<name>` or `auto` | The GPU to draw with for this launch, over Preferences › Graphics |
 | `AURORA_GPU_START_FAIL=1`, `unlisted`, `lacks`, `dozen`, `dozen-beside` or `lost` | Start as if no graphics card could draw the window, as if Vulkan listed no card while Windows shows one, as if the card lacked a feature Aurora needs, or as if the driver lost the device during the start: the message the user gets then |
@@ -17411,6 +17412,16 @@ What the inventory must show with these scenarios:
   running viewer instead (Discord) cannot be kept out: the log names them
   when they arrive (`overlay hook loaded in the viewer`). To
   see which layers the loader loads: `VK_LOADER_DEBUG=layer` in a console.
+- **`AURORA_OPENXR_LAYERS=keep`** (Windows): at start the viewer sets
+  `DISABLE_XR_APILAYER_FREDEMMOTT_OpenKneeboard=1` in its own process, the
+  variable by which OpenKneeboard's OpenXR layer is switched off: the layer
+  crashes when a VR session ends before a kneeboard page was shown in the
+  headset (#7236). The log says so (`OpenXR layers kept out of the viewer`),
+  also in a viewer restarted into VR, which inherits the variable. `keep`
+  sets nothing: the kneeboard shows through OpenXR again, and the crash can
+  come back. A variable the user set themself is left as it is, and keeps the
+  layer out with `keep` too, whatever its value. No other OpenXR layer is
+  touched.
 - **`AURORA_VULKAN_DRIVERS=keep`**: at start the viewer sets
   `VK_LOADER_DRIVERS_DISABLE=*dzn*` in its own process, so that the Vulkan
   loader skips Dozen (`vulkan_dzn.dll`, Vulkan on Direct3D 12, from

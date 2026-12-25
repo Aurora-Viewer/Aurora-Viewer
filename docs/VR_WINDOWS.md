@@ -38,6 +38,12 @@ hybrid-GPU configuration may prevent initialization. Attaching a headset
 without a restart, headset reconnection and runtime-loss recovery remain
 unfinished.
 
+OpenKneeboard's OpenXR layer is kept out of the viewer, which it crashed when
+VR ended (#7236), so its kneeboard does not show through OpenXR. With SteamVR,
+OpenKneeboard's own SteamVR overlay may still show it (untested). To load the
+layer all the same, set the environment variable `AURORA_OPENXR_LAYERS` to
+`keep` before starting the viewer.
+
 ## Build and CI
 
 Use the normal Windows environment described in `HUMANS.md`; build in the task
