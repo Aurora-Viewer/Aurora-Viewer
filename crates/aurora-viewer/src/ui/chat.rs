@@ -87,6 +87,7 @@ mod invite_card;
 mod keys;
 mod latest;
 mod line_menu;
+mod link_label;
 mod members;
 pub mod moderation;
 mod object_row;
@@ -1470,6 +1471,11 @@ fn date_marker(ui: &mut egui::Ui, p: &Palette, year: i64, month: i64, day: i64) 
 #[derive(Debug, Clone, PartialEq)]
 enum Link {
     Url(String),
+    /// A web link whose text names another site (`link_label::other_site`).
+    OtherSite {
+        url: String,
+        says: String,
+    },
     Place(String, crate::slurl::PlaceLink),
     Agent(uuid::Uuid),
     /// A `secondlife:///app/...` command (`app_links.rs`).
@@ -1479,7 +1485,7 @@ enum Link {
 impl Link {
     fn action(&self) -> Option<action_marker::Action> {
         Some(match self {
-            Self::Url(_) => return None,
+            Self::Url(_) | Self::OtherSite { .. } => return None,
             Self::Agent(_) => action_marker::Action::Profile,
             Self::Place(_, place) => action_marker::Action::place(place.teleport),
             Self::App(_, app) => action_marker::Action::app(app),
@@ -1509,9 +1515,12 @@ fn pieces(text: &str, mut label_of: impl FnMut(&Seg) -> String) -> Vec<(String, 
                 (label, Some(Link::App(u.to_owned(), link)))
             }
             Seg::Labelled(label, inner) => (
-                label.into_owned(),
+                label.to_string(),
                 match *inner {
-                    Seg::Url(u) => Some(Link::Url(u.to_owned())),
+                    Seg::Url(u) => Some(match link_label::other_site(&label, u) {
+                        Some(says) => Link::OtherSite { url: u.to_owned(), says },
+                        None => Link::Url(u.to_owned()),
+                    }),
                     Seg::Agent(id) | Seg::Mention(id) => Some(Link::Agent(id)),
                     Seg::App(u, link) => Some(Link::App(u.to_owned(), link)),
                     _ => None,
@@ -1523,9 +1532,14 @@ fn pieces(text: &str, mut label_of: impl FnMut(&Seg) -> String) -> Vec<(String, 
 
 /// Check, warning triangle or cross before a web link (`link_trust`), with
 /// its explanation.
-fn link_badge_look(p: &Palette, url: &str) -> (&'static str, Color32, String) {
+/// `says`: the other site its text names, amber then.
+fn link_badge_look(p: &Palette, url: &str, says: Option<&str>) -> (&'static str, Color32, String) {
     use crate::link_trust::Trust;
-    match crate::link_trust::classify(&web_target(url)) {
+    let trust = crate::link_trust::classify(&web_target(url));
+    if let (Some(says), Trust::Trusted | Trust::Unknown) = (says, trust) {
+        return ("alert-triangle-filled", p.amber, other_site_words(url, says));
+    }
+    match trust {
         Trust::Trusted => ("circle-check-filled", p.success, aurora_i18n::tr!("ui-chat-trusted-site").into()),
         Trust::Unknown => (
             "alert-triangle-filled",
@@ -1540,8 +1554,14 @@ fn link_badge_look(p: &Palette, url: &str) -> (&'static str, Color32, String) {
     }
 }
 
-fn paint_link_badge(painter: &egui::Painter, p: &Palette, rect: egui::Rect, url: &str, alpha: f32) {
-    let (icon, col, _) = link_badge_look(p, url);
+/// "This link says example.com but goes to discord.gg."
+pub(crate) fn other_site_words(url: &str, says: &str) -> String {
+    let site = crate::link_preview::host(&web_target(url)).unwrap_or_else(|| url.to_owned());
+    aurora_i18n::tr!("ui-chat-link-says-another-site", says = says.to_owned(), site = site)
+}
+
+fn paint_link_badge(painter: &egui::Painter, p: &Palette, rect: egui::Rect, url: &str, says: Option<&str>, alpha: f32) {
+    let (icon, col, _) = link_badge_look(p, url, says);
     if let Some(t) = super::icons::global(icon) {
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         painter.image(t.id(), rect, uv, col.gamma_multiply(alpha));
@@ -1549,11 +1569,11 @@ fn paint_link_badge(painter: &egui::Painter, p: &Palette, rect: egui::Rect, url:
 }
 
 /// The badge of a web link in a wrapping text (conversation, profile).
-fn link_badge(ui: &mut egui::Ui, p: &Palette, url: &str, size: f32) {
+fn link_badge(ui: &mut egui::Ui, p: &Palette, url: &str, says: Option<&str>, size: f32) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size + 3.0, size), egui::Sense::hover());
     let icon = egui::Rect::from_min_size(rect.min, egui::vec2(size, size)).shrink(1.0);
-    paint_link_badge(ui.painter(), p, icon, url, 1.0);
-    resp.on_hover_text(link_badge_look(p, url).2);
+    paint_link_badge(ui.painter(), p, icon, url, says, 1.0);
+    resp.on_hover_text(link_badge_look(p, url, says).2);
 }
 
 /// A place link of a text: its region's rating badge (as in the navigation
@@ -1748,6 +1768,21 @@ pub(crate) fn open_web_link(ctx: &egui::Context, url: &str) {
     super::context::request(ctx, CtxAction::OpenUrl(web_target(url).into_owned()));
 }
 
+/// `open_web_link` for a link with a text of its own: one that names another
+/// site (`says`) asks first.
+fn open_named_link(ctx: &egui::Context, url: &str, says: Option<&str>) {
+    match says {
+        None => open_web_link(ctx, url),
+        Some(says) => super::context::request(
+            ctx,
+            CtxAction::OpenNamedLink {
+                url: web_target(url).into_owned(),
+                says: says.to_owned(),
+            },
+        ),
+    }
+}
+
 /// The web addresses of a text and their byte ranges, in order, for the
 /// places that draw a one-line text with clickable links (the location
 /// field of the bars, `bars::place`): the Legacy Viewer linkifies the URLs
@@ -1786,7 +1821,8 @@ struct BubbleJob {
 
 /// The badge before a link: a web link's trust, a place's region rating.
 enum LinkBadge {
-    Web(String),
+    /// The address, and the other site its text names (`Link::OtherSite`).
+    Web(String, Option<String>),
     Rating(u8),
     Action(action_marker::Action),
 }
@@ -1975,7 +2011,8 @@ fn line_job(
             world.rlva_filter_text_in(wording, &piece).into_owned()
         };
         let badge = match &link {
-            Some(Link::Url(u)) => Some(LinkBadge::Web(u.clone())),
+            Some(Link::Url(u)) => Some(LinkBadge::Web(u.clone(), None)),
+            Some(Link::OtherSite { url, says }) => Some(LinkBadge::Web(url.clone(), Some(says.clone()))),
             Some(Link::Place(_, place)) if place.location.grid.is_none() => {
                 world.map.ratings.get(&place.location.region).map(LinkBadge::Rating)
             }
@@ -1991,7 +2028,7 @@ fn line_job(
         let k = super::colors::get();
         let fmt = match &link {
             None => text_fmt.clone(),
-            Some(Link::Url(_)) => egui::TextFormat {
+            Some(Link::Url(_) | Link::OtherSite { .. }) => egui::TextFormat {
                 color: super::colors::text(k.chat_urls),
                 ..text_fmt.clone()
             },
@@ -2441,7 +2478,8 @@ impl<'a> Linker<'a> {
     /// `\[(https?|secondlife)://\S+[ \t]+[^\]]+\]`; the text is unescaped
     /// like getLabelFromWikiLink, and a text that is itself a link shows the
     /// address instead (LLUrlEntryHTTPLabel::getLabel), so it cannot pass for
-    /// another destination.
+    /// another destination. One that names another site is followed by the
+    /// link's own (`link_label.rs`).
     fn labelled(&mut self, i: usize) -> Option<(usize, Seg<'a>)> {
         let text = self.text;
         let body = text[i..].strip_prefix('[')?;
@@ -2472,6 +2510,7 @@ impl<'a> Linker<'a> {
                     place.label = label.into_owned();
                     Seg::Place(u, place)
                 }
+                Seg::Url(url) => Seg::Labelled(link_label::shown(label, url), Box::new(Seg::Url(url))),
                 inner => Seg::Labelled(label, Box::new(inner)),
             },
         ))
@@ -3081,7 +3120,9 @@ fn chat_text_all(
 /// or the text it was written with.
 fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, emphasis: super::fonts::TextEmphasis) {
     let k = super::colors::get();
-    link_badge(ui, p, url, size);
+    let says = (text != url).then(|| link_label::other_site(text, url)).flatten();
+    let says = says.as_deref();
+    link_badge(ui, p, url, says, size);
     let behind = select::atom_begin(ui);
     // `egui::Link` (widgets/hyperlink.rs, egui 0.37), laid out by
     // `select::wrapping_label`: a link that wraps is known row by row, for
@@ -3103,7 +3144,7 @@ fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, em
     select::atom_end_rows(ui, behind, text, select::row_rects(&galley, origin));
     super::menu::context_menu(&r, p, |ui| {
         if super::menu::item(ui, p, "external-link-filled", aurora_i18n::tr!("ui-chat-preview-open")) {
-            open_web_link(ui.ctx(), url);
+            open_named_link(ui.ctx(), url, says);
         }
         if super::menu::item(ui, p, "copy-filled", aurora_i18n::tr!("ui-chat-preview-copy-link")) {
             ui.ctx().copy_text(web_target(url).into_owned());
@@ -3112,7 +3153,7 @@ fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, em
     line_menu::inline(&r);
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if r.on_hover_text(url).clicked() {
-        open_web_link(ui.ctx(), url);
+        open_named_link(ui.ctx(), url, says);
     }
 }
 
@@ -5942,7 +5983,7 @@ fn line_extras(
         };
         let b = egui::Rect::from_center_size(g.center(), egui::vec2(size, size));
         match badge {
-            LinkBadge::Web(url) => paint_link_badge(painter, p, b, &url, alpha),
+            LinkBadge::Web(url, says) => paint_link_badge(painter, p, b, &url, says.as_deref(), alpha),
             LinkBadge::Rating(access) => {
                 let mut faded = painter.clone();
                 faded.multiply_opacity(alpha);
@@ -6201,8 +6242,14 @@ fn bubble_link(ctx: &egui::Context, p: &Palette, world: &World, k: usize, rect: 
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             match link {
                 Link::Url(u) => {
-                    if resp.on_hover_text(format!("{}\n{u}", link_badge_look(p, u).2)).clicked() {
+                    if resp.on_hover_text(format!("{}\n{u}", link_badge_look(p, u, None).2)).clicked() {
                         open_web_link(ui.ctx(), u);
+                    }
+                }
+                Link::OtherSite { url, says } => {
+                    let tip = format!("{}\n{url}", link_badge_look(p, url, Some(says)).2);
+                    if resp.on_hover_text(tip).clicked() {
+                        open_named_link(ui.ctx(), url, Some(says));
                     }
                 }
                 Link::Place(u, place) => {
