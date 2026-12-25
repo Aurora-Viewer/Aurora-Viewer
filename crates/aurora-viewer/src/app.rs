@@ -13104,7 +13104,8 @@ impl App {
                     self.world.apply(event);
                 }
                 // AURORA_DEMO_CHATLOG=restore:senders: the member speaks (#6539)
-                if let Some(event) = crate::demo::chatlog::restore_senders_event(self.frame_count, self.world.agent_id) {
+                let transcripts = self.world.chat_log.dir();
+                if let Some(event) = crate::demo::chatlog::restore_senders_event(self.frame_count, self.world.agent_id, transcripts) {
                     self.world.apply(event);
                 }
                 // restore:senders:history: its History window, once the group

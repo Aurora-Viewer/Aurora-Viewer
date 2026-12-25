@@ -378,12 +378,12 @@ pub fn seed_restore_senders(dir: &Path, agent: Uuid, own_name: &str) -> std::io:
         text.push_str(store::EOL);
     }
     write_new(&path, &text)?;
-    SENDERS_SEEDED.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = SENDERS_SEEDED.set(dir.to_path_buf());
     Ok(())
 }
 
-/// Whether `restore:senders`' transcript was written in this run.
-static SENDERS_SEEDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The folder `restore:senders`' transcript was written in, in this run.
+static SENDERS_SEEDED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Write a transcript that is not there yet: one `clear_restore_group` could
 /// not remove is kept as it is, and this fails. A file only partly written
@@ -399,18 +399,27 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     written
 }
 
+/// Whether the history was written (`seeded`) and the transcripts still go
+/// into its folder.
+fn history_is_in(seeded: Option<&Path>, dir: Option<&Path>) -> bool {
+    seeded.is_some() && seeded == dir
+}
+
 /// Whether `restore:senders`' member has spoken.
 static SENDER_SPOKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `restore:senders`: the member speaks once, from frame 900. The view then
 /// looks their name up, as on a grid, and the history lines they wrote get
 /// their picture and their profile. Never without that history
-/// (`seed_restore_senders`): their line would only go into a transcript that
-/// was kept, or into another folder's. With `alone`, only their name comes
+/// (`seed_restore_senders`) in `dir`, the transcripts' folder now: their line
+/// would only go into a transcript that was kept, or into another folder's,
+/// one picked since the start included. With `alone`, only their name comes
 /// (`restore_senders_alone`).
-pub fn restore_senders_event(frame: u64, agent: Uuid) -> Option<NetEvent> {
-    use std::sync::atomic::Ordering;
-    if frame < 900 || !SENDERS_SEEDED.load(Ordering::Relaxed) || SENDER_SPOKE.swap(true, Ordering::Relaxed) {
+pub fn restore_senders_event(frame: u64, agent: Uuid, dir: Option<&Path>) -> Option<NetEvent> {
+    if frame < 900 || !history_is_in(SENDERS_SEEDED.get().map(PathBuf::as_path), dir) {
+        return None;
+    }
+    if SENDER_SPOKE.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
     if restore_senders_alone() {
@@ -1121,10 +1130,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Without `restore:senders`' own transcript, its resident says nothing.
+    /// Without `restore:senders`' own transcript, or once the transcripts go
+    /// into another folder, its resident says nothing.
     #[test]
     fn restore_senders_is_silent_without_its_transcript() {
-        assert!(restore_senders_event(10_000, Uuid::from_u128(1)).is_none());
+        let (own, other) = (Path::new("own"), Path::new("other"));
+        assert!(restore_senders_event(10_000, Uuid::from_u128(1), Some(own)).is_none());
+        assert!(restore_senders_event(10_000, Uuid::from_u128(1), None).is_none());
+        assert!(history_is_in(Some(own), Some(own)));
+        assert!(!history_is_in(Some(own), Some(other)));
+        assert!(!history_is_in(Some(own), None));
+        assert!(!history_is_in(None, None));
     }
 
     /// Each offline message's sent time is its service row's to the second,
