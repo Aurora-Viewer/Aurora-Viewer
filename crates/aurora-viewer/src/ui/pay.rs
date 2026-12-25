@@ -1713,6 +1713,9 @@ mod tests {
         for event in crate::demo::events().into_iter().chain(crate::demo::action_events()) {
             world.apply(event);
         }
+        // a prim of the vendor, payable like it
+        let child = world.objects.index_of_uuid(&crate::demo::action_id(974)).unwrap();
+        world.objects.get_mut(child).unwrap().parent_id = 972;
         let target = |id| {
             let idx = world.objects.index_of_uuid(&crate::demo::action_id(id)).unwrap();
             crate::interaction::menu_target(&world, idx, Action::Pay).unwrap()
