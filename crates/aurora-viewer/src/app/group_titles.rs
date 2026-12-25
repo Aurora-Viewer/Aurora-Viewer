@@ -28,6 +28,8 @@ impl App {
     /// FSGroupTitleRegionMgr::loadFromDisk at login (LLStartup): the
     /// account's rules on this grid. The demo keeps its own in memory.
     pub(super) fn load_region_titles(&mut self, agent: Uuid) {
+        // the last account's rules are written before any file is read
+        self.world.region_titles = RegionTitles::default();
         self.world.region_titles = if self.demo {
             RegionTitles::in_memory(crate::demo::group_region::rules())
         } else {

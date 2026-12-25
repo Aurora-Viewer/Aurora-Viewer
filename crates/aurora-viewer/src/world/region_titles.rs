@@ -49,9 +49,11 @@
 
 use aurora_net::NetCommand;
 use aurora_net::groups::GroupTitle;
+use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -299,10 +301,54 @@ pub enum LookupResult {
     NotFound(String),
 }
 
+/// The thread that writes the rules: the write waits for the disk, and on
+/// Windows for a program that holds the file. Dropped, it finishes first.
+struct Writer {
+    rules: Option<Sender<Saved>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Writer {
+    fn start(path: PathBuf) -> Option<Self> {
+        let (rules, received) = crossbeam_channel::unbounded::<Saved>();
+        let worker = std::thread::Builder::new().name("aurora-region-titles".into()).spawn(move || {
+            crate::save_retry::write_latest("region group titles", &received, |saved| {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                let bytes = serde_json::to_vec_pretty(saved).map_err(std::io::Error::other)?;
+                // whole or not at all: a viewer killed here left an empty
+                // file, and every rule was gone
+                crate::atomic_file::write(&path, &bytes)
+            });
+        });
+        match worker {
+            Ok(worker) => Some(Writer {
+                rules: Some(rules),
+                worker: Some(worker),
+            }),
+            Err(e) => {
+                log::warn!("region group titles not saved, no writer thread ({e})");
+                None
+            }
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.rules.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct RegionTitles {
     pub saved: Saved,
     path: Option<PathBuf>,
+    writer: Option<Writer>,
     /// The region whose arrival was handled (mLastAppliedRegion).
     handled: Option<String>,
     /// The region handle whose name was read: the frames after it skip
@@ -348,23 +394,16 @@ impl RegionTitles {
         }
     }
 
-    /// saveToDisk, after every change.
-    pub fn save(&self) {
+    /// saveToDisk, after every change; off the frame thread.
+    pub fn save(&mut self) {
         let Some(path) = &self.path else {
             return;
         };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if self.writer.is_none() {
+            self.writer = Writer::start(path.clone());
         }
-        match serde_json::to_vec_pretty(&self.saved) {
-            Ok(bytes) => {
-                // whole or not at all: a viewer killed here left an empty
-                // file, and every rule was gone
-                if let Err(e) = crate::atomic_file::write(path, &bytes) {
-                    log::warn!("region group titles not saved ({e}): {}", path.display());
-                }
-            }
-            Err(e) => log::warn!("region group titles not encoded: {e}"),
+        if let Some(rules) = self.writer.as_ref().and_then(|w| w.rules.as_ref()) {
+            let _ = rules.send(self.saved.clone());
         }
     }
 
@@ -852,8 +891,10 @@ mod tests {
         let mut t = RegionTitles::load(path.clone());
         t.assign("North", target(G1, R1, "Builder"));
         t.set_default(target(G2, R2, "Guide"));
+        let rules = t.saved.clone();
+        drop(t); // the write is finished
         let back = RegionTitles::load(path);
-        assert_eq!(back.saved, t.saved);
+        assert_eq!(back.saved, rules);
         assert!(back.saved.use_default);
         let _ = std::fs::remove_dir_all(dir);
     }

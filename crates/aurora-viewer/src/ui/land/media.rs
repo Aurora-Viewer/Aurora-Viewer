@@ -17,6 +17,7 @@
 
 use super::{Dialog, LandUi, View, check, dim, text};
 use crate::theme::Palette;
+use crate::ui::widgets;
 use crate::world::World;
 use crate::world::land::powers;
 use egui::{RichText, Vec2};
@@ -213,6 +214,8 @@ pub(super) fn show(
             )
             .on_hover_text(tip);
         dim(ui, p, "pixels");
+        widgets::keep_edit_in(&rw, &mut width, 0..=1024);
+        widgets::keep_edit_in(&rh, &mut height, 0..=1024);
         let commit = |r: &egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
         if commit(&rw) || commit(&rh) {
             world.land.update(|u| {

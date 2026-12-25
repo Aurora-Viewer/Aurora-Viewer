@@ -337,6 +337,7 @@ pub(super) fn number(
         if r.changed() {
             *value = v as f32;
         }
+        widgets::keep_edit_in(&r, value, range);
         r.changed()
     })
 }

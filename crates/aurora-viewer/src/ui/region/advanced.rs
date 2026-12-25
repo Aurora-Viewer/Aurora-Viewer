@@ -450,7 +450,7 @@ fn transforms(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut Worl
                         .add_sized(
                             [72.0, 24.0],
                             egui::DragValue::new(&mut v)
-                                .range(range)
+                                .range(range.clone())
                                 // what the region has stays until it is edited
                                 // (LLSpinCtrl::setValue does not clamp, #5700)
                                 .clamp_existing_to_range(false)
@@ -459,6 +459,7 @@ fn transforms(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut Worl
                                 .custom_formatter(|v, _| aurora_i18n::number(v, 2)),
                         )
                         .on_hover_text(tip);
+                    widgets::keep_edit_in(&r, &mut v, range);
                     if r.changed() {
                         *value = v as f32;
                     }

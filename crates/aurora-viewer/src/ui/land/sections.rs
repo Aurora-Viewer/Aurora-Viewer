@@ -339,7 +339,7 @@ fn passes(rows: &mut Rows, e: &Env, now: &mut AccessState, can: bool, group_know
     // staged: nothing goes out while a value is dragged
     rows.row(e, Line::plain(aurora_i18n::tr!("ui-land-m-pass-price"), ""), |ui| {
         editable(ui, can, |ui| {
-            ui.add(
+            let r = ui.add(
                 egui::DragValue::new(&mut now.price)
                     .custom_parser(aurora_i18n::parse_number)
                     .range(0..=500)
@@ -348,11 +348,12 @@ fn passes(rows: &mut Rows, e: &Env, now: &mut AccessState, can: bool, group_know
                     .clamp_existing_to_range(false)
                     .suffix(format!(" {}", aurora_i18n::currency())),
             );
+            widgets::keep_edit_in(&r, &mut now.price, 0..=500);
         });
     });
     rows.row(e, Line::plain(aurora_i18n::tr!("ui-land-m-pass-hours"), ""), |ui| {
         editable(ui, can, |ui| {
-            ui.add(
+            let r = ui.add(
                 egui::DragValue::new(&mut now.hours)
                     .custom_parser(aurora_i18n::parse_number)
                     .range(0.0..=24.0)
@@ -363,6 +364,7 @@ fn passes(rows: &mut Rows, e: &Env, now: &mut AccessState, can: bool, group_know
                     .fixed_decimals(2)
                     .suffix(" h"),
             );
+            widgets::keep_edit_in(&r, &mut now.hours, 0.0..=24.0);
         });
     });
     rows.row(e, Line::plain(aurora_i18n::tr!("ui-land-m-pass-to"), ""), |ui| {
@@ -1155,6 +1157,8 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
                     );
                     (rh, rw)
                 });
+                widgets::keep_edit_in(&rw, &mut width, 0..=1024);
+                widgets::keep_edit_in(&rh, &mut height, 0..=1024);
                 let done = |r: &egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
                 if done(&rw) || done(&rh) {
                     world.land.update(|u| {

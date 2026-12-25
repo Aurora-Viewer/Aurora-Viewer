@@ -18,6 +18,7 @@
 use super::general::set;
 use super::{Dialog, LandUi, PickFor, View, check, dim};
 use crate::theme::Palette;
+use crate::ui::widgets;
 use crate::world::World;
 use crate::world::land::{add_entry, powers};
 use aurora_net::land::{AL_ACCESS, AL_BAN, AccessEntry, PARCEL_MAX_ACCESS_LIST};
@@ -261,6 +262,8 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                 .speed(0.1)
                 .fixed_decimals(2),
         );
+        widgets::keep_edit_in(&r, &mut price, 0..=500);
+        widgets::keep_edit_in(&r2, &mut hours, 0.0..=24.0);
         let active = r.dragged() || r.has_focus() || r2.dragged() || r2.has_focus();
         if active {
             s.pass_edit = Some((price, hours));
@@ -592,21 +595,27 @@ fn csv_line(line: &str) -> Vec<String> {
 }
 
 /// ll_sd_from_csv + the "UUID" column of each row. In a row whose name has
-/// commas and no quotes (Firestorm's files, our earlier ones) the id is the
-/// first field that is one.
+/// commas and no quotes (Firestorm's files, our earlier ones) the id is as
+/// many columns further, at most, as the row has too many; a row where two
+/// fields could be it is left out, never guessed.
 pub(crate) fn import_csv(text: &str) -> Vec<Uuid> {
     let mut lines = text.lines();
     let Some(header) = lines.next() else {
         return Vec::new();
     };
-    let Some(at) = csv_line(header).iter().position(|c| c.trim() == "UUID") else {
+    let header = csv_line(header);
+    let Some(at) = header.iter().position(|c| c.trim() == "UUID") else {
         return Vec::new();
     };
     lines
         .filter_map(|l| {
             let fields = csv_line(l);
             let id = |field: &String| Uuid::parse_str(field.trim()).ok();
-            fields.get(at).and_then(id).or_else(|| fields.iter().find_map(id))
+            fields.get(at).and_then(id).or_else(|| {
+                let shift = fields.len().saturating_sub(header.len());
+                let mut moved = fields.iter().skip(at + 1).take(shift).filter_map(id);
+                moved.next().filter(|_| moved.next().is_none())
+            })
         })
         .filter(|id| !id.is_nil())
         .collect()
@@ -691,5 +700,11 @@ mod tests {
         // Firestorm's files quote nothing
         assert_eq!(import_csv(&format!("Name,UUID\nExample, Inc.,{id}\n")), vec![id]);
         assert_eq!(import_csv(&format!("\"Name\",\"UUID\"\n\"Jane Doe\",\"{id}\"\n")), vec![id]);
+        // the estate's export of bans; another column's id is never taken
+        let bans = "Name,UUID,Last Login,Ban Date,Banned By\n";
+        let other = Uuid::from_u128(0x5678);
+        assert_eq!(import_csv(&format!("{bans}Example, Inc.,{id},a,b,{other}\n")), vec![id]);
+        assert!(import_csv(&format!("{bans}{other},damaged,a,b,{other}\n")).is_empty());
+        assert!(import_csv(&format!("Name,UUID\na,b,{other},{id}\n")).is_empty());
     }
 }
