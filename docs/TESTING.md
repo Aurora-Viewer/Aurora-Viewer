@@ -6761,7 +6761,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GROUND_FEET=0` or `1` | Aurora's foot placement for this launch, instead of the setting |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
-| `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
+| `AURORA_DEMO_NEON_ROOM=1`, `closed`, `dark` or `board` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
@@ -17082,6 +17082,39 @@ What the inventory must show with these scenarios:
     off the view draws no emission on opaque PBR faces (common.wgsl
     `FEATURE_NO_EMISSIVE`) and the hits still send theirs, as before:
     compare the two with HDR on.
+  - `ambiance` (with the traced indirect light): a face takes from the
+    traced light the share of its ambient that the sky's reflection probe
+    ambiance says, 1 at most, and keeps the rest of the sky's ambient
+    whatever stands over it, as the Second Life viewer mixes its probes
+    with it (gi.rs `ambient_share`; the view's pixels and what a
+    reflection shows alike), and the bounced light is of the light that
+    arrives alone (`bounce`); then all of the ambient from the traced
+    light and the kept ambient bounced, as before. With the global
+    illumination probes, under a sky with no sun, a strong ambient and an
+    ambiance of 0.15, or under a sky without an ambiance (classic or
+    linear lighting), the demo's closed room was a twentieth as bright as
+    without the traced indirect light, and a place's faces blotched by the
+    bounced light's grain; without the probes the room was 2.6 times as
+    bright. Nothing changes under a sky
+    whose ambiance is 1 or more. The demos: `AURORA_DEMO_NEON_ROOM=closed`
+    (and `=1`, the room with its doorway) with `AURORA_DEMO_TOD=0` and
+    `AURORA_DEMO_SKY=0.8,0.8,1.83,0.15,0`, or
+    `AURORA_DEMO_SKY=1.08,0.8,2.04` for a sky without an ambiance; with
+    `AURORA_GI=0` for the same without the probes, and against
+    `AURORA_RT_GI=0`, the lighting without the traced indirect light,
+    whose brightness the room keeps (the logged `average luminance`).
+  - `bounce` (with `ambiance` in): a hit of the traced indirect light
+    sends back the light that arrives there alone (the sun's, the lamps',
+    a glow, the sky's ambient where the probes see the sky), never the
+    ambient a face keeps whatever stands over it, and a face takes that
+    bounced light whole under every sky (gi.rs `traced_shares`); then the
+    kept ambient bounces as light and a face takes the bounced light by
+    the ambient's share, the Second Life viewer's weight of a probe, so
+    none under a sky without an ambiance. Under a sky whose ambiance is
+    under 1 every hit is lit by the pass, none copied from the screen (in
+    the demo room, the indirect light's trace 0.37 ms for 0.32). Look in
+    the demos of `ambiance` for the neons' glow on the wall, which only
+    the first state has under a sky without an ambiance.
 
   The reflections' names:
   - `grain`: a normal map whose texels are no larger than a pixel widens
@@ -18445,6 +18478,10 @@ What the inventory must show with these scenarios:
   and the neons plain, no light at all: the room must be black with the
   probes; with `AURORA_GI=0` it stays grey, the traced light's hits beyond
   the screen taking the open sky's hemisphere (what the probes are for).
+  `board`: walled up, the strip and the tube fullbright white faces: with
+  `AURORA_DEMO_TOD=0` and `AURORA_DEMO_SKY=1.08,0.8,0.1` (a dim sky
+  without a probe ambiance) they light the wall, the ceiling and the floor
+  beside them, as the neons do.
   The bounced light along a crease: with
   `AURORA_DEMO_CAMERA=close,1010,600,40` and a capture at frame 4000, the
   edge of the pale box seen close, its top lit and its side not: the light

@@ -17,7 +17,9 @@
 //!
 //! `closed`: the doorway walled up, the neons the room's only light; `dark`:
 //! walled up and the neons plain, no light at all: the traced light must
-//! leave the room black (no light the bounces make up).
+//! leave the room black (no light the bounces make up); `board`: walled up,
+//! the strip and the tube fullbright white faces in the neons' place, which
+//! light the walls around them as the neons do.
 //!
 //! AURORA_DEMO_GLITTER=1 adds, in any of them, what sparkled under the
 //! ray-traced reflections in a resident's dark room: four polished panels
@@ -96,6 +98,8 @@ pub enum Variant {
     Closed,
     /// `dark`: the doorway walled up, the neons plain.
     Dark,
+    /// `board`: the doorway walled up, the neons fullbright white faces.
+    Board,
 }
 
 impl Variant {
@@ -104,6 +108,7 @@ impl Variant {
             "1" => Some(Self::Open),
             "closed" => Some(Self::Closed),
             "dark" => Some(Self::Dark),
+            "board" => Some(Self::Board),
             _ => None,
         }
     }
@@ -524,16 +529,17 @@ fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
     id += 1;
     // the pink strip along the east wall, the cyan tube standing in the
     // north-east corner
-    // (`dark`: plain dark faces, sending nothing)
+    // (`dark`: plain dark faces, sending nothing; `board`: fullbright white)
     let neon = |id, pos, scale, shape, mat| {
-        let lit = variant != Variant::Dark;
+        let board = variant == Variant::Board;
+        let lit = variant != Variant::Dark && !board;
         prim(
             id,
             pos,
             Quat::IDENTITY,
             scale,
             shape,
-            te(if lit { [1.0; 4] } else { [0.05, 0.05, 0.05, 1.0] }, 0, false, 0.0),
+            te(if lit || board { [1.0; 4] } else { [0.05, 0.05, 0.05, 1.0] }, 0, board, 0.0),
             ExtraParams {
                 render_materials: if lit { (0..6).map(|f| (f, mat)).collect() } else { Vec::new() },
                 ..Default::default()
@@ -591,7 +597,7 @@ mod tests {
 
     #[test]
     fn neon_room_starts_inside_facing_the_strip() {
-        for variant in [Variant::Open, Variant::Closed, Variant::Dark] {
+        for variant in [Variant::Open, Variant::Closed, Variant::Dark, Variant::Board] {
             let objects = objects_of(1, variant);
             // the walled-up doorway takes the last id
             assert_eq!(objects.len() as u32, COUNT - u32::from(variant == Variant::Open));
@@ -599,7 +605,17 @@ mod tests {
             assert!(objects.iter().enumerate().all(|(k, o)| o.local_id == 1 + k as u32));
             // the neons send light but in the dark room
             let emissive = objects.iter().filter(|o| !o.extra.render_materials.is_empty()).count();
-            assert_eq!(emissive, if variant == Variant::Dark { 0 } else { 2 });
+            assert_eq!(emissive, if matches!(variant, Variant::Dark | Variant::Board) { 0 } else { 2 });
+            // `board`: the same two faces fullbright, sending their own colour
+            let fullbright = objects
+                .iter()
+                .filter(|o| {
+                    o.texture_entry
+                        .as_ref()
+                        .is_some_and(|t| t.faces[0].bump_shiny_fullbright & 0x20 != 0)
+                })
+                .count();
+            assert_eq!(fullbright, if variant == Variant::Board { 2 } else { 0 });
         }
         assert_eq!(Variant::parse(" closed "), Some(Variant::Closed));
         assert_eq!(Variant::parse("0"), None);

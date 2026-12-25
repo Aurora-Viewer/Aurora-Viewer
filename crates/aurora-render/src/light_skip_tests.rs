@@ -73,6 +73,8 @@ fn probes_on() -> bool { return true; }
 fn probe_point(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> { return world_pos; }
 fn probe_max_lod() -> f32 { return 5.0; }
 fn probe_pass_ambiance() -> f32 { return 1.0; }
+fn traced_ambient() -> f32 { return 1.0; }
+fn traced_bounced() -> f32 { return 1.0; }
 fn probe_pass_radiance() -> f32 { return 1.0; }
 fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, want_b: bool, automatic: bool,
                       amblit: vec3<f32>) -> ProbePair {
