@@ -16203,14 +16203,17 @@ impl App {
         }
         self.look_hover = None;
         self.hover_tips.avatar = None;
-        let tips_on = self.hover_tips_on();
+        // In free-pointer mouselook, preview the same actions a mouse click
+        // can perform, without turning a hover into a gaze target or a card.
+        let free_pointer = self.free_mouselook_pointer();
+        let tips_on = !free_pointer && self.hover_tips_on();
         if matches!(self.screen, Screen::World)
             && !self.build.open
             && !self.alt
             && !self.ctrl
             && !self.shift
             && self.mouse_mode == MouseMode::None
-            && !self.camera.mouselook()
+            && (!self.camera.mouselook() || (free_pointer && self.focused && !self.right_drag))
             && self.media_cursor.is_none()
             && !self.interface_under_cursor()
             && !ctx.egui_wants_pointer_input()
@@ -16219,6 +16222,7 @@ impl App {
             if hud.is_some() {
                 self.hover_drawn.cancel(&mut gfx.renderer);
             }
+            let mut hover_point = None;
             let hovered = hud.or_else(|| {
                 // Preserve the world hover cache (scene/hover.rs).
                 let ray = gfx.renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1);
@@ -16233,8 +16237,10 @@ impl App {
                     self.settings.draw_distance,
                     self.clicks.waiting(),
                 );
-                // the same pick gives the look-at its point
-                self.look_hover = point.map(|p| (idx, p));
+                hover_point = point;
+                if !free_pointer {
+                    self.look_hover = point.map(|p| (idx, p));
+                }
                 // the hover tips name the avatars the search leaves out,
                 // in front of what it found
                 if tips_on && let Some(ray) = ray {
@@ -16256,7 +16262,8 @@ impl App {
             // MediaFirstClickInteract reads the owner of a media object
             // before the click: LLSelectMgr::setHoverObject asks its
             // properties as the pointer comes on it
-            if let Some(idx) = hovered
+            if !free_pointer
+                && let Some(idx) = hovered
                 && self.settings.media.first_click_interact
                 && self.media.has_media(&self.world, idx)
                 && let Some((root, _)) = crate::interaction::root(&self.world, idx)
@@ -16272,9 +16279,8 @@ impl App {
                     self.send(cmd);
                 }
                 // less what RLVa refuses, measured at the hovered point
-                let point = self.look_hover.map(|(_, p)| p);
                 let ray = gfx.renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1);
-                if let Some(action) = self.hover_cursor_action(idx, point, ray) {
+                if let Some(action) = self.hover_cursor_action(idx, hover_point, ray) {
                     if self.demo && self.frame_count == 722 && std::env::var_os("AURORA_DEMO_ACTIONS").is_some() {
                         log::info!("demo action hover: {action:?}, prim={}", target.clicked.local_id);
                     }
