@@ -8963,6 +8963,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_WEB_BROWSER=<page>` | Toolbar web browser window open at start on this page |
 | `AURORA_DEMO_AVATAR_WELCOME=<page>\|sl` | Avatar Welcome Pack window open at start on this page (`sl`: the Second Life page) |
 | `AURORA_DEMO_DESTINATIONS=compact\|wide\|legacy\|empty\|<page>\|sl` | Destinations window open at start: Aurora's window on a made-up guide, the Legacy web window, or a web page (`sl`: the Second Life guide) |
+| `AURORA_DEMO_PLACE_SEARCH=bar\|menu\|typo\|find\|all\|discover\|theme\|place\|planet[-cold\|-near\|-map]\|earth[-cold]\|map[-cold]\|quick` | The one place search (MCD Next): the place menu's sections, a typo, Discover, a place, the planet or Ctrl+J, on the made-up guide and regions (`-cold`: most regions still to look up) |
 | `AURORA_DEMO_MARKETPLACE_LISTINGS=<mode>` | Marketplace listings window open on a simulated SLM server |
 | `AURORA_DEMO_BAN=1\|group\|list\|pass[:<metres>]` | Ban lines: the wall of a parcel that refuses the avatar, for each reason, from the ground or in flight, and that parcel on the mini-map |
 | `AURORA_DEMO_RESTRICTED=1` | Parcel that forbids everything |
@@ -14178,30 +14179,124 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   is checked on the grid: the body, then the clothing chosen, are copied
   from the Library into Clothing and worn.
 - **`AURORA_DEMO_DESTINATIONS=compact|wide|legacy|empty`**: Aurora's
-  Destinations window (Preferences › Aurora › Destinations, the default)
-  opens at start on a guide made up offline (`demo_destinations.rs`: 11
+  Destinations (Preferences › Aurora › Destinations, the default)
+  open at start on a guide made up offline (`demo_destinations.rs`: 11
   categories, 13 invented places with plain pictures drawn by the viewer,
-  read by the real feed's parser; no network). The window opens wide the
+  read by the real feed's parser; no network), in the Search window on its
+  Destinations chip. With Search on tabs (Preferences › Aurora › Search)
+  they keep a window of their own: it opens wide the
   first time, then in the view chosen last (`destinations_wide`, saved);
   the two modes force their view for the run without changing the saved
-  one. `compact`: the compact view (440 wide), the first visited place
+  one. `compact`: the compact view (440 wide; Search at 720, its least), the first visited place
   opened in its row; `wide`: the wide view (1120), a rail of categories
   with counts, three columns of cards and the preview of a place. Check in both: What's Hot Now first
   (7 places, by population), the G / M / A toggles (A off by default; a
-  rating above the account's is not offered), the order menu (population,
+  rating above the account's is not offered), the order menu (best match, population,
   name, newest), the search (it covers every category: "saiko" lists two
   places), the people count on the pictures, "Already visited" on Lantern
   Isle and Pixel Arcade (from the demo's teleport history), "Until …" on
   the Garden Concert, the footer "Official grid guide · updated just now"
   and its refresh button. Teleport, Show on map, About Land and Copy SLurl
   act as for any place link; Create landmark and Add to favorites are
-  dimmed with a tooltip outside the place's region. The widen / compact
-  button of the title bar (or the window's edge dragged across the
-  widening point) switches the two layouts; "Hide visited places"
+  dimmed with a tooltip outside the place's region. The window's edge
+  dragged across the widening point (or the widen / compact button in the
+  title bar of the guide's own window) switches the two layouts; "Hide visited places"
   is in the wide toolbar only. `empty`: a guide with categories and no
   place ("No place with these filters."). `legacy`: the Legacy style for
   this run, the guide's web page (below). When the window closes, the log
   says how many pictures it let go (`destination guide: window closed`).
+- **`AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|find|all|discover|theme|place|planet[-cold|-near|-map]|earth[-cold]|map[-cold]|quick`**: the
+  one place search ported from MCD Next (`place_search.rs`,
+  `ui/place_search.rs`, `demo_place_search.rs`), on the made-up guide of
+  `AURORA_DEMO_DESTINATIONS` (no network), its regions put on the world map
+  at made-up squares (some with people) and made-up continents for the
+  planet. `bar`: the place at the top turns into the search field (MCD
+  Next's location field, Preferences › Aurora › Place search: in the
+  location field, the default) and "lantern" is typed (frame 320), the list
+  under it; `menu`: the same in Aurora's place menu for this run (the
+  setting is left as it is): Recently visited (Lantern Pier), Regions
+  (Lantern Isle), Destinations (Lantern Isle, with its picture), then
+  "Search everything for “lantern” in Destinations". `typo`: "harbormor"
+  finds Harbourmoor and Welcome Harbour. `find`: "moonfall", which no
+  known region is named: "Find regions named “moonfall”" is the row before
+  the last one, "Search everything for “moonfall” in Destinations".
+  `discover`: Search on its Destinations chip
+  (Search and Destinations are one window in Aurora's style; the toolbar's
+  and World › Destinations open it there, and close it), widened, on "neonvale": the
+  "Best match" card (Neonvale, Teleport to Neonvale, Legacy
+  map), then the guide's cards. `place`: "lantrn isle", the place
+  previewed. `planet`: the planet page with every place of the guide
+  ("Planet (All)", first in the rail and in the chips; drag to turn, wheel
+  to zoom, a click on a glowing place picks it and turns to it;
+  Destinations, Events and Live crowds pills, each lighting up its own: the
+  guide's places, its events, the regions the world map knows people in;
+  Busiest right now; Legacy map
+  opens the flat world map on the picked place). Its two cards and the places'
+  names are clear on a glass skin, solid with "Disable glass" or in high contrast. The grid lies on the ball with
+  the world map globe's projection (`AURORA_DEMO_MAP=globe` shows that one),
+  in the same night sky (the real stars, the Milky Way), with the region's
+  moon beside it (a plain disc in the demo, whose sky has no moon picture);
+  the sky turns with a drag, more slowly than the globe, and rests while the
+  globe drifts or turns to a place. The wheel goes to what is under the
+  pointer. Once the globe is larger than the window it lights up and becomes
+  the grid's map, then lies flat, north up, down to single regions: the world
+  map's tiles at its levels of detail (made up in the demo), the same places
+  on their squares, the cards and the legend more solid over it. On the map a
+  drag takes it along, a double click goes closer, a click on a place picks
+  it where it is, and one in the lists goes there; the wheel leads back to
+  the globe. Under RLVa @showworldmap, and on a grid without a map server, it
+  stays a globe. `planet-near` and `planet-map` start zoomed in: the map
+  coming out on the globe, and flat.
+  `earth`: a category (Nature & Beaches), then "Show on Earth" over its
+  list: the planet with that list only (all of it beside the globe, the
+  category still marked). `map`: the same with "Legacy map": the world map
+  opens on the whole list, in the side panel layout and flat however far it
+  is zoomed out (no globe until it is closed and opened again, at the zoom
+  the world map had before), a
+  pin on each place (the names of the pins under the pointer beside it); the
+  pins follow the list, and leave when the map closes. Both buttons are
+  over every list, for the whole list, and on a previewed place and an
+  opened row, for that place (the map goes to it, the planet keeps the list
+  and turns to it); in a narrow window those of the list keep their icons
+  only. A category clicked while a text is searched leaves the search
+  (Search's field empties), and so does "Planet (All)". `quick`: the quick
+  place search (World › Quick place search, Ctrl+J) with "amberhld" typed.
+  `all`: Search on "All" with "lantern": the places first. `theme`: Search on
+  Destinations with "ruhiger japanischer Garten" (Saiko Gardens). Check in each:
+  ↑ / ↓ choose a row, Enter or a click goes (a teleport, a landmark, the
+  region), Enter with no row chosen goes to a SLURL or coordinates as typed,
+  to a region the map already knows by that name, else asks the grid for
+  the region (one MapNameRequest, as the world map's search and Firestorm's
+  location bar do on Enter) and teleports when it exists, or opens
+  Destinations on the text when it does not (the demo grid answers nothing:
+  Destinations opens at once); Escape closes. Typing reads only what the
+  viewer already holds: nothing is asked while typing. When the text is
+  not exactly a known region, the row "Find regions named …" asks the grid
+  once (MapNameRequest finds the regions starting like it). Search's "All" lists the same places first, above
+  the directories. Destinations filters the crowd (busy 20+, quiet 5 or fewer) and sorts the
+  nearest first; a sentence or a theme is read with a small dictionary ("japanische
+  Stadt mit vielen Geschäften", "Strand", "Mittelalter", "Hogwarts"). With
+  the classic bars (`AURORA_DEMO_BARS=legacy`) a click on the place always
+  opens the place menu, so `bar` shows the same as `menu`; the field a
+  toolbar's SLURL button opens keeps Firestorm's list. `bar` as described
+  needs the islands (`AURORA_DEMO_BARS=islands`). The planet and the
+  pins of a list start with the regions the map knows and look the others
+  up by name one after another, the busiest place's first: four a second at
+  most, each once a session, and only while the planet or the list's map is
+  drawn (the count beside the planet's layers and the buttons' tooltips say
+  how many places are found); a click on an unknown place asks its region
+  at once. What is found is kept for a month in the cache folder
+  (`planet/<grid>-regions.txt`, nothing in the demo): the next start shows
+  those places at once and asks only for the missing ones. `planet-cold`,
+  `earth-cold` and `map-cold` start with three of the regions: the places
+  come in one by one in the first seconds. The world map shows the grid at
+  its widest meanwhile, then moves to the list's places, unless it was moved
+  or zoomed by hand (closed, it goes back to its own zoom). The log says
+  what was asked (`planet: 8 regions looked up in 2 s (done), 11 kept`).
+  Under Reduce motion the planet does
+  not turn or drift and jumps to a picked place. RLVa (@tploc, @tplm,
+  @unsit while seated) greys the teleport rows and buttons; Enter then
+  opens Destinations.
 - **`AURORA_DEMO_DESTINATIONS=<page>|sl`**: the Destination Guide
   (toolbar `destinations`, World › Destinations after Places,
   LLFloaterDestinations) stands for this page in demo and opens at start;

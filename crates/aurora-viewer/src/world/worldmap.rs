@@ -467,6 +467,9 @@ pub struct Sims {
     /// leaves (a wider look than needed, never a wrong one), back to 0 with
     /// the last of them.
     widest: u32,
+    /// Raised when a region is added, renamed or dropped: who follows where
+    /// the regions are by name reads them again then, and not at every reply.
+    revision: u64,
 }
 
 impl std::ops::Deref for Sims {
@@ -497,7 +500,16 @@ impl Sims {
         } else {
             self.forget_large(&corner);
         }
+        if self.by_corner.get(&corner).is_none_or(|known| known.name != sim.name) {
+            self.revision += 1;
+        }
         self.by_corner.insert(corner, sim);
+    }
+
+    /// Changes with the regions' names and places, not with what else a
+    /// reply says of them.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Add a region the map does not know yet; one it knows stays as it is.
@@ -509,10 +521,13 @@ impl Sims {
 
     pub fn remove(&mut self, corner: &(u32, u32)) -> Option<SimInfo> {
         self.forget_large(corner);
-        self.by_corner.remove(corner)
+        let gone = self.by_corner.remove(corner);
+        self.revision += u64::from(gone.is_some());
+        gone
     }
 
     pub fn clear(&mut self) {
+        self.revision += 1;
         self.by_corner.clear();
         self.large.clear();
         self.widest = 0;
@@ -587,6 +602,16 @@ pub struct WorldMap {
     pub overlays: HashMap<RegionHandle, (u32, u32, Vec<u8>)>,
     /// Bumped when an overlay changes (mini-map property lines redraw).
     pub overlay_generation: u64,
+    /// Bumped when a reply changes what the map knows of its regions (a
+    /// MapBlockReply) or of their people (a MapItemReply of agent counts):
+    /// the place search and the planet follow it, so that a new count or
+    /// rating shows even when the number of regions stays the same.
+    pub regions_generation: u64,
+    /// Names a name search found no region for (lower case), and when: the
+    /// reply's last block repeats the name asked with access 255
+    /// (MapSearchModule's terminator; LLWorldMapMessage::processMapBlockReply
+    /// hands it to the location bar's callback, which then searches).
+    pub names_not_found: HashMap<String, Instant>,
     /// Latest collision parcel and the last "Cannot enter parcel" alert.
     pub collision: Option<Collision>,
     pub blocked_alert: Option<Instant>,
@@ -604,7 +629,9 @@ pub struct WorldMap {
 /// a link (only when it is clicked, LLURLDispatcher → sendNamedRegionRequest):
 /// a region not known yet is asked once per session with MapNameRequest,
 /// at most `RATING_REQUESTS_PER_SECOND` names a second, and only for the
-/// links shown on screen.
+/// links shown on screen. The regions of the places shown on the planet or
+/// marked on the map share that pace, and come after the links
+/// (`WorldMap::look_up_place`).
 #[derive(Default)]
 pub struct RegionRatings {
     by_name: HashMap<String, u8>,
@@ -651,10 +678,15 @@ impl RegionRatings {
         None
     }
 
+    /// Whether the rate allows a lookup now.
+    fn paced(&self, now: Instant) -> bool {
+        let interval = std::time::Duration::from_secs(1) / RATING_REQUESTS_PER_SECOND;
+        self.last_sent.is_none_or(|t| now.duration_since(t) >= interval)
+    }
+
     /// The next lookup to send, when the rate allows it.
     pub fn next_request(&mut self, now: Instant) -> Option<NetCommand> {
-        let interval = std::time::Duration::from_secs(1) / RATING_REQUESTS_PER_SECOND;
-        if self.last_sent.is_some_and(|t| now.duration_since(t) < interval) {
+        if !self.paced(now) {
             return None;
         }
         let name = self.queue.pop_front()?;
@@ -782,7 +814,20 @@ impl WorldMap {
         }
     }
 
+    /// Whether a name search answered, after `since`, that no region has
+    /// this name.
+    pub fn name_not_found_since(&self, name: &str, since: Instant) -> bool {
+        self.names_not_found.get(&name.trim().to_lowercase()).is_some_and(|at| *at >= since)
+    }
+
+    /// What the map knows of its regions and their people, as a stamp that
+    /// changes with any reply and with any region added or dropped.
+    pub fn regions_stamp(&self) -> (u64, usize, usize) {
+        (self.regions_generation, self.sims.len(), self.agents.len())
+    }
+
     pub fn apply_blocks(&mut self, blocks: Vec<MapBlock>) {
+        self.regions_generation += 1;
         self.generation += 1;
         // slots of this reply with no region, named or not: a tracked spot
         // in one of them is invalid (insertRegion)
@@ -793,6 +838,15 @@ impl WorldMap {
             // its name: a name search ends on a block that repeats the
             // requested name with this access, away from the real region
             if b.access == SIM_ACCESS_NONE {
+                if !b.name.is_empty() {
+                    let name = b.name.trim().trim_end_matches('#').to_lowercase();
+                    if self.region_by_name(&name).is_none() {
+                        if self.names_not_found.len() > 256 {
+                            self.names_not_found.clear();
+                        }
+                        self.names_not_found.insert(name, Instant::now());
+                    }
+                }
                 no_region.push(key);
                 if b.name.is_empty() {
                     self.null_sims.insert(key);
@@ -868,6 +922,7 @@ impl WorldMap {
                 }
             }
             self.agents.extend(by_sim);
+            self.regions_generation += 1;
             return;
         }
         let list = self.items.entry(item_type).or_default();
@@ -985,22 +1040,49 @@ impl WorldMap {
         });
     }
 
-    /// Ask for a tracked region by name no more than once a minute.
-    pub fn want_named_region(&mut self, name: &str) {
+    /// Ask for a tracked region by name no more than once a minute. When the
+    /// request was sent whose answer counts: now, or within the last minute
+    /// (None for an empty name).
+    pub fn want_named_region(&mut self, name: &str) -> Option<Instant> {
         let lower = name.trim().to_lowercase();
         if lower.is_empty() {
-            return;
+            return None;
         }
         let now = Instant::now();
-        if self
-            .named_region_asked
-            .get(&lower)
-            .is_some_and(|t| now.duration_since(*t) < AGENTS_UPDATE)
+        if let Some(t) = self.named_region_asked.get(&lower)
+            && now.duration_since(*t) < AGENTS_UPDATE
         {
-            return;
+            return Some(*t);
         }
         self.named_region_asked.insert(lower.clone(), now);
         self.out.push(NetCommand::MapNameRequest { name: lower });
+        Some(now)
+    }
+
+    /// Whether the region of a place may be looked up now
+    /// (`look_up_place`): at the pace of the links' lookups, and once none
+    /// of them waits.
+    pub fn may_look_up(&self, now: Instant) -> bool {
+        self.ratings.queue.is_empty() && self.ratings.paced(now)
+    }
+
+    /// Whether a region (lower case) was looked up by name this session, for
+    /// a link, a place or the Region Tracker.
+    pub fn looked_up(&self, region: &str) -> bool {
+        self.ratings.asked.contains(region) || self.named_region_asked.contains_key(region)
+    }
+
+    /// Looks up where the region (lower case) of a place of the Destination
+    /// Guide is, with the message of the world map's search. The callers ask
+    /// `may_look_up` first, and each region once (`looked_up`).
+    pub fn look_up_place(&mut self, region: &str, now: Instant) {
+        // also one the search could not send: it must not hold up the others
+        self.ratings.asked.insert(region.to_owned());
+        let Some(name) = crate::place_search::map_search_name(region) else {
+            return;
+        };
+        self.ratings.last_sent = Some(now);
+        self.out.push(NetCommand::MapNameRequest { name });
     }
 
     /// LLFloaterWorldMap::trackAvatar: follow a friend who lets us see them
@@ -1416,9 +1498,82 @@ mod tests {
     #[test]
     fn named_region_tracker_refresh_is_limited_to_once_per_minute() {
         let mut map = WorldMap::default();
-        map.want_named_region(" Ahern ");
-        map.want_named_region("ahern");
+        let sent = map.want_named_region(" Ahern ");
+        assert!(sent.is_some());
+        assert_eq!(map.want_named_region("ahern"), sent, "the first request answers both");
         assert!(matches!(map.take_commands().as_slice(), [NetCommand::MapNameRequest { name }] if name == "ahern"));
+        assert_eq!(map.want_named_region("  "), None);
+        // a minute later it is asked again, and only that answer counts: not
+        // a "no such region" of the first request that came late
+        let Some(first) = Instant::now().checked_sub(AGENTS_UPDATE) else {
+            return;
+        };
+        map.named_region_asked.insert("ahern".into(), first);
+        map.names_not_found.insert("ahern".into(), first + Duration::from_secs(1));
+        let again = map.want_named_region("Ahern").expect("asked");
+        assert!(again > first);
+        assert!(!map.name_not_found_since("ahern", again));
+        assert_eq!(map.take_commands().len(), 1);
+    }
+
+    fn named(x: u16, y: u16, name: &str, access: u8) -> MapBlock {
+        MapBlock {
+            x,
+            y,
+            name: name.into(),
+            access,
+            region_flags: 0,
+            water_height: 20,
+            agents: 0,
+            map_image_id: Uuid::nil(),
+            size_x: 256,
+            size_y: 256,
+        }
+    }
+
+    #[test]
+    fn a_new_count_of_people_changes_the_stamp_even_with_as_many_regions() {
+        let mut map = WorldMap::default();
+        map.apply_blocks(vec![named(1000, 1000, "Ahern", 13)]);
+        let item = |extra| MapItem {
+            x: 1000 * 256 + 128,
+            y: 1000 * 256 + 128,
+            id: Uuid::nil(),
+            extra,
+            extra2: 0,
+            name: String::new(),
+        };
+        map.apply_items(map_item::AGENT_LOCATIONS, vec![item(3)]);
+        let before = map.regions_stamp();
+        map.apply_items(map_item::AGENT_LOCATIONS, vec![item(9)]);
+        assert_eq!(map.sims.len(), 1);
+        assert_ne!(map.regions_stamp(), before, "same regions, new people");
+        let before = map.regions_stamp();
+        // a rating that changes, same region
+        map.apply_blocks(vec![named(1000, 1000, "Ahern", 21)]);
+        assert_ne!(map.regions_stamp(), before);
+    }
+
+    #[test]
+    fn a_name_search_says_when_no_region_has_the_name() {
+        let mut map = WorldMap::default();
+        let asked = Instant::now();
+        // the prefix matches, then the terminator repeating the name asked
+        map.apply_blocks(vec![named(1000, 1000, "Harbourmoor", 13), named(0, 0, "harbormor", 255)]);
+        assert!(map.name_not_found_since("Harbormor", asked));
+        assert!(!map.name_not_found_since("harbourmoor", asked));
+        assert_eq!(map.region_by_name("HARBOURMOOR"), Some((1000, 1000)));
+        assert_eq!(map.region_by_name("harbour"), None, "exact names only");
+        // a found region is never "not found", even from its own terminator
+        map.apply_blocks(vec![named(1000, 1000, "Harbourmoor", 13), named(0, 0, "harbourmoor", 255)]);
+        assert!(!map.name_not_found_since("harbourmoor", asked));
+        // nor in another case, outside ASCII too (an OpenSim grid's names)
+        map.apply_blocks(vec![named(1001, 1000, "ÎLE DE NÉRÉE", 13), named(0, 0, "île de nérée", 255)]);
+        assert!(!map.name_not_found_since("Île de Nérée", asked));
+        assert_eq!(map.region_by_name("île de nérée"), Some((1001, 1000)));
+        // a short name's '#' is not part of it
+        map.apply_blocks(vec![named(0, 0, "zq#", 255)]);
+        assert!(map.name_not_found_since("zq", asked));
     }
 
     const REFUSALS: [Refusal; 4] = [Refusal::Banned, Refusal::Group, Refusal::List, Refusal::Pass];
@@ -2316,6 +2471,42 @@ mod tests {
             panic!("the queue keeps its order");
         };
         assert_eq!(name, format!("region {}", RATING_REQUESTS_PER_SECOND + 1));
+    }
+
+    #[test]
+    fn the_places_share_the_links_pace_and_come_after_them() {
+        let mut m = WorldMap::default();
+        let t0 = Instant::now();
+        let step = Duration::from_secs(1) / RATING_REQUESTS_PER_SECOND;
+        assert!(m.may_look_up(t0) && !m.looked_up("neonvale"));
+        m.look_up_place("neonvale", t0);
+        assert!(m.looked_up("neonvale"));
+        // four a second, whoever asks
+        assert!(!m.may_look_up(t0 + step / 2) && m.may_look_up(t0 + step));
+        m.ratings.want("Harbourmoor");
+        assert!(m.ratings.next_request(t0 + step / 2).is_none());
+        // the link waiting goes first
+        assert!(!m.may_look_up(t0 + step));
+        assert!(m.ratings.next_request(t0 + step).is_some());
+        assert!(!m.may_look_up(t0 + step) && m.may_look_up(t0 + step * 2));
+        // a link to a region looked up for a place asks nothing more
+        assert_eq!(m.ratings.want("Neonvale"), None);
+        assert!(m.may_look_up(t0 + step * 2));
+        // one that is no region's name is not sent, nor picked again
+        m.look_up_place("no/region", t0 + step * 2);
+        assert!(m.looked_up("no/region") && m.may_look_up(t0 + step * 2));
+        // a short name goes as the map's search sends it
+        m.look_up_place("ra", t0 + step * 2);
+        m.want_named_region("Ahern");
+        assert!(m.looked_up("ahern") && m.looked_up("ra"));
+        let sent: Vec<String> = std::mem::take(&mut m.out)
+            .into_iter()
+            .filter_map(|c| match c {
+                NetCommand::MapNameRequest { name } => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, ["neonvale", "ra#", "ahern"]);
     }
 
     #[test]

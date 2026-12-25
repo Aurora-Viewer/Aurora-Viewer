@@ -123,6 +123,7 @@ mod outside;
 mod overlay_hooks;
 mod own_motion;
 mod physics_editor;
+mod place_search;
 mod pose_stand;
 mod power_saving;
 mod power_state;

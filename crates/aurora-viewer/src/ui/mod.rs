@@ -150,6 +150,7 @@ pub mod phototools;
 pub mod physics;
 pub mod place_card;
 pub mod place_details;
+pub mod place_search;
 pub mod places;
 pub mod portals;
 pub mod pose_stand;
@@ -299,6 +300,9 @@ pub struct Panels {
     pub avatar_welcome: bool,
     /// The Destination Guide (toolbar `destinations`, World › Destinations).
     pub destinations: bool,
+    /// Search shows its Destinations chip, where the button and the menu
+    /// entry open it (Aurora's Search): the button is lit. Set by the app.
+    pub search_destinations: bool,
     /// "Phototools" (toolbar `phototools`).
     pub phototools: bool,
     /// "Quick preferences" (toolbar `quickprefs`).
@@ -412,6 +416,7 @@ impl Panels {
             web_browser: false,
             avatar_welcome: false,
             destinations: false,
+            search_destinations: false,
             phototools: false,
             quick_prefs: false,
             director: false,

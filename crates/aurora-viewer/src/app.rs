@@ -615,6 +615,23 @@ struct LogoData {
     icon: Option<(Vec<u8>, u32, u32)>,
 }
 
+/// Enter on a name in the place search, waiting for the grid's answer.
+struct PlaceLookup {
+    /// The region name asked (before any comma, as typed).
+    name: String,
+    /// The whole text, for Discover when no region has that name.
+    text: String,
+    asked: Instant,
+    /// When the request whose answer counts was sent: a name asked within
+    /// the last minute is not sent again (`WorldMap::want_named_region`).
+    since: Instant,
+    /// The map's `regions_stamp` when it was last searched for the name.
+    seen: Option<(u64, usize, usize)>,
+}
+
+/// An Enter whose lookup has no answer at all by then opens Discover.
+const PLACE_LOOKUP_WAIT: Duration = Duration::from_secs(8);
+
 fn login_portrait_is_full(width: u32, height: u32, target_w: u32, target_h: u32) -> bool {
     width >= target_w && height >= target_h
 }
@@ -1303,6 +1320,13 @@ pub struct App {
     avatar_welcome_ui: ui::avatar_welcome::AvatarWelcomeUi,
     welcome_wears: avatar_welcome::WelcomeWears,
     destinations_ui: ui::destinations::DestinationsUi,
+    /// The quick place search (Ctrl+J, `ui/place_search.rs`).
+    quick_place: ui::place_search::QuickPlace,
+    /// The one place search's candidates, and what they were made from.
+    place_index: crate::place_search::Latest,
+    /// Enter on a name in the place search, waiting for the grid's answer
+    /// (`poll_place_lookup`).
+    place_lookup: Option<PlaceLookup>,
     /// Me › Marketplace listings (LLFloaterMarketplaceListings).
     listings_ui: ui::marketplace_listings::ListingsUi,
     /// The demo's SLM server (AURORA_DEMO_MARKETPLACE_LISTINGS).
@@ -2865,6 +2889,9 @@ impl App {
             avatar_welcome_ui: Default::default(),
             welcome_wears: Default::default(),
             destinations_ui: Default::default(),
+            quick_place: Default::default(),
+            place_index: Default::default(),
+            place_lookup: None,
             listings_ui: Default::default(),
             demo_slm: None,
             demo_fetch: None,
@@ -4477,6 +4504,11 @@ impl App {
         self.portal_journey = None;
         // its teleport belongs to the session that held it
         self.suitcase_ask = None;
+        self.place_lookup = None;
+        // (nor may the next account find the last one's text, or its places)
+        self.quick_place.close();
+        self.place_index.clear();
+        crate::place_search::publish(&self.egui_ctx, self.place_index.index.clone());
         self.follow_recovery = None;
         // a question left open belongs to its session: a yes in the next one
         // would act on another session's objects
@@ -4522,6 +4554,10 @@ impl App {
         // the guide belongs to the grid, and its browser to the session
         self.destinations_ui = Default::default();
         self.panels.destinations = false;
+        self.panels.search_destinations = false;
+        // and so do the places of a list shown on the world map, which may
+        // stay open into the next session
+        crate::place_search::clear_map_marks(&self.egui_ctx);
         // the listings belong to the account (LLMarketplaceData)
         self.listings_ui = Default::default();
         self.demo_slm = None;
@@ -5516,7 +5552,7 @@ impl App {
                 if self.demo {
                     let mut visits = crate::demo::place::history();
                     // AURORA_DEMO_DESTINATIONS: two of the guide's places visited
-                    if crate::demo::destinations::mode().is_some() {
+                    if crate::demo::destinations::mode().is_some() || crate::demo::place_search::mode().is_some() {
                         visits.extend(crate::demo::destinations::history());
                         visits.sort_by(|a, b| a.date.total_cmp(&b.date));
                     }
@@ -6796,6 +6832,7 @@ impl App {
                 self.settings.texture_library.presentation.window(),
                 &mut self.panels.texture_library,
             ),
+            Action::QuickPlaceSearch => self.toggle_quick_place(),
             Action::IkEdit => {
                 self.ik_editor.open_ik();
                 let window = self.ik_editor.window_id();
@@ -9164,17 +9201,357 @@ impl App {
         self.settings.save();
     }
 
+    /// AURORA_DEMO_PLACE_SEARCH: the guide's regions on the world map (a few
+    /// with people), the planet's made-up land, and the part shown.
+    fn demo_place_search(&mut self, mode: crate::demo::place_search::Mode) {
+        use crate::demo::place_search::{Mode, typed};
+        use ui::destinations::aurora::DemoList;
+        for &(name, (gx, gy), access, people) in crate::demo::place_search::known_at_start() {
+            self.world.map.sims.insert(
+                (gx, gy),
+                crate::world::worldmap::SimInfo {
+                    name: name.to_owned(),
+                    access,
+                    flags: 0,
+                    image: uuid::Uuid::nil(),
+                    size_x: 256,
+                    size_y: 256,
+                },
+            );
+            if people > 0 {
+                self.world
+                    .map
+                    .agents
+                    .insert((gx, gy), vec![(gx * 256 + 128, gy * 256 + 128, people)]);
+            }
+        }
+        self.destinations_ui
+            .aurora
+            .planet
+            .demo_land(crate::demo::place_search::land_cells());
+        self.panels.perf = false;
+        match mode {
+            Mode::Bar | Mode::Menu | Mode::Typo | Mode::Find => {}
+            Mode::Quick => self.quick_place.open_with(typed(mode).to_owned()),
+            Mode::Theme => self.open_search_destinations(typed(mode)),
+            Mode::All => {
+                self.search_ui.open_all_on(typed(mode));
+                self.panels.search = true;
+            }
+            // Search's Destinations chip opens on the guide and its text:
+            // the planet and the preview are set after it
+            Mode::Discover | Mode::Place | Mode::Planet | Mode::PlanetNear | Mode::PlanetMap | Mode::Earth | Mode::Map => {
+                if self.unified_search() {
+                    self.open_search_destinations(typed(mode));
+                } else {
+                    self.panels.destinations = true;
+                    self.destinations_ui.aurora.discover(typed(mode));
+                }
+                self.destinations_ui.demo_wide = Some(true);
+                let aurora = &mut self.destinations_ui.aurora;
+                match mode {
+                    Mode::Planet => aurora.show_planet(),
+                    Mode::PlanetNear | Mode::PlanetMap => {
+                        aurora.show_planet();
+                        aurora.planet.view.zoom = if mode == Mode::PlanetNear { 3.4 } else { 90.0 };
+                    }
+                    Mode::Earth => aurora.demo_list = Some(DemoList::Earth),
+                    Mode::Map => aurora.demo_list = Some(DemoList::Map),
+                    _ => aurora.demo_open = mode == Mode::Place,
+                }
+            }
+        }
+    }
+
+    /// What a button of Destinations asks of the app, in its own window or
+    /// inside Search.
+    fn destinations_action(&mut self, action: ui::destinations::aurora::Action) {
+        use ui::destinations::aurora::Action;
+        match action {
+            Action::Landmark { favorite } => {
+                // LLFloaterCreateLandmark, in Favorites for the star
+                let folder = favorite
+                    .then(|| ui::places::system_folder(&self.world.inventory, ui::places::model::FOLDER_FAVORITES))
+                    .flatten();
+                self.open_create_landmark(folder);
+            }
+            Action::LegacyMap => self.show_legacy_map(),
+        }
+    }
+
+    /// Where the agent is on the grid, in region squares (fractions inside
+    /// its region): the distance to a place, the planet.
+    /// None under RLVa @showloc, which hides where we are: no "Nearest
+    /// first", no "you are here" on the planet (the Legacy Viewer's map
+    /// hides the position's labels and coordinates then).
+    fn agent_grid(&self) -> Option<(f64, f64)> {
+        if self.world.rlva.has("showloc") {
+            return None;
+        }
+        self.world.main_region.map(|h| {
+            let (x, y) = aurora_net::handle_to_origin(h);
+            let pos = self.world.agent.position;
+            ((x as f64 + pos.x as f64) / 256.0, (y as f64 + pos.y as f64) / 256.0)
+        })
+    }
+
+    /// The one place search's candidates (`place_search::Index`), made again
+    /// only when one of its sources changed and a place search shows (the
+    /// map's answers keep coming while nobody searches), and published for
+    /// the windows.
+    fn refresh_place_index(&mut self, ctx: &egui::Context) {
+        use std::hash::{Hash, Hasher};
+        let landmarks = self.world.landmarks.named(&self.world.inventory);
+        let session = self.world.tp_history.session();
+        let history = &self.world.tp_storage.items;
+        let access = self.world.agent_access();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        history.len().hash(&mut h);
+        history.last().map(|i| i.date.to_bits()).hash(&mut h);
+        session.items.len().hash(&mut h);
+        for e in session.items {
+            (&e.region, &e.parcel, &e.grid, e.handle).hash(&mut h);
+            e.position.to_array().map(f32::to_bits).hash(&mut h);
+        }
+        (std::sync::Arc::as_ptr(&landmarks).cast::<u8>() as usize).hash(&mut h);
+        self.destinations_ui.guide.generation.hash(&mut h);
+        (access.can_access_mature(), access.can_access_adult()).hash(&mut h);
+        let sources = h.finish();
+        // any reply that changed the regions or their people (not only
+        // their number: a new count of people, a rating)
+        let stamp = self.world.map.regions_stamp();
+        let now = Instant::now();
+        let stale = self.place_index.stale(sources, stamp, now);
+        if crate::place_search::take_wanted(ctx) && stale {
+            let regions: Vec<(String, u8, Option<u32>)> = self
+                .world
+                .map
+                .sims
+                .iter()
+                .map(|(key, sim)| {
+                    let people: i32 = self.world.map.agents.get(key).map_or(0, |a| a.iter().map(|(_, _, n)| *n).sum());
+                    (sim.name.clone(), sim.access, (people > 0).then_some(people as u32))
+                })
+                .collect();
+            let (history, session) = (history.clone(), session.items.to_vec());
+            let guide = self.destinations_ui.guide.categories.clone();
+            self.place_index.make(stamp, now, move || {
+                crate::place_search::candidates(&crate::place_search::Sources {
+                    history: &history,
+                    session: &session,
+                    landmarks: &landmarks,
+                    regions,
+                    guide: &guide,
+                    access,
+                })
+            });
+        }
+        if self.place_index.take() {
+            // the lists of this frame were drawn from the last one
+            ctx.request_repaint();
+        }
+        crate::place_search::publish(ctx, self.place_index.index.clone());
+        ui::place_search::publish_gate(ctx, ui::place_search::gate_of(&self.world));
+    }
+
+    /// Enter in the place search (the Aurora style's location field, its
+    /// place menu, Ctrl+J). A SLURL or coordinates are teleported to. A name
+    /// goes as in Firestorm's location bar:
+    /// LLNavigationBar::onLocationSelection takes the region name before a
+    /// comma, asks it once by name (MapNameRequest), teleports to it when
+    /// found (onRegionNameResponse, at (128, 128, 0) unless the text says
+    /// where), else opens the search on the text (invokeSearch,
+    /// SearchFromAddressBar on by default). No teleport starts before the
+    /// region is found.
+    fn look_up_place(&mut self, text: &str) {
+        use crate::place_search::Direct;
+        // one place at a time: this Enter replaces the one still waiting
+        self.place_lookup = None;
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        match crate::place_search::direct_location(text) {
+            Some(Direct::Here(pos)) => return self.teleport_here(pos),
+            Some(Direct::Place(l)) => return self.teleport_to_slurl(&l),
+            Some(Direct::Unknown) => return self.destination_not_recognized(),
+            None => {}
+        }
+        let name = text.split(',').next().unwrap_or(text).trim().to_owned();
+        if !name.is_empty()
+            && let Some(square) = self.world.map.region_by_name(&name)
+        {
+            self.teleport_to_square(&name, square);
+            return;
+        }
+        // not a region name, or the demo's grid (which answers no lookup)
+        let since = if crate::place_search::could_be_region(&name) && !self.demo {
+            self.world.map.want_named_region(&name)
+        } else {
+            None
+        };
+        let Some(since) = since else {
+            self.open_discover(text);
+            return;
+        };
+        self.place_lookup = Some(PlaceLookup {
+            name,
+            text: text.to_owned(),
+            asked: Instant::now(),
+            since,
+            seen: None,
+        });
+    }
+
+    /// The answer to `look_up_place`, each frame while one is awaited: the
+    /// region found is teleported to; "no such region" opens Discover; no
+    /// answer at all within `PLACE_LOOKUP_WAIT` opens Discover too. Another
+    /// place chosen meanwhile ends the wait (`begin_teleport`), also when
+    /// its question is open or its region still asked of the map.
+    fn poll_place_lookup(&mut self) {
+        let Some(mut lookup) = self.place_lookup.take() else { return };
+        if self.world.teleporting || self.suitcase_ask.is_some() || self.world.map.track.as_ref().is_some_and(|t| t.teleport) {
+            return;
+        }
+        // the names are compared again only once the map has news
+        let stamp = self.world.map.regions_stamp();
+        if lookup.seen.replace(stamp) != Some(stamp)
+            && let Some(square) = self.world.map.region_by_name(&lookup.name)
+        {
+            // RLVa may refuse it only now: as an Enter refused at once does
+            if ui::place_search::gate_of(&self.world).location {
+                self.teleport_to_square(&lookup.name, square);
+            } else {
+                self.open_discover(&lookup.text);
+            }
+        } else if self.world.map.name_not_found_since(&lookup.name, lookup.since) || lookup.asked.elapsed() > PLACE_LOOKUP_WAIT {
+            self.open_discover(&lookup.text);
+        } else {
+            self.place_lookup = Some(lookup);
+        }
+    }
+
+    /// A teleport to a region the map knows, at its middle, through the
+    /// checks of the map's own teleport: RLVa, then the worn items another
+    /// grid's region would leave behind.
+    fn teleport_to_square(&mut self, name: &str, (gx, gy): (u32, u32)) {
+        let handle = aurora_net::origin_to_handle(gx * 256, gy * 256);
+        let command = NetCommand::TeleportTo {
+            handle,
+            position: Vec3::new(128.0, 128.0, 0.0),
+            look_at: Vec3::X,
+        };
+        let remote = Some(handle) != self.world.main_region;
+        self.world.system_notice(
+            aurora_i18n::tr!("app-teleporting-to-2", value0 = name.to_owned()),
+            crate::world::notice_topics::Topic::Teleport,
+        );
+        if self.user_teleport_allowed(&command) && !self.suitcase_held_map(&command, name, remote) {
+            self.request_user_teleport(command, name.to_owned(), remote);
+        }
+    }
+
+    /// Ctrl+J: the quick place search belongs to Aurora's bars; the Legacy
+    /// bars keep the Legacy Viewer's location field, which has none.
+    fn toggle_quick_place(&mut self) {
+        if self.bars_look().0 {
+            self.quick_place.close();
+            return;
+        }
+        self.quick_place.toggle();
+    }
+
+    /// "Find regions named …": one lookup by name, as the world map's
+    /// Search button sends it; the regions found join the place search.
+    fn find_regions(&mut self, text: &str) {
+        if let Some(name) = crate::place_search::map_search_name(text) {
+            self.world.map.want_named_region(&name);
+        }
+    }
+
+    /// Discover: the Destinations window (Aurora's, widened) on a search,
+    /// with the best match and the places of every source above the guide's
+    /// (MCD Next's location field and Ctrl+J, Enter on a name).
+    fn open_discover(&mut self, text: &str) {
+        self.place_lookup = None;
+        self.quick_place.close();
+        if self.destination_feed().is_none() {
+            // no guide of Aurora's on this grid: Search on the text, as the
+            // Legacy Viewer's invokeSearch opens it
+            self.search_ui.open_all_on(text);
+            ui::widgets::open_floater(&self.egui_ctx, ui::search::WINDOW, &mut self.panels.search);
+            return;
+        }
+        if self.unified_search() {
+            self.open_search_destinations(text);
+            return;
+        }
+        self.destinations_ui.aurora.discover(text);
+        ui::widgets::open_floater(&self.egui_ctx, ui::destinations::WINDOW, &mut self.panels.destinations);
+    }
+
+    /// Search and Destinations are one window: Aurora's Search with the
+    /// guide drawn by the viewer (the user's request, 2026-12-03). The
+    /// Legacy styles keep two windows.
+    fn unified_search(&self) -> bool {
+        !self.settings.classic_search && self.destination_feed().is_some()
+    }
+
+    /// Search, on its Destinations chip, large enough for the guide's wide
+    /// view the first time.
+    fn open_search_destinations(&mut self, text: &str) {
+        self.search_ui.open_discover(text);
+        self.destinations_ui.aurora.discover(text);
+        if !self.panels.search {
+            let work = ui::layout::work_area(&self.egui_ctx);
+            let size = egui::vec2(1180.0f32.min(work.width() - 40.0), 760.0f32.min(work.height() - 40.0));
+            let last = egui::AreaState::load(&self.egui_ctx, egui::Id::unique(ui::search::WINDOW)).and_then(|s| s.size);
+            if last.is_none_or(|l| l.x < size.x * 0.9) {
+                ui::widgets::grow_floater(&self.egui_ctx, ui::search::WINDOW, size);
+            }
+        }
+        ui::widgets::open_floater(&self.egui_ctx, ui::search::WINDOW, &mut self.panels.search);
+    }
+
     /// Navigation bar: teleport to a typed / pasted place (SLURL, Region/x/y/z,
     /// region name). The current region is reached directly, others through
     /// a map lookup by name.
     fn teleport_to_text(&mut self, text: &str) {
-        let Some(l) = crate::slurl::parse(text) else {
-            self.world.system_notice(
-                aurora_i18n::tr!("app-destination-not-recognized"),
-                crate::world::notice_topics::Topic::Teleport,
-            );
-            return;
-        };
+        match crate::slurl::parse(text) {
+            Some(l) => self.teleport_to_slurl(&l),
+            None => self.destination_not_recognized(),
+        }
+    }
+
+    fn destination_not_recognized(&mut self) {
+        self.world.system_notice(
+            aurora_i18n::tr!("app-destination-not-recognized"),
+            crate::world::notice_topics::Topic::Teleport,
+        );
+    }
+
+    /// "x, y, z" typed alone in the place search: that spot of the region we
+    /// are in, which the notice does not name (RLVa @showloc).
+    fn teleport_here(&mut self, position: Vec3) {
+        let Some(handle) = self.world.main_region else { return };
+        let dest = format!("{:.0}, {:.0}, {:.0}", position.x, position.y, position.z);
+        self.world.system_notice(
+            aurora_i18n::tr!("app-teleporting-to-2", value0 = dest.clone()),
+            crate::world::notice_topics::Topic::Teleport,
+        );
+        self.request_user_teleport(
+            NetCommand::TeleportTo {
+                handle,
+                position,
+                look_at: Vec3::X,
+            },
+            dest,
+            false,
+        );
+    }
+
+    /// A place read from a text: its notice, then the teleport.
+    fn teleport_to_slurl(&mut self, l: &crate::slurl::Location) {
         self.world.system_notice(
             aurora_i18n::tr!(
                 "app-teleporting-to",
@@ -10673,6 +11050,8 @@ impl App {
 
     fn begin_teleport(&mut self, dest: String, show_progress: bool) {
         self.portal_journey = None;
+        // an Enter still waiting for its region does not take us from here
+        self.place_lookup = None;
         self.drop_clicks();
         self.stop_autopilot(true);
         if self.hud_drag.is_some() {
@@ -11866,6 +12245,7 @@ impl App {
         images.extend(self.conversation_log_ui.wanted_images.drain());
         images.extend(self.texture_library.wanted_images.drain());
         images.extend(self.worldmap_ui.wanted_images.drain());
+        images.extend(self.destinations_ui.aurora.planet.wanted_images.drain());
         images.extend(self.env_editor.wanted_images.drain());
         images.extend(self.particle_editor.wanted_images.drain());
         images.extend(self.object_export.wanted_images.drain());
@@ -19509,7 +19889,26 @@ impl App {
         if self.appearance_ui.json.has_confirmation() {
             ui::widgets::open_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
         }
+        // a place picked in Discover or the quick place search goes the way
+        // of the location field's (`ui/place_search.rs`)
+        if matches!(a.bar, BarAction::None)
+            && let Some(pick) = ui::place_search::take_request(&self.egui_ctx)
+            // the windows grey what RLVa refuses; the app refuses it too
+            && let Some(pick) = ui::place_search::gate_of(&self.world).filter(pick)
+        {
+            a.bar = ui::place_search::bar_action(pick);
+        }
         match a.bar {
+            BarAction::Discover(text) => self.open_discover(&text),
+            BarAction::LookUpPlace(text) => {
+                if ui::place_search::gate_of(&self.world).location {
+                    self.look_up_place(&text);
+                } else {
+                    self.open_discover(&text);
+                }
+            }
+            BarAction::FindRegions(text) => self.find_regions(&text),
+            BarAction::QuickPlaceSearch => self.toggle_quick_place(),
             BarAction::ImportStreamList => self.import_stream_list(),
             BarAction::ExportStreamList => self.export_stream_list(),
             BarAction::CheckUpdates => self.updater.check(self.net.runtime(), true),
@@ -19657,20 +20056,29 @@ impl App {
                 );
             }
             BarAction::InventoryItem(command) => self.toolbar_item_clicked(&command),
-            BarAction::TeleportPlace { region, handle, position } => {
+            BarAction::TeleportPlace {
+                region,
+                handle,
+                position,
+                grid,
+            } => {
                 self.world.system_notice(
                     aurora_i18n::tr!("app-teleporting-to-2", value0 = region.clone()),
                     crate::world::notice_topics::Topic::Teleport,
                 );
-                self.request_user_teleport(
-                    NetCommand::TeleportTo {
-                        handle,
-                        position,
-                        look_at: Vec3::X,
-                    },
-                    region,
-                    Some(handle) != self.world.main_region,
-                );
+                // on another OpenSim grid the handle is another region's
+                let elsewhere = grid.and_then(|grid| self.teleport_other_grid(&grid, &region, position));
+                if elsewhere.is_none() {
+                    self.request_user_teleport(
+                        NetCommand::TeleportTo {
+                            handle,
+                            position,
+                            look_at: Vec3::X,
+                        },
+                        region,
+                        Some(handle) != self.world.main_region,
+                    );
+                }
             }
             BarAction::TeleportSavedPlace(item) => self.teleport_history_item(item),
             BarAction::SetStatus(m) => {
@@ -19914,6 +20322,9 @@ impl App {
             BarAction::StopAnimations => self.stop_current_animations(),
             BarAction::ResyncAnimations => self.scene.resync_animations(Instant::now()),
         }
+        // after this frame's choice: another place chosen comes before the
+        // answer of an earlier Enter
+        self.poll_place_lookup();
     }
 
     /// Alt+Shift+U, Show User Interface (LLViewToggleUI): nothing in
@@ -20462,6 +20873,9 @@ impl App {
         use ui::destinations::{GuideGrid, guide_url};
         let language = aurora_i18n::grid_language();
         if self.demo {
+            if crate::demo::place_search::mode().is_some() && std::env::var_os("AURORA_DEMO_DESTINATIONS").is_none() {
+                return guide_url(GuideGrid::SecondLife, language);
+            }
             let page = std::env::var("AURORA_DEMO_DESTINATIONS").ok().filter(|u| !u.trim().is_empty())?;
             if page.trim() == "sl" || crate::demo::destinations::mode().is_some() {
                 return guide_url(GuideGrid::SecondLife, language);
@@ -20534,8 +20948,10 @@ impl App {
     fn destination_feed(&self) -> Option<crate::destination_guide::Source> {
         use crate::destination_guide::Source;
         if self.demo {
+            // AURORA_DEMO_PLACE_SEARCH searches the same made-up guide
             return crate::demo::destinations::mode()
                 .and_then(crate::demo::destinations::fixture)
+                .or_else(|| crate::demo::place_search::mode().map(|_| crate::demo::destinations::Fixture::Full))
                 .map(Source::Demo);
         }
         if self.settings.destinations_style != crate::settings::DestinationsStyle::Aurora {
@@ -22383,6 +22799,8 @@ impl App {
                         _ => Vec::new(),
                     },
                     classic_bars,
+                    place_search_inline: self.settings.place_search_style == crate::settings::PlaceSearchStyle::Inline
+                        && !(self.demo && crate::demo::place_search::mode() == Some(crate::demo::place_search::Mode::Menu)),
                     islands,
                     own_name: &own_name,
                     own_pic: self.avatar_pics.get(&self.world.agent_id),
@@ -24905,12 +25323,26 @@ impl App {
                 // the Destination Guide: the same plugins and browser
                 // settings, and the OpenID cookie on Second Life
                 // (LLFloaterDestinations::postBuild, getOpenIDCookie)
+                // one Search window for both: the toolbar's and the menu's
+                // Destinations open Search on its Destinations chip
+                // (and close it there, as Floater.Toggle does)
+                if self.unified_search() && self.panels.destinations {
+                    self.panels.destinations = false;
+                    if self.panels.search && self.search_ui.discover_shown() {
+                        ui::widgets::toggle_floater(&self.egui_ctx, ui::search::WINDOW, &mut self.panels.search);
+                    } else {
+                        self.open_search_destinations("");
+                    }
+                }
+                self.destinations_ui.embedded_open = self.unified_search() && self.panels.search && self.search_ui.discover_shown();
+                self.panels.search_destinations = self.destinations_ui.embedded_open;
                 let guide = self.destination_guide();
                 let guide_cookie = cookie
                     .as_ref()
                     .filter(|_| !self.demo && self.settings.grid != crate::settings::GridChoice::Custom);
                 // Aurora's window (Preferences › Aurora), else the page
                 let feed = self.destination_feed();
+                let dest_me = self.agent_grid();
                 let native = feed.map(|source| ui::destinations::Native {
                     source,
                     runtime: Some(self.net.runtime()),
@@ -24918,10 +25350,11 @@ impl App {
                         history: &self.world.tp_storage.items,
                         access: self.world.agent_access(),
                         here: self.world.main().map(|r| r.name.as_str()),
+                        me: dest_me,
                     },
                 });
                 let mut wide = self.settings.destinations_wide;
-                let landmark = self.destinations_ui.show(
+                let asked = self.destinations_ui.show(
                     &ctx,
                     &p,
                     &mut self.panels.destinations,
@@ -24939,12 +25372,34 @@ impl App {
                     self.settings.save();
                 }
                 self.toolbar_ui.destinations = guide.is_some() || feed.is_some();
-                if let Some(ui::destinations::aurora::Action::Landmark { favorite }) = landmark {
-                    // LLFloaterCreateLandmark, in Favorites for the star
-                    let folder = favorite
-                        .then(|| ui::places::system_folder(&self.world.inventory, ui::places::model::FOLDER_FAVORITES))
-                        .flatten();
-                    self.open_create_landmark(folder);
+                // the one place search: its candidates for the next frame's
+                // lists, and the quick place search (Ctrl+J)
+                self.refresh_place_index(&ctx);
+                if let Some(pick) = self.quick_place.show(&ctx, &p) {
+                    ui::place_search::request(&ctx, pick);
+                }
+                // Discover's planet, and a list's pins on the world map: the
+                // regions the map knows (the places' missing ones looked
+                // up), the land of the map tiles (this grid's) and the tiles
+                // themselves up close, where the agent is, the region's moon
+                let frame = ui::destinations::aurora::lookup::Frame {
+                    grid: &crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri),
+                    keep: !self.demo,
+                    map_drawn: self.worldmap_ui.drawn(),
+                    in_region: self.world.main_region.is_some() && !self.world.teleporting,
+                    me: self.agent_grid(),
+                    access: self.world.agent_access(),
+                    map_allowed: !self.world.rlva.has("showworldmap"),
+                    bodies: self.world.sky_bodies,
+                    moon: self.ui_images.get(&self.world.sky_bodies.moon),
+                    now: Instant::now(),
+                };
+                let places = &mut self.destinations_ui;
+                places
+                    .aurora
+                    .serve(&ctx, &mut self.world.map, &mut self.map_tiles, &places.guide, &frame);
+                if let Some(action) = asked {
+                    self.destinations_action(action);
                 }
                 self.show_marketplace_listings(&ctx, &p);
                 let web = ui::profile::WebContext {
@@ -25174,6 +25629,8 @@ impl App {
                 }
                 // "Search"
                 let search_home = self.panels.search.then(|| self.search_home()).flatten();
+                let feed_for_search = self.destination_feed();
+                let search_me = self.agent_grid();
                 let search_session = self.search_session();
                 // the session's cookie only goes with a page opened with the
                 // session (main grid; never in demo)
@@ -25197,6 +25654,17 @@ impl App {
                     anonymous: search_anonymous,
                 };
                 let mut open = self.panels.search;
+                let unified = !self.settings.classic_search && feed_for_search.is_some();
+                let mut embedded = unified.then(|| ui::destinations::Embedded {
+                    ui: &mut self.destinations_ui,
+                    env: ui::destinations::aurora::Env {
+                        history: &self.world.tp_storage.items,
+                        access: self.world.agent_access(),
+                        here: self.world.main().map(|r| r.name.as_str()),
+                        me: search_me,
+                    },
+                    action: None,
+                });
                 let search_acts = self.search_ui.show(
                     &ctx,
                     &mut c,
@@ -25205,7 +25673,9 @@ impl App {
                     &search_web,
                     self.settings.classic_search,
                     &mut open,
+                    embedded.as_mut(),
                 );
+                let embedded_action = embedded.and_then(|e| e.action);
                 // the profile of a group, whose name was clicked anywhere
                 // (LLGroupActions::show)
                 let group_env = ui::group_profile::Env {
@@ -25218,6 +25688,9 @@ impl App {
                 let group_acts = self.group_profile_ui.show(&ctx, &mut c, &group_env);
                 self.panels.search = open;
                 self.apply_search_actions(&ctx, search_acts);
+                if let Some(action) = embedded_action {
+                    self.destinations_action(action);
+                }
                 self.apply_group_actions(&ctx, group_acts);
                 let wanted = self.group_profile_ui.dialogs(&ctx, &p, &mut self.world, &self.ui_images);
                 self.place_images.extend(wanted);
@@ -26665,7 +27138,7 @@ impl ApplicationHandler for App {
             // that page (sl: the Second Life guide's address), open at start;
             // compact|wide|empty: Aurora's window on the made-up guide,
             // legacy: the Legacy style for this run
-            if self.destination_guide().is_some() {
+            if self.destination_guide().is_some() && crate::demo::place_search::mode().is_none() {
                 use crate::demo::destinations::Mode;
                 self.panels.destinations = true;
                 self.panels.perf = false;
@@ -26673,6 +27146,12 @@ impl ApplicationHandler for App {
                     Some(Mode::Compact) => {
                         self.destinations_ui.aurora.demo_open = true;
                         self.destinations_ui.demo_wide = Some(false);
+                        // in the Search window, a narrow one shows it
+                        if self.unified_search() {
+                            self.panels.destinations = false;
+                            self.open_search_destinations("");
+                            ui::widgets::grow_floater(&self.egui_ctx, ui::search::WINDOW, egui::vec2(720.0, 680.0));
+                        }
                     }
                     Some(Mode::Wide) => {
                         self.destinations_ui.aurora.demo_open = true;
@@ -26680,6 +27159,11 @@ impl ApplicationHandler for App {
                     }
                     _ => {}
                 }
+            }
+            // AURORA_DEMO_PLACE_SEARCH=bar|typo|discover|place|planet|quick:
+            // the one place search on the made-up guide and regions
+            if let Some(mode) = crate::demo::place_search::mode() {
+                self.demo_place_search(mode);
             }
             // AURORA_DEMO_MARKETPLACE_LISTINGS=merchant|not-merchant|error|audit:
             // Me › Marketplace listings open on the demo SLM server

@@ -242,6 +242,7 @@ fn modules() -> Vec<Module> {
         plain!("aurora_map.wgsl"),
         plain!("equirect.wgsl"),
         plain!("panorama.wgsl"),
+        plain!("planet.wgsl"),
         // the interface's and the selection's
         plain!("ui_blur.wgsl"),
         plain!("ui_kept.wgsl"),

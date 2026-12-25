@@ -34,6 +34,10 @@
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
+// The location field as the one place search (inline_place_search): ported
+// from MCD Next (MCDUnreal/Source/MCDNext/MCDPlaceSuggest.cpp),
+// Copyright (C) 2026 novamcdowell (McDowells), contributed by the author under
+// GPL-3.0-or-later.
 // See NOTICE.md.
 
 //! Firestorm-like chrome: menu/status bar and navigation bar at the top,
@@ -213,14 +217,30 @@ pub enum BarAction {
     /// item does, a landmark's teleport or an environment for the agent.
     InventoryItem(String),
     /// A place of the teleport history chosen in the location field's
-    /// suggestions (teleportViaLocation: the history does not move).
+    /// suggestions (teleportViaLocation: the history does not move). `grid`
+    /// is the OpenSim grid it is on: the handle is that grid's
+    /// (LLTeleportHistory::goToItem).
     TeleportPlace {
         region: String,
         handle: aurora_net::RegionHandle,
         position: glam::Vec3,
+        grid: Option<String>,
     },
     /// The exact visit selected in the place menu, including its grid.
     TeleportSavedPlace(HistoryItem),
+    /// Discover (the Destinations window) opened on a search, from the
+    /// Aurora style's location field or the quick place search.
+    Discover(String),
+    /// Enter in the place search: a SLURL or coordinates are teleported to;
+    /// the region of any other name is looked up once and teleported to,
+    /// else Discover opens on the text
+    /// (LLNavigationBar::onLocationSelection / onRegionNameResponse).
+    LookUpPlace(String),
+    /// "Find regions named …": one region lookup by name (MapNameRequest,
+    /// as the world map's Search button), the list stays open.
+    FindRegions(String),
+    /// The quick place search (Ctrl+J).
+    QuickPlaceSearch,
     /// Communicate > Online status changed.
     SetStatus(crate::world::status::StatusModes),
     /// Open Preferences on the auto-reply texts.
@@ -463,6 +483,9 @@ pub struct StatusInfo<'a> {
     /// Firestorm's full-width bars (Preferences › Aurora) instead of the
     /// islands.
     pub classic_bars: bool,
+    /// The islands' place is the place search itself (MCD Next's location
+    /// field), not a menu (`settings::PlaceSearchStyle`).
+    pub place_search_inline: bool,
     pub islands: IslandsLook,
     /// Our name and profile picture (the account island).
     pub own_name: &'a str,
@@ -1461,6 +1484,14 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             && menu::command(ui, p, "toolbar-command-destinations").item("map-2", aurora_i18n::tr!("toolbar-command-destinations"))
         {
             super::widgets::toggle_floater(ui.ctx(), super::destinations::WINDOW, &mut panels.destinations);
+        }
+        // MCD Next's quick place search, beside the guide (Ctrl+J); Aurora's
+        // bars only (the Legacy ones keep the Legacy Viewer's location field)
+        let quick = crate::keybinds::chord_label("KeyJ", true, false, false);
+        if !st.classic_bars
+            && menu::command(ui, p, "place-search-quick-title").item_keys("search", aurora_i18n::tr!("place-search-quick-title"), &quick)
+        {
+            *action = BarAction::QuickPlaceSearch;
         }
         // menu_viewer.xml: Parcel Details (About Land), then Region Details
         // (Region / Estate, Alt+R)
@@ -2775,6 +2806,11 @@ fn location_field_scoped(
         }
         return None;
     };
+    // Aurora's islands with MCD Next's location field: the field is the
+    // place search, its list under it
+    if st.place_search_inline && !st.classic_bars {
+        return inline_place_search(ui, p, panels, st, w, id);
+    }
     // the landmarks and places the typed text names: none for the SLURL
     // the field opens with; @showloc keeps them, as
     // LLLocationInputCtrl::rebuildLocationHistory has no RLVa test
@@ -2844,6 +2880,162 @@ fn location_field_scoped(
         panels.nav_edit = None;
         ui.memory_mut(|m| m.surrender_focus(id));
     }
+    None
+}
+
+/// The rows below the location field's list, before they were first drawn.
+const LIST_REST: f32 = 90.0;
+/// The list's gap to its field, its frame, and a gap to the screen's edge.
+const LIST_FRAME: f32 = 32.0;
+
+/// MCD Next's location field (`ui/place_search.rs`, Preferences › Aurora ›
+/// Place search: in the field): the place being typed is searched at once
+/// over the places visited lately, the landmarks, the regions and the
+/// Destination Guide, in sections under the field; the arrows choose, Enter
+/// or a click goes; Enter with no row chosen goes to a SLURL or coordinates
+/// as typed, to the region named so, else opens Search on Destinations.
+/// Ported from MCD Next (MCDUnreal/Source/MCDNext/MCDPlaceSuggest.cpp, the
+/// user's own logic).
+fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, w: f32, id: egui::Id) -> Option<BarAction> {
+    use crate::ui::place_search::{Pick, Picker, bar_action, mark_active};
+    let ctx = ui.ctx().clone();
+    let slurl = st.slurl.clone();
+    let mut text = panels.nav_edit.clone().unwrap_or_default();
+    // the field opens on the SLURL, selected: nothing is searched until
+    // something else is typed
+    let query = |t: &str| if t == slurl { String::new() } else { t.to_owned() };
+    let index = crate::place_search::index(&ctx);
+    let limits = crate::place_search::Limits::default();
+    let (list_id, picker_key, rest_key) = (id.with("mcd_list"), id.with("mcd_picker"), id.with("mcd_rest"));
+    let mut picker = Picker::load(&ctx, picker_key).with_region_lookup();
+    let q = query(&text);
+    picker.refresh(&index, &q, &limits);
+    // no list before something is typed: the arrows would choose a place
+    // nobody sees, and Enter go there
+    if !panels.nav_edit_new && !q.trim().is_empty() && ui.memory(|m| m.has_focus(id)) {
+        picker.arrows(ui, id);
+    }
+    let resp = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .frame(egui::Frame::NONE.inner_margin(crate::ui::widgets::field_text_margin(ui.ctx(), &egui::FontId::proportional(12.0))))
+            .font(egui::FontId::proportional(12.0))
+            .text_color(p.ink)
+            .hint_text(aurora_i18n::tr!("place-search-hint"))
+            .desired_width(w),
+    );
+    if panels.nav_edit_new {
+        resp.request_focus();
+        if resp.has_focus() {
+            let mut state = egui::text_edit::TextEditState::load(&ctx, id).unwrap_or_default();
+            let n = text.chars().count();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(n),
+            )));
+            state.store(&ctx, id);
+            panels.nav_edit_new = false;
+        }
+        ctx.request_repaint();
+    }
+    let q = query(&text);
+    picker.refresh(&index, &q, &limits);
+    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut take = if enter { picker.enter(&ctx, &q) } else { None };
+    mark_active(&ctx);
+    // the list under the field, as wide as the place island at least; laid
+    // out in the bars' own points, like the field (Preferences › Interface ›
+    // Bar scale)
+    let mut footer = None;
+    crate::ui::bar_scale::mark_local(&ctx, egui::LayerId::new(egui::Order::Foreground, list_id));
+    let shown = egui::Area::new(list_id)
+        .constrain_to(crate::ui::bar_scale::screen(&ctx))
+        .fade_in(false)
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::LEFT_TOP)
+        .fixed_pos(resp.rect.left_bottom() + Vec2::new(-8.0, 8.0))
+        .show(&ctx, |ui| {
+            crate::ui::widgets::overlay(ui, p, egui::Margin::same(6), |ui| {
+                let width = (resp.rect.width() + 16.0).max(460.0);
+                ui.set_min_width(width);
+                ui.set_max_width(width);
+                let mut picked = None;
+                if !q.trim().is_empty() && !picker.is_empty() {
+                    // the room left under the field by the rows below the
+                    // list (as tall as they were last): taller, it would be
+                    // moved up over the field one types in
+                    let rest = ui.ctx().data(|d| d.get_temp::<f32>(rest_key)).unwrap_or(LIST_REST);
+                    let room = crate::ui::bar_scale::screen(ui.ctx()).bottom() - resp.rect.bottom() - rest - LIST_FRAME;
+                    picked = picker.show(ui, p, &q, room.clamp(120.0, 420.0));
+                } else {
+                    ui.label(
+                        RichText::new(aurora_i18n::tr!("place-search-quick-empty"))
+                            .size(12.0)
+                            .color(p.muted),
+                    );
+                }
+                let rest_top = ui.cursor().top();
+                crate::ui::menu::separator(ui, p);
+                if crate::ui::menu::item(ui, p, "info-circle-filled", aurora_i18n::tr!("common-about-land")) {
+                    footer = Some(None);
+                }
+                if crate::ui::menu::item(ui, p, "history", aurora_i18n::tr!("common-teleport-history")) {
+                    footer = Some(Some(BarAction::TeleportHistory));
+                }
+                let rest = ui.min_rect().bottom() - rest_top;
+                ui.ctx().data_mut(|d| d.insert_temp(rest_key, rest));
+                picked
+            })
+            .inner
+        });
+    if let Some(pick) = shown.inner {
+        take = Some(pick);
+    }
+    picker.store(&ctx, picker_key);
+    let close = |panels: &mut Panels, ui: &mut egui::Ui| {
+        panels.nav_edit = None;
+        ui.memory_mut(|m| m.surrender_focus(id));
+    };
+    if let Some(pick) = take {
+        // "Find regions named …" keeps the field and its list for the answers
+        if let Pick::FindRegions(name) = pick {
+            panels.nav_edit = Some(text);
+            resp.request_focus();
+            return Some(BarAction::FindRegions(name));
+        }
+        close(panels, ui);
+        return Some(bar_action(pick));
+    }
+    match footer {
+        Some(Some(a)) => {
+            close(panels, ui);
+            return Some(a);
+        }
+        Some(None) => {
+            close(panels, ui);
+            let window = crate::ui::land::window_id(panels.about_land_classic);
+            crate::ui::widgets::toggle_floater(&ctx, window, &mut panels.about_land);
+            return None;
+        }
+        None => {}
+    }
+    let on_list =
+        ctx.pointer_interact_pos().and_then(|pos| ctx.layer_id_at(pos)) == Some(egui::LayerId::new(egui::Order::Foreground, list_id));
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    // Enter on a place RLVa refuses leaves the field as it is
+    let nothing_typed = q.trim().is_empty();
+    if enter && !nothing_typed {
+        resp.request_focus();
+    }
+    // Enter with nothing typed, or a click elsewhere in the viewer, closes
+    // it (not the window losing the system's focus, nor the frame the field
+    // is still taking the keyboard)
+    let window_focused = ctx.input(|i| i.focused);
+    if escape || (enter && nothing_typed) || (window_focused && !panels.nav_edit_new && !resp.has_focus() && !on_list) {
+        close(panels, ui);
+        return None;
+    }
+    panels.nav_edit = Some(text);
     None
 }
 
@@ -3422,7 +3614,7 @@ fn command_active(cmd: &str, panels: &Panels, flying: bool, seated: bool, mousel
         "avatar_align" => panels.avatar_align,
         "webbrowser" => panels.web_browser,
         "avatar" => panels.avatar_welcome,
-        "destinations" => panels.destinations,
+        "destinations" => panels.destinations || panels.search_destinations,
         "voice" => panels.voice_controls,
         "pose_stand" => panels.pose_stand,
         "omnifilter" => panels.omnifilter,
@@ -5589,6 +5781,16 @@ mod tests {
             assert_eq!(command_active(command.id, &panels, false, false, false), active);
             assert_eq!((panels.appearance, panels.inventory, panels.snapshot), before);
         }
+    }
+
+    /// Aurora's Search holds the guide: its Destinations chip lights the
+    /// Destinations button, which opens and closes it there.
+    #[test]
+    fn the_destinations_button_lights_for_search_on_destinations() {
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        assert!(!command_active("destinations", &panels, false, false, false));
+        panels.search_destinations = true;
+        assert!(command_active("destinations", &panels, false, false, false));
     }
 
     #[test]

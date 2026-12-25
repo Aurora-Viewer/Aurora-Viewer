@@ -64,6 +64,11 @@ pub fn set_grid(grid: Option<String>) {
     }
 }
 
+/// Whether the agent is on an OpenSim grid now (`set_grid`).
+pub fn on_opensim() -> bool {
+    GRID.read().is_ok_and(|grid| grid.is_some())
+}
+
 thread_local! {
     /// RLVa `@showloc`: what a SLURL shows in place of a connected region,
     /// and the names of those regions (`set_hidden_regions`). Kept by the
@@ -145,7 +150,7 @@ pub fn encode(s: &str) -> String {
     out
 }
 
-fn decode(s: &str) -> String {
+pub fn decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -171,7 +176,9 @@ fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn coords(parts: &[&str]) -> Option<Vec3> {
+/// A position from its numbers as typed, those missing at the middle of the
+/// region, on the ground.
+pub fn coords(parts: &[&str]) -> Option<Vec3> {
     let n: Vec<f32> = parts.iter().map(|p| p.trim().parse::<f32>()).collect::<Result<_, _>>().ok()?;
     let v = |i: usize, d: f32| n.get(i).copied().unwrap_or(d);
     if n.iter().any(|x| !x.is_finite()) {

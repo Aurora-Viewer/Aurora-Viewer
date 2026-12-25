@@ -393,6 +393,7 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::ShowOnMap(..) => "ShowOnMap",
         CtxAction::ShowPlaceInfo(..) => "ShowPlaceInfo",
         CtxAction::ShowPlace(..) => "ShowPlace",
+        CtxAction::ShowPlaceOnLegacyMap(..) => "ShowPlaceOnLegacyMap",
         CtxAction::OpenUrl(..) => "OpenUrl",
         CtxAction::OpenUrlExternal(..) => "OpenUrlExternal",
         CtxAction::OpenNamedLink { .. } => "OpenNamedLink",

@@ -353,6 +353,8 @@ pub mod people;
 pub mod physics;
 #[path = "demo_place.rs"]
 pub mod place;
+#[path = "demo_place_search.rs"]
+pub mod place_search;
 /// Linden trees and grass, near, far or as a forest (AURORA_DEMO_PLANTS).
 #[path = "demo_plants.rs"]
 pub mod plants;
@@ -4833,8 +4835,13 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
         }
         aurora_net::NetCommand::MapNameRequest { name } => {
             let n = name.trim_end_matches('#').to_lowercase();
+            // and the made-up guide's regions (AURORA_DEMO_PLACE_SEARCH)
+            let places = place_search::mode().map_or(&[][..], |_| place_search::regions());
+            let places = places.iter().map(|&(name, (x, y), access, _)| (x as u16, y as u16, name, access));
             let mut blocks: Vec<aurora_net::MapBlock> = demo_sims()
                 .iter()
+                .copied()
+                .chain(places)
                 .filter(|s| s.2.to_lowercase().starts_with(&n))
                 .map(|s| map_block(s.0, s.1, s.2, s.3))
                 .collect();
