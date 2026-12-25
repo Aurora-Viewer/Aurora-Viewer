@@ -118,6 +118,15 @@ impl World {
         root != *id && self.mutes.is_muted(&root, "", flags)
     }
 
+    /// Whether the object is the resident's own, as the simulator says in its
+    /// updates. False for one that is not in the scene.
+    pub fn owns_object(&self, id: &Uuid) -> bool {
+        self.objects
+            .index_of_uuid(id)
+            .and_then(|idx| self.objects.get(idx))
+            .is_some_and(|o| o.update_flags & crate::ui::context::flags::OBJECT_YOU_OWNER != 0)
+    }
+
     /// The block entry that covers an object: its own id (a block taken
     /// while it was out of the scene) or its root.
     pub fn object_block_entry(&self, id: &Uuid) -> Option<Uuid> {
