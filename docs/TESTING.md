@@ -13048,7 +13048,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the rights each way on the rows, Nova's sheet with "Nickname and contact
   sets"), `friends-symbols` (`friends` with the contact sets of `visuals`:
   a set's symbol after the name where the set has one, its colour's dot
-  otherwise, #1104), `groups` (860 × 500: "No active group", Aurora Builders active,
+  otherwise, #1104), `friends-legacy` and `sets-legacy` (462 × 420: the
+  same contents in Firestorm's look, for this run only, #4458: the names of
+  Friends in the colours of their sets, and the Contact sets tab, last of
+  the six, with its set list, filter, members and buttons), `groups` (860 × 500: "No active group", Aurora Builders active,
   pinned, two notices unread and its sheet open, the market's chat
   blocked, "3 groups out of 42"; `groups-hover` puts the Northern Wolves under the pointer, its Activate out, and `groups-hover-active` the active Aurora Builders, its Deactivate), `sets` (520 × 430: Family, Clubbing and
   Shop, the wolf's nickname, a non-friend, Nova chosen with her quick
