@@ -340,9 +340,11 @@ pub(super) fn contrast(a: Color32, b: Color32) -> f32 {
 
 /// The friends' color, for a friend's plate that no contact set colors:
 /// the set wins outright (the human's choice of 2026-10-28), never a mix
-/// of the two. A blocked friend's plate stays plain.
+/// of the two. A blocked friend's plate stays plain, and so does a marked
+/// one: on the tint a blue or red mark turns into the name's usual shade.
 fn friend_color(env: &Env<'_>, c: &Content) -> Option<Color32> {
-    env.friend.filter(|_| c.friend && !c.blocked && c.appearance.background.is_none())
+    env.friend
+        .filter(|_| c.friend && !c.blocked && c.avatar_mark.is_none() && c.appearance.background.is_none())
 }
 
 /// The surface's color when it is not the plate's own: a contact set's

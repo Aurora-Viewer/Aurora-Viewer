@@ -370,8 +370,9 @@ pub fn arrow_color(world: &World, id: &Uuid, name: &str) -> Color32 {
     }
 }
 
-/// A resident's mark as the name tags of both styles write it, readable on
-/// the plate; their name hidden by RLVa or not (see `tag_color`).
+/// A resident's mark as the name tags of both styles write it, adapted to a
+/// chosen panel colour (the Aurora plate then adapts it to its own surface,
+/// `nameplate`); their name hidden by RLVa or not (see `tag_color`).
 pub fn tag_mark_color(world: &World, id: &Uuid) -> Option<Color32> {
     world.avatar_marks.get(id).map(|[r, g, b]| text([r, g, b, 255]))
 }

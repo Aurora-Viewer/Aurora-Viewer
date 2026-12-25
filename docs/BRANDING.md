@@ -204,7 +204,8 @@ dragging a handle switch to `violet_light`, like any selection.
     page (me, friends, blocked, Linden Lab, from the palette by default).
     The mark given to a resident (the Markers menu) colours their name over
     all of these and over their contact set's colour, on the plate as on the
-    classic tag.
+    classic tag. A marked friend's plate is not tinted with the friends'
+    colour, so that the mark shows.
   - *Size*: the display name keeps the size of the classic name tags
     (13 points) on the full plate; everything else follows from it through
     the proportions of the mock-up.

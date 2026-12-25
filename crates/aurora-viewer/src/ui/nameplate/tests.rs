@@ -1470,6 +1470,32 @@ fn a_dark_mark_is_made_readable_on_the_plain_plate() {
 }
 
 #[test]
+fn a_marked_friend_s_plate_stays_plain_so_the_mark_shows() {
+    let ctx = egui::Context::default();
+    let p = Theme::default().palette();
+    let icons = crate::ui::icons::Icons::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        let painter = ui.ctx().layer_painter(egui::LayerId::background());
+        let mut env = paint::Env::new(&painter, &p, &icons, 0.0);
+        env.friend = Some(Color32::from_rgb(0x81, 0x8C, 0xF8));
+        let friend = Content { friend: true, ..content() };
+        assert!(paint::surface_tint(&env, &friend).is_some());
+        let blue = Color32::from_rgb(0, 0, 255);
+        let marked = Content {
+            avatar_mark: Some(blue),
+            ..friend
+        };
+        assert_eq!(paint::surface_tint(&env, &marked), None);
+        assert_eq!(paint::surface_border(&env, &marked), None);
+        // drawn as on a stranger's plate: readable, and still blue
+        let drawn = paint::readable_display_name(&env, &marked, blue);
+        assert!(paint::contrast(drawn, env.tint) >= 4.5);
+        assert!(drawn.b() > drawn.r() && drawn.b() > drawn.g());
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
 fn the_distance_is_never_on_our_own_plate_and_is_rounded_to_its_figure() {
     assert_eq!(Distance::of(12.0, true, true, true), None, "our own");
     assert_eq!(Distance::of(12.0, false, false, false), None, "both options off");
