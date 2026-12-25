@@ -38,9 +38,12 @@ impl super::snapshot::Snapshots {
         let Some(origin) = origin else {
             return;
         };
+        // where the camera goes, not a view on the way: the photo mode may
+        // close while it still glides to the shot taken back
+        let (eye, at) = camera.framing();
         self.view_kept = (!camera.mouselook()).then(|| vf::KeptView {
-            eye: crate::camera::presets::to_global(origin, camera.position),
-            at: crate::camera::presets::to_global(origin, camera.target),
+            eye: crate::camera::presets::to_global(origin, eye),
+            at: crate::camera::presets::to_global(origin, at),
             avatar: crate::camera::presets::to_global(origin, avatar),
             fov: camera.fov_y,
             free: camera.free().is_some(),
@@ -1842,6 +1845,84 @@ mod tests {
         // A later ordinary lens edit must persist normally.
         settings.camera.fov = ordinary * 0.9;
         assert_eq!(settings.to_saved_holding(None).camera.fov, settings.camera.fov);
+    }
+
+    /// AV-5096: the photo mode closed while the camera still travels to the
+    /// kept shot: the shot stays the one composed, not the view on the way.
+    #[test]
+    fn closing_during_the_glide_keeps_the_shot_the_camera_goes_to() {
+        let mut snapshots = super::super::snapshot::Snapshots::default();
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let avatar = Vec3::new(128.0, 128.0, 25.0);
+        world.agent.position = avatar;
+        let settings = crate::camera::CameraSettings::default();
+        assert!(settings.smoothing > 0.0, "the glide is on by default");
+        let origin = (256_000, 512_000);
+        let mut camera = Camera::default();
+        let run = |camera: &mut Camera, world: &mut crate::world::World, frames: u32| {
+            for _ in 0..frames {
+                let frame = crate::camera::FrameInput {
+                    dt: 1.0 / 60.0,
+                    now: std::time::Instant::now(),
+                    steering: false,
+                    build_mode: false,
+                    edit_tracking: None,
+                    eye_offset: None,
+                    eye_midpoint: None,
+                    follow_joint_offset: None,
+                    head_offset: None,
+                    draw_distance: 128.0,
+                    region_width: 256.0,
+                    aspect: 1.0,
+                };
+                camera.update(world, &settings, &frame);
+            }
+        };
+        let kept_at = |snapshots: &super::super::snapshot::Snapshots| {
+            let kept = snapshots.vf_saved_framing(false).expect("a kept shot");
+            kept.back(origin, avatar, 64.0).expect("the avatar stayed")
+        };
+        run(&mut camera, &mut world, 300);
+
+        // composed, the camera at rest: what is shown is what is kept
+        let (eye, at) = (avatar + Vec3::new(5.0, 4.0, 3.0), avatar + Vec3::Z);
+        camera.set_view(eye, at, &mut world.agent, &settings);
+        run(&mut camera, &mut world, 300);
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        let (kept_eye, kept_target) = kept_at(&snapshots);
+        assert!(kept_eye.distance(camera.position) < 1e-3 && kept_target.distance(camera.target) < 1e-3);
+        assert!(kept_eye.distance(eye) < 0.01 && kept_target.distance(at) < 0.01);
+
+        // the normal camera back behind the avatar, then the shot taken back
+        // and the photo mode closed a few frames later
+        camera.handle_reset_view(&mut world.agent, &settings);
+        run(&mut camera, &mut world, 300);
+        camera.set_view(kept_eye, kept_target, &mut world.agent, &settings);
+        for _ in 0..4 {
+            run(&mut camera, &mut world, 1);
+            snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        }
+        assert!(camera.position.distance(eye) > 0.5, "the camera is there already");
+        let (kept_eye, kept_target) = kept_at(&snapshots);
+        assert!(
+            kept_eye.distance(eye) < 0.01 && kept_target.distance(at) < 0.01,
+            "kept {kept_eye:?} looking at {kept_target:?}, not {eye:?} looking at {at:?}"
+        );
+
+        // another view chosen on the way is the one kept
+        let other = avatar + Vec3::new(-4.0, 6.0, 2.0);
+        camera.set_view(other, at, &mut world.agent, &settings);
+        run(&mut camera, &mut world, 4);
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        assert!(kept_at(&snapshots).0.distance(other) < 0.01);
+
+        // the free camera has no glide: where it is
+        camera.start_free(&mut world.agent, &settings);
+        let flown = avatar + Vec3::new(1.0, -7.0, 4.0);
+        *camera.free_mut().expect("the free camera") = crate::camera::FreeCamera::from_view(flown, at);
+        run(&mut camera, &mut world, 1);
+        snapshots.vf_remember_framing(false, Some(origin), &camera, avatar);
+        assert!(kept_at(&snapshots).0.distance(flown) < 0.01);
     }
 
     #[test]

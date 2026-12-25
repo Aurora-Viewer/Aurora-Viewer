@@ -347,6 +347,8 @@ pub struct FloaterState {
     pub contents_delete: Option<contents_delete::ContentsDelete>,
     /// The list that asked it, to get the keyboard back once answered.
     pub contents_delete_refocus: Option<egui::Id>,
+    /// The selected objects the Delete key asks about before it deletes them.
+    pub object_delete: Option<crate::build::PendingDelete>,
     pub link_error: Option<String>,
     pub picker: TexturePicker,
     pub pick_target: Option<PickTarget>,
@@ -497,7 +499,7 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     // A question over the build window owns the keyboard: its Escape is
     // Cancel (drawn later in the frame, `contents_delete::show`), never
     // the build tools' Close, which would leave it over the world.
-    if tool.ui.link_error.is_some() || tool.ui.contents_delete.is_some() {
+    if tool.ui.link_error.is_some() || tool.ui.contents_delete.is_some() || tool.ui.object_delete.is_some() {
         return;
     }
     // Just answered: the list that asked gets the keyboard back only once
@@ -566,14 +568,19 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
             if command == Shortcut::Close && (tool.ui.color_picker.is_open() || crate::ui::texture_picker::pipette::armed(ctx)) {
                 continue;
             }
+            // Nor does Delete reach the world under another question, the
+            // menu's own Delete one first of all: the modal has the keys.
+            if command == Shortcut::Delete && ctx.memory(|m| m.top_modal_layer()).is_some() {
+                continue;
+            }
             if !repeat || matches!(command, Shortcut::History(_)) {
                 // The world menu leaves Delete to the build tools while it
                 // shows its pie over them (app.rs, `delete_key`). The Second
                 // Life viewer's, Firestorm's and Alchemy's handle_object_delete
                 // (indra/newview/llviewermenu.cpp) close the pie and context
-                // menus once the delete is sent; their Delete is greyed out
-                // when nothing can go (LLSelectMgr::canDoDelete), and then
-                // closes nothing.
+                // menus once the delete is sent or asked about; their Delete is
+                // greyed out when nothing can go (LLSelectMgr::canDoDelete),
+                // and then closes nothing.
                 let deletes = command == Shortcut::Delete && tool.can_delete(world);
                 tool_floaters::user_step(ctx, tool, |tool| command.run(tool, world, s));
                 if deletes {
@@ -584,6 +591,11 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
             ctx.input_mut(|i| {
                 i.consume_key(m, key);
             });
+            // Delete just asked: the keys after it in this frame are no more
+            // the build tools' than those of the next frames (above).
+            if tool.ui.object_delete.is_some() {
+                return;
+            }
         }
     }
 }
@@ -599,6 +611,7 @@ pub fn show(
     env: &mut Env,
 ) -> bool {
     floaters::link_error(ctx, p, tool);
+    floaters::object_delete(ctx, p, tool, world);
     contents_selection::finish_if_hidden_or_blurred(ctx, tool, world);
     tool.ui.legacy_window = s.legacy_window;
     if !tool.open {

@@ -332,6 +332,7 @@ impl App {
         if self.inventory_images.outfit == Some(request) {
             // the gallery's snapshot has no window: Appearance says why
             self.inventory_images.outfit = None;
+            self.outfit_batch_picture_ended(error.as_deref());
             if let Some(error) = error {
                 self.appearance_ui.message = error;
             }
@@ -423,7 +424,11 @@ impl App {
                         });
                         break;
                     }
-                    if !rules::mutable(&self.world.inventory, item) {
+                    // (an outfit's photo: what it was taken for may be no
+                    // outfit any more, though still writable)
+                    if !rules::mutable(&self.world.inventory, item)
+                        || (outfit && !crate::world::outfit_folders::takes_picture(&self.world.inventory, item))
+                    {
                         self.finish_inventory_image(
                             reply.request,
                             Some(aurora_i18n::tr!("app-inventory-thumbnail-this-item-can-no-longer-be-modified").into()),
