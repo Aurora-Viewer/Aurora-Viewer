@@ -104,6 +104,15 @@ fn row_locked(inv: &Inventory, agent: Uuid, id: Uuid, required: u32) -> bool {
         .is_some_and(|item| lacks_rights(item, agent, required))
 }
 
+/// Why a row is greyed out under the rights `required` (`row_locked`).
+fn locked_text(required: u32) -> &'static str {
+    if required & actions::TRANSFER == 0 {
+        aurora_i18n::tr!("ui-texture-picker-copy-only")
+    } else {
+        aurora_i18n::tr!("build-ui-texture-drop-restricted")
+    }
+}
+
 /// A drop that needs copy and transfer (`drop_target_copy_transfer`): a
 /// library texture, or one whose owner may copy and transfer it.
 fn copy_and_transfer(inv: &Inventory, item: &aurora_net::inventory::InvItem) -> bool {
@@ -397,6 +406,17 @@ impl TexturePicker {
         self.default = default;
         self.allow_none = allow_none;
         self.extra_buttons = true;
+    }
+
+    /// For a control that keeps what was chosen, not its asset (the photo
+    /// mode's light texture): the inventory's textures with the rights
+    /// `required`, the images of this PC, and "None". No other preset, no bake
+    /// and no UUID field: nothing without an item or a local image behind it.
+    pub(crate) fn open_items(&mut self, title: &str, current: Uuid, required: u32) {
+        self.open(title, current);
+        self.allow_none = true;
+        self.allow_local = true;
+        self.required_permissions = required;
     }
 
     /// PICK_MATERIAL: the inventory's materials, "Blank" = blank material.
@@ -908,6 +928,8 @@ impl TexturePicker {
                 // reopening or a live text-size change.
                 let base = if self.extra_buttons {
                     if self.materials { 200.0 } else { 240.0 }
+                } else if self.allow_none {
+                    122.0
                 } else {
                     90.0
                 };
@@ -1246,7 +1268,7 @@ impl TexturePicker {
                             );
                         let response = if cut { response.on_hover_text(&name) } else { response };
                         let response = if locked {
-                            response.on_hover_text(aurora_i18n::tr!("build-ui-texture-drop-restricted"))
+                            response.on_hover_text(locked_text(required))
                         } else {
                             response
                         };
@@ -1414,11 +1436,17 @@ impl TexturePicker {
                         self.uuid_from_user = true;
                     }
                 });
+            } else if self.allow_none {
+                let size = Vec2::new(ui.available_width(), 26.0);
+                if widgets::flat_button_sized(ui, p, aurora_i18n::tr!("common-none-2"), size).clicked() {
+                    self.select(Uuid::nil(), None, true);
+                    self.preset = true;
+                }
             }
             let message = if self.pipette_error {
                 // the greyed-out rows' own reason
                 if self.pipette_restricted {
-                    aurora_i18n::tr!("build-ui-texture-drop-restricted")
+                    locked_text(self.required_permissions)
                 } else if self.materials {
                     aurora_i18n::tr!("picker-pipette-no-material")
                 } else {

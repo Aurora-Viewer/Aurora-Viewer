@@ -29,7 +29,7 @@
 use super::CameraShot;
 use crate::dof::PhotoDof;
 use crate::snapshot::looks::Layer;
-use crate::snapshot::placed_lights::PlacedLight;
+use crate::snapshot::placed_lights::{LightTexture, PlacedLight};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -186,6 +186,9 @@ impl LightFrame {
         PlacedLight {
             position: kept(light.position),
             target: kept(light.target),
+            // (an image of this PC has no name another session knows it by:
+            // the spot comes back with its round beam)
+            texture: light.texture.filter(LightTexture::lasts),
             ..*light
         }
     }
@@ -387,6 +390,23 @@ mod tests {
                 assert!(turned.distance(moved) < 1e-3, "{turned} {moved}");
             }
             assert_eq!(LightFrame::World.give(&LightFrame::World.keep(l)), *l);
+        }
+    }
+
+    /// A preset keeps the inventory item of a spot's texture, not an image of
+    /// this PC, and says nothing of the asset.
+    #[test]
+    fn a_kept_studio_light_has_the_item_of_its_texture() {
+        let item = LightTexture::Item(uuid::Uuid::from_u128(7));
+        let mut light = lights([256_128.0, 256_128.0, 25.0])[0];
+        for (texture, kept) in [
+            (Some(item), Some(item)),
+            (Some(LightTexture::Local(uuid::Uuid::from_u128(8))), None),
+        ] {
+            light.texture = texture;
+            (light.roll, light.blur) = (30.0, 0.5);
+            let back = LightFrame::World.give(&LightFrame::World.keep(&light));
+            assert_eq!((back.texture, back.roll, back.blur), (kept, 30.0, 0.5));
         }
     }
 

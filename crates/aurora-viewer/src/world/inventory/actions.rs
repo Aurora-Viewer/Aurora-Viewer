@@ -1,11 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsgridhandler.cpp
+//   [Firestorm] newview/fsgridhandler.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
 //     Authors: James Cook, Richard Nelson
 //     originally LGPL 2.1 only
-//   llcommon/indra_constants.h, newview/llagent.cpp, newview/llagent.h,
+//   [Firestorm] llcommon/indra_constants.h, newview/llagent.cpp, newview/llagent.h,
 //   newview/llenvironment.cpp, newview/llenvironment.h,
 //   newview/llgiveinventory.cpp, newview/llgiveinventory.h,
 //   newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp,
@@ -28,18 +28,21 @@
 //     with changes by Ansariel Hiller (FS:Ansariel, protected folders), Zi
 //     Ree (FS:Zi, no-copy items not restored) and Hecklezz (FS:TJ, folder
 //     from selection on recent tabs)
-//   newview/daeexport.cpp
+//   [Firestorm] newview/daeexport.cpp
 //     Copyright (C) 2013 Latif Khalifa
 //     Authors: Latif Khalifa, Cinder Biscuits
 //     originally LGPL 2.1 or later
-//   newview/fsexportperms.cpp
+//   [Firestorm] newview/fsexportperms.cpp
 //     Copyright (C) 2013 Cinder Biscuits
 //     Authors: Cinder Biscuits
 //     originally LGPL 2.1 or later
-//   newview/lfsimfeaturehandler.cpp
+//   [Firestorm] newview/lfsimfeaturehandler.cpp
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
-//   newview/rlvinventory.cpp, newview/rlvinventory.h
+//   [Second Life viewer] newview/llpanelvolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/rlvinventory.cpp, newview/rlvinventory.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -584,6 +587,22 @@ pub fn texture_asset(inv: &Inventory, item: Uuid) -> Option<Uuid> {
         .get(&id)
         .filter(|item| matches!(item.asset_type, 0 | 15))
         .map(|item| item.asset_id)
+}
+/// The texture of the inventory entry `item` (through its link) that a light
+/// of this viewer alone may project (the photo mode's studio lights): a
+/// texture or a snapshot the agent may copy, read afresh each time.
+///
+/// The light texture of a rezzed prim has no such limit in the Second Life
+/// viewer, Firestorm and Alchemy (LLPanelVolume::getState,
+/// indra/newview/llpanelvolume.cpp: setImmediateFilterPermMask(PERM_NONE);
+/// copy and transfer are asked for a worn prim, which others receive).
+/// Stricter here: a no-copy texture would go into the prim with its item,
+/// and this light has no prim to take it. A no-transfer one is fine, nothing
+/// of it leaves the viewer.
+pub fn light_texture(inv: &Inventory, item: Uuid) -> Option<Uuid> {
+    let id = original(inv, item)?;
+    let held = held(inv, inv.items.get(&id)?);
+    texture_asset(inv, id).filter(|asset| held & COPY != 0 && !asset.is_nil())
 }
 pub fn default_folder(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     let item = original(inv, id).and_then(|id| inv.items.get(&id));

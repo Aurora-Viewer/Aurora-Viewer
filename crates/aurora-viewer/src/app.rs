@@ -11830,6 +11830,7 @@ impl App {
         images.extend(self.object_export.wanted_images.drain());
         images.extend(self.object_export_job.wanted_images());
         images.extend(self.particle_editor.picker.wanted_images.drain());
+        images.extend(self.snapshots.ui.placed_texture.wanted_images());
         images.extend(self.wearable_ui.wanted_images.drain());
         images.extend(self.day_editor.wanted_images.drain());
         images.extend(self.favorite_images.drain());

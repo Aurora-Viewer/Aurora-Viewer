@@ -7,13 +7,18 @@
 //! grabbed without losing the framing. The light shown here also has the
 //! build tools' move handles while it is in view (`app::placed_lights`).
 
-use crate::snapshot::placed_lights::{self as placed, Kind, Orbit, PlacedLight, PlacedLights, Tint};
+use crate::snapshot::placed_lights::{self as placed, Kind, LightTexture, Orbit, PlacedLight, PlacedLights, Tint};
 use crate::theme::Palette;
 use crate::ui::snapshot::{chip, row};
+use crate::ui::texture_picker::TexturePicker;
 use crate::ui::widgets;
+use crate::world::World;
+use crate::world::inventory::actions;
 use aurora_i18n::tr;
 use egui::{Align, Layout, RichText};
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
+use uuid::Uuid;
 
 /// What the section is given of the world, in global metres.
 #[derive(Debug, Clone, Copy)]
@@ -28,8 +33,106 @@ pub struct PlacedView {
     pub shadows: bool,
 }
 
+/// The texture that the spot shown projects now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShownTexture {
+    pub asset: Uuid,
+    /// Its item's name, or its file's.
+    pub name: String,
+}
+
+/// The side of the texture's swatch.
+const SWATCH: f32 = 40.0;
+
+/// The choice of a spot's texture: the texture picker, for one light at a
+/// time.
+#[derive(Default)]
+pub struct TexturePick {
+    picker: TexturePicker,
+    /// The slot of the light it was opened for, and its texture then, which
+    /// Cancel gives back.
+    target: Option<(u8, Option<LightTexture>)>,
+    /// The swatch's picture, to be loaded.
+    wanted: HashSet<Uuid>,
+}
+
+impl TexturePick {
+    /// Choose the texture of `light`, which projects `shown` now.
+    fn open(&mut self, light: &PlacedLight, shown: Option<Uuid>) {
+        let title = tr!("photo-placed-texture-title", number = i64::from(light.slot) + 1);
+        self.picker.open_items(&title, shown.unwrap_or_default(), actions::COPY);
+        self.target = Some((light.slot, light.texture));
+    }
+
+    /// Demo: the picker opened on `light`.
+    pub(crate) fn demo_open(&mut self, light: &PlacedLight, shown: Option<Uuid>) {
+        self.open(light, shown);
+    }
+
+    #[cfg(test)]
+    fn is_open(&self) -> bool {
+        self.picker.open
+    }
+
+    pub fn close(&mut self) {
+        self.picker.open = false;
+    }
+
+    /// The pictures the swatch and the picker show.
+    pub fn wanted_images(&mut self) -> impl Iterator<Item = Uuid> {
+        self.wanted.drain().chain(self.picker.wanted_images.drain())
+    }
+
+    /// An image of this PC was taken off the list.
+    pub fn forget_local(&mut self, id: Uuid) {
+        self.picker.forget_local_asset(id);
+    }
+
+    /// The picker while it is open: what is chosen there goes to its light at
+    /// once. It closes with the `page`, and when that light is no longer the
+    /// spot the page shows.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        world: &mut World,
+        images: &HashMap<Uuid, egui::TextureHandle>,
+        lights: &mut PlacedLights,
+        page: bool,
+    ) {
+        let Some((slot, before)) = self.target.filter(|_| self.picker.open) else {
+            return;
+        };
+        let light = lights.current().filter(|l| page && l.slot == slot && l.kind == Kind::Spot);
+        let Some(light) = light else {
+            self.close();
+            return;
+        };
+        let Some(asset) = self.picker.show_live(ctx, p, world, images) else {
+            return;
+        };
+        light.texture = if self.picker.cancelled() {
+            before
+        } else if world.local_assets.contains_key(&asset) {
+            Some(LightTexture::Local(asset))
+        } else {
+            // (a link's own texture, for the light not to lose it with the
+            // link; "None" has no item)
+            let item = self.picker.chosen_item(asset);
+            item.map(|id| LightTexture::Item(actions::original(&world.inventory, id).unwrap_or(id)))
+        };
+    }
+}
+
+/// What the page shows and chooses a spot's texture with.
+pub(super) struct Textures<'a> {
+    pub shown: Option<&'a ShownTexture>,
+    pub images: &'a HashMap<Uuid, egui::TextureHandle>,
+    pub pick: &'a mut TexturePick,
+}
+
 /// The page.
-pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView) {
+pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &PlacedView, textures: &mut Textures) {
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.add_enabled_ui(!view.locked, |ui| {
         header(ui, p, lights, view);
@@ -51,7 +154,7 @@ pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights,
             return;
         };
         let slot = light.slot;
-        shine_rows(ui, p, light, view);
+        shine_rows(ui, p, light, view, textures);
         place_rows(ui, p, light, view);
         let mut remove = false;
         ui.horizontal(|ui| {
@@ -102,7 +205,7 @@ fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &Plac
 }
 
 /// What the light is like.
-fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView) {
+fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &PlacedView, textures: &mut Textures) {
     row(ui, p, tr!("photo-placed-on"), None, |ui| {
         widgets::switch(ui, p, &mut light.on);
     });
@@ -155,6 +258,28 @@ fn shine_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, view: &Pl
         // (a bulb shines all round: it points nowhere)
         slider(ui, p, tr!("photo-placed-tilt"), &mut light.tilt, placed::ANGLE, "°", 0);
         slider(ui, p, tr!("photo-placed-turn"), &mut light.turn, placed::ANGLE, "°", 0);
+        texture_rows(ui, p, light, textures);
+    }
+}
+
+/// What a spot projects: a click on the swatch opens the picker.
+fn texture_rows(ui: &mut egui::Ui, p: &Palette, light: &mut PlacedLight, textures: &mut Textures) {
+    let shown = textures.shown.filter(|_| light.texture.is_some());
+    let asset = shown.map(|t| t.asset);
+    let name = shown.map_or(tr!("photo-placed-texture-none"), |t| t.name.as_str());
+    row(ui, p, tr!("photo-placed-texture"), Some(name), |ui| {
+        let wanted = &mut textures.pick.wanted;
+        let swatch = crate::build::ui::texture_swatch(ui, p, textures.images, wanted, asset, "", SWATCH, false, true);
+        if swatch.on_hover_text(tr!("photo-placed-texture-tip")).clicked() {
+            textures.pick.open(light, asset);
+        }
+    });
+    if shown.is_some() {
+        slider(ui, p, tr!("photo-placed-roll"), &mut light.roll, placed::ROLL, "°", 0);
+        let mut percent = light.blur * 100.0;
+        if slider(ui, p, tr!("photo-placed-blur"), &mut percent, 0.0..=100.0, "%", 0) {
+            light.blur = percent / 100.0;
+        }
     }
 }
 
@@ -202,6 +327,122 @@ mod tests {
         shadows: true,
     };
 
+    const ITEM: Uuid = Uuid::from_u128(0x11);
+    const ASSET: Uuid = Uuid::from_u128(0x12);
+    const NO_COPY: Uuid = Uuid::from_u128(0x13);
+    const LOCAL: Uuid = Uuid::from_u128(0x14);
+
+    /// Two spots, the first shown, and an inventory with a no-transfer
+    /// texture ("Blinds"), a no-copy one ("Leaves") and an image of this PC.
+    fn studio() -> (World, PlacedLights) {
+        use crate::world::inventory::{FetchState, Folder};
+        use aurora_net::inventory::{InvFolder, InvItem};
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let (agent, root) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        world.agent_id = agent;
+        let inv = &mut world.inventory;
+        (inv.owner, inv.root) = (agent, root);
+        inv.folders.insert(
+            root,
+            Folder {
+                info: InvFolder {
+                    id: root,
+                    ..Default::default()
+                },
+                state: FetchState::Fetched,
+                children: Vec::new(),
+                items: vec![ITEM, NO_COPY],
+                library: false,
+            },
+        );
+        for (id, name, asset_id, owner_mask) in [
+            (ITEM, "Blinds", ASSET, actions::COPY),
+            (NO_COPY, "Leaves", Uuid::from_u128(0x15), actions::TRANSFER),
+        ] {
+            let item = InvItem {
+                id,
+                parent: root,
+                owner: agent,
+                asset_id,
+                owner_mask,
+                name: name.into(),
+                ..Default::default()
+            };
+            inv.items.insert(id, item);
+        }
+        world.local_assets.insert(LOCAL, ("window.png".into(), false));
+        let mut lights = PlacedLights::default();
+        for _ in 0..2 {
+            lights.add(VIEW.eye, VIEW.subject);
+        }
+        lights.lights.iter_mut().for_each(|l| l.kind = Kind::Spot);
+        lights.selected = Some(0);
+        (world, lights)
+    }
+
+    /// The choice goes to the light at once, by its item; "None" and Cancel
+    /// undo it; a texture that cannot be copied is not taken.
+    #[test]
+    fn a_texture_is_chosen_by_its_item_and_cancel_gives_the_old_one_back() {
+        let mut ui = crate::ui::texture_picker::tests::PickerUi::new();
+        let (mut world, mut lights) = studio();
+        let mut pick = TexturePick::default();
+        let images = HashMap::new();
+        let before = Some(LightTexture::Local(LOCAL));
+        lights.lights[0].texture = before;
+        pick.open(&lights.lights[0], Some(LOCAL));
+        macro_rules! draw {
+            () => {
+                |ctx, p| pick.show(ctx, p, &mut world, &images, &mut lights, true)
+            };
+        }
+        ui.settle(draw!());
+        assert_eq!(lights.lights[0].texture, before, "opening changes nothing");
+        // (open on the Local tab, where the image is)
+        ui.click(tr!("picker-inventory-tab"), draw!());
+        ui.settle(draw!());
+        ui.click("Leaves", draw!());
+        assert_eq!(lights.lights[0].texture, before, "no copy");
+        ui.click("Blinds", draw!());
+        assert_eq!(lights.lights[0].texture, Some(LightTexture::Item(ITEM)));
+        assert!(lights.lights[1].texture.is_none(), "the other light is left alone");
+        ui.click(tr!("common-none-2"), draw!());
+        assert_eq!(lights.lights[0].texture, None);
+        ui.click(tr!("common-cancel"), draw!());
+        assert_eq!(lights.lights[0].texture, before);
+        assert!(!pick.is_open());
+    }
+
+    #[test]
+    fn the_picker_closes_when_its_spot_is_no_longer_shown() {
+        type Change = fn(&mut PlacedLights);
+        let changes: [(&str, bool, Change); 5] = [
+            ("still shown", true, |_| ()),
+            ("another light", false, |l| l.selected = Some(1)),
+            ("a bulb now", false, |l| l.lights[0].kind = Kind::Bulb),
+            ("removed", false, |l| l.remove(0)),
+            ("a preset's lights", false, |l| l.replace(Vec::new())),
+        ];
+        for (what, open, change) in changes {
+            let mut ui = crate::ui::texture_picker::tests::PickerUi::new();
+            let (mut world, mut lights) = studio();
+            let mut pick = TexturePick::default();
+            pick.open(&lights.lights[0], None);
+            change(&mut lights);
+            let before = lights.clone();
+            ui.settle(|ctx, p| pick.show(ctx, p, &mut world, &HashMap::new(), &mut lights, true));
+            assert_eq!(pick.is_open(), open, "{what}");
+            assert_eq!(lights, before, "{what}");
+        }
+        // and with the page
+        let mut ui = crate::ui::texture_picker::tests::PickerUi::new();
+        let (mut world, mut lights) = studio();
+        let mut pick = TexturePick::default();
+        pick.open(&lights.lights[0], None);
+        ui.settle(|ctx, p| pick.show(ctx, p, &mut world, &HashMap::new(), &mut lights, false));
+        assert!(!pick.is_open());
+    }
+
     fn draw(lights: &mut PlacedLights, view: &PlacedView) {
         let ctx = egui::Context::default();
         let theme = crate::theme::Theme::default();
@@ -212,9 +453,18 @@ mod tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 900.0))),
                 ..Default::default()
             };
+            let shown = ShownTexture {
+                asset: ASSET,
+                name: "Blinds".into(),
+            };
             crate::ui::login::test_output(ctx.run_ui(input, |ui| {
                 ui.set_width(360.0);
-                section(ui, &p, lights, view);
+                let mut textures = Textures {
+                    shown: Some(&shown),
+                    images: &HashMap::new(),
+                    pick: &mut TexturePick::default(),
+                };
+                section(ui, &p, lights, view, &mut textures);
             }));
         }
     }
@@ -239,6 +489,8 @@ mod tests {
                     VIEW.eye,
                 );
                 l.kind = if i % 2 == 0 { Kind::Spot } else { Kind::Bulb };
+                l.texture = Some(LightTexture::Item(ITEM));
+                (l.roll, l.blur) = (12.345, 0.333);
             }
             let before = lights.clone();
             for view in [VIEW, PlacedView { locked: true, ..VIEW }, PlacedView { shadows: false, ..VIEW }] {

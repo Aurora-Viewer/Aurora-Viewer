@@ -33,7 +33,7 @@
 //! put them there. Their spots take the first shadow maps.
 
 use super::{CullView, Scene};
-use crate::snapshot::placed_lights::is_placed;
+use crate::snapshot::placed_lights::{FrameLight, is_placed};
 use crate::world::World;
 use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
 use aurora_render::{PointLight, Projector, Renderer, SpotShadow};
@@ -47,6 +47,9 @@ pub(crate) const MAX_LIGHTS: usize = 64;
 /// Pixels asked of a projected texture: LL keeps it at full size while its
 /// light is drawn; the beam of a light spreads it over whole walls.
 const PROJECTED_PIXELS: f32 = 512.0;
+/// The same for a studio spot's: the photo is looked at closely, and there
+/// are four at most.
+const PLACED_PIXELS: f32 = 1024.0;
 /// Retain a shadow map until a challenger covers 20% more screen area.
 const SHADOW_AREA_RETENTION: f32 = 1.2;
 /// A fast camera still leaves at least a quarter-second for each fade.
@@ -131,15 +134,15 @@ fn placed_idx(idx: usize) -> bool {
 /// (`max`) and within the shaders' list: the last lights of the world make
 /// room for them. Their `idx` is no object's: it follows them from a frame to
 /// the next (`PointLight::source_id`).
-fn select_with_placed(lights: &mut Vec<Candidate>, max: usize, placed: &[PointLight]) {
+fn select_with_placed(lights: &mut Vec<Candidate>, max: usize, placed: &[FrameLight]) {
     let placed = &placed[..placed.len().min(MAX_LIGHTS)];
     select(lights, max.min(MAX_LIGHTS - placed.len()));
-    let first = placed.iter().map(|light| Candidate {
+    let first = placed.iter().map(|p| Candidate {
         in_view: true,
         dist: 0.0,
-        idx: usize::MAX - light.source_id as usize,
-        light: *light,
-        texture: None,
+        idx: usize::MAX - p.light.source_id as usize,
+        light: p.light,
+        texture: p.texture,
     });
     lights.splice(0..0, first);
 }
@@ -293,7 +296,7 @@ impl Scene {
         world: &World,
         renderer: &mut Renderer,
         view: &LightView,
-        placed: &[PointLight],
+        placed: &[FrameLight],
     ) -> (Vec<PointLight>, [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS]) {
         let eye = view.eye;
         let now = Instant::now();
@@ -313,7 +316,12 @@ impl Scene {
         select_with_placed(&mut lights, view.max_lights, placed);
         for c in &mut lights {
             if let (Some(id), Some(p)) = (c.texture, c.light.projector.as_mut()) {
-                p.texture = self.projected_texture(renderer, c.idx, id);
+                let slot = self.projected_texture(renderer, c.idx, id);
+                // (a studio spot keeps its round beam until its texture is
+                // there, and when it never comes: no grey square meanwhile)
+                if !placed_idx(c.idx) || self.textures.is_settled(&id) && !self.textures.is_unavailable(&id) {
+                    p.texture = slot;
+                }
                 projecting.push(c.idx);
             }
         }
@@ -329,7 +337,7 @@ impl Scene {
         // the projectors of the list that weigh most on screen, among
         // those that reach into the half-space in front of the camera
         // (`shadow_weight`)
-        let placed_spot = view.placed_shadows && placed.iter().any(|l| l.projector.is_some());
+        let placed_spot = view.placed_shadows && placed.iter().any(|p| p.light.projector.is_some());
         if view.projector_shadows || placed_spot {
             let mut ranked: Vec<(f32, usize)> = lights
                 .iter()
@@ -465,7 +473,8 @@ impl Scene {
                 slot
             }
         };
-        self.textures.note_usage(&id, PROJECTED_PIXELS);
+        let pixels = if placed_idx(idx) { PLACED_PIXELS } else { PROJECTED_PIXELS };
+        self.textures.note_usage(&id, pixels);
         slot
     }
 }
@@ -653,7 +662,7 @@ mod tests {
 
     /// The studio lights of a photographer at `view`'s camera, `spots` of
     /// them spots, as the app gives them to the frame.
-    fn placed(view: &LightView, count: usize, spots: usize) -> Vec<PointLight> {
+    fn placed(view: &LightView, count: usize, spots: usize) -> Vec<FrameLight> {
         use crate::snapshot::placed_lights::{Kind, PlacedLights};
         let eye = view.eye.as_dvec3().to_array();
         let subject = (view.eye + view.forward * 3.0).as_dvec3().to_array();
@@ -664,7 +673,7 @@ mod tests {
         for l in &mut lights.lights[..spots] {
             l.kind = Kind::Spot;
         }
-        lights.lights.iter().filter_map(|l| l.point_light((0, 0), 0)).collect()
+        lights.lights.iter().filter_map(|l| l.frame_light((0, 0), 0, None)).collect()
     }
 
     /// The studio lights are in the list whatever the user's maximum, before
@@ -672,7 +681,9 @@ mod tests {
     #[test]
     fn the_studio_lights_come_first_and_over_the_maximum() {
         let view = camera(Vec3::new(128.0, 128.0, 25.0), Vec3::X);
-        let mine = placed(&view, 4, 2);
+        let mut mine = placed(&view, 4, 2);
+        let texture = Uuid::from_u128(5);
+        mine[0].texture = Some(texture);
         for (max, world) in [(0, 0), (8, 8), (62, 60), (MAX_LIGHTS, 60)] {
             let mut lights: Vec<Candidate> = (0..80)
                 .map(|i| candidate(&view, i, view.eye + Vec3::X * (1.0 + i as f32), 1.0))
@@ -680,6 +691,8 @@ mod tests {
             select_with_placed(&mut lights, max, &mine);
             assert_eq!(lights.len(), 4 + world, "at a maximum of {max}");
             assert!(lights[..4].iter().all(|c| is_placed(&c.light)));
+            assert_eq!(lights[0].texture, Some(texture), "a slot is asked for it");
+            assert!(lights[1..4].iter().all(|c| c.texture.is_none()));
             assert!(lights[4..].iter().enumerate().all(|(i, c)| c.idx == i), "the nearest kept");
             // (each followed on its own from a frame to the next)
             let ids: std::collections::HashSet<usize> = lights.iter().map(|c| c.idx).collect();
@@ -701,7 +714,7 @@ mod tests {
     #[test]
     fn the_worlds_projectors_give_their_maps_back_at_once() {
         let view = camera(Vec3::ZERO, Vec3::X);
-        let spot = usize::MAX - placed(&view, 1, 1)[0].source_id as usize;
+        let spot = usize::MAX - placed(&view, 1, 1)[0].light.source_id as usize;
         assert!(placed_idx(spot) && !placed_idx(0) && !placed_idx(1 << 24));
         let mut slots = SpotShadowSlots {
             lights: vec![Some(3), Some(spot), None, Some(9)],
@@ -728,7 +741,7 @@ mod tests {
             0,
         ));
         let mut mine = placed(&view, 2, 1);
-        mine[0].position = view.eye - Vec3::X * 40.0;
+        mine[0].light.position = view.eye - Vec3::X * 40.0;
         let ranked = |view: &LightView| {
             let mut lights = vec![prim];
             select_with_placed(&mut lights, MAX_LIGHTS, &mine);
@@ -744,7 +757,7 @@ mod tests {
             };
             slots.targets(&mut ranked, 2)[..2].to_vec()
         };
-        let spot = Some(usize::MAX - mine[0].source_id as usize);
+        let spot = Some(usize::MAX - mine[0].light.source_id as usize);
         assert_eq!(ranked(&view), [spot, Some(3)], "the bulb asks for none");
         let off = LightView {
             projector_shadows: false,

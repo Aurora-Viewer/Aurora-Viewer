@@ -16,9 +16,10 @@
 
 use crate::camera::presets::from_global;
 use aurora_render::{PointLight, Projector};
-use glam::{DVec3, Quat, Vec3};
-use serde::{Deserialize, Serialize};
+use glam::{DVec3, Mat3, Quat, Vec3};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::ops::RangeInclusive;
+use uuid::Uuid;
 
 /// The most lights at once.
 pub const MAX: usize = 4;
@@ -33,6 +34,10 @@ pub const BEAM: RangeInclusive<f32> = 10.0..=120.0;
 /// A spot turned away from its subject, up or down and to either side
 /// (degrees).
 pub const ANGLE: RangeInclusive<f32> = -90.0..=90.0;
+/// A spot's texture turned around its beam (degrees).
+pub const ROLL: RangeInclusive<f32> = -180.0..=180.0;
+/// A spot's texture, from sharp to the most blurred.
+pub const BLUR: RangeInclusive<f32> = 0.0..=1.0;
 /// From the subject to the light (m).
 pub const DISTANCE: RangeInclusive<f32> = 0.3..=20.0;
 /// Above or under the subject (degrees): short of straight up and down,
@@ -44,6 +49,12 @@ const FROM_CAMERA: f64 = 5.0;
 /// The side of the face a spot leaves (m): a small one, its beam starts at
 /// the light.
 const SPOT_FACE: f32 = 0.1;
+/// How far down its smaller versions the most blurred texture is read (0 to
+/// 1): at 1 nothing would be left of it but its mean colour.
+const MOST_BLURRED: f32 = 0.6;
+/// The depth a projector's blur grows over (m, `Projector::range`): so long
+/// that a spot's texture is as blurred on the subject as on the wall behind.
+const BLUR_DEPTH: f32 = 10_000.0;
 /// A new prim light's falloff (LLLightParams: 0.75), halved like every
 /// local light's (`scene::lights`, DEFERRED_LIGHT_FALLOFF).
 const FALLOFF: f32 = 0.75 * 0.5;
@@ -80,6 +91,40 @@ impl Default for Tint {
     }
 }
 
+/// What a spot projects in place of its round beam. Never an asset id: the
+/// app looks the texture up each frame, with the rights the agent holds then
+/// (`world::inventory::actions::light_texture`), and none is written in the
+/// settings with a camera preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LightTexture {
+    /// A texture or a snapshot of the inventory, by its item.
+    Item(Uuid),
+    /// An image of this PC (`World::local_assets`), for the session.
+    Local(Uuid),
+}
+
+impl LightTexture {
+    /// Whether it is still there in another session, for a camera preset.
+    pub fn lasts(&self) -> bool {
+        matches!(self, LightTexture::Item(_))
+    }
+}
+
+/// A texture read from a file; none for one that cannot be read, rather than
+/// no light at all.
+fn read_texture<'de, D: Deserializer<'de>>(file: D) -> Result<Option<LightTexture>, D::Error> {
+    let value = serde_json::Value::deserialize(file)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+/// A studio light of the frame.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameLight {
+    pub light: PointLight,
+    /// The texture a spot projects; None, its round beam.
+    pub texture: Option<Uuid>,
+}
+
 /// One studio light. The positions are global metres (the region's corner
 /// plus the position in it), as a camera preset's; in a preset, metres in
 /// the frame of what holds its camera.
@@ -102,6 +147,14 @@ pub struct PlacedLight {
     /// of it seen from the light; 0 and 0, straight at it.
     pub tilt: f32,
     pub turn: f32,
+    /// What a spot projects; None, its round beam.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "read_texture")]
+    pub texture: Option<LightTexture>,
+    /// How far its texture is turned (degrees), clockwise seen from the
+    /// light; 0, upright.
+    pub roll: f32,
+    /// How blurred its texture is ([`BLUR`]).
+    pub blur: f32,
     #[serde(default = "nowhere")]
     pub position: [f64; 3],
     /// What it is aimed at, and what it turns around.
@@ -127,6 +180,9 @@ impl Default for PlacedLight {
             beam: 45.0,
             tilt: 0.0,
             turn: 0.0,
+            texture: None,
+            roll: 0.0,
+            blur: 0.0,
             position: [0.0; 3],
             target: [0.0; 3],
         }
@@ -154,6 +210,14 @@ fn wrapped(degrees: f64) -> f64 {
 /// The compass direction of `v`, in degrees; 0 for one straight up or down.
 fn azimuth(v: DVec3) -> f64 {
     v.y.atan2(v.x).to_degrees()
+}
+
+/// The level direction on the right of someone who looks along `ahead`; None
+/// for straight up or down, or so near (0.06 degrees) that rounding would
+/// choose it.
+fn level_right(ahead: Vec3) -> Option<Vec3> {
+    let right = ahead.cross(Vec3::Z);
+    (right.length() > 1e-3).then(|| right.normalize())
 }
 
 impl PlacedLight {
@@ -221,43 +285,65 @@ impl PlacedLight {
     }
 
     /// Where a spot points: its subject, then `turn` to the side and
-    /// `tilt` up from there.
-    fn aim(&self) -> Vec3 {
+    /// `tilt` up from there. And the direction on its right, level with the
+    /// light.
+    fn aim(&self) -> (Vec3, Vec3) {
         let ahead = (-self.offset()).as_vec3().try_normalize().unwrap_or(Vec3::NEG_Z);
         // (straight up or down there is no side: any will do)
-        let right = ahead.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
+        let right = level_right(ahead).unwrap_or(Vec3::X);
         let up = right.cross(ahead);
         let (tilt, turn) = (self.tilt.to_radians(), self.turn.to_radians());
-        (ahead * turn.cos() + right * turn.sin()) * tilt.cos() + up * tilt.sin()
+        let aim = (ahead * turn.cos() + right * turn.sin()) * tilt.cos() + up * tilt.sin();
+        (aim.normalize(), right * turn.cos() - ahead * turn.sin())
     }
 
-    /// The frame's light, the main region's corner at `origin` and the
-    /// spots' round beam in texture slot `beam`; None for one that is off or
+    /// A spot's rotation, as a prim projector's: it shines along its -Z, the
+    /// top of its texture at its +Y. The texture stands upright wherever the
+    /// light is and wherever it points, then `roll` turns it.
+    fn rotation(&self) -> Quat {
+        let (ahead, side) = self.aim();
+        // (pointing straight up or down nothing is upright: its own side)
+        let right = level_right(ahead).unwrap_or(side);
+        let upright = Quat::from_mat3(&Mat3::from_cols(right, right.cross(ahead), -ahead));
+        Quat::from_axis_angle(ahead, self.roll.to_radians()) * upright
+    }
+
+    /// The frame's light, the main region's corner at `origin`, a spot
+    /// through `texture`, else the round beam, in texture slot `beam` (the
+    /// scene gives the texture its own slot); None for one that is off or
     /// gives no light. The arithmetic of a prim's light
     /// (`Scene::light_candidates`): 1.5 times its radius, 3.25 for the PBR
     /// intensity.
-    pub fn point_light(&self, origin: (u32, u32), beam: u32) -> Option<PointLight> {
+    pub fn frame_light(&self, origin: (u32, u32), beam: u32, texture: Option<Uuid>) -> Option<FrameLight> {
         let color = tint_linear(self.tint) * self.brightness;
         if !self.on || color.max_element() < 0.001 {
             return None;
         }
         let position = from_global(origin, self.position);
         let radius = self.reach * 1.5;
+        let texture = texture.filter(|_| self.kind == Kind::Spot);
         let projector = (self.kind == Kind::Spot).then(|| {
-            // sharp all along: the image has its own soft edge, and a blurred
-            // one would show the square of the frustum
+            // sharp all along: the round beam has its own soft edge, and a
+            // blurred one would show the square of the frustum
             let params = Vec3::new(self.beam.to_radians(), radius * 2.0, 0.0);
-            let rotation = Quat::from_rotation_arc(Vec3::NEG_Z, self.aim().normalize());
-            Projector::new(position, rotation, Vec3::splat(SPOT_FACE), radius, params, beam)
+            let mut projector = Projector::new(position, self.rotation(), Vec3::splat(SPOT_FACE), radius, params, beam);
+            if texture.is_some() && self.blur > 0.0 {
+                projector.focus = -self.blur * MOST_BLURRED * BLUR_DEPTH;
+                projector.range = BLUR_DEPTH;
+            }
+            projector
         });
-        Some(PointLight {
-            position,
-            radius,
-            color: color * 3.25,
-            falloff: FALLOFF,
-            projector,
-            source_radius: 0.0,
-            source_id: SOURCE_ID + u32::from(self.slot),
+        Some(FrameLight {
+            light: PointLight {
+                position,
+                radius,
+                color: color * 3.25,
+                falloff: FALLOFF,
+                projector,
+                source_radius: 0.0,
+                source_id: SOURCE_ID + u32::from(self.slot),
+            },
+            texture,
         })
     }
 }
@@ -314,12 +400,23 @@ impl PlacedLights {
         self.lights = lights;
     }
 
-    /// The frame's lights (`PlacedLight::point_light`): those that shine and
+    /// The frame's lights (`PlacedLight::frame_light`): those that shine and
     /// whose sphere starts within `range` of the camera, at `eye` in the main
-    /// region, as the world's lights (`Scene::light_candidates`).
-    pub fn point_lights(&self, origin: (u32, u32), beam: u32, eye: Vec3, range: f32) -> Vec<PointLight> {
-        let lights = self.lights.iter().filter_map(|l| l.point_light(origin, beam));
-        lights.filter(|l| l.position.distance(eye) - l.radius < range).collect()
+    /// region, as the world's lights (`Scene::light_candidates`). `texture`
+    /// looks up what a spot projects.
+    pub fn frame_lights(
+        &self,
+        origin: (u32, u32),
+        beam: u32,
+        eye: Vec3,
+        range: f32,
+        texture: &dyn Fn(LightTexture) -> Option<Uuid>,
+    ) -> Vec<FrameLight> {
+        let lights = self.lights.iter();
+        lights
+            .filter_map(|l| l.frame_light(origin, beam, l.texture.and_then(texture)))
+            .filter(|l| l.light.position.distance(eye) - l.light.radius < range)
+            .collect()
     }
 }
 
@@ -339,6 +436,9 @@ pub fn sanitize(lights: &mut Vec<PlacedLight>) {
         l.beam = within(l.beam, BEAM, fresh.beam);
         l.tilt = within(l.tilt, ANGLE, fresh.tilt);
         l.turn = within(l.turn, ANGLE, fresh.turn);
+        l.roll = within(l.roll, ROLL, fresh.roll);
+        l.blur = within(l.blur, BLUR, fresh.blur);
+        l.texture = l.texture.filter(LightTexture::lasts);
         if let Tint::Kelvin(k) = &mut l.tint {
             *k = within(*k, KELVIN, DAYLIGHT);
         }
@@ -405,6 +505,10 @@ mod tests {
         let mut lights = PlacedLights::default();
         lights.add(EYE, SUBJECT).expect("room for one");
         lights.lights[0]
+    }
+
+    fn drawn(l: &PlacedLight) -> Option<PointLight> {
+        l.frame_light(ORIGIN, 7, None).map(|f| f.light)
     }
 
     fn near(a: [f64; 3], b: [f64; 3]) -> bool {
@@ -479,7 +583,7 @@ mod tests {
         // on it all the same (a file): it still has a direction
         l.position = l.target;
         assert_eq!(l.orbit(EYE).distance, 0.0);
-        let p = l.point_light(ORIGIN, 7).unwrap().projector.unwrap();
+        let p = drawn(&l).unwrap().projector.unwrap();
         assert!(p.direction.is_finite() && p.matrix.is_finite());
     }
 
@@ -514,8 +618,8 @@ mod tests {
         lights.lights.iter_mut().for_each(|l| l.kind = Kind::Spot);
         let eye = from_global(ORIGIN, EYE);
         let slots = |lights: &PlacedLights, eye: Vec3| {
-            let drawn = lights.point_lights(ORIGIN, 7, eye, 128.0);
-            drawn.iter().map(|l| l.source_id - SOURCE_ID).collect::<Vec<_>>()
+            let drawn = lights.frame_lights(ORIGIN, 7, eye, 128.0, &|_| None);
+            drawn.iter().map(|l| l.light.source_id - SOURCE_ID).collect::<Vec<_>>()
         };
         assert_eq!(slots(&lights, eye), [0, 1, 2, 3]);
         lights.lights[0].on = false;
@@ -525,7 +629,7 @@ mod tests {
         assert_eq!(slots(&lights, eye + Vec3::X * 142.0), [2, 3]);
         assert_eq!(slots(&lights, eye + Vec3::X * 144.0), [0; 0]);
         // seen from the region to the east, 256 m away
-        assert!(lights.point_lights((256_256, 256_000), 7, eye, 128.0).is_empty());
+        assert!(lights.frame_lights((256_256, 256_000), 7, eye, 128.0, &|_| None).is_empty());
     }
 
     /// A light left somewhere else is brought here: at the camera, on the
@@ -545,15 +649,15 @@ mod tests {
     fn the_frame_gets_a_prim_like_light_in_the_regions_metres() {
         let mut l = one();
         (l.tint, l.brightness) = (Tint::Rgb([255; 3]), 1.0);
-        let p = l.point_light(ORIGIN, 7).expect("on");
+        let p = drawn(&l).expect("on");
         assert_eq!(p.position, Vec3::new(124.0, 128.0, 25.0));
         assert_eq!((p.radius, p.falloff), (15.0, 0.375));
         assert!((p.color - Vec3::splat(3.25)).length() < 1e-3, "{}", p.color);
         assert!(p.projector.is_none() && is_placed(&p));
         l.on = false;
-        assert!(l.point_light(ORIGIN, 7).is_none());
+        assert!(drawn(&l).is_none());
         (l.on, l.brightness) = (true, 0.0);
-        assert!(l.point_light(ORIGIN, 7).is_none(), "black takes no place in the list");
+        assert!(drawn(&l).is_none(), "black takes no place in the list");
     }
 
     #[test]
@@ -563,7 +667,7 @@ mod tests {
         let subject = from_global(ORIGIN, SUBJECT);
         for offset in [DVec3::X, DVec3::NEG_Y, DVec3::Z, DVec3::NEG_Z, DVec3::new(1.0, 2.0, -0.5)] {
             l.position = (DVec3::from(SUBJECT) + offset * 2.0).to_array();
-            let p = l.point_light(ORIGIN, 7).unwrap().projector.expect("a beam");
+            let p = drawn(&l).unwrap().projector.expect("a beam");
             assert_eq!((p.texture, p.ambiance), (7, 0.0));
             let c = p.matrix * subject.extend(1.0);
             let uv = c.truncate() / c.w;
@@ -576,7 +680,7 @@ mod tests {
         // at the camera, west of the subject: ahead is east, right is south
         let mut l = one();
         l.kind = Kind::Spot;
-        let points = |l: &PlacedLight| l.point_light(ORIGIN, 7).unwrap().projector.unwrap().direction;
+        let points = |l: &PlacedLight| drawn(l).unwrap().projector.unwrap().direction;
         let (s, c) = 30f32.to_radians().sin_cos();
         for (tilt, turn, expected) in [
             (0.0, 0.0, Vec3::X),
@@ -607,6 +711,153 @@ mod tests {
         l.target = SUBJECT;
         (l.tilt, l.turn) = (40.0, -70.0);
         assert!((points(&l).length() - 1.0).abs() < 1e-4);
+    }
+
+    const ASSET: Uuid = Uuid::from_u128(0xA55E7);
+
+    fn textured(l: &PlacedLight) -> Projector {
+        let given = l.frame_light(ORIGIN, 7, Some(ASSET)).unwrap();
+        assert_eq!(given.texture, Some(ASSET));
+        given.light.projector.unwrap()
+    }
+
+    /// Where the point `at` falls in a spot's texture: to the right and up
+    /// from its middle, half a texture at most.
+    fn in_texture(l: &PlacedLight, at: Vec3) -> (f32, f32) {
+        let c = textured(l).matrix * at.extend(1.0);
+        (c.x / c.w - 0.5, c.y / c.w - 0.5)
+    }
+
+    /// Whatever its side and its angles, past straight down included: what
+    /// is above the middle of the beam shows the top of the texture, what is
+    /// on the light's right its right side.
+    #[test]
+    fn a_texture_stands_upright_wherever_the_spot_is_and_points() {
+        let mut l = PlacedLight { kind: Kind::Spot, ..one() };
+        for around in [-135.0, 0.0, 60.0, 180.0] {
+            for height in [-60.0, 0.0, 35.0, 80.0] {
+                let distance = 3.0;
+                l.set_orbit(Orbit { around, height, distance }, EYE);
+                for (tilt, turn) in [(0.0, 0.0), (-20.0, 30.0), (25.0, -70.0)] {
+                    (l.tilt, l.turn) = (tilt, turn);
+                    let p = textured(&l);
+                    let middle = p.origin + p.direction * 2.0;
+                    let right = p.direction.cross(Vec3::Z).normalize() * 0.1;
+                    let (x, y) = in_texture(&l, middle + Vec3::Z * 0.1);
+                    assert!(x.abs() < 1e-3 && y > 1e-3, "{around} {height} {tilt} {turn}: above {x} {y}");
+                    let (x, y) = in_texture(&l, middle + right);
+                    assert!(x > 0.01 && y.abs() < 1e-3, "{around} {height} {tilt} {turn}: right {x} {y}");
+                }
+            }
+        }
+        // straight down no side is up: one is kept, not rounding's
+        l.position = [SUBJECT[0], SUBJECT[1], SUBJECT[2] + 2.0];
+        (l.tilt, l.turn) = (0.0, 0.0);
+        let still = l.rotation();
+        assert!(still.is_finite() && still.is_normalized());
+        l.position[0] += 1e-9;
+        assert!(l.rotation().angle_between(still) < 1e-3);
+    }
+
+    #[test]
+    fn a_texture_turns_clockwise_seen_from_the_light() {
+        let mut l = PlacedLight {
+            kind: Kind::Spot,
+            roll: 90.0,
+            ..one()
+        };
+        // at the camera: the subject ahead to the east, the right is south
+        let on_the_right = from_global(ORIGIN, SUBJECT) + Vec3::NEG_Y * 0.2;
+        let (x, y) = in_texture(&l, on_the_right);
+        assert!(x.abs() < 1e-3 && y > 0.01, "the top went to the right: {x} {y}");
+        l.roll = -90.0;
+        let (x, y) = in_texture(&l, on_the_right);
+        assert!(x.abs() < 1e-3 && y < -0.01, "and to the left: {x} {y}");
+        assert!(textured(&l).direction.distance(Vec3::X) < 1e-4, "the beam stays where it points");
+    }
+
+    /// The part of its smaller versions the shaders read a projector's
+    /// texture at, `distance` metres from the light (common.wgsl
+    /// `projector_at`).
+    fn blurred(p: &Projector, distance: f32) -> f32 {
+        ((distance - p.focus) / p.range).clamp(0.0, 1.0)
+    }
+
+    #[test]
+    fn a_texture_is_as_blurred_near_and_far() {
+        let mut l = PlacedLight {
+            kind: Kind::Spot,
+            reach: *REACH.end(),
+            ..one()
+        };
+        for (blur, expected) in [(0.0, 0.0), (0.5, 0.5 * MOST_BLURRED), (1.0, MOST_BLURRED)] {
+            l.blur = blur;
+            for distance in [0.3, 5.0, 30.0] {
+                let read = blurred(&textured(&l), distance);
+                assert!((read - expected).abs() < 5e-3, "{blur} at {distance} m: {read}");
+            }
+        }
+        // the round beam is never blurred: the square around it would show
+        let round = drawn(&l).unwrap().projector.unwrap();
+        assert_eq!(blurred(&round, 30.0), 0.0);
+        // and a bulb has no texture to project
+        l.kind = Kind::Bulb;
+        let bulb = l.frame_light(ORIGIN, 7, Some(ASSET)).unwrap();
+        assert!(bulb.texture.is_none() && bulb.light.projector.is_none());
+    }
+
+    /// The texture is looked up for each frame: gone from the inventory, or
+    /// no longer ours to copy, the spot has its round beam again.
+    #[test]
+    fn a_spot_without_its_texture_keeps_shining() {
+        let item = Uuid::from_u128(1);
+        let mut lights = PlacedLights::default();
+        lights.add(EYE, SUBJECT);
+        lights.lights[0].kind = Kind::Spot;
+        lights.lights[0].texture = Some(LightTexture::Item(item));
+        let eye = from_global(ORIGIN, EYE);
+        let found = |t: LightTexture| (t == LightTexture::Item(item)).then_some(ASSET);
+        let drawn = lights.frame_lights(ORIGIN, 7, eye, 128.0, &found);
+        assert_eq!(drawn[0].texture, Some(ASSET));
+        let drawn = lights.frame_lights(ORIGIN, 7, eye, 128.0, &|_| None);
+        assert_eq!((drawn.len(), drawn[0].texture), (1, None));
+        assert_eq!(drawn[0].light.projector.unwrap().texture, 7);
+    }
+
+    #[test]
+    fn a_light_read_from_a_file_keeps_its_texture_only_when_it_can() {
+        let read = |text: &str| {
+            let mut lights = vec![serde_json::from_str::<PlacedLight>(text).unwrap()];
+            sanitize(&mut lights);
+            lights[0]
+        };
+        let light = PlacedLight {
+            kind: Kind::Spot,
+            texture: Some(LightTexture::Item(Uuid::from_u128(5))),
+            roll: -40.0,
+            blur: 0.25,
+            ..one()
+        };
+        assert_eq!(read(&serde_json::to_string(&light).unwrap()), light);
+        // saved before the textures, or without one: nothing of it is written
+        let plain = serde_json::to_string(&one()).unwrap();
+        assert!(!plain.contains("texture"), "{plain}");
+        assert_eq!(read(&plain), one());
+        // an image of this PC, a kind of a later version, a damaged id: the
+        // light stays, with its round beam
+        let place = r#""position":[1.0,2.0,3.0],"target":[1.0,2.0,2.0]"#;
+        for texture in [
+            r#"{"Local":"00000000-0000-0000-0000-000000000005"}"#,
+            r#"{"Pattern":"blinds"}"#,
+            r#"{"Item":"not an id"}"#,
+            "null",
+            "7",
+        ] {
+            let l = read(&format!(r#"{{"texture":{texture},"kind":"Spot",{place}}}"#));
+            assert_eq!((l.texture, l.kind, l.position), (None, Kind::Spot, [1.0, 2.0, 3.0]), "{texture}");
+        }
+        let l = read(&format!(r#"{{"roll":900.0,"blur":-2.0,{place}}}"#));
+        assert_eq!((l.roll, l.blur), (180.0, 0.0));
     }
 
     #[test]

@@ -1285,6 +1285,7 @@ impl App {
         }
         self.take_local_off(id);
         self.build.forget_local_picker_asset(id);
+        self.snapshots.ui.placed_texture.forget_local(id);
         self.texture_library.forget_local_asset(id);
         if let Some(index) = self.imports.entries.iter().position(|e| e.id == id) {
             let mut entry = self.imports.entries.remove(index);

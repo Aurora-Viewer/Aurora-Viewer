@@ -9,13 +9,26 @@
 use super::App;
 use crate::camera::presets::{from_global, to_global};
 use crate::ik_edit::gizmo::{DEFAULT_SENSITIVITY, Geometry, Pose, Tool};
-use crate::snapshot::placed_lights::{Kind, Orbit, PlacedLight, Tint};
+use crate::snapshot::placed_lights::{FrameLight, Kind, LightTexture, Orbit, PlacedLight, Tint};
 use crate::theme::Palette;
 use crate::ui::hud::Projector;
-use crate::ui::viewfinder::placed_lights::PlacedView;
-use aurora_render::{PointLight, Renderer};
+use crate::ui::viewfinder::placed_lights::{PlacedView, ShownTexture};
+use crate::world::World;
+use crate::world::inventory::actions;
+use aurora_render::Renderer;
 use glam::{Quat, Vec3};
 use std::time::Instant;
+use uuid::Uuid;
+
+/// What a spot's texture stands for now, with the rights of now: a texture of
+/// the inventory by the shared rule (`actions::light_texture`), an image of
+/// this PC while it is on the list. None: the round beam.
+fn texture_now(world: &World, texture: LightTexture) -> Option<Uuid> {
+    match texture {
+        LightTexture::Item(item) => actions::light_texture(&world.inventory, item),
+        LightTexture::Local(id) => world.local_assets.get(&id).is_some_and(|(_, material)| !material).then_some(id),
+    }
+}
 
 impl App {
     /// RLVa holds the scene's light: no studio light.
@@ -34,6 +47,7 @@ impl App {
     /// No studio light left, nor a handle held: the session ends.
     pub(super) fn placed_reset(&mut self) {
         self.snapshots.ui.placed = Default::default();
+        self.snapshots.ui.placed_texture.close();
         self.snapshots.placed_gizmo.cancel();
         self.snapshots.placed_from = None;
     }
@@ -70,6 +84,30 @@ impl App {
             locked: self.placed_locked(),
             shadows: self.photo_shadow_quality() > 0,
         })
+    }
+
+    /// The texture of the spot that the light panel shows, and its name.
+    pub(super) fn placed_texture_shown(&self) -> Option<ShownTexture> {
+        let placed = &self.snapshots.ui.placed;
+        let light = placed.lights.iter().find(|l| placed.selected == Some(l.slot))?;
+        let texture = light.texture.filter(|_| light.kind == Kind::Spot)?;
+        let asset = texture_now(&self.world, texture)?;
+        let name = match texture {
+            LightTexture::Item(item) => self.world.inventory.items.get(&item).map(|i| i.name.clone()),
+            LightTexture::Local(id) => self.world.local_assets.get(&id).map(|(name, _)| name.clone()),
+        };
+        Some(ShownTexture {
+            asset,
+            name: name.unwrap_or_default(),
+        })
+    }
+
+    /// The picker of a spot's texture, over the viewfinder.
+    pub(super) fn placed_texture_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let page = self.snapshots.vf.light && self.snapshots.vf.studio && self.placed_shine();
+        let ui = &mut self.snapshots.ui;
+        ui.placed_texture
+            .show(ctx, p, &mut self.world, &self.ui_images, &mut ui.placed, page);
     }
 
     /// The studio lights over the scene while their page is open: a bulb
@@ -168,18 +206,24 @@ impl App {
             self.snapshots.placed_gizmo.cancel();
             self.snapshots.placed_from = None;
         }
-        let lights = self.placed_point_lights(0);
+        if !self.viewfinder_on() {
+            self.snapshots.ui.placed_texture.close();
+        }
+        let lights = self.placed_frame_lights(0);
         let lit = !lights.is_empty();
-        self.snapshots.ui.light.placed_spots = lights.iter().filter(|l| l.projector.is_some()).count() as u8;
+        self.snapshots.ui.light.placed_spots = lights.iter().filter(|l| l.light.projector.is_some()).count() as u8;
         if std::mem::replace(&mut self.snapshots.placed_lit, lit) && !lit {
             self.probes.refresh();
         }
     }
 
-    /// `AURORA_DEMO_PLACED_LIGHTS=bulb|spot|angled|four[:panel]`, with the
+    /// `AURORA_DEMO_PLACED_LIGHTS=<scenario>[:panel|:picker]`, with the
     /// viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`): at frame 605, a
-    /// front light on our avatar, or a set of four; `panel` opens their page
-    /// of the light panel. With `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or
+    /// front light on our avatar (`bulb`, `spot`, `angled`), a spot through a
+    /// texture (`texture`, `texture-turned`: turned and blurred), or four
+    /// lights (`four`: two spots and two bulbs, `spots`: spots alone);
+    /// `panel` opens their page of the light panel, `picker` the choice of
+    /// the first one's texture too. With `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or
     /// `save-object`), the presets saved at 610 keep them, they are taken
     /// away at 650 and the preset applied at 660 brings them back: the log
     /// gives where they are at 605 and 700. At 780 they are aimed at the
@@ -207,17 +251,16 @@ impl App {
             .placed
             .lights
             .iter()
-            .map(|l| (l.slot, l.position, l.target))
+            .map(|l| (l.slot, l.position, l.target, l.texture))
             .collect();
         log::info!("studio lights demo: frame {}, {places:.2?}", self.frame_count);
     }
 
     /// The lights `asked` for, added (`placed_demo`).
     fn placed_demo_add(&mut self, asked: &str) {
-        let (scenario, panel) = match asked.split_once(':') {
-            Some((scenario, word)) => (scenario, word == "panel"),
-            None => (asked, false),
-        };
+        let (scenario, word) = asked.split_once(':').unwrap_or((asked, ""));
+        let picker = word == "picker";
+        let panel = picker || word == "panel";
         let front = PlacedLight {
             brightness: 0.8,
             ..Default::default()
@@ -227,6 +270,12 @@ impl App {
             brightness: 1.0,
             beam: 40.0,
             ..front
+        };
+        // from above, on the avatar and the ground behind it
+        let textured = PlacedLight {
+            beam: 60.0,
+            texture: Some(LightTexture::Item(crate::demo::light_texture::WINDOW_ITEM)),
+            ..spot
         };
         let set: &[(PlacedLight, [f32; 3])] = &match scenario {
             "bulb" => vec![(front, [25.0, 15.0, 2.5])],
@@ -239,6 +288,16 @@ impl App {
                 },
                 [40.0, 25.0, 3.0],
             )],
+            "texture" => vec![(textured, [30.0, 40.0, 4.0])],
+            "texture-turned" => vec![(
+                PlacedLight {
+                    roll: 30.0,
+                    blur: 0.4,
+                    ..textured
+                },
+                [30.0, 40.0, 4.0],
+            )],
+            "spots" => [40.0, -50.0, 155.0, -130.0].map(|around| (spot, [around, 25.0, 3.0])).to_vec(),
             "four" => vec![
                 (spot, [40.0, 25.0, 3.0]),
                 (
@@ -265,13 +324,16 @@ impl App {
                 ),
             ],
             _ => {
-                log::warn!("AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled or four, then :panel");
+                log::warn!(
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled, texture, texture-turned, four or spots, then :panel or :picker"
+                );
                 return;
             }
         };
         let Some(view) = self.placed_view() else {
             return;
         };
+        crate::demo::light_texture::seed(&mut self.world.inventory, self.world.agent_id);
         let placed = &mut self.snapshots.ui.placed;
         for &(like, [around, height, distance]) in set {
             if placed.add(view.eye, view.subject).is_some()
@@ -292,26 +354,55 @@ impl App {
         self.snapshots.vf.light |= panel;
         self.snapshots.vf.studio |= panel;
         log::info!("studio lights demo: {} placed", placed.lights.len());
+        if picker {
+            placed.selected = Some(0);
+            let shown = self.placed_texture_shown().map(|t| t.asset);
+            let ui = &mut self.snapshots.ui;
+            if let Some(light) = ui.placed.lights.first() {
+                ui.placed_texture.demo_open(light, shown);
+            }
+        }
     }
 
     /// The studio lights that shine here, the spots through the image in
-    /// slot `beam`; none while they are out.
-    fn placed_point_lights(&self, beam: u32) -> Vec<PointLight> {
+    /// slot `beam` or their texture; none while they are out.
+    fn placed_frame_lights(&self, beam: u32) -> Vec<FrameLight> {
         let Some(origin) = self.world.main_origin().filter(|_| self.placed_shine()) else {
             return Vec::new();
         };
         let placed = &self.snapshots.ui.placed;
-        placed.point_lights(origin, beam, self.camera.position, self.settings.draw_distance)
+        placed.frame_lights(origin, beam, self.camera.position, self.settings.draw_distance, &|texture| {
+            texture_now(&self.world, texture)
+        })
     }
 
     /// The frame's studio lights (the beam's image is made with the first
     /// spot).
-    pub(super) fn placed_lights_frame(&mut self, renderer: &mut Renderer) -> Vec<PointLight> {
-        let lights = self.placed_point_lights(0);
-        if lights.iter().all(|l| l.projector.is_none()) {
+    pub(super) fn placed_lights_frame(&mut self, renderer: &mut Renderer) -> Vec<FrameLight> {
+        let lights = self.placed_frame_lights(0);
+        if lights.iter().all(|l| l.light.projector.is_none()) {
             return lights;
         }
         let beam = self.scene.light_beam.slot(renderer);
-        self.placed_point_lights(beam)
+        self.placed_frame_lights(beam)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An image of this PC lights the scene while it is on the list, and a
+    /// local material never does.
+    #[test]
+    fn a_local_image_is_projected_while_it_is_there() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let id = Uuid::from_u128(3);
+        assert_eq!(texture_now(&world, LightTexture::Local(id)), None);
+        world.local_assets.insert(id, ("window.png".into(), false));
+        assert_eq!(texture_now(&world, LightTexture::Local(id)), Some(id));
+        assert_eq!(texture_now(&world, LightTexture::Item(id)), None, "no item of the inventory");
+        world.local_assets.insert(id, ("glass".into(), true));
+        assert_eq!(texture_now(&world, LightTexture::Local(id)), None);
     }
 }

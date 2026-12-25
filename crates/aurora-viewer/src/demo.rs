@@ -52,6 +52,10 @@ pub mod vehicle;
 #[path = "demo_texture_library.rs"]
 pub mod texture_library;
 
+/// A studio spot's textures (AURORA_DEMO_PLACED_LIGHTS=texture).
+#[path = "demo_light_texture.rs"]
+pub mod light_texture;
+
 #[path = "demo_water.rs"]
 pub mod water;
 
@@ -10824,6 +10828,7 @@ pub fn local_texture_mips(id: &Uuid) -> bool {
         || *id == hud::TEX_MASK_PANEL
         || plants::is_texture(id)
         || neon_room::is_normal_map(id)
+        || light_texture::is_texture(id)
 }
 
 #[cfg(test)]
@@ -11481,6 +11486,9 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
     }
     if let Some(pixels) = texture_library::texture(id) {
         return Some(pixels);
+    }
+    if let Some(texture) = light_texture::texture(id) {
+        return Some(texture);
     }
     let alpha = match *id {
         TEX_PICK_ZERO => Some(0),

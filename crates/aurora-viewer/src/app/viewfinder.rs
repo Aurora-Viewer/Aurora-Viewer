@@ -1226,6 +1226,8 @@ impl App {
             posing: self.ik_editor.open && self.ik_editor.posing(),
             reel: &reel,
             placed: self.placed_view(),
+            placed_texture: self.placed_texture_shown(),
+            images: &self.ui_images,
         };
         // the demo aims at the own avatar's face, then shoots
         let (aim, shoot) = self.photo_demo_viewfinder();
@@ -1294,6 +1296,7 @@ impl App {
             }
         }
         self.placed_handles(ctx, p, projector);
+        self.placed_texture_window(ctx, p);
     }
 }
 
