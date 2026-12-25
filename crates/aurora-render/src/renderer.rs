@@ -3869,17 +3869,21 @@ impl Drop for Backend {
             self.taa = None;
             self.fg_hudless_drop();
         }
-        if window_held {
-            log::warn!("DLSS frame generation: sl-ngx's presenter still holds the window: its surface is left to the process");
-        } else {
-            // SAFETY: dropped once, here, and never used again: the backend
-            // is being dropped.
-            unsafe { std::mem::ManuallyDrop::drop(&mut self.surface) };
+        {
+            // (a swapchain goes once the whole device is idle)
+            let _still = crate::geometry_memory::paused();
+            if window_held {
+                log::warn!("DLSS frame generation: sl-ngx's presenter still holds the window: its surface is left to the process");
+            } else {
+                // SAFETY: dropped once, here, and never used again: the backend
+                // is being dropped.
+                unsafe { std::mem::ManuallyDrop::drop(&mut self.surface) };
+            }
+            // the windows outside's surfaces too, before Streamline is shut
+            // down: destroying a surface and the wait before its swapchain goes
+            // still pass through its interposer on Windows
+            drop(std::mem::take(&mut self.outside));
         }
-        // the windows outside's surfaces too, before Streamline is shut
-        // down: destroying a surface and the wait before its swapchain goes
-        // still pass through its interposer on Windows
-        drop(std::mem::take(&mut self.outside));
         // the main renderer goes with its device (the viewer's exit, a
         // switch to or from VR): Streamline is shut down on it, bounded, and lets
         // go of it (an external renderer shares the main one's device)
@@ -3969,8 +3973,11 @@ pub(crate) struct BackendInit {
     /// applied next need no second set. The rest of the renderer is made
     /// for the defaults, and follows with the first `apply_settings`.
     pub start: RenderSettings,
-    /// The scene's buffers at the start (first records bind group).
-    pub scene: SceneGpu,
+    /// The scene's buffers of the moment (first records bind group). None in
+    /// a kept seed too: the ones of the start would stay in video memory as
+    /// long as the renderer, long after the scene has made larger ones (88 MB
+    /// of geometry alone).
+    pub scene: Option<SceneGpu>,
     pub anim_clock: crate::tex_anim::AnimClock,
     pub lost: crate::device_lost::DeviceLost,
     /// Each frame's submission, for the frame pacing (pacing.rs).
@@ -6965,11 +6972,13 @@ impl Backend {
     }
 
     /// What a later renderer is made from: `init` without the window's
-    /// surface, which would otherwise outlive a renewed one
-    /// (`renew_surface`); each use puts in the surface of the moment.
+    /// surface nor the scene's buffers, which would otherwise outlive a
+    /// renewed surface (`renew_surface`) and larger buffers; each use puts
+    /// in those of the moment.
     fn seed_of(init: &BackendInit) -> Box<BackendInit> {
         let mut seed = init.clone();
         seed.surface = None;
+        seed.scene = None;
         Box::new(seed)
     }
 
@@ -7036,6 +7045,7 @@ impl Backend {
             small_mappable,
         } = init;
         let surface = surface.ok_or_else(|| RenderError::Surface("no window surface given".into()))?;
+        let scene = scene.ok_or_else(|| RenderError::Surface("no scene given".into()))?;
         let caps = surface.get_capabilities(&adapter);
         let format = output_format
             .or_else(|| {
@@ -13504,7 +13514,10 @@ impl Backend {
         // (the only holder, checked above: the old Vulkan surface, with the
         // driver's fifo and commit timer of the wl_surface, is gone before
         // the new one asks for its own)
-        drop(old);
+        {
+            let _still = crate::geometry_memory::paused();
+            drop(old);
+        }
         // SAFETY: this is the window's renderer (`window` is None for any
         // other), and the host keeps the window until it is dropped.
         match unsafe { window.surface() } {
@@ -14594,7 +14607,7 @@ impl Backend {
             // (noted for the line of a device loss, device_lost.rs)
             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, upload_cmds);
         }
-        uploads.after_submit();
+        uploads.after_submit(&self.queue);
         // (nothing was drawn for the pixel this frame began to answer)
         self.drawn_pick.abandon();
         self.part_pick.abandon();
@@ -14641,7 +14654,7 @@ impl Backend {
                 init.width = session.width;
                 init.height = session.height;
                 init.output_format = Some(self.config.format);
-                init.scene = packet.scene.clone();
+                init.scene = Some(packet.scene.clone());
                 // Eye backends own independent depth, visibility, exposure and temporal history.
                 // Scene geometry/textures and the frame's write/upload journal stay shared.
                 let left = Backend::new(init.clone())?;
@@ -15085,7 +15098,7 @@ impl Backend {
             init.width = packet.surface.width;
             init.height = packet.surface.height;
             init.output_format = Some(self.config.format);
-            init.scene = packet.scene.clone();
+            init.scene = Some(packet.scene.clone());
             let started = Instant::now();
             match Backend::new(init) {
                 Ok(backend) => {
@@ -15193,7 +15206,7 @@ impl Backend {
             direct: self.direct,
         };
         init.start = settings;
-        init.scene = scene.clone();
+        init.scene = Some(scene.clone());
         // (the new one configures the window: sl-ngx's presenter, which
         // owns it, stopped first; the new one starts its own. One that
         // cannot be stopped yet holds the remake to a later frame, before
@@ -15556,9 +15569,9 @@ impl Backend {
             }
         }
         // what the scene wrote for this frame, in the order it was recorded,
-        // before the frame's own uniforms; then its streamed copies, first
-        // command buffer of the frame's submit. Done even when the frame
-        // cannot be drawn.
+        // before the frame's own uniforms; then its streamed copies, just
+        // before the frame's submit. Done even when the frame cannot be
+        // drawn.
         let t_writes = Instant::now();
         let (recorded, counts) = (writes.bytes(), writes.counts());
         // its writes copied from staging buffers of its own (write_staging.rs)
@@ -15578,7 +15591,17 @@ impl Backend {
         let fringe_test = fringe_after_uploads(&self.lost_fixed_alpha, &staged.lost);
         crate::write_staging::merge_slots(&mut self.lost_textures, std::mem::take(&mut staged.lost));
         let replay_ms = t_writes.elapsed().as_secs_f32() * 1000.0;
-        let upload_cmds = frame_uploads.take_commands();
+        let mut upload_cmds = frame_uploads.take_commands();
+        if let Some(go_over) = frame_uploads.go_over.take() {
+            // (noted for the line of a device loss, device_lost.rs)
+            let (lost, queue) = (&self.lost, &self.queue);
+            if upload_cmds.is_some() {
+                crate::device_lost::submit_tracked(lost, queue, index, upload_cmds.take());
+            }
+            go_over.submit(&self.device, queue, |copies| {
+                crate::device_lost::submit_tracked(lost, queue, index, copies);
+            });
+        }
         let writes_ms = t_writes.elapsed().as_secs_f32() * 1000.0;
         if writes_ms > SLOW_WRITES_MS {
             // a hitch worth explaining (an arrival: thousands of placeholder
@@ -15921,7 +15944,7 @@ impl Backend {
                 fg.for_presenter(&mut encoder, false);
             }
             cmds.push(encoder.finish());
-            crate::device_lost::submit_tracked(&self.lost, &self.queue, index, upload_cmds.into_iter().chain(cmds));
+            crate::device_lost::submit_frame(&self.lost, &self.queue, index, [None, upload_cmds], cmds);
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             if fg_presented {
                 stats.presented = self.fg_hand_over(false);
@@ -15948,7 +15971,7 @@ impl Backend {
                         // stays to come)
                         dlss.fg_presenting(false)
                     });
-                    self.queue.present(t);
+                    crate::present_apart::show(&self.queue, t);
                     #[cfg(windows)]
                     drop(fg_setup);
                     #[cfg(windows)]
@@ -17971,7 +17994,8 @@ impl Backend {
 
         let timer_slot = self.timer.as_mut().and_then(|t| t.slot());
         // (AURORA_PROFILE: the GPU time before and after the passes,
-        // gpu_outside.rs; the frame's first command buffer)
+        // gpu_outside.rs; the frame's first command buffer, its uploads
+        // included)
         let span_begin = match (&self.timer, timer_slot) {
             (Some(t), Some(slot)) => t.span.as_ref().map(|span| {
                 span.slot_frame[slot].set(None);
@@ -23429,11 +23453,12 @@ impl Backend {
         });
         // (noted for the line of a device loss, device_lost.rs)
         let errors = crate::device_lost::gpu_errors();
-        let submission = crate::device_lost::submit_tracked(
+        let submission = crate::device_lost::submit_frame(
             &self.lost,
             &self.queue,
             index,
-            span_begin.into_iter().chain(upload_cmds).chain(extra_cmds).chain(output_transition),
+            [span_begin, upload_cmds],
+            extra_cmds.into_iter().chain(output_transition),
         );
         // (a rejected submit ran none of the frame's passes, its copy included)
         let rejected = crate::device_lost::gpu_errors() != errors;
@@ -23457,8 +23482,8 @@ impl Backend {
         }
         self.motion_cut = false;
         self.motion_kept = self.motion_now;
-        // staging chunks whose copies are now submitted are mapped again
-        frame_uploads.after_submit();
+        // the staging memory whose copies are now submitted comes back
+        frame_uploads.after_submit(&self.queue);
         if let Some(fg) = &mut self.fg {
             fg.write_dump(&self.device);
         }
@@ -23556,7 +23581,7 @@ impl Backend {
         } else if let Some(held) = fg_held {
             // DLSS frame generation: the generated frame, then the real one
             // in a second window image (under Fifo, a refresh later)
-            self.queue.present(held);
+            crate::present_apart::show(&self.queue, held);
             self.present_gate.untracked();
             if fg_generated {
                 prof.mark("fg present");
@@ -23573,7 +23598,7 @@ impl Backend {
                             fg.presented_generated += 1;
                             fg.presented_real += 1;
                         }
-                        self.queue.present(t);
+                        crate::present_apart::show(&self.queue, t);
                     }
                     Err(why) => {
                         crate::present::main_no_image(why);
@@ -23601,7 +23626,7 @@ impl Backend {
                 };
                 #[cfg(windows)]
                 let fg_setup = fg_dlss.as_mut().and_then(|dlss| dlss.fg_presenting(true));
-                self.queue.present(t);
+                crate::present_apart::show(&self.queue, t);
                 #[cfg(windows)]
                 drop(fg_setup);
                 #[cfg(windows)]

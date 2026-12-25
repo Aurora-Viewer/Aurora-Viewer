@@ -407,11 +407,12 @@ fn baseline(before: Option<u64>, after: Option<u64>) -> Option<u64> {
 
 /// The bytes of textures and buffers the process holds now: wgpu's
 /// counters (a few atomics, no lock; every buffer counts, those in system
-/// memory too, a few hundred MB at most) and the texture pages in memory
-/// of their own, which are not in them.
+/// memory too, a few hundred MB at most), and the texture pages in memory
+/// of their own and the blocks of the geometry, which are not in them.
 pub fn allocated(device: &wgpu::Device) -> u64 {
     let live = device.get_internal_counters().hal;
-    (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + crate::dedicated::bytes()
+    let ours = crate::dedicated::bytes() + crate::geometry_memory::bytes();
+    (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + ours
 }
 
 /// The driver can block even a physical-device memory query (#1992: the

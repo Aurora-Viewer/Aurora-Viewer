@@ -3140,9 +3140,9 @@ pub struct RenderStats {
     /// Texture pages (textures.rs) and their allocated memory.
     pub texture_pages: u32,
     pub texture_page_bytes: u64,
+    /// The geometry arena's memory, and what the meshes take of it.
     pub geometry_bytes: u64,
-    pub vertex_used: u64,
-    pub index_used: u64,
+    pub geometry_used: u64,
     pub records: u32,
     pub gpu_ms: Option<f32>,
     /// The world pixels of the frame `gpu_ms` measures (a photo frame's are

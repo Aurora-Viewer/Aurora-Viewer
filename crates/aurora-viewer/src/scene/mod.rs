@@ -124,6 +124,7 @@ pub mod probes;
 mod rain_ground;
 pub mod rain_sound;
 pub mod render_types;
+mod rest;
 pub mod rez;
 mod sculpt_watch;
 mod selection_demo;
@@ -1474,6 +1475,9 @@ pub struct Scene {
     /// When the last sync ran (the rounds of the detail level checks).
     last_sync: Option<Instant>,
     frame: u32,
+    /// Once a session has ended, until the next world: from when on the login
+    /// screen gives the card its meshes back (rest.rs).
+    meshes_leave: Option<Instant>,
     pub lod_factor: f32,
     /// 0 for ordinary detail, 1 for modest hardware, 2 under VRAM pressure.
     pub(crate) geometry_pressure: u8,
@@ -2600,6 +2604,7 @@ impl Scene {
             hud_roots_tmp: Vec::new(),
             last_sync: None,
             frame: 0,
+            meshes_leave: None,
             lod_factor: 2.0,
             geometry_pressure: 0,
             geometry_guard_until: None,
@@ -2777,7 +2782,7 @@ impl Scene {
     /// previous region's geometries in a single frame.
     fn collect_geometry(&mut self, now: Instant, mut room: Option<MeshSpace>, mut free: impl FnMut(MeshAlloc)) {
         for _ in 0..self.idle_geometry.remaining_checks() {
-            let retry = self.idle_geometry.retry_in_room(now, &mut room, &self.geoms);
+            let retry = (self.idle_geometry).retry_in_room(now, &mut room, self.geometry_pressure, &self.geoms);
             let Some((key, since)) = retry
                 .or_else(|| {
                     self.geom_zero
@@ -3009,9 +3014,8 @@ impl Scene {
             log::debug!("{key:?} built twice: the copy is dropped, the geometry drawn stays");
             return;
         }
-        let streamed = self.geometry_pressure > 0
-            && matches!(key, GeomKey::Mesh { .. })
-            && self.geoms.get(&key).is_some_and(|e| matches!(e.state, GeomState::Pending));
+        let pending = self.geoms.get(&key).is_some_and(|e| matches!(e.state, GeomState::Pending));
+        let streamed = pending && self.geometry_pressure > 0 && matches!(key, GeomKey::Mesh { .. });
         let mut gfaces = Vec::with_capacity(geom.faces.len());
         // Only these meshes can give back a partial upload and resubmit
         // it. One-shot geometry still needs the exact-size fallback.
@@ -3039,7 +3043,11 @@ impl Scene {
                     None => renderer.upload_mesh(&g.vertices, &g.indices),
                 },
             };
-            if streamed && allocation.is_none() {
+            // Whatever was asked for comes back, and even with no pressure:
+            // the driver may refuse before its budget says that it is short.
+            // It was kept without its faces, invisible as long as it was in
+            // use.
+            if pending && allocation.is_none() {
                 refused = true;
                 break;
             }
@@ -4248,7 +4256,7 @@ impl Scene {
                 s.step(name);
             }
         };
-        self.frame = self.frame.wrapping_add(1);
+        self.world_frame();
         self.ensure_avatar_parts(renderer);
         step(&mut slow, "parts");
         // (the derez of what was killed first: it looks for walls in the world)

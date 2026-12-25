@@ -177,6 +177,40 @@ pub fn texture_target(setting: u64, pages: u64, video: Option<VideoMemory>) -> u
     }
 }
 
+/// What the viewer takes besides the textures, without what it takes for a
+/// moment only: a buffer that grows by copies is there twice for a few frames.
+/// Seen by one reading out of four a second, that was enough to lower the
+/// textures by 60 MB on a card of 2 GB, and to load them again for 8 s.
+#[derive(Debug)]
+pub struct Passing {
+    /// Of the two readings before, by the driver's count and by ours.
+    last: [[u64; 2]; 2],
+}
+
+impl Default for Passing {
+    fn default() -> Self {
+        Passing { last: [[u64::MAX; 2]; 2] }
+    }
+}
+
+impl Passing {
+    /// The reading `v`, taken while the textures hold `pages` and the meshes
+    /// `twice` more than they will in a moment, without that and with the least
+    /// that the last three found besides the textures.
+    pub fn left_out(&mut self, mut v: VideoMemory, pages: u64, twice: u64) -> VideoMemory {
+        v.usage = v.usage.saturating_sub(twice);
+        v.allocated = v.allocated.saturating_sub(twice);
+        let rest = [v.usage, v.allocated].map(|taken| taken.saturating_sub(pages));
+        let least = [0, 1].map(|n| self.last.iter().fold(rest[n], |least, before| least.min(before[n])));
+        self.last = [rest, self.last[0]];
+        VideoMemory {
+            usage: v.usage - (rest[0] - least[0]),
+            allocated: v.allocated - (rest[1] - least[1]),
+            ..v
+        }
+    }
+}
+
 /// The target with the card oversubscribed by `over` bytes (gpu_load.rs):
 /// the pages hold that much less, no less than the minimum. Nothing while
 /// the programs fit.
@@ -625,6 +659,45 @@ mod tests {
         // under 768 MB for the process nor 256 MB for the textures
         assert_eq!(texture_target(6 * GB, 0, video(2 * GB, 0)), 2 * GB - 512 * MB);
         assert_eq!(texture_target(6 * GB, 100 * MB, video(GB, 900 * MB)), 256 * MB);
+    }
+
+    #[test]
+    fn what_is_there_twice_for_a_moment_lowers_no_texture() {
+        let read = |usage: u64, allocated: u64| VideoMemory {
+            budget: 1640 * MB,
+            usage: usage * MB,
+            allocated: allocated * MB,
+            shared_budget: 0,
+        };
+        let mut passing = Passing::default();
+        let mut taken = |usage, allocated, pages: u64| {
+            let v = passing.left_out(read(usage, allocated), pages * MB, 0);
+            assert_eq!(v.budget, 1640 * MB);
+            (v.usage / MB, v.allocated / MB)
+        };
+        assert_eq!(taken(1295, 1200, 242), (1295, 1200));
+        // the old buffer and the new one, in one reading or two
+        assert_eq!(taken(1887, 1790, 242), (1295, 1200));
+        assert_eq!(taken(1887, 1790, 242), (1295, 1200));
+        assert_eq!(taken(1373, 1280, 242), (1373, 1280));
+        // what lasts counts at the third, and what goes at once
+        assert_eq!(taken(1500, 1400, 242), (1373, 1280));
+        assert_eq!(taken(1500, 1400, 242), (1373, 1280));
+        assert_eq!(taken(1500, 1400, 242), (1500, 1400));
+        assert_eq!(taken(1100, 1000, 242), (1100, 1000));
+        // the textures' own part counts at once, whatever the rest does
+        assert_eq!(taken(1200, 1100, 342), (1200, 1100));
+        assert_eq!(taken(1400, 1300, 342), (1200, 1100));
+        // (pages that the driver has not counted yet)
+        assert_eq!(taken(300, 200, 342), (300, 200));
+        // meshes on their way to memory of their size never count twice,
+        // however long that takes
+        for twice in [0, 32, 32, 32, 32, 32, 9, 0, 0] {
+            let v = passing.left_out(read(1200 + twice, 1100 + twice), 342 * MB, twice * MB);
+            assert!(v.usage <= 1200 * MB && v.allocated <= 1100 * MB, "{twice} MB twice");
+        }
+        let v = passing.left_out(read(1200, 1100), 342 * MB, 0);
+        assert_eq!((v.usage, v.allocated), (1200 * MB, 1100 * MB));
     }
 
     #[test]

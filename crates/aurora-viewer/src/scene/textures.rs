@@ -1825,6 +1825,7 @@ pub struct TextureStreamer {
     card_sharing: bool,
     relief: texture_budget::Relief,
     target_ramp: texture_budget::TargetRamp,
+    passing: texture_budget::Passing,
     last_budget: Instant,
     /// Passes of `recompute_wants` since the step last changed.
     passes_at_step: u32,
@@ -2357,6 +2358,7 @@ impl TextureStreamer {
             card_sharing: false,
             relief: Default::default(),
             target_ramp: Default::default(),
+            passing: Default::default(),
             last_budget: Instant::now(),
             passes_at_step: 0,
             reductions: VecDeque::new(),
@@ -5557,6 +5559,21 @@ impl TextureStreamer {
         self.background.paused()
     }
 
+    /// The card has no room for all that is shown.
+    pub(super) fn short(&self) -> bool {
+        self.pressure.step() > 0
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_short(&mut self, short: bool) {
+        let now = Instant::now();
+        if short {
+            self.pressure.hold_max(now);
+        } else {
+            self.pressure.release(now);
+        }
+    }
+
     pub(super) fn in_crisis(&self) -> bool {
         self.foreground.stage == Recovery::Reclaim
     }
@@ -5575,6 +5592,7 @@ impl TextureStreamer {
         let (used, live) = (renderer.textures.page_bytes(), renderer.textures.bytes());
         let video = renderer.video_memory.read(&renderer.device);
         self.video_usage = video.map_or(0, |v| v.usage);
+        let video = video.map(|v| self.passing.left_out(v, used, renderer.geometry.passing_bytes()));
         if self.card_sharing && !self.card_asked {
             self.card_asked = true;
             if let Some((luid, total, dedicated)) = renderer.video_memory.card() {
@@ -5708,6 +5726,9 @@ impl TextureStreamer {
         }
         self.stats.target_bytes = target;
         self.stats.pressure = step;
+        // (by the card and not by the setting: what the meshes give back is
+        // then for the textures)
+        renderer.geometry.set_short(step > 0 && target < setting);
         // (the memory short now, not `Background::paused`: that stays set
         // until the window is in front, and a game starting under gaming
         // mode can push the viewer past the budget for a moment)

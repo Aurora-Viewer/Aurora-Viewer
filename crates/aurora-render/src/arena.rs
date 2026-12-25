@@ -6,8 +6,12 @@ use crate::gpu_cull::{CullFace, DirtyChunks, GpuTable, Touched};
 use crate::types::{DrawRecord, RiggedCoverage, SkinVertex, Vertex};
 use crate::upload::{StagedMesh, UploadQueue};
 use crate::writes::GpuWrites;
+use in_place::{INDEX_BLOCK, InPlace, VERTEX_BLOCK};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
+
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "Metal gives a buffer all its memory at once"))]
+pub(crate) mod in_place;
 
 /// Best-fit range allocator with coalescing (units are elements): the
 /// smallest free range that fits, the lowest one among equals, found
@@ -58,6 +62,16 @@ impl RangeAllocator {
         self.used
     }
 
+    /// The free ranges: (offset, length), in order.
+    fn holes(&self) -> impl Iterator<Item = (u32, u32)> {
+        self.free.iter().map(|(&at, &len)| (at, len))
+    }
+
+    /// The longest free range.
+    pub fn largest(&self) -> u32 {
+        self.by_len.last().map_or(0, |&(len, _)| len)
+    }
+
     /// Only the last hole can be extended in place by growing the buffer.
     fn free_tail(&self) -> u32 {
         match self.free.last_key_value() {
@@ -77,6 +91,23 @@ impl RangeAllocator {
         }
         self.used += len;
         Some(off)
+    }
+
+    /// Takes this very range, which is free.
+    fn take_at(&mut self, off: u32, len: u32) {
+        let hole = self.free.range(..=off).next_back().map(|(&at, &all)| (at, all));
+        let Some((at, all)) = hole.filter(|&(at, all)| len > 0 && off + len <= at + all) else {
+            debug_assert!(false, "{len} at {off} are not free");
+            return;
+        };
+        self.remove_free(at);
+        if off > at {
+            self.insert_free(at, off - at);
+        }
+        if off + len < at + all {
+            self.insert_free(off + len, at + all - off - len);
+        }
+        self.used += len;
     }
 
     pub fn free(&mut self, off: u32, len: u32) {
@@ -384,6 +415,10 @@ fn ahead_within(vertices: (u32, u32), indices: (u32, u32), allowance: u64) -> (u
 /// nothing is shown: behind a loading or teleport screen the arena grows
 /// at once to what the region needed at the last visit, or ahead of need
 /// (`grow_ahead`, driven by the viewer's scene/geometry_need.rs).
+///
+/// Where the driver lets a buffer get its memory by parts
+/// (geometry_memory.rs), none of this happens: the buffers stay, their
+/// memory comes and goes by blocks (arena/in_place.rs).
 pub struct GeometryArena {
     pub vertex_buffer: wgpu::Buffer,
     /// Parallel stream of `SkinVertex` (same element offsets as vertices).
@@ -407,19 +442,76 @@ pub struct GeometryArena {
     /// Bytes of the buffers made larger since the last
     /// [`Self::take_grown`] (AURORA_PROFILE): fresh video memory.
     grown: u64,
+    /// The ranges, where the memory comes in place: those above stay empty,
+    /// and nothing of what makes the buffers larger is used.
+    in_place: Option<InPlace<crate::geometry_memory::Blocks>>,
 }
 
 const VERTEX_SIZE: u64 = std::mem::size_of::<Vertex>() as u64;
 const SKIN_SIZE: u64 = std::mem::size_of::<SkinVertex>() as u64;
 
 impl GeometryArena {
+    /// For a renderer's device: in place where it was opened for it.
+    pub(crate) fn open(device: &wgpu::Device) -> Self {
+        Self::grown_in_place(device).unwrap_or_else(|| Self::new(device, device.limits().max_buffer_size.min(1 << 31)))
+    }
+
+    fn grown_in_place(device: &wgpu::Device) -> Option<Self> {
+        let limits = device.limits();
+        let mut most = crate::geometry_memory::most(device)?.min(limits.max_buffer_size).min((1 << 31) - 1);
+        let traced = |usage| Self::traced(device, usage);
+        if traced(wgpu::BufferUsages::empty()).contains(wgpu::BufferUsages::STORAGE) {
+            most = most.min(limits.max_storage_buffer_binding_size);
+        }
+        let blocks = |block: u32, element: u64| (most / (u64::from(block) * element)) as u32;
+        let (vertex_blocks, index_blocks) = (blocks(VERTEX_BLOCK, VERTEX_SIZE), blocks(INDEX_BLOCK, 2));
+        let vertices = u64::from(vertex_blocks) * u64::from(VERTEX_BLOCK);
+        let indices = u64::from(index_blocks) * u64::from(INDEX_BLOCK);
+        let began = Instant::now();
+        let (buffers, memory) = crate::geometry_memory::Blocks::new(
+            device,
+            [
+                &Self::desc("vertex arena", vertices * VERTEX_SIZE, traced(wgpu::BufferUsages::VERTEX)),
+                &Self::desc("skin arena", vertices * SKIN_SIZE, traced(wgpu::BufferUsages::VERTEX)),
+                &Self::desc("index arena", indices * 2, traced(wgpu::BufferUsages::INDEX)),
+            ],
+        )?;
+        let Some(in_place) = InPlace::new(memory, vertex_blocks, index_blocks) else {
+            log::warn!("geometry memory: the driver gives it no first block: the arena grows by copies");
+            return None;
+        };
+        log::info!(
+            "geometry memory: grows in place, {} MB at first, up to {} of vertices and {} of indices (made in {:.1} ms)",
+            in_place.bytes() >> 20,
+            (vertices * VERTEX_SIZE) >> 20,
+            (indices * 2) >> 20,
+            began.elapsed().as_secs_f32() * 1e3
+        );
+        Some(Self::with(buffers, 0, 0, most, Some(in_place)))
+    }
+
     pub fn new(device: &wgpu::Device, max_buffer_size: u64) -> Self {
         let vcap = VERTICES.initial;
         let icap = INDICES.initial;
+        let buffers = [
+            Self::make(device, "vertex arena", vcap as u64 * VERTEX_SIZE, wgpu::BufferUsages::VERTEX),
+            Self::make(device, "skin arena", vcap as u64 * SKIN_SIZE, wgpu::BufferUsages::VERTEX),
+            Self::make(device, "index arena", icap as u64 * 2, wgpu::BufferUsages::INDEX),
+        ];
+        Self::with(buffers, vcap, icap, max_buffer_size, None)
+    }
+
+    fn with(
+        [vertex_buffer, skin_buffer, index_buffer]: [wgpu::Buffer; 3],
+        vcap: u32,
+        icap: u32,
+        max_buffer_size: u64,
+        in_place: Option<InPlace<crate::geometry_memory::Blocks>>,
+    ) -> Self {
         Self {
-            vertex_buffer: Self::make(device, "vertex arena", vcap as u64 * VERTEX_SIZE, wgpu::BufferUsages::VERTEX),
-            skin_buffer: Self::make(device, "skin arena", vcap as u64 * SKIN_SIZE, wgpu::BufferUsages::VERTEX),
-            index_buffer: Self::make(device, "index arena", icap as u64 * 2, wgpu::BufferUsages::INDEX),
+            vertex_buffer,
+            skin_buffer,
+            index_buffer,
             vertices: RangeAllocator::new(vcap),
             indices: RangeAllocator::new(icap),
             max_buffer_size,
@@ -432,6 +524,7 @@ impl GeometryArena {
             loading_region: None,
             ahead_refused: false,
             grown: 0,
+            in_place,
         }
     }
 
@@ -442,6 +535,19 @@ impl GeometryArena {
         self.pressure = pressure;
         if pressure == 0 {
             self.ahead_refused = false;
+        }
+        if let Some(in_place) = &mut self.in_place {
+            in_place.set_pressure(pressure);
+        }
+    }
+
+    /// The card has no room for the textures at their size on screen. The
+    /// pressure does not always tell: it follows their adaptive limit, which is
+    /// off on a card of 3 GB as on a large one, and a crowd fills that card too.
+    /// The memory that comes in place then holds back as from pressure 1 on.
+    pub fn set_short(&mut self, short: bool) {
+        if let Some(in_place) = &mut self.in_place {
+            in_place.set_short(short);
         }
     }
 
@@ -463,7 +569,30 @@ impl GeometryArena {
 
     /// Bytes of the buffers made larger since the last call (AURORA_PROFILE).
     pub fn take_grown(&mut self) -> u64 {
-        std::mem::take(&mut self.grown)
+        match &mut self.in_place {
+            Some(in_place) => in_place.take_grown(),
+            None => std::mem::take(&mut self.grown),
+        }
+    }
+
+    /// Once a frame, its meshes placed: what this frame, which has these
+    /// `uploads`, does to the memory of the geometry. From then on the arena's
+    /// buffers are those that it draws from.
+    pub(crate) fn end_frame(&mut self, uploads: &mut crate::upload::FrameUploads) {
+        let Some(in_place) = &mut self.in_place else { return };
+        let now = Instant::now();
+        let left = in_place.end_frame(now);
+        let over = in_place.go_over();
+        if crate::renderer::profile()
+            && let Some(blocks) = in_place.tell(now)
+        {
+            log::info!("geometry blocks: {blocks}");
+        }
+        uploads.blocks = in_place.memory.leaving(left);
+        uploads.go_over = over.map(|parts| {
+            let buffers = [&mut self.vertex_buffer, &mut self.skin_buffer, &mut self.index_buffer];
+            in_place.memory.go_over(buffers, parts)
+        });
     }
 
     fn make(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -495,12 +624,42 @@ impl GeometryArena {
         }
     }
 
+    /// Its memory comes by blocks, never twice the same for a while
+    /// (arena/in_place.rs).
+    pub fn grows_in_place(&self) -> bool {
+        self.in_place.is_some()
+    }
+
+    /// Its video memory.
     pub fn bytes(&self) -> u64 {
-        self.vertex_buffer.size() + self.skin_buffer.size() + self.index_buffer.size()
+        match &self.in_place {
+            Some(in_place) => in_place.bytes(),
+            None => self.vertex_buffer.size() + self.skin_buffer.size() + self.index_buffer.size(),
+        }
+    }
+
+    /// Those of them that go back in a moment: some meshes are there twice
+    /// (arena/in_place/squeeze.rs).
+    pub fn passing_bytes(&self) -> u64 {
+        crate::geometry_memory::passing()
+    }
+
+    /// What the meshes take of it.
+    pub fn used_bytes(&self) -> u64 {
+        match &self.in_place {
+            Some(in_place) => in_place.used_bytes(),
+            None => {
+                let (vertices, indices) = self.used();
+                vertices * (VERTEX_SIZE + SKIN_SIZE) + indices * 2
+            }
+        }
     }
 
     pub fn used(&self) -> (u64, u64) {
-        (self.vertices.used() as u64, self.indices.used() as u64)
+        match &self.in_place {
+            Some(in_place) => in_place.used(),
+            None => (self.vertices.used() as u64, self.indices.used() as u64),
+        }
     }
 
     /// The arena cannot grow any more: the meshes it has no room for are
@@ -516,19 +675,33 @@ impl GeometryArena {
 
     /// The capacities (vertices, indices) the arena holds.
     pub fn capacity(&self) -> (u32, u32) {
-        (self.vertices.capacity(), self.indices.capacity())
+        match &self.in_place {
+            Some(in_place) => in_place.capacity(),
+            None => (self.vertices.capacity(), self.indices.capacity()),
+        }
+    }
+
+    fn available(&self) -> MeshSpace {
+        match &self.in_place {
+            Some(in_place) => in_place.available(),
+            None => MeshSpace::available(&self.vertices, &self.indices),
+        }
     }
 
     /// If this face would force growth, report what a single unused
     /// geometry must give back to avoid it. Reserve is still authoritative.
     pub fn missing_for_face(&self, vertices: u32, indices: u32) -> Option<MeshSpace> {
-        MeshSpace::available(&self.vertices, &self.indices).missing(MeshSpace::from_faces([(vertices, indices)]))
+        self.available().missing(MeshSpace::from_faces([(vertices, indices)]))
     }
 
     /// A failed growth blocks both streams for a short time. Only in
     /// that interval can we rule out a retry from the free ranges alone.
     pub fn retry_room(&self, now: Instant) -> Option<MeshSpace> {
-        (!self.backoff.ready(now)).then(|| MeshSpace::available(&self.vertices, &self.indices))
+        let refused = match &self.in_place {
+            Some(in_place) => in_place.refused(now),
+            None => !self.backoff.ready(now),
+        };
+        refused.then(|| self.available())
     }
 
     fn max_vertices(&self) -> u32 {
@@ -723,8 +896,9 @@ impl GeometryArena {
     /// of the GPU and the `allowance` bytes the video memory budget leaves
     /// (when the driver reports one). Nothing happens for a buffer that is
     /// already as large, nor when its allocation fails: the arena then
-    /// grows on need, as without this. Returns whether a buffer was
-    /// replaced.
+    /// grows on need, as without this; nor where it grows in place, which
+    /// costs nothing in the middle of the scene. Returns whether a buffer
+    /// was replaced.
     pub fn grow_ahead(
         &mut self,
         device: &wgpu::Device,
@@ -734,7 +908,7 @@ impl GeometryArena {
         indices: u32,
         allowance: Option<u64>,
     ) -> bool {
-        if self.pressure != 0 && (self.ahead_refused || !self.backoff.ready(Instant::now())) {
+        if self.in_place.is_some() || self.pressure != 0 && (self.ahead_refused || !self.backoff.ready(Instant::now())) {
             return false;
         }
         // Budget the actual rounded/capped buffers, not the smaller wish:
@@ -775,14 +949,19 @@ impl GeometryArena {
     }
 
     /// Vertex and index ranges for a mesh, growing the arena when full.
+    /// `skinned`: it fills the second stream.
     fn reserve(
         &mut self,
         device: &wgpu::Device,
         writes: &mut GpuWrites,
         uploads: &mut UploadQueue,
         vcount: u32,
+        skinned: bool,
         icount: u32,
     ) -> Option<MeshAlloc> {
+        if let Some(in_place) = &mut self.in_place {
+            return in_place.reserve(vcount, skinned, icount, self.retryable);
+        }
         let ialloc = (icount + 1) & !1;
         let voff = match self.vertices.alloc(vcount) {
             Some(o) => o,
@@ -830,13 +1009,12 @@ impl GeometryArena {
         if vertices.is_empty() || indices.is_empty() || vertices.len() > u32::MAX as usize / 2 {
             return None;
         }
+        let skin = skin.filter(|skin| skin.len() == vertices.len());
         let icount = indices.len() as u32;
-        let m = self.reserve(device, writes, uploads, vertices.len() as u32, icount)?;
+        let m = self.reserve(device, writes, uploads, vertices.len() as u32, skin.is_some(), icount)?;
         let (voff, ioff) = (m.vertex_offset, m.index_offset);
         writes.write_buffer(&self.vertex_buffer, voff as u64 * VERTEX_SIZE, bytemuck::cast_slice(vertices));
-        if let Some(sk) = skin
-            && sk.len() == vertices.len()
-        {
+        if let Some(sk) = skin {
             writes.write_buffer(&self.skin_buffer, voff as u64 * SKIN_SIZE, bytemuck::cast_slice(sk));
         }
         if icount % 2 == 1 {
@@ -859,7 +1037,7 @@ impl GeometryArena {
         uploads: &mut UploadQueue,
         mesh: &StagedMesh,
     ) -> Option<MeshAlloc> {
-        let m = self.reserve(device, writes, uploads, mesh.vertex_count, mesh.index_count)?;
+        let m = self.reserve(device, writes, uploads, mesh.vertex_count, mesh.skinned, mesh.index_count)?;
         let [vertices, skin, indices] = mesh.ranges();
         let voff = m.vertex_offset as u64;
         uploads.copy_to_buffer(device, &mesh.data, vertices, &self.vertex_buffer, voff * VERTEX_SIZE);
@@ -869,6 +1047,9 @@ impl GeometryArena {
     }
 
     pub fn free(&mut self, m: MeshAlloc) {
+        if let Some(in_place) = &mut self.in_place {
+            return in_place.free(m);
+        }
         self.vertices.free(m.vertex_offset, m.vertex_count);
         self.indices.free(m.index_offset, m.index_alloc_len());
     }
@@ -1513,7 +1694,7 @@ mod tests {
             writes.replay(&mut crate::writes::QueueSink(&queue));
             let mut frame = uploads.take_frame();
             queue.submit(frame.take_commands());
-            frame.after_submit();
+            frame.after_submit(&queue);
             device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         };
         let v = [Vertex::new([2., 3., 5.], [0., 0., 1.], [0.2, 0.7]); 6];
@@ -1560,7 +1741,7 @@ mod tests {
         arena.set_pressure(2);
         // Fill the rest of the prefix. The next allocation needs new skin.
         assert_eq!(arena.vertices.alloc(old - 6), Some(6));
-        let next = arena.reserve(&device, &mut writes, &mut uploads, 3, 3).unwrap();
+        let next = arena.reserve(&device, &mut writes, &mut uploads, 3, true, 3).unwrap();
         assert_eq!(next.vertex_offset, old);
         assert_eq!(arena.capacity().0, cap);
         assert_eq!(arena.vertex_buffer, vertex);
@@ -1592,7 +1773,7 @@ mod tests {
     /// thread and meshes staged as by a job, across a growth of both
     /// arenas (the copies recorded before it must land first), read back
     /// from the arena buffers. Needs a GPU, so not run by check.ps1:
-    /// `cargo test -p aurora-render arena_round_trip -- --ignored`.
+    /// `cargo test --workspace arena_round_trip -- --ignored`.
     #[test]
     #[ignore]
     fn arena_round_trip_on_the_gpu() {
@@ -1603,90 +1784,282 @@ mod tests {
             return;
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
-        let mut uploads = UploadQueue::new(&device, true);
-        let mut writes = GpuWrites::default();
         let mut arena = GeometryArena::new(&device, 1 << 30);
-        // a frame as the render thread runs it: the journal in order, then
-        // the frame's copies, then the emptied staging chunks mapped again
-        let frame = |writes: &mut GpuWrites, uploads: &mut UploadQueue| {
-            writes.replay(&mut crate::writes::QueueSink(&queue));
-            let mut frame = uploads.take_frame();
-            queue.submit(frame.take_commands());
-            frame.after_submit();
-        };
-        let mesh = |i: u32, vcount: u32, icount: u32| {
-            let v: Vec<Vertex> = (0..vcount)
-                .map(|k| Vertex::new([i as f32, k as f32, 0.5], [0.0, 0.0, 1.0], [k as f32, i as f32]))
-                .collect();
-            let sk: Vec<SkinVertex> = (0..vcount)
-                .map(|k| SkinVertex {
-                    joints: [i as u8, k as u8, 0, 0],
-                    weights: [u16::MAX, 0, 0, 0],
-                })
-                .collect();
-            let idx: Vec<u16> = (0..icount).map(|k| (k % vcount) as u16).collect();
-            (v, sk, idx)
-        };
-        // enough vertices and indices to outgrow both arenas (2 M / 8 M)
-        let mut live = Vec::new();
-        for i in 0..80u32 {
-            let (vcount, icount) = (60_000, 300_001 + (i % 2));
-            let (v, sk, idx) = mesh(i, vcount, icount);
-            let skinned = i % 3 == 0;
-            let alloc = if i % 2 == 0 {
-                let staged = StagedMesh::new(uploads.pool(), &v, skinned.then_some(&sk[..]), &idx).expect("staging room");
-                uploads.prepare();
-                assert!(staged.data.ready());
-                arena.alloc_staged(&device, &mut writes, &mut uploads, &staged)
+        round_trip(&device, &queue, &mut arena);
+        assert!(arena.vertices.capacity() > 2 * 1024 * 1024 && arena.indices.capacity() > 8 * 1024 * 1024);
+    }
+
+    /// The same where its memory comes in place, as this card does it and as
+    /// one that wants memory everywhere does; with ray tracing where the card
+    /// has it. Then everything leaves, the memory with it, and comes again; the
+    /// arena goes while a squeeze is on its way.
+    /// `cargo test --workspace arena_in_place_round_trip -- --ignored`.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    #[ignore]
+    fn arena_in_place_round_trip_on_the_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .expect("Vulkan adapter");
+        for (whole, traced) in [(false, false), (false, true), (true, false), (true, true)] {
+            let Some(binding) = crate::geometry_memory::Binding::of_this_card(&adapter, whole) else {
+                eprintln!("{}: no buffer gets its memory by parts: skipped", adapter.get_info().name);
+                return;
+            };
+            let features = if traced {
+                adapter.features() & crate::rt_shadows::FEATURES
             } else {
-                arena.alloc(&device, &mut writes, &mut uploads, &v, skinned.then_some(&sk[..]), &idx)
-            }
-            .expect("room in the arena");
-            live.push((i, alloc, skinned));
-            if i % 2 == 1 {
-                // a frame: the copies are submitted, the chunks come back
-                frame(&mut writes, &mut uploads);
+                wgpu::Features::empty()
+            };
+            let descriptor = wgpu::DeviceDescriptor {
+                required_features: features,
+                required_limits: adapter.limits(),
+                // SAFETY: a test of the ray tracer's buffers.
+                experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+                ..Default::default()
+            };
+            let plan = crate::gpu_diagnostics::vulkan::Plan {
+                geometry: Some(binding),
+                ..Default::default()
+            };
+            let (device, queue) = crate::gpu_diagnostics::vulkan::open(&adapter, &descriptor, &plan).expect("GPU device");
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let mut arena = GeometryArena::open(&device);
+            let first = arena.bytes();
+            assert!(arena.in_place.is_some(), "opened for it");
+            let fill = |arena: &mut GeometryArena| {
+                let buffer = arena.vertex_buffer.clone();
+                let meshes = round_trip(&device, &queue, arena);
+                assert_eq!(arena.vertex_buffer, buffer, "nothing moves");
+                let full = arena.bytes();
+                assert!(full > first && full < 2 * arena.used_bytes(), "{full} for {}", arena.used_bytes());
+                assert!(crate::geometry_memory::bytes() >= full);
+                meshes
+            };
+            let mut meshes = fill(&mut arena);
+            squeezed(&mut meshes, &mut arena);
+            meshes.retain(&mut arena, |_| false);
+            assert_eq!(arena.used_bytes(), 0);
+            // (a block that the last frame asked for opens only now: it leaves
+            // a second after the others)
+            let until = Instant::now() + Duration::from_secs(8);
+            while arena.bytes() > 0 && Instant::now() < until {
+                meshes.frame(&mut arena);
                 device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(arena.bytes(), 0, "all of it went back");
+            // all of it again, and the arena goes in the middle of a squeeze
+            arena.set_pressure(0);
+            let mut meshes = fill(&mut arena);
+            arena.set_pressure(2);
+            meshes.retain(&mut arena, |i| i % 4 == 1);
+            let until = Instant::now() + Duration::from_secs(4);
+            while crate::geometry_memory::passing() == 0 && Instant::now() < until {
+                meshes.frame(&mut arena);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(crate::geometry_memory::passing() > 0, "some of it there twice");
+            drop(meshes);
+            drop(arena);
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            assert_eq!(crate::geometry_memory::bytes(), 0, "nothing stays behind");
+            assert_eq!(crate::geometry_memory::passing(), 0);
+            assert!(pollster::block_on(scope.pop()).is_none());
+        }
+    }
+
+    /// Memory is short, and most of the meshes leave, a few at a time while
+    /// others come: the arena goes from one set of its buffers to the other
+    /// again and again. What stays is the same to the byte, in little more
+    /// memory than it takes.
+    #[cfg(not(target_os = "macos"))]
+    fn squeezed(meshes: &mut Meshes<'_>, arena: &mut GeometryArena) {
+        arena.set_pressure(2);
+        let full = arena.bytes();
+        let (mut seen, mut buffer) = (0, arena.vertex_buffer.clone());
+        let mut frames = |meshes: &mut Meshes<'_>, arena: &mut GeometryArena, seconds: f32| {
+            let until = Instant::now() + Duration::from_secs_f32(seconds);
+            while Instant::now() < until {
+                meshes.frame(arena);
+                meshes.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+                if arena.vertex_buffer != buffer {
+                    buffer = arena.vertex_buffer.clone();
+                    seen += 1;
+                    meshes.check(arena);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            seen
+        };
+        // small ones between the large ones, which then leave
+        for i in 100..160u32 {
+            meshes.add(arena, i, 700 + 311 * (i % 7), 4_000 + 1_001 * (i % 5));
+        }
+        meshes.retain(arena, |i| i >= 100 || i % 4 == 1);
+        assert!(frames(meshes, arena, 3.0) >= 2, "the frames went over to other buffers");
+        meshes.check(arena);
+        // one more may be on its way: once it is over, the thread holds what
+        // the arena knows of (and the spare block, where the card wants memory
+        // everywhere)
+        let beside = |arena: &GeometryArena| crate::geometry_memory::bytes().abs_diff(arena.bytes());
+        let until = Instant::now() + Duration::from_secs(5);
+        while !matches!(beside(arena), 0 | 0x40_0000) && Instant::now() < until {
+            frames(meshes, arena, 0.02);
+        }
+        assert!(
+            matches!(beside(arena), 0 | 0x40_0000),
+            "{} bytes there twice for good",
+            beside(arena)
+        );
+        assert_eq!(arena.passing_bytes(), 0);
+        let (held, used) = (arena.bytes(), arena.used_bytes());
+        assert!(
+            held < full / 2 && held < used + (30 << 20),
+            "{held} bytes for {used}, {full} before"
+        );
+        // more come where there was no memory any more, while others leave
+        for i in 200..260u32 {
+            meshes.add(arena, i, 20_000 + 977 * (i % 11), 60_000 + 6_001 * (i % 9));
+            meshes.retain(arena, |k| k != i - 100 && k != i - 130);
+            frames(meshes, arena, 0.05);
+        }
+        meshes.check(arena);
+        assert!(frames(meshes, arena, 1.6) >= 4);
+        meshes.check(arena);
+    }
+
+    /// Meshes put in an arena frame after frame, as the viewer does it.
+    struct Meshes<'a> {
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        uploads: UploadQueue,
+        writes: GpuWrites,
+        /// Each with its number, and whether it fills the second stream.
+        live: Vec<(u32, MeshAlloc, bool)>,
+    }
+
+    impl<'a> Meshes<'a> {
+        fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue) -> Self {
+            Meshes {
+                device,
+                queue,
+                uploads: UploadQueue::new(device, true),
+                writes: GpuWrites::default(),
+                live: Vec::new(),
             }
         }
-        frame(&mut writes, &mut uploads);
-        assert!(arena.vertices.capacity() > 2 * 1024 * 1024 && arena.indices.capacity() > 8 * 1024 * 1024);
-        let read = |buffer: &wgpu::Buffer, offset: u64, size: u64| -> Vec<u8> {
-            let out = device.create_buffer(&wgpu::BufferDescriptor {
+
+        fn content(i: u32, vcount: u32, icount: u32) -> (Vec<Vertex>, Vec<SkinVertex>, Vec<u16>) {
+            let v = (0..vcount).map(|k| Vertex::new([i as f32, k as f32, 0.5], [0.0, 0.0, 1.0], [k as f32, i as f32]));
+            let skin = |k: u32| SkinVertex {
+                joints: [i as u8, k as u8, (i >> 8) as u8, (k >> 8) as u8],
+                weights: [u16::MAX, 0, 0, 0],
+            };
+            let idx = (0..icount).map(|k| ((k + i) % vcount) as u16);
+            (v.collect(), (0..vcount).map(skin).collect(), idx.collect())
+        }
+
+        /// The mesh of this number, written or staged in turn; after two of
+        /// them a frame: the copies are submitted, the chunks come back.
+        fn add(&mut self, arena: &mut GeometryArena, i: u32, vcount: u32, icount: u32) {
+            let (v, sk, idx) = Self::content(i, vcount, icount);
+            let skinned = i.is_multiple_of(3);
+            let skin = skinned.then_some(&sk[..]);
+            let mesh = if i.is_multiple_of(2) {
+                let staged = StagedMesh::new(self.uploads.pool(), &v, skin, &idx).expect("staging room");
+                self.uploads.prepare();
+                assert!(staged.data.ready());
+                arena.alloc_staged(self.device, &mut self.writes, &mut self.uploads, &staged)
+            } else {
+                arena.alloc(self.device, &mut self.writes, &mut self.uploads, &v, skin, &idx)
+            };
+            self.live.push((i, mesh.expect("room in the arena"), skinned));
+            if !i.is_multiple_of(2) {
+                self.frame(arena);
+                self.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            }
+        }
+
+        /// A frame as the render thread runs it: the journal in order, the
+        /// frame's copies, the way to the geometry's other buffers, then the
+        /// staging memory that comes back.
+        fn frame(&mut self, arena: &mut GeometryArena) {
+            self.writes.replay(&mut crate::writes::QueueSink(self.queue));
+            let mut frame = self.uploads.take_frame();
+            arena.end_frame(&mut frame);
+            self.queue.submit(frame.take_commands());
+            if let Some(go_over) = frame.go_over.take() {
+                go_over.submit(self.device, self.queue, |copies| {
+                    self.queue.submit(copies);
+                });
+            }
+            frame.after_submit(self.queue);
+        }
+
+        fn read(&self, buffer: &wgpu::Buffer, offset: u64, size: u64) -> Vec<u8> {
+            let out = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size: crate::readback::readback_size(size),
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
-            let mut enc = device.create_command_encoder(&Default::default());
+            let mut enc = self.device.create_command_encoder(&Default::default());
             enc.copy_buffer_to_buffer(buffer, offset, &out, 0, size);
-            queue.submit([enc.finish()]);
+            self.queue.submit([enc.finish()]);
             out.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
-            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            self.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
             out.get_mapped_range(..size).expect("mapped payload").to_vec()
-        };
-        for (i, m, skinned) in live {
-            let (v, sk, idx) = mesh(i, m.vertex_count, m.index_count);
-            let got = read(
-                &arena.vertex_buffer,
-                m.vertex_offset as u64 * VERTEX_SIZE,
-                m.vertex_count as u64 * VERTEX_SIZE,
-            );
-            assert!(got == bytemuck::cast_slice::<_, u8>(&v), "mesh {i} vertices");
-            if skinned {
-                let got = read(
-                    &arena.skin_buffer,
-                    m.vertex_offset as u64 * SKIN_SIZE,
-                    m.vertex_count as u64 * SKIN_SIZE,
-                );
-                assert!(got == bytemuck::cast_slice::<_, u8>(&sk), "mesh {i} skin");
-            }
-            // the padded allocation: an odd count repeats its last index
-            let got = read(&arena.index_buffer, m.index_offset as u64 * 2, m.index_alloc_len() as u64 * 2);
-            let mut padded = idx.clone();
-            padded.resize(m.index_alloc_len() as usize, idx[idx.len() - 1]);
-            assert!(got == bytemuck::cast_slice::<_, u8>(&padded), "mesh {i} indices");
         }
+
+        /// The arena has each of them, to the byte.
+        fn check(&self, arena: &GeometryArena) {
+            for &(i, m, skinned) in &self.live {
+                let (v, sk, idx) = Self::content(i, m.vertex_count, m.index_count);
+                let (at, len) = (u64::from(m.vertex_offset), u64::from(m.vertex_count));
+                let got = self.read(&arena.vertex_buffer, at * VERTEX_SIZE, len * VERTEX_SIZE);
+                assert!(got == bytemuck::cast_slice::<_, u8>(&v), "mesh {i} vertices");
+                if skinned {
+                    let got = self.read(&arena.skin_buffer, at * SKIN_SIZE, len * SKIN_SIZE);
+                    assert!(got == bytemuck::cast_slice::<_, u8>(&sk), "mesh {i} skin");
+                }
+                // the padded allocation: an odd count repeats its last index
+                let got = self.read(
+                    &arena.index_buffer,
+                    u64::from(m.index_offset) * 2,
+                    u64::from(m.index_alloc_len()) * 2,
+                );
+                let mut padded = idx.clone();
+                padded.resize(m.index_alloc_len() as usize, idx[idx.len() - 1]);
+                assert!(got == bytemuck::cast_slice::<_, u8>(&padded), "mesh {i} indices");
+            }
+        }
+
+        /// Frees those that `keep` refuses.
+        fn retain(&mut self, arena: &mut GeometryArena, keep: impl Fn(u32) -> bool) {
+            let gone = |&mut (i, ..): &mut (u32, MeshAlloc, bool)| !keep(i);
+            for (_, mesh, _) in self.live.extract_if(.., gone) {
+                arena.free(mesh);
+            }
+        }
+    }
+
+    /// Eighty meshes, enough vertices and indices to outgrow both of the first
+    /// buffers (2 M / 8 M), then read back.
+    fn round_trip<'a>(device: &'a wgpu::Device, queue: &'a wgpu::Queue, arena: &mut GeometryArena) -> Meshes<'a> {
+        let mut meshes = Meshes::new(device, queue);
+        for i in 0..80u32 {
+            meshes.add(arena, i, 60_000, 300_001 + (i % 2));
+        }
+        meshes.frame(arena);
+        meshes.check(arena);
+        meshes
     }
 
     /// The budget must cover the rounded allocation and the old buffers
@@ -1754,17 +2127,17 @@ mod tests {
         arena.set_loading_region(Some(2));
         assert!(!arena.ahead_refused);
         assert_eq!(arena.capacity(), (v, i));
-        let first = arena.reserve(&device, &mut writes, &mut uploads, v, 3).unwrap();
+        let first = arena.reserve(&device, &mut writes, &mut uploads, v, true, 3).unwrap();
         // Both the doubling and the intermediate buffer exceed 64 MiB.
         // The last try fits, and the original data stays at its offset.
-        let second = arena.reserve(&device, &mut writes, &mut uploads, 60_000, 3).unwrap();
+        let second = arena.reserve(&device, &mut writes, &mut uploads, 60_000, true, 3).unwrap();
         assert_eq!(second.vertex_offset, v);
         assert_eq!(second.index_offset, 4);
         assert_eq!(arena.capacity(), (v + 60_000, i));
         arena.set_pressure(2);
         let current = arena.vertex_buffer.clone();
         let before = Instant::now();
-        assert!(arena.reserve(&device, &mut writes, &mut uploads, 1 << 20, 3).is_none());
+        assert!(arena.reserve(&device, &mut writes, &mut uploads, 1 << 20, true, 3).is_none());
         assert!(!arena.backoff.ready(before));
         assert_eq!(arena.vertex_buffer, current);
         let need = MeshSpace::from_faces([(1 << 20, 3)]);
@@ -1775,7 +2148,7 @@ mod tests {
         assert!(arena.missing_for_face(1 << 20, 3).is_none());
         assert!(arena.missing_for_face(1 << 20, i + 1).is_some());
         assert!(arena.retry_room(before).unwrap().admit(need));
-        let recycled = arena.reserve(&device, &mut writes, &mut uploads, 1 << 20, 3).unwrap();
+        let recycled = arena.reserve(&device, &mut writes, &mut uploads, 1 << 20, true, 3).unwrap();
         assert_eq!(recycled.vertex_offset, 0);
         assert_eq!(recycled.index_offset, 0);
         arena.set_pressure(1);
@@ -1806,40 +2179,40 @@ mod tests {
         // Fill an 80 MiB index buffer. There is room for the eight
         // extra bytes a padded triangle asks for, but not for 1/32 more.
         let count = 40 << 20;
-        let first = arena.reserve(&device, &mut writes, &mut uploads, 3, count).unwrap();
+        let first = arena.reserve(&device, &mut writes, &mut uploads, 3, true, count).unwrap();
         assert_eq!(arena.take_grown(), 80 << 20);
         assert!(!arena.retryable);
         arena.set_retryable(true);
-        assert!(arena.reserve(&device, &mut writes, &mut uploads, 3, 3).is_none());
+        assert!(arena.reserve(&device, &mut writes, &mut uploads, 3, true, 3).is_none());
         assert_eq!(arena.take_grown(), 0);
         assert_eq!(arena.used(), (3, u64::from(count)));
         assert!(!arena.backoff.waiting());
         let deadline = arena.index_delay.exact_after.unwrap();
         assert!(arena.vertex_delay.exact_after.is_none());
-        assert!(arena.reserve(&device, &mut writes, &mut uploads, 3, 3).is_none());
+        assert!(arena.reserve(&device, &mut writes, &mut uploads, 3, true, 3).is_none());
         assert_eq!(arena.index_delay.exact_after, Some(deadline));
         arena.free(first);
-        assert_eq!(arena.reserve(&device, &mut writes, &mut uploads, 3, count), Some(first));
+        assert_eq!(arena.reserve(&device, &mut writes, &mut uploads, 3, true, count), Some(first));
         // A prim needs the same eight bytes immediately. No timeout or
         // global backoff reset should be needed to make it appear.
         arena.set_retryable(false);
-        let second = arena.reserve(&device, &mut writes, &mut uploads, 3, 3).unwrap();
+        let second = arena.reserve(&device, &mut writes, &mut uploads, 3, true, 3).unwrap();
         assert_eq!(second.index_offset, count);
         assert_eq!(arena.take_grown(), (80 << 20) + 8);
         assert!(arena.index_delay.exact_after.is_none());
         arena.set_retryable(true);
-        assert!(arena.reserve(&device, &mut writes, &mut uploads, 3, 3).is_none());
+        assert!(arena.reserve(&device, &mut writes, &mut uploads, 3, true, 3).is_none());
         assert_eq!(arena.take_grown(), 0);
         assert!(!arena.backoff.waiting());
         assert!(arena.index_delay.exact_after.is_some());
         // Expire the local deadline without sleeping. The streamed mesh
         // now gets the same exact fallback, once.
         arena.index_delay.exact_after = Some(Instant::now());
-        let third = arena.reserve(&device, &mut writes, &mut uploads, 3, 3).unwrap();
+        let third = arena.reserve(&device, &mut writes, &mut uploads, 3, true, 3).unwrap();
         assert_eq!(third.index_offset, count + 4);
         assert_eq!(arena.take_grown(), (80 << 20) + 16);
         assert!(arena.index_delay.exact_after.is_none());
-        assert!(arena.reserve(&device, &mut writes, &mut uploads, 3, 3).is_none());
+        assert!(arena.reserve(&device, &mut writes, &mut uploads, 3, true, 3).is_none());
         assert_eq!(arena.take_grown(), 0);
         writes.replay(&mut crate::writes::QueueSink(&queue));
         queue.submit([]);
@@ -2318,10 +2691,20 @@ mod tests {
         let mut a = RangeAllocator::new(50_000);
         let mut live: Vec<(u32, u32)> = Vec::new();
         for step in 0..5000 {
-            if rnd(3) > 0 || live.is_empty() {
+            let kind = rnd(4);
+            if kind > 1 || live.is_empty() {
                 let len = 1 + rnd(200);
                 if let Some(off) = a.alloc(len) {
                     live.push((off, len));
+                }
+            } else if kind == 1 {
+                // this very part of a free range
+                let ranges = free_ranges(&a);
+                if let Some(&(off, len)) = ranges.get(rnd(ranges.len().max(1) as u32) as usize) {
+                    let from = rnd(len);
+                    let taken = (off + from, 1 + rnd((len - from).min(200)));
+                    a.take_at(taken.0, taken.1);
+                    live.push(taken);
                 }
             } else {
                 let (off, len) = live.swap_remove(rnd(live.len() as u32) as usize);
