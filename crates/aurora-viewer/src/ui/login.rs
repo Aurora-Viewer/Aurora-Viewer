@@ -2780,6 +2780,10 @@ mod tests {
         form.stored = Some("$1$00000000000000000000000000000000".into());
         assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::Start));
         assert_eq!(form.auto_login_step(&alpha), None);
+        // held by the update check and asked again: it starts later
+        form.auto_login = Some(alpha.clone());
+        assert!(form.login_queued());
+        assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::Start));
         // not found: the account waits for a typed password
         form.stored = None;
         form.auto_login = Some(alpha.clone());

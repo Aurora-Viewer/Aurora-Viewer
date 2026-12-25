@@ -323,6 +323,15 @@ impl Updater {
         self.grace_left_at(SystemTime::now())
     }
 
+    /// An updater that checks, its last check answered: nothing to update.
+    #[cfg(test)]
+    pub(crate) fn end_check_for_test(&mut self) {
+        self.enabled = true;
+        self.state = State::Idle;
+        self.policy_pending = false;
+        self.release = None;
+    }
+
     #[cfg(test)]
     pub(crate) fn start_grace_for_test(&mut self, left: Duration) {
         self.grace_until = Some(SystemTime::now() + left);
@@ -424,6 +433,37 @@ impl Updater {
         if generation == self.generation && !self.quiet_check && matches!(self.state, State::Checking | State::Rollback) {
             self.release = Some(release);
             self.follow_grace(settings);
+        }
+    }
+
+    /// The channel chosen in Preferences, followed at once: each frame, and
+    /// where a login starts, since it may have changed earlier in that frame
+    /// and the login waits for the new channel's answer.
+    pub fn sync_channel(&mut self, settings: &Settings, runtime: &tokio::runtime::Handle) {
+        let channel = settings.update_channel;
+        // Joining the Beta channel shows its newest beta now; leaving it
+        // forgets an offered beta (a stable newer than the installed one
+        // comes at the next check). A check still under way, for up to
+        // CHECK_TIMEOUT, is for the channel just left: it is given up, or
+        // its answer could start a download the new one waits for. Either
+        // way the release of the channel left goes.
+        // What this version needs to sign in stays (`follow_channel`).
+        if channel != self.channel && matches!(self.state, State::Checking) {
+            self.follow_channel(channel);
+            let (manual, open, closed) = (self.manual, self.open, self.closed);
+            self.state = State::Idle;
+            self.check(runtime, manual);
+            self.open = open;
+            self.closed = closed;
+        }
+        if channel != self.channel && !self.busy() {
+            self.follow_channel(channel);
+            if matches!(self.state, State::Offer | State::Ready) {
+                self.prepared.take();
+                self.state = State::Idle;
+                self.open = false;
+            }
+            self.check(runtime, false);
         }
     }
 
@@ -595,30 +635,7 @@ impl Updater {
         // (first: an update both channels require outlives the check that
         // found it)
         self.read_required(settings);
-        // Joining the Beta channel shows its newest beta now; leaving it
-        // forgets an offered beta (a stable newer than the installed one
-        // comes at the next check). A check still under way, for up to
-        // CHECK_TIMEOUT, is for the channel just left: it is given up, or
-        // its answer could start a download the new one waits for. Either
-        // way the release of the channel left goes.
-        // What this version needs to sign in stays (`follow_channel`).
-        if settings.update_channel != self.channel && matches!(self.state, State::Checking) {
-            self.follow_channel(settings.update_channel);
-            let (manual, open, closed) = (self.manual, self.open, self.closed);
-            self.state = State::Idle;
-            self.check(runtime, manual);
-            self.open = open;
-            self.closed = closed;
-        }
-        if settings.update_channel != self.channel && !self.busy() {
-            self.follow_channel(settings.update_channel);
-            if matches!(self.state, State::Offer | State::Ready) {
-                self.prepared.take();
-                self.state = State::Idle;
-                self.open = false;
-            }
-            self.check(runtime, false);
-        }
+        self.sync_channel(settings, runtime);
         if self.periodic_due(settings, Instant::now()) {
             self.quiet_check = true;
             self.spawn_check(runtime);

@@ -33,9 +33,17 @@ impl App {
     }
 
     /// Whether the updater refuses a login about to start: with what its
-    /// check has found up to now, read this frame or not (#4168).
+    /// check has found up to now, read this frame or not (#4168), on the
+    /// channel chosen now.
     pub(super) fn update_blocks_login(&mut self) -> bool {
-        update_blocks(&mut self.updater, &mut self.settings)
+        update_blocks(&mut self.updater, &mut self.settings, self.net.runtime())
+    }
+
+    /// A login asked for from outside the form (`--login`, a card) whose
+    /// password was found.
+    pub(super) fn asked_login(&mut self) -> HeldLogin {
+        let update_blocks = self.update_blocks_login();
+        held_login(true, self.updater.required(), update_blocks)
     }
 
     /// What the login server is told of that session.
@@ -197,14 +205,19 @@ impl App {
     }
 }
 
-fn update_blocks(updater: &mut crate::updater::Updater, settings: &mut crate::settings::Settings) -> bool {
+fn update_blocks(
+    updater: &mut crate::updater::Updater,
+    settings: &mut crate::settings::Settings,
+    runtime: &tokio::runtime::Handle,
+) -> bool {
     updater.read_required(settings);
+    updater.sync_channel(settings, runtime);
     updater.blocks_login()
 }
 
 /// What becomes of a login held back.
 #[derive(Debug, PartialEq)]
-enum HeldLogin {
+pub(super) enum HeldLogin {
     Wait,
     Start,
     Drop,
@@ -288,9 +301,27 @@ mod tests {
             let mut updater = crate::updater::Updater::new(rt.handle(), aurora_updater::feed::Channel::Stable);
             updater.find_required_for_test(Duration::from_secs(grace));
             let mut settings = crate::settings::Settings::default();
-            let blocks = update_blocks(&mut updater, &mut settings);
+            let blocks = update_blocks(&mut updater, &mut settings, rt.handle());
             assert_eq!(held_login(true, updater.required(), blocks), becomes);
         }
+    }
+
+    /// A channel changed in the frame of the click: the login waits for that
+    /// channel's check instead of leaving before it.
+    #[test]
+    fn a_login_waits_for_the_channel_just_chosen() {
+        use aurora_updater::feed::Channel;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = crate::updater::Updater::new(rt.handle(), Channel::Stable);
+        updater.end_check_for_test();
+        let mut settings = crate::settings::Settings {
+            update_channel: Channel::Stable,
+            ..Default::default()
+        };
+        assert!(!update_blocks(&mut updater, &mut settings, rt.handle()));
+        settings.update_channel = Channel::Beta;
+        assert!(update_blocks(&mut updater, &mut settings, rt.handle()));
+        assert_eq!(held_login(true, updater.required(), true), HeldLogin::Wait);
     }
 
     /// #5035: a countdown cancelled before any refusal (the wait for a

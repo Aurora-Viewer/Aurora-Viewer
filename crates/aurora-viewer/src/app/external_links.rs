@@ -38,6 +38,7 @@
 //! the Legacy Viewer drops a command given at startup (LLStartUp::dispatchURL
 //! is no longer called); Aurora runs it once in the world.
 
+use super::relogin::HeldLogin;
 use super::*;
 use crate::external_url::{Request, Throttle};
 use crate::ui::context::CtxAction;
@@ -297,8 +298,9 @@ impl App {
         let Some(login) = self.external.login.take() else {
             return;
         };
-        if let Some(reason) = self.login_form.block_reason {
-            log::warn!("command line login: not possible ({reason})");
+        // (the check at launch most often still runs: the login waits for it
+        // on its account, `start_command_line_login`)
+        if self.command_line_login_refused() {
             return;
         }
         log::info!("command line login");
@@ -347,18 +349,38 @@ impl App {
         }
     }
 
+    /// Whether a login asked for from outside the form can never start here:
+    /// a test build, or an update needed to sign in.
+    fn command_line_login_refused(&mut self) -> bool {
+        let reason = if aurora_updater::test_environment().is_some() {
+            "a test build"
+        } else if self.asked_login() == HeldLogin::Drop {
+            "an update is required"
+        } else {
+            return false;
+        };
+        log::warn!("command line login: not possible ({reason})");
+        true
+    }
+
     /// The `--login` account's password was found: the login starts,
-    /// unless something blocks it since (an update, a test build).
+    /// unless something blocks it since (a required update, a test build).
+    /// It waits, asked again each frame, while the update check holds logins:
+    /// nobody would press Log In again for it. Another account shown, or a
+    /// password typed, drops it (`auto_login_step`).
     fn start_command_line_login(&mut self) {
-        if let Some(reason) = self.login_form.block_reason {
-            log::warn!("command line login: not possible ({reason})");
+        if self.command_line_login_refused() {
             return;
         }
-        if self.update_blocks_login() {
-            log::warn!("command line login: not possible (the update check)");
-            return;
+        match self.asked_login() {
+            HeldLogin::Start => self.start_login(),
+            HeldLogin::Drop => {}
+            HeldLogin::Wait => {
+                let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+                self.login_form.auto_login = Some(key);
+                self.egui_ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
         }
-        self.start_login();
     }
 }
 
