@@ -1345,8 +1345,11 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `--uninstall` | Removes what Aurora registered on this computer, prints it and the folders left, then exits, with no window |
 | `--safe` | Starts on the safe graphics (the Potato level); your graphics settings are kept aside and the login screen offers them back |
 
-- `--title`: the build profile ends the title (Dev, Release, Debug); the log
-  file is `aurora-<text>.log` (`aurora-demo-<text>.log` in demo mode).
+- `--title`: adds a custom title and names the log file
+  `aurora-<text>.log` (`aurora-demo-<text>.log` in demo mode).
+  After login, the main window shows the build profile next to the version,
+  then the custom title and the authenticated account. Returning to the login
+  screen removes the account name.
 - `--fps-limit`: applies an extra limit to this process, including captures
   and online sessions; a lower user preference remains effective.
 - `--safe`: for graphics that leave the window black or close the viewer at
