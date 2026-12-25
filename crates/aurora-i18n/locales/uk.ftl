@@ -3708,18 +3708,7 @@ ui-options-toast-friends-seconds-hint = Як довго спливні спов�
 ui-options-toast-friends-seconds-aurora = Для спливних сповіщень класичного переглядача («Налаштування › Aurora › Сповіщення»): центр сповіщень Aurora має власний час
 ui-options-toast-gap = Проміжок між сповіщеннями
 ui-options-toast-gap-hint = Відстань між двома спливними сповіщеннями або картками сповіщень у стосі
-ui-options-friend-request-prompt = Пропозиції дружби посередині екрана
-ui-options-friend-request-prompt-hint = Велика картка із зображенням мешканця замість спливного сповіщення; «Пізніше» залишає пропозицію під дзвіночком
-ui-friend-prompt-wants = хоче стати вашим другом
-ui-friend-prompt-note = Ви зможете бачити, чи в мережі одне одного.
 ui-friend-prompt-later = Пізніше
-ui-friend-prompt-later-hint = Залишити пропозицію під дзвіночком і відповісти пізніше
-ui-friend-prompt-more = { $count ->
-    [one] Чекає ще { $count } пропозиція дружби
-    [few] Чекають ще { $count } пропозиції дружби
-    [many] Чекає ще { $count } пропозицій дружби
-   *[other] Чекає ще { $count } пропозиції дружби
-    }
 ui-options-region-message-prompt = Повідомлення регіону посередині екрана
 ui-options-region-message-prompt-hint = Картка, яку ви закриваєте кнопкою OK, замість спливного сповіщення; повідомлення все одно записується в чат поблизу
 ui-region-message-prompt-sent = надсилає повідомлення регіону
@@ -4929,7 +4918,6 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = Відк
 ui-profile-this-user-has-no-picks = У цього користувача немає добірок
 ui-profile-this-user-has-no-classified-listings = У цього користувача немає оголошень
 ui-inventory-controls-library = Бібліотека
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = Камера може виходити за межі дальності промальовування, опускатися під землю й наближатися до об'єктів
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = Після телепорту в межах регіону камера повертається за ваш аватар. Якщо вимкнено, вона лишається на місці.
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = Камера стежить за вашим аватаром із затримкою: більші значення рухають її плавніше й повільніше (за замовчуванням 1, 0 = без затримки)
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = Камера стежить за об'єктом, на якому сфокусована, коли той рухається
@@ -6510,7 +6498,6 @@ camera-preset-lens-tip = Фокусна відстань, діафрагма й 
 camera-preset-looks = Фільтри
 camera-preset-looks-tip = Фільтри фото та їхні налаштування
 camera-preset-light = Світло
-camera-preset-light-tip = Вибране вами середовище (небо, вода, добовий цикл, особисте освітлення) і час доби
 camera-preset-save = Зберегти набір
 camera-preset-replace = Замінити набір
 camera-preset-delete = Видалити набір
@@ -7627,7 +7614,6 @@ login-photo-quality-off = Минулого разу Aurora неочікуван�
 login-photo-quality-off-ok = OK
 login-photo-quality-off-back-on = Увімкнути знову
 login-camera-limits-title = Обмеження камери знову ввімкнено
-login-camera-limits = Як і в класичному переглядачі, камера знову тримається в межах дальності промальовування й зупиняється перед стінами та об'єктами. Щоб знову вимкнути це: Налаштування › Камера › Поведінка, «Камера без обмежень» і «Вимкнути зіткнення камери».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Налаштування камери
 common-teleport-2 = Телепорт
@@ -7986,7 +7972,6 @@ photo-section-resolution = Роздільна здатність
 photo-section-destination = Призначення
 photo-section-in-image = На зображенні
 photo-section-camera = Камера
-photo-section-file = Файл і папка
 photo-aspect-window = Вікно
 photo-resolution-window = Вікно
 photo-resolution-custom = Власна
@@ -8467,7 +8452,6 @@ photo-vf-help-adjust = Налаштування, не відводячи пог�
 photo-vf-help-wheel = Коліщатко
 photo-vf-help-wheel-text = Масштаб камери, як і поза видошукачем (Ctrl або Shift окремо зберігають свої висоти камери)
 photo-vf-help-alt-shift-wheel = Alt + Shift + коліщатко
-photo-vf-help-alt-shift-wheel-text = Діафрагма (від f/1.4 до f/22)
 photo-vf-help-alt-wheel = Alt + коліщатко
 photo-vf-help-alt-wheel-text = Підкреслене значення нижньої панелі (спершу фокусна відстань). Клацання по значенню підкреслює його, перетягування або коліщатко над ним змінює його; відстань перемикає на ручне фокусування
 photo-vf-help-alt-ctrl-wheel = Alt + Ctrl + коліщатко

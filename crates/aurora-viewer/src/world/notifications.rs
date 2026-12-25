@@ -1244,7 +1244,7 @@ impl Notifications {
     /// Answer to a friendship offer (friendship_offer_callback): one made
     /// while we were offline goes through the region's capability, which
     /// needs who offered and our name instead of a transaction id.
-    fn friend_answer(&self, from: Uuid, tx: Uuid, offline: bool, accept: bool, calling_cards: Uuid) -> NetCommand {
+    pub(super) fn friend_answer(&self, from: Uuid, tx: Uuid, offline: bool, accept: bool, calling_cards: Uuid) -> NetCommand {
         if offline {
             NetCommand::AnswerOfflineFriendship {
                 from,

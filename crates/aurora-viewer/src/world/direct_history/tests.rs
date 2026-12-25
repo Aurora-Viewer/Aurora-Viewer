@@ -1159,11 +1159,10 @@ fn a_received_inventory_offer_and_its_service_row_show_once() {
     assert_eq!(again[2], (given, Origin::Log, ChatKind::System));
 }
 
-/// A friendship offer shows only in the notification centre (logging it
-/// to the conversation is #4891's part C): its row is the conversation's
-/// only trace of it, worded as an offer, live and after a restart.
+/// The card of a friendship offer and its row show once, and the row reads
+/// as an offer after a restart.
 #[test]
-fn a_received_friendship_offer_reads_as_one_in_the_conversation() {
+fn a_received_friendship_offer_and_its_service_row_show_once() {
     let root = temp();
     let now = u64::from(grid_now());
     archive(
@@ -1172,11 +1171,12 @@ fn a_received_friendship_offer_reads_as_one_in_the_conversation() {
     );
     let mut w = world(&root);
     w.on_im(offer_im(d::FRIENDSHIP_OFFERED, "be my friend"));
-    open_jane(&mut w);
     settle(&mut w);
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::Invite(_))), "{live:?}");
     let friendship = aurora_i18n::tr!("world-mod-offers-you-friendship", from = agent_link(JANE));
     let worded = format!("{friendship}\nbe my friend");
-    assert_history_notice(&lines(&w), &worded);
     put_away(w);
     assert_history_notice(&restarted(&root), &worded);
 }
