@@ -45,6 +45,9 @@
 //   [Firestorm] newview/rlvcommon.cpp, newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Second Life viewer] newview/skins/default/xui/en/menu_url_http.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   [Alchemy] newview/llchathistory.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -898,7 +901,10 @@ impl ChatUi {
                 super::widgets::open_floater(ctx, "conversations", conversations_open);
                 super::widgets::bring_floater_front(ctx, "conversations");
             }
-            NearbyChatShortcut::CloseDocked => *conversations_open = false,
+            NearbyChatShortcut::CloseDocked => {
+                *conversations_open = false;
+                super::widgets::closed_by_user(ctx, "conversations");
+            }
         }
     }
 
@@ -1632,19 +1638,24 @@ pub(crate) fn text_with_links_emoji(
     let (scope, wording) = (scope.names, scope);
     let segs = segments(text);
     let color_emoji = emoji.is_some();
-    let mut plain = |ui: &mut egui::Ui, t: &str| {
-        if !t.is_empty() {
-            if let Some(emoji) = emoji.as_deref_mut() {
-                super::notifications::text::show_emoji(ui, p, emoji, t, names, size, color, scope);
-            } else {
-                super::notifications::text::show(ui, p, t, names, size, color, false, true, scope);
-            }
-        }
-    };
     if segs.iter().all(|s| matches!(s, Seg::Text(_))) {
-        plain(ui, text);
+        if text.is_empty() {
+            return;
+        }
+        if let Some(emoji) = emoji {
+            super::notifications::text::show_emoji(ui, p, emoji, text, names, size, color, scope);
+        } else {
+            super::notifications::text::show(ui, p, text, names, size, color, false, true, scope);
+        }
         return;
     }
+    // a piece between two links: the next one goes on after its last row
+    let mut plain = |ui: &mut egui::Ui, t: &str| match emoji.as_deref_mut() {
+        Some(emoji) if t.chars().any(|c| emoji.has(c)) => {
+            super::notifications::text::show_emoji(ui, p, emoji, t, names, size, color, scope);
+        }
+        _ => super::notifications::text::show_piece(ui, p, t, names, size, color, scope),
+    };
     let k = super::colors::get();
     let mut wanted = HashSet::new();
     let draw = |ui: &mut egui::Ui| {
@@ -3095,6 +3106,15 @@ fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, em
             .add(egui::epaint::TextShape::new(origin, galley.clone(), color).with_underline(underline));
     }
     select::atom_end_rows(ui, behind, text, select::row_rects(&galley, origin));
+    super::menu::context_menu(&r, p, |ui| {
+        if super::menu::item(ui, p, "external-link-filled", aurora_i18n::tr!("ui-chat-preview-open")) {
+            open_web_link(ui.ctx(), url);
+        }
+        if super::menu::item(ui, p, "copy-filled", aurora_i18n::tr!("ui-chat-preview-copy-link")) {
+            ui.ctx().copy_text(web_target(url).into_owned());
+        }
+    });
+    line_menu::inline(&r);
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if r.on_hover_text(url).clicked() {
         open_web_link(ui.ctx(), url);
@@ -5341,7 +5361,10 @@ pub fn local_chat_shown(ctx: &egui::Context, st: &ChatUi) -> bool {
 /// LLFloaterIMNearbyChatHandler::processChat likewise tests the history's
 /// visibility before showing nearby chat toasts.
 pub fn nearby_chat_shown(ctx: &egui::Context, st: &ChatUi, conversations_open: bool) -> bool {
-    st.nearby_window_shown(ctx) || (conversations_open && !st.nearby_apart() && local_chat_shown(ctx, st))
+    if st.nearby_apart() {
+        return st.nearby_window_shown(ctx) && !super::widgets::chat_hidden_by_mouselook(ctx, &popout::floater_id(None));
+    }
+    conversations_open && local_chat_shown(ctx, st) && !super::widgets::chat_hidden_by_mouselook(ctx, "conversations")
 }
 
 /// A demo's window of its own for `conversation`, at `pos` (whatever the
@@ -6824,6 +6847,64 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn only_mouselook_hiding_nearby_history_restores_toasts() {
+        use crate::ui::{interface::Interface, widgets::Floater};
+        let palette = crate::theme::Theme::default().palette();
+        for detached in [false, true] {
+            let ctx = egui::Context::default();
+            let mut interface = Interface::default();
+            let mut st = ChatUi::default();
+            let id = if detached {
+                st.popped.pop_out(None, false, false, false);
+                popout::floater_id(None)
+            } else {
+                "conversations".to_owned()
+            };
+            let frame = |visible, suppress_toasts| {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    // The overlay is decided before the chat window draws.
+                    assert_eq!(nearby_chat_shown(ui.ctx(), &st, !detached), suppress_toasts);
+                    let mut open = true;
+                    let drawn = Floater::new(&id, "Chat", egui::pos2(10.0, 10.0), egui::vec2(320.0, 240.0))
+                        .chat()
+                        .show(ui.ctx(), &palette, &mut open, |_| ())
+                        .is_some();
+                    assert_eq!(drawn, visible);
+                    assert!(open);
+                });
+                output.textures_delta.clear();
+            };
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            frame(false, false);
+            frame(false, false);
+            let _ = interface.follow_mouselook(&ctx, false, false);
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, true, true);
+            frame(true, true);
+            let _ = interface.follow_mouselook(&ctx, false, true);
+            // Hiding the interface manually preserves the old suppression,
+            // even if we enter and leave mouselook while it stays hidden.
+            interface.set_hidden(&ctx, true);
+            frame(false, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            frame(false, true);
+            let _ = interface.follow_mouselook(&ctx, false, false);
+            frame(false, true);
+            interface.set_hidden(&ctx, false);
+            frame(true, true);
+            interface.set_immersive(&ctx);
+            frame(true, true);
+            interface.set_hidden(&ctx, false);
+            let window = egui::Id::unique(id.as_str());
+            crate::outside::want(&ctx, window, true);
+            crate::outside::set_native(&ctx, window, true);
+            let _ = interface.follow_mouselook(&ctx, true, false);
+            assert!(nearby_chat_shown(&ctx, &st, !detached), "outside chat remains visible");
+        }
+    }
+
     /// A detached nearby window hides the overlay independently of the
     /// container; hidden or minimized nearby windows never do (#2546).
     #[test]
@@ -7181,6 +7262,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A web link after a text that names someone: its mark, then its address,
+    /// on the row the text leaves off at, as after a text without a name.
+    #[test]
+    fn a_link_goes_on_after_a_text_that_names_someone() {
+        use crate::world::notifications::{NameLink, NameTarget};
+        let size = 12.0;
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let owner = NameLink {
+            name: "Demo Resident".into(),
+            target: NameTarget::Avatar(uuid::Uuid::from_u128(0x8981)),
+        };
+        // where the address is drawn, and the height of a row
+        let address = |text: &str, names: &[NameLink]| {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, 1.0);
+            let mut row = 0.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(size)));
+                    text_with_links(ui, &p, &world, NameScope::World.into(), text, names, size, p.ink);
+                },
+            );
+            output.textures_delta.clear();
+            let drawn = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("https://") => {
+                    let glyph = t
+                        .galley
+                        .rows
+                        .iter()
+                        .find_map(|r| r.glyphs.first().map(|g| r.pos + g.pos.to_vec2()))?;
+                    Some(egui::pos2(t.pos.x + glyph.x, t.pos.y + glyph.y))
+                }
+                _ => None,
+            });
+            (drawn.unwrap_or_else(|| panic!("no address in {text:?}")), row)
+        };
+        for text in [
+            "Owner: Demo Resident\nVisit our shop\nhttps://example.invalid/shop",
+            "Owner: Demo Resident\nhttps://example.invalid/shop",
+            "Demo Resident: https://example.invalid/shop",
+        ] {
+            let (plain, row) = address(text, &[]);
+            let (named, _) = address(text, std::slice::from_ref(&owner));
+            assert!(
+                (named - plain).abs().max_elem() < row * 0.25,
+                "{text:?}: {named:?} against {plain:?}"
+            );
+        }
+        // the first row of the text above it, then a row for each line
+        let (one, row) = address("Owner: Demo Resident\nhttps://example.invalid/shop", std::slice::from_ref(&owner));
+        let (two, _) = address(
+            "Owner: Demo Resident\nVisit our shop\nhttps://example.invalid/shop",
+            std::slice::from_ref(&owner),
+        );
+        assert!((two.x - one.x).abs() < 0.5, "both addresses start their row: {one:?}, {two:?}");
+        assert!(
+            (two.y - one.y - row).abs() < row * 0.25,
+            "one row lower: {one:?}, {two:?}, row {row}"
+        );
     }
 
     /// #898: a script dialog's agent and group links show the names, not

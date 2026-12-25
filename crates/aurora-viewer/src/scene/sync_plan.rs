@@ -46,7 +46,7 @@ pub(super) const AVATAR_LOD_RADIUS: f32 = 2.2;
 /// 30 s), which more requests at once make up for. Turned off on 2026-10-18,
 /// when a slow link was the limit. `AURORA_WORN_RANK=own` ranks them by
 /// their own scale, as before.
-pub(super) fn mesh_rank_radius(lod_radius: f32, worn: bool) -> f32 {
+fn mesh_rank_radius(lod_radius: f32, worn: bool) -> f32 {
     static AVATAR_SCALE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let avatar_scale = *AVATAR_SCALE.get_or_init(|| std::env::var("AURORA_WORN_RANK").as_deref() != Ok("own"));
     rank_radius(lod_radius, worn && avatar_scale)
@@ -54,6 +54,18 @@ pub(super) fn mesh_rank_radius(lod_radius: f32, worn: bool) -> f32 {
 
 fn rank_radius(lod_radius: f32, worn: bool) -> f32 {
     if worn { lod_radius.max(AVATAR_LOD_RADIUS) } else { lod_radius }
+}
+
+/// Use the same LOD and range for every direction. Only discount the
+/// download rank of scenery outside both views. A shared mesh keeps
+/// the highest rank of its users in MeshStreamer::need.
+pub(super) fn mesh_rank_pixels(view: &super::CullView, pos: Vec3, radius: f32, lod_radius: f32, lod_dist: f32, worn: bool) -> f32 {
+    let px = mesh_rank_radius(lod_radius, worn) / lod_dist.max(0.1) * view.screen_height / view.tan_half_fov.max(1e-6);
+    if worn || view.sphere_visible(pos, radius.max(lod_radius)) {
+        px
+    } else {
+        px * 0.25
+    }
 }
 
 /// What the sync does with an object this frame.
@@ -264,6 +276,51 @@ fn lod_scale_bias(volume: &aurora_prim::params::VolumeParams) -> Vec3 {
     }
 }
 
+/// Camera focus promotes the level and the download priority of an
+/// entire outfit. Keep the actual eye distance for sizing its rigged
+/// meshes within that level, including while orbiting a fixed target.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LodFrame {
+    pub radius: f32,
+    pub level_distance: f32,
+    pub worn_at: Option<f32>,
+}
+
+impl LodFrame {
+    fn object(radius: f32, distance: f32) -> Self {
+        Self {
+            radius,
+            level_distance: distance,
+            worn_at: None,
+        }
+    }
+
+    pub(super) fn worn(distance: f32, focused: bool) -> Self {
+        Self {
+            radius: AVATAR_LOD_RADIUS,
+            level_distance: super::geometry_budget::outfit_distance(distance, focused),
+            worn_at: Some(distance),
+        }
+    }
+
+    /// Keep close-ups at the uploaded high level on a modest card,
+    /// whether the eye moved or the lens zoomed. As for level changes,
+    /// move to a finer version at once and give a coarser one a margin.
+    fn band(self, lod_factor: f32, fov_y: f32, near: Option<f32>, pressure: u8, shown: Option<u8>) -> u8 {
+        let distance = self.worn_at.unwrap_or(self.level_distance);
+        let worn = self.worn_at.is_some();
+        if pressure > 0 && worn && super::worn_seen(distance, fov_y) < 4.0 {
+            return 0;
+        }
+        let band = |d| super::high_band(self.radius, d, lod_factor, fov_y, worn, near);
+        let raw = band(distance);
+        match shown {
+            Some(shown) if raw > shown => band(distance / (1.0 + super::lod_fade::MARGIN)).clamp(shown, raw),
+            _ => raw,
+        }
+    }
+}
+
 /// Read-only view of the world and the scene for placing objects; shared
 /// by the rayon workers of the sync's planning.
 pub(super) struct SyncCtx<'a> {
@@ -297,6 +354,7 @@ pub(super) struct SyncCtx<'a> {
     mesh_lod_overrides: &'a HashMap<crate::world::objects::ObjKey, u8>,
     mesh_lod_resets: &'a HashMap<crate::world::objects::ObjKey, super::mesh_inspection::LodReset>,
     surface_hidden: &'a std::collections::HashSet<usize>,
+    hidden_types: super::render_types::Hidden,
     mat_gen: u64,
     mat_changes: &'a super::mat_changes::MatChanges,
 }
@@ -314,18 +372,17 @@ impl SyncCtx<'_> {
     /// animated object's animated box, anim_box.rs), other volumes the
     /// LOD-biased scale (LLVolume::mLODScaleBias).
     pub(super) fn lod_metrics(&self, idx: usize, o: &Object, pos: Vec3) -> (f32, f32) {
-        let (radius, distance, _) = self.lod_frame(idx, o, pos);
-        (radius, distance)
+        let frame = self.lod_frame(idx, o, pos);
+        (frame.radius, frame.level_distance)
     }
 
-    /// `lod_metrics`, and whether the object is a rigged mesh worn by an
-    /// avatar: its level comes from the avatar (`scene::worn_far`,
-    /// `MeshStreamer::mark_worn`).
-    pub(super) fn lod_frame(&self, idx: usize, o: &Object, pos: Vec3) -> (f32, f32, bool) {
+    /// One transform supplies both the detail level and the size on
+    /// screen for the lighter variants of that level.
+    pub(super) fn lod_frame(&self, idx: usize, o: &Object, pos: Vec3) -> LodFrame {
         let world = self.world;
         let eye = self.eye;
         if let Some(radius) = super::plants::tree_lod_radius(o) {
-            return (radius, pos.distance(eye), false);
+            return LodFrame::object(radius, pos.distance(eye));
         }
         if o.visual_volume().is_mesh() {
             // Resolve the wearer even for a rigid accessory, a mesh whose
@@ -346,22 +403,21 @@ impl SyncCtx<'_> {
                     && let Some(b) = self.anim_boxes.get(&owner_id)
                 {
                     let (radius, distance) = b.lod_metrics(eye);
-                    return (radius, detail_distance(distance), false);
+                    return LodFrame::object(radius, detail_distance(distance));
                 }
                 // avatars: diagonal of the animated extents
-                let distance = detail_distance(op.distance(eye));
+                let distance = op.distance(eye);
                 if ow.is_avatar() {
-                    return (AVATAR_LOD_RADIUS, distance, true);
+                    return LodFrame::worn(distance, focused);
                 }
-                return ((ow.visual_scale_at(self.now).length() * 0.5).max(0.5), distance, false);
+                return LodFrame::object((ow.visual_scale_at(self.now).length() * 0.5).max(0.5), detail_distance(distance));
             }
             let distance = detail_distance(pos.distance(eye));
-            return ((o.visual_scale_at(self.now) * 0.5).length(), distance, false);
+            return LodFrame::object((o.visual_scale_at(self.now) * 0.5).length(), distance);
         }
-        (
+        LodFrame::object(
             (lod_scale_bias(&o.visual_volume()) * o.visual_scale_at(self.now)).length(),
             pos.distance(eye),
-            false,
         )
     }
 
@@ -407,23 +463,9 @@ impl SyncCtx<'_> {
         level
     }
 
-    /// The lighter version of its high level object `idx` draws at this
-    /// size and distance (`scene::high_band`), kept within the margin of
-    /// lod_fade.rs while its setting is on, as `level_for` keeps a level:
-    /// a finer version at once, a coarser one only once the object is
-    /// smaller by the margin than where it starts.
-    pub(super) fn band_for(&self, idx: usize, radius: f32, distance: f32, worn: bool) -> u8 {
-        // A close-up can come from lens zoom alone. Keep the uploaded
-        // high level even if the lighter high variants are enabled.
-        if self.geometry_pressure > 0 && worn && super::worn_seen(distance, self.fov_y) < 4.0 {
-            return 0;
-        }
-        let band = |distance| super::high_band(radius, distance, self.lod_factor, self.fov_y, worn, self.worn_near);
-        let raw = band(distance);
-        match self.gpu.get(idx).and_then(ObjGpu::high_variant).filter(|_| self.lod_margin) {
-            Some(shown) if raw > shown => band(distance / (1.0 + super::lod_fade::MARGIN)).clamp(shown, raw),
-            _ => raw,
-        }
+    pub(super) fn band_for(&self, idx: usize, frame: LodFrame) -> u8 {
+        let shown = self.gpu.get(idx).and_then(ObjGpu::high_variant).filter(|_| self.lod_margin);
+        frame.band(self.lod_factor, self.fov_y, self.worn_near, self.geometry_pressure, shown)
     }
 
     /// What the debug overlay shows of the detail level of object `idx`
@@ -594,28 +636,29 @@ impl SyncCtx<'_> {
             return Some(None);
         }
         let (pos, _, hud) = self.transform(idx)?;
-        let (radius, distance, worn) = self.lod_frame(idx, o, pos);
+        let metrics = if hud { LodFrame::default() } else { self.lod_frame(idx, o, pos) };
         let lod = super::mesh_inspection::effective_lod(
             self.mesh_lod_overrides,
             self.mesh_lod_resets,
             o,
             hud,
-            self.level_for(idx, o, radius, distance),
+            self.level_for(idx, o, metrics.radius, metrics.level_distance),
         );
-        Some(self.variant(idx, o, lod, (radius, distance, worn)))
+        Some(self.variant(idx, o, lod, metrics))
     }
 
     /// The geometry of the object at level `lod`, of the variant the
     /// settings ask for at this size on screen (`Scene::mesh_variant`).
-    fn variant(&self, idx: usize, o: &Object, lod: u8, (radius, distance, worn): (f32, f32, bool)) -> Option<GeomKey> {
-        let lightened = super::mesh_inspection::high_lightened(
-            self.mesh_lod_overrides,
-            o,
-            self.lod_lighten,
-            lod,
-            self.band_for(idx, radius, distance, worn),
-        );
+    fn variant(&self, idx: usize, o: &Object, lod: u8, metrics: LodFrame) -> Option<GeomKey> {
+        let lightened =
+            super::mesh_inspection::high_lightened(self.mesh_lod_overrides, o, self.lod_lighten, lod, self.band_for(idx, metrics));
         Scene::mesh_variant(self.meshes, self.lod_repair, lightened, Scene::object_geom_key(o, lod))
+    }
+
+    /// Whether the full sync takes the drawing of object `idx` away because
+    /// objects are not loaded (Advanced › Rendering types).
+    fn not_loaded(&self, idx: usize, hud: bool) -> bool {
+        !hud && self.hidden_types.unloads_object(self.world, idx)
     }
 
     /// What this frame's sync does with an object. A transform-only update
@@ -651,20 +694,20 @@ impl SyncCtx<'_> {
             xf: Some(xf),
             interim: self.interim_move(idx, o, g, xf),
         };
-        if o.shape_dirty || o.material_dirty || self.surface_hidden.contains(&idx) {
+        if o.shape_dirty || o.material_dirty || self.surface_hidden.contains(&idx) || self.not_loaded(idx, xf.2) {
             return full();
         }
         if g.sculpt_wait.is_some() || self.mat_changes.stale(&g.material_ids, g.mat_generation, self.mat_gen) {
             return full();
         }
         let (pos, _, hud) = xf;
-        let metrics = if hud { (0.0, 0.0, false) } else { self.lod_frame(idx, o, pos) };
+        let metrics = if hud { LodFrame::default() } else { self.lod_frame(idx, o, pos) };
         let lod = super::mesh_inspection::effective_lod(
             self.mesh_lod_overrides,
             self.mesh_lod_resets,
             o,
             hud,
-            self.level_for(idx, o, metrics.0, metrics.1),
+            self.level_for(idx, o, metrics.radius, metrics.level_distance),
         );
         let Some(key) = self.variant(idx, o, lod, metrics) else {
             return full();
@@ -702,7 +745,7 @@ impl SyncCtx<'_> {
             posed_rest: p.posed_rest,
             changed,
             clear_flags: o.render.needs_records,
-            lod: Some((metrics.0, metrics.1)),
+            lod: Some((metrics.radius, metrics.level_distance)),
         })
     }
 
@@ -771,6 +814,51 @@ impl SyncCtx<'_> {
 }
 
 impl Scene {
+    /// The pending request records high slot zero. Use the same margin
+    /// as the next sync or it may reject the cache hit as too coarse.
+    pub(super) fn first_high_band(&self, frame: LodFrame) -> u8 {
+        let pending = self.lod_fade.enabled.then_some(0);
+        frame.band(self.lod_factor, self.fov_y, self.worn_near, self.geometry_pressure, pending)
+    }
+
+    /// A change of band would otherwise wait its turn in the rotating
+    /// checks for GPU-placed attachments. Look up just this skeleton's
+    /// rigged parts when the projected size crosses a boundary.
+    pub(super) fn check_worn_band(&mut self, owner: usize, distance: f32) {
+        let Some(skeleton) = self.skeleton_member_of.get(&owner).and_then(|id| self.skeletons.get_mut(id)) else {
+            return;
+        };
+        if skeleton.members.first() != Some(&owner) {
+            return;
+        }
+        let shown = skeleton.worn_band.filter(|_| self.lod_fade.enabled);
+        let band = LodFrame::worn(distance, false).band(self.lod_factor, self.fov_y, self.worn_near, self.geometry_pressure, shown);
+        if skeleton.worn_band.replace(band).is_some_and(|last| last != band) {
+            for &idx in &skeleton.members {
+                // Slots can change hands before the skeleton is refreshed.
+                if let Some(part) = self.gpu.get(idx)
+                    && part.rigged
+                    && !part.hud
+                    && part.geom.is_some()
+                    && part.owner_avatar == Some(owner)
+                {
+                    self.sets.outfit_checks.push(idx);
+                }
+            }
+        }
+    }
+
+    /// Check the camera target before the sync so even the first frame
+    /// of a close-up can already use the full mesh.
+    pub(super) fn check_focus_band(&mut self, world: &World, eye: Vec3, now: Instant) {
+        if self.lod_lighten
+            && let Some(owner) = self.impostors.focus
+            && let Some((pos, _, _)) = Self::object_transform(world, owner, now, 0)
+        {
+            self.check_worn_band(owner, pos.distance(eye));
+        }
+    }
+
     /// Read-only view of what placing an object needs: shared by the
     /// parallel planning of the frame's objects and the full sync.
     pub(super) fn sync_ctx<'a>(&'a self, world: &'a World, records: &'a RecordStore, eye: Vec3, now: Instant) -> SyncCtx<'a> {
@@ -801,6 +889,7 @@ impl Scene {
             mesh_lod_overrides: &self.mesh_lod_overrides,
             mesh_lod_resets: &self.mesh_lod_resets,
             surface_hidden: &self.surface_hidden,
+            hidden_types: self.hidden_types,
             mat_gen: self.materials.generation,
             mat_changes: &self.mat_changes,
         }
@@ -860,6 +949,90 @@ mod tests {
         }
     }
 
+    /// Advanced › Rendering types › "Load objects" off: an object at rest,
+    /// with nothing else changed, is left to the full sync, which takes its
+    /// drawing away (it kept a transform-only update, and stayed drawn until
+    /// its level of detail changed). What stays with an avatar, the HUDs and
+    /// the plants are planned as before, and an object already unloaded comes
+    /// back through the full sync.
+    #[test]
+    fn objects_at_rest_are_synced_in_full_while_objects_are_not_loaded() {
+        use crate::scene::render_types::Hidden;
+        use aurora_prim::params::{LL_PCODE_LEGACY_GRASS, LL_PCODE_LEGACY_TREE, LL_PCODE_VOLUME};
+        use aurora_render::wgpu;
+
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = rt.block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, _queue) = rt.block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let records = RecordStore::new(&device);
+
+        let (mut world, mut scene, prim, _) = crate::scene::picking::tests::scene_with_two_objects();
+        let region = world.objects.get(prim).unwrap().key.region;
+        let wearer = world.objects.index_of_uuid(&crate::demo::DEMO_LOUP).unwrap();
+        let wearer = world.objects.get(wearer).unwrap().key.local_id;
+        let mut add = |local_id: u32, pcode: u8, point: u8| {
+            let mut u = crate::demo::action_avatar(false);
+            u.local_id = local_id;
+            u.full_id = Uuid::from_u128(local_id as u128);
+            u.pcode = pcode;
+            u.name_values = String::new();
+            u.state = point.rotate_right(4);
+            u.parent_id = if point == 0 { 0 } else { wearer };
+            world.objects.upsert(region, u)
+        };
+        // (a body point, then a HUD point)
+        let worn = add(9_400, LL_PCODE_VOLUME, 1);
+        let hud = add(9_401, LL_PCODE_VOLUME, 31);
+        let tree = add(9_402, LL_PCODE_LEGACY_TREE, 0);
+        let grass = add(9_403, LL_PCODE_LEGACY_GRASS, 0);
+        let all = [prim, worn, hud, tree, grass];
+
+        // everything at rest, its geometry ready and its faces built
+        let now = Instant::now();
+        let eye = Vec3::new(5.0, 0.0, 50.0);
+        let faces = scene.gpu[prim].faces.clone();
+        let GeomState::Ready(ready) = &scene.geoms[&scene.gpu[prim].geom.unwrap()].state else {
+            panic!("the fixture's geometry is ready");
+        };
+        let ready = ready.clone();
+        scene.gpu.resize_with(world.objects.slots.len(), Default::default);
+        for idx in all {
+            let o = world.objects.get_mut_untracked(idx).unwrap();
+            (o.shape_dirty, o.material_dirty) = (false, false);
+            let o = world.objects.get(idx).unwrap();
+            let key = scene.sync_ctx(&world, &records, eye, now).wanted_now(idx, o).unwrap().unwrap();
+            let entry = GeomEntry {
+                refs: 1,
+                zero_since: 0,
+                state: GeomState::Ready(ready.clone()),
+            };
+            scene.geoms.insert(key, entry);
+            let g = &mut scene.gpu[idx];
+            (g.geom, g.wanted_geom, g.built_faces) = (Some(key), Some(key), 1);
+            g.faces = faces.clone();
+        }
+        let full = |scene: &Scene, idx| matches!(scene.sync_ctx(&world, &records, eye, now).plan(idx), Plan::Full { .. });
+
+        assert_eq!(all.map(|idx| full(&scene, idx)), [false; 5], "all at rest");
+        scene.hidden_types = Hidden {
+            unloaded: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            all.map(|idx| full(&scene, idx)),
+            [true, false, false, false, false],
+            "the object alone: not the worn one, the HUD, the tree nor the grass"
+        );
+        // (as `stop_drawing` leaves it)
+        scene.gpu[prim] = ObjGpu::default();
+        scene.hidden_types = Hidden::default();
+        assert!(full(&scene, prim), "loaded again");
+    }
+
     fn volume(path: u8, profile: u8, sculpt: Option<u8>) -> VolumeParams {
         let mut v = VolumeParams::default();
         v.path.curve_type = path;
@@ -899,13 +1072,122 @@ mod tests {
         assert_eq!(lod_for((Vec3::splat(0.5) * Vec3::ONE).length(), 10.0, 2.0, 60f32.to_radians()), 2);
     }
 
-    /// calculate_score: what an avatar wears ranks as the avatar, header
-    /// known or not; a larger attachment keeps its own size.
+    #[test]
+    fn a_first_cache_read_respects_the_pending_high_levels_margin() {
+        let (_, mut scene, _, _) = crate::scene::picking::tests::scene_with_two_objects();
+        scene.fov_y = 60_f32.to_radians();
+        scene.worn_near = Some(super::super::WORN_NEAR);
+        scene.lod_fade.enabled = true;
+        assert_eq!(scene.first_high_band(LodFrame::worn(5.1, false)), 1);
+        assert_eq!(scene.first_high_band(LodFrame::worn(6.4, true)), 2);
+        scene.lod_fade.enabled = false;
+        assert_eq!(scene.first_high_band(LodFrame::worn(5.1, false)), 2);
+    }
+
+    #[test]
+    fn orbiting_a_wearer_keeps_high_detail_and_resumes_lightening_after_zoom() {
+        let fov = 60_f32.to_radians();
+        for pressure in [1, 2] {
+            let at = |distance: f32, focused, fov, near, shown| LodFrame::worn(distance, focused).band(1.125, fov, near, pressure, shown);
+            let near = Some(super::super::WORN_NEAR);
+            // The same framing before the pick, after the pick and
+            // after zooming in and back, without changing the target.
+            let initial = at(6.4, false, fov, near, None);
+            assert_eq!(initial, 2);
+            assert_eq!(at(6.4, true, fov, near, Some(initial)), initial);
+            assert_eq!(at(3.8, true, fov, near, Some(initial)), 0);
+            assert_eq!(at(6.4, true, fov / 2., near, Some(initial)), 0);
+            assert_eq!(at(6.4, true, fov, near, Some(0)), initial);
+            assert_eq!(at(6.4, true, fov, Some(8.), Some(initial)), 0);
+            assert_eq!(at(5.1, true, fov, near, Some(1)), 1);
+            let far = LodFrame::worn(24., true);
+            assert_eq!(far.level_distance, 0.);
+            assert_eq!(lod_for(far.radius, far.level_distance, 1.125, fov), 3);
+            assert_eq!(far.band(1.125, fov, near, pressure, Some(0)), 3);
+        }
+    }
+
+    #[test]
+    fn only_crossing_a_band_rechecks_the_focused_wearers_rigged_parts() {
+        let (world, mut scene, a, b) = crate::scene::picking::tests::scene_with_two_objects();
+        let now = Instant::now();
+        let owner = world.objects.index_of_uuid(&crate::demo::DEMO_LOUP).unwrap();
+        let (pos, _, _) = Scene::object_transform(&world, owner, now, 0).unwrap();
+        scene.impostors.focus = Some(owner);
+        scene.skeleton_of(&world, crate::demo::DEMO_LOUP, owner, now);
+        scene.skeletons.get_mut(&crate::demo::DEMO_LOUP).unwrap().members.extend([a, b]);
+        scene.lod_lighten = true;
+        scene.fov_y = 60_f32.to_radians();
+        scene.geometry_pressure = 2;
+        for (idx, target) in [(a, owner), (b, owner + 1)] {
+            scene.gpu[idx].owner_avatar = Some(target);
+            scene.gpu[idx].rigged = true;
+            scene.list_index.set(idx, &scene.gpu[idx]);
+        }
+        let mut check = |distance| {
+            scene.check_focus_band(&world, pos + Vec3::X * distance, now);
+            std::mem::take(&mut scene.sets.outfit_checks)
+        };
+        assert!(check(6.4).is_empty());
+        assert!(check(6.1).is_empty());
+        assert_eq!(check(2.0), [a]);
+        assert!(check(2.1).is_empty());
+        assert_eq!(check(6.4), [a]);
+        assert!(check(6.4).is_empty());
+    }
+
+    #[test]
+    fn an_unfocused_wearer_reuses_its_skeleton_without_revisiting_huds_or_reassigned_slots() {
+        let (world, mut scene, a, b) = crate::scene::picking::tests::scene_with_two_objects();
+        let id = crate::demo::DEMO_LOUP;
+        let owner = world.objects.index_of_uuid(&id).unwrap();
+        scene.skeleton_of(&world, id, owner, Instant::now());
+        scene.skeletons.get_mut(&id).unwrap().members.extend([a, b, usize::MAX]);
+        scene.lod_lighten = true;
+        scene.fov_y = 60_f32.to_radians();
+        scene.geometry_pressure = 2;
+        for i in [a, b] {
+            scene.gpu[i].owner_avatar = Some(owner);
+            scene.gpu[i].rigged = true;
+        }
+        scene.gpu[b].hud = true;
+        scene.check_worn_band(owner, 6.4);
+        // The rest skeleton is refreshed after two to three seconds.
+        scene.skeleton_of(&world, id, owner, Instant::now() + std::time::Duration::from_secs(4));
+        scene.skeletons.get_mut(&id).unwrap().members.extend([a, b, usize::MAX]);
+        assert!(scene.sets.outfit_checks.is_empty());
+        scene.check_worn_band(owner, 2.);
+        assert_eq!(std::mem::take(&mut scene.sets.outfit_checks), [a]);
+        scene.gpu[b].hud = false;
+        scene.gpu[b].owner_avatar = Some(owner + 1);
+        scene.check_worn_band(owner, 6.4);
+        assert_eq!(std::mem::take(&mut scene.sets.outfit_checks), [a]);
+        scene.gpu[a].geom = None;
+        scene.check_worn_band(owner, 2.);
+        assert!(scene.sets.outfit_checks.is_empty());
+    }
+
     #[test]
     fn worn_meshes_rank_as_their_avatar() {
         assert_eq!(rank_radius(0.12, true), AVATAR_LOD_RADIUS);
         assert_eq!(rank_radius(4.0, true), 4.0);
         assert_eq!(rank_radius(0.12, false), 0.12);
+    }
+
+    #[test]
+    fn only_scenery_outside_both_views_loses_download_rank() {
+        let mut view = crate::scene::CullView::new(Mat4::IDENTITY, Vec3::ZERO, 900., std::f32::consts::FRAC_PI_2);
+        let outside = Vec3::new(8., 0., 0.);
+        let rank = |view: &crate::scene::CullView, pos, r, worn| mesh_rank_pixels(view, pos, r, 3., 12., worn);
+        let center = rank(&view, Vec3::ZERO, 1., false);
+        assert!(center > 0.);
+        assert_eq!(rank(&view, outside, 1., false), center * 0.25);
+        assert_eq!(rank(&view, outside, 1., true), center);
+        // Keep a mesh at the frustum edge if either bound touches it.
+        assert_eq!(rank(&view, Vec3::X * 4., 1., false), center);
+        assert_eq!(rank(&view, outside, 7., false), center);
+        view.second = Some(crate::scene::CullView::frustum_planes(Mat4::from_translation(-outside)));
+        assert_eq!(rank(&view, outside, 1., false), center);
     }
 
     /// LLVOVolume::sculpt: the sphere placeholder only for a missing map,

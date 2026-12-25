@@ -31,11 +31,7 @@ impl App {
     /// Own the wheel before media or camera, even on a no-modify/locked HUD.
     pub(super) fn on_hud_scroll(&mut self, steps: f32) -> bool {
         self.build.sync_hud_zoom(&mut self.world);
-        if !self.settings.show_huds
-            || self.camera.mouselook()
-            || !matches!(self.screen, Screen::World)
-            || self.mouse_mode != MouseMode::None
-        {
+        if !self.huds_shown() || self.camera.mouselook() || !matches!(self.screen, Screen::World) || self.mouse_mode != MouseMode::None {
             return false;
         }
         if !self.hud_drag_requested() {
@@ -155,7 +151,7 @@ impl App {
 
     pub(super) fn draw_hud_scale(&self, ctx: &egui::Context) {
         if !self.hud_drag_requested()
-            || !self.settings.show_huds
+            || !self.huds_shown()
             || self.camera.mouselook()
             || self.mouse_mode != MouseMode::None
             || self.interface_under_cursor()

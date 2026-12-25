@@ -1,6 +1,37 @@
 //! One-eye desktop mirror: reuse a submitted eye image, never draw the world again.
+use crate::outside::NoImage;
 use crate::pipeline_cache::CachedPipelines;
 use std::time::{Duration, Instant};
+
+/// Which settings the window's swapchain has while a headset is on: the
+/// mirror configures it at its first present, which waits for a window with a
+/// size (a minimised one has none), so until then it keeps the renderer's.
+#[derive(Default)]
+struct Swapchain {
+    /// It can be presented to as it is.
+    ready: bool,
+    /// The mirror configured it last, the renderer otherwise.
+    mirrors: bool,
+}
+impl Swapchain {
+    fn configured(&mut self) {
+        *self = Self {
+            ready: true,
+            mirrors: true,
+        };
+    }
+    /// An image was lost or let go: a new swapchain is needed, but the one
+    /// there keeps its mode until then.
+    fn stale(&mut self) {
+        self.ready = false;
+    }
+    fn window_reconfigured(&mut self) {
+        *self = Self::default();
+    }
+    fn mode(&self, mirror: wgpu::PresentMode, window: wgpu::PresentMode) -> wgpu::PresentMode {
+        if self.mirrors { mirror } else { window }
+    }
+}
 
 pub(crate) struct Mirror {
     pipeline: wgpu::RenderPipeline,
@@ -8,7 +39,7 @@ pub(crate) struct Mirror {
     sampler: wgpu::Sampler,
     bindings: Vec<(wgpu::Texture, wgpu::BindGroup)>,
     config: wgpu::SurfaceConfiguration,
-    configured: bool,
+    swapchain: Swapchain,
     last: Option<Instant>,
 }
 impl Mirror {
@@ -75,9 +106,27 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
             sampler,
             bindings: Vec::new(),
             config,
-            configured: false,
+            swapchain: Swapchain::default(),
             last: None,
         }
+    }
+    /// An image of the window's swapchain was let go without a present: the
+    /// driver gets it back only with a new swapchain, made at the next
+    /// present.
+    pub fn image_let_go(&mut self) {
+        self.swapchain.stale();
+    }
+    /// The renderer configured the window with its own mode (the vsync
+    /// setting changed, a new size): the mirror configures it again at its
+    /// next present.
+    pub fn window_reconfigured(&mut self) {
+        self.swapchain.window_reconfigured();
+    }
+    /// The mode the window's swapchain has while the headset is on: once the
+    /// mirror has configured it, the unpaced one chosen in `new` (Fifo when
+    /// the surface offers no other); before, `window`, the renderer's.
+    pub fn present_mode(&self, window: wgpu::PresentMode) -> wgpu::PresentMode {
+        self.swapchain.mode(self.config.present_mode, window)
     }
     pub fn present(
         &mut self,
@@ -95,19 +144,21 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f3
             return false;
         }
         self.last = Some(Instant::now());
-        if !self.configured || self.config.width != width || self.config.height != height {
+        if !self.swapchain.ready || self.config.width != width || self.config.height != height {
             self.config.width = width;
             self.config.height = height;
             crate::present::configure(surface, device, lost, &self.config);
-            self.configured = true;
+            self.swapchain.configured();
         }
-        let target = match surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                self.configured = false;
+        let target = match crate::outside::image(surface.get_current_texture()) {
+            Ok(t) => t,
+            Err(why) => {
+                crate::present::main_no_image(why);
+                if matches!(why, NoImage::Lost | NoImage::Outdated) {
+                    self.swapchain.stale();
+                }
                 return false;
             }
-            _ => return false,
         };
         let slot = self.bindings.iter().position(|(texture, _)| texture == source).unwrap_or_else(|| {
             let view = source.create_view(&Default::default());
@@ -360,6 +411,28 @@ impl HeadsetGrade {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mode_reported_is_the_one_the_swapchain_has() {
+        use wgpu::PresentMode::{Fifo, Mailbox};
+        let mut swapchain = Swapchain::default();
+        // the headset put on while the window is minimised: the mirror has
+        // not presented yet
+        assert_eq!(swapchain.mode(Mailbox, Fifo), Fifo);
+        swapchain.configured();
+        assert_eq!(swapchain.mode(Mailbox, Fifo), Mailbox);
+        // an image lost: made again at the next present, its mode is kept
+        swapchain.stale();
+        assert!(!swapchain.ready);
+        assert_eq!(swapchain.mode(Mailbox, Fifo), Mailbox);
+        // the renderer configured the window with its own mode
+        swapchain.window_reconfigured();
+        assert!(!swapchain.ready);
+        assert_eq!(swapchain.mode(Mailbox, Fifo), Fifo);
+        swapchain.configured();
+        assert!(swapchain.ready);
+        assert_eq!(swapchain.mode(Mailbox, Fifo), Mailbox);
+    }
 
     #[test]
     fn headset_colour_matches_srgb_and_linear_runtime_formats_on_gpu() {

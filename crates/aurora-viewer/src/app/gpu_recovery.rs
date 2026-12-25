@@ -17,8 +17,10 @@ pub(super) struct WindowPlan {
 
 impl App {
     pub(super) fn open_window(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Result<Arc<Window>, winit::error::OsError> {
+        let inputs = self.main_title_inputs();
+        let title = self.attention.title.text(inputs).to_owned();
         let mut attrs = crate::cli::with_desktop_id(Window::default_attributes())
-            .with_title(crate::cli::window_title())
+            .with_title(title.as_str())
             // unpainted yet: not to be seen before its first frame
             // (window_show.rs)
             .with_visible(false)
@@ -32,6 +34,7 @@ impl App {
             attrs = attrs.with_position(position);
         }
         let window = Arc::new(event_loop.create_window(attrs)?);
+        self.attention.title.applied(window.id(), title);
         self.current_window = Arc::downgrade(&window);
         crate::window_hold::install(&window);
         crate::slurl_handoff::window_ready(&window);
@@ -48,7 +51,7 @@ impl App {
     pub(super) fn open_renderer(&mut self, window: &Arc<Window>) -> Result<Renderer, aurora_render::RenderError> {
         let size = window.inner_size();
         if std::env::var_os("AURORA_NOVSYNC").is_some() {
-            self.settings.vsync = false;
+            self.settings.for_this_launch(|s| s.vsync = false);
         }
         // the GPU of Preferences › Graphics; AURORA_GPU=<number|name|auto>
         // overrides it for this launch (adapter_choice.rs)
@@ -57,7 +60,8 @@ impl App {
         // the cache folder (aurora-render's pipeline_cache.rs)
         aurora_render::pipeline_cache::configure(crate::settings::cache_dir().join("pipelines"), aurora_version::version());
         // AURORA_GPU_START_FAIL=1: as if no card could draw, to see the
-        // message the user gets then (graphics_start.rs); `lacks`, `dozen`
+        // message the user gets then (graphics_start.rs); `unlisted`: as if
+        // Vulkan listed none while Windows shows one; `lacks`, `dozen`
         // and `dozen-beside`: as if the card lacked a feature Aurora needs,
         // with its own driver, only through Dozen, or through Dozen beside
         // another driver; `lost` is read by the renderer, which gets as far
@@ -79,10 +83,10 @@ impl App {
         // (the device takes a second queue for frame generation's presents
         // only while it is on)
         aurora_render::set_fsr_fg_wanted(self.settings.fsr_fg);
-        let (vsync, vr) = (self.settings.vsync, self.vr_set_up);
+        let (presentation, vr) = (self.settings.presentation(), self.vr_set_up);
         // AURORA_DEMO_CRASH=start-hang: a start that never shows its window
         crate::crash::demo_start_hang();
-        let renderer = Renderer::new(window.clone(), size.width, size.height, vsync, &gpu, vr, |info| {
+        let renderer = Renderer::new(window.clone(), size.width, size.height, presentation, &gpu, vr, |info| {
             self.first_graphics_level(info);
             self.photo_render_settings()
         })?;
@@ -130,7 +134,7 @@ impl App {
             crate::graphics_presets::mac_mid_high::apply(&mut self.settings);
             log::info!("new profile: the Mac MidHigh values (featuretable_mac.txt)");
         }
-        super::apply_test_overrides(&mut self.settings);
+        self.settings.for_this_launch(super::apply_test_overrides);
         self.settings.save();
     }
 
@@ -155,6 +159,7 @@ impl App {
         self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
         self.options_ui.metalfx = renderer.info.metalfx;
         self.options_ui.metalfx_fg = renderer.info.metalfx_fg;
+        self.options_ui.direct_present = renderer.info.direct_present;
     }
 
     pub(super) fn egui_state_for(&self, window: &Window, renderer: &Renderer) -> egui_winit::State {
@@ -340,6 +345,25 @@ impl App {
             held.drawn = None;
         }
         self.snapshots.gpu_lost();
+        // an item's picture under way: failed, or the world would stay drawn
+        // bare (`photo_pending`) with no answer to come
+        if let Some(request) = self.inventory_images.capturing.take() {
+            self.inventory_images.staged = false;
+            self.finish_inventory_image(request, Some(aurora_i18n::tr!("app-inventory-thumbnail-invalid-capture").into()));
+        }
+        // the loading backdrop's capture: asked again of the new renderer,
+        // or every later item's picture would wait behind it
+        if self.scene_capture_pending {
+            self.scene_capture_pending = false;
+            self.want_scene_capture = true;
+        }
+        // the same for an AURORA_CAPTURE frame (its files are still listed,
+        // so the next frame asks again) and the abuse report's screenshot
+        self.inventory_images.auto_capture_pending = false;
+        if self.report_abuse.capture_pending {
+            self.report_abuse.capture_pending = false;
+            self.report_abuse.capture_at = Some(std::time::Instant::now());
+        }
     }
 
     /// On the new renderer: the textures get its slots, and what `clear`
@@ -559,13 +583,16 @@ impl App {
         self.retired_staging.retain(|pool| pool.strong_count() > 0);
         self.retired_staging.push(Arc::downgrade(&renderer.staging_pool()));
         // the lost renderer first: its surface is made from this window's
-        // handles (Renderer::new's contract)
+        // handles (Renderer::new's contract); its present gate, on the
+        // window's surface, before it
+        self.present_gate.close();
         drop(renderer);
         self.retired_window = Some(window);
         if safe {
             self.safe_graphics_after_losses();
         }
         let (window, mut renderer) = self.open_renderer_after_loss(event_loop, &plan)?;
+        self.present_gate.open(event_loop, &window, &mut renderer);
         renderer.apply_settings(self.photo_render_settings());
         self.adopt_gpu_scene(&mut renderer);
         self.note_gpus(&renderer);
