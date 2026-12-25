@@ -127,6 +127,7 @@ mod pose_stand;
 mod power_saving;
 mod power_state;
 mod present_gate;
+mod profile_trace;
 mod proxy;
 mod raw_mouse;
 mod recorder;
@@ -236,6 +237,13 @@ fn main() -> anyhow::Result<()> {
         "update fixture binary requires an isolated test installation"
     );
     if crash::helper()? {
+        return Ok(());
+    }
+    // the hosted profile-viewer window (ui/profile_viewer.rs): this
+    // same exe in its window-only role, over stdin and stdout,
+    // before the splash, the watcher and the logs
+    if ui::profile_viewer::serve_mode() {
+        ui::profile_viewer::run_child();
         return Ok(());
     }
     // a link opened while a viewer runs goes to it, before this one opens

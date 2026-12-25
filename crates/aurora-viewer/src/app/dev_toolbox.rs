@@ -307,6 +307,9 @@ impl App {
             "P4" => self.scene.still.is_some(),
             "P5" => self.scene.sync_check_on(),
             "P6" => self.frame_profile.enabled(),
+            // on while recording, and while a failed write's kept
+            // recording waits for the retry a click on it dumps
+            "P7" => self.frame_profile.trace_on() || self.frame_profile.trace_snapshot_pending(),
             "M1" => crate::media::debug_on(),
             _ => false,
         }
@@ -353,8 +356,45 @@ impl App {
             "P4" => self.scene.set_still_check(on),
             "P5" => self.scene.set_sync_check(on),
             "P6" => {
-                self.frame_profile = crate::frame_profile::FrameProfile::new(on);
+                // a fresh profile for the log summaries, but the P7
+                // recording (and live measuring) carries over: P6 is
+                // not a dump switch
+                // while a recording carries over, the frame's named
+                // steps gathered so far are kept with it
+                let mut profile = if self.frame_profile.trace_on() || self.frame_profile.trace_snapshot_pending() {
+                    crate::frame_profile::FrameProfile::new_keep_steps(on)
+                } else {
+                    crate::frame_profile::FrameProfile::new(on)
+                };
+                profile.adopt_recording_from(&mut self.frame_profile);
+                self.frame_profile = profile;
                 self.net_profile = crate::net_profile::NetProfile::new(on);
+            }
+            "P7" => {
+                if on {
+                    if let Err(error) = self.frame_profile.start_trace_preserving_capture() {
+                        self.world.system_message(tr!("dev-toolbox-p7-failed", error = error));
+                        return;
+                    }
+                } else {
+                    // Off the main thread: a worker builds the JSON and
+                    // writes it, then reveals the file for the default
+                    // path; the frame loop shows the result once the
+                    // worker finishes. Only a dump that handed its
+                    // recorder over stops the recording: while a
+                    // previous writer is still running (or startup
+                    // failed) the recording stays on, the error is
+                    // shown here, and switching off again retries.
+                    match self.frame_profile.stop_trace_saving() {
+                        Ok(_) => {}
+                        Err(e) => {
+                            self.world.system_message(tr!("dev-toolbox-p7-failed", error = e));
+                            // recording stays on: the shared log line
+                            // below must not say P7 went off
+                            return;
+                        }
+                    }
+                }
             }
             "M1" => crate::media::set_debug(on),
             _ => {}
@@ -384,6 +424,26 @@ impl App {
             "P2" => {
                 crate::ui::perf::set_full(&ctx, true);
                 crate::ui::widgets::open_floater(&ctx, "perf", &mut self.panels.perf);
+            }
+            // the live viewer records from the moment it opens, so
+            // its ring has slices to show (P7's own switch, in the
+            // window, stops it again) — but pressing P8 to raise an
+            // already-open window keeps the recording switch as the
+            // user left it
+            "P8" => {
+                // a failed write's kept recording is not replaced
+                // here: the next dump still retries it first; nor
+                // while a dump is still writing (its recorder is
+                // already handed over, so neither flag above sees
+                // it, and a fresh recording would be picked before
+                // a failed write's capture at the next dump)
+                if !self.panels.profile_viewer {
+                    let _ = self.frame_profile.start_trace_preserving_capture();
+                }
+                crate::ui::widgets::open_floater(&ctx, crate::ui::profile_viewer::WINDOW, &mut self.panels.profile_viewer);
+                // raise the hosted window when it is already open
+                // (the floater above is the fallback's raise)
+                self.profile_host.focus();
             }
             super::rlva_selftest::TOOL => self.request_rlva_selftest(),
             _ => {}

@@ -301,13 +301,13 @@ pub use gpu_cull::set_whole_chunk_uploads;
 pub use histogram::HISTOGRAM_BINS;
 pub use hud::HudView;
 pub use label_depth::{WORLD_OVERLAY_NEAR_W, clip_world_line, world_label_at, world_label_of, world_line_at};
-pub use main_thread::{GpuInfo, Renderer, VulkanLimits};
+pub use main_thread::{GpuInfo, ReadyPacket, Renderer, VulkanLimits, drain_ready_packets, ready_dropped, set_ready_collect};
 pub use outside::{OutsideEvent, OutsideFrame, same_picture};
 /// The window's settings trace nothing for DLSS Ray Reconstruction
 /// (`RenderSettings::dlss_rr`) to clean up: Preferences says so when it is
 /// chosen and ready.
 pub use renderer::rr_untraced as dlss_rr_untraced;
-pub use renderer::{CASCADES, RenderError, eye_view_proj};
+pub use renderer::{CASCADES, RenderError, drain_pipeline_compiles, drain_render_markers, eye_view_proj, set_pipeline_compile_collect};
 
 /// DLSS frame generation can be chosen: Streamline, started on the
 /// device, supports it (Linux's sl-ngx with frame generation, Windows'

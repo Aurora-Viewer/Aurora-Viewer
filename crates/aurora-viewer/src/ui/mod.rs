@@ -155,6 +155,7 @@ pub mod portals;
 pub mod pose_stand;
 pub mod presence;
 pub mod profile;
+pub mod profile_viewer;
 pub mod quick_prefs;
 pub mod region;
 pub mod region_message_prompt;
@@ -217,6 +218,8 @@ pub struct Panels {
     /// The Dev Toolbox (Advanced › Dev Toolbox, Ctrl+Alt+D).
     pub debug_settings: bool,
     pub dev_toolbox: bool,
+    /// The live profile viewer (Dev Toolbox P8).
+    pub profile_viewer: bool,
     /// Advanced › Region console (SimConsoleAsync, estate managers).
     pub sim_console: bool,
     /// Group titles (FSFloaterGroupTitles): the toolbar's command and
@@ -359,6 +362,7 @@ impl Panels {
             debug_settings: false,
             camera_position: false,
             dev_toolbox: false,
+            profile_viewer: false,
             sim_console: false,
             group_titles: false,
             wearable_favorites: false,

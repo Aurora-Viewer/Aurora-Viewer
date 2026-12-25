@@ -9,7 +9,7 @@
 //! milliseconds that the frame must not pay. Elsewhere nothing is read and
 //! no line is written. docs/TESTING.md#profiling lists the fields.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
@@ -174,11 +174,14 @@ pub struct ThreadTime {
     pub cycles: u64,
 }
 
-/// Every thread of the process now, and the cycles of the whole process
-/// (those of finished threads included); nothing where unknown.
+/// Every thread of the process now, the cycles of the whole process
+/// (those of finished threads included), the threads listed but whose
+/// counters could not be read, and whether the thread listing itself
+/// was complete (false when the snapshot or its walk failed, so
+/// threads missing from it may still be alive); nothing where unknown.
 #[cfg(windows)]
-fn read_threads() -> (Vec<ThreadTime>, u64) {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, LocalFree};
+fn read_threads() -> (Vec<ThreadTime>, u64, Vec<u32>, bool) {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE, LocalFree};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
     };
@@ -187,7 +190,9 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
     };
     use windows_sys::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThreadCycleTime};
     let mut out = Vec::new();
+    let mut unread = Vec::new();
     let mut process = 0u64;
+    let mut complete = false;
     // SAFETY: every handle opened here is checked and closed before the
     // function returns; the structures handed to the calls are sized as
     // they expect; the description string the system allocates is read up
@@ -197,18 +202,21 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
         QueryProcessCycleTime(GetCurrentProcess(), &mut process);
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
-            return (out, process);
+            return (out, process, unread, false);
         }
         let pid = GetCurrentProcessId();
         let mut entry: THREADENTRY32 = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
         let mut more = Thread32First(snapshot, &mut entry) != 0;
+        if !more {
+            complete = GetLastError() == ERROR_NO_MORE_FILES;
+        }
         while more {
             if entry.th32OwnerProcessID == pid {
                 let handle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, entry.th32ThreadID);
                 if !handle.is_null() {
                     let mut cycles = 0u64;
-                    QueryThreadCycleTime(handle, &mut cycles);
+                    let read = QueryThreadCycleTime(handle, &mut cycles) != 0;
                     let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
                     let mut name = String::new();
                     if GetThreadDescription(handle, &mut text) >= 0 && !text.is_null() {
@@ -217,18 +225,27 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
                         LocalFree(text.cast());
                     }
                     CloseHandle(handle);
-                    out.push(ThreadTime {
-                        id: entry.th32ThreadID,
-                        name,
-                        cycles,
-                    });
+                    if read {
+                        out.push(ThreadTime {
+                            id: entry.th32ThreadID,
+                            name,
+                            cycles,
+                        });
+                    } else {
+                        unread.push(entry.th32ThreadID);
+                    }
+                } else {
+                    unread.push(entry.th32ThreadID);
                 }
             }
             more = Thread32Next(snapshot, &mut entry) != 0;
+            if !more {
+                complete = GetLastError() == ERROR_NO_MORE_FILES;
+            }
         }
         CloseHandle(snapshot);
     }
-    (out, process)
+    (out, process, unread, complete)
 }
 
 /// Cheap aggregate CPU counters, shared with the mesh scheduler.
@@ -258,16 +275,20 @@ fn system_times() -> Option<(u64, u64)> {
     (ok != 0).then(|| (t(idle), t(kernel) + t(user)))
 }
 
-/// Every thread of the process now, and the CPU time of the whole process
-/// (that of finished threads included), in nanoseconds; nothing where
-/// unknown. One thread's files gone between the listing and the read means
-/// it ended: it is left out.
+/// Every thread of the process now, the CPU time of the whole process
+/// (that of finished threads included) in nanoseconds, the threads
+/// listed whose `stat` could not be read (a thread gone between the
+/// listing and the read, or a transient read failure), and whether the
+/// directory listing itself was complete (false when the directory
+/// could not be read or an entry failed): nothing where unknown.
 #[cfg(target_os = "linux")]
-fn read_threads() -> (Vec<ThreadTime>, u64) {
+fn read_threads() -> (Vec<ThreadTime>, u64, Vec<u32>, bool) {
     let process = process_cpu_ns();
     let mut out = Vec::new();
+    let mut unread = Vec::new();
+    let mut complete = true;
     let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
-        return (out, process);
+        return (out, process, unread, false);
     };
     let ns_per_tick = 1e9 / clock_ticks();
     // a thread nobody named carries the name of the thread that started it:
@@ -275,7 +296,11 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
     // system's), then unnamed, as on Windows; one started by a named thread
     // counts in that thread's group
     let process_name = std::fs::read_to_string("/proc/self/comm").unwrap_or_default();
-    for entry in dir.flatten() {
+    for entry in dir {
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
         let Some(id) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
             continue;
         };
@@ -284,6 +309,7 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
             .ok()
             .and_then(|t| proc_text::parse_stat(&t))
         else {
+            unread.push(id);
             continue;
         };
         // the scheduler's own count is in nanoseconds; the ticks of `stat`
@@ -299,7 +325,7 @@ fn read_threads() -> (Vec<ThreadTime>, u64) {
         };
         out.push(ThreadTime { id, name, cycles });
     }
-    (out, process)
+    (out, process, unread, complete)
 }
 
 /// The machine's (idle, total) times, in clock ticks.
@@ -354,11 +380,35 @@ pub struct GroupTime {
 /// busiest group first. A thread that started in between counts all its
 /// cycles; one that ended is missing (its last cycles are in the process
 /// total).
+#[cfg(test)]
 pub fn group_times(before: &HashMap<u32, u64>, now: &[ThreadTime], main: u32, cycles_per_ms: f64) -> Vec<GroupTime> {
+    let no_times = HashMap::new();
+    group_times_over_spans(before, &no_times, now, main, cycles_per_ms, Instant::now(), 0.0)
+}
+
+/// CPU time of each group as [`group_times`], with each thread whose
+/// baseline survived an incomplete reading timed over its own span: its
+/// delta covers the missed interval too, so it is scaled to the share of
+/// the current interval it covers and its percent is not inflated.
+fn group_times_over_spans(
+    before: &HashMap<u32, u64>,
+    before_at: &HashMap<u32, Instant>,
+    now: &[ThreadTime],
+    main: u32,
+    cycles_per_ms: f64,
+    at: Instant,
+    interval_ms: f64,
+) -> Vec<GroupTime> {
     let mut groups: Vec<GroupTime> = Vec::new();
     for t in now {
         let ran = t.cycles.saturating_sub(before.get(&t.id).copied().unwrap_or(0));
-        let ms = ran as f64 / cycles_per_ms.max(1.0);
+        let mut ms = ran as f64 / cycles_per_ms.max(1.0);
+        if let Some(base_at) = before_at.get(&t.id) {
+            let span_ms = at.saturating_duration_since(*base_at).as_secs_f64() * 1000.0;
+            if span_ms > interval_ms && span_ms > 0.0 && interval_ms > 0.0 {
+                ms *= interval_ms / span_ms;
+            }
+        }
         let group = group_of(&t.name, t.id, main);
         match groups.iter_mut().find(|g| g.group == group) {
             Some(g) => {
@@ -376,6 +426,134 @@ pub fn group_times(before: &HashMap<u32, u64>, now: &[ThreadTime], main: u32, cy
     }
     groups.sort_by(|a, b| b.ms.total_cmp(&a.ms));
     groups
+}
+
+/// Thread reading baseline of a sampler: the last readable cycles of
+/// each thread, and the threads listed at the last reading whose
+/// counters could not be read. A returning thread is primed again (no
+/// delta for the interval it missed), while a new thread counts all
+/// its cycles.
+#[derive(Default)]
+pub struct ThreadBaseline {
+    cycles: HashMap<u32, u64>,
+    unread: HashSet<u32>,
+    /// When each thread's `cycles` baseline was read: a baseline kept
+    /// across an incomplete listing is timed from its own reading, not
+    /// from the last loop tick.
+    at: HashMap<u32, Instant>,
+    /// When the last reading was taken (the current interval's start).
+    read_at: Option<Instant>,
+}
+
+impl ThreadBaseline {
+    /// Start from this reading without reporting a delta.
+    fn prime_at(&mut self, now: &[ThreadTime], unread: &[u32], at: Instant) {
+        self.cycles = now.iter().map(|t| (t.id, t.cycles)).collect();
+        self.at = now.iter().map(|t| (t.id, at)).collect();
+        self.unread = unread.iter().copied().collect();
+        self.read_at = Some(at);
+    }
+
+    /// CPU time of each group since the last reading. `unread` holds
+    /// the threads listed at this reading whose counters could not be
+    /// read (a Linux `stat` failure under descriptor pressure): their
+    /// baseline is dropped and remembered so their return is primed
+    /// again, not reported as one interval's work. `enumeration_complete`
+    /// is false when the thread listing itself failed part-way: only then
+    /// may a thread missing from the reading still be alive, so only then
+    /// is its baseline kept. After a complete listing a missing thread
+    /// ended, and its id reused later starts as a new thread.
+    fn groups_at(
+        &mut self,
+        now: &[ThreadTime],
+        unread: &[u32],
+        enumeration_complete: bool,
+        main: u32,
+        cycles_per_ms: f64,
+        at: Instant,
+    ) -> Vec<GroupTime> {
+        for t in now {
+            if self.unread.contains(&t.id) {
+                self.cycles.insert(t.id, t.cycles);
+                self.at.insert(t.id, at);
+            }
+        }
+        let interval_ms = self
+            .read_at
+            .map_or(0.0, |read_at| at.saturating_duration_since(read_at).as_secs_f64() * 1000.0);
+        let groups = group_times_over_spans(&self.cycles, &self.at, now, main, cycles_per_ms, at, interval_ms);
+        if unread.is_empty() && enumeration_complete {
+            // a complete reading: threads it no longer lists have ended
+            self.prime_at(now, unread, at);
+        } else {
+            if enumeration_complete {
+                // every thread was listed: one neither readable nor in
+                // `now` has ended (not merely omitted), so its baseline
+                // goes and a reused id is primed as a new thread
+                self.cycles.retain(|id, _| now.iter().any(|t| t.id == *id) || unread.contains(id));
+                self.at.retain(|id, _| now.iter().any(|t| t.id == *id) || unread.contains(id));
+            }
+            // otherwise the listing failed part-way: threads it did not
+            // list may be alive, and their baseline is kept so a living
+            // thread keeps counting from where it was, never from zero
+            for t in now {
+                self.cycles.insert(t.id, t.cycles);
+                self.at.insert(t.id, at);
+            }
+            for &id in unread {
+                self.cycles.remove(&id);
+                self.at.remove(&id);
+            }
+            self.unread = unread.iter().copied().collect();
+            self.read_at = Some(at);
+        }
+        groups
+    }
+}
+
+/// One reading of the thread groups' CPU time since the baseline's
+/// last reading (which it replaces with this reading's): the profile
+/// timeline's worker lanes sample it on their own thread.
+pub struct GroupReading {
+    /// CPU time of each readable group since the last reading.
+    pub groups: Vec<GroupTime>,
+    /// Every listed thread's counters were read: only then does a
+    /// missing group mean its threads exited. An incomplete reading
+    /// (some thread unread) still reports the groups it read.
+    pub complete: bool,
+}
+
+/// One reading of the thread groups' CPU time since the baseline's
+/// last reading: the profile timeline's worker lanes sample it on
+/// their own thread. `None` where threads cannot be read — a failed
+/// snapshot reads as an empty thread list, which is not "no
+/// threads": the caller must not report exits from it, and the
+/// baseline is kept for the next good reading.
+pub fn sample_group_times(main: u32, before: &mut ThreadBaseline) -> Option<GroupReading> {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        let at = Instant::now();
+        let (threads, _, unread, enumeration_complete) = read_threads();
+        if threads.is_empty() {
+            return None;
+        }
+        Some(GroupReading {
+            groups: before.groups_at(
+                &threads,
+                &unread,
+                enumeration_complete,
+                main,
+                aurora_render::thread_cpu::cycles_per_ms(),
+                at,
+            ),
+            complete: unread.is_empty() && enumeration_complete,
+        })
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (main, before);
+        None
+    }
 }
 
 /// The `cpu summary` line: the process's CPU time as a share of one core
@@ -422,17 +600,18 @@ pub fn start(main: u32) {
         let spawned = std::thread::Builder::new().name("aurora-probe".into()).spawn(move || {
             let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
             let rate = aurora_render::thread_cpu::cycles_per_ms();
-            let (threads, mut process) = read_threads();
-            let mut before: HashMap<u32, u64> = threads.iter().map(|t| (t.id, t.cycles)).collect();
+            let (threads, mut process, unread, _) = read_threads();
             let mut system = system_times();
             let mut at = Instant::now();
+            let mut before = ThreadBaseline::default();
+            before.prime_at(&threads, &unread, at);
             loop {
                 std::thread::sleep(PERIOD);
-                let (threads, process_now) = read_threads();
+                let (threads, process_now, unread, enumeration_complete) = read_threads();
                 let system_now = system_times();
                 let now = Instant::now();
                 let elapsed_ms = now.duration_since(at).as_secs_f64() * 1000.0;
-                let groups = group_times(&before, &threads, main, rate);
+                let groups = before.groups_at(&threads, &unread, enumeration_complete, main, rate, now);
                 let busy = match (system, system_now) {
                     (Some((idle0, total0)), Some((idle1, total1))) if total1 > total0 => {
                         let total = (total1 - total0) as f64;
@@ -442,7 +621,6 @@ pub fn start(main: u32) {
                 };
                 let process_ms = process_now.saturating_sub(process) as f64 / rate.max(1.0);
                 log::info!("cpu summary: {}", cpu_line(&groups, process_ms, elapsed_ms, cores, busy));
-                before = threads.iter().map(|t| (t.id, t.cycles)).collect();
                 process = process_now;
                 system = system_now;
                 at = now;
@@ -572,7 +750,7 @@ fn live_loop() {
 #[derive(Default)]
 struct Sampler {
     at: Option<Instant>,
-    threads: HashMap<u32, u64>,
+    threads: ThreadBaseline,
     process: u64,
     system: Option<(u64, u64)>,
     /// Processes of the watched trees: pid → CPU time (100 ns).
@@ -582,6 +760,10 @@ struct Sampler {
     /// Each core's (idle, total) ticks at the previous sample.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     cores: Vec<(u64, u64)>,
+    /// Readings injected by tests: (threads, process, unread, enumeration
+    /// complete, sample time), taken instead of the real system while set.
+    #[cfg(test)]
+    readings: std::collections::VecDeque<(Vec<ThreadTime>, u64, Vec<u32>, bool, Instant)>,
 }
 
 impl Sampler {
@@ -621,7 +803,19 @@ impl Sampler {
     fn sample(&mut self, main: u32, children: &[u32]) -> Option<CpuSnapshot> {
         let rate = aurora_render::thread_cpu::cycles_per_ms();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let (threads, process) = read_threads();
+        #[cfg(test)]
+        let (threads, process, unread, enumeration_complete, now) = match self.readings.pop_front() {
+            Some((threads, process, unread, complete, now)) => (threads, process, unread, complete, now),
+            None => {
+                let (threads, process, unread, complete) = read_threads();
+                (threads, process, unread, complete, Instant::now())
+            }
+        };
+        #[cfg(not(test))]
+        let (threads, process, unread, enumeration_complete, now) = {
+            let (threads, process, unread, complete) = read_threads();
+            (threads, process, unread, complete, Instant::now())
+        };
         let (system, per_core) = self.system_and_cores();
         // each watched process with its descendants: (root, pid, time, memory)
         let trees = if children.is_empty() {
@@ -634,11 +828,12 @@ impl Sampler {
             .flat_map(|(&root, pids)| pids.iter().map(move |&pid| (root, pid)))
             .filter_map(|(root, pid)| child_times(pid).map(|(t, ws)| (root, pid, t, ws)))
             .collect();
-        let now = Instant::now();
         let out = self.at.map(|at| {
             let elapsed_ms = now.duration_since(at).as_secs_f64() * 1000.0;
             let pct = |ms: f64| (ms / elapsed_ms.max(1.0) * 100.0) as f32;
-            let groups = group_times(&self.threads, &threads, main, rate)
+            let groups = self
+                .threads
+                .groups_at(&threads, &unread, enumeration_complete, main, rate, now)
                 .into_iter()
                 .map(|g| GroupLoad {
                     percent: pct(g.ms),
@@ -683,8 +878,13 @@ impl Sampler {
                     .collect(),
             }
         });
+        if self.at.is_none() {
+            // the first reading is only the baseline: `groups_at` itself
+            // keeps the baseline on every later reading, including a
+            // thread's entry across an enumeration failure
+            self.threads.prime_at(&threads, &unread, now);
+        }
         self.at = Some(now);
-        self.threads = threads.iter().map(|t| (t.id, t.cycles)).collect();
         self.process = process;
         self.system = system;
         self.children = child_times.iter().map(|&(_, pid, t, _)| (pid, t)).collect();
@@ -1232,6 +1432,170 @@ mod tests {
             "process=170% of one core, 21.2% of 8 cores | machine=40.0% | main=90.0% aurora-jobs=70.0%(2t max=50.0%) aurora-net=10.0% \
              | quiet_groups=1"
         );
+    }
+
+    #[test]
+    fn a_thread_unreadable_for_one_reading_is_primed_when_it_returns() {
+        let t = |id, name: &str, cycles| ThreadTime {
+            id,
+            name: name.to_string(),
+            cycles,
+        };
+        let t0 = Instant::now();
+        let step = Duration::from_secs(1);
+        let mut base = ThreadBaseline::default();
+        base.prime_at(&[t(1, "", 1000), t(2, "aurora-jobs-0", 500)], &[], t0);
+        // thread 2's stat could not be read at this reading
+        let groups = base.groups_at(&[t(1, "", 2000)], &[2], true, 1, 1.0, t0 + step);
+        assert!(groups.iter().all(|g| g.group != "aurora-jobs"));
+        // it returns with its lifetime cycles: primed (no work reported
+        // yet), while a genuinely new thread counts all its cycles
+        let third = [t(1, "", 3000), t(2, "aurora-jobs-0", 5000), t(3, "aurora-net", 700)];
+        let groups = base.groups_at(&third, &[], true, 1, 1.0, t0 + 2 * step);
+        let jobs = groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
+        assert_eq!(jobs.ms, 0.0);
+        let net = groups.iter().find(|g| g.group == "aurora-net").expect("net listed");
+        assert_eq!(net.ms, 700.0);
+        // the next reading reports only the work since the return
+        let fourth = [t(1, "", 4000), t(2, "aurora-jobs-0", 5300), t(3, "aurora-net", 800)];
+        let groups = base.groups_at(&fourth, &[], true, 1, 1.0, t0 + 3 * step);
+        let jobs = groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
+        assert_eq!(jobs.ms, 300.0);
+        let net = groups.iter().find(|g| g.group == "aurora-net").expect("net listed");
+        assert_eq!(net.ms, 100.0);
+    }
+
+    #[test]
+    fn a_thread_absent_from_an_enumeration_failure_keeps_its_baseline() {
+        let t = |id, name: &str, cycles| ThreadTime {
+            id,
+            name: name.to_string(),
+            cycles,
+        };
+        let t0 = Instant::now();
+        let step = Duration::from_secs(1);
+        let mut base = ThreadBaseline::default();
+        base.prime_at(&[t(1, "", 1000), t(2, "aurora-jobs-0", 500)], &[], t0);
+        // the thread listing failed part-way: thread 2 is not listed,
+        // and thread 3's counters could not be read: thread 2 may still
+        // be alive, so its baseline stays
+        let groups = base.groups_at(&[t(1, "", 1500), t(3, "aurora-net", 900)], &[3], false, 1, 1.0, t0 + step);
+        assert!(groups.iter().all(|g| g.group != "aurora-jobs"));
+        // thread 2 returns: its work since its last baseline covers both
+        // intervals, scaled to this interval's share (300 ms over 2 s is
+        // 150 ms in one interval)
+        let groups = base.groups_at(
+            &[t(1, "", 2000), t(2, "aurora-jobs-0", 800), t(3, "aurora-net", 1200)],
+            &[],
+            true,
+            1,
+            1.0,
+            t0 + 2 * step,
+        );
+        let jobs = groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
+        assert_eq!(jobs.ms, 150.0);
+        // a complete reading drops a thread that ended
+        let groups = base.groups_at(&[t(1, "", 2500), t(3, "aurora-net", 1500)], &[], true, 1, 1.0, t0 + 3 * step);
+        assert!(groups.iter().all(|g| g.group != "aurora-jobs"));
+        let groups = base.groups_at(
+            &[t(1, "", 2600), t(3, "aurora-net", 1600), t(2, "aurora-jobs-0", 900)],
+            &[],
+            true,
+            1,
+            1.0,
+            t0 + 4 * step,
+        );
+        let jobs = groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
+        assert_eq!(jobs.ms, 900.0, "a thread listed again after a complete reading counts as new");
+    }
+
+    #[test]
+    fn an_exit_in_an_incomplete_reading_drops_the_baseline_so_a_reused_id_counts_as_new() {
+        let t = |id, name: &str, cycles| ThreadTime {
+            id,
+            name: name.to_string(),
+            cycles,
+        };
+        let t0 = Instant::now();
+        let step = Duration::from_secs(1);
+        let mut base = ThreadBaseline::default();
+        base.prime_at(&[t(1, "", 1000), t(2, "aurora-jobs-0", 5000)], &[], t0);
+        // thread 2 ended; the listing was complete, and thread 3's
+        // counters could not be read in the same reading
+        let groups = base.groups_at(&[t(1, "", 1500), t(3, "aurora-net", 900)], &[3], true, 1, 1.0, t0 + step);
+        assert!(groups.iter().all(|g| g.group != "aurora-jobs"));
+        // the id is reused by a new thread: all its cycles count, not
+        // the work above the exited thread's old baseline
+        let groups = base.groups_at(
+            &[t(1, "", 2000), t(3, "aurora-net", 1200), t(2, "aurora-jobs-0", 900)],
+            &[],
+            true,
+            1,
+            1.0,
+            t0 + 2 * step,
+        );
+        let jobs = groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
+        assert_eq!(jobs.ms, 900.0, "a reused thread id starts from zero");
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_sampler_keeps_a_threads_baseline_across_a_partial_enumeration() {
+        let rate = aurora_render::thread_cpu::cycles_per_ms();
+        let t = |id, name: &str, ms: f64| ThreadTime {
+            id,
+            name: name.to_string(),
+            cycles: (ms * rate) as u64,
+        };
+        let main = 1;
+        let t0 = Instant::now();
+        let step = Duration::from_secs(1);
+        let mut sampler = Sampler::default();
+        // first reading: only the baseline
+        sampler
+            .readings
+            .push_back((vec![t(1, "", 0.0), t(2, "aurora-jobs-0", 1000.0)], 0, vec![], true, t0));
+        assert!(sampler.sample(main, &[]).is_none());
+        // the listing fails part-way and omits thread 2
+        sampler.readings.push_back((vec![t(1, "", 1000.0)], 1500, vec![], false, t0 + step));
+        let partial = sampler.sample(main, &[]).expect("second sample");
+        assert!(partial.groups.iter().all(|g| g.group != "aurora-jobs"));
+        // thread 2 returns with 1000 ms more work over its 2 s span: 50% of
+        // one core, not its lifetime 2000 ms counted as one interval
+        sampler.readings.push_back((
+            vec![t(1, "", 2000.0), t(2, "aurora-jobs-0", 2000.0)],
+            3000,
+            vec![],
+            true,
+            t0 + 2 * step,
+        ));
+        let recovered = sampler.sample(main, &[]).expect("third sample");
+        let jobs = recovered.groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
+        assert!((jobs.percent - 50.0).abs() < 0.5, "{}", jobs.percent);
+    }
+
+    #[test]
+    fn a_thread_kept_across_an_enumeration_failure_is_timed_over_its_own_span() {
+        let t = |id, name: &str, cycles| ThreadTime {
+            id,
+            name: name.to_string(),
+            cycles,
+        };
+        let t0 = Instant::now();
+        let step = Duration::from_secs(1);
+        let mut base = ThreadBaseline::default();
+        base.prime_at(&[t(1, "", 1000), t(2, "aurora-jobs-0", 1000)], &[], t0);
+        // the listing failed at t0+1s and omitted thread 2
+        let groups = base.groups_at(&[t(1, "", 2000)], &[], false, 1, 1.0, t0 + step);
+        let main = groups.iter().find(|g| g.group == "main").expect("main listed");
+        assert_eq!(main.ms, 1000.0, "the readable thread covers one interval");
+        // thread 2 is back at t0+3s with 4 s of work since t0: over its 3 s
+        // span that is 133.3% of one core, scaled to the 2 s interval
+        let groups = base.groups_at(&[t(1, "", 4000), t(2, "aurora-jobs-0", 5000)], &[], true, 1, 1.0, t0 + 3 * step);
+        let jobs = groups.iter().find(|g| g.group == "aurora-jobs").expect("jobs listed");
+        assert!((jobs.ms - 4000.0 * 2.0 / 3.0).abs() < 0.01, "{}", jobs.ms);
+        let main = groups.iter().find(|g| g.group == "main").expect("main listed");
+        assert_eq!(main.ms, 2000.0, "the readable thread still covers one interval");
     }
 
     #[test]

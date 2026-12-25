@@ -55,6 +55,17 @@ impl Thermal {
         }
     }
 
+    /// The level as a counter value (the raw `NSProcessInfoThermalState`
+    /// order, coolest first), for the profile timeline's counter track.
+    pub fn level(self) -> u8 {
+        match self {
+            Thermal::Nominal => 0,
+            Thermal::Fair => 1,
+            Thermal::Serious => 2,
+            Thermal::Critical => 3,
+        }
+    }
+
     fn named(name: &str) -> Option<Self> {
         [Thermal::Nominal, Thermal::Fair, Thermal::Serious, Thermal::Critical]
             .into_iter()
@@ -66,6 +77,14 @@ impl Thermal {
 pub struct State {
     pub low_power: bool,
     pub thermal: Thermal,
+}
+
+impl State {
+    /// The state's counter values for the profile timeline: the thermal
+    /// level and Low Power Mode as 1 or 0.
+    pub fn counters(self) -> (f64, f64) {
+        (f64::from(self.thermal.level()), if self.low_power { 1.0 } else { 0.0 })
+    }
 }
 
 /// What the launch variables set, each on its own.
@@ -147,6 +166,15 @@ pub fn reported() -> bool {
 pub fn current(timed: bool) -> State {
     let system = if timed { State::default() } else { system() };
     forced().over(system)
+}
+
+/// The system's state as it is, with what the launch variables set over
+/// it, whatever the run: the profile timeline's counters show the real
+/// state (a run that throttled mid-recording must read hot in its
+/// trace), even though the limiter leaves the system state out of a
+/// timed run ([`current`]).
+pub fn trace_state() -> State {
+    forced().over(system())
 }
 
 /// What the system reports; nothing asked where it reports neither.
@@ -278,6 +306,32 @@ mod tests {
         let (forced, bad) = parse(Some("yes"), Some("hot"));
         assert_eq!(forced, Forced::default());
         assert_eq!(bad, ["AURORA_LOW_POWER_MODE=yes", "AURORA_THERMAL_STATE=hot"]);
+    }
+
+    #[test]
+    fn the_counter_values_are_the_thermal_level_and_low_power_as_a_flag() {
+        assert_eq!(State::default().counters(), (0.0, 0.0));
+        assert_eq!(
+            State {
+                low_power: true,
+                thermal: Thermal::Serious,
+            }
+            .counters(),
+            (2.0, 1.0)
+        );
+        assert_eq!(
+            State {
+                low_power: false,
+                thermal: Thermal::Critical,
+            }
+            .counters(),
+            (3.0, 0.0)
+        );
+        // the levels keep the state's order
+        assert_eq!(
+            [Thermal::Nominal, Thermal::Fair, Thermal::Serious, Thermal::Critical].map(Thermal::level),
+            [0, 1, 2, 3]
+        );
     }
 
     #[test]

@@ -203,6 +203,7 @@ pub fn texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor, integrated
                 took.as_secs_f32() * 1000.0,
                 std::thread::current().name().unwrap_or("an unnamed thread")
             );
+            crate::renderer::pipeline_batch::note_marker(format!("texture page given back {:.1} ms", took.as_secs_f32() * 1000.0));
         }
     });
     // SAFETY: the image was created for `hal_desc` on this device; with a

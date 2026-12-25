@@ -60,6 +60,10 @@ pub struct Cli {
     /// cmd_line.xml) for their "safe" feature mask (`LLFeatureManager::
     /// setSafe`), which none of them calls today.
     pub safe: bool,
+    /// `--profile-viewer-serve`: internal — this exe in its hosted
+    /// profile-viewer window role, over stdin and stdout
+    /// (`ui/profile_viewer.rs`), spawned by the viewer itself.
+    pub profile_viewer_serve: bool,
     help: bool,
     version: bool,
 }
@@ -139,6 +143,8 @@ fn parse(args: impl Iterator<Item = String>) -> Cli {
             cli.packaged = true;
         } else if a == "--safe" {
             cli.safe = true;
+        } else if a == "--profile-viewer-serve" {
+            cli.profile_viewer_serve = true;
         } else if let Some(mode) = a.strip_prefix("--vr-mode=") {
             cli.vr_mode = match mode {
                 "avatar" => crate::camera::VrView::Avatar,

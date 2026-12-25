@@ -326,6 +326,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "chart-area-line",
     "chart-candle",
     "chart-dots",
+    "chart-pie",
     "circle",
     "chart-area-line",
     "circle-check",
@@ -915,9 +916,20 @@ const BRAND_RASTER_PX: u32 = 40;
 /// (floater title buttons).
 static GLOBAL: std::sync::RwLock<Option<HashMap<String, egui::TextureHandle>>> = std::sync::RwLock::new(None);
 
+// A thread's own icon set, for a window drawn on its own thread with
+// its own egui context (the profile viewer's window): its textures
+// belong to that context, so they must never replace the set above,
+// whose handles the main window's painter resolves by id. Widgets
+// resolve through this first on the thread that installed it.
+thread_local! {
+    static LOCAL: std::cell::RefCell<Option<HashMap<String, egui::TextureHandle>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Icon from the current skin, by name.
 pub fn global(name: &str) -> Option<egui::TextureHandle> {
-    GLOBAL.read().ok()?.as_ref()?.get(name).cloned()
+    let local = LOCAL.with(|c| c.borrow().as_ref().and_then(|m| m.get(name).cloned()));
+    local.or_else(|| GLOBAL.read().ok()?.as_ref()?.get(name).cloned())
 }
 
 /// Available bundled and skin icons for the button appearance picker.
@@ -1025,6 +1037,25 @@ fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
 impl Icons {
     /// Built-in icons, overridden/extended by PNG or SVG files in `override_dir`.
     pub fn load(ctx: &egui::Context, override_dir: Option<&std::path::Path>) -> Icons {
+        Self::load_inner(ctx, override_dir, true)
+    }
+
+    /// The same set, loaded into `ctx` without publishing it as the
+    /// process-wide one: for a window on its own thread (the profile
+    /// viewer's), whose texture handles only its own context resolves.
+    /// [`install_local`](Self::install_local) then makes this thread's
+    /// widgets resolve through it.
+    pub fn load_local(ctx: &egui::Context, override_dir: Option<&std::path::Path>) -> Icons {
+        Self::load_inner(ctx, override_dir, false)
+    }
+
+    /// Make this thread's icon widgets resolve through this set (see
+    /// `icons::global`).
+    pub fn install_local(&self) {
+        LOCAL.with(|c| *c.borrow_mut() = Some(self.map.clone()));
+    }
+
+    fn load_inner(ctx: &egui::Context, override_dir: Option<&std::path::Path>, publish_global: bool) -> Icons {
         let mut map: HashMap<String, egui::TextureHandle> = HashMap::new();
         let opts = egui::TextureOptions::LINEAR;
         let mut sources: HashMap<String, Source> = HashMap::new();
@@ -1132,7 +1163,7 @@ impl Icons {
                 sources.insert(name.to_owned(), source);
             }
         }
-        if let Ok(mut g) = GLOBAL.write() {
+        if publish_global && let Ok(mut g) = GLOBAL.write() {
             *g = Some(map.clone());
         }
         Icons {

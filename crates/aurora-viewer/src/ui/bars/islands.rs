@@ -2359,6 +2359,8 @@ pub(crate) mod tests {
             driver: String::new(),
             bindless: false,
             timestamps: false,
+            timestamp_granularity: "none",
+            metal_working_set: None,
             max_textures: 0,
             vram_mb: None,
             dedicated_mb: None,

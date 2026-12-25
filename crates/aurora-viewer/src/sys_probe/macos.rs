@@ -141,12 +141,16 @@ pub(super) fn system_memory() -> Option<SystemMemory> {
 }
 
 /// Every thread of the process now (its name, its CPU time in
-/// nanoseconds), and the CPU time of the whole process (that of finished
-/// threads included). A thread that ends between the listing and the read
-/// is left out.
-pub(super) fn read_threads() -> (Vec<ThreadTime>, u64) {
+/// nanoseconds), the CPU time of the whole process (that of finished
+/// threads included), the threads listed whose counters could not be
+/// read (a thread gone between the listing and the read, or a transient
+/// read failure), and whether the listing itself was complete (false
+/// when the task's threads could not be listed or identified).
+pub(super) fn read_threads() -> (Vec<ThreadTime>, u64, Vec<u32>, bool) {
     let process = super::process_cpu_ns();
     let mut out = Vec::new();
+    let mut unread = Vec::new();
+    let mut complete = true;
     let task = task();
     let mut list: libc::thread_act_array_t = std::ptr::null_mut();
     let mut n: libc::mach_msg_type_number_t = 0;
@@ -155,19 +159,20 @@ pub(super) fn read_threads() -> (Vec<ThreadTime>, u64) {
     // task_threads asks; the info structures are sized by their counts.
     unsafe {
         if libc::task_threads(task, &mut list, &mut n) != libc::KERN_SUCCESS || list.is_null() {
-            return (out, process);
+            return (out, process, unread, false);
         }
         for &port in std::slice::from_raw_parts(list, n as usize) {
             let mut id: libc::thread_identifier_info = std::mem::zeroed();
             let mut id_count = libc::THREAD_IDENTIFIER_INFO_COUNT;
             let mut ext: libc::thread_extended_info = std::mem::zeroed();
             let mut ext_count = libc::THREAD_EXTENDED_INFO_COUNT;
-            let read = libc::thread_info(
+            let named = libc::thread_info(
                 port,
                 libc::THREAD_IDENTIFIER_INFO as libc::thread_flavor_t,
                 (&raw mut id).cast(),
                 &mut id_count,
-            ) == libc::KERN_SUCCESS
+            ) == libc::KERN_SUCCESS;
+            let read = named
                 && libc::thread_info(
                     port,
                     libc::THREAD_EXTENDED_INFO as libc::thread_flavor_t,
@@ -181,11 +186,15 @@ pub(super) fn read_threads() -> (Vec<ThreadTime>, u64) {
                     name: thread_name(&ext.pth_name),
                     cycles: ext.pth_user_time.saturating_add(ext.pth_system_time),
                 });
+            } else if named {
+                unread.push(id.thread_id as u32);
+            } else {
+                complete = false;
             }
         }
         libc::vm_deallocate(task, list as libc::vm_address_t, n as usize * size_of::<libc::thread_act_t>());
     }
-    (out, process)
+    (out, process, unread, complete)
 }
 
 /// A thread's name from the zero-ended bytes the kernel wrote (empty when

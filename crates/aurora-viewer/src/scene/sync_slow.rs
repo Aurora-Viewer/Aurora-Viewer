@@ -1,7 +1,7 @@
 //! AURORA_SYNC_SLOW=<ms>: one log line for each frame whose scene sync
 //! took longer than `ms` (8 if not a number), with the time of each of its
 //! steps and what the full syncs of the frame were. The `perf summary`
-//! line only gives the slowest frame of each second by part (`s_sync_apply`
+//! line only gives the slowest frame of each second by part (`s_sync_fulls`
 //! 12 ms at KB with nothing rebuilt): this line names the step and the
 //! objects. Costs nothing when the variable is not set.
 

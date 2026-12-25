@@ -55,8 +55,75 @@ use crate::types::*;
 use crate::upload::{StagedMesh, StagedTexture, StagingPool, UploadQueue};
 use crate::writes::GpuWrites;
 use glam::{Mat4, Vec3, Vec4};
+use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// Renderer instances ever made: each `Renderer` takes the next as its
+/// generation, so packets of a recreated renderer never alias the old
+/// one's (both restart their index at 0).
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_generation() -> u64 {
+    NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// One finished packet's backend statistics, kept for the profile
+/// timeline: [`Renderer::apply`] queues every result here, so a call
+/// that returns two results (a capture waited for its own) loses
+/// neither packet's phases or GPU spans. The viewer drains this each
+/// frame.
+pub struct ReadyPacket {
+    /// Generation and index of the packet these statistics belong to.
+    pub generation: u64,
+    pub index: u64,
+    pub stats: RenderStats,
+}
+
+static READY: std::sync::Mutex<VecDeque<ReadyPacket>> = std::sync::Mutex::new(VecDeque::new());
+static READY_DROPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether finished packets are collected for the profile timeline
+/// at all (set by the viewer while it records): while off, no
+/// packet is queued here — the statistics the log summaries and the
+/// performance window read travel on the result itself, as always.
+static READY_COLLECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Turn the ready-packet collection on or off (the viewer's
+/// recording switch, P7 or the env trace).
+pub fn set_ready_collect(on: bool) {
+    READY_COLLECT.store(on, Ordering::Relaxed);
+}
+
+/// Whether ready packets are being collected (the renderer's submit
+/// path stamps packet submissions only then).
+pub(crate) fn ready_collecting() -> bool {
+    READY_COLLECT.load(Ordering::Relaxed)
+}
+
+fn note_ready(generation: u64, index: u64, stats: RenderStats) {
+    if !ready_collecting() {
+        return;
+    }
+    let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+    if ready.len() >= 4096 {
+        ready.pop_front();
+        READY_DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+    ready.push_back(ReadyPacket { generation, index, stats });
+}
+
+/// Every finished packet since the last drain, in finish order.
+pub fn drain_ready_packets() -> Vec<ReadyPacket> {
+    READY.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect()
+}
+
+/// Finished packets dropped from the ready queue (a viewer that never
+/// drains): the profile timeline reports them as a gap.
+pub fn ready_dropped() -> u64 {
+    READY_DROPPED.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone)]
 pub struct GpuInfo {
@@ -65,6 +132,14 @@ pub struct GpuInfo {
     pub driver: String,
     pub bindless: bool,
     pub timestamps: bool,
+    /// What the GPU timers give: "none", "frame total only", "marks
+    /// between passes" or "marks inside passes" (the same bits the
+    /// frame timer reads: `GpuTimer::marks`/`pass_marks`).
+    pub timestamp_granularity: &'static str,
+    /// The Metal device's working set (bytes): the recommended size and
+    /// this process's allocated size, sampled when the renderer was
+    /// constructed (this info snapshot is taken once); None off macOS.
+    pub metal_working_set: Option<(u64, u64)>,
     /// Elements a shader can bind in the array of texture pages: the pages
     /// the texture table can hold (its textures: `TextureTable::capacity`).
     pub max_textures: u32,
@@ -473,10 +548,20 @@ pub struct Renderer {
     part_pick: Option<(u32, [u32; 2])>,
     /// Frames handed over.
     frames: u64,
+    /// This backend's generation: unique per renderer instance, so a
+    /// recreated renderer's packets never alias the old one's.
+    generation: u64,
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
     fresh: bool,
+    /// FG durations harvested by the results applied since the
+    /// last returned statistics, summed with their sample count:
+    /// a call returning two results must not lose the first one's
+    /// harvest when the second overwrote `last_stats` with none
+    /// (the take in the renderer already spent it there, so
+    /// nothing else carries it).
+    fg_pending: Option<(f32, u32)>,
     /// Frame pacing (pacing.rs, on unless AURORA_FRAME_PACING=0): what the
     /// GPU has finished, as the backend tells it; the last wait.
     gpu_frames: Arc<crate::pacing::GpuFrames<wgpu::SubmissionIndex>>,
@@ -894,6 +979,7 @@ impl Renderer {
             alim,
             bindless,
             timestamps,
+            timestamp_granularity,
             adapter_specific,
             max_textures,
             ray_tracing,
@@ -968,6 +1054,8 @@ impl Renderer {
             driver: format!("{} {}", ainfo.driver, ainfo.driver_info),
             bindless,
             timestamps,
+            timestamp_granularity,
+            metal_working_set: crate::vram::metal_working_set(&adapter),
             max_textures,
             vram_mb,
             dedicated_mb,
@@ -1183,8 +1271,10 @@ impl Renderer {
             drawn_answers: Vec::new(),
             part_pick: None,
             frames: 0,
+            generation: next_generation(),
             last_stats: RenderStats::default(),
             fresh: false,
+            fg_pending: None,
             gpu_frames,
             gpu_waited: Duration::ZERO,
             recent_work: std::collections::VecDeque::with_capacity(4),
@@ -1975,6 +2065,15 @@ impl Renderer {
             log::debug!("{back} textures whose texels were not written show the loading placeholder until sent again");
         }
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
+        note_ready(r.generation, r.index, r.stats);
+        if let Some(ms) = r.stats.gpu_fg {
+            let (sum, count) = self.fg_pending.unwrap_or((0.0, 0));
+            self.fg_pending = Some((sum + ms, count + r.stats.gpu_fg_samples.max(1)));
+        }
+        // the harvested GPU samples stay in this result's stats:
+        // the trace reads them from the ready packet queued above
+        // (original per result, never merged into a later one), and
+        // the next result overwrites `last_stats` whole
         self.last_stats = r.stats;
         self.rt_made = r.rt;
         self.fresh = true;
@@ -2388,6 +2487,7 @@ impl Renderer {
         let packet = FramePacket {
             output,
             index,
+            generation: self.generation,
             writes: spent.writes,
             uploads,
             scene: self.scene_gpu(),
@@ -2519,6 +2619,10 @@ impl Renderer {
                 gpu_photo_ms: self.last_stats.gpu_photo_ms,
                 gpu_snapshot: self.last_stats.gpu_snapshot,
                 gpu_elements: self.last_stats.gpu_elements,
+                frame_index: self.last_stats.frame_index,
+                gpu_frame_index: self.last_stats.gpu_frame_index,
+                gpu_spans: self.last_stats.gpu_spans,
+                generation: self.last_stats.generation,
                 shadow: ShadowStats {
                     gpu_ms: self.last_stats.shadow.gpu_ms,
                     ..Default::default()
@@ -2533,6 +2637,7 @@ impl Renderer {
                 gpu_soft: self.last_stats.gpu_soft,
                 gpu_bloom: self.last_stats.gpu_bloom,
                 gpu_fg: self.last_stats.gpu_fg,
+                fg_timed: self.last_stats.fg_timed,
                 gpu_effects: self.last_stats.gpu_effects,
                 gpu_weather: self.last_stats.gpu_weather,
                 occluded: self.last_stats.occluded,
@@ -2543,6 +2648,20 @@ impl Renderer {
                 mirror: self.last_stats.mirror,
                 ..Default::default()
             };
+        }
+        // the harvested FG durations of the results this call
+        // applied, taken once (see `fg_pending`): the copies above
+        // can carry a stale duration or the second result's None
+        // over the first one's harvest
+        match self.fg_pending.take() {
+            Some((sum, count)) => {
+                stats.gpu_fg = Some(sum);
+                stats.gpu_fg_samples = count;
+            }
+            None => {
+                stats.gpu_fg = None;
+                stats.gpu_fg_samples = 0;
+            }
         }
         stats.records_uploaded = main.records_uploaded;
         stats.palettes_uploaded = main.palettes_uploaded;
@@ -2570,6 +2689,9 @@ impl Renderer {
             stats.cpu_encode_ms += stats.packet_ms;
         }
         stats.pace_ms = ms(self.gpu_waited + self.present_paced);
+        // the packet these main-side fields describe (this call's)
+        stats.packet_generation = self.generation;
+        stats.packet_index = index;
         // the pacing's gate (pacing.rs): this frame's main-thread time, from
         // its input to the hand-over, without the back-pressure; the render
         // thread's and the GPU's of the last frame finished, the swapchain
@@ -2919,11 +3041,30 @@ struct OpenedDevice {
     alim: wgpu::Limits,
     bindless: bool,
     timestamps: bool,
+    timestamp_granularity: &'static str,
     adapter_specific: bool,
     max_textures: u32,
     ray_tracing: crate::RayTracingSupport,
     /// Reads the driver's fault report at a loss (gpu_diagnostics).
     fault_report: std::sync::Arc<crate::gpu_diagnostics::Recorder>,
+}
+
+/// What the GPU timers give for these features, as the start log and the
+/// profile timeline's header say it: no timestamp queries at all, the
+/// frame's total only, marks between passes (the timer's `marks`), or
+/// marks inside passes too (its `pass_marks`, which needs both bits).
+fn timestamp_granularity(features: wgpu::Features) -> &'static str {
+    use wgpu::Features as F;
+    let inside_encoders = features.contains(F::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+    if !features.contains(F::TIMESTAMP_QUERY) {
+        "none"
+    } else if inside_encoders && features.contains(F::TIMESTAMP_QUERY_INSIDE_PASSES) {
+        "marks inside passes"
+    } else if inside_encoders {
+        "marks between passes"
+    } else {
+        "frame total only"
+    }
 }
 
 /// Whether a device ray-traces: `card` has ray queries, the device was
@@ -3175,6 +3316,7 @@ fn open_device(
         alim,
         bindless,
         timestamps,
+        timestamp_granularity: timestamp_granularity(features),
         adapter_specific,
         max_textures,
         ray_tracing: ray_tracing_support(ray_queries, features.contains(crate::rt_shadows::FEATURES), vr),
@@ -3392,6 +3534,42 @@ pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_packets_are_collected_only_while_recording() {
+        // the producer gate: packets finished before collection
+        // starts are never queued (a later capture cannot import
+        // them), and collection stops cleanly with recording
+        set_ready_collect(false);
+        note_ready(9, 1, RenderStats::default());
+        assert!(drain_ready_packets().is_empty(), "nothing queued while off");
+        set_ready_collect(true);
+        note_ready(9, 2, RenderStats::default());
+        let got = drain_ready_packets();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].generation, got[0].index), (9, 2));
+        set_ready_collect(false);
+    }
+
+    #[test]
+    fn the_timestamp_granularity_names_what_the_timer_can_write() {
+        use wgpu::Features as F;
+        assert_eq!(timestamp_granularity(F::empty()), "none");
+        assert_eq!(timestamp_granularity(F::TIMESTAMP_QUERY), "frame total only");
+        assert_eq!(
+            timestamp_granularity(F::TIMESTAMP_QUERY | F::TIMESTAMP_QUERY_INSIDE_ENCODERS),
+            "marks between passes"
+        );
+        assert_eq!(
+            timestamp_granularity(F::TIMESTAMP_QUERY | F::TIMESTAMP_QUERY_INSIDE_ENCODERS | F::TIMESTAMP_QUERY_INSIDE_PASSES),
+            "marks inside passes"
+        );
+        // inside passes without inside encoders is not the timer's pass marks
+        assert_eq!(
+            timestamp_granularity(F::TIMESTAMP_QUERY | F::TIMESTAMP_QUERY_INSIDE_PASSES),
+            "frame total only"
+        );
+    }
 
     /// Minimised (0 x 0), the window keeps its last real size and is marked
     /// minimised, so frames stop asking for a swapchain image; restored, it

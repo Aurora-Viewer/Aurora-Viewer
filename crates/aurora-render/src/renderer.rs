@@ -2121,6 +2121,19 @@ struct GpuTimer {
     slot_written: [std::cell::Cell<u64>; 3],
     /// Last breakdown by kind of element (ms), in [`GpuElement::ALL`] order.
     last_elements: Option<[f32; GpuElement::ALL.len()]>,
+    /// Packet index of each readback slot's frame (the profile timeline's
+    /// GPU frame number; the readback arrives frames later).
+    slot_frame: [std::cell::Cell<u64>; 3],
+    /// Packet index of the frame `last_elements`/`last_spans` measure.
+    last_frame: u64,
+    /// The spans `last_elements` sums, for the profile timeline.
+    last_spans: Option<crate::types::GpuSpans>,
+    /// Harvested samples not yet handed to a stats snapshot, oldest
+    /// first: a harvest that readies two slots would otherwise keep
+    /// only the second in `last_spans` and lose the first packet's
+    /// GPU lane. Bounded at 64 (a snapshot every frame drains it):
+    /// past that the oldest go, as they could no longer be joined.
+    pending_spans: std::collections::VecDeque<(u64, crate::types::GpuSpans)>,
     /// Last breakdown of `GpuElement::ShadowsDepth` (ms), in
     /// [`GPU_SHADOW_PARTS`] order.
     last_shadow_parts: Option<[f32; 5]>,
@@ -2182,6 +2195,11 @@ struct GpuTimer {
     slot_fg: [std::cell::Cell<bool>; 3],
     /// Last time of frame generation's work (ms; None in a frame without it)
     last_fg: Option<f32>,
+    /// How many harvested FG durations `last_fg` sums: when two
+    /// readback slots land together their FG times accumulate (with
+    /// this count) instead of the newer overwriting the older, so
+    /// the viewer's FG average counts every harvested sample.
+    last_fg_samples: u32,
     /// AURORA_PROFILE: two timestamps around each frame's whole submit,
     /// for the GPU time outside its passes (gpu_outside.rs); with the
     /// marks, off Metal (its timestamps are read per slot, later).
@@ -2616,6 +2634,10 @@ impl GpuTimer {
             awaiting: Vec::new(),
             resolved: Vec::new(),
             last_elements: None,
+            slot_frame: Default::default(),
+            last_frame: 0,
+            last_spans: None,
+            pending_spans: Default::default(),
             last_shadow_parts: None,
             last_depth: None,
             last_ssao: None,
@@ -2640,13 +2662,21 @@ impl GpuTimer {
             fg_resolve,
             slot_fg: Default::default(),
             last_fg: None,
+            last_fg_samples: 0,
             span: (marks && !metal && profile()).then(|| crate::gpu_outside::SpanTimer::new(device)),
         }
     }
 
     /// Collect finished readbacks.
     fn harvest(&mut self) {
-        for (slot, (buf, ready, pending)) in self.readback.iter_mut().enumerate() {
+        // oldest packet first: the slots are a ring, not frame order,
+        // and each ready slot overwrites last_* — when two land
+        // together the newer frame's times must be the ones left
+        let mut order = [0usize, 1, 2];
+        let slots = order.len().min(self.readback.len());
+        order[..slots].sort_by_key(|&slot| self.slot_frame[slot].get());
+        for &slot in &order[..slots] {
+            let (buf, ready, pending) = &mut self.readback[slot];
             if *pending && ready.load(Ordering::Acquire) {
                 if let Ok(view) = buf.get_mapped_range(..) {
                     let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
@@ -2663,10 +2693,15 @@ impl GpuTimer {
 
                     let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
                     let at = GPU_TIMESTAMPS as usize * 8;
-                    self.last_fg = self.slot_fg[slot].get().then(|| {
+                    // slots harvested together accumulate: overwriting
+                    // here would drop the older slot's FG sample from
+                    // the average (its count travels in `gpu_fg_samples`)
+                    if self.slot_fg[slot].get() {
                         let fg = crate::readback::u64_array::<2>(&view[at..at + 16]);
-                        crate::readback::elapsed_gpu_ms(&fg, 0, 1, self.period_ns)
-                    });
+                        let ms = crate::readback::elapsed_gpu_ms(&fg, 0, 1, self.period_ns);
+                        self.last_fg = Some(self.last_fg.unwrap_or(0.0) + ms);
+                        self.last_fg_samples += 1;
+                    }
                     if ts[1] > ts[0] {
                         let all = ms(0, 1);
                         self.last_ms = Some(all);
@@ -2687,6 +2722,36 @@ impl GpuTimer {
                                 *t = ranges.iter().map(|&(a, b)| ms(a, b)).sum();
                             }
                             self.last_elements = Some(e);
+                            self.last_frame = self.slot_frame[slot].get();
+                            let base = ts[0];
+                            let off = |i: u32| -> f32 {
+                                let t = ts[i as usize];
+                                if t >= base && t != u64::MAX {
+                                    (t - base) as f32 * self.period_ns * 1e-6
+                                } else {
+                                    0.0
+                                }
+                            };
+                            let mut spans = crate::types::GpuSpans::default();
+                            for (el, ranges) in GPU_ELEMENTS.iter().enumerate() {
+                                for &(a, b) in ranges.iter() {
+                                    let d = ms(a, b);
+                                    if d > 0.0 && (spans.len as usize) < spans.spans.len() {
+                                        spans.spans[spans.len as usize] = crate::types::GpuSpan {
+                                            element: el as u16,
+                                            start_ms: off(a),
+                                            dur_ms: d,
+                                        };
+                                        spans.len += 1;
+                                    }
+                                }
+                            }
+                            spans.total_ms = all;
+                            if self.pending_spans.len() >= 64 {
+                                self.pending_spans.pop_front();
+                            }
+                            self.pending_spans.push_back((self.last_frame, spans));
+                            self.last_spans = Some(spans);
                             let sum = |ranges: &[(u32, u32)]| ranges.iter().map(|&(a, b)| ms(a, b)).sum::<f32>();
                             self.last_shadow_parts = Some(GPU_SHADOW_PARTS.map(sum));
                             let d = GPU_DEPTH.map(|(a, b)| ms(a, b));
@@ -2745,6 +2810,22 @@ impl GpuTimer {
                                 times[1 + e.len()..].copy_from_slice(&d);
                                 self.compare.add(self.slot_prepass[slot].get(), times);
                             }
+                        } else {
+                            // frame-total timer mode: no pass marks
+                            // and so no spans, but the measured total
+                            // still travels with the packet index
+                            // (the timeline's `gpu_ms` needs only it)
+                            let frame = self.slot_frame[slot].get();
+                            self.last_frame = frame;
+                            let spans = crate::types::GpuSpans {
+                                total_ms: all,
+                                ..Default::default()
+                            };
+                            if self.pending_spans.len() >= 64 {
+                                self.pending_spans.pop_front();
+                            }
+                            self.pending_spans.push_back((frame, spans));
+                            self.last_spans = Some(spans);
                         }
                     }
                 }
@@ -4278,8 +4359,11 @@ fn overlay_depth_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mas
 #[path = "depth_commands.rs"]
 mod depth_commands;
 #[path = "pipeline_batch.rs"]
-mod pipeline_batch;
+pub(crate) mod pipeline_batch;
 use pipeline_batch::Resolve as _;
+pub use pipeline_batch::drain_compiles as drain_pipeline_compiles;
+pub use pipeline_batch::drain_markers as drain_render_markers;
+pub use pipeline_batch::set_compile_collect as set_pipeline_compile_collect;
 
 #[path = "pipeline_fold.rs"]
 mod pipeline_fold;
@@ -5702,6 +5786,12 @@ fn make_pipeline_folded(
     d: PipeDesc,
     fold: &[(&str, f64)],
 ) -> wgpu::RenderPipeline {
+    // a make outside the batch (a lazily made feature pipeline)
+    // is noted for the profile timeline at the end, so its stall
+    // is visible; batch jobs note themselves (pipeline_batch.rs).
+    // Gated on the recording itself, not the launch-only profile
+    // flag: a recording switched on in the viewer collects it too.
+    let started = pipeline_batch::collecting().then(Instant::now);
     let mesh_bufs = [Some(vertex_layout()), Some(skin_layout())];
     let part_bufs = [Some(particle_layout())];
     let sprite_bufs = [Some(sprite_layout())];
@@ -5818,6 +5908,9 @@ fn make_pipeline_folded(
     // folded set or a shader reload is refused for it, gpu_alloc.rs)
     if let Some(e) = internal.iter().chain(&invalid).next() {
         crate::gpu_alloc::note_caught_error(crate::main_thread::error_text(e));
+    }
+    if let Some(started) = started {
+        pipeline_batch::note_direct_compile(started, label);
     }
     pipeline
 }
@@ -14534,6 +14627,7 @@ impl Backend {
         stats.unshown = self.present_gate.holds();
         FrameResult {
             index,
+            generation: stats.generation,
             stats,
             hover: self.depth_pick.latest(),
             picks: self.depth_pick.take_click_answers(),
@@ -14853,11 +14947,17 @@ impl Backend {
     fn skip(
         &mut self,
         index: u64,
-        stats: RenderStats,
+        generation: u64,
+        mut stats: RenderStats,
         upload_cmds: Option<wgpu::CommandBuffer>,
         uploads: FrameUploads,
         spent: Spent,
     ) -> FrameResult {
+        // the packet's identity, stamped here so a skipped frame's
+        // result does not publish generation 0 (or frame 0, which
+        // the trace's presentation marker would otherwise report)
+        stats.generation = generation;
+        stats.frame_index = index;
         if upload_cmds.is_some() {
             // (noted for the line of a device loss, device_lost.rs)
             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, upload_cmds);
@@ -15030,6 +15130,7 @@ impl Backend {
         let mut other = FramePacket {
             output: None,
             index: packet.index,
+            generation: packet.generation,
             writes: Default::default(),
             uploads: packet.uploads.empty_sibling(),
             scene: packet.scene.clone(),
@@ -15588,6 +15689,7 @@ impl Backend {
         let FramePacket {
             output,
             index,
+            generation,
             mut writes,
             uploads: mut frame_uploads,
             scene,
@@ -16187,7 +16289,7 @@ impl Backend {
                 faces.hand_back();
             }
             let spent = Spent { writes, lists: draw_lists };
-            return self.skip(index, stats, upload_cmds, frame_uploads, spent);
+            return self.skip(index, generation, stats, upload_cmds, frame_uploads, spent);
         };
         if self.oom.targets {
             if let Some(faces) = &rt_faces {
@@ -16255,7 +16357,7 @@ impl Backend {
             }
             let captured = capture.and_then(|capture| self.read_capture(capture, false));
             let spent = Spent { writes, lists: draw_lists };
-            let mut result = self.skip(index, stats, None, frame_uploads, spent);
+            let mut result = self.skip(index, generation, stats, None, frame_uploads, spent);
             result.captured = captured;
             return result;
         }
@@ -18265,6 +18367,7 @@ impl Backend {
             _ => None,
         };
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
+            t.slot_frame[slot].set(index);
             t.slot_pixels[slot].set(u64::from(world_size.0) * u64::from(world_size.1));
             let snapshot = (self.snapshot_id, (self.config.width, self.config.height));
             t.slot_snapshot[slot].set(self.snapshot_window.is_some().then_some(snapshot));
@@ -23386,6 +23489,9 @@ impl Backend {
             rt.read_timers(&mut encoder);
         }
         // ---- egui: the rest of the interface, over the HUD attachments
+        // `egui_rest` ends here (the work since `post`); the draws
+        // themselves are `egui_draw`, closed at the `egui` mark
+        prof.mark("egui_rest");
         if let Some(ui) = &mut ui {
             if window_glass && let Some(glass) = &self.ui_glass {
                 let scene = self.ui_blur.as_ref().map_or(surface_tex.texture(), |blur| &blur.source);
@@ -23422,6 +23528,7 @@ impl Backend {
             }
         }
 
+        prof.mark("egui_draw");
         prof.mark("egui");
         // after every pass that read this frame's matrices; without a
         // reader of the motion (GTAO off or from the depth, no TAA) no copy runs
@@ -23659,7 +23766,12 @@ impl Backend {
             markers.mark(&mut encoder, const { crate::gpu_diagnostics::pass("post") });
         }
         let enc_post = FrameCommands::of(encoder, pass_markers.as_ref());
-        let (pre, post, scene) = self.finishers.pair(enc_pre, enc_post, move || enc_scene.finish());
+        // `finish_own` ends when this thread's own encoder finish
+        // is done, before the wait for the helpers (`finish_wait`,
+        // closed below): the two parts of `finish`
+        let (pre, post, scene) = self
+            .finishers
+            .pair(enc_pre, enc_post, move || enc_scene.finish(), || prof.mark("finish_own"));
         match (pre, post) {
             (Some(pre), Some(post)) => {
                 pre.append_to(&mut extra_cmds);
@@ -23695,9 +23807,13 @@ impl Backend {
             _ => {
                 log::error!("render: a command encoder thread panicked");
                 let spent = Spent { writes, lists: draw_lists };
-                return self.skip(index, stats, upload_cmds, frame_uploads, spent);
+                return self.skip(index, generation, stats, upload_cmds, frame_uploads, spent);
             }
         }
+        // the helpers are collected and the buffers assembled:
+        // `finish_wait` ends here, and `finish` (their parent,
+        // filled as their sum below) right after
+        prof.mark("finish_wait");
         prof.mark("finish");
         // External XR images must return in the attachment layout even when
         // a requested capture temporarily used COPY_SRC. Track this through wgpu.
@@ -23726,6 +23842,13 @@ impl Backend {
         if self.shutter_now.is_some() {
             self.sub_frames.submitted(submission.clone());
         }
+        // the host instant as this submission completes: the profile
+        // timeline anchors the packet's GPU spans to it (submit-relative,
+        // not a calibrated GPU wall clock), taken before the
+        // post-submit bookkeeping below so its cost cannot shift them
+        if crate::main_thread::ready_collecting() {
+            stats.submit_instant = Some(Instant::now());
+        }
         self.gpu_frames.submitted(index, submission);
         // the markers' buffer lives until the GPU is through this frame
         if let Some(markers) = pass_markers {
@@ -23744,6 +23867,12 @@ impl Backend {
             let frames = self.gpu_frames.clone();
             self.queue.on_submitted_work_done(move || frames.finished_through(index));
         }
+        // the one submit (all of the frame's buffers in it) is
+        // handed over: `submit_call` ends here, and the bookkeeping
+        // after it (the staging remaps, the readback mappings, the
+        // after-submit callbacks, some of which submit again) is
+        // `submit_after`, closed at the `submit` mark below
+        prof.mark("submit_call");
         self.motion_cut = false;
         self.motion_kept = self.motion_now;
         // staging chunks whose copies are now submitted are mapped again
@@ -23816,6 +23945,7 @@ impl Backend {
         }
         self.drawn_pick.after_submit();
         self.part_pick.after_submit();
+        prof.mark("submit_after");
         prof.mark("submit");
         let encode_ms = t0.elapsed().as_secs_f32() * 1000.0;
         if fg_presented {
@@ -23944,10 +24074,52 @@ impl Backend {
         if let Some(i) = phase("resources") {
             stats.cpu_phases[i] = writes_ms;
         }
+        stats.writes_ms = writes_ms;
+        stats.writes_started = Some(t_writes);
         for (step, ms, waited) in prof.steps() {
             if let Some(i) = phase(step) {
                 stats.cpu_phases[i] += ms;
                 stats.cpu_waits[i] += waited;
+            } else if let Some(i) = RENDER_FG_MARKS.iter().position(|p| *p == step) {
+                stats.cpu_fg[i] += ms.max(0.0);
+            }
+        }
+        // the replay's own split (the staging sink's timing,
+        // write_staging.rs): buffer and texture writes as the sink
+        // made them, the rest of the writes time (the staging
+        // prepare and pool, the journal's submits, the staged
+        // copies finished) as the remainder, so the parts sum to
+        // `resources`
+        if let (Some(parent), Some(buffer), Some(texture), Some(rest)) = (
+            phase("resources"),
+            phase("resources_buffer"),
+            phase("resources_texture"),
+            phase("resources_rest"),
+        ) {
+            stats.cpu_phases[buffer] = staged.buffer_ms;
+            stats.cpu_phases[texture] = staged.texture_ms;
+            // the remainder against the parent as filled above
+            // (the writes time plus the step's own work), so the
+            // parts sum to `resources` exactly
+            stats.cpu_phases[rest] = (stats.cpu_phases[parent] - staged.buffer_ms - staged.texture_ms).max(0.0);
+        }
+        // the parents whose own step is only the closing mark
+        // carry their parts' sum: `finish`, `egui` and `submit`
+        for (parent_name, children) in [
+            ("finish", ["finish_own", "finish_wait"] as [&str; 2]),
+            ("egui", ["egui_rest", "egui_draw"] as [&str; 2]),
+            ("submit", ["submit_call", "submit_after"] as [&str; 2]),
+        ] {
+            if let Some(parent) = phase(parent_name) {
+                let (mut ms, mut waited) = (0.0f32, 0.0f32);
+                for child in children {
+                    if let Some(i) = phase(child) {
+                        ms += stats.cpu_phases[i];
+                        waited += stats.cpu_waits[i];
+                    }
+                }
+                stats.cpu_phases[parent] = ms;
+                stats.cpu_waits[parent] = waited;
             }
         }
         stats.draw_calls = calls.get();
@@ -23975,6 +24147,27 @@ impl Backend {
                 (bytes + self.taa_bytes + water_copy) as f32 / pixels as f32
             });
         stats.gpu_elements = self.timer.as_ref().and_then(|t| t.last_elements);
+        stats.frame_index = index;
+        stats.generation = generation;
+        stats.render_started = Some(t_acquire);
+        // the index travels with either a pass-marked sample or a
+        // total-only one (`last_spans` is set on both paths)
+        stats.gpu_frame_index = self
+            .timer
+            .as_ref()
+            .and_then(|t| (t.last_elements.is_some() || t.last_spans.is_some()).then_some(t.last_frame));
+        stats.gpu_spans = self.timer.as_ref().and_then(|t| t.last_spans);
+        if let Some(t) = self.timer.as_mut() {
+            let mut n = 0u8;
+            for slot in stats.gpu_samples.iter_mut() {
+                let Some(sample) = t.pending_spans.pop_front() else {
+                    break;
+                };
+                *slot = sample;
+                n += 1;
+            }
+            stats.gpu_samples_len = n;
+        }
         stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
         stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
         stats.gpu_depth = self.timer.as_ref().and_then(|t| t.last_depth);
@@ -23986,7 +24179,21 @@ impl Backend {
         stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0, 0), |far| far.stats());
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
-        stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
+        // The harvested FG duration and this packet's own FG state
+        // travel apart: `last_fg` is the last harvested packet's
+        // measured duration, taken once here so a delayed readback
+        // still counts even when this packet ran no FG (frame
+        // generation switched off since), while `fg_timed` says
+        // whether this packet's own FG work was timestamped, so an
+        // FG-off packet cannot inherit a stale FG-on flag.
+        match self.timer.as_mut() {
+            Some(t) => {
+                stats.gpu_fg = t.last_fg.take();
+                stats.gpu_fg_samples = std::mem::take(&mut t.last_fg_samples);
+            }
+            None => stats.gpu_fg_samples = 0,
+        }
+        stats.fg_timed = fg_timer_slot.is_some();
         stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
         stats.gpu_probe = self.timer.as_ref().and_then(|t| t.last_probe);
