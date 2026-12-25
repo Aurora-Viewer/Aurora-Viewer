@@ -289,24 +289,23 @@ pub fn suggestions(word: &str) -> Option<Vec<String>> {
 /// "America" for "Amercia" (Windows 11, en-US), as here: for a capitalised
 /// word Aurora follows Alchemy's result, not Hunspell's.
 ///
-/// `dict.suggest(word)` repeats the lowercase pass inside: a capitalised
-/// misspelling costs two passes, on the spelling thread.
+/// The two passes run at the same time (`own_and_lowercase`), so a
+/// capitalised misspelling waits no longer than for spellbook's own list.
 fn suggest(dict: &spellbook::Dictionary, word: &str) -> Vec<String> {
-    let mut own = Vec::new();
-    dict.suggest(word, &mut own);
     let mut chars = word.chars();
     let initial_cap = chars.next().is_some_and(char::is_uppercase) && chars.all(|c| !c.is_uppercase());
+    let (own, raw) = if initial_cap {
+        own_and_lowercase(dict, word)
+    } else {
+        (pass(dict, word), Vec::new())
+    };
     let mut lowered = Vec::new();
-    if initial_cap {
-        let mut raw = Vec::new();
-        dict.suggest(&word.to_lowercase(), &mut raw);
-        for s in raw {
-            let cap = capitalise(&s);
-            if s.contains(' ') || dict.check(&cap) {
-                lowered.push(cap);
-            } else if dict.check(&s) {
-                lowered.push(s);
-            }
+    for s in raw {
+        let cap = capitalise(&s);
+        if s.contains(' ') || dict.check(&cap) {
+            lowered.push(cap);
+        } else if dict.check(&s) {
+            lowered.push(s);
         }
     }
     let capital_only = own.first().is_some_and(|s| !s.contains(' ') && !dict.check(&s.to_lowercase()));
@@ -329,6 +328,35 @@ fn suggest(dict: &spellbook::Dictionary, word: &str) -> Vec<String> {
     }
     found.truncate(MAX_SUGGESTIONS);
     found
+}
+
+/// Spellbook's suggestions for `word`, all of them.
+fn pass(dict: &spellbook::Dictionary, word: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    dict.suggest(word, &mut found);
+    found
+}
+
+/// The passes over `word` and over its lowercase form, the second on a
+/// thread of its own: one after the other they take up to twice as long,
+/// which is felt in the languages where one pass is slow (French, Danish).
+/// Without that thread, the second runs here, after the first.
+fn own_and_lowercase(dict: &spellbook::Dictionary, word: &str) -> (Vec<String>, Vec<String>) {
+    let lower = word.to_lowercase();
+    std::thread::scope(|scope| {
+        let beside = std::thread::Builder::new()
+            .name("aurora-spelling-lower".into())
+            .spawn_scoped(scope, || pass(dict, &lower));
+        let own = pass(dict, word);
+        let lowered = match beside {
+            Ok(thread) => thread.join().unwrap_or_default(),
+            Err(err) => {
+                log::warn!("spelling: no thread for the lowercase suggestions: {err}");
+                pass(dict, &lower)
+            }
+        };
+        (own, lowered)
+    })
 }
 
 fn capitalise(word: &str) -> String {
