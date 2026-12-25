@@ -99,6 +99,35 @@ fn needs_registration(fresh: bool, registered_blend: bool, preserve_alpha: bool)
     fresh || registered_blend != preserve_alpha
 }
 
+/// One plugin pixel (premultiplied BGRA) to the texture's RGBA bytes.
+/// With transparency on (`preserve_alpha`), the alpha is kept and the
+/// colour made straight again. With it off, a capable CEF plugin still
+/// paints a transparent canvas (the patch always sets alpha 0), so its
+/// premultiplied pixel is composited over white, as a window page is
+/// (`ui::web_view::over_white`) and as the Default release's white
+/// canvas did. A video plugin's fourth byte is not page alpha: it stays
+/// opaque.
+fn convert_pixel(s: &[u8; 4], capable: bool, preserve_alpha: bool) -> [u8; 4] {
+    if preserve_alpha {
+        return [
+            aurora_media::unpremultiply(s[2], s[3]),
+            aurora_media::unpremultiply(s[1], s[3]),
+            aurora_media::unpremultiply(s[0], s[3]),
+            s[3],
+        ];
+    }
+    if capable {
+        let white = 255 - s[3];
+        return [
+            s[2].saturating_add(white),
+            s[1].saturating_add(white),
+            s[0].saturating_add(white),
+            255,
+        ];
+    }
+    [s[2], s[1], s[0], 255]
+}
+
 impl MediaManager {
     /// Update running plugins immediately, including while the native window
     /// is minimized and media frames may no longer be drawn.
@@ -692,6 +721,7 @@ impl MediaManager {
                 if m.plugin.take().is_some() {
                     log::info!("media: unloaded {}", sanitize(&m.url));
                     m.texture.ready = false;
+                    m.texture.mask.clear();
                     m.status = MediaStatus::None;
                     m.nav_pending = true;
                 }
@@ -924,17 +954,7 @@ impl MediaManager {
             };
             let (tw, th) = p.texture_size();
             let (tw, th) = (tw.max(1) as u32, th.max(1) as u32);
-            let fresh = m.texture.slot == 0 || m.texture.size != (tw, th);
-            // A plugin switch at the same size (web page to video or
-            // back, an older plugin for a capable one) reuses the slot:
-            // its first frame still needs the new alpha classification.
-            let reclassify = needs_registration(fresh, m.texture.blend, p.transparent_capable()) && !fresh;
-            if !fresh && !reclassify && p.dirty().is_none() {
-                continue;
-            }
-            let (mw, mh) = (frame.media_width.min(tw), frame.media_height.min(th));
-            let stride = frame.texture_width as usize;
-            let bottom_up = frame.bottom_up;
+            let capable = p.transparent_capable();
             // A web page's alpha is real when the plugin advertises a
             // transparent canvas (only Aurora's patched CEF plugin does):
             // where the page paints no background its pixels are fully
@@ -957,8 +977,26 @@ impl MediaManager {
             // viewer PR #6015 against `develop` instead, behind the
             // off-by-default `transparent_background` setting; with the
             // setting off the Default release's opaque result stays.
-            let preserve_alpha = self.transparent_background && p.transparent_capable();
-            let rect = match (fresh || reclassify, p.dirty()) {
+            let preserve_alpha = self.transparent_background && capable;
+            let fresh = m.texture.slot == 0 || m.texture.size != (tw, th);
+            // A plugin switch at the same size (web page to video or
+            // back, an older plugin for a capable one) reuses the slot:
+            // its first frame still needs the new alpha classification.
+            // Compare with `preserve_alpha`, what the slot must hold, not
+            // with the plugin capability alone: with the setting off a
+            // capable plugin keeps the opaque classification.
+            let reclassify = needs_registration(fresh, m.texture.blend, preserve_alpha) && !fresh;
+            let (mw, mh) = (frame.media_width.min(tw), frame.media_height.min(th));
+            // A stopped page restarts with its mask cleared, and a resize
+            // can keep the power-of-two slot: the mask starts over at
+            // this frame's size and the frame uploads whole.
+            let resize = m.texture.mask.dims() != (mw, mh);
+            if !fresh && !reclassify && !resize && p.dirty().is_none() {
+                continue;
+            }
+            let stride = frame.texture_width as usize;
+            let bottom_up = frame.bottom_up;
+            let rect = match (fresh || reclassify || resize, p.dirty()) {
                 (false, Some(r)) => (
                     (r.left.max(0) as u32).min(mw),
                     (r.right.max(0) as u32).min(mw),
@@ -969,7 +1007,7 @@ impl MediaManager {
             };
             let (x0, x1, y0, y1) = rect;
             let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
-            if !fresh && !reclassify && (w as usize * h as usize * 4) > budget {
+            if !fresh && !reclassify && !resize && (w as usize * h as usize * 4) > budget {
                 // over budget: next frame
                 continue;
             }
@@ -1024,6 +1062,10 @@ impl MediaManager {
                 }
                 m.texture.blend = preserve_alpha;
                 m.texture.mask.reset(mw, mh);
+            } else if resize {
+                // the slot keeps its classification; only the displayed
+                // frame's mask starts over for the full upload below
+                m.texture.mask.reset(mw, mh);
             }
             if w > 0 && h > 0 {
                 let data = frame.data;
@@ -1041,18 +1083,7 @@ impl MediaManager {
                     };
                     let dst = &mut self.scratch[(k * w * 4) as usize..((k + 1) * w * 4) as usize];
                     for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
-                        if preserve_alpha {
-                            // premultiplied plugin bytes to straight alpha
-                            d[0] = aurora_media::unpremultiply(s[2], s[3]);
-                            d[1] = aurora_media::unpremultiply(s[1], s[3]);
-                            d[2] = aurora_media::unpremultiply(s[0], s[3]);
-                            d[3] = s[3];
-                        } else {
-                            d[0] = s[2];
-                            d[1] = s[1];
-                            d[2] = s[0];
-                            d[3] = 255;
-                        }
+                        *d = convert_pixel(s, capable, preserve_alpha);
                     }
                 }
                 if ok {
@@ -1238,6 +1269,20 @@ impl MediaImpl {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn capable_cef_pixels_composite_over_white_when_transparency_is_off() {
+        // opaque BGRA keeps its colours
+        assert_eq!(convert_pixel(&[10, 20, 30, 255], true, false), [30, 20, 10, 255]);
+        // a transparent canvas pixel becomes white, not black
+        assert_eq!(convert_pixel(&[0, 0, 0, 0], true, false), [255, 255, 255, 255]);
+        // premultiplied half red over white, as a window page (`over_white`)
+        assert_eq!(convert_pixel(&[0, 0, 128, 128], true, false), [255, 127, 127, 255]);
+        // a video plugin's fourth byte is not alpha
+        assert_eq!(convert_pixel(&[10, 20, 30, 0], false, false), [30, 20, 10, 255]);
+        // with transparency on, the page alpha and straight colour are kept
+        assert_eq!(convert_pixel(&[0, 0, 128, 128], true, true), [255, 0, 0, 128]);
+    }
 
     #[test]
     fn a_same_size_plugin_switch_reregisters_the_alpha_classification() {

@@ -304,6 +304,11 @@ impl MediaManager {
         let Some(m) = self.find(key) else {
             return false;
         };
+        if !m.texture.ready || m.plugin.is_none() {
+            // stopped or unloaded: publish drops the texture override, so
+            // the old mask must not catch clicks on the visible fallback
+            return false;
+        }
         let (mw, mh) = m.texture.mask.dims();
         if mw == 0 || mh == 0 {
             return false;
