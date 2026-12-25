@@ -1580,7 +1580,7 @@ impl AuroraState {
         body: Rect,
         bar: Option<egui::Ui>,
     ) {
-        const MARGIN: f32 = 14.0;
+        use planet::MARGIN;
         let list = self.planet_places(&guide.categories, cache);
         let heading = self.planet_lists(cache).then_some(cache.count_line.as_str());
         if let Some(mut bar) = bar {

@@ -54,6 +54,8 @@ const MAX_CROWDS: usize = 512;
 const BUSIEST: usize = 8;
 /// The moon's size, as a share of the globe's radius.
 const MOON_SIZE: f32 = 0.2;
+/// The gap round the glass cards over the widened planet.
+pub const MARGIN: f32 = 14.0;
 
 /// The category of the guide that holds its events.
 const EVENTS: &str = "events";
@@ -308,7 +310,7 @@ fn legend(ui: &egui::Ui, p: &Palette, rect: Rect, light: f32) {
     }
     let used = Rect::from_min_max(
         Pos2::new(rect.left() + 1.0, top - 5.0),
-        Pos2::new((x - 12.0).max(titled + 12.0).min(rect.right() - 1.0), rect.bottom() - 1.0),
+        Pos2::new((x - 5.0).max(titled + 11.0).min(rect.right() - 1.0), rect.bottom() - 1.0),
     );
     painter.set(behind, backing(ui.ctx(), p, used, light));
 }
@@ -922,8 +924,8 @@ impl PlanetUi {
     }
 
     /// The planet: the night sky over `rect` and the globe the GPU draws in
-    /// `globe_area` (where it is dragged and zoomed), or the grid's map up
-    /// close; then its rings, ticks, markers and labels.
+    /// `globe_area`, or the grid's map up close, dragged and zoomed over the
+    /// whole height; then its rings, ticks, markers and labels.
     pub fn globe(&mut self, ui: &mut egui::Ui, p: &Palette, categories: &[Category], list: &[&Place], rect: Rect, globe_area: Rect) {
         let now = Instant::now();
         self.drawn = true;
@@ -952,18 +954,25 @@ impl PlanetUi {
         self.view.fit(&spread, window);
         let lens = Lens::new(self.view, spread, window);
         let from_middle = |at: Pos2| DVec2::new((at.x - c.x) as f64, (at.y - c.y) as f64);
-        let resp = ui.interact(globe_area, egui::Id::unique("destinations_planet_globe"), Sense::click_and_drag());
+        // up to the cards beside the globe, and over the whole height: the
+        // map up close lies there too
+        let within = Rect::from_x_y_ranges(globe_area.x_range().expand(MARGIN), rect.y_range()).intersect(rect);
+        let resp = ui.interact(within, egui::Id::unique("destinations_planet_globe"), Sense::click_and_drag());
         if resp.drag_started() {
             self.zooming = None;
             // on the map a drag holds what is under the pointer; the globe
             // is spun
             let from = ui.input(|i| i.pointer.press_origin()).filter(|_| lens.light > 0.0);
-            self.held = from.and_then(|at| lens.grid_at(from_middle(at)));
+            self.held = from.and_then(|at| lens.hold(from_middle(at)));
         }
         if resp.dragged() {
-            if let (Some(g), Some(at)) = (self.held, resp.interact_pointer_pos()) {
-                self.view.grab(g, from_middle(at), &spread, window);
-            } else {
+            let follows = match (self.held, resp.interact_pointer_pos()) {
+                (Some(g), Some(at)) => self.view.grab(g, from_middle(at), &spread, window),
+                _ => false,
+            };
+            if !follows {
+                // spun, also on from where it could not follow any more
+                self.held = None;
                 let d = resp.drag_delta();
                 self.view.drag(d.x as f64, d.y as f64);
             }
@@ -979,7 +988,7 @@ impl PlanetUi {
         }
         if resp.double_clicked() {
             // the whole planet again; on the map, closer, as the wheel would
-            match hover.filter(|_| lens.flat >= 1.0) {
+            match hover.filter(|_| lens.light > 0.0) {
                 Some(at) => self.zooming = Some((150.0, from_middle(at))),
                 None => self.view.reset(),
             }
@@ -1058,7 +1067,8 @@ impl PlanetUi {
         // the way to a place
         let arriving = view.target.is_none_or(|(lon, tilt)| {
             let (gx, gy) = spread.grid_of(tilt, lon);
-            lens.at(DVec2::new(gx, gy)).0.length() < window.reach
+            let (at, facing) = lens.at(DVec2::new(gx, gy));
+            facing > 0.0 && at.length() < window.reach
         });
         self.ground.paint(&painter, rect, c, &lens, arriving, still);
         let at = |gx: f64, gy: f64| {
@@ -1628,7 +1638,8 @@ mod tests {
         (ctx, theme.skin_palette())
     }
 
-    /// A frame of the planet, its layers over it.
+    /// A frame of the planet, its layers over it. Every mesh in it has
+    /// triangles: egui-wgpu panics on one without.
     fn draw(ctx: &egui::Context, p: &Palette, ui: &mut PlanetUi, categories: &[Category], events: Vec<egui::Event>) -> egui::FullOutput {
         let list: Vec<&Place> = categories.iter().flat_map(|c| &c.places).collect();
         let input = egui::RawInput {
@@ -1641,7 +1652,13 @@ mod tests {
             let pills = Rect::from_min_size(Pos2::new(10.0, 4.0), Vec2::new(880.0, 32.0));
             ui.layers(&mut u.new_child(egui::UiBuilder::new().max_rect(pills)), p, &list);
         });
-        crate::ui::login::test_output(out)
+        let out = crate::ui::login::test_output(out);
+        for primitive in ctx.tessellate(out.shapes.clone(), out.pixels_per_point) {
+            if let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive {
+                assert!(!mesh.indices.is_empty(), "at zoom {}", ui.view.zoom);
+            }
+        }
+        out
     }
 
     /// The pointer goes to `pos`, the button pressed or let go there.
@@ -1789,15 +1806,59 @@ mod tests {
         ui.pick(concert);
         draw(&mut ui, Vec::new());
         assert!(at(&ui, "concert").expect("in view").distance(middle) < 0.1);
-        // two clicks go closer, as a map does
-        for pressed in [true, false, true, false] {
-            draw(&mut ui, button(middle + Vec2::new(0.0, 150.0), pressed));
+        // two clicks go closer, as a map does, also before it is flat
+        for zoom in [view.zoom, 4.0] {
+            ui.view.zoom = zoom;
+            // (apart from the clicks before)
+            for _ in 0..60 {
+                draw(&mut ui, Vec::new());
+            }
+            assert_eq!(ui.light(), 1.0);
+            for pressed in [true, false, true, false] {
+                draw(&mut ui, button(middle + Vec2::new(0.0, 150.0), pressed));
+            }
+            assert!((ui.view.zoom / zoom - 2.0).abs() < 1e-6, "{} from {zoom}", ui.view.zoom);
         }
-        assert!((ui.view.zoom / view.zoom - 2.0).abs() < 1e-6, "{}", ui.view.zoom);
+        // the wheel over the strip under the globe, which the map fills too
+        let zoom = ui.view.zoom;
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+            source: egui::MouseWheelSource::Wheel,
+        };
+        draw(
+            &mut ui,
+            vec![egui::Event::PointerMoved(Pos2::new(middle.x, SCREEN.bottom() - 20.0)), wheel],
+        );
+        for _ in 0..30 {
+            draw(&mut ui, Vec::new());
+        }
+        assert!(ui.view.zoom > zoom * 1.05, "{} from {zoom}", ui.view.zoom);
         // "Show on Earth" shows the planet, whole
         ui.reveal();
         draw(&mut ui, Vec::new());
         assert!((ui.view.zoom - 1.0).abs() < 1e-6 && ui.light() == 0.0, "{}", ui.view.zoom);
+        // the lit globe follows a drag as far as it can, then it is spun on
+        ui.pick(garden);
+        ui.view.zoom = 2.2;
+        draw(&mut ui, Vec::new());
+        assert!(ui.light() > 0.0 && ui.light() < 1.0);
+        draw(&mut ui, button(middle, true));
+        let mut turned = 0.0;
+        for step in 1..=80 {
+            let before = ui.view.lon0;
+            draw(
+                &mut ui,
+                vec![egui::Event::PointerMoved(middle + Vec2::new(step as f32 * 10.0, 0.0))],
+            );
+            let by = (before - ui.view.lon0 + 540.0).rem_euclid(360.0) - 180.0;
+            assert!((-1e-6..8.0).contains(&by), "{by} at step {step}");
+            turned += by;
+        }
+        assert!(ui.held.is_none() && turned > 90.0, "{turned}");
+        draw(&mut ui, button(middle + Vec2::new(800.0, 0.0), false));
         ui.view.zoom = 50.0;
         draw(&mut ui, Vec::new());
         assert_eq!(ui.light(), 1.0);

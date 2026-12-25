@@ -85,8 +85,10 @@ impl Patch {
         }
     }
 
-    /// The squares wholly in front, with the tile's picture on them.
-    fn mesh(&self, tex: egui::TextureId, tint: Color32) -> Mesh {
+    /// The squares wholly in front, with the tile's picture on them; none
+    /// where only a corner is, at the globe's rim (egui-wgpu panics on a mesh
+    /// without triangles).
+    fn mesh(&self, tex: egui::TextureId, tint: Color32) -> Option<Mesh> {
         let mut mesh = Mesh::with_texture(tex);
         let row = self.cuts + 1;
         for (k, &(pos, _)) in self.points.iter().enumerate() {
@@ -106,7 +108,7 @@ impl Patch {
                 }
             }
         }
-        mesh
+        (!mesh.indices.is_empty()).then_some(mesh)
     }
 }
 
@@ -196,8 +198,13 @@ impl Ground {
         }
         self.wanted.extend(under.iter().chain(&top).map(|patch| patch.tile));
         for patch in under.iter().filter(|_| !whole).chain(&top) {
-            if let Some((Some(tex), a)) = shown(&patch.tile) {
-                painter.add(patch.mesh(tex, Color32::WHITE.gamma_multiply(a * light))); // theme-guard: content — the map's tiles as they are
+            let Some((Some(tex), a)) = shown(&patch.tile) else {
+                continue;
+            };
+            // theme-guard: content — the map's tiles as they are
+            let tint = Color32::WHITE.gamma_multiply(a * light);
+            if let Some(mesh) = patch.mesh(tex, tint) {
+                painter.add(mesh);
             }
         }
         if !whole {
@@ -242,20 +249,21 @@ mod tests {
     };
     const MIDDLE: Pos2 = pos2(528.0, 317.0);
 
+    const WINDOW: Window = Window {
+        radius: 256.0,
+        reach: 727.0,
+        map: true,
+    };
+
     /// What it sees at `zoom` of a part of the grid like the main one's.
     fn lens(zoom: f64) -> Lens {
         let spread = Spread::around([(400.0, 400.0), (1820.0, 1720.0)]);
-        let window = Window {
-            radius: 256.0,
-            reach: 727.0,
-            map: true,
-        };
         let view = View {
             lon0: 10.0,
             zoom,
             ..View::default()
         };
-        Lens::new(view, spread, window)
+        Lens::new(view, spread, WINDOW)
     }
 
     #[test]
@@ -287,7 +295,9 @@ mod tests {
     fn a_tile_lies_north_up_on_its_regions() {
         for zoom in [1.0, 3.3, 40.0] {
             let lens = lens(zoom);
-            let mesh = Patch::new(&lens, MIDDLE, (8, 1024, 1024)).mesh(egui::TextureId::default(), OCEAN);
+            let mesh = Patch::new(&lens, MIDDLE, (8, 1024, 1024))
+                .mesh(egui::TextureId::default(), OCEAN)
+                .expect("in front");
             let at = |uv: Pos2| mesh.vertices.iter().find(|v| v.uv == uv).expect("a corner").pos;
             for (corner, uv) in [
                 (DVec2::new(1024.0, 1024.0), pos2(0.0, 1.0)),
@@ -307,9 +317,11 @@ mod tests {
         let all = patches(&lens, MIDDLE, RECT, (DVec2::ZERO, DVec2::splat(GRID as f64)), 8);
         let (mut cut, mut whole) = (0, 0);
         for patch in &all {
-            let mesh = patch.mesh(egui::TextureId::default(), OCEAN);
-            assert!(mesh.indices.iter().all(|&k| patch.points[k as usize].1 > 0.0));
-            if mesh.indices.len() == patch.cuts * patch.cuts * 6 {
+            let indices = patch
+                .mesh(egui::TextureId::default(), OCEAN)
+                .map_or(Vec::new(), |mesh| mesh.indices);
+            assert!(indices.iter().all(|&k| patch.points[k as usize].1 > 0.0));
+            if indices.len() == patch.cuts * patch.cuts * 6 {
                 whole += 1;
             } else {
                 cut += 1;
@@ -317,6 +329,46 @@ mod tests {
         }
         assert!(cut > 0 && whole > 0, "{cut} at the rim, {whole} in front");
         assert!(all.len() < (GRID / 128 * (GRID / 128)) as usize, "the far side is left out");
+    }
+
+    /// The viewer ends on a mesh without triangles (egui-wgpu panics): the
+    /// globe is zoomed and turned as it lights up, with every tile there.
+    #[test]
+    fn every_mesh_drawn_has_triangles() {
+        let ctx = egui::Context::default();
+        let (mut ground, mut tiles) = (Ground::default(), MapTiles::new());
+        let mut meshes = 0;
+        for step in 0..60 {
+            let zoom = 2.45 * 1.018f64.powi(step);
+            let turned = View {
+                lon0: step as f64 * 47.0 % 360.0 - 180.0,
+                tilt: [18.0, -30.0, 60.0][step as usize % 3],
+                ..lens(zoom).view
+            };
+            let near = lens(zoom);
+            let lens = Lens::new(turned, near.spread, WINDOW);
+            assert!(lens.light > 0.0 && lens.flat < 1.0, "zoom {zoom}");
+            // what it wants, then with the tiles
+            for _ in 0..2 {
+                ground.serve(&ctx, &mut tiles, false);
+                let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ground.paint(ui.painter(), RECT, MIDDLE, &lens, true, true);
+                });
+                let out = crate::ui::login::test_output(out);
+                for primitive in ctx.tessellate(out.shapes, 1.0) {
+                    if let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive {
+                        assert!(!mesh.indices.is_empty(), "{turned:?}");
+                        meshes += 1;
+                    }
+                }
+                for &(level, x, y) in &ground.wanted {
+                    let picture = egui::ColorImage::filled([1, 1], OCEAN);
+                    let picture = ctx.load_texture(format!("{level}-{x}-{y}"), picture, Default::default());
+                    tiles.insert_ready(level, x, y, picture);
+                }
+            }
+        }
+        assert!(meshes > 600, "{meshes}");
     }
 
     /// The tiles come for the frames after: the coarsest first, the zoom's
@@ -331,7 +383,7 @@ mod tests {
         let small = Rect::from_center_size(MIDDLE, vec2(300.0, 200.0));
         let near = 512.0 / lens(1.0).scale;
         // the tiles drawn, by level
-        let mut draw = |ground: &mut Ground, tiles: &mut MapTiles, zoom: f64| {
+        let draw = |ground: &mut Ground, tiles: &mut MapTiles, zoom: f64| {
             ground.serve(&ctx, tiles, false);
             let drawn = ground.given.clone();
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -360,9 +412,9 @@ mod tests {
         }
         assert_eq!(draw(&mut ground, &mut tiles, near), (fine, fine, 0, coarse), "alone");
         // one level out, whose tiles are still to come
-        draw(&mut ground, &mut tiles, near * 0.45);
+        draw(&mut ground, &mut tiles, near * 0.24);
         assert_eq!(ground.finest, 2);
-        let (meshes, finer, own, coarse) = draw(&mut ground, &mut tiles, near * 0.45);
+        let (meshes, finer, own, coarse) = draw(&mut ground, &mut tiles, near * 0.24);
         assert!(finer > 0 && own == 0 && meshes == finer + coarse, "{meshes} {finer} {coarse}");
         // back to the globe: nothing is held
         draw(&mut ground, &mut tiles, 1.0);

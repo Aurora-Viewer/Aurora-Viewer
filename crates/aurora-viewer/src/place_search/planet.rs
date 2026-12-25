@@ -103,10 +103,20 @@ impl Spread {
     /// magnified into the world map globe's cap, then laid on the ball by
     /// that globe's own projection.
     pub fn lat_lon(&self, gx: f64, gy: f64) -> (f64, f64) {
-        let (middle, scale) = self.chart();
-        let offset = ((DVec2::new(gx, gy) - middle) * scale).clamp_length_max(FARTHEST * REGIONS_PER_DEGREE);
+        let offset = self.offset(DVec2::new(gx, gy)).clamp_length_max(FARTHEST * REGIONS_PER_DEGREE);
         let p = to_local(GRID_CENTER, GRID_CENTER + offset);
         (p.y.clamp(-1.0, 1.0).asin().to_degrees(), p.x.atan2(p.z).to_degrees())
+    }
+
+    /// Whether `g` lies on the spread part.
+    fn has(&self, g: DVec2) -> bool {
+        (self.x0..=self.x1).contains(&g.x) && (self.y0..=self.y1).contains(&g.y)
+    }
+
+    /// How far `g` is from the middle, in regions of the cap.
+    fn offset(&self, g: DVec2) -> DVec2 {
+        let (middle, scale) = self.chart();
+        (g - middle) * scale
     }
 
     /// The grid position under a latitude and longitude (the inverse of
@@ -130,11 +140,6 @@ impl Spread {
     fn square_angle(&self) -> f64 {
         let (_, scale) = self.chart();
         ((scale.x * scale.y).sqrt() / REGIONS_PER_DEGREE).to_radians()
-    }
-
-    /// `g`, kept on the spread part.
-    fn clamp(&self, g: DVec2) -> DVec2 {
-        g.clamp(DVec2::new(self.x0, self.y0), DVec2::new(self.x1, self.y1))
     }
 }
 
@@ -278,15 +283,15 @@ impl View {
     /// twice as large for 150 points. A notch comes spread over several
     /// frames: it zooms as far however many they are. What is seen at `at`
     /// (pixels from the middle: the pointer) stays there; the middle does
-    /// where `at` is off the globe or at its rim, and on the way to a place.
+    /// where nothing is held there (`Lens::hold`), and on the way to a place.
     pub fn wheel(&mut self, points: f64, at: DVec2, spread: &Spread, window: Window) {
         if points == 0.0 {
             return;
         }
-        let lens = Lens::new(*self, *spread, window);
-        let held = (self.target.is_none() && (lens.flat >= 1.0 || at.length() < lens.radius * 0.85))
-            .then(|| lens.grid_at(at))
-            .flatten();
+        let held = match self.target {
+            None => Lens::new(*self, *spread, window).hold(at),
+            Some(_) => None,
+        };
         self.zoom = (self.zoom * (points / 150.0).exp2()).clamp(ZOOM_OUT, window.zoom_max(spread));
         self.idle = 0.0;
         if let Some(g) = held {
@@ -301,52 +306,62 @@ impl View {
     }
 
     /// Turns, or on the flat map moves, so that the grid position `g` is
-    /// seen at `at` (pixels from the middle).
-    pub fn bring(&mut self, g: DVec2, at: DVec2, spread: &Spread, window: Window) {
+    /// seen at `at` (pixels from the middle). False, and nothing done, where
+    /// no turn of the globe does it (past its rim, or further from its axis
+    /// than the parallel of `g` is wide) or only one off the spread part.
+    pub fn bring(&mut self, g: DVec2, at: DVec2, spread: &Spread, window: Window) -> bool {
         let lens = Lens::new(*self, *spread, window);
         self.idle = 0.0;
+        // the middle stays on the spread part, or no further off it than it
+        // is: zoomed in on, the open sea makes no jump
+        let lo = DVec2::new(spread.x0, spread.y0).min(lens.middle);
+        let hi = DVec2::new(spread.x1, spread.y1).max(lens.middle);
         if lens.flat >= 1.0 {
-            self.look_at(g - DVec2::new(at.x, -at.y) / lens.scale, spread);
-            return;
+            let g = (g - DVec2::new(at.x, -at.y) / lens.scale).clamp(lo, hi);
+            let (lat, lon) = spread.lat_lon(g.x, g.y);
+            (self.lon0, self.tilt) = (lon, lat.clamp(-TILT_MAX, TILT_MAX));
+            return true;
         }
         // on the globe, and while it flattens: Newton's method on the two
-        // angles, with the slopes measured
+        // angles, with the slopes measured (points per degree)
         let seen = |view: &View| Lens::new(*view, *spread, window).at(g).0;
+        let mut view = *self;
+        let mut now = seen(&view);
         for _ in 0..8 {
-            let now = seen(self);
             if now.distance(at) < NEAR {
                 break;
             }
-            let step = 1e-3 / self.zoom;
+            let step = 1e-3 / view.zoom;
             let east = View {
-                lon0: self.lon0 + step,
-                ..*self
+                lon0: view.lon0 + step,
+                ..view
             };
             let north = View {
-                tilt: self.tilt + step,
-                ..*self
+                tilt: view.tilt + step,
+                ..view
             };
             let slopes = DMat2::from_cols((seen(&east) - now) / step, (seen(&north) - now) / step);
-            if slopes.determinant().abs() < 1e-6 {
-                break;
+            if slopes.determinant().abs() < SLIPS * lens.radius.to_radians().powi(2) {
+                return false;
             }
             let turn = (slopes.inverse() * (at - now)).clamp_length_max(20.0);
-            self.lon0 = wrap180(self.lon0 + turn.x);
-            self.tilt = (self.tilt + turn.y).clamp(-TILT_MAX, TILT_MAX);
+            view.lon0 = wrap180(view.lon0 + turn.x);
+            view.tilt = (view.tilt + turn.y).clamp(-TILT_MAX, TILT_MAX);
+            now = seen(&view);
         }
+        let middle = DVec2::from(spread.grid_of(view.tilt, view.lon0));
+        let there = now.distance(at) < FOUND && middle.cmpge(lo).all() && middle.cmple(hi).all();
+        if there {
+            *self = view;
+        }
+        there
     }
 
-    /// Puts the grid position `g` in the middle at once.
-    fn look_at(&mut self, g: DVec2, spread: &Spread) {
-        let g = spread.clamp(g);
-        let (lat, lon) = spread.lat_lon(g.x, g.y);
-        (self.lon0, self.tilt) = (lon, lat.clamp(-TILT_MAX, TILT_MAX));
-    }
-
-    /// The user drags the map: the grid position `g` follows the pointer.
-    pub fn grab(&mut self, g: DVec2, at: DVec2, spread: &Spread, window: Window) {
+    /// The user drags the map: the grid position `g` follows the pointer, as
+    /// far as it can (`bring`).
+    pub fn grab(&mut self, g: DVec2, at: DVec2, spread: &Spread, window: Window) -> bool {
         self.touched();
-        self.bring(g, at, spread, window);
+        self.bring(g, at, spread, window)
     }
 
     /// The spread part of the grid was made again while its map is shown:
@@ -437,9 +452,16 @@ const SCALE_MAX: f64 = 512.0;
 /// globe flattens (`FLAT`).
 const LIGHT: (f64, f64) = (0.85, 1.5);
 const FLAT: (f64, f64) = (1.25, 2.5);
+/// A spot is held under the pointer up to this share of the globe's radius.
+const HOLD: f64 = 0.85;
+/// It is let go where the turns to follow the pointer get too large, towards
+/// the rim and by the poles: where it moves with a degree, across times up,
+/// by less than this share of what the middle does.
+const SLIPS: f64 = 0.2;
 /// How near (points) a position is found: what is left grows with the zoom,
-/// a wheel step after the other.
+/// a wheel step after the other. Further off than `FOUND`, there is none.
 const NEAR: f64 = 1e-6;
+const FOUND: f64 = 0.5;
 
 impl Window {
     fn zoom_max(&self, spread: &Spread) -> f64 {
@@ -540,7 +562,24 @@ impl Lens {
             }
             g += slopes.inverse() * (at - now);
         }
-        Some(g)
+        // found, and in front: towards the globe's far point the two views
+        // are too far apart for one between them
+        let (seen, facing) = self.at(g);
+        (seen.distance(at) < FOUND && facing > 0.0).then_some(g)
+    }
+
+    /// The grid position to hold at `at` while the view is zoomed or dragged
+    /// (`View::bring`): on the flat map any, as far as `Spread::lat_lon`
+    /// goes; on the globe one of the spread part, not near the rim. The open
+    /// sea around it is no place to zoom in on.
+    pub fn hold(&self, at: DVec2) -> Option<DVec2> {
+        self.grid_at(at).filter(|&g| {
+            if self.flat >= 1.0 {
+                self.spread.offset(g).length() <= FARTHEST * REGIONS_PER_DEGREE
+            } else {
+                at.length() < self.radius * HOLD && self.spread.has(g)
+            }
+        })
     }
 }
 
@@ -981,7 +1020,7 @@ mod tests {
         // a notch of the wheel, in one frame or in twenty
         let spread = Spread::default();
         let closed = Window { map: false, ..WINDOW };
-        let mut wheel = |v: &mut View, points: f64| v.wheel(points, DVec2::ZERO, &spread, closed);
+        let wheel = |v: &mut View, points: f64| v.wheel(points, DVec2::ZERO, &spread, closed);
         wheel(&mut v, 50.0);
         let notch = v.zoom;
         assert!((1.2..1.3).contains(&notch), "{notch}");
@@ -1114,6 +1153,58 @@ mod tests {
         v.grab(DVec2::new(5000.0, 1000.0), DVec2::ZERO, &spread, WINDOW);
         let middle = Lens::new(v, spread, WINDOW).middle;
         assert!((middle.x - spread.x1).abs() < 1e-6, "{middle}");
+    }
+
+    /// A drag of the lit globe that goes past its rim, or as far as it
+    /// tilts, turns it no faster than the pointer moves, and does not flip
+    /// it over.
+    #[test]
+    fn a_drag_past_the_rim_does_not_flip_the_globe() {
+        let spread = wide();
+        for zoom in [2.4, 2.8, 3.3] {
+            for (from, way) in [
+                (DVec2::ZERO, DVec2::X),
+                (DVec2::new(-200.0, 150.0), DVec2::new(0.8, -0.6)),
+                (DVec2::new(250.0, 100.0), DVec2::Y),
+                (DVec2::new(250.0, 100.0), DVec2::NEG_Y),
+            ] {
+                let mut v = View { zoom, ..View::default() };
+                let held = Lens::new(v, spread, WINDOW).hold(from).expect("on the globe");
+                let mut far = true;
+                for step in 0..500 {
+                    let before = v;
+                    let there = v.grab(held, from + way * (step as f64 * 4.0), &spread, WINDOW);
+                    assert!(there || step > 50, "{step}");
+                    far &= there;
+                    let turned = wrap180(v.lon0 - before.lon0).abs().max((v.tilt - before.tilt).abs());
+                    assert!(turned < 4.0, "{turned} degrees at step {step}, zoom {zoom}, {from} to {way}");
+                }
+                assert!(!far);
+            }
+        }
+    }
+
+    /// On the open sea off the spread part, and on the globe's far side, the
+    /// wheel makes no jump either: from one step to the next, what is in the
+    /// middle stays near it.
+    #[test]
+    fn the_wheel_makes_no_jump_on_the_open_sea() {
+        let spread = wide();
+        for (lon0, tilt) in [(0.0, 18.0), (100.0, 40.0), (170.0, 18.0), (180.0, -30.0)] {
+            for at in [DVec2::new(0.0, -200.0), DVec2::new(150.0, 100.0), DVec2::ZERO] {
+                let mut v = View {
+                    lon0,
+                    tilt,
+                    ..View::default()
+                };
+                while v.zoom < WINDOW.zoom_max(&spread) {
+                    let before = v;
+                    v.wheel(5.0, at, &spread, WINDOW);
+                    let turned = wrap180(v.lon0 - before.lon0).abs().max((v.tilt - before.tilt).abs());
+                    assert!(turned < 3.0, "{turned} degrees at zoom {}, {at}, from {lon0}, {tilt}", v.zoom);
+                }
+            }
+        }
     }
 
     /// A place picked on the map comes to its middle, exactly at any zoom,

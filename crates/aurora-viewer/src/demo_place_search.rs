@@ -302,10 +302,10 @@ mod tests {
         let (coarse, fine) = (map_tile(8, 896, 1024), map_tile(7, 896, 1088));
         let is_land = |c: egui::Color32| c.g() > c.b();
         let (rows_land, same) = (0..128).fold((0, 0), |(l, s), x| {
-            let (a, b) = (is_land(coarse[(x, 114)]), is_land(fine[(x * 2, 228)]));
+            let (a, b) = (is_land(coarse[(x, 104)]), is_land(fine[(x * 2, 208)]));
             (l + usize::from(a), s + usize::from(a == b))
         });
-        assert!((10..118).contains(&rows_land), "land and sea: {rows_land}");
+        assert!((30..98).contains(&rows_land), "land and sea: {rows_land}");
         assert!(same > 118, "the tiles of two levels show the same land: {same}");
     }
 
