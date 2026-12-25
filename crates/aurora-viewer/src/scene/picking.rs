@@ -1721,7 +1721,9 @@ impl Scene {
             if only_hidden && !hidden && !Self::face_undrawn(g, face) {
                 continue;
             }
-            if !include_hidden && super::plants::plant_face(o).is_none() && hidden {
+            // (`solid_face` tells what is drawn: an opaque glTF material
+            // ignores that alpha)
+            if !include_hidden && mode != FacePick::Solid && super::plants::plant_face(o).is_none() && hidden {
                 continue;
             }
             let Some(f) = f else { continue };
@@ -2256,9 +2258,11 @@ impl Scene {
     /// nobody, the wall they are part of does. Neither do terrain, avatars
     /// and what they wear.
     pub fn in_sight(&self, world: &World, eye: Vec3, points: &[Vec3], now: Instant) -> bool {
-        points
-            .iter()
-            .any(|&p| !self.segment_meets(world, eye, p, FacePick::Solid, now, |_, g| g.owner_avatar.is_none()))
+        points.iter().any(|&p| {
+            !self.segment_meets(world, eye, p, FacePick::Solid, now, |_, g| {
+                g.owner_avatar.is_none() && !(g.hidden || g.unseen || g.rlva_hidden)
+            })
+        })
     }
 
     fn segment_meets(
@@ -2287,13 +2291,14 @@ impl Scene {
     }
 
     /// Whether what is behind that face stays hidden all over it: neither
-    /// blended, nor cut out, nor left out.
+    /// blended, nor cut out, nor left out, whatever the alpha of its color
+    /// says of an opaque glTF material.
     fn solid_face(&self, g: &ObjGpu, face: usize) -> bool {
         let mut drawn = g.faces.iter().filter(|f| usize::from(f.te_index) == face).peekable();
         drawn.peek().is_some()
             && drawn.all(|f| {
                 let alpha = self.textures.alpha_by_slot.get(f.base_slot as usize).copied();
-                matches!(classify(f, alpha.unwrap_or(AlphaKind::Opaque)), Pass::Opaque | Pass::OpaqueTwoSided)
+                !f.water_exclusion() && matches!(classify(f, alpha.unwrap_or(AlphaKind::Opaque)), Pass::Opaque | Pass::OpaqueTwoSided)
             })
     }
 
@@ -2676,7 +2681,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_body_is_in_sight_past_what_is_worn_and_seen_through_not_past_a_wall() {
-        let (world, mut scene, front, back) = scene_with_two_objects();
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
         for (idx, x) in [(front, 3.0), (back, 7.0)] {
             scene.gpu[idx].center = Vec3::new(x, 0.0, 50.0);
             scene.gpu[idx].radius = 1.0;
@@ -2705,8 +2710,25 @@ pub(crate) mod tests {
             };
             assert!(scene.in_sight(&world, eye, &[behind], now), "{pbr_alpha:?} {te_alpha}");
         }
-        // a wall with a window elsewhere is a wall
+        // an opaque glTF material is drawn whatever the color's alpha
+        Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap()).faces[0].color[3] = 0.0;
+        scene.gpu[front].faces[0] = FaceDraw {
+            pbr_alpha: Some(0),
+            te_alpha: 0.0,
+            ..wall
+        };
+        assert!(!scene.in_sight(&world, eye, &[behind], now));
+        Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap()).faces[0].color[3] = 1.0;
         scene.gpu[front].faces[0] = wall;
+        // an object that is not drawn
+        let hides: [fn(&mut ObjGpu, bool); 3] = [|g, on| g.hidden = on, |g, on| g.unseen = on, |g, on| g.rlva_hidden = on];
+        for hide in hides {
+            hide(&mut scene.gpu[front], true);
+            assert!(scene.in_sight(&world, eye, &[behind], now));
+            hide(&mut scene.gpu[front], false);
+        }
+        assert!(!scene.in_sight(&world, eye, &[behind], now));
+        // a wall with a window elsewhere is a wall
         scene.gpu[front].faces.push(FaceDraw {
             te_index: 1,
             te_alpha: 0.5,
