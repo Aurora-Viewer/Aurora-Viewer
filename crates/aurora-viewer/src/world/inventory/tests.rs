@@ -2636,3 +2636,34 @@ fn folders_set_back_to_unread_change_the_generation() {
     inv.mark_unread([folder, Uuid::from_u128(601)]);
     assert_eq!(inv.generation, after, "nothing changed: no new generation");
 }
+
+/// What the simulator takes out leaves the model with its contents; the
+/// roots and entries never known change nothing.
+#[test]
+fn the_simulators_removals_take_folders_and_items_but_never_a_root() {
+    let id = Uuid::from_u128;
+    let mut inv = Inventory {
+        root: id(1),
+        lib_root: id(2),
+        ..Default::default()
+    };
+    let folder = |n, parent| aurora_net::inventory::InvFolder {
+        id: id(n),
+        parent: id(parent),
+        ..Default::default()
+    };
+    let item = |n, parent| aurora_net::inventory::InvItem {
+        id: id(n),
+        parent: id(parent),
+        ..Default::default()
+    };
+    inv.server_updated(vec![folder(1, 0), folder(10, 1), folder(11, 10)], Vec::new());
+    inv.add_items(vec![item(20, 1), item(21, 11), item(22, 1)]);
+    let before = inv.generation;
+    inv.server_removed(&[id(1), id(2), Uuid::nil(), id(99)], &[Uuid::nil(), id(98)]);
+    assert_eq!(inv.generation, before);
+    assert_eq!(inv.items.len(), 3);
+    inv.server_removed(&[id(10)], &[id(20)]);
+    assert!(!inv.folders.contains_key(&id(10)) && !inv.folders.contains_key(&id(11)));
+    assert_eq!(inv.items.keys().copied().collect::<Vec<_>>(), [id(22)]);
+}

@@ -2176,8 +2176,15 @@ pub struct TreeState {
     hollow_closed: [HashSet<Uuid>; 5],
     pub rows: Vec<TreeRow>,
     pub order: Vec<Uuid>,
+    /// A folder was closed since the list was last drawn (`take_hidden`).
+    hid: bool,
 }
 impl TreeState {
+    /// Whether folders were closed over their rows since the last call.
+    pub fn take_hidden(&mut self) -> bool {
+        std::mem::take(&mut self.hid)
+    }
+
     pub fn collapse_folders(&mut self, folders: impl IntoIterator<Item = Uuid>, tab: usize) {
         self.closed[tab.min(4)].extend(folders);
         self.key = None;
@@ -2285,6 +2292,7 @@ impl TreeState {
         let closed = &mut self.closed[tab.min(4)];
         if !closed.remove(&id) {
             closed.insert(id);
+            self.hid = true;
         }
         self.key = None;
     }
@@ -2313,6 +2321,7 @@ impl TreeState {
         closed.clear();
         if !open {
             closed.extend(view.result_children.keys().filter(|id| **id != root).copied());
+            self.hid = true;
         }
         self.key = None;
     }

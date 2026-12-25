@@ -55,6 +55,7 @@ impl Session<'_> {
                         id: movement.id,
                         parent: movement.parent,
                         folder: movement.folder,
+                        name: None,
                     },
                 );
                 Ok(())

@@ -383,6 +383,10 @@ pub fn after_search(inv: &Inventory, st: &mut InventoryUi, searching: bool) {
         st.drop_stale_pending();
         if let Some(id) = st.selected.filter(|id| st.selection.contains(id)) {
             st.reveal_item(inv, id);
+            // the others selected stay in sight too (LLOpenFoldersWithSelection)
+            for other in st.selection.clone() {
+                st.open_path(inv, other);
+            }
         }
     }
 }

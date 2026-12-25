@@ -1051,6 +1051,23 @@ impl Inventory {
         self.generation += 1;
     }
 
+    /// LLInventoryModel::removeInventoryItem and removeInventoryFolder: what
+    /// the simulator took out, a no-copy object dropped from an OpenSim
+    /// avatar for one. Only entries the model holds, and never one of the two
+    /// roots, whose loss would leave no inventory until the next login.
+    pub fn server_removed(&mut self, folders: &[Uuid], items: &[Uuid]) {
+        let gone: Vec<Uuid> = folders
+            .iter()
+            .filter(|id| **id != self.root && **id != self.lib_root && self.folders.contains_key(id))
+            .chain(items.iter().filter(|id| self.items.contains_key(id)))
+            .copied()
+            .collect();
+        if !gone.is_empty() {
+            log::info!("inventory: {} entries removed by the simulator", gone.len());
+            self.remove(&gone);
+        }
+    }
+
     /// Write fetched folders and their items (LLInventoryModel::saveToFile).
     pub fn save_cache(&self, path: &std::path::Path) {
         let Some(bytes) = self.cache_bytes() else {

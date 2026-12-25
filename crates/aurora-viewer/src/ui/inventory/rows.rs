@@ -228,8 +228,9 @@ pub struct PlainTree {
     pub groups: Vec<(String, usize)>,
     /// The groups closed, by name.
     closed_groups: HashSet<String>,
-    /// The filter or a closed group hid entries since the list was last
-    /// drawn: the selection drops what is no longer shown (`take_hidden`).
+    /// The filter, a closed group or a closed folder hid entries since the
+    /// list was last drawn: the selection drops what is no longer shown
+    /// (`take_hidden`).
     hid: bool,
 }
 
@@ -299,6 +300,7 @@ impl PlainTree {
     pub fn set_open(&mut self, id: Uuid, open: bool) {
         let changed = if open { self.open.insert(id) } else { self.open.remove(&id) };
         if changed {
+            self.hid |= !open;
             self.revision = self.revision.wrapping_add(1);
         }
     }
@@ -682,15 +684,6 @@ pub(super) fn scroll(
     let timed = std::time::Instant::now();
     st.plain.prepare(&st.view, inv, root, show_root, prefs.show_library);
     crate::frame_profile::step("inv_tree", timed);
-    // what the filter or a closed group hides leaves the selection: a
-    // Delete after Ctrl+A acts only on what is shown
-    if st.plain.take_hidden() {
-        let shown: HashSet<Uuid> = st.plain.order.iter().copied().collect();
-        st.selection.retain(|id| shown.contains(id));
-        if st.selected.is_some_and(|id| !shown.contains(&id)) {
-            st.selected = None;
-        }
-    }
     let navigated = keyboard::navigate(ui, inv, st, false);
     // the keys chose a row, or changed the selection without choosing one
     // (Esc, Invert selection): a copied folder still waiting gives up its

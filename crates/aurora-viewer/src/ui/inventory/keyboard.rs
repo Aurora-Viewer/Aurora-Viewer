@@ -27,6 +27,7 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     // in place, so Left and Right stay unused.
     let explorer = st.lists_flat();
     st.shown_order = order_kind(st, filtered);
+    keep_shown(st, drag_navigation::carrying(ui.ctx()));
     // A click starts a new prefix, as LLFolderView::handleMouseDown does for a
     // press on the folder view. Aurora also clears it when the click gives the
     // keyboard to another field (harmless: the prefix only counts while the
@@ -203,6 +204,77 @@ pub(super) enum ShownOrder {
     Plain,
     Flat,
     Results,
+}
+
+/// What the list shown depends on, beside the inventory and its open folders.
+#[derive(Clone, PartialEq)]
+pub(super) struct ListView {
+    order: ShownOrder,
+    tab: usize,
+    search: String,
+    filters: view::Filters,
+    links: Option<Uuid>,
+    browse: Uuid,
+    scope: Uuid,
+}
+
+impl ListView {
+    fn is_of(&self, st: &InventoryUi) -> bool {
+        self.order == st.shown_order
+            && self.tab == st.tab
+            && self.search == st.search
+            && self.filters == st.filters
+            && self.links == st.links_filter
+            && self.browse == st.browse
+            && self.scope == st.scope
+    }
+}
+
+/// LLFolderView::sanitizeSelection, called by `update` after a change of the
+/// filter: what another search, filter, tab or folder no longer lists, or a
+/// folder closed over it, leaves the selection. A Delete, a cut or a drag
+/// acts only on rows the user sees selected. Unlike the reference, no parent
+/// folder is selected in place of the last row gone: a Delete meant for that
+/// row would take its folder. A drag keeps what it carries, whatever folder
+/// it closes on its way, until it ends (`dragging`).
+fn keep_shown(st: &mut InventoryUi, dragging: bool) {
+    if dragging {
+        return;
+    }
+    let hid = match st.shown_order {
+        ShownOrder::Results => st.result_tree.take_hidden(),
+        ShownOrder::Plain | ShownOrder::Flat => st.plain.take_hidden(),
+    };
+    let same = st.list_view.as_ref().is_some_and(|view| view.is_of(st));
+    // (a list drawn for the first time keeps the selection it is given)
+    let first = st.list_view.is_none();
+    if !same {
+        st.list_view = Some(ListView {
+            order: st.shown_order,
+            tab: st.tab,
+            search: st.search.clone(),
+            filters: st.filters.clone(),
+            links: st.links_filter,
+            browse: st.browse,
+            scope: st.scope,
+        });
+    }
+    if !hid && (same || first) {
+        return;
+    }
+    // a copied folder left by this change gives its selection back first
+    st.drop_stale_pending();
+    if st.selection.is_empty() && st.selected.is_none() {
+        return;
+    }
+    // (the row being revealed is chosen by the change itself, and may only
+    // be listed once its folder is read)
+    let reveal = st.reveal;
+    let shown: HashSet<Uuid> = shown_order(st).iter().copied().chain(reveal).collect();
+    st.selection.retain(|id| shown.contains(id));
+    if st.selected.is_some_and(|id| !shown.contains(&id)) {
+        st.selected = None;
+    }
 }
 
 /// Which list holds the rows shown. Only Aurora's explorer keeps its rows in
@@ -407,6 +479,58 @@ fn step(inv: &Inventory, st: &mut InventoryUi, filtered: bool, down: bool, shift
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows selected in one search do not stay selected, unseen, in the next.
+    #[test]
+    fn another_search_drops_the_rows_it_hides_from_the_selection() {
+        let id = Uuid::from_u128;
+        let mut st = InventoryUi {
+            search: "dress".into(),
+            shown_order: ShownOrder::Results,
+            ..Default::default()
+        };
+        st.result_tree.order = vec![id(1), id(2), id(3)];
+        keep_shown(&mut st, false);
+        select_keys::select_all(&mut st);
+        assert_eq!(st.selection.len(), 3);
+        // the same list, an entry gone from it for now: untouched
+        st.result_tree.order = vec![id(1), id(3)];
+        keep_shown(&mut st, false);
+        assert_eq!(st.selection.len(), 3);
+        st.search = "test".into();
+        st.result_tree.order = vec![id(3), id(4)];
+        keep_shown(&mut st, false);
+        assert_eq!(st.selection, HashSet::from([id(3)]));
+        assert_eq!(st.selected, None, "the first dress is hidden");
+        // the row a change reveals stays, before its folder is read
+        (st.selected, st.reveal) = (Some(id(7)), Some(id(7)));
+        st.selection = HashSet::from([id(7), id(3)]);
+        st.search.clear();
+        st.shown_order = ShownOrder::Plain;
+        keep_shown(&mut st, false);
+        assert_eq!(st.selection, HashSet::from([id(7)]));
+        assert_eq!(st.selected, Some(id(7)));
+    }
+
+    /// A folder closed over selected rows takes them out of the selection.
+    #[test]
+    fn a_closed_folder_drops_its_rows_from_the_selection() {
+        let id = Uuid::from_u128;
+        let mut st = InventoryUi {
+            shown_order: ShownOrder::Plain,
+            ..Default::default()
+        };
+        st.plain.set_open(id(1), true);
+        st.plain.order = vec![id(1), id(2), id(3)];
+        keep_shown(&mut st, false);
+        select_keys::select_all(&mut st);
+        st.plain.set_open(id(1), false);
+        st.plain.order = vec![id(1), id(3)];
+        keep_shown(&mut st, true);
+        assert_eq!(st.selection.len(), 3, "a drag under way keeps its cargo");
+        keep_shown(&mut st, false);
+        assert_eq!(st.selection, HashSet::from([id(1), id(3)]));
+    }
 
     #[test]
     fn shift_skips_descendants_and_stops_at_sibling_boundaries() {

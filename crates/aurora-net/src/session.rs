@@ -6739,6 +6739,10 @@ impl Session<'_> {
                     emit(self.sh, NetEvent::InventoryCreated(item));
                 }
             }
+        } else if let Some(events) = inventory_updates::removals_and_moves(pkt, self.agent_id())? {
+            for event in events {
+                emit(self.sh, event);
+            }
         } else if id == BulkUpdateInventory::ID {
             let m: BulkUpdateInventory = pkt.decode()?;
             if m.agent_data.agent_id == self.agent_id() {

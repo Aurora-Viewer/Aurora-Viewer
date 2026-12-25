@@ -1046,6 +1046,9 @@ pub struct InventoryUi {
     view: view::ViewCache,
     plain: rows::PlainTree,
     result_tree: view::TreeState,
+    /// The list as last drawn, whose hidden rows left the selection
+    /// (`keyboard::keep_shown`).
+    list_view: Option<keyboard::ListView>,
     result_width: f32,
     creator_generation: Option<u64>,
     creators: HashSet<Uuid>,
@@ -2159,6 +2162,11 @@ impl InventoryUi {
     fn reveal_item(&mut self, inv: &Inventory, id: Uuid) {
         self.reveal = Some(id);
         self.reveal_path.clear();
+        self.open_path(inv, id);
+    }
+
+    /// The folders above `id` open with the next list drawn.
+    fn open_path(&mut self, inv: &Inventory, id: Uuid) {
         let mut parent = rules::parent(inv, id);
         while let Some(id) = parent {
             if !self.reveal_path.insert(id) {
