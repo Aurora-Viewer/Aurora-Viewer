@@ -129,7 +129,7 @@ pub(crate) mod task_selection;
 pub mod thumbnail;
 pub(crate) mod tree;
 pub(crate) mod view;
-pub use aurora::{DEMO_FOLDER_WINDOW as AURORA_DEMO_FOLDER_WINDOW, demo_place as aurora_demo};
+pub use aurora::{DEMO_FOLDER_WINDOW as AURORA_DEMO_FOLDER_WINDOW, demo_place as aurora_demo, narrow as aurora_demo_narrow};
 
 /// A demo scenario written for the Legacy Viewer's window (its tabs, its
 /// footer): every `AURORA_DEMO_INVENTORY` mode but Aurora's own.
@@ -705,15 +705,16 @@ impl Editing {
     }
 }
 
-/// "Copy to inventory"'s folder once selected (`select_copied`). Its items
-/// keep arriving, and each one can move it in a date order, a folder
-/// sorting by its newest item (`ViewCache::prepare`): the list follows it so
+/// "Copy to inventory"'s folder once selected (`select_copied`), or what a
+/// kept offer gave (`show_received`). Its items keep arriving, and each one
+/// can move it in a date order, a folder sorting by its newest item (`ViewCache::prepare`): the list follows it so
 /// that it stays where it was on screen (`pin_copied_folder`), as
 /// LLFolderView::update (Firestorm, indra/llui/llfolderview.cpp) pins the selected
 /// item's place "when new items arrive". A change of the selection or of the
 /// view ends it, as it ends the waiting selection, and so does the wheel, a
 /// press or a drag on the list (mouse capture stops LLFolderView's scroll);
-/// a folder already out of sight is not brought back.
+/// a folder already out of sight is not brought back. The explorer's tile
+/// views do not follow it.
 struct CopiedPin {
     since: PendingSelect,
     /// The selection the folder replaced (`selected`, `selection`,
@@ -1082,6 +1083,10 @@ pub struct InventoryUi {
     pub selected: Option<Uuid>,
     rename: Option<InlineRename>,
     reveal: Option<Uuid>,
+    /// The selection when the window became the tree, which revealed it, if
+    /// the explorer was in another folder than its own
+    /// (`reveal_in_new_layout`).
+    explorer_left: Option<Uuid>,
     /// A selection waiting for its row to be drawn (`show_copied_folder`).
     pending_select: Option<PendingSelect>,
     /// The copied folder kept in place while its items arrive (`CopiedPin`).
@@ -1622,6 +1627,59 @@ impl InventoryUi {
         self.show_original_in(inv, id, 0);
     }
 
+    /// A kept offer's item or folder shown on its arrival (ShowInInventory),
+    /// as `show_original`. A folder a script gives is listed before its
+    /// items, still undated: last by date, then it moves up as they land.
+    /// The list follows it (`CopiedPin`), as LLFolderView::update (Firestorm,
+    /// indra/llui/llfolderview.cpp) pins the selected item's place "when new
+    /// items arrive".
+    pub fn show_received(&mut self, inv: &Inventory, prefs: &InventoryPreferences, id: Uuid) {
+        self.show_original(inv, id);
+        self.sees_shared_view(prefs);
+        self.copied_pin = Some(CopiedPin {
+            since: PendingSelect::of(self, id),
+            before: None,
+        });
+        self.copied_row = None;
+        self.copied_free = false;
+    }
+
+    /// The window just went from the explorer to the tree (`compact`) or
+    /// back: each has its own list, and only the one drawn had shown the
+    /// selection. The other one reveals it now. A search or a filter lists
+    /// its results in both. An explorer the user had taken to another folder
+    /// than the selection's comes back to it, unless something else was
+    /// chosen in the tree meanwhile; one inside the selected folder stays.
+    fn reveal_in_new_layout(&mut self, inv: &Inventory, compact: bool) {
+        let left = self.explorer_left.take();
+        if self.result_view() {
+            return;
+        }
+        if !compact && left.is_some() && left == self.selected && aurora::shown_in(inv, left.unwrap_or_default()) != Some(self.browse) {
+            if self.reveal == left {
+                // the tree's own, not drawn yet
+                self.reveal = None;
+                self.reveal_path.clear();
+            }
+            return;
+        }
+        let id = match self.reveal {
+            // still to come, its path not opened yet
+            Some(_) if !self.reveal_path.is_empty() => return,
+            Some(id) => id,
+            None => match self.selected.filter(|id| self.selection.contains(id)) {
+                Some(id) => id,
+                None => return,
+            },
+        };
+        let base = aurora::base(inv, self);
+        let listed = (inv.items.contains_key(&id) || inv.folders.contains_key(&id)) && (base == inv.root || rules::under(inv, id, base));
+        if listed && (compact || !rules::under(inv, self.browse, id)) {
+            self.reveal_item(inv, id);
+            self.explorer_left = (compact && aurora::shown_in(inv, id) != Some(self.browse)).then_some(id);
+        }
+    }
+
     /// A file just uploaded, selected where the upload callback of
     /// LLViewerAssetUpload (indra/newview/llviewerassetupload.cpp) selects
     /// it through openInventoryPanelAndSetSelection: on Recent Items, with
@@ -1800,11 +1858,7 @@ impl InventoryUi {
         // a command under way when the folder started waiting has ended:
         // the next one started is the user's choice again
         let editing = Editing::of(self);
-        for since in self
-            .pending_select
-            .iter_mut()
-            .chain(self.copied_pin.iter_mut().map(|pin| &mut pin.since))
-        {
+        for since in self.followed() {
             since.editing.keep_under_way(&editing);
         }
         if let Some(pin) = self.copied_pin.take() {
@@ -1930,8 +1984,8 @@ impl InventoryUi {
     /// Not the user's change of the view: the folder keeps waiting.
     fn browse_moved_itself(&mut self) {
         let browse = self.browse;
-        if let Some(pending) = &mut self.pending_select {
-            pending.browse = browse;
+        for since in self.followed() {
+            since.browse = browse;
         }
     }
 
@@ -1939,9 +1993,23 @@ impl InventoryUi {
     /// copied folder's parent for its reveal: not the user's change of the
     /// view, the folder keeps waiting.
     fn folder_filter_emptied(&mut self) {
-        if let Some(pending) = &mut self.pending_select {
-            pending.folder_filter.clear();
+        for since in self.followed() {
+            since.folder_filter.clear();
         }
+    }
+
+    /// The snapshots of the view the waiting folder and the pinned one hold.
+    fn followed(&mut self) -> impl Iterator<Item = &mut PendingSelect> {
+        self.pending_select
+            .iter_mut()
+            .chain(self.copied_pin.iter_mut().map(|pin| &mut pin.since))
+    }
+
+    /// `id` is the folder whose place the list keeps while its items land
+    /// (`pin_copied_folder`), waiting to be selected or pinned.
+    fn follows(&self, id: Uuid) -> bool {
+        self.pending_select.as_ref().is_some_and(|pending| pending.id == id)
+            || self.copied_pin.as_ref().is_some_and(|pin| pin.since.id == id)
     }
 
     /// `id` selected and revealed on the tab and filters in use, where
@@ -2157,6 +2225,7 @@ impl InventoryUi {
     /// (indra/newview/llpanelmaininventory.cpp): reopen the selected path
     /// without replacing the selection or the window's current tab/filters.
     fn reveal_item(&mut self, inv: &Inventory, id: Uuid) {
+        self.explorer_left = None;
         self.reveal = Some(id);
         self.reveal_path.clear();
         let mut parent = rules::parent(inv, id);
@@ -3057,16 +3126,16 @@ fn moves_into(change: &Mutation, folder: Uuid) -> bool {
 }
 
 /// The revealed row, once drawn: centred, and the reveal done. The list's
-/// offset already brought it in sight; "Copy to inventory"'s folder takes no
-/// scroll animation on top, since one still running when its first items
-/// land (up to egui's 0.3 s) would pull the list back from the place
-/// `pin_copied_folder` keeps it at.
+/// offset already brought it in sight; a folder the list follows
+/// (`InventoryUi::follows`) takes no scroll animation on top, since one still
+/// running when its first items land (up to egui's 0.3 s) would pull the list
+/// back from the place `pin_copied_folder` keeps it at.
 fn revealed_row(ui: &egui::Ui, row: &egui::Response, st: &mut InventoryUi, id: Uuid) {
     st.note_row_rect(ui, id, row.rect);
     if st.reveal != Some(id) {
         return;
     }
-    if !st.pending_select.as_ref().is_some_and(|pending| pending.id == id) {
+    if !st.follows(id) {
         scroll_to_row(ui, row, egui::Align::Center);
     }
     st.reveal = None;

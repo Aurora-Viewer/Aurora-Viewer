@@ -228,6 +228,8 @@ pub struct PlainTree {
     pub groups: Vec<(String, usize)>,
     /// The groups closed, by name.
     closed_groups: HashSet<String>,
+    /// The entry whose group opens at the next listing (`open_group_of`).
+    opening: Option<Uuid>,
     /// The filter or a closed group hid entries since the list was last
     /// drawn: the selection drops what is no longer shown (`take_hidden`).
     hid: bool,
@@ -268,13 +270,21 @@ impl PlainTree {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// Opens the group holding `id`, to show it there.
+    pub fn open_group_of(&mut self, id: Uuid) {
+        if !self.closed_groups.is_empty() {
+            self.opening = Some(id);
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     /// Whether entries were hidden since the last call.
     pub fn take_hidden(&mut self) -> bool {
         std::mem::take(&mut self.hid)
     }
 
     /// Whether the folder filter keeps `id`.
-    fn kept(&self, inv: &Inventory, id: Uuid) -> bool {
+    pub fn kept(&self, inv: &Inventory, id: Uuid) -> bool {
         if self.filter.is_empty() {
             return true;
         }
@@ -483,6 +493,7 @@ impl PlainTree {
     /// The explorer's folder in its groups: a header row each, then its
     /// entries while it is open.
     fn grouped(&mut self, view: &ViewCache, inv: &Inventory, show_library: bool, folder: Uuid) {
+        let opening = self.opening.take();
         let mut kept = Vec::new();
         for child in view.children_iter(folder, show_library, inv.lib_root) {
             if !self.kept(inv, child) {
@@ -503,6 +514,9 @@ impl PlainTree {
         }
         for (group, members) in super::groups::split(inv, view, &kept, self.group.0, super::view::now()) {
             let index = self.groups.len();
+            if opening.is_some_and(|id| members.contains(&id)) {
+                self.closed_groups.remove(&group.label);
+            }
             let open = !self.closed_groups.contains(&group.label);
             self.groups.push((group.label, members.len()));
             self.rows.push(Row {
