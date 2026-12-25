@@ -1591,7 +1591,7 @@ impl Drop for Pass {
         );
         self.queue.on_submitted_work_done(move || {
             if lost.get() {
-                std::mem::forget(vk_objs);
+                // Leave Vulkan handles undestroyed on a lost device.
                 drop(held);
                 return;
             }
