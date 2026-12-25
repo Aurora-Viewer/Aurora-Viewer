@@ -14537,8 +14537,9 @@ not completed, to compare (`app/worn_complete.rs`). Otherwise the avatars
 within the draw distance, in view or not, are compared once a second with
 what the region lists for them. A region sends the nearest avatars first,
 from where the camera is when it starts, and in a crowd it stops before the
-farthest. Each region is followed apart from its neighbours. Nothing is asked
-of one while it sends: it has done once what it sends, known already or not,
+farthest; in its usual mode it also passes over most of those out of the
+camera's view, however near. Each region is followed apart from its
+neighbours. Nothing is asked of one while it sends: it has done once what it sends, known already or not,
 has been under half of its best since its mode last changed for 5 s, counted
 over 10 s, and few of the missing objects still come (one that never looks
 done is asked after 90 s in which it dressed nobody). Then that region alone
@@ -14547,10 +14548,11 @@ is asked for everything once:
 - an avatar has missed as many objects for 10 s (25 s when others are still
   arriving);
 - the camera is a third closer to it, and 5 m at least, than when the region
-  last started sending (30 m away then, 20 m or less now), and has stayed
-  within 1 m for 3 s. An avatar that came since is compared with the nearest
-  one left out. Where the avatars wear fewer than 12,000 prims in all, the
-  region did not stop short: one request is made without coming closer;
+  last started sending, or when the avatar came (30 m away then, 20 m or less
+  now), and has stayed within 1 m for 3 s. One request is made without coming
+  closer when the avatar is nearer than half of those dressed (it was passed
+  over behind the camera), or where the avatars wear fewer than 12,000 prims in
+  all (the region did not stop short);
 - no such request to that region started or ended within 10 m of there in the
   last 5 minutes (closing Area Search or the 360° photo does not count). Away
   from those spots, there is no other wait.

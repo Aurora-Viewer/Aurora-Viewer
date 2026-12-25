@@ -14,7 +14,9 @@
 //! camera is at that moment: the nearest avatars first, each with all it
 //! wears, those the viewer has already included. In a crowd it stops by
 //! itself 45 to 65 s later, once it has sent about 16 000 worn prims; the
-//! avatars beyond have next to nothing. So:
+//! avatars beyond have next to nothing. In the usual mode, most of those out
+//! of the camera's view are passed over, however near (3 to 13 m, two
+//! arrivals out of three on 2026-12-25); the `360` mode sends them. So:
 //!
 //! - asked again from the same place, it sends the same ones: five sendings
 //!   brought 6 % of what was missing. After the camera had come closer, up to
@@ -31,7 +33,10 @@
 //! everything only when the camera has come well closer to one of them than
 //! it was when that sending started ([`CLOSER`], [`STEP`]), and has stopped
 //! there ([`STANDS`]). A place too small for the region to have stopped short
-//! ([`FULL`]) is asked once without that: what is missing there was lost.
+//! ([`FULL`]) is asked once without that: what is missing there was lost. So
+//! is one where avatars nearer than half of those dressed miss something
+//! ([`half_way`]): they were passed over, and nobody comes 5 m closer to
+//! someone 3 m away.
 //! However the camera moves, none is made again around a spot the region was
 //! asked from, or told the usual mode again ([`SPOT`]). Away from those there
 //! is no other wait: the region having done, the usual mode's own sending
@@ -339,6 +344,16 @@ fn stopped_short(near: &[Near], prims: impl Fn(&Uuid) -> usize, region: RegionHa
     near.iter().filter(|a| a.region == region).map(|a| prims(&a.id)).sum::<usize>() >= FULL
 }
 
+/// Half of the avatars of a region that miss nothing are farther (m). One
+/// that misses something nearer than this was not beyond what the region
+/// sends: it was passed over, out of the camera's view.
+fn half_way(near: &[Near], region: RegionHandle) -> f32 {
+    let dressed = near.iter().filter(|a| a.region == region && a.missing.is_empty());
+    let mut distances: Vec<f32> = dressed.map(|a| a.distance).collect();
+    distances.sort_unstable_by(f32::total_cmp);
+    distances.get(distances.len() / 2).copied().unwrap_or(0.0)
+}
+
 /// The camera is well closer to an avatar than it was.
 fn well_closer(from: f32, distance: f32) -> bool {
     distance <= from * CLOSER && from - distance >= STEP
@@ -433,23 +448,6 @@ impl WornComplete {
         self.senders.get(&region).is_some_and(|s| s.flow.at_work(now))
     }
 
-    /// Where those that came since the last sending started count from. Once
-    /// it is over, they are compared with the nearest one it left out: the
-    /// region mostly dresses a newcomer by itself, and one closer than that
-    /// is within its reach.
-    fn newcomers(&mut self, near: &[Near], wanting: &[Wanting], now: Instant) {
-        for a in near.iter().filter(|a| !a.distance.is_nan()) {
-            let from = |id: &Uuid| self.from.get(id).filter(|(region, _)| *region == a.region).map(|(_, d)| *d);
-            if from(&a.id).is_some() {
-                continue;
-            }
-            let at_work = self.at_work(a.region, now);
-            let left = wanting.iter().filter(|w| !at_work && w.avatar.region == a.region);
-            let nearest = left.filter_map(|w| from(&w.avatar.id)).reduce(f32::min);
-            self.from.insert(a.id, (a.region, nearest.unwrap_or(0.0).max(a.distance)));
-        }
-    }
-
     /// Every [`LOOK`]. `near`: the avatars within the draw distance; `here`:
     /// an avatar is still in the scene; `prims`: the worn prims of one;
     /// `objects`: the objects of these regions.
@@ -499,7 +497,12 @@ impl WornComplete {
                 s.full = None;
             }
         }
-        self.newcomers(near, &wanting, now);
+        for a in near {
+            let from = self.from.entry(a.id).or_insert((a.region, a.distance));
+            if from.0 != a.region {
+                *from = (a.region, a.distance);
+            }
+        }
         let regions = self.regions();
         let at_work = regions.iter().any(|r| self.at_work(*r, now));
         if let Some(r) = &mut self.request {
@@ -575,6 +578,7 @@ impl WornComplete {
             }
             s.spots.retain(|(_, t)| since(*t) < SPOT_KEPT);
             let elsewhere = s.spots.iter().all(|(at, _)| at.distance(told.eye) >= SPOT);
+            let half_way = half_way(near, region);
             let (mut those, mut came) = (Vec::new(), 0);
             for w in there.iter().filter(|w| elsewhere && waited(w, STUCK)) {
                 let came_closer = self
@@ -582,7 +586,7 @@ impl WornComplete {
                     .get(&w.avatar.id)
                     .is_some_and(|(_, from)| well_closer(*from, w.avatar.distance));
                 let mut full = || *s.full.get_or_insert_with(|| stopped_short(near, &prims, region));
-                if came_closer || (w.never && !full()) {
+                if came_closer || (w.never && (w.avatar.distance < half_way || !full())) {
                     those.push(w.avatar.id);
                     came += usize::from(came_closer);
                 }
@@ -1271,6 +1275,8 @@ mod tests {
         now: Instant,
         reach: usize,
         eye: f32,
+        /// Those behind the camera are passed over in the usual mode.
+        ahead: bool,
         /// Where one stands whose list names 20 objects that never come.
         stale: Option<f32>,
         /// Objects a second during each pass, and after them.
@@ -1296,6 +1302,7 @@ mod tests {
                 now: Instant::now(),
                 reach,
                 eye: 0.0,
+                ahead: false,
                 stale: None,
                 pace: [370; 3],
                 idle: 80,
@@ -1322,7 +1329,8 @@ mod tests {
         }
 
         fn start_pass(&mut self) {
-            let mut order: Vec<usize> = (0..Region::AVATARS).collect();
+            let seen = |a: &usize| self.wide || !self.ahead || *a as f32 * 0.6 >= self.eye;
+            let mut order: Vec<usize> = (0..Region::AVATARS).filter(seen).collect();
             order.sort_by(|a, b| self.distance(*a).total_cmp(&self.distance(*b)));
             order.truncate(self.reach);
             let brings = |o: &usize| !self.known[*o] && Region::wearer(*o).is_none_or(|a| order.contains(&a));
@@ -1540,7 +1548,7 @@ mod tests {
     }
 
     /// The avatars of an arrival are told one after another, the far ones
-    /// perhaps first: none counts as a newcomer.
+    /// perhaps first: the camera did not come closer to the others.
     #[test]
     fn those_told_during_the_arrival_count_from_where_they_are() {
         let (mut w, mut t, mut received) = (WornComplete::default(), Instant::now(), 0);
@@ -1557,16 +1565,18 @@ mod tests {
         }
     }
 
-    /// Someone comes near, once the region has done, and stays undressed.
+    /// Someone comes, once the region has done, and stays undressed: asked
+    /// for once, if near.
     #[test]
-    fn a_newcomer_nearer_than_those_left_out_is_asked_for() {
-        for (at, asked) in [(4.0, true), (25.0, false)] {
+    fn a_newcomer_nearer_than_most_is_asked_for_once() {
+        for (at, asked) in [(4.0, 1), (25.0, 0)] {
             let mut region = Region::busy(50);
             let mut w = WornComplete::default();
             region.run(&mut w, 120);
             region.stale = Some(at);
-            let (log, _) = region.run(&mut w, 60);
-            assert_eq!(!requests(&log).is_empty(), asked, "{at} m: {log:?}");
+            let (log, _) = region.run(&mut w, 1200);
+            let started = log.iter().filter(|(_, c)| matches!(c, Change::Started { .. })).count();
+            assert_eq!(started, asked, "{at} m: {log:?}");
         }
     }
 
@@ -1639,6 +1649,30 @@ mod tests {
             started += log.iter().filter(|(_, c)| matches!(c, Change::Started { .. })).count();
         }
         assert_eq!(started, 1);
+    }
+
+    /// The arrivals of 2026-12-25: the nearest avatars were behind the camera,
+    /// and got nothing while others were dressed three times as far.
+    #[test]
+    fn those_passed_over_behind_the_camera_are_asked_for_from_there() {
+        let mut region = Region::busy(45);
+        (region.eye, region.ahead) = (18.0, true);
+        region.start_pass();
+        let mut w = WornComplete::default();
+        let (log, _) = region.run(&mut w, 200);
+        assert!(
+            matches!(
+                requests(&log)[..],
+                [(60..100, Change::Started { closer: 0, .. }), (_, Change::Ended { .. })]
+            ),
+            "once the region has done: {log:?}"
+        );
+        let near = region.near();
+        let left = near.iter().filter(|a| !a.missing.is_empty()).map(|a| a.distance);
+        assert!(left.fold(f32::MAX, f32::min) > 12.0, "nobody near is left out");
+        // (those left are too far: from there, nothing more)
+        let (log, _) = region.run(&mut w, 1200);
+        assert!(requests(&log).is_empty(), "{log:?}");
     }
 
     /// Two crowds side by side. The camera came closer to both while the
