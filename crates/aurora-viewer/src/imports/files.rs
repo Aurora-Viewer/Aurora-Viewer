@@ -263,7 +263,11 @@ fn collada_image_path(root: &Path, uri: &str) -> Result<PathBuf, AssetError> {
     // "file:///C:/tex.png" is C:/tex.png on Windows.
     let raw = match uri.strip_prefix("file:") {
         Some(rest) => {
-            let path = rest.strip_prefix("//").filter(|path| path.starts_with('/')).unwrap_or(rest);
+            let path = rest
+                .strip_prefix("//localhost")
+                .or_else(|| rest.strip_prefix("//"))
+                .filter(|path| path.starts_with('/'))
+                .unwrap_or(rest);
             if cfg!(windows) {
                 path.strip_prefix('/').unwrap_or(path)
             } else {
@@ -2818,7 +2822,12 @@ mod tests {
         let elsewhere = files.0.join("elsewhere");
         std::fs::create_dir_all(&elsewhere).expect("folder");
         let absolute = path.to_string_lossy().into_owned();
-        for uri in [absolute.clone(), format!("file://{absolute}"), format!("file:{absolute}")] {
+        for uri in [
+            absolute.clone(),
+            format!("file://{absolute}"),
+            format!("file://localhost{absolute}"),
+            format!("file:{absolute}"),
+        ] {
             assert_eq!(collada_image_path(&elsewhere, &uri).expect("absolute path"), path, "{uri}");
         }
         assert_eq!(
@@ -2828,6 +2837,7 @@ mod tests {
         for uri in [
             "https://example.invalid/image.png",
             "file://server/share/image.png",
+            "file://localhost.example/image.png",
             "file:////server/share/image.png",
             "//server/share/image.png",
             r"\\server\share\image.png",

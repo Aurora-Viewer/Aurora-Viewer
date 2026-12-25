@@ -45,9 +45,16 @@ pub(super) fn start_listener(
     });
     let worker = shared.clone();
     let thread = std::thread::Builder::new().name("blender-live".into()).spawn(move || {
+        // the listener's own error, shown until it listens again
+        let mut failed: Option<String> = None;
         while !worker.stop.load(Ordering::Acquire) {
-            match listener.accept() {
+            let accepted = listener.accept();
+            if accepted.as_ref().is_ok() || accepted.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock) {
+                recovered(&mut failed, &mut worker.status.lock().error, &ctx);
+            }
+            match accepted {
                 Ok((mut stream, _)) => {
+                    *worker.stream.lock() = stream.try_clone().ok();
                     if let Err(error) = serve(&mut stream, &secret, &worker, &supported, &rest_axes, &ctx)
                         && !worker.stop.load(Ordering::Acquire)
                         && !matches!(
@@ -57,6 +64,8 @@ pub(super) fn start_listener(
                     {
                         worker.status.lock().error = Some(error.to_string());
                     }
+                    // (its other handle would keep the connection open)
+                    worker.stream.lock().take();
                     worker.staging.lock().clear_images();
                     worker.status.lock().connected = false;
                     worker.status.lock().shape_capable = false;
@@ -73,7 +82,8 @@ pub(super) fn start_listener(
                 Err(e) => {
                     // a connection reset before it was accepted, or no free
                     // socket for a moment: the next one may work
-                    worker.status.lock().error = Some(e.to_string());
+                    failed = Some(e.to_string());
+                    worker.status.lock().error.clone_from(&failed);
                     ctx.request_repaint();
                     std::thread::sleep(Duration::from_millis(250));
                 }
@@ -81,6 +91,17 @@ pub(super) fn start_listener(
         }
     })?;
     Ok((shared, thread))
+}
+
+/// The listener listens again: its error goes, unless another one took its
+/// place.
+fn recovered(failed: &mut Option<String>, shown: &mut Option<String>, ctx: &egui::Context) {
+    if let Some(error) = failed.take()
+        && shown.as_ref() == Some(&error)
+    {
+        *shown = None;
+        ctx.request_repaint();
+    }
 }
 
 fn read(stream: &mut TcpStream, mut target: &mut [u8], shared: &Shared, idle: Duration) -> io::Result<()> {
