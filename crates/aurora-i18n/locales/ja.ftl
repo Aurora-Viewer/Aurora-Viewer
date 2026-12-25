@@ -2763,6 +2763,7 @@ demo-aurora-viewer-rust-metal = { "Auroraビューア\u000ARust・Metal" }
 ui-login-aurora-viewer-v = Auroraビューア　v{ $value0 }
 cli-aurora-viewer = { "Auroraビューア" }{ $version }
 cli-aurora-viewer-2 = { "Auroraビューア" }{ $version }{ "‐" }{ $t }
+window-title-account-separator = { "‐" }
 common-aurora-viewer = { "Auroraビューア" }{ $value0 }
 app-aurora-viewer-unable-to-initialize-vulkan = { "Auroraビューア：Vulkanを初期化できませんでした：" }{ $e }
 splash-starting = 起動中…
@@ -2791,6 +2792,15 @@ app-graphics-start-failed-advice =
     ・グラフィックカードが複数あるＰＣでは、デバイスマネージャーで両方が有効になっていること、モニターが描画を担当するカードに接続されていることを確認する。
     ・AMDとNVIDIAのグラフィックを搭載したノートＰＣでは、NVIDIAだけでなくAMDのウェブサイトからもAMDドライバを更新する。
     ・ＰＣを再起動する。
+
+    詳細：{ $e }
+app-graphics-start-unlisted =
+    Windowsはグラフィックカード{ $count }機種（{ $gpu }）を認識していますが、Auroraビューアが描画に使うVulkanはカードを１つも検出していません。カードのVulkanドライバがないか、壊れている可能性があります。
+
+    試すべきこと：
+    ・それぞれのカードのメーカーのウェブサイト（{ $site }）から、最新のドライバをインストールしてください。「クリーンインストール」を選べる場合は選んでください。ＰＣメーカーやWindows UpdateのドライバにはVulkanが含まれていないことがあります。
+    ・ＰＣを再起動してください。
+    ・それでも起動しない場合は、仮想画面を追加するプログラムやゲームの上に描画するプログラムを停止してから、Auroraビューアをもう一度起動してください。
 
     詳細：{ $e }
 app-graphics-start-log = 今回の起動のログ：{ $log }
@@ -3315,6 +3325,7 @@ common-loading-region = リージョンを読み込んでいます…
 app-loading-scene = シーンを読み込んでいます…
 ui-inventory-dialogs-loading-image = 画像を読み込んでいます…
 ui-inventory-dialogs-loading-all-folders-before-replacing = 置き換える前にすべてのフォルダを読み込んでいます…
+ui-inventory-dialogs-loading-all-folders-before-deleting = 削除する前にすべてのフォルダを読み込んでいます…
 ui-object-actions-loading-object-information = オブジェクトの情報を読み込んでいます…
 ui-object-actions-loading-suggested-amounts = おすすめの金額を読み込んでいます…
 ui-inventory-dialogs-loading-animation-statistics = アニメーションの統計を読み込んでいます…
@@ -4573,6 +4584,8 @@ build-ui-features-convex-hull = 凸包
 build-ui-features-physics-none-root-hint = 物理形状「なし」はリンクセットの子プリムだけに使えます。ルートプリムや単独のプリムは「プリム」または「凸包」のままです。
 common-environment = 環境
 ui-environment-shared-environment = 共有環境
+ui-environment-lighting-closed-for-shared = 個人的な光源を閉じました。リージョンまたは区画の共有環境に戻ります。
+ui-environment-shared-environment-pick-tip = 空、水面、デイサイクルをリージョンまたは区画の共有環境に戻します。
 ui-options-shared-environment-region-parcel-eep-day-cycle = 共有環境＝リージョン／区画のＥＥＰデイサイクル
 ui-bars-shared-environments-region = 共有環境（リージョン）
 common-sending-to-destination = 目的地に送信中…
@@ -4831,10 +4844,13 @@ ui-options-surface-color = ウィンドウの背景
 ui-options-surface-color-help = バー、入力欄、ボタンの色はこの色に合わせて調整されます。
 ui-options-text-color = テキスト
 ui-options-text-color-help = 補助テキストにも適用します。背景に対する読みやすさを保つため、必要に応じて明るさを調整します。
+ui-options-teal-color = ハイライトカラー
+ui-options-teal-color-help = スキンの青緑色です。着用中やアクティブを示すタグ、名前タグのグループタイトル、通知のアイコン、メニューのタグ、進行状況バーの終端に適用します。チャットのリンクの色は「色」タブで別に設定します。
 ui-options-all-interface-colors = すべてのインターフェース色
 ui-options-reset-all = すべてリセット
 ui-options-interface-colors-text-adjusted = 背景上で読みやすくなるよう、テキストの色を調整しました（コントラスト比4.5:1以上）。
 ui-options-interface-colors-accent-adjusted = 背景上で見やすくなるよう、アクセント色を調整しました（コントラスト比3:1以上）。
+ui-options-interface-colors-teal-adjusted = 背景上で読みやすくなるよう、ハイライトカラーを調整しました（コントラスト比4.5:1以上）。
 ui-options-color-blindness = 色覚
 ui-options-color-blindness-help = インターフェースの色を色覚に合わせて調整します。オンライン、離席中、取り込み中、成功、警告、エラーなど、色で示される情報を見分けやすくします。ステータスの点は形も変わります。
 ui-options-color-blindness-strength = 強さ
@@ -5510,7 +5526,7 @@ build-ui-contents-opening-items-inside-an-object-is-not-available-yet = オブ�
 ui-profile-this-user-has-no-picks = このユーザにはピックがありません
 ui-profile-this-user-has-no-classified-listings = このユーザにはクラシファイド出品がありません
 ui-inventory-controls-library = ライブラリ
-ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below = カメラは描画距離より遠く、地面の下、オブジェクトの近くまで移動できます
+ui-options-camera-the-camera-can-go-below-ground-and-closer-to = カメラは地面の下や、オブジェクトのより近くまで移動でき、より遠くまでズームアウトできます。
 ui-options-camera-after-a-teleport-in-the-region-the-camera-returns = リージョン内でテレポートした後、カメラをアバターの後ろに戻します。オフにすると、カメラはその場に留まります。
 ui-options-camera-the-camera-follows-your-avatar-with-a-slight-lag = カメラが遅れてアバターを追従します。値が大きいほど滑らかにゆっくり動きます（デフォルトは1、0で遅れなし）
 ui-options-camera-the-camera-follows-the-object-it-is-focused-on = 焦点を合わせたオブジェクトの移動にカメラが追従する
@@ -6224,6 +6240,9 @@ world-mutes-empty-name = 名前が空です。
 ui-options-probe-count = プローブ数
 ui-options-probe-range = プローブ範囲
 ui-options-probe-range-help = 描画距離の範囲内で、周囲のどこまで反射プローブを置くか（遠くしてもビデオメモリは増えません）
+ui-options-probe-refresh = プローブ更新レート
+ui-options-probe-refresh-help = すべてのプローブがキャプチャを持ったあと、１秒あたりに何面のプローブ面が再キャプチャされるか。低いほどグラフィックス時間を節約できますが、反射はシーンの変化にゆっくり追従します。新規プローブはレートにかかわらず直ちにキャプチャされます。
+ui-options-probe-refresh-suffix = { "／秒" }
 ui-options-maximum-pages-videos-loaded-at-once-plugininstancestotal = 一度に読み込むページ／動画の最大数（PluginInstancesTotal）
 ui-options-maximum-particles-0-disabled = パーティクルの最大数（0で無効）
 ui-options-names = 名前
@@ -7078,6 +7097,15 @@ ui-inventory-dialogs-replace-links-drop = インベントリウィンドウか�
 ui-inventory-dialogs-replace-links-filter = アイテム名でフィルタ…
 ui-inventory-dialogs-replace-links-none = フィルター条件に一致するこの種類のアイテムはありません。
 ui-inventory-dialogs-replace-links-refused = このアイテムはこれらのリンクを置き換えることはできません。ゴミ箱とライブラリ以外の、同じ種類のアイテムを選択してください。
+ui-inventory-dialogs-replace-links-delete-only = リンクのみ削除
+ui-inventory-dialogs-replace-links-delete-to = 「{ $value0 }」へのリンクを削除
+ui-inventory-dialogs-replace-links-delete-help = このアイテムへのリンクを、「着用中のアウトフィット」フォルダとごみ箱内のものを除いてすべて削除し、代わりのリンクは作成しません。削除したリンクはごみ箱に移動せず、取り消しでも元に戻せません。アイテム自体は残ります。
+ui-inventory-dialogs-replace-links-delete-found = { $count ->
+    [one] { $number }件のリンクが見つかりました
+   *[other] { $number }件のリンクが見つかりました
+    }
+ui-inventory-dialogs-replace-links-delete = リンクを削除
+ui-inventory-dialogs-replace-links-delete-body-part = これらは身体部位へのリンクです。削除するには、もう一度「リンクを削除」をクリックしてください。
 ui-inventory-dialogs-replace-links-found = { $count ->
     [one] { $number }件のリンクの置き換え
    *[other] { $number }件のリンクの置き換え
@@ -7734,6 +7762,8 @@ follow-title = 追従中
 follow-distance = 目標までの距離
 follow-teleport-if-stuck = 動けなくなったらテレポート
 follow-teleport-if-stuck-tip = 進めなくなったとき、目標の横にテレポートして追従を再開します。オフの場合は追従を停止します。
+follow-teleport-if-stuck-blocked = 移動先のリージョンでは直接テレポートが無効です。
+follow-teleport-if-stuck-stopped = 追従を停止しました：移動先のリージョンでは直接テレポートが無効です。
 follow-recovering = テレポート後に再開しています…
 ui-context-go-to-avatar = 移動
 ui-context-stop-following = 追従を停止
@@ -7801,6 +7831,8 @@ ui-emoji-favorites = お気に入り
 ui-emoji-favorite = お気に入り
 ui-emoji-no-favorites = お気に入りはまだありません。絵文字を右クリックするとここに保存できます。
 ui-options-vertical-synchronization = 垂直同期
+ui-options-direct-present = ダイレクト表示
+ui-options-direct-present-tip = 遅延を減らし、フレームレートが上がることがあります。カメラを速く回すと、画面にティアリングが出ることがあります。デフォルトでは無効
 ui-options-borderless-fullscreen = 全画面表示
 ui-options-borderless-fullscreen-help = 現在のモニター全体を枠なしで表示します。Alt+Enter でオン／オフを切り替えます（入力中を除く）。
 ui-options-graphics-card = グラフィックカード
@@ -8312,7 +8344,7 @@ login-vr-start-off = 前回、VRソフトウェア（SteamVRなど）がグラ�
 login-vr-start-off-ok = OK
 login-vr-start-off-back-on = 起動時にVRを準備
 login-camera-limits-title = カメラの制限が再びオンになりました
-login-camera-limits = レガシービューアと同様に、カメラは再び描画距離の内側にとどまり、壁やオブジェクトの手前で止まります。再びオフにするには「初期設定 › カメラ › 動作」の「カメラの制限なし」と「カメラの衝突を無効にする」を使います。
+login-camera-limits-stays-above-ground-again = カメラは再び地面の上とオブジェクトから少し離れた位置に保たれ、壁の手前で止まります。これらの制限を再びオフにするには、「初期設定 › カメラ › 動作」で「カメラの制限なし」と「カメラの衝突を無効にする」をオンにしてください。
 login-camera-limits-ok = OK
 login-camera-limits-preferences = カメラの初期設定
 common-teleport-2 = テレポート
@@ -8695,7 +8727,6 @@ photo-section-resolution = 解像度
 photo-section-destination = 目的地
 photo-section-in-image = 画像内
 photo-section-camera = カメラ
-photo-section-file = ファイルとフォルダ
 photo-aspect-window = ウィンドウ
 photo-resolution-window = ウィンドウ
 photo-resolution-custom = カスタム
@@ -8979,6 +9010,8 @@ ui-options-world-look-choose-help = 「ワールドのフィルタ」ウィン�
 ui-options-world-look-open = 選択…
 photo-lut-mine = 自分のＬＵＴ
 photo-lut-failed = ＬＵＴを読み込めません：{ $error }
+photo-lut-importing = 選んだＬＵＴをまだインポートしています。少し待ってからもう一度お試しください。
+photo-lut-import-stopped = ＬＵＴのインポートが途中で止まりました
 photo-look-a-fine-grain = 細かい粒子
 photo-look-a-fine-grain-tip = 中間調で最もよく見える、軽いフィルムの粒子
 photo-look-a-silver-grain = シルバーモノクロ
@@ -9204,7 +9237,7 @@ photo-vf-help-adjust = 目を離さずに調整
 photo-vf-help-wheel = ホイール
 photo-vf-help-wheel-text = ファインダー外と同様のカメラのズーム（CtrlまたはShiftのみではカメラの高さを維持）
 photo-vf-help-alt-shift-wheel = Alt＋Shift＋ホイール
-photo-vf-help-alt-shift-wheel-text = 絞り（ｆ／1.4～ｆ／22）
+photo-vf-help-aperture-text = 絞り（ｆ／０．５～ｆ／１２８）
 photo-vf-help-alt-wheel = Alt＋ホイール
 photo-vf-help-alt-wheel-text = 下部バーの下線付きの値（最初は焦点距離）。値をクリックすると下線が付き、ドラッグまたは上でホイールで変更します。距離は手動フォーカスに切り替わります
 photo-vf-help-alt-ctrl-wheel = Alt＋Ctrl＋ホイール
@@ -9315,6 +9348,7 @@ photo-guide-center = 中央
 photo-guide-off = ガイドなし
 photo-save-dialog = 写真を保存
 photo-folder-dialog = 写真のフォルダ
+photo-dialog-already-open = 「{ $dialog }」画面がすでに開いています。先に操作を終えるか閉じてください。
 photo-images = 画像
 keybinds-photo-window = 写真ウィンドウ
 keybinds-photo-to-disk = 写真をディスクに保存
@@ -11284,6 +11318,7 @@ ui-context-sit-stand = 座る／立つ
 ui-context-save-backup = バックアップ
 ui-context-save-collada = Collada
 ui-context-save-obj = OBJ
+ui-context-save-gltf = glTF
 ui-context-remove-from-display-exceptions = 表示の例外から削除する
 
 script-color-hint = 色の可能性があります：クリックでカラーピッカーを開きます。
@@ -16175,6 +16210,9 @@ object-export-collada = Collada（.dae）
 object-export-obj = Wavefront OBJ（.obj）
 object-export-collada-files = Colladaファイル
 object-export-obj-files = Wavefront OBJファイル
+object-export-gltf = glTFバイナリ（.glb）
+object-export-gltf-files = glTFバイナリファイル
+object-export-gltf-png = glTFファイルはテクスチャをＰＮＧとして内部に保存します。
 object-export-object-info = オブジェクト情報
 object-export-prims = エクスポート可能なプリム数：全{ $total }個中{ $count }個
 object-export-textures = エクスポート可能なテクスチャ数：全{ $total }枚中{ $count }枚
