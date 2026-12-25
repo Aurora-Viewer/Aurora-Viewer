@@ -1601,7 +1601,7 @@ impl World {
     /// stays for the next one: the conversations and the nearby chat go, and
     /// the transcripts close (only their writer and settings are kept).
     pub fn reset(&mut self) {
-        self.flush_social_history();
+        self.finish_social_history();
         // a block note not written yet goes to its account's file before the
         // notes are forgotten with the rest
         self.block_notes.finish(self.agent_id, self.block_notes_dir().as_deref());

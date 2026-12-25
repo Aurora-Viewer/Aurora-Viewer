@@ -408,7 +408,7 @@ impl BlockNotes {
         let restore = accounts.and_then(restore_of);
         if under_way(restore.as_deref(), path.as_deref(), crate::saves::waiting) {
             // (its thread, had the system refused it one)
-            crate::saves::start_refused();
+            crate::saves::retry();
             return false;
         }
         let mut notes = match path.map(|path| read(&path)) {
