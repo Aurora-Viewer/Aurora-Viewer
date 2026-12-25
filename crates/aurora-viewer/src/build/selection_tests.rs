@@ -3361,8 +3361,6 @@ fn a_selected_object_stays_selected_when_it_crosses_into_another_region() {
     tool.faces.insert(old, vec![2]);
     tool.grid_objects = vec![old];
     tool.point_pick = Some((old, glam::DVec3::new(0.1, 0.2, 0.3)));
-    tool.physics.insert(old.local_id, aurora_net::build::PhysicsParams::default());
-    tool.physics_materials_known.insert(old.local_id);
     tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
 
     let new = cross_east(&mut world, cycle_update(99614), 7614);
@@ -3372,9 +3370,43 @@ fn a_selected_object_stays_selected_when_it_crosses_into_another_region() {
     assert!(!tool.faces.contains_key(&old));
     assert_eq!(tool.grid_objects, [new]);
     assert_eq!(tool.point_pick.map(|(k, _)| k), Some(new));
-    assert!(tool.physics.contains_key(&new.local_id) && !tool.physics.contains_key(&old.local_id));
-    assert!(tool.physics_materials_known.contains(&new.local_id));
     assert!(world.take_rekeyed().is_empty(), "taken by the build tool");
+}
+
+/// Two prims of the same local id in two regions keep their own physics
+/// values, and a prim takes its own over a border.
+#[test]
+fn physics_values_are_kept_by_object_not_by_local_id() {
+    let (mut world, mut tool, _) = fixture();
+    let idx = object(&world, 99614);
+    let (id, key) = world.objects.get(idx).map(|o| (o.full_id, o.key)).unwrap();
+    let params = |density| aurora_net::build::PhysicsParams {
+        density,
+        ..Default::default()
+    };
+    tool.on_physics_properties(&world, key.region, vec![(key.local_id, params(1200.0))]);
+    // the same local id in another region, whose prim is not known
+    tool.on_physics_properties(&world, key.region + (512u64 << 32), vec![(key.local_id, params(5.0))]);
+    assert_eq!(tool.physics.len(), 1);
+    assert_eq!(tool.physics[&id].density, 1200.0);
+    let new = cross_east(&mut world, cycle_update(99614), 7614);
+    tool.on_physics_properties(&world, new.region, vec![(new.local_id, params(900.0))]);
+    assert_eq!(tool.physics.len(), 1);
+    assert_eq!(tool.physics[&id].density, 900.0);
+}
+
+/// Area Search's Edit takes the whole object, not the face picked in it
+/// before.
+#[test]
+fn select_many_forgets_the_faces_picked_before() {
+    let (mut world, mut tool, settings) = fixture();
+    let idx = object(&world, 99614);
+    let key = world.objects.get(idx).unwrap().key;
+    let other = ObjKey { region: 1, local_id: 1 };
+    tool.faces = HashMap::from([(key, vec![2]), (other, vec![3])]);
+    tool.select_many(&mut world, &settings, &[idx]);
+    assert_eq!(tool.selection, [key]);
+    assert_eq!(tool.faces, HashMap::from([(other, vec![3])]));
 }
 
 #[test]
@@ -3389,16 +3421,6 @@ fn rekeys_are_followed_in_order_and_leave_other_keys_alone() {
     let mut faces = HashMap::from([(key(1, 10), vec![1u8]), (key(4, 4), vec![3])]);
     rekey_map(&mut faces, &pairs);
     assert_eq!(faces, HashMap::from([(key(3, 7), vec![1u8]), (key(4, 4), vec![3])]));
-    // the physics values (by local id) follow the whole chain: two crossings
-    // in one frame move 10's entry to 7, not to 50 nor nowhere
-    let selected = HashSet::from([key(3, 7)]);
-    assert_eq!(local_id_moves(&pairs, &selected), [(10, 7)]);
-    assert!(
-        local_id_moves(&pairs, &HashSet::from([key(2, 50)])).is_empty(),
-        "not the selected key any more"
-    );
-    // a crossing that keeps its local id moves nothing
-    assert!(local_id_moves(&[(key(1, 10), key(2, 10))], &HashSet::from([key(2, 10)])).is_empty());
 }
 
 #[test]

@@ -406,11 +406,7 @@ impl Job {
                 params.shape_type = 2;
             }
             let phantom = p.flags & crate::build::edits::FLAGS_PHANTOM != 0;
-            if tool
-                .physics
-                .get(&p.key.local_id)
-                .is_some_and(|actual| actual.shape_type == params.shape_type)
-            {
+            if tool.physics.get(&p.id).is_some_and(|actual| actual.shape_type == params.shape_type) {
                 let flags = crate::build::edits::FLAGS_USE_PHYSICS
                     | crate::build::edits::FLAGS_TEMPORARY_ON_REZ
                     | crate::build::edits::FLAGS_PHANTOM;
@@ -440,7 +436,7 @@ impl Job {
             });
             // Track the requested shape for restoring it after relinking.
             // The final fresh capability reply still confirms server state.
-            tool.physics.insert(p.key.local_id, params);
+            tool.physics.insert(p.id, params);
         }
     }
 
@@ -526,7 +522,7 @@ impl Job {
                 if self.physics_request.is_some()
                     || self
                         .all()
-                        .any(|p| tool.props.get(&p.id).is_none_or(|props| !props.full) || !tool.physics.contains_key(&p.key.local_id))
+                        .any(|p| tool.props.get(&p.id).is_none_or(|props| !props.full) || !tool.physics.contains_key(&p.id))
                 {
                     return Ok(None);
                 }
@@ -534,8 +530,7 @@ impl Job {
                 // Its material must be known before sending ExtraPhysics:
                 // substituting defaults would change custom physical values.
                 if self.all().any(|p| {
-                    tool.physics.get(&p.key.local_id).is_some_and(|params| params.shape_type == 1)
-                        && !tool.physics_materials_known.contains(&p.key.local_id)
+                    tool.physics.get(&p.id).is_some_and(|params| params.shape_type == 1) && !tool.physics_materials_known.contains(&p.id)
                 }) {
                     return Ok(None);
                 }
@@ -565,7 +560,7 @@ impl Job {
                     }
                 }
                 for p in self.members.iter_mut().chain(std::iter::once(&mut self.replacement)) {
-                    p.physics = tool.physics.get(&p.key.local_id).copied();
+                    p.physics = tool.physics.get(&p.id).copied();
                 }
                 for id in self.list_objects() {
                     if tool
@@ -954,9 +949,7 @@ impl Job {
                             v.shape_type
                         }
                     });
-                    tool.physics
-                        .get(&p.key.local_id)
-                        .is_some_and(|actual| Some(actual.shape_type) == expected)
+                    tool.physics.get(&p.id).is_some_and(|actual| Some(actual.shape_type) == expected)
                 });
                 Ok(confirmed.then_some(if self.recovering { Stage::RecoverContents } else { Stage::Retire }))
             }

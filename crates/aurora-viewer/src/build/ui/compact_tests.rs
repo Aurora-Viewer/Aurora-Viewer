@@ -249,7 +249,7 @@ fn construction_hides_forbidden_geometry_and_feature_parameters() {
             ..PROBE_DEFAULT
         });
         inspector.tool.physics.insert(
-            object.key.local_id,
+            object.full_id,
             aurora_net::build::PhysicsParams {
                 density: 1234.0,
                 ..Default::default()

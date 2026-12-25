@@ -18,7 +18,7 @@
 
 use super::{Session, emit};
 use crate::build::{BuildCmd, ObjectProps, PhysicsParams, brush_index};
-use crate::types::NetEvent;
+use crate::types::{NetEvent, RegionHandle};
 use aurora_llsd::Llsd;
 use aurora_msg::msgs::{self, *};
 use aurora_msg::{IncomingPacket, Msg, field_str, str_field};
@@ -944,12 +944,13 @@ impl Session<'_> {
         Ok(true)
     }
 
-    /// Build-related event queue messages; false when not one of them.
-    pub(super) fn on_build_eq(&mut self, message: &str, b: &Llsd) -> bool {
+    /// Build-related event queue messages of region `handle`; false when not
+    /// one of them.
+    pub(super) fn on_build_eq(&mut self, message: &str, handle: RegionHandle, b: &Llsd) -> bool {
         match message {
             // LLSelectMgr::processObjectPhysicsProperties
             "ObjectPhysicsProperties" => {
-                let list = b["ObjectData"]
+                let prims = b["ObjectData"]
                     .as_array()
                     .iter()
                     .map(|o| {
@@ -965,7 +966,7 @@ impl Session<'_> {
                         )
                     })
                     .collect();
-                emit(self.sh, NetEvent::PhysicsProperties(list));
+                emit(self.sh, NetEvent::PhysicsProperties { handle, prims });
             }
             // the event queue form carries the Mono, Luau and LuauLanguage
             // flags (LLLiveLSLEditor::processScriptRunningReply)

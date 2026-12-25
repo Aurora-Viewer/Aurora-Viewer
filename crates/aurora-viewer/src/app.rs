@@ -5217,12 +5217,7 @@ impl App {
                     compile,
                 );
             }
-            NetEvent::PhysicsProperties(list) => {
-                for (local_id, params) in list {
-                    self.build.physics.insert(local_id, params);
-                    self.build.physics_materials_known.insert(local_id);
-                }
-            }
+            NetEvent::PhysicsProperties { handle, prims } => self.build.on_physics_properties(&self.world, handle, prims),
             NetEvent::SelectedParcel { handle, sequence, parcel } => {
                 if !self.world.parcel_visibility_reply(handle, sequence, parcel.clone()) {
                     self.build.on_selected_parcel(handle, sequence, parcel);

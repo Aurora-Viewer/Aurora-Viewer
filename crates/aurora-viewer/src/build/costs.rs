@@ -250,14 +250,14 @@ impl BuildTool {
                         // LLViewerObjectList::fetchPhisicsFlagsCoro: material
                         // values are optional. A shape-only reply must retain
                         // the existing material, not turn missing fields into zero.
-                        let params = self.physics.entry(o.key.local_id).or_default();
+                        let params = self.physics.entry(o.full_id).or_default();
                         params.shape_type = d["PhysicsShapeType"].as_i32() as u8;
                         if d.has("Density") {
                             params.density = d["Density"].as_f32();
                             params.friction = d["Friction"].as_f32();
                             params.restitution = d["Restitution"].as_f32();
                             params.gravity_multiplier = d["GravityMultiplier"].as_f32();
-                            self.physics_materials_known.insert(o.key.local_id);
+                            self.physics_materials_known.insert(o.full_id);
                         }
                         received += 1;
                     }
