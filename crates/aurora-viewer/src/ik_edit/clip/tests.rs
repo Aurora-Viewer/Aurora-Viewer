@@ -1485,6 +1485,46 @@ fn one_frame_loop_preserves_fades_longer_than_its_period() {
     assert!(document.meta.ease_in + document.meta.ease_out <= document.meta.duration + 1e-6);
 }
 
+/// A second couple of the same name in the same folder takes its own name.
+#[test]
+fn a_couple_never_replaces_an_earlier_one() {
+    let dir = std::env::temp_dir().join(format!("aurora-couple-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(files::free_couple_name(&dir, "Hug", "anim"), "Hug");
+    std::fs::write(dir.join("Hug B.anim"), "older").unwrap();
+    assert_eq!(files::free_couple_name(&dir, "Hug", "anim"), "Hug 2");
+    assert_eq!(files::free_couple_name(&dir, "Hug", "bvh"), "Hug");
+    std::fs::write(dir.join("Hug placement.txt"), "older").unwrap();
+    std::fs::write(dir.join("Hug 2 A.anim"), "older").unwrap();
+    assert_eq!(files::free_couple_name(&dir, "Hug", "anim"), "Hug 3");
+    assert_eq!(files::free_couple_name(&dir, "Hug", "bvh"), "Hug 2");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The last frame's start plus a frame can round past the end of the clip.
+#[test]
+fn the_loop_window_holds_at_every_rate_and_length() {
+    for fps in 1..=60 {
+        for frames in 1..=120 {
+            let mut document = Document::new();
+            document.set_fps(fps);
+            document.range(0, frames);
+            document.meta.looping = true;
+            document.meta.loop_in = f32::MAX;
+            document.meta.loop_out = 0.0;
+            document.timing();
+            let meta = &document.meta;
+            assert!(
+                0.0 <= meta.loop_in && meta.loop_in < meta.loop_out && meta.loop_out <= meta.duration,
+                "{fps} fps, {frames} frames: {} to {} of {}",
+                meta.loop_in,
+                meta.loop_out,
+                meta.duration
+            );
+        }
+    }
+}
+
 #[test]
 fn edited_loop_metadata_keeps_a_valid_loop_window() {
     let mut document = Document::new();

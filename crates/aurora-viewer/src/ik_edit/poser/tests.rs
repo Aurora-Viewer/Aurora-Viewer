@@ -1988,6 +1988,7 @@ fn poser_library_saves_bvh_confirms_overwrite_and_correlates_loads_to_the_origin
         unlock: true,
         confirm: false,
         pick: false,
+        to: None,
     }));
     for _ in 0..3 {
         tick(&mut service);
@@ -2010,20 +2011,14 @@ fn poser_library_saves_bvh_confirms_overwrite_and_correlates_loads_to_the_origin
         unlock: true,
         confirm: false,
         pick: false,
+        to: None,
     }));
     for _ in 0..3 {
         tick(&mut service);
     }
-    if let Some((document, pose, bvh, unlock)) = service.overwrite.take() {
+    if let Some((save, _)) = service.overwrite.take() {
         // saving the same name again asks to overwrite: confirm it
-        service.job = Some(storage::Job::Save(storage::Save {
-            document,
-            pose,
-            bvh,
-            unlock,
-            confirm: true,
-            pick: false,
-        }));
+        service.job = Some(storage::Job::Save(save));
         for _ in 0..3 {
             tick(&mut service);
         }
@@ -2064,11 +2059,21 @@ fn poser_library_saves_bvh_confirms_overwrite_and_correlates_loads_to_the_origin
         unlock: false,
         confirm: true,
         pick: false,
+        to: None,
     }));
     tick(&mut service);
     tick(&mut service);
-    assert!(service.overwrite.is_some());
-    service.overwrite = None;
+    let (save, files) = service.overwrite.take().expect("asked first");
+    assert_eq!(files, std::slice::from_ref(&path), "without its .bvh, that file is not replaced");
+    // the user agrees: saved there, without a second question
+    std::fs::write(&path, "older").unwrap();
+    service.job = Some(storage::Job::Save(save));
+    for _ in 0..3 {
+        tick(&mut service);
+    }
+    assert!(service.overwrite.is_none());
+    assert_ne!(std::fs::read(&path).unwrap(), b"older");
+    service.selected = None;
     service.job = Some(storage::Job::Load(Some(path), document::LoadMode::All, subject));
     tick(&mut service);
     let loaded = tick(&mut service);
