@@ -16,6 +16,7 @@ fn content() -> Content {
         too_complex: false,
         render_never: false,
         blocked: false,
+        avatar_mark: None,
         mark: None,
         distance: None,
     }
@@ -424,6 +425,38 @@ fn a_stranger_s_plate_stays_compact_close_up_with_friends_only() {
     let level = |id: u128| plates.entries.get(&Uuid::from_u128(id)).map(|e| e.level);
     assert_eq!(level(1), Some(Level::Compact));
     assert_eq!(level(2), Some(Level::Full));
+}
+
+#[test]
+fn a_mark_colors_the_name_over_contact_set_distance_and_relation() {
+    use crate::world::contact_sets::Appearance;
+    let p = Theme::default().palette();
+    let colors = crate::settings::ColorSettings {
+        relation_names: true,
+        ..Default::default()
+    };
+    let band = Some(Color32::from_rgb(1, 2, 3));
+    let mark = Color32::from_rgb(9, 8, 7);
+    let name = |c: &Content| paint::name_color(&p, &colors, c, band);
+    let mut c = content();
+    c.role = Role::Friend;
+    // without a mark: the role's, then the distance's for a resident, then
+    // the contact set's
+    assert_eq!(name(&c), Role::Friend.name_color(&p, &colors));
+    c.role = Role::Resident;
+    c.distance = Distance::of(12.0, false, true, true);
+    assert_eq!(Some(name(&c)), band);
+    c.appearance = std::sync::Arc::new(Appearance {
+        nameplate_name: Some([1.0, 0.0, 0.0, 1.0]),
+        ..Default::default()
+    });
+    let set = name(&c);
+    assert_eq!(set, crate::ui::colors::set_color([1.0, 0.0, 0.0, 1.0]));
+    c.avatar_mark = Some(mark);
+    assert_eq!(name(&c), mark);
+    // cleared: back to the contact set's
+    c.avatar_mark = None;
+    assert_eq!(name(&c), set);
 }
 
 #[test]

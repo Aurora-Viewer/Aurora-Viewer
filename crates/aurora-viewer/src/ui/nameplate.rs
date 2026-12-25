@@ -316,6 +316,9 @@ pub struct Content {
     pub too_complex: bool,
     pub render_never: bool,
     pub blocked: bool,
+    /// The color of the mark we gave this resident (`world::avatar_marks`),
+    /// readable on the plate: it colors the name over everything else.
+    pub avatar_mark: Option<Color32>,
     /// A member of the Aurora team or a Linden Lab employee
     /// (`world::staff`): the plate has its light and its tag (`mark.rs`).
     pub mark: Option<crate::world::staff::Mark>,

@@ -202,6 +202,9 @@ dragging a handle switch to `violet_light`, like any selection.
     "Color the names by relation" (off by default) colours the names of
     the plates and of the classic name tags alike, with the colours of that
     page (me, friends, blocked, Linden Lab, from the palette by default).
+    The mark given to a resident (the Markers menu) colours their name over
+    all of these and over their contact set's colour, on the plate as on the
+    classic tag.
   - *Size*: the display name keeps the size of the classic name tags
     (13 points) on the full plate; everything else follows from it through
     the proportions of the mock-up.

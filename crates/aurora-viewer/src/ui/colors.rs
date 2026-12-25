@@ -370,6 +370,12 @@ pub fn arrow_color(world: &World, id: &Uuid, name: &str) -> Color32 {
     }
 }
 
+/// A resident's mark as the name tags of both styles write it, readable on
+/// the plate; their name hidden by RLVa or not (see `tag_color`).
+pub fn tag_mark_color(world: &World, id: &Uuid) -> Option<Color32> {
+    world.avatar_marks.get(id).map(|[r, g, b]| text([r, g, b, 255]))
+}
+
 /// Name tag color of an avatar (own, Linden, friend while the names are
 /// colored by relation, else match / mismatch); a mark's color over all of
 /// them, for a resident whose name RLVa hides as for any other
@@ -377,8 +383,8 @@ pub fn arrow_color(world: &World, id: &Uuid, name: &str) -> Color32 {
 /// LLNetMap::getAvatarMarkColor and tests no name: the relation and the
 /// contact set are dropped before it, the mark is not).
 pub fn tag_color(world: &World, id: &Uuid, name: &str, custom_display_name: bool) -> Color32 {
-    if let Some([r, g, b]) = world.avatar_marks.get(id) {
-        return text([r, g, b, 255]);
+    if let Some(mark) = tag_mark_color(world, id) {
+        return mark;
     }
     let k = get();
     let r = relation(world, id, is_linden(name), false);

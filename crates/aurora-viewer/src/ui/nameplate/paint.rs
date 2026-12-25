@@ -19,6 +19,7 @@ use super::aurora;
 use super::mark::Look;
 use super::mesh::{self, Border, Glow, Outline, Ring};
 use super::{Badge, Badges, Content, Halo, Layout, Level, Metrics, Picture, Presence, Role, SCALE, SubLine, Tag, TextSize};
+use crate::settings::ColorSettings;
 use crate::theme::Palette;
 use egui::epaint::TextShape;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -237,6 +238,17 @@ fn line(env: &Env<'_>, text: &str, format: TextFormat, max_width: f32) -> Arc<Ga
     crate::ui::bidi::galley(env.painter.ctx(), job, crate::ui::bidi::Base::Auto)
 }
 
+/// Color of the display name: the resident's mark over everything, as the
+/// last word of LLVOAvatar::getNameTagColor, then the contact set's name
+/// color, the distance `band` (FSTagShowDistanceColors) and the role's.
+pub(super) fn name_color(p: &Palette, colors: &ColorSettings, c: &Content, band: Option<Color32>) -> Color32 {
+    let by_distance = band.filter(|_| c.distance.is_some_and(|d| d.color_name) && (!colors.relation_names || c.role == Role::Resident));
+    c.avatar_mark
+        .or_else(|| c.appearance.nameplate_name.map(crate::ui::colors::set_color))
+        .or(by_distance)
+        .unwrap_or_else(|| c.role.name_color(p, colors))
+}
+
 pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
     let _timed = crate::frame_profile::Scope::new("plates_face");
     let p = env.p;
@@ -245,17 +257,7 @@ pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
     // FSTagShowDistanceColors: unless a contact set or the relation colors
     // the name (the Legacy Viewer's special_color_override)
     let band = c.distance.map(|d| crate::ui::colors::range_color(p, Some(d.meters)));
-    let by_distance = band.filter(|_| {
-        c.distance.is_some_and(|d| d.color_name)
-            && c.appearance.nameplate_name.is_none()
-            && (!colors.relation_names || c.role == Role::Resident)
-    });
-    let color = c
-        .appearance
-        .nameplate_name
-        .map(crate::ui::colors::set_color)
-        .or(by_distance)
-        .unwrap_or_else(|| c.role.name_color(p, &colors));
+    let color = name_color(p, &colors, c, band);
     let readable = |color: Color32| surface_tint(env, c).map(|bg| readable_name(color, bg, p.ink)).unwrap_or(color);
     let color = readable(color);
     let mut format = match level {
