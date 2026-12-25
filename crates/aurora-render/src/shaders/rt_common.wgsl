@@ -351,9 +351,9 @@ fn caster_shift(custom: u32, at: vec3<f32>) -> f32 {
 }
 
 // The body the posed top level's instance `custom` is part of
-// (rt_shadows.rs `body_of`): an avatar's or an animated object's skeleton
-// with all it wears, rigged or not, or an object that moves, alone. 0 for
-// a placed face, part of none.
+// (rt_shadows.rs `body_of`): an avatar's or an animated object's skeleton,
+// one with a rigged face traced, with all it wears, rigged or not; or an
+// object that moves, alone. 0 for a placed face, part of none.
 fn caster_body(custom: u32) -> u32 {
     return posed_records[custom - 1u];
 }

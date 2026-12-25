@@ -235,8 +235,9 @@ pub struct Motion {
     /// skeleton built again ([`Skeleton::pace`]).
     pub pace: f32,
     /// The body it is part of ([`body_of`]): an avatar's or an animated
-    /// object's skeleton with all it wears, which move together, or an
-    /// object that moves, alone. 0 for a placed face, part of none.
+    /// object's skeleton, one with a rigged face traced, with all it wears,
+    /// which move together; or an object that moves, alone. 0 for a placed
+    /// face, part of none.
     pub body: u32,
 }
 
@@ -304,6 +305,12 @@ const BODY_ALONE: u32 = 1 << 31;
 /// the key is the matrix of an object that moves (the viewer's
 /// `scene/anchors.rs` movers, up to 256 unrelated ones a block): a body of
 /// its own.
+///
+/// A block is known for a skeleton's by a rigged face traced in it: the
+/// records say nothing else of it, and a mover's matrix can sit where an
+/// attachment point's would. What an avatar with no such face wears (its
+/// own skin hidden, nothing rigged on it) are so bodies alone, and their
+/// shadows on each other count as ones that move, as they always did.
 fn body_of(key: u32, worn: bool) -> u32 {
     if worn {
         key / crate::types::PALETTE_STRIDE + 1
