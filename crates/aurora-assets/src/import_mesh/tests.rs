@@ -45,6 +45,11 @@ fn gltf_interleaved_vertices_instance_transforms_and_sparse_positions() {
         "accessors":[{"componentType":5126,"count":3,"type":"VEC3","sparse":{"count":3,"indices":{"bufferView":0,"componentType":5121},"values":{"bufferView":1}}}]});
     let doc = Document::parse(&serde_json::to_vec(&doc).expect("JSON"), |_| Ok(sparse_bytes.clone())).expect("sparse document");
     assert_eq!(gltf::attribute::<3>(&doc, 0).expect("sparse accessor")[2], [0.0, 1.0, 0.0]);
+    // a count nothing in the file stands for is refused, not allocated
+    let mut huge = doc.json.clone();
+    huge["accessors"][0]["count"] = json!(2_000_000_000u32);
+    let huge = Document::parse(&serde_json::to_vec(&huge).expect("JSON"), |_| Ok(sparse_bytes.clone())).expect("sparse document");
+    assert!(matches!(gltf::attribute::<3>(&huge, 0), Err(crate::AssetError::TooLarge(_))));
 }
 
 pub(super) const DAE: &[u8] = br##"<COLLADA><asset><unit meter="0.01"/><up_axis>Z_UP</up_axis></asset><library_geometries><geometry id="geo"><mesh>

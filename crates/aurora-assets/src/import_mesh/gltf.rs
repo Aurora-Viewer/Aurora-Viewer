@@ -55,6 +55,10 @@ fn component(bytes: &[u8], ty: usize, normalized: bool) -> Result<f32, AssetErro
     }
     Ok(n)
 }
+/// The most values an accessor without a buffer view may have (zeros, but for
+/// its sparse ones): no data in the file vouches for their number.
+const MAX_UNBACKED: usize = 1 << 22;
+
 pub fn attribute<const N: usize>(doc: &Document, index: usize) -> Result<Vec<[f32; N]>, AssetError> {
     let accessor = doc.json["accessors"]
         .get(index)
@@ -103,6 +107,8 @@ pub fn attribute<const N: usize>(doc: &Document, index: usize) -> Result<Vec<[f3
         if count > 0 && end.is_none_or(|n| n > data.len()) {
             return Err(AssetError::Truncated("accessor values"));
         }
+    } else if count > MAX_UNBACKED {
+        return Err(AssetError::TooLarge("glTF accessor"));
     }
     let mut values = super::allocate(count, [0.0; N], "glTF accessor memory")?;
     let read = |data: &[u8], offset: usize, stride: usize, values: &mut [[f32; N]]| -> Result<(), AssetError> {

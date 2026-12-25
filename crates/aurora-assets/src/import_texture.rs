@@ -93,6 +93,10 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedImage, AssetError> {
 pub fn decode_map(bytes: &[u8]) -> Result<DecodedImage, AssetError> {
     decode_inner(bytes, true)
 }
+/// The most pixels an imported image may have: 16384 x 16384, 64 times the
+/// largest texture uploaded, 1 GB as RGBA.
+const MAX_PIXELS: u64 = 1 << 28;
+
 fn decode_inner(bytes: &[u8], maps: bool) -> Result<DecodedImage, AssetError> {
     if bytes.starts_with(&[0xff, 0x4f]) || bytes.get(4..12) == Some(b"jP  \r\n\x87\n") {
         let mut image = crate::j2k::decode_j2k_for_import(bytes)?;
@@ -134,6 +138,11 @@ fn decode_inner(bytes: &[u8], maps: bool) -> Result<DecodedImage, AssetError> {
         if (bytes.len() as u64) < 18 + minimum {
             return Err(AssetError::Truncated("TGA pixels"));
         }
+    }
+    // A file of a few hundred bytes can announce any dimensions, and Linux
+    // grants the memory for them until it is written to.
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err(AssetError::TooLarge("texture"));
     }
     if !matches!(
         decoder.color_type(),
@@ -397,6 +406,23 @@ mod tests {
             let mut empty = bytes.clone();
             empty[12..14].fill(0);
             assert!(loader(&empty).is_err());
+        }
+    }
+
+    /// A header alone never makes the import fill the memory.
+    #[test]
+    fn a_header_with_gigantic_dimensions_is_refused_before_its_pixels() {
+        let mut file = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut file, image::ImageFormat::Bmp)
+            .expect("BMP fixture");
+        let mut bytes = file.into_inner();
+        assert!(decode(&bytes).is_ok());
+        for offset in [18, 22] {
+            bytes[offset..offset + 4].copy_from_slice(&40_000_i32.to_le_bytes());
+        }
+        for loader in [decode, decode_map] {
+            assert!(matches!(loader(&bytes), Err(AssetError::TooLarge("texture"))));
         }
     }
 

@@ -259,14 +259,30 @@ fn relative(root: &Path, uri: &str) -> Result<Vec<u8>, AssetError> {
 fn collada_image_path(root: &Path, uri: &str) -> Result<PathBuf, AssetError> {
     // LLDAELoader accepts both relative texture paths and exporter file URIs.
     // Only local files are resolved; remote/UNC resources never trigger I/O.
-    let raw = uri.strip_prefix("file:///").or_else(|| uri.strip_prefix("file:/")).unwrap_or(uri);
+    // cdom::uriToNativePath: "file:///home/me/tex.png" is /home/me/tex.png,
+    // "file:///C:/tex.png" is C:/tex.png on Windows.
+    let raw = match uri.strip_prefix("file:") {
+        Some(rest) => {
+            let path = rest.strip_prefix("//").filter(|path| path.starts_with('/')).unwrap_or(rest);
+            if cfg!(windows) {
+                path.strip_prefix('/').unwrap_or(path)
+            } else {
+                path
+            }
+        }
+        None => uri,
+    };
     let decoded = decode_uri(raw)?;
-    if decoded.starts_with(['/', '\\']) || decoded.contains("://") {
+    let rooted = decoded.starts_with('/');
+    if decoded.starts_with("//") || decoded.starts_with('\\') || cfg!(windows) && rooted || decoded.contains("://") {
         return Err(AssetError::invalid("texture resource must be a local file"));
     }
     let path = PathBuf::from(decoded);
     if path.is_absolute() {
-        path.canonicalize().map_err(|_| AssetError::invalid("texture resource not found"))
+        path.canonicalize()
+            // "file:///tex.png" for a file beside the .dae
+            .or_else(|_| relative_path(root, raw.trim_start_matches('/')))
+            .map_err(|_| AssetError::invalid("texture resource not found"))
     } else {
         relative_path(root, raw)
     }
@@ -2791,6 +2807,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+    /// The same on Linux and macOS, where the root's slash belongs to the path.
+    #[cfg(unix)]
+    #[test]
+    fn collada_resolves_absolute_texture_paths() {
+        let files = Files::new();
+        let path = files.0.join("texture-demo.png").canonicalize().expect("path");
+        // the .dae is elsewhere
+        let elsewhere = files.0.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).expect("folder");
+        let absolute = path.to_string_lossy().into_owned();
+        for uri in [absolute.clone(), format!("file://{absolute}"), format!("file:{absolute}")] {
+            assert_eq!(collada_image_path(&elsewhere, &uri).expect("absolute path"), path, "{uri}");
+        }
+        assert_eq!(
+            collada_image_path(&files.0, "file:///texture-demo.png").expect("beside the .dae"),
+            path
+        );
+        for uri in [
+            "https://example.invalid/image.png",
+            "file://server/share/image.png",
+            "file:////server/share/image.png",
+            "//server/share/image.png",
+            r"\\server\share\image.png",
+        ] {
+            assert!(collada_image_path(&files.0, uri).is_err(), "{uri}");
+        }
     }
     #[cfg(windows)]
     #[test]

@@ -71,9 +71,11 @@ pub(super) fn start_listener(
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(30)),
                 Err(e) => {
+                    // a connection reset before it was accepted, or no free
+                    // socket for a moment: the next one may work
                     worker.status.lock().error = Some(e.to_string());
                     ctx.request_repaint();
-                    break;
+                    std::thread::sleep(Duration::from_millis(250));
                 }
             }
         }
@@ -108,6 +110,9 @@ fn serve(
     rest_axes: &std::collections::HashMap<String, [f32; 16]>,
     ctx: &egui::Context,
 ) -> io::Result<()> {
+    // On macOS and Windows an accepted socket inherits the listener's
+    // non-blocking mode, under which the timeouts below do nothing.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(150)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     stream.set_nodelay(true)?;
