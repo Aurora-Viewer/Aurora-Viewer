@@ -1653,9 +1653,12 @@ when unfocused") is ignored during a screenshot.
   1920x1080 at 24 a second to <folder>`, then `director: render of 25
   frames written to <folder>`): 25 files `Aurora_00000.png` to
   `Aurora_00024.png` in a new `Aurora_<date>` folder of `<Videos>/Aurora
-  Viewer`, the first black, the title in the middle, the last black,
-  whatever the window's size; the Output section shows the progress
-  meanwhile. With `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` (1 to 720) the
+  Viewer`, the title in the middle of each, the first and the last black
+  behind it, whatever the window's size; the Output section shows the progress
+  meanwhile. The title has the same size in every image, the first one
+  too, which waits for it (`director: the first frame waited … ms for its
+  titles`; five seconds at the most, then `a title could not be drawn in
+  time`). With `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` (1 to 720) the
   Director's motion blur is on at that shutter: its live view and live
   films blur along the motion vectors, and `render` draws each frame as
   sub-frames over the time the shutter stays open, averaged (the log adds
