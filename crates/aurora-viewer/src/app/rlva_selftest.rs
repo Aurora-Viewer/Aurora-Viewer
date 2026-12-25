@@ -40,6 +40,14 @@ impl App {
         if self.rlva_selftest.runner.event(&mut self.world, &event) {
             return;
         }
+        // The bridge consumes its private messages here, before
+        // `on_app_event`; keep the scripted AO state they carry.
+        let scripted = match &event {
+            NetEvent::Chat(chat) if chat.message.starts_with("<auroraAO") && self.bridge_runtime.owns_scripted_ao(chat.source_id) => {
+                crate::world::bridge::scripted_ao_tag(&chat.message)
+            }
+            _ => None,
+        };
         // (named only while profiling: a slow one says which event it was)
         let name = self.frame_profile.enabled().then(|| crate::frame_profile::debug_head(&event, 48));
         let started = Instant::now();
@@ -54,6 +62,8 @@ impl App {
             if let Some(app_name) = &app_name {
                 crate::frame_profile::slow_step(&format!("app event {app_name}"), started);
             }
+        } else if let Some(state) = scripted {
+            self.apply_scripted_ao(state);
         }
     }
 
