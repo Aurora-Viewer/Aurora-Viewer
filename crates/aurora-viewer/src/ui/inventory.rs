@@ -4704,7 +4704,6 @@ pub fn show(
             key: window.id,
             name: item.name.clone(),
             dirty: window.state.preview_dirty,
-            enabled: window.state.preview.is_none() || world.inventory.can_preview(item.asset_type),
             asking: matches!(window.state.dialog, Some(EditDialog::Discard(_) | EditDialog::SaveEmbedded(_))),
         })
     }));

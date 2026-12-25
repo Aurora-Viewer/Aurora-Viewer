@@ -37,7 +37,6 @@ pub struct Member {
     pub key: Uuid,
     pub name: String,
     pub dirty: bool,
-    pub enabled: bool,
     /// A save, discard or cancel question waits for an answer: the strip is
     /// locked, or a click on another tab would hide the question.
     pub asking: bool,
@@ -193,7 +192,6 @@ impl Hosts {
             if group.asking().is_none()
                 && !group.closing
                 && let Some(id) = group.pending.take()
-                && live.get(&id).is_some_and(|member| member.enabled)
                 && group.keys.contains(&id)
             {
                 group.selected = id;
@@ -202,17 +200,6 @@ impl Hosts {
                 && let Some(id) = group.keys.first()
             {
                 group.selected = *id;
-            }
-            if !live.get(&group.selected).is_some_and(|member| member.enabled)
-                && let Some(id) = group.keys.iter().find(|id| live[id].enabled)
-            {
-                group.selected = *id;
-            }
-            // every tab disabled (RLVa: no notecard previews) draws nothing
-            // that could carry a close on: a close under way is dropped, or
-            // the tabs would close themselves once the restriction lifts
-            if !group.keys.iter().any(|id| live[id].enabled) {
-                group.closing = false;
             }
             // a question shows on its own tab whatever asked for another
             if let Some(asking) = group.asking() {
@@ -303,13 +290,13 @@ pub fn group_title() -> String {
     aurora_i18n::tr!("resource-preview-tabs-title").to_string()
 }
 
-/// What a greyed tab says on hover: viewing refused (RLVa's @viewnote,
-/// @viewscript, @viewtexture), the group closing, or another tab's
-/// question waiting for an answer.
-pub fn disabled_tab_tip(enabled: bool, closing: bool) -> &'static str {
-    if !enabled {
-        aurora_i18n::tr!("resource-preview-tab-restricted")
-    } else if closing {
+/// What a greyed tab says on hover: the group closing, or another tab's
+/// question waiting for an answer. RLVa's @viewnote, @viewscript and
+/// @viewtexture grey none: they refuse to open a preview, and one already
+/// open stays, in a tab as in a window of its own
+/// (RlvUIEnabler::filterFloaterViewXXX, indra/newview/rlvui.cpp).
+pub fn disabled_tab_tip(closing: bool) -> &'static str {
+    if closing {
         aurora_i18n::tr!("resource-preview-tab-closing")
     } else {
         aurora_i18n::tr!("resource-preview-tab-question")
@@ -356,14 +343,8 @@ impl View {
                                 member.name.clone()
                             };
                             let selected = member.key == self.selected;
-                            let response = super::widgets::pill_tab_why(
-                                ui,
-                                p,
-                                &name,
-                                selected,
-                                member.enabled && (selected || !locked),
-                                disabled_tab_tip(member.enabled, self.closing),
-                            );
+                            let response =
+                                super::widgets::pill_tab_why(ui, p, &name, selected, selected || !locked, disabled_tab_tip(self.closing));
                             if response.clicked() && !locked {
                                 self.selected = member.key;
                                 self.chosen = Some(member.key);
@@ -397,7 +378,6 @@ mod tests {
             key: Uuid::from_u128(n),
             name: format!("Item {n}"),
             dirty: false,
-            enabled: true,
             asking: false,
         }
     }
@@ -474,27 +454,6 @@ mod tests {
         assert!(!hosts.cancel_member(key), "a window in no group");
         assert!(hosts.group(KIND, vec![key, Uuid::from_u128(2)]));
         assert!(hosts.cancel_member(key));
-    }
-    #[test]
-    fn a_group_with_every_tab_disabled_drops_a_close_under_way() {
-        let mut hosts = Hosts::default();
-        let keys = [1, 2].map(Uuid::from_u128);
-        hosts.group(KIND, keys.to_vec());
-        hosts.update([member(1), member(2)]);
-        let mut view = hosts.view(keys[0]).unwrap();
-        view.closing(&mut false);
-        hosts.report(&mut view);
-        assert!(hosts.view(keys[0]).unwrap().closing);
-        // RLVa takes the previews away: nothing draws, nothing carries the close
-        let disabled = |n| Member {
-            enabled: false,
-            ..member(n)
-        };
-        hosts.update([disabled(1), disabled(2)]);
-        assert!(!hosts.view(keys[0]).unwrap().closing);
-        // the restriction lifts: the tabs stay open
-        hosts.update([member(1), member(2)]);
-        assert!(!hosts.view(keys[0]).unwrap().closing && hosts.view(keys[1]).is_some());
     }
     #[test]
     fn a_new_group_takes_the_lowest_free_window_of_its_kind() {

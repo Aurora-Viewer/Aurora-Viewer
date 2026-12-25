@@ -630,6 +630,30 @@ fn bulk_resource_tabs_keep_drafts_cameras_and_save_replies_separate() {
     assert_eq!(editor.message, "Save failed");
 }
 
+/// RlvUIEnabler::filterFloaterViewXXX (rlvui.cpp) refuses only to open: a
+/// texture already open stays within reach in its group, as in a window of
+/// its own, and no other one joins it.
+#[test]
+fn rlva_viewtexture_leaves_the_open_tabs_within_reach() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let avatars = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+    let mut f = Fixture::new(avatars, Preferences::default());
+    let ids = [110, 113].map(Uuid::from_u128);
+    f.resources.open_group(&f.ctx, &f.world, ids.to_vec());
+    f.settle();
+    assert_eq!(f.resources.preview_groups[0].selected, ids[0]);
+    f.world.inventory.rlva_preview_mask = 1;
+    f.settle();
+    assert_eq!(f.resources.preview_groups[0].selected, ids[0], "the shown texture stays");
+    f.click_label("Preview 113");
+    assert_eq!(f.resources.preview_groups[0].selected, ids[1]);
+    f.click_label("Preview 110");
+    assert_eq!(f.resources.preview_groups[0].selected, ids[0], "the user can go back to it");
+    f.resources.open_preview(&f.ctx, &f.world, Uuid::from_u128(111));
+    f.settle();
+    assert_eq!(f.resources.windows.len(), 2, "no other texture opens");
+}
+
 #[test]
 fn closing_a_resource_tab_host_checks_each_dirty_material_and_cancel_keeps_the_rest() {
     let _inline = crate::scene::jobs::execute_inline_on_this_thread();

@@ -518,13 +518,6 @@ impl LibraryUi {
                 continue;
             }
             group.keep_selected(&before);
-            let allowed = |id: &Uuid| {
-                world
-                    .inventory
-                    .items
-                    .get(id)
-                    .is_some_and(|item| world.inventory.can_preview(item.asset_type))
-            };
             // the selected material's save question keeps its tab in front:
             // a preview asked for meanwhile waits for the answer
             let confirming = |id: &Uuid| {
@@ -553,12 +546,7 @@ impl LibraryUi {
                 // nor does it take over a close under way: the tab in front
                 // carries it on, and one brought forward would close at once
                 if !group.closing
-                    && let Some(id) = group.pending.take().filter(|id| group.items.contains(id) && allowed(id))
-                {
-                    group.selected = id;
-                }
-                if !allowed(&group.selected)
-                    && let Some(id) = group.items.iter().copied().find(allowed)
+                    && let Some(id) = group.pending.take().filter(|id| group.items.contains(id))
                 {
                     group.selected = id;
                 }
@@ -712,18 +700,13 @@ impl LibraryUi {
                                 for (index, name) in labels.iter().enumerate() {
                                     let member = group.items[index];
                                     let selected = group.selected == member;
-                                    let allowed = world
-                                        .inventory
-                                        .items
-                                        .get(&member)
-                                        .is_some_and(|item| world.inventory.can_preview(item.asset_type));
                                     let response = widgets::pill_tab_why(
                                         ui,
                                         p,
                                         name,
                                         selected,
-                                        allowed && (selected || !locked),
-                                        crate::ui::preview_tabs::disabled_tab_tip(allowed, group.closing),
+                                        selected || !locked,
+                                        crate::ui::preview_tabs::disabled_tab_tip(group.closing),
                                     );
                                     if response.clicked() && !locked {
                                         group.selected = member;

@@ -892,7 +892,6 @@ impl Editors {
                     key,
                     name: e.name.clone(),
                     dirty: e.dirty(),
-                    enabled: true,
                     asking: e.close_prompt,
                 }),
         );
