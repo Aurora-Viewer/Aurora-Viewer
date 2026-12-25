@@ -346,6 +346,18 @@ const FLOATER_MARGIN: egui::Margin = egui::Margin {
     bottom: 10,
 };
 const FLOATER_STROKE: f32 = 1.0;
+
+/// [`FLOATER_MARGIN`] at `scale` (`Floater::scale`).
+fn floater_margin(scale: f32) -> egui::Margin {
+    let scaled = |side: i8| (f32::from(side) * scale).round() as i8;
+    egui::Margin {
+        left: scaled(FLOATER_MARGIN.left),
+        right: scaled(FLOATER_MARGIN.right),
+        top: scaled(FLOATER_MARGIN.top),
+        bottom: scaled(FLOATER_MARGIN.bottom),
+    }
+}
+
 /// The title row's least height, its title's size, and the room left
 /// between the divider under it and the body.
 const TITLE_ROW_MIN: f32 = 28.0;
@@ -1441,16 +1453,8 @@ impl<'a> Floater<'a> {
                     bottom: 4,
                     ..FLOATER_MARGIN
                 }
-            } else if self.scale != 1.0 {
-                let scaled = |side: i8| (f32::from(side) * self.scale).round() as i8;
-                egui::Margin {
-                    left: scaled(FLOATER_MARGIN.left),
-                    right: scaled(FLOATER_MARGIN.right),
-                    top: scaled(FLOATER_MARGIN.top),
-                    bottom: scaled(FLOATER_MARGIN.bottom),
-                }
             } else {
-                FLOATER_MARGIN
+                floater_margin(self.scale)
             });
         // Ctrl+W closes it as its cross does, when it is the frontmost.
         // Ctrl+Shift+W closes every window, one without a close cross too,
@@ -2049,7 +2053,10 @@ impl<'a> Floater<'a> {
                 }
                 if scrolls {
                     let above = ui.cursor().top() - ui.max_rect().top();
-                    let room = (work.height() - above - BODY_CHROME).max(MIN_SCROLLED_BODY);
+                    // (the margins of the frame, at its scale)
+                    let margin = floater_margin(self.scale);
+                    let chrome = margin.topf() + margin.bottomf() + 2.0 * FLOATER_STROKE;
+                    let room = (work.height() - above - chrome).max(MIN_SCROLLED_BODY);
                     // exactly the room tall while it scrolls, not the
                     // smaller room a squeeze left (`auto_height_body`)
                     let shown = crate::ui::scroll_area::ScrollArea::vertical()

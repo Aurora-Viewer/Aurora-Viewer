@@ -30,7 +30,7 @@
 //! the arrow keys select among them and Enter clicks the selected one.
 //!
 //! The sub-menus of a menu wrapped in [`tearable`] (the wolf menu) can be
-//! torn off into windows of their own, as in the Legacy Viewer: see
+//! torn off into windows of their own, as in Firestorm: see
 //! [`scoped`] and `ui/bars/torn.rs`.
 
 mod command;
@@ -2037,8 +2037,8 @@ fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
 }
 
 // Tear-off menus: port of LLMenuItemTearOffGL and LLTearOffMenu
-// (indra/llui/llmenugl.cpp, originally LGPL 2.1). The sub-menus of a menu
-// wrapped in [`tearable`] start with a tear-off row; a click on it asks for
+// (Firestorm, indra/llui/llmenugl.cpp, originally LGPL 2.1). The sub-menus
+// of a menu wrapped in [`tearable`] start with a tear-off row; a click on it asks for
 // a window of their own (`ui/bars/torn.rs`), which draws the same menu
 // again through [`scoped`]: only the rows of the torn-off sub-menu are
 // drawn there, so every entry keeps its own rule and action, and a click
@@ -2119,6 +2119,12 @@ pub fn set_torn(ctx: &egui::Context, torn: Vec<Vec<String>>) {
     ctx.data_mut(|d| d.insert_temp(torn_id(), torn));
 }
 
+/// Ask for the window of a torn-off sub-menu, taken by the next
+/// [`take_tear_request`].
+pub(crate) fn ask_tear_off(ctx: &egui::Context, request: TearRequest) {
+    ctx.data_mut(|d| d.insert_temp(tear_request_id(), request));
+}
+
 /// The tear-off row clicked this frame, if any.
 pub fn take_tear_request(ctx: &egui::Context) -> Option<TearRequest> {
     ctx.data_mut(|d| {
@@ -2173,8 +2179,9 @@ fn tear_step(label: &str) -> Option<Step> {
 }
 
 /// Whether the row about to be drawn is: outside a torn-off window's own
-/// sub-menu, it is not.
-fn tear_drawn() -> bool {
+/// sub-menu, it is not. What a menu draws besides its rows (the toolbar's
+/// "Drop here") asks it too.
+pub(crate) fn tear_drawn() -> bool {
     TEAR.with_borrow(|t| t.as_ref().is_none_or(|t| drawn(&t.path, t.target.as_deref())))
 }
 
@@ -2242,7 +2249,7 @@ fn tear_row(ui: &mut Ui, p: &Palette, in_window: bool) {
         // on the screen, where the window opens: the menu of scaled bars
         // has its own points (`bar_scale`)
         let rect = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), rect);
-        ui.ctx().data_mut(|d| d.insert_temp(tear_request_id(), TearRequest { path, rect }));
+        ask_tear_off(ui.ctx(), TearRequest { path, rect });
         ui.close();
     }
 }

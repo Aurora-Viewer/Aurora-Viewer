@@ -68,6 +68,7 @@
 //   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
 //   newview/llmediactrl.cpp, newview/llmediactrl.h,
 //   llprimitive/llmediaentry.cpp, llprimitive/llmediaentry.h,
+//   llui/llmenugl.cpp, llui/llmenugl.h,
 //   newview/llmoveview.cpp, newview/llmoveview.h, newview/llnavigationbar.cpp,
 //   newview/llnavigationbar.h, newview/llnetmap.cpp, newview/llnetmap.h,
 //   newview/llnotificationofferhandler.cpp, newview/llpanelgroupbulkban.cpp,
@@ -4461,8 +4462,9 @@ impl App {
         self.options_ui.chat_log_share_offer = None;
         self.follow_ui = Default::default();
         self.portal_ui = Default::default();
-        // torn-off menus last for the session (LLTearOffMenu)
-        self.torn_menus.clear();
+        // torn-off menus last for the session (LLTearOffMenu, Firestorm,
+        // indra/llui/llmenugl.cpp)
+        self.torn_menus.clear(&self.egui_ctx);
         // A preview can already own large buffered downloads.
         self.scene.jobs.discard(std::mem::take(&mut self.object_export_job));
         self.object_export = Default::default();

@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llui/llmenugl.cpp, llui/llmenugl.h
+// Firestorm sources (indra/):
+//   [Firestorm] llui/llmenugl.cpp, llui/llmenugl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -11,13 +11,13 @@
 
 //! Torn-off menus: the sub-menus of the wolf menu taken out into windows of
 //! their own, which stay open while their entries are used. Port of
-//! LLTearOffMenu and LLMenuItemTearOffGL::onCommit (indra/llui/llmenugl.cpp,
-//! originally LGPL 2.1): the window takes the menu's label as its title,
-//! opens where the menu was and as wide, has no minimize button, and closes
-//! with its cross or its own tear-off row. One window per sub-menu; a
-//! sub-menu of a torn-off window can be torn off in turn. They last for the
-//! session, as in the Legacy Viewer (nothing restores them at the next
-//! login); `ui_layout.ron` remembers where each was.
+//! LLTearOffMenu and LLMenuItemTearOffGL::onCommit (Firestorm,
+//! indra/llui/llmenugl.cpp, originally LGPL 2.1): the window takes the
+//! menu's label as its title, opens where the menu was and as wide, has no
+//! minimize button, and closes with its cross or its own tear-off row. One
+//! window per sub-menu; a sub-menu of a torn-off window can be torn off in
+//! turn. They last for the session, as in Firestorm (nothing restores them
+//! at the next login); `ui_layout.ron` remembers where each was.
 //!
 //! A window draws the whole menu again from the main menu's catalogue
 //! (`toolbar::commands::show`, with the user's own arrangement) through
@@ -79,9 +79,12 @@ impl TornMenus {
         self.windows.iter().map(|w| w.path.clone()).collect()
     }
 
-    /// The windows of the session, when it ends.
-    pub(crate) fn clear(&mut self) {
+    /// The windows of the session, when it ends, and a tear-off row clicked
+    /// but not taken yet, which would open one in the next session.
+    pub(crate) fn clear(&mut self, ctx: &egui::Context) {
         self.windows.clear();
+        menu::take_tear_request(ctx);
+        menu::set_torn(ctx, Vec::new());
     }
 }
 
@@ -209,8 +212,56 @@ mod tests {
         // the tear-off row of the window closes it, the other stays
         assert!(menus.toggle(path(&["World"]), row(), 1.0).is_none());
         assert_eq!(menus.paths(), vec![path(&["World", "Sun position"])]);
-        menus.clear();
+    }
+
+    /// The end of the session closes the windows and forgets a tear-off row
+    /// clicked in its last frame: the next session opens nothing.
+    #[test]
+    fn the_end_of_the_session_leaves_nothing_torn_off() {
+        let ctx = egui::Context::default();
+        let mut menus = TornMenus::default();
+        menus.toggle(path(&["World"]), row(), 1.0);
+        let request = menu::TearRequest {
+            path: path(&["Help"]),
+            rect: row(),
+        };
+        menu::ask_tear_off(&ctx, request);
+        menus.clear(&ctx);
         assert!(menus.paths().is_empty());
+        assert!(menu::take_tear_request(&ctx).is_none(), "the next session would open Help");
+    }
+
+    /// A menu taller than the room scrolls in a window that stays in the
+    /// room, its margins at the bars' scale included.
+    #[test]
+    fn a_tall_window_stays_in_the_room_at_any_scale() {
+        let p = crate::theme::Theme::default().palette();
+        let work = Rect::from_min_max(Pos2::new(0.0, 50.0), Pos2::new(1280.0, 840.0));
+        for scale in [1.0, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            let mut menus = TornMenus::default();
+            let id = menus.toggle(path(&["World"]), row(), scale).expect("torn off");
+            for _ in 0..8 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                    ..Default::default()
+                };
+                let _output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                    crate::ui::layout::set_work_area(ui.ctx(), work);
+                    window(ui.ctx(), &p, &mut menus.windows[0], scale, &mut |ui, _| {
+                        ui.allocate_exact_size(Vec2::new(ui.available_width(), 3000.0), egui::Sense::hover());
+                        true
+                    });
+                }));
+            }
+            let shown = ctx.memory(|m| m.area_rect(egui::Id::unique(&id))).expect("the window");
+            assert!(
+                shown.height() <= work.height() + 1.0,
+                "{} tall in a room of {} at {scale}",
+                shown.height(),
+                work.height()
+            );
+        }
     }
 
     #[test]
