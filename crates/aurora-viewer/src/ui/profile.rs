@@ -1240,6 +1240,10 @@ fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
             w.confirm_close = false;
             return false;
         } else if name_error.is_some() {
+            // (its form says why)
+            w.classified_sel = Some(e.id);
+            w.tab = TAB_CLASSIFIEDS;
+            w.confirm_close = false;
             return false;
         } else {
             e.location = None;

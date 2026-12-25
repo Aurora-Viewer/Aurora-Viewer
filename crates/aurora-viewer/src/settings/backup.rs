@@ -151,15 +151,23 @@ impl Backup {
             }
         }
         if let Some(shots) = value.as_mut().and_then(|v| v.get_mut("camera_shots")).and_then(Value::as_array_mut) {
-            for shot in shots.iter_mut().filter_map(Value::as_object_mut) {
+            shots.retain_mut(|shot| {
+                let Some(shot) = shot.as_object_mut() else {
+                    return true;
+                };
                 // a camera preset's own environment holds the asset ids of the
                 // settings applied, whatever their rights: they stay out of a
                 // file made to be moved or shared. Without its light, the
-                // preset leaves the light shown as it is
+                // preset leaves the light shown as it is; one that held
+                // nothing else is left out, or it would come back as a view
                 if shot.get("light").is_some_and(|light| light["environment"].is_string()) {
                     shot.remove("light");
+                    return ["anchor", "lens", "looks", "placed"]
+                        .iter()
+                        .any(|part| shot.get(*part).is_some_and(|v| !v.is_null()));
                 }
-            }
+                true
+            });
         }
         Backup {
             format: FORMAT.into(),
@@ -328,6 +336,7 @@ impl Settings {
     fn keep_this_pc(&mut self, current: &Settings) {
         self.username = current.username.clone();
         self.remember_username = current.remember_username;
+        self.proxy = current.proxy.clone();
         self.last_login = current.last_login.clone();
         self.remember_password = current.remember_password;
         self.grid = current.grid.clone();
@@ -452,6 +461,7 @@ mod tests {
             chat_log_location: "D:\\logs".into(),
             ..Settings::default()
         };
+        s.proxy.web_host = "proxy.test".into();
         s.select_chat_log_account("agni", Uuid::from_u128(1));
         s.select_chat_log_account("agni", Uuid::from_u128(2));
         s.chat_log_location = "D:\\logs-second".into();
@@ -657,7 +667,15 @@ mod tests {
             ..crate::camera::CameraShot::at_avatar("Window seat".into(), [0.0; 3], [0.0; 3])
         };
         let settings = Settings {
-            camera_shots: vec![shot(Some(format!("{{'sky_id':u{asset}}}"))), shot(None)],
+            camera_shots: vec![
+                shot(Some(format!("{{'sky_id':u{asset}}}"))),
+                shot(None),
+                // the light alone: nothing left of it
+                crate::camera::CameraShot {
+                    anchor: None,
+                    ..shot(Some(format!("{{'sky_id':u{asset}}}")))
+                },
+            ],
             ..Default::default()
         };
         let backup = Backup::new(&settings, None);

@@ -964,6 +964,16 @@ fn edit_classified(w: &mut Window, edit: (ClassifiedEdit, ClassifiedEdit)) {
     w.confirm_delete = false;
 }
 
+/// The classified `id` is gone: its form too, but not another one's, which
+/// may hold unsaved changes.
+fn classified_deleted(w: &mut Window, id: Uuid) {
+    if w.classified_edit.as_ref().is_some_and(|(e, _)| e.id == id) {
+        w.classified_edit = None;
+    }
+    w.classified_sel = w.classified_edit.as_ref().map(|(e, _)| e.id);
+    w.confirm_delete = false;
+}
+
 /// The strip that asks the price of a new classified (floater_price_for_listing.xml).
 /// Some(true) on Publish, Some(false) on Cancel.
 fn publish_strip(ui: &mut egui::Ui, p: &Palette, publish: &mut Publish, name: &str) -> Option<bool> {
@@ -1076,14 +1086,13 @@ fn classified_card(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, id: Uuid, o
         w.classified_sel = if w.classified_sel == Some(id) { None } else { Some(id) };
         w.confirm_delete = false;
     }
-    if open && w.confirm_delete && !id.is_nil() {
+    // (the one unfolded: another may be open in its form)
+    if w.classified_sel == Some(id) && w.confirm_delete && !id.is_nil() {
         let name = info.map(|c| c.name.clone()).unwrap_or_default();
         match confirm_strip(ui, p, &aurora_i18n::tr!("ui-profile-aurora-delete-classified", name = name)) {
             Some(true) => {
                 env.actions.push(ProfileAction::Net(NetCommand::ClassifiedDelete(id)));
-                w.classified_sel = None;
-                w.classified_edit = None;
-                w.confirm_delete = false;
+                classified_deleted(w, id);
             }
             Some(false) => w.confirm_delete = false,
             None => {}
@@ -1318,7 +1327,7 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
     let creating = e.id.is_nil();
     let mut publish_asked = false;
     let mut cancel = false;
-    let mut delete = false;
+    let mut delete = None;
     let radius = ui.visuals().window_corner_radius;
     ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
     ui.add_space(8.0);
@@ -1545,8 +1554,9 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
                 env.actions.push(ProfileAction::ShowOnMap(e.pos));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                delete =
-                    widgets::action_button(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), ActionKind::Danger, size).clicked();
+                if widgets::action_button(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), ActionKind::Danger, size).clicked() {
+                    delete = Some(e.id);
+                }
             });
         }
     });
@@ -1569,7 +1579,8 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
         w.publish = None;
         w.classified_sel = None;
     }
-    if delete {
+    if let Some(id) = delete {
+        w.classified_sel = Some(id);
         w.confirm_delete = true;
     }
 }
@@ -1983,7 +1994,12 @@ mod tests {
         let id = Uuid::from_u128(5);
         w.publish = None;
         w.classified_edit = Some((named(id, ""), named(id, "Hats")));
+        w.confirm_close = true;
         assert!(!save_all(&mut w, &mut actions) && actions.is_empty() && w.publish.is_none());
+        assert!(
+            w.classified_sel == Some(id) && !w.confirm_close,
+            "its form is shown, which says why"
+        );
         w.classified_edit = Some((named(id, "Caps"), named(id, "Hats")));
         assert!(save_all(&mut w, &mut actions));
         assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::ClassifiedUpdate(c))] if c.name == "Caps"));
@@ -2009,6 +2025,27 @@ mod tests {
         w.classified_edit = Some((named(first, "Hats"), named(first, "Hats")));
         edit_classified(&mut w, (named(second, "Shoes"), named(second, "Shoes")));
         assert!(w.classified_edit.as_ref().is_some_and(|(e, _)| e.id == second));
+    }
+
+    #[test]
+    fn deleting_a_classified_keeps_the_form_of_another() {
+        let [first, second] = [5, 6].map(Uuid::from_u128);
+        let edit = |id| ClassifiedEdit {
+            id,
+            name: "Hats".into(),
+            ..Default::default()
+        };
+        // a draft, one being edited, the deleted one itself
+        for (open, kept) in [(Uuid::nil(), true), (first, true), (second, false)] {
+            let mut w = Window::new(Uuid::from_u128(1));
+            w.classified_edit = Some((edit(open), ClassifiedEdit::default()));
+            w.classified_sel = Some(second);
+            w.confirm_delete = true;
+            classified_deleted(&mut w, second);
+            assert_eq!(w.classified_edit.is_some(), kept);
+            assert_eq!(w.classified_sel, kept.then_some(open));
+            assert!(!w.confirm_delete);
+        }
     }
 
     #[test]
