@@ -100,6 +100,10 @@ const STALLED: Duration = Duration::from_secs(30);
 /// each next one twice as long.
 const MAX_SHORT_RETRIES: u8 = 3;
 
+/// Missing images remembered once nobody wants them any more. Past it they are
+/// all forgotten: one wanted again is asked once more.
+const MAX_UNWANTED_MISSING: usize = 1024;
+
 /// `IMG_TYPE` (`llimage.h`). A host bake is `TYPE_AVATAR_BAKE`
 /// (`LLTextureFetchWorker::mType` when the host is set).
 pub const TYPE_NORMAL: u8 = 0;
@@ -214,7 +218,7 @@ impl Fetch {
     /// entry that missed the first answer would otherwise wait forever).
     pub fn sync(&mut self, wants: &[Want]) -> Vec<Uuid> {
         for slot in self.slots.values_mut() {
-            slot.seen = slot.missing;
+            slot.seen = false;
         }
         let mut still_missing = Vec::new();
         for w in wants {
@@ -254,9 +258,11 @@ impl Fetch {
         }
         // A finished transfer is left alone (`removeFromNetworkQueue(worker,
         // false)`); only one still in flight is cancelled.
+        let unwanted = self.slots.values().filter(|slot| slot.missing && !slot.seen).count();
+        let remember = unwanted <= MAX_UNWANTED_MISSING;
         let cancels = &mut self.cancels;
         self.slots.retain(|id, slot| {
-            let keep = slot.seen || slot.missing;
+            let keep = slot.seen || slot.missing && remember;
             if !keep {
                 cancels.extend(slot.cancel(*id));
             }
@@ -837,6 +843,25 @@ mod tests {
         let mut expect = head;
         expect.extend_from_slice(&tail);
         assert_eq!(got, Arrival::Complete(expect));
+    }
+
+    /// A long session meets many bakes no simulator has.
+    #[test]
+    fn missing_images_nobody_wants_are_not_kept_without_end() {
+        let mut fetch = Fetch::default();
+        let kept = want(1);
+        let mut now = Instant::now();
+        let mut most = 0;
+        for n in 2..=3000 {
+            fetch.sync(&[kept.clone(), want(n)]);
+            now += Duration::from_secs(1);
+            fetch.take_outbound(now, |_| sim(1), |_| true);
+            fetch.not_in_database(Uuid::from_u128(1), 7);
+            assert!(fetch.not_in_database(Uuid::from_u128(n), 7));
+            most = most.max(fetch.slots.len());
+        }
+        assert!(most <= MAX_UNWANTED_MISSING + 3, "{most}");
+        assert!(fetch.is_missing(&Uuid::from_u128(1)), "one still wanted stays missing");
     }
 
     #[test]
