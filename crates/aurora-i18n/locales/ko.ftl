@@ -1838,7 +1838,7 @@ notecard-markdown-demo =
     일반 코드 블록
     ```
 notecard-lsl-demo = # 노트카드 속 LSL
-    **LSL** 버튼을 사용한 다음 스크립트 편집기에서처럼 입력하세요.
+    아래의 **LSL** 버튼을 사용한 다음 스크립트 편집기에서처럼 입력하세요.
 
     ```lsl
     default
