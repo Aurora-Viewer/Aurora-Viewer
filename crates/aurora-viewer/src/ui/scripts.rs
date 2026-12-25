@@ -337,6 +337,7 @@ impl Editors {
         self.back_up_now(true);
         self.backups.release();
         self.includes.clear();
+        self.tab_hosts.stop_closing();
         self.documents.retain(|e| e.dirty() || e.saving.is_some());
         for e in &mut self.documents {
             e.colors.cancel(&mut e.source);

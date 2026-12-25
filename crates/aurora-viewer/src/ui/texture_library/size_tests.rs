@@ -818,3 +818,29 @@ fn a_new_batch_keeps_a_waiting_material_question_in_front_and_a_close_is_not_han
     f.resources.material_saved(request, &Err("Save failed".to_owned()));
     assert!(f.resources.preview_groups[0].closing);
 }
+
+#[test]
+fn a_resource_group_stops_closing_when_the_tab_being_saved_moves_to_another_group() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let avatars = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+    let mut f = Fixture::new(avatars, Preferences::default());
+    let [material, left, last, other] = [113, 110, 111, 112].map(Uuid::from_u128);
+    f.resources.open_group(&f.ctx, &f.world, vec![material, left, last]);
+    f.settle();
+    // the group closes, and waits for its material's save
+    let window = f.resources.windows.iter_mut().find(|w| w.id == material).unwrap();
+    let editor = window.editor.as_mut().unwrap();
+    Arc::make_mut(&mut editor.draft).roughness_factor = 0.23;
+    editor.close_after_save = true;
+    assert!(f.resources.begin_material_save(material, Uuid::from_u128(9400)));
+    assert_eq!(f.resources.preview_groups[0].selected, material);
+    f.resources.preview_groups[0].closing = true;
+    f.settle();
+    assert_eq!(f.resources.windows.len(), 3);
+    // the material opened together with another texture meanwhile
+    f.resources.open_group(&f.ctx, &f.world, vec![material, other]);
+    f.settle();
+    assert_eq!(f.resources.preview_groups[0].items, [left, last], "the tabs left stay open");
+    assert!(f.resources.preview_groups.iter().all(|group| !group.closing));
+    assert_eq!(f.resources.windows.len(), 4);
+}

@@ -441,6 +441,9 @@ impl LibraryUi {
         for group in &mut self.preview_groups {
             let before = group.items.clone();
             group.items.retain(|id| !seen.contains(id));
+            // the tab that carried a close (its save still on its way) took
+            // it along: the tabs left were not told to close
+            group.closing &= group.items.contains(&group.selected);
             group.keep_selected(&before);
             // (one down to its last tab that gives none keeps its window)
             if group.items.len() < before.len() && group.items.len() < 2 {
@@ -933,6 +936,9 @@ impl LibraryUi {
                         }
                         if ui.button(aurora_i18n::tr!("common-cancel")).clicked() {
                             editor.confirm_close = false;
+                            // (asked again while Save was on its way: the
+                            // save goes on, the window stays)
+                            editor.close_after_save = false;
                             if let Some(group) = group.as_mut() {
                                 group.closing = false;
                             }

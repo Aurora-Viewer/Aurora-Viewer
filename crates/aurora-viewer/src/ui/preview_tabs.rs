@@ -238,6 +238,13 @@ impl Hosts {
         group.closing = false;
         true
     }
+    /// No group closes any more (the connection lost while one waited for a
+    /// save): the tabs left stay open.
+    pub fn stop_closing(&mut self) {
+        for group in &mut self.groups {
+            group.closing = false;
+        }
+    }
     /// A document whose save failed is shown. The close it was carrying on (its
     /// tab in front) stops; a close another tab carries on is that tab's: it
     /// goes on, and asks about this document, still unsaved, in its turn.
@@ -451,6 +458,13 @@ mod tests {
         hosts.report(&mut second);
         assert!(!hosts.view(keys[1]).unwrap().closing);
         assert!(hosts.view(keys[2]).is_some());
+        // the connection lost during a close
+        let mut second = hosts.view(keys[1]).unwrap();
+        second.closing(&mut false);
+        hosts.report(&mut second);
+        assert!(hosts.view(keys[1]).unwrap().closing);
+        hosts.stop_closing();
+        assert!(!hosts.view(keys[1]).unwrap().closing);
     }
     #[test]
     fn one_key_makes_no_group() {
