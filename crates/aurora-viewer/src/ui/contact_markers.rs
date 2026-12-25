@@ -243,6 +243,18 @@ fn chest(world: &World, scene: &Scene, id: &Uuid, now: Instant, root: Vec3, tag_
     }
 }
 
+/// Where the middle of a resident's chest is on the screen, and how far from
+/// the eye; None out of view.
+pub fn chest_on_screen(world: &World, scene: &Scene, id: &Uuid, proj: &Projector, eye: Vec3) -> Option<(Pos2, f32)> {
+    let root = crate::ui::context::avatar_position(world, id)?;
+    let at = scene
+        .stance(world, id, Instant::now())
+        .map_or_else(|| root.lerp(scene.name_tag_anchor(id, root), CHEST), |s| s.chest);
+    let (point, _) = proj.project(at)?;
+    let room = Rect::from_min_size(Pos2::ZERO, egui::vec2(proj.width, proj.height) / proj.ppp);
+    room.contains(point).then(|| (point, at.distance(eye)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn place(
     id: &Uuid,

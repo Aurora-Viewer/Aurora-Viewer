@@ -151,6 +151,7 @@ mod frame_gen_present;
 pub mod frame_priority;
 mod fsr;
 pub mod gi;
+pub mod gift_light;
 pub mod gpu_alloc;
 pub mod gpu_cull;
 pub mod gpu_diagnostics;
@@ -168,6 +169,8 @@ pub mod light_tiles;
 pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
+#[cfg(test)]
+mod metal_shader_tests;
 mod metalfx;
 mod metalfx_fg;
 mod motion_blur;
@@ -193,6 +196,8 @@ mod preview_mips;
 mod preview_veil;
 pub mod probes;
 pub mod projector_shadows;
+#[cfg(test)]
+mod puddle_tests;
 mod readback;
 mod render_thread;
 mod renderer;
@@ -238,6 +243,9 @@ mod ui_blur;
 mod ui_frame;
 mod ui_glass;
 pub mod ui_kept;
+pub mod ui_moment;
+pub mod ui_pulse;
+mod ui_soft;
 mod ui_textures;
 mod ui_world;
 pub mod upload;
@@ -247,6 +255,7 @@ pub mod vulkan_drivers;
 pub mod vulkan_layers;
 pub mod water_effects;
 pub mod water_fft;
+pub mod water_gate;
 #[cfg(test)]
 mod water_mirror_tests;
 mod water_ocean_gpu;
@@ -434,6 +443,7 @@ pub use types::*;
 pub use ui_blur::{blurred_backdrop, set_ui_blur};
 pub use ui_frame::{EguiFrame, EguiHandOver, vr_hint_marker};
 pub use ui_glass::{glass_diamond, glass_panel, glass_panel_faded, glass_panel_over, glass_region, scale_glass_radius};
+pub use ui_soft::soften;
 pub use ui_world::end_world_labels;
 pub use upload::{StagedMesh, StagedTexture, StagingPool, TexelFormat};
 
@@ -564,17 +574,21 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     }
 }
 
-/// env.wgsl as the device takes it: without the early depth test of deep
+/// env.wgsl as the device takes it: without the early depth tests of deep
 /// snow's surface (`fs_snow_mesh`, which then runs for the pixels the depth
-/// would have ruled out, and writes the same) where the device does not know
-/// it, as `object_shader_source` does for object.wgsl. Every module made
-/// from env.wgsl takes it from here.
+/// would have ruled out, and writes the same) and of the water reflection's
+/// gate (`fs_water_seen`, whose pipeline such a device does not make:
+/// water_gate.rs) where the device does not know them, as
+/// `object_shader_source` does for object.wgsl. Every module made from
+/// env.wgsl takes it from here.
 pub(crate) fn env_shader_source(features: wgpu::Features) -> String {
     let source = water_shader_source(&["env.wgsl"], crate::env_wgsl());
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
-        source.replace("@early_depth_test(less_equal)", "")
+        source
+            .replace("@early_depth_test(force)", "")
+            .replace("@early_depth_test(less_equal)", "")
     }
 }
 

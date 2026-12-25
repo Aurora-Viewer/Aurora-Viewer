@@ -720,6 +720,7 @@ dependencies = [
  "spirv",
  "thiserror 2.0.21",
  "wgpu",
+ "wgpu-naga-bridge",
  "windows-sys 0.61.2",
 ]
 
@@ -836,6 +837,7 @@ dependencies = [
  "ttf-parser",
  "unicode-bidi",
  "unicode-bidi-mirroring",
+ "unicode-segmentation",
  "uuid",
  "wayland-client",
  "wayland-protocols",
