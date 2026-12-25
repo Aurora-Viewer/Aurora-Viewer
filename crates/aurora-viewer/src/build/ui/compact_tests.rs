@@ -1579,6 +1579,226 @@ fn two_root_moves_after_a_joint_stretch_keep_both_later_poses() {
     assert_eq!(ids, vec![root_id, other_root_id], "undoing both names both moved roots");
 }
 
+/// Clearing redo after a move drops only the moved linkset's undone stretch:
+/// the untouched linkset still redoes its root and children.
+#[test]
+fn a_move_after_undoing_a_joint_stretch_keeps_the_other_redo_history() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let ctx = egui::Context::default();
+    let (root_key, root_id, child_key, child_id) = linked_child(&mut world, &tool);
+    let other_root_idx = world
+        .objects
+        .iter()
+        .find(|(_, o)| !o.is_avatar() && o.parent_id == 0 && o.key != root_key && o.key != child_key)
+        .unwrap()
+        .0;
+    let other_root = (
+        world.objects.get(other_root_idx).unwrap().key,
+        world.objects.get(other_root_idx).unwrap().full_id,
+    );
+    let other_child_idx = world
+        .objects
+        .iter()
+        .find(|(i, o)| *i != other_root_idx && !o.is_avatar() && o.key != root_key && o.key != child_key && o.parent_id == 0)
+        .unwrap()
+        .0;
+    let other_child = {
+        let c = world.objects.get_mut(other_child_idx).unwrap();
+        c.parent_id = other_root.0.local_id;
+        c.parent_region = other_root.0.region;
+        (c.key, c.full_id)
+    };
+    let stretch_update = |key: crate::world::objects::ObjKey, pos: Vec3| TransformUpdate {
+        local_id: key.local_id,
+        position: Some(pos),
+        rotation: None,
+        scale: Some(Vec3::splat(2.0)),
+        linked: false,
+        uniform: false,
+    };
+    tool.send(aurora_net::build::BuildCmd::Transform {
+        handle: root_key.region,
+        updates: vec![
+            stretch_update(root_key, Vec3::ZERO),
+            stretch_update(child_key, Vec3::X),
+            stretch_update(other_root.0, Vec3::ZERO),
+            stretch_update(other_child.0, Vec3::X),
+        ],
+    });
+    tool.selection = vec![root_key, other_root.0];
+    let mut undone = vec![root_id, child_id, other_root.1, other_child.1];
+    undone.sort_unstable();
+    let mut named = history_ids(&ctx, &mut world, &mut tool, &mut settings, false);
+    named.sort_unstable();
+    assert_eq!(named, undone);
+    // move only the first root: the simulator clears its linkset's redo
+    tool.send(aurora_net::build::BuildCmd::Transform {
+        handle: root_key.region,
+        updates: vec![TransformUpdate {
+            local_id: root_key.local_id,
+            position: Some(Vec3::Y),
+            rotation: None,
+            scale: None,
+            linked: true,
+            uniform: false,
+        }],
+    });
+    tool.selection = vec![other_root.0];
+    let mut redone = vec![other_root.1, other_child.1];
+    redone.sort_unstable();
+    let mut named = history_ids(&ctx, &mut world, &mut tool, &mut settings, true);
+    named.sort_unstable();
+    assert_eq!(named, redone, "redo of the untouched linkset names its root and children");
+}
+
+/// Separate linksets keep separate edit times in a Later marker: an edit of
+/// one linkset does not extend the other linkset's edit gap, so its second
+/// move is a new undo step.
+#[test]
+fn a_move_of_one_linkset_does_not_refresh_the_other_linkset_later_time() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let ctx = egui::Context::default();
+    let (root_key, root_id, child_key, child_id) = linked_child(&mut world, &tool);
+    let other_root_idx = world
+        .objects
+        .iter()
+        .find(|(_, o)| !o.is_avatar() && o.parent_id == 0 && o.key != root_key && o.key != child_key)
+        .unwrap()
+        .0;
+    let other_root = (
+        world.objects.get(other_root_idx).unwrap().key,
+        world.objects.get(other_root_idx).unwrap().full_id,
+    );
+    let other_child_idx = world
+        .objects
+        .iter()
+        .find(|(i, o)| *i != other_root_idx && !o.is_avatar() && o.key != root_key && o.key != child_key && o.parent_id == 0)
+        .unwrap()
+        .0;
+    let other_child = {
+        let c = world.objects.get_mut(other_child_idx).unwrap();
+        c.parent_id = other_root.0.local_id;
+        c.parent_region = other_root.0.region;
+        (c.key, c.full_id)
+    };
+    let stretch_update = |key: crate::world::objects::ObjKey, pos: Vec3| TransformUpdate {
+        local_id: key.local_id,
+        position: Some(pos),
+        rotation: None,
+        scale: Some(Vec3::splat(2.0)),
+        linked: false,
+        uniform: false,
+    };
+    tool.send(aurora_net::build::BuildCmd::Transform {
+        handle: root_key.region,
+        updates: vec![
+            stretch_update(root_key, Vec3::ZERO),
+            stretch_update(child_key, Vec3::X),
+            stretch_update(other_root.0, Vec3::ZERO),
+            stretch_update(other_child.0, Vec3::X),
+        ],
+    });
+    let move_root = |key: crate::world::objects::ObjKey, pos: Vec3| TransformUpdate {
+        local_id: key.local_id,
+        position: Some(pos),
+        rotation: None,
+        scale: None,
+        linked: true,
+        uniform: false,
+    };
+    tool.send(aurora_net::build::BuildCmd::Transform {
+        handle: root_key.region,
+        updates: vec![move_root(root_key, Vec3::Y)],
+    });
+    std::thread::sleep(std::time::Duration::from_millis(320));
+    tool.send(aurora_net::build::BuildCmd::Transform {
+        handle: root_key.region,
+        updates: vec![move_root(other_root.0, Vec3::Y)],
+    });
+    std::thread::sleep(std::time::Duration::from_millis(320));
+    tool.send(aurora_net::build::BuildCmd::Transform {
+        handle: root_key.region,
+        updates: vec![move_root(root_key, Vec3::Z)],
+    });
+    tool.selection = vec![root_key];
+    assert_eq!(
+        history_ids(&ctx, &mut world, &mut tool, &mut settings, false),
+        vec![root_id],
+        "the second move of A is its own step"
+    );
+    assert_eq!(
+        history_ids(&ctx, &mut world, &mut tool, &mut settings, false),
+        vec![root_id],
+        "the first move of A is the next step"
+    );
+    let mut named = history_ids(&ctx, &mut world, &mut tool, &mut settings, false);
+    named.sort_unstable();
+    let mut children = vec![root_id, child_id];
+    children.sort_unstable();
+    assert_eq!(named, children, "then the stretch names A's children");
+}
+
+/// A region change rekeys the stretch history and the last sent packet, so a
+/// restated packet still matches and the undone stretch keeps the new keys.
+#[test]
+fn stretch_history_follows_an_object_into_another_region() {
+    let (mut world, mut tool, _settings) = fixture();
+    let ctx = egui::Context::default();
+    let (root_key, _root_id, child_key, _child_id) = linked_child(&mut world, &tool);
+    let new_root = crate::world::objects::ObjKey {
+        region: root_key.region + (256u64 << 32),
+        local_id: root_key.local_id + 1000,
+    };
+    let new_child = crate::world::objects::ObjKey {
+        region: child_key.region + (256u64 << 32),
+        local_id: child_key.local_id + 1000,
+    };
+    let pairs = [(root_key, new_root), (child_key, new_child)];
+    stretch_linkset(&mut tool, root_key, child_key, Vec3::splat(2.0));
+    tool.follow_rekeyed(&world, &pairs);
+    assert_eq!(tool.stretch_prims(), [new_root, new_child], "the stretch step follows the keys");
+    let restated: Vec<TransformUpdate> = [new_root, new_child]
+        .iter()
+        .enumerate()
+        .map(|(i, k)| TransformUpdate {
+            local_id: k.local_id,
+            position: Some(if i == 0 { Vec3::ZERO } else { Vec3::X }),
+            rotation: None,
+            scale: Some(Vec3::splat(2.0)),
+            linked: false,
+            uniform: false,
+        })
+        .collect();
+    assert!(
+        tool.restates_stretch(new_root.region, &restated),
+        "the last sent packet follows the key"
+    );
+    // the undone stretch follows the keys too
+    let (mut world, mut tool, mut settings) = fixture();
+    let (root_key, root_id, child_key, child_id) = linked_child(&mut world, &tool);
+    let new_root = crate::world::objects::ObjKey {
+        region: root_key.region + (256u64 << 32),
+        local_id: root_key.local_id + 1000,
+    };
+    let new_child = crate::world::objects::ObjKey {
+        region: child_key.region + (256u64 << 32),
+        local_id: child_key.local_id + 1000,
+    };
+    stretch_linkset(&mut tool, root_key, child_key, Vec3::splat(2.0));
+    tool.selection = vec![root_key];
+    let mut undone = history_ids(&ctx, &mut world, &mut tool, &mut settings, false);
+    undone.sort_unstable();
+    let mut children = vec![root_id, child_id];
+    children.sort_unstable();
+    assert_eq!(undone, children);
+    tool.follow_rekeyed(&world, &[(root_key, new_root), (child_key, new_child)]);
+    assert_eq!(
+        tool.last_stretch_prims(true),
+        Some(&[new_root, new_child][..]),
+        "the undone stretch step follows the keys"
+    );
+}
+
 #[test]
 fn a_typed_spinner_value_past_the_displayed_decimals_is_committed() {
     let ctx = egui::Context::default();

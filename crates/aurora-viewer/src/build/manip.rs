@@ -1757,7 +1757,9 @@ fn apply(world: &mut World, d: &Drag, targets: &[(Vec3, Quat, Vec3)]) {
         if d.linked {
             // root moved alone: its other prims stay where they are
             for c in &m.children {
-                if let Some(o) = world.objects.get_mut(c.idx) {
+                if let Some(o) = world.objects.get_mut(c.idx)
+                    && o.full_id == c.full_id
+                {
                     o.position = wr.inverse() * (c.world_pos - wp) / m.visual_scale;
                     o.rotation = (wr.inverse() * c.world_rot).normalize();
                     o.render.needs_records = true;
@@ -1777,7 +1779,9 @@ fn apply(world: &mut World, d: &Drag, targets: &[(Vec3, Quat, Vec3)]) {
             let uniform = (f.x - f.y).abs() < 1e-6 && (f.y - f.z).abs() < 1e-6;
             let frame_rot = d.bounds.rotation;
             for c in &m.children {
-                let Some(o) = world.objects.get_mut(c.idx) else { continue };
+                let Some(o) = world.objects.get_mut(c.idx).filter(|o| o.full_id == c.full_id) else {
+                    continue;
+                };
                 // A linkset stretch runs along the selection's box axes: a
                 // second selected linkset turned relative to it takes its
                 // children's offsets through the box frame, so the axes not
@@ -2517,7 +2521,9 @@ fn send_updates(world: &World, d: &Drag, linked: bool, out: &mut Vec<BuildCmd>) 
         }
         // the children follow with their own place and size
         for c in &m.children {
-            let Some(o) = world.objects.get(c.idx) else { continue };
+            let Some(o) = world.objects.get(c.idx).filter(|o| o.full_id == c.full_id) else {
+                continue;
+            };
             by_region.entry(o.key.region).or_default().push(TransformUpdate {
                 local_id: o.key.local_id,
                 position: pos.then_some(o.position),
@@ -4719,6 +4725,48 @@ mod tests {
             c.position.abs_diff_eq(preview_child.0, 1e-6) && c.scale.abs_diff_eq(preview_child.1, 1e-6),
             "the recycled child slot stays unchanged"
         );
+    }
+
+    /// A stretch preview and release skip a child whose slot now holds another
+    /// object: neither the pose nor the transform update names the replacement.
+    #[test]
+    fn stretching_skips_a_child_whose_slot_was_recycled() {
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.snap = false;
+        settings.stretch_linksets = true;
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+        let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let now = Instant::now();
+        let sel = tool.selection.clone();
+        let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
+        let drag = manip.drag.as_mut().unwrap();
+        let root_key = world.objects.get(root).unwrap().key;
+        let child_key = world.objects.get(child).unwrap().key;
+        let saved = {
+            let o = world.objects.get(child).unwrap();
+            (o.position, o.scale)
+        };
+        // the child is killed and a new object takes its slot
+        world.objects.get_mut(child).unwrap().full_id = uuid::Uuid::from_u128(0xdead_beef);
+        let targets = drag_targets(drag);
+        apply(&mut world, drag, &targets);
+        let o = world.objects.get(child).unwrap();
+        assert!(
+            o.position.abs_diff_eq(saved.0, 1e-6) && o.scale.abs_diff_eq(saved.1, 1e-6),
+            "the recycled slot keeps its pose"
+        );
+        let mut out = Vec::new();
+        send_updates(&world, drag, false, &mut out);
+        let ids: Vec<u32> = out
+            .iter()
+            .flat_map(|c| match c {
+                BuildCmd::Transform { updates, .. } => updates.iter().map(|u| u.local_id).collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert!(ids.contains(&root_key.local_id), "the root still updates");
+        assert!(!ids.contains(&child_key.local_id), "the recycled child slot is not named");
     }
 
     /// Losing the rights mid-stretch drops the drag on the update and on the

@@ -1959,11 +1959,18 @@ impl BuildTool {
                 })
                 .collect();
             for step in &mut self.stretch_stack {
-                if let StretchStep::Later { prims, at, .. } = step
-                    && prims.iter().any(|k| keys.contains(k))
-                    && now.saturating_duration_since(*at) < STRETCH_EDIT_GAP
-                {
-                    *at = now;
+                // Each linkset keeps its own edit time: a restated packet
+                // refreshes only the prims it names.
+                let StretchStep::Later { times, .. } = step else { continue };
+                let fresh: Vec<ObjKey> = times
+                    .iter()
+                    .filter(|(k, at)| keys.contains(k) && now.saturating_duration_since(*at) < STRETCH_EDIT_GAP)
+                    .map(|(k, _)| *k)
+                    .collect();
+                for (k, at) in times.iter_mut() {
+                    if fresh.contains(k) {
+                        *at = now;
+                    }
                 }
             }
             return;
@@ -2026,24 +2033,65 @@ impl BuildTool {
         // Streamed packets of one edit sit on one Later marker, not one each,
         // and edits more than STRETCH_EDIT_GAP apart get their own marker (as
         // the simulator's 400 ms edit boundary in demo_sim.rs). The undo
-        // before the stretch still names the children.
+        // before the stretch still names the children. Each moved prim keeps
+        // its own edit time, so an edit of one linkset cannot keep another
+        // linkset's marker active past its gap.
         let now = Instant::now();
+        let mut added: Vec<StretchStep> = Vec::new();
         for (index, prims, my_sent) in markers.into_iter().rev() {
-            if let Some(StretchStep::Later { sent: last, at, .. }) = self.stretch_stack.get_mut(index)
-                && now.saturating_duration_since(*at) < STRETCH_EDIT_GAP
-            {
-                // Keep the other moved prims' poses: each keeps its own marker.
-                last.retain(|s| !my_sent.iter().any(|m| m.region == s.region && m.local_id == s.local_id));
-                last.extend(my_sent);
-                *at = now;
+            let key_of = |s: &StretchSent| ObjKey {
+                region: s.region,
+                local_id: s.local_id,
+            };
+            if let Some(StretchStep::Later { sent: last, times, .. }) = self.stretch_stack.get_mut(index) {
+                let recent = times.iter().any(|(_, at)| now.saturating_duration_since(*at) < STRETCH_EDIT_GAP);
+                let mut fresh_keys: Vec<ObjKey> = Vec::new();
+                let mut fresh: Vec<StretchSent> = Vec::new();
+                let mut stale_keys: Vec<ObjKey> = Vec::new();
+                let mut stale: Vec<StretchSent> = Vec::new();
+                for s in my_sent {
+                    let k = key_of(&s);
+                    let key_fresh = match times.iter().find(|(tk, _)| *tk == k) {
+                        Some((_, at)) => now.saturating_duration_since(*at) < STRETCH_EDIT_GAP,
+                        None => recent,
+                    };
+                    if key_fresh {
+                        fresh_keys.push(k);
+                        fresh.push(s);
+                    } else {
+                        stale_keys.push(k);
+                        stale.push(s);
+                    }
+                }
+                if !fresh.is_empty() {
+                    // Keep the other moved prims' poses: each keeps its own marker.
+                    last.retain(|s| !fresh_keys.contains(&key_of(s)));
+                    last.extend(fresh);
+                    for k in fresh_keys {
+                        if let Some((_, at)) = times.iter_mut().find(|(tk, _)| *tk == k) {
+                            *at = now;
+                        } else {
+                            times.push((k, now));
+                        }
+                    }
+                }
+                if !stale.is_empty() {
+                    added.push(StretchStep::Later {
+                        prims: stale_keys.clone(),
+                        sent: stale,
+                        times: stale_keys.into_iter().map(|k| (k, now)).collect(),
+                    });
+                }
             } else {
-                self.stretch_stack.push(StretchStep::Later {
+                let times = my_sent.iter().map(|s| (key_of(s), now)).collect();
+                added.push(StretchStep::Later {
                     prims,
                     sent: my_sent,
-                    at: now,
+                    times,
                 });
             }
         }
+        self.stretch_stack.extend(added);
     }
 
     fn restates_stretch(&self, handle: RegionHandle, updates: &[TransformUpdate]) -> bool {
@@ -2624,6 +2672,31 @@ impl BuildTool {
         if let Some(pending) = &mut self.pending_unlink {
             rekey_all(&mut pending.prims, pairs);
             rekey_all(&mut pending.waiting, pairs);
+        }
+        // the stretch steps and the last sent packet follow their objects
+        for stack in [&mut self.stretch_stack, &mut self.stretch_redo] {
+            for step in stack {
+                match step {
+                    StretchStep::Stretch { prims, sent } => {
+                        rekey_all(prims, pairs);
+                        for s in sent {
+                            rekey_sent(s, pairs);
+                        }
+                    }
+                    StretchStep::Later { prims, sent, times } => {
+                        rekey_all(prims, pairs);
+                        for s in sent {
+                            rekey_sent(s, pairs);
+                        }
+                        for (k, _) in times {
+                            *k = rekeyed(*k, pairs);
+                        }
+                    }
+                }
+            }
+        }
+        for s in &mut self.stretch_sent {
+            rekey_sent(s, pairs);
         }
         // the physics panel's values of the selected prims, by local id
         // (ObjectPhysicsProperties)
@@ -3315,7 +3388,9 @@ impl BuildTool {
                 Vec::new()
             };
             for step in advanced {
-                to.push(step);
+                // Each linkset's part of a shared step is its own redo branch:
+                // clearing the redo of one linkset must keep the other's.
+                to.extend(split_step_by_linkset(step, world));
             }
         }
         for (handle, ids) in by_region {
@@ -4588,7 +4663,9 @@ enum StretchStep {
     Later {
         prims: Vec<ObjKey>,
         sent: Vec<StretchSent>,
-        at: Instant,
+        /// Last edit time of each moved prim: each linkset keeps its own
+        /// 400 ms grouping window, even when a stretch step is shared.
+        times: Vec<(ObjKey, Instant)>,
     },
 }
 
@@ -4649,22 +4726,67 @@ fn split_stretch_step(step: StretchStep, taken: &[ObjKey]) -> (Option<StretchSte
                 }),
             )
         }
-        StretchStep::Later { sent, at, .. } => {
+        StretchStep::Later { sent, times, .. } => {
             let (mine_sent, rest_sent) = (sent_for(&sent, &mine), sent_for(&sent, &rest));
+            let (mine_times, rest_times) = (
+                times.iter().filter(|(k, _)| mine.contains(k)).copied().collect(),
+                times.iter().filter(|(k, _)| rest.contains(k)).copied().collect(),
+            );
             (
                 Some(StretchStep::Later {
                     prims: mine,
                     sent: mine_sent,
-                    at,
+                    times: mine_times,
                 }),
                 Some(StretchStep::Later {
                     prims: rest,
                     sent: rest_sent,
-                    at,
+                    times: rest_times,
                 }),
             )
         }
     }
+}
+
+/// Split a step into one step per linkset it touches (by the prims' roots),
+/// so redo history cleared for one linkset keeps the rest. A step of a single
+/// linkset comes back unchanged.
+fn split_step_by_linkset(step: StretchStep, world: &World) -> Vec<StretchStep> {
+    let root_key = |k: &ObjKey| -> ObjKey {
+        world
+            .objects
+            .index_of(k)
+            .and_then(|idx| world.objects.get(root_of(world, idx)).map(|o| o.key))
+            .unwrap_or(*k)
+    };
+    let mut roots: Vec<ObjKey> = Vec::new();
+    for k in step.prims() {
+        let r = root_key(k);
+        if !roots.contains(&r) {
+            roots.push(r);
+        }
+    }
+    if roots.len() <= 1 {
+        return vec![step];
+    }
+    let groups: Vec<Vec<ObjKey>> = roots
+        .iter()
+        .map(|r| step.prims().iter().filter(|k| root_key(k) == *r).copied().collect())
+        .collect();
+    let mut left = Some(step);
+    let mut out = Vec::new();
+    for group in groups {
+        let Some(cur) = left.take() else { break };
+        let (mine, rest) = split_stretch_step(cur, &group);
+        if let Some(mine) = mine {
+            out.push(mine);
+        }
+        left = rest;
+    }
+    if let Some(rest) = left {
+        out.push(rest);
+    }
+    out
 }
 
 /// Whether two sets of prims share one (the same linkset, usually).
@@ -4698,6 +4820,19 @@ impl StretchSent {
             && close_quat(self.rotation, u.rotation)
             && close_opt(self.scale, u.scale, POSE_POS_EPS)
     }
+}
+
+/// A sent pose follows its object's key after a region crossing.
+fn rekey_sent(s: &mut StretchSent, pairs: &[(ObjKey, ObjKey)]) {
+    let key = rekeyed(
+        ObjKey {
+            region: s.region,
+            local_id: s.local_id,
+        },
+        pairs,
+    );
+    s.region = key.region;
+    s.local_id = key.local_id;
 }
 
 /// Tolerance for "the same pose": restating the numbers of the last step
