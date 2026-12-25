@@ -251,8 +251,27 @@ fn live_weight(rec: DrawRecord, k: u32) -> f32 {
     return palettes[rec.flags.y + LIVE_MORPH_WEIGHTS + (k >> 4u)][(k >> 2u) & 3u][k & 3u];
 }
 
+// Cloth (Aurora's own, aurora-viewer scene/cloth): the offset of a vertex
+// of a swinging rigged mesh from its skinned place, in the mesh's bind
+// space, one vector per vertex in the palette buffer. A rigged face no
+// portal cuts holds where in `portal_clip` (types.rs `set_cloth`): x the
+// first vector, y * 4096 + z the face's first vertex, w its vertex count
+// (3 at least; below, no cloth).
+fn cloth_delta(rec: DrawRecord, vertex: u32) -> vec3<f32> {
+    let cloth = rec.portal_clip;
+    let first = u32(cloth.y) * 4096u + u32(cloth.z);
+    if (vertex < first || vertex - first >= u32(cloth.w)) { return vec3<f32>(0.0); }
+    return palette_vector(u32(cloth.x) + vertex - first).xyz;
+}
+
+// Every pass places its vertices with this one: the cloth goes through it
+// too (a face has live morphs or cloth, never both).
 fn lip_delta(rec: DrawRecord, in: VsIn) -> mat2x3<f32> {
     var result = mat2x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0));
+    if ((rec.flags.x & (FLAG_SKINNED | FLAG_PORTAL_CLIP)) == FLAG_SKINNED && rec.portal_clip.w >= 3.0) {
+        result[0] = cloth_delta(rec, in.vertex);
+        return result;
+    }
     if ((rec.flags.x & FLAG_LIP_SYNC) != 0u && in.vertex >= rec.anim.x && in.vertex - rec.anim.x < rec.anim.z) {
         let moving = u32(live_weight(rec, rec.anim.w));
         if (moving == 0u) { return result; }

@@ -10092,6 +10092,11 @@ mod tests {
         assert_eq!(vec4("RECORD_ANIM") * 16, std::mem::offset_of!(crate::types::DrawRecord, anim));
         assert_eq!(vec4("RECORD_ANIM_XF") * 16, std::mem::offset_of!(crate::types::DrawRecord, anim_xf));
         assert_eq!(vec4("RECORD_FLAGS") * 16, std::mem::offset_of!(crate::types::DrawRecord, flags));
+        assert_eq!(
+            vec4("RECORD_PORTAL_CLIP") * 16,
+            std::mem::offset_of!(crate::types::DrawRecord, portal_clip)
+        );
+        assert!(rt.contains(&format!("const FLAG_PORTAL_CLIP: u32 = {}u;", flags::PORTAL_CLIP)));
     }
 
     /// The traced light tells a face drawn on both sides as the culling's

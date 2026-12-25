@@ -71,6 +71,7 @@ pub mod blend_order;
 mod blender_live;
 pub mod body_physics;
 pub mod build_hologram;
+pub(crate) mod cloth;
 pub mod complexity;
 pub mod creation_preview;
 pub mod debris_textures;
@@ -1532,6 +1533,8 @@ pub struct Scene {
     palette_count: u32,
     palettes: Vec<[[f32; 4]; 4]>,
     pub live_morphs: live_morphs::LiveMorphs,
+    /// Cloth physics of our rigged attachments (cloth/, AURORA_CLOTH).
+    cloth: cloth::Cloth,
     /// Avatar body physics: which avatars move, and their motions.
     pub body_physics: body_physics::Config,
     physics_rig: Option<Arc<body_physics::PhysicsRig>>,
@@ -2630,6 +2633,7 @@ impl Scene {
             palette_count: lips.slots,
             palettes: lips.matrices.clone(),
             live_morphs: lips,
+            cloth: Default::default(),
             body_physics: body_physics::Config::default(),
             physics_rig,
             physics: Default::default(),
@@ -3566,6 +3570,7 @@ impl Scene {
         self.palette_fresh.clear();
         self.palette_count = self.live_morphs.slots;
         self.live_morphs.uploaded = false;
+        self.cloth.clear();
     }
 
     /// The GPU device is lost (app/gpu_recovery.rs): what the scene holds on
@@ -5832,6 +5837,10 @@ impl Scene {
                 rec.flags[0] |= flags::SKINNED;
                 rec.flags[1] = self.palette_base(owner);
                 rec.flags[2] = binds;
+                // its cloth offsets, when it swings (cloth/mod.rs)
+                if let Some([first, vertex, count]) = self.cloth_face(world, idx, g.geom, owner, fi, alloc) {
+                    rec.set_cloth(first, vertex, count);
+                }
             }
             // texture animation: written once, evaluated by the vertex shaders
             let pbr = rec.flags[0] & flags::PBR != 0;

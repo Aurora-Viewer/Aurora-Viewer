@@ -318,6 +318,7 @@ pub struct DrawRecord {
     pub rez: [u32; 4],
     /// Finite portal cut: center.xyz and encoded horizontal entry direction.
     /// Only active with PORTAL_CLIP; zero is also a valid opening at the origin.
+    /// Without it, a rigged face's cloth ([`DrawRecord::set_cloth`]).
     pub portal_clip: [f32; 4],
     /// x: the face's identity for the order-independent transparency
     /// ([`oit_tie`]: the object's full id and the face's index hashed, the
@@ -420,6 +421,21 @@ impl DrawRecord {
     /// ([`lod_fade_value`], 0: none).
     pub fn lod_fade(&self) -> u32 {
         self.identity[3]
+    }
+
+    /// The cloth offsets of a rigged face (the viewer's scene/cloth): one
+    /// vector per vertex from vector `first` of the palette buffer, for the
+    /// `count` vertices from `vertex` in the arena. Whole numbers a float
+    /// holds exactly; false, and no cloth, where one would not fit.
+    pub fn set_cloth(&mut self, first: u32, vertex: u32, count: u32) -> bool {
+        const EXACT: u32 = 1 << 24;
+        let fits = (3..EXACT).contains(&count) && first.checked_add(count).is_some_and(|end| end <= EXACT);
+        self.portal_clip = if fits {
+            [first as f32, (vertex / 4096) as f32, (vertex % 4096) as f32, count as f32]
+        } else {
+            [0.0; 4]
+        };
+        fits
     }
 
     /// Keep picking metadata out of flags[0]'s packed HUD zoom and out of
@@ -3977,6 +3993,21 @@ mod tests {
         assert_ne!(low(oit_tie(a, 3)), low(oit_tie(b, 3)));
         // a face of a system avatar part: its own namespace of indices
         assert_ne!(low(oit_tie(a, 0)), low(oit_tie(a, 0x8000)));
+    }
+
+    /// A cloth's place comes back whole from the floats that hold it, past
+    /// the vertices a float counts one by one; what does not fit is no cloth.
+    #[test]
+    fn a_record_holds_its_cloth_exactly() {
+        let mut rec = DrawRecord::default();
+        for (first, vertex, count) in [(0, 0, 3), (16_000_000, 123_456_789, 65_535), (4096, u32::MAX, 4095)] {
+            assert!(rec.set_cloth(first, vertex, count));
+            let [x, y, z, w] = rec.portal_clip.map(|v| v as u32);
+            assert_eq!((x, y * 4096 + z, w), (first, vertex, count));
+        }
+        assert!(!rec.set_cloth(1 << 24, 0, 3));
+        assert_eq!(rec.portal_clip, [0.0; 4]);
+        assert!(!rec.set_cloth(0, 0, 2));
     }
 
     #[test]
