@@ -24992,6 +24992,7 @@ impl App {
                             self.show_on_map(g.x, g.y, g.z as f32);
                         }
                         ui::profile::ProfileAction::Teleport(g) => self.world.map.track_location(g.x, g.y, g.z as f32, true),
+                        ui::profile::ProfileAction::Profile(id) => self.profile_ui.open(&mut self.world, id),
                     }
                 }
                 // place profiles: standalone windows and "Places"

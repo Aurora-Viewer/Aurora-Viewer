@@ -25,6 +25,11 @@
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] newview/llpreviewtexture.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, uploader and
+//     upload date)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -129,6 +134,9 @@ pub enum ProfileAction {
     /// (LLAvatarActions::share, which also opens a conversation to drop
     /// on; the profile takes the drop itself).
     Share(Uuid),
+    /// Open this resident's profile (the uploader button of a picture
+    /// preview: LLPreviewTexture::onButtonClickProfile).
+    Profile(Uuid),
 }
 
 /// What the "Feed" browser needs from the app.
@@ -907,7 +915,7 @@ impl ProfileUi {
                     friend_rights,
                 };
                 let open = aurora::window(ctx, &mut env, w, i);
-                photo_window(ctx, p, world, pics, images, w);
+                photo_window(ctx, p, world, pics, images, w, &mut actions);
                 close_or_confirm(w, open);
                 if !w.open {
                     widgets::closed_by_user(ctx, &aurora::window_id(w.id));
@@ -1015,7 +1023,7 @@ impl ProfileUi {
             if let Some(rights) = w.rights_edit {
                 rights_dialog(ctx, p, w, &name, rights, &mut actions);
             }
-            photo_window(ctx, p, world, pics, images, w);
+            photo_window(ctx, p, world, pics, images, w, &mut actions);
             close_or_confirm(w, open);
             if !w.open {
                 widgets::closed_by_user(ctx, &win_id);
@@ -1107,16 +1115,23 @@ fn give_drop(ctx: &egui::Context, p: &Palette, win_id: &str, name: &str, to: Uui
 
 /// LLFloaterProfileTexture (indra/newview/llfloaterprofiletexture.cpp), with
 /// the inventory preview's dimensions, aspect ratios and native pixel display
-/// added at the human's request for both profile pictures.
+/// added at the human's request for both profile pictures, and its uploader
+/// and date line: a deliberate difference from LLFloaterProfileTexture, which
+/// shows neither, following LLPreviewTexture instead.
 fn photo_window(
     ctx: &egui::Context,
     p: &Palette,
-    world: &World,
+    world: &mut World,
     pics: &HashMap<Uuid, egui::TextureHandle>,
     images: &HashMap<Uuid, egui::TextureHandle>,
     window: &mut Window,
+    actions: &mut Vec<ProfileAction>,
 ) {
     let Some(photo) = &mut window.photo else { return };
+    if let Some(uploader) = photo.view.metadata.uploader {
+        world.social.want_name(uploader);
+    }
+    let uploader_name = photo.view.metadata.uploader.and_then(|id| world.person_name(&id));
     let name = aurora::display_name(world, window.scope, &window.id);
     let caption = match photo.slot {
         PictureSlot::FirstLife => aurora_i18n::tr!("ui-profile-rl-picture"),
@@ -1131,14 +1146,22 @@ fn photo_window(
     floater.min_size = Vec2::new(300.0, 260.0);
     floater.show(ctx, p, &mut open, |ui| {
         ui.horizontal_wrapped(|ui| texture_view::display_mode(ui, p, &mut photo.view.display));
+        // the picture in exactly the room the foot leaves, as in the
+        // inventory texture preview: the uploader and date sit under it
+        let (mut view, foot) = widgets::above_footer(ui);
         let image = photo.view.image.as_ref().or_else(|| images.get(&photo.asset)).or_else(|| {
             matches!(photo.slot, PictureSlot::SecondLife)
                 .then(|| pics.get(&window.id))
                 .flatten()
         });
-        if let Some(rect) = texture_view::show_image(ui, p, image, photo.view.dimensions, &mut photo.view.display, None) {
+        if let Some(rect) = texture_view::show_image(&mut view, p, image, photo.view.dimensions, &mut photo.view.display, None) {
             ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("profile_photo_preview", window.id)), rect));
         }
+        foot.show(ui, |ui| {
+            if let Some(uploader) = texture_view::uploader_line(ui, p, &photo.view.metadata, uploader_name) {
+                actions.push(ProfileAction::Profile(uploader));
+            }
+        });
     });
     if !open {
         window.photo = None;
