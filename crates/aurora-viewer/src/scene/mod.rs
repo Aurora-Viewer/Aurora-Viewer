@@ -1533,7 +1533,7 @@ pub struct Scene {
     palette_count: u32,
     palettes: Vec<[[f32; 4]; 4]>,
     pub live_morphs: live_morphs::LiveMorphs,
-    /// Cloth physics of our rigged attachments (cloth/, AURORA_CLOTH).
+    /// Cloth physics of worn rigged meshes (cloth/, AURORA_CLOTH).
     cloth: cloth::Cloth,
     /// Avatar body physics: which avatars move, and their motions.
     pub body_physics: body_physics::Config,

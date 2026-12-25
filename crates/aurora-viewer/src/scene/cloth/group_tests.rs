@@ -282,3 +282,40 @@ fn wings_props_and_deformers_are_never_cloth() {
     rest.never = true;
     assert_eq!(Kind::of(&rest), None, "never cloth: never simulated");
 }
+
+/// Slots given back are used again, whole ranges at a time, so that cloth
+/// put on and taken off all evening does not grow the palettes.
+#[test]
+fn slots_given_back_are_used_again() {
+    let mut spare = Vec::new();
+    give_slots(&mut spare, 10..13);
+    give_slots(&mut spare, 20..22);
+    assert_eq!(take_slots(&mut spare, 4), None);
+    // the smallest range that holds them
+    assert_eq!(take_slots(&mut spare, 2), Some(20..22));
+    // neighbours join
+    give_slots(&mut spare, 16..18);
+    give_slots(&mut spare, 13..16);
+    assert_eq!(spare, [10..18]);
+    assert_eq!(take_slots(&mut spare, 5), Some(10..15));
+    assert_eq!(take_slots(&mut spare, 3), Some(15..18));
+    assert!(spare.is_empty());
+}
+
+/// Two avatars at the edge do not take turns: the one already simulated
+/// keeps its place until the other is clearly nearer.
+#[test]
+fn a_simulated_avatar_keeps_its_place() {
+    let id = |n: u128| Uuid::from_u128(n);
+    let mut others: Vec<(f32, Uuid, bool)> = (0..MAX_OTHERS as u128 - 1).map(|n| (1.0, id(n), true)).collect();
+    others.extend([(12.0, id(100), true), (10.0, id(101), false)]);
+    assert!(nearest(others.clone()).any(|o| o == id(100)));
+    others.last_mut().unwrap().0 = 8.0;
+    assert!(nearest(others).any(|o| o == id(101)));
+    // and past the range
+    let edge = OTHERS_RANGE + 1.0;
+    assert_eq!(
+        nearest(vec![(edge, id(1), true), (edge, id(2), false)]).collect::<Vec<_>>(),
+        [id(1)]
+    );
+}

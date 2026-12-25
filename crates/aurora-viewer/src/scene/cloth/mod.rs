@@ -31,11 +31,13 @@
 //! into palette slots reserved for it, and the record of each face points at
 //! them (`DrawRecord::set_cloth`). The vertex shaders add the offset before
 //! skinning (`cloth_delta`, object.wgsl), in every pass, and so do the traced
-//! rays (`live_delta`, rt_common.wgsl). A face cut by a teleport portal is
+//! rays (`live_delta`, rt_common.wgsl), as of the last time their skeleton
+//! moved (rt_shadows.rs rebuilds a shape for its joints alone). A face cut by a teleport portal is
 //! drawn rigid until its avatar is through: the cut takes the same field.
 //!
-//! Prototype, on the CPU: `AURORA_CLOTH=1` our own avatar, `AURORA_CLOTH=all`
-//! also the `MAX_OTHERS` nearest avatars within `OTHERS_RANGE`.
+//! On the CPU, for our own avatar and, when the preferences say so, the
+//! `MAX_OTHERS` nearest others within `OTHERS_RANGE` (Preferences > Graphics >
+//! Cloth physics, off by default; `AURORA_CLOTH` over them).
 
 mod coarse;
 mod sim;
@@ -493,6 +495,8 @@ pub struct Cloth {
     /// Slots given back, and when: the faces of an old level of detail, or of
     /// an object leaving, still read them for a moment (lod_fade.rs, rez.rs).
     retired: Vec<(Instant, std::ops::Range<u32>)>,
+    /// Slots no face reads any more, for the next cloth (`take_slots`).
+    spare: Vec<std::ops::Range<u32>>,
     /// Objects to record again at the next update: one a portal no longer
     /// cuts (its records lost their cloth), one to draw from another variant.
     again: Vec<usize>,
@@ -522,6 +526,7 @@ impl Default for Cloth {
             last: None,
             logged: None,
             retired: Vec::new(),
+            spare: Vec::new(),
             again: Vec::new(),
             uploaded: HashSet::new(),
             held: 0,
@@ -543,6 +548,7 @@ impl Cloth {
         self.fits.clear();
         self.simulated.clear();
         self.retired.clear();
+        self.spare.clear();
         self.again.clear();
         self.uploaded.clear();
         self.last = None;
@@ -574,8 +580,57 @@ impl Cloth {
 }
 
 /// How long the slots of a cloth no longer worn stay out of use: longer than
-/// any fade that may still draw them.
-const RETIRE_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+/// any fade that may still draw them, and than the sync takes to record the
+/// object again on a heavy arrival.
+const RETIRE_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `count` consecutive slots out of the `spare` ones: from the smallest range
+/// that holds them.
+fn take_slots(spare: &mut Vec<std::ops::Range<u32>>, count: u32) -> Option<std::ops::Range<u32>> {
+    let i = (0..spare.len())
+        .filter(|&i| spare[i].len() as u32 >= count)
+        .min_by_key(|&i| spare[i].len())?;
+    let taken = spare[i].start..spare[i].start + count;
+    spare[i].start = taken.end;
+    if spare[i].is_empty() {
+        spare.swap_remove(i);
+    }
+    Some(taken)
+}
+
+/// Give `slots` back to the `spare` ones, joined with their neighbours.
+fn give_slots(spare: &mut Vec<std::ops::Range<u32>>, mut slots: std::ops::Range<u32>) {
+    spare.retain(|r| {
+        let touches = r.end == slots.start || slots.end == r.start;
+        if touches {
+            slots = slots.start.min(r.start)..slots.end.max(r.end);
+        }
+        !touches
+    });
+    spare.push(slots);
+}
+
+/// The other avatars simulated: the `MAX_OTHERS` nearest within
+/// `OTHERS_RANGE`, one already simulated counting `BUDGET_KEEP` nearer so
+/// that two at the edge do not take turns. `others`: distance, avatar,
+/// simulated now.
+fn nearest(mut others: Vec<(f32, Uuid, bool)>) -> impl Iterator<Item = Uuid> {
+    for (d, _, active) in &mut others {
+        if *active {
+            *d -= BUDGET_KEEP;
+        }
+    }
+    others.retain(|o| o.0 <= OTHERS_RANGE);
+    others.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    others.into_iter().take(MAX_OTHERS).map(|o| o.1)
+}
+
+/// How far an avatar is from ours, wherever it sits and whatever its region.
+fn distance_to(world: &World, avatar: &Uuid, now: Instant) -> Option<f32> {
+    let idx = world.objects.index_of_uuid(avatar)?;
+    let (at, _, _) = Scene::object_transform_unshifted(world, idx, now)?;
+    Some(at.distance(world.agent.position))
+}
 
 /// Step 1, a background job: the mesh's level `lod` as the GPU holds it, on
 /// a default avatar (`body`: its collision volumes at rest).
@@ -1025,7 +1080,7 @@ impl Scene {
     }
 
     /// For a face of a rigged mesh being recorded: where its cloth offsets
-    /// are (`DrawRecord::identity` y, z, w), or None (not simulated, not
+    /// are (for `DrawRecord::set_cloth`), or None (not simulated, not
     /// cloth, not ready: its job is started and the object recorded again
     /// once done). `geom`: the object's geometry (its GPU entry is out while
     /// recorded).
@@ -1062,7 +1117,11 @@ impl Scene {
         // step 1
         let rest = match self.cloth.rest.get(&key) {
             Some(Rest::Ready(rest)) => rest.clone(),
-            Some(Rest::Failed) => return None,
+            Some(Rest::Failed) => {
+                self.release_cloth(idx);
+                self.cloth.set_uploaded(idx, false);
+                return None;
+            }
             Some(Rest::Pending) => {
                 self.cloth_wait(key, idx);
                 return None;
@@ -1101,11 +1160,11 @@ impl Scene {
             let vectors: u32 = counts.iter().sum();
             let slot_vectors = PALETTE_JOINTS as u32 * 4;
             let count = vectors.div_ceil(slot_vectors).max(1);
-            let first = self.palette_count;
-            self.palette_count += count;
+            let first = take_slots(&mut self.cloth.spare, count).map_or(self.palette_count, |r| r.start);
+            self.palette_count = self.palette_count.max(first + count);
             // at rest until its first step, on the GPU too (what the buffer
             // held there would throw its vertices about)
-            let end = self.palette_count as usize * PALETTE_JOINTS;
+            let end = (first + count) as usize * PALETTE_JOINTS;
             if self.palettes.len() < end {
                 self.palettes.resize(end, [[0.0; 4]; 4]);
             }
@@ -1263,8 +1322,8 @@ impl Scene {
         let mut next: HashSet<Uuid> = HashSet::new();
         next.insert(world.agent_id);
         if self.cloth.config.mode == Mode::All {
-            let here = world.agent.position;
-            let mut others: Vec<(f32, Uuid)> = self
+            let now = Instant::now();
+            let others: Vec<(f32, Uuid, bool)> = self
                 .cloth
                 .outfit
                 .values()
@@ -1278,13 +1337,10 @@ impl Scene {
                     if self.too_complex.contains(&i) {
                         return None;
                     }
-                    let obj = world.objects.get(i)?;
-                    let d = obj.position.distance(here);
-                    (d <= OTHERS_RANGE).then_some((d, o))
+                    Some((distance_to(world, &o, now)?, o, self.cloth.simulated.contains(&o)))
                 })
                 .collect();
-            others.sort_by(|a, b| a.0.total_cmp(&b.0));
-            next.extend(others.into_iter().take(MAX_OTHERS).map(|(_, o)| o));
+            next.extend(nearest(others));
         }
         if next == self.cloth.simulated {
             return;
@@ -1310,14 +1366,18 @@ impl Scene {
     /// and fits, then every worn cloth stepped and its offsets written to its
     /// palette slots.
     pub(super) fn update_cloth(&mut self, world: &mut World, now: Instant, moved: &mut Vec<std::ops::Range<usize>>) {
-        let free = &mut self.palette_free;
+        let spare = &mut self.cloth.spare;
         self.cloth.retired.retain(|(since, slots)| {
             let drawn = now.saturating_duration_since(*since) < RETIRE_FOR;
             if !drawn {
-                free.extend(slots.clone());
+                give_slots(spare, slots.clone());
             }
             drawn
         });
+        // turned off: the skeletons and the movers may have them
+        if self.cloth.config.mode == Mode::Off {
+            self.palette_free.extend(self.cloth.spare.drain(..).flatten());
+        }
         for idx in std::mem::take(&mut self.cloth.again) {
             self.cloth_rerecord(world, idx);
         }
@@ -1559,7 +1619,7 @@ impl Scene {
             members.sort();
         }
         // the budget: the groups that do not fit are drawn rigid
-        let here = world.agent.position;
+        let now = Instant::now();
         let candidates: Vec<Candidate> = wanted
             .iter()
             .map(|(slot, members)| {
@@ -1572,11 +1632,7 @@ impl Scene {
                 let distance = if owner == world.agent_id {
                     0.0
                 } else {
-                    world
-                        .objects
-                        .index_of_uuid(&owner)
-                        .and_then(|i| world.objects.get(i))
-                        .map_or(f32::INFINITY, |o| o.position.distance(here))
+                    distance_to(world, &owner, now).unwrap_or(f32::INFINITY)
                 };
                 Candidate {
                     slot: *slot,
