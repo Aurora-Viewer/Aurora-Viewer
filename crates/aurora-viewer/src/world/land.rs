@@ -873,9 +873,18 @@ impl Land {
     pub fn apply(&mut self, ev: LandEvent, ctx: &SelectionContext) {
         match ev {
             LandEvent::Selected { handle, info, result } => self.on_selected(handle, info, result, ctx),
-            LandEvent::AccessList { local_id, flags, entries } => {
-                let Some(sel) = self.sel.as_mut().filter(|s| s.local_id() == Some(local_id)) else {
-                    log::warn!("access list for parcel {local_id}, which isn't the selected parcel");
+            // the region too: every region counts its parcels from 1, and
+            // these lists are sent back whole (stricter than
+            // LLViewerParcelMgr::processParcelAccessListReply, which looks at
+            // the parcel's number alone)
+            LandEvent::AccessList {
+                handle,
+                local_id,
+                flags,
+                entries,
+            } => {
+                let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle && s.local_id() == Some(local_id)) else {
+                    log::warn!("access list for parcel {local_id} of {handle}, which isn't the selected parcel");
                     return;
                 };
                 // replies only add: the lists were cleared when asked
@@ -903,14 +912,14 @@ impl Land {
                 }
                 sel.revision += 1;
             }
-            LandEvent::Dwell { local_id, dwell } => {
-                if let Some(sel) = self.sel.as_mut().filter(|s| s.local_id() == Some(local_id)) {
+            LandEvent::Dwell { handle, local_id, dwell } => {
+                if let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle && s.local_id() == Some(local_id)) {
                     sel.dwell = Some(dwell);
                     sel.revision += 1;
                 }
             }
-            LandEvent::ObjectOwners(rows) => {
-                if let Some(sel) = self.sel.as_mut() {
+            LandEvent::ObjectOwners { handle, owners: rows } => {
+                if let Some(sel) = self.sel.as_mut().filter(|s| s.handle == handle) {
                     // several replies may come: the first one replaces "Searching"
                     match &mut sel.owners {
                         OwnerList::Rows(list) => list.extend(rows),
@@ -1918,9 +1927,11 @@ mod tests {
         assert!(has(&|l| matches!(l, LandCommand::EnvironmentRequest { local_id: 4 })));
         assert!(has(&|l| matches!(l, LandCommand::CovenantRequest { handle: 5 })));
         // the ban list arrives in two messages
-        for n in [10, 11] {
+        // (and one from the parcel of the same number of a neighbour region)
+        for (handle, n) in [(5, 10), (6, 12), (5, 11)] {
             land.apply(
                 LandEvent::AccessList {
+                    handle,
                     local_id: 4,
                     flags: land::AL_BAN,
                     entries: vec![AccessEntry {
@@ -1932,7 +1943,19 @@ mod tests {
                 &ctx,
             );
         }
-        assert_eq!(land.sel.as_ref().map(|s| s.bans.len()), Some(2));
+        let bans = |land: &Land| land.sel.as_ref().map(|s| s.bans.iter().map(|e| e.id.as_u128()).collect::<Vec<_>>());
+        assert_eq!(bans(&land), Some(vec![10, 11]));
+        for (handle, dwell) in [(5, 100.0), (6, 7.0)] {
+            land.apply(
+                LandEvent::Dwell {
+                    handle,
+                    local_id: 4,
+                    dwell,
+                },
+                &ctx,
+            );
+        }
+        assert_eq!(land.sel.as_ref().and_then(|s| s.dwell), Some(100.0));
     }
 
     /// The Aurora About Land's Save: nothing leaves while the stage is lent,

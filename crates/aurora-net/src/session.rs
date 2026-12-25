@@ -2845,23 +2845,25 @@ impl Session<'_> {
                 experiences,
             } => self.query_experiences(handle, parcel, experiences),
             NetCommand::UpdateExperience { experience, body } => self.update_experience(experience, body),
-            NetCommand::Touch { local_id } => {
+            NetCommand::Touch { handle, local_id } => {
                 // a click is a grab immediately followed by a release
                 // (LLToolGrab), each sent once, unreliable, as the Legacy
                 // Viewer's send_ObjectGrab_message / send_ObjectDeGrab_message
                 // (lltoolgrab.cpp): the simulator gets the click exactly as
-                // it expects it, never a resend of it
+                // it expects it, never a resend of it. To the object's region:
+                // a local id names another object in each
+                let Some(addr) = self.sim_for_handle(handle) else { return };
                 let mut g = ObjectGrab::default();
                 g.agent_data.agent_id = self.agent_id();
                 g.agent_data.session_id = self.session_id();
                 g.object_data.local_id = local_id;
                 g.object_data.grab_offset = Vec3::ZERO;
-                self.send_main(&g, false);
+                self.send(addr, &g, false);
                 let mut d = ObjectDeGrab::default();
                 d.agent_data.agent_id = self.agent_id();
                 d.agent_data.session_id = self.session_id();
                 d.object_data.local_id = local_id;
-                self.send_main(&d, false);
+                self.send(addr, &d, false);
             }
             NetCommand::RequestSit { handle, target, offset } => {
                 // handle_object_sit (Firestorm llviewermenu.cpp) sends to the
@@ -5228,7 +5230,7 @@ impl Session<'_> {
             return;
         }
         if self.on_social_eq(&e.message, b)
-            || self.on_land_eq(&e.message, b)
+            || self.on_land_eq(&e.message, self.handle_of(e.sim), b)
             || self.on_search_eq(&e.message, b)
             || self.on_groups_eq(&e.message, b)
             || self.on_build_eq(&e.message, b)
@@ -11873,7 +11875,7 @@ mod script_dialog_tests {
         sock.writable().await.expect("socket ready");
         let object = Uuid::from_u128(7);
         let commands = [
-            NetCommand::Touch { local_id: 42 },
+            NetCommand::Touch { handle: 10, local_id: 42 },
             NetCommand::ObjectGrab {
                 handle: 10,
                 local_id: 42,
@@ -11927,6 +11929,55 @@ mod script_dialog_tests {
             );
         }
         assert!(sim.try_recv_from(&mut [0; 1200]).is_err(), "nothing else");
+    }
+
+    /// A touch goes to the object's region, not to the agent's, and a long
+    /// unlink leaves no prim out (LLSelectMgr::sendListToRegions: 254 a
+    /// message).
+    #[tokio::test]
+    async fn object_commands_reach_their_region_whole() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("the agent's region");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour");
+        let (main_addr, addr) = (main.local_addr().expect("address"), neighbour.local_addr().expect("address"));
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(main_addr, Sim::new(main_addr, 10)), (addr, Sim::new(addr, 20))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, main_addr);
+        sock.writable().await.expect("socket ready");
+        session.on_command(NetCommand::Touch { handle: 20, local_id: 42 });
+        for id in [ObjectGrab::ID, ObjectDeGrab::ID] {
+            let mut datagram = [0; 1500];
+            let (size, _) = tokio::time::timeout(Duration::from_secs(2), neighbour.recv_from(&mut datagram))
+                .await
+                .expect("the packet reaches the object's region")
+                .expect("packet");
+            assert_eq!(parse_packet(&datagram[..size]).expect("datagram").id, id);
+        }
+        let prims: Vec<u32> = (1..=400).collect();
+        session.on_command(NetCommand::Build(crate::build::BuildCmd::Delink {
+            handle: 20,
+            local_ids: prims.clone(),
+        }));
+        let messages: Vec<ObjectDelink> = received(&neighbour, 2).await;
+        let sent: Vec<u32> = messages
+            .iter()
+            .flat_map(|m| m.object_data.iter().map(|o| o.object_local_id))
+            .collect();
+        assert_eq!(sent, prims);
+        let ids: Vec<Uuid> = (1..=300).map(Uuid::from_u128).collect();
+        session.on_command(NetCommand::Build(crate::build::BuildCmd::Undo {
+            handle: 20,
+            ids: ids.clone(),
+            group_id: Uuid::nil(),
+        }));
+        let mut undone = Vec::new();
+        while undone.len() < ids.len() {
+            let messages: Vec<Undo> = received(&neighbour, 1).await;
+            undone.extend(messages[0].object_data.iter().map(|o| o.object_id));
+        }
+        assert_eq!(undone, ids);
+        assert!(main.try_recv_from(&mut [0; 1500]).is_err(), "nothing for the agent's region");
     }
 }
 

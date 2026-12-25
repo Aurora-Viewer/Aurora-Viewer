@@ -917,6 +917,7 @@ impl Session<'_> {
             emit(
                 self.sh,
                 NetEvent::Land(LandEvent::AccessList {
+                    handle: self.handle_of(from),
                     local_id: m.data.local_id,
                     flags: m.data.flags,
                     entries,
@@ -965,6 +966,7 @@ impl Session<'_> {
             emit(
                 self.sh,
                 NetEvent::Land(LandEvent::Dwell {
+                    handle: self.handle_of(from),
                     local_id: m.data.local_id,
                     dwell: m.data.dwell,
                 }),
@@ -996,7 +998,8 @@ impl Session<'_> {
                     most_recent: 0,
                 })
                 .collect();
-            emit(self.sh, NetEvent::Land(LandEvent::ObjectOwners(owners)));
+            let handle = self.handle_of(from);
+            emit(self.sh, NetEvent::Land(LandEvent::ObjectOwners { handle, owners }));
         } else if id == EstateCovenantReply::ID {
             let m: EstateCovenantReply = pkt.decode()?;
             let d = &m.data;
@@ -1075,12 +1078,14 @@ impl Session<'_> {
         });
     }
 
-    /// Event-queue messages of this module; false when not one of them.
-    pub(super) fn on_land_eq(&mut self, message: &str, b: &Llsd) -> bool {
+    /// Event-queue messages of this module from region `handle`; false when
+    /// not one of them.
+    pub(super) fn on_land_eq(&mut self, message: &str, handle: RegionHandle, b: &Llsd) -> bool {
         match message {
             // ParcelObjectOwnersReply is UDPDeprecated: it comes this way
             "ParcelObjectOwnersReply" => {
-                emit(self.sh, NetEvent::Land(LandEvent::ObjectOwners(land::parse_object_owners(b))));
+                let owners = land::parse_object_owners(b);
+                emit(self.sh, NetEvent::Land(LandEvent::ObjectOwners { handle, owners }));
                 true
             }
             _ => false,

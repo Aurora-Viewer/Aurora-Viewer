@@ -866,8 +866,8 @@ impl App {
                 if let Some(o) = self.world.worn_attachment(&item).and_then(|i| self.world.objects.get(i))
                     && o.update_flags & ui::context::flags::HANDLE_TOUCH != 0
                 {
-                    let local_id = o.key.local_id;
-                    self.send(NetCommand::Touch { local_id });
+                    let crate::world::objects::ObjKey { region: handle, local_id } = o.key;
+                    self.send(NetCommand::Touch { handle, local_id });
                 }
             }
             CtxAction::AttachmentInventory(item) => self.apply_appearance_action(crate::world::appearance::Action::ShowOriginal(item)),
@@ -918,7 +918,7 @@ impl App {
                     }
                 }
             }
-            CtxAction::Touch(local_id) => self.menu_touch(local_id),
+            CtxAction::Touch(key) => self.menu_touch(key),
             CtxAction::Sit { target, offset } => {
                 if let Some(idx) = self.world.objects.index_of_uuid(&target)
                     && let Some(object) = self.world.objects.get(idx)

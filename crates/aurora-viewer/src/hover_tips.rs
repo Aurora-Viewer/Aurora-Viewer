@@ -30,6 +30,7 @@
 
 use crate::settings::HoverTips;
 use crate::world::World;
+use crate::world::objects::ObjKey;
 use aurora_net::build::{ObjectProps, perm};
 use aurora_net::{ParcelInfo, RegionHandle, parcel_flags as pf};
 use egui::{Pos2, Rect};
@@ -451,7 +452,7 @@ pub enum TipAction {
     /// Buy the object (its root), pay or touch the prim under the pointer.
     Buy(Uuid),
     Pay(Uuid),
-    Touch(u32),
+    Touch(ObjKey),
     /// The window of the object's prims (the Legacy Viewer's object inspector).
     Inspect(Uuid),
     Profile(Uuid),
@@ -713,7 +714,10 @@ fn object_tip(world: &mut World, idx: usize, root: usize, root_id: Uuid, s: &Sou
         actions.push(TipAction::Pay(prim_id));
     }
     if (prim_flags | parent_flags) & flag::HANDLE_TOUCH != 0 && world.rlva_can_touch_at(prim_region, local_id, Some(s.point)) {
-        actions.push(TipAction::Touch(local_id));
+        actions.push(TipAction::Touch(ObjKey {
+            region: prim_region,
+            local_id,
+        }));
     }
     let prims = crate::build::family(world, root).len();
     let position = crate::scene::Scene::object_transform(world, root, Instant::now(), 0).map(|xf| xf.0);

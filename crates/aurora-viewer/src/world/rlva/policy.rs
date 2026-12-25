@@ -539,7 +539,7 @@ impl World {
                         .is_none_or(|(_, links)| self.rlva_outfit_allowed(&old, links, actor))
                 }
             }
-            NetCommand::Touch { local_id } => self.main_region.is_some_and(|h| self.rlva_can_touch(h, *local_id)),
+            NetCommand::Touch { handle, local_id } => self.rlva_can_touch(*handle, *local_id),
             NetCommand::ObjectGrab {
                 handle, local_id, surface, ..
             } => self.rlva_can_touch_at(

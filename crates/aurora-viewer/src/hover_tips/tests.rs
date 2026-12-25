@@ -440,10 +440,11 @@ fn rlva_takes_the_refused_buttons_off_an_objects_tip() {
     let (mut world, object, _, props) = rlva_world();
     let at = Vec3::new(100.0, 120.0, 30.0);
     let id = crate::demo::action_id(VENDOR);
-    let all = vec![TipAction::Buy(id), TipAction::Pay(id), TipAction::Touch(VENDOR)];
+    let touch = TipAction::Touch(world.objects.get(world.objects.index_of_uuid(&id).unwrap()).unwrap().key);
+    let all = vec![TipAction::Buy(id), TipAction::Pay(id), touch];
     assert_eq!(rlva_tip(&mut world, object, &props, at).actions, all);
     rlva_restrict(&mut world, "@buy=n");
-    assert_eq!(rlva_tip(&mut world, object, &props, at).actions, vec![TipAction::Touch(VENDOR)]);
+    assert_eq!(rlva_tip(&mut world, object, &props, at).actions, vec![touch]);
     rlva_restrict(&mut world, "@buy=y");
     rlva_restrict(&mut world, "@touchall=n");
     assert_eq!(rlva_tip(&mut world, object, &props, at).actions, all[..2].to_vec());

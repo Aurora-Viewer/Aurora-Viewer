@@ -533,6 +533,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             let mut out = Vec::new();
             if flags & AL_ACCESS != 0 {
                 out.push(ev(LandEvent::AccessList {
+                    handle: super::HANDLE,
                     local_id: 1,
                     flags: AL_ACCESS,
                     entries: vec![e(DEMO_NOVA, 0), e(DEMO_TESS, 0), e(DEMO_LOUP, now() + 25 * 60)],
@@ -540,6 +541,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             }
             if flags & AL_BAN != 0 {
                 out.push(ev(LandEvent::AccessList {
+                    handle: super::HANDLE,
                     local_id: 1,
                     flags: AL_BAN,
                     entries: (0..4u128)
@@ -549,6 +551,7 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             }
             if flags & AL_ALLOW_EXPERIENCE != 0 {
                 out.push(ev(LandEvent::AccessList {
+                    handle: super::HANDLE,
                     local_id: 1,
                     flags: AL_ALLOW_EXPERIENCE,
                     entries: [XP_AURORA, XP_SITTER, XP_INTERACT].into_iter().map(|id| e(id, 0)).collect(),
@@ -572,7 +575,11 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
             log::info!("demo action: ParcelBuyPass on parcel {local_id} (simulé)");
             Vec::new()
         }
-        LandCommand::DwellRequest { .. } => vec![ev(LandEvent::Dwell { local_id: 1, dwell: 145.0 })],
+        LandCommand::DwellRequest { .. } => vec![ev(LandEvent::Dwell {
+            handle: super::HANDLE,
+            local_id: 1,
+            dwell: 145.0,
+        })],
         LandCommand::ObjectOwnersRequest { .. } => {
             let o = |id: Uuid, is_group: bool, count: i32, ago: i32| ObjectOwner {
                 id,
@@ -581,11 +588,14 @@ pub fn reply(c: &LandCommand) -> Vec<NetEvent> {
                 online: false,
                 most_recent: (now() - ago) as u32,
             };
-            vec![ev(LandEvent::ObjectOwners(vec![
-                o(DEMO_AGENT, false, 47, 3600),
-                o(DEMO_GROUP1, true, 12, 86400 * 3),
-                o(DEMO_LOUP, false, 2, 86400 * 40),
-            ]))]
+            vec![ev(LandEvent::ObjectOwners {
+                handle: super::HANDLE,
+                owners: vec![
+                    o(DEMO_AGENT, false, 47, 3600),
+                    o(DEMO_GROUP1, true, 12, 86400 * 3),
+                    o(DEMO_LOUP, false, 2, 86400 * 40),
+                ],
+            })]
         }
         LandCommand::CovenantRequest { .. } => {
             // the covenant Region / Estate replaced, else the estate's

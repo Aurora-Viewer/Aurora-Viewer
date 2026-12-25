@@ -481,7 +481,7 @@ pub enum CtxAction {
     /// Admin › Kick / Freeze / Unfreeze (LLAvatarActions::kick, freeze,
     /// unfreeze): asked with its message first; `flags` are GodKickUser's.
     GodKick(Uuid, u32),
-    Touch(u32),
+    Touch(ObjKey),
     Sit {
         target: Uuid,
         offset: Vec3,

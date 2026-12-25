@@ -185,7 +185,7 @@ impl App {
         Some(match action {
             TipAction::Buy(id) => CtxAction::Buy(id),
             TipAction::Pay(id) => CtxAction::Pay(id),
-            TipAction::Touch(local_id) => CtxAction::Touch(local_id),
+            TipAction::Touch(key) => CtxAction::Touch(key),
             TipAction::Inspect(id) => CtxAction::Inspect(id),
             TipAction::Profile(id) => CtxAction::Profile(id),
             TipAction::Im(id) => CtxAction::Im(id),

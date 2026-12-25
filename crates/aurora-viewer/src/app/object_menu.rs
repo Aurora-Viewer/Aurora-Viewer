@@ -390,22 +390,19 @@ impl App {
 
     /// Object.Touch: ObjectGrab then ObjectDeGrab with the surface the
     /// right click picked (handle_object_touch).
-    pub(super) fn menu_touch(&mut self, local_id: u32) {
-        let Some((key, surface)) = self.object_menu.touch.filter(|(k, _)| k.local_id == local_id) else {
-            self.send(NetCommand::Touch { local_id });
+    pub(super) fn menu_touch(&mut self, key: ObjKey) {
+        let ObjKey { region: handle, local_id } = key;
+        let Some((_, surface)) = self.object_menu.touch.filter(|(k, _)| *k == key) else {
+            self.send(NetCommand::Touch { handle, local_id });
             return;
         };
         self.send(NetCommand::ObjectGrab {
-            handle: key.region,
+            handle,
             local_id,
             offset: Vec3::ZERO,
             surface,
         });
-        self.send(NetCommand::ObjectRelease {
-            handle: key.region,
-            local_id,
-            surface,
-        });
+        self.send(NetCommand::ObjectRelease { handle, local_id, surface });
     }
 
     /// The first message `menu_touch` would send for the prim `key`, for the
@@ -418,7 +415,10 @@ impl App {
                 offset: Vec3::ZERO,
                 surface,
             },
-            None => NetCommand::Touch { local_id: key.local_id },
+            None => NetCommand::Touch {
+                handle: key.region,
+                local_id: key.local_id,
+            },
         }
     }
 

@@ -1686,7 +1686,7 @@ fn temporary_menu(response: &egui::Response, p: &Palette, t: &crate::world::temp
     use crate::ui::context::{CtxAction, request};
     menu::context_menu(response, p, |ui| {
         if menu::item_if(ui, p, "click-filled", aurora_i18n::tr!("ui-context-touch"), t.touch) {
-            request(ui.ctx(), CtxAction::Touch(t.key.local_id));
+            request(ui.ctx(), CtxAction::Touch(t.key));
         }
         if menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("common-edit")) {
             request(ui.ctx(), CtxAction::EditAttachment(t.key));

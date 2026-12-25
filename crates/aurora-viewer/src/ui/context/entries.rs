@@ -232,7 +232,7 @@ pub(super) fn draw_list(ui: &mut egui::Ui, p: &crate::theme::Palette, entries: &
 #[allow(clippy::too_many_arguments)]
 fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3, point: Vec3) {
     let o = &f.object;
-    ui.item_if("click-filled", touch_label(o), o.touch, CtxAction::Touch(key.local_id));
+    ui.item_if("click-filled", touch_label(o), o.touch, CtxAction::Touch(key));
     ui.item_if("pencil-filled", aurora_i18n::tr!("common-edit"), f.object.edit, CtxAction::Edit(id));
     ui.item_if(
         "paint-filled",
@@ -552,12 +552,7 @@ fn attachment_self_menu(ui: &mut Builder, f: &Facts, key: ObjKey) {
         );
         ui.separator();
     }
-    ui.item_if(
-        "click-filled",
-        touch_label(&f.object),
-        f.object.touch,
-        CtxAction::Touch(key.local_id),
-    );
+    ui.item_if("click-filled", touch_label(&f.object), f.object.touch, CtxAction::Touch(key));
     ui.item_if(
         "briefcase-filled",
         aurora_i18n::tr!("ui-context-show-in-inventory"),
@@ -2173,7 +2168,7 @@ mod tests {
         assert!(
             entries
                 .iter()
-                .any(|e| e.label == "Ring the bell" && matches!(e.kind, Kind::Action(CtxAction::Touch(42))))
+                .any(|e| e.label == "Ring the bell" && matches!(e.kind, Kind::Action(CtxAction::Touch(ObjKey { region: 1, local_id: 42 }))))
         );
         assert!(
             entries

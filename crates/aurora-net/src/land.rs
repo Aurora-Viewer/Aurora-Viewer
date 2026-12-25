@@ -402,14 +402,15 @@ pub enum LandEvent {
     },
     /// ParcelAccessListReply of the selected parcel (one AL_* kind).
     AccessList {
+        handle: RegionHandle,
         local_id: i32,
         flags: u32,
         entries: Vec<AccessEntry>,
     },
     /// ParcelDwellReply.
-    Dwell { local_id: i32, dwell: f32 },
+    Dwell { handle: RegionHandle, local_id: i32, dwell: f32 },
     /// ParcelObjectOwnersReply.
-    ObjectOwners(Vec<ObjectOwner>),
+    ObjectOwners { handle: RegionHandle, owners: Vec<ObjectOwner> },
     /// ForceObjectSelect: objects of a region to highlight (`reset`: drop
     /// the ones shown before).
     Highlight {
