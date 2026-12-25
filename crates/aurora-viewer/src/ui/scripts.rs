@@ -1069,7 +1069,7 @@ impl Editors {
                     }
                     // Ctrl+F too, also while a field of the group's windows
                     // has the keyboard (the search of a tab in the back)
-                    if free || focus::typing_in(ui.ctx(), |owner| owner == source || hidden_texts.contains(&owner)) {
+                    if free || !focus::typing_elsewhere(ui.ctx(), |owner| owner == source || hidden_texts.contains(&owner)) {
                         focus::activate(ui.ctx(), source);
                     }
                 }
@@ -1532,6 +1532,70 @@ mod tests {
             assert!(!focus::editor_focused(&ctx), "search open: {search_open}");
             typing(&mut editors, find());
             assert!(!editors.panels.search.owns(source_id(targets[0])), "search open: {search_open}");
+        }
+    }
+
+    /// Typed in the search of the tab shown, in its own window or in the bar,
+    /// Ctrl+F follows each tab a failure brings forward: a refused save, then
+    /// a preprocessing that stops.
+    #[test]
+    fn a_failure_while_searching_moves_ctrl_f_to_the_tab_it_shows() {
+        for search_inline in [false, true] {
+            let ctx = egui::Context::default();
+            let mut settings = settings::ScriptSettings {
+                search_inline,
+                ..Default::default()
+            };
+            let mut editors = Editors::default();
+            let targets = [731, 732, 733].map(|n| ScriptTarget {
+                object: Uuid::nil(),
+                item: Uuid::from_u128(n),
+            });
+            for (index, target) in targets.iter().copied().enumerate() {
+                let request = editors.open(target, format!("Script {index}"), true, true, 0).unwrap();
+                editors.loaded(request, target, Ok("default {}".into()));
+            }
+            editors.group_inventory(&targets.map(|target| target.item));
+            settle(&ctx, &mut editors);
+            click_label_settings(&ctx, &mut editors, &mut settings, "Script 2");
+            let mut run = |editors: &mut Editors, events: Vec<egui::Event>| {
+                frame_settings(&ctx, editors, &mut settings, events).textures_delta.clear();
+                for _ in 0..3 {
+                    frame_settings(&ctx, editors, &mut settings, vec![]).textures_delta.clear();
+                }
+            };
+            let find = || vec![key(egui::Key::F, egui::Modifiers::COMMAND)];
+            let searching = |editors: &Editors, target: ScriptTarget| {
+                let text = ctx.memory(|memory| memory.focused());
+                editors.panels.search.owns(source_id(target)) && text.is_some_and(|id| targets.iter().all(|t| id != source_id(*t)))
+            };
+            run(&mut editors, vec![]);
+            run(&mut editors, find());
+            assert!(searching(&editors, targets[2]), "inline: {search_inline}");
+
+            editors.documents[0].source.push_str("// draft");
+            let Some(Action::Save { request, .. }) = editors.documents[0].save() else {
+                panic!("save action")
+            };
+            editors.saved(request, targets[0], &Err("offline".into()));
+            run(&mut editors, vec![]);
+            assert!(editors.tab_hosts.view(targets[0].item).unwrap().active());
+            run(&mut editors, find());
+            assert!(searching(&editors, targets[0]), "refused save, inline: {search_inline}");
+
+            editors.documents[1].processor_settings.preprocessor = true;
+            editors.documents[1].source = "#error test".into();
+            assert!(editors.documents[1].save().is_none());
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while editors.documents[1].processing.is_some() && std::time::Instant::now() < until {
+                run(&mut editors, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(editors.documents[1].compile_failed);
+            run(&mut editors, vec![]);
+            assert!(editors.tab_hosts.view(targets[1].item).unwrap().active());
+            run(&mut editors, find());
+            assert!(searching(&editors, targets[1]), "preprocessing, inline: {search_inline}");
         }
     }
 

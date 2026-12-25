@@ -58,14 +58,14 @@ pub(super) fn activate(ctx: &egui::Context, owner: Id) {
     });
 }
 
-/// Whether the field that has the keyboard is in a window, a find bar or a
-/// dialog of one of the editors `owners` accepts.
-pub(super) fn typing_in(ctx: &egui::Context, owners: impl Fn(Id) -> bool) -> bool {
+/// Whether something is being typed in outside the windows and find bars of
+/// the editors `owners` accepts. A field no longer drawn takes no typing.
+pub(super) fn typing_elsewhere(ctx: &egui::Context, owners: impl Fn(Id) -> bool) -> bool {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     let Some(field) = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)) else {
         return false;
     };
-    ctx.data(|d| d.get_temp::<State>(state_id())).is_some_and(|state| {
+    !ctx.data(|d| d.get_temp::<State>(state_id())).is_some_and(|state| {
         state
             .claims
             .iter()
