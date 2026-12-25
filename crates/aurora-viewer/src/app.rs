@@ -1327,6 +1327,7 @@ pub struct App {
     friend_moment: ui::friend_moment::FriendMomentUi,
     region_message_prompt: ui::region_message_prompt::RegionMessagePromptUi,
     gift_moment: ui::gift_moment::GiftMomentUi,
+    gift_sight: gift_moment::Sight,
     teleport_moment: ui::teleport_moment::TeleportMomentUi,
     moment_turns: ui::moment::Turns,
     /// Those the Dev Toolbox asked to see.
@@ -2872,6 +2873,7 @@ impl App {
             friend_moment: Default::default(),
             region_message_prompt: Default::default(),
             gift_moment: Default::default(),
+            gift_sight: Default::default(),
             teleport_moment: Default::default(),
             moment_turns: Default::default(),
             previews: Default::default(),
