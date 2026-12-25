@@ -155,7 +155,13 @@ impl PoolState {
 
     fn live_total(&self) -> u64 {
         let open = self.open.as_ref().map(|o| o.chunk.size()).unwrap_or(0);
-        open + self.free.iter().chain(&self.closed).chain(&self.remapping).map(|c| c.size()).sum::<u64>()
+        open + self
+            .free
+            .iter()
+            .chain(&self.closed)
+            .chain(&self.remapping)
+            .map(|c| c.size())
+            .sum::<u64>()
     }
 }
 
@@ -1019,7 +1025,10 @@ mod tests {
         assert_eq!(pool.max_region_bytes(), 0);
         assert_eq!(pool.bytes(), 0);
         // A chain that needed the old max is now refused (fallback path).
-        let (_, need) = level_layout(TexelFormat::Bc7, [(256, 256), (128, 128), (64, 64), (32, 32), (16, 16), (8, 8), (4, 4)]);
+        let (_, need) = level_layout(
+            TexelFormat::Bc7,
+            [(256, 256), (128, 128), (64, 64), (32, 32), (16, 16), (8, 8), (4, 4)],
+        );
         assert!(need > 0);
         assert!(need > pool.max_region_bytes());
     }
