@@ -577,9 +577,6 @@ pub(super) struct Snapshots {
     pub(super) click: Option<aurora_audio::SoundClip>,
     /// The self-timer's last beep: (its slot, its beat).
     pub(super) vf_tick_slot: Option<(i64, u64)>,
-    /// The field of view before the viewfinder opened: its focal length
-    /// is the photo's, the view gets this back when it closes.
-    pub(super) fov_before: Option<f32>,
     /// The shadow quality, the ambient occlusion and the shader paths kept
     /// (`photo_paths`) last given to the renderer (`photo_render_settings`).
     pub(super) quality_drawn: Option<(u8, u8, bool)>,
@@ -1012,7 +1009,6 @@ impl Default for Snapshots {
             tick: None,
             click: None,
             vf_tick_slot: None,
-            fov_before: None,
             quality_drawn: None,
             roll_kept: 0.0,
             view_kept: None,
