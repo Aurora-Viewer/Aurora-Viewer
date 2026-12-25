@@ -285,10 +285,7 @@ impl ObjectFacts {
             take_copy: has(root, flags::OBJECT_COPY),
             pay: has(clicked, flags::TAKES_MONEY) || has(parent, flags::TAKES_MONEY),
             buy: for_sale && !you_own && has(root, flags::OBJECT_ANY_OWNER),
-            // you can delete what you own or may modify, or what no one owns
-            delete: family
-                .iter()
-                .any(|&f| has(f, flags::OBJECT_MODIFY) || has(f, flags::OBJECT_YOU_OWNER) || !has(f, flags::OBJECT_ANY_OWNER)),
+            delete: family.iter().any(|&f| deletable(f)),
             unlink: family.len() > 1 && has(root, flags::OBJECT_MODIFY),
             ..ObjectFacts::default()
         }
@@ -1845,34 +1842,67 @@ impl TakeWarning {
     }
 }
 
-/// LLSelectMgr::selectDelete: deleting something locked, not copyable or
-/// not ours asks first (ConfirmObjectDelete* of notifications.xml, French
-/// skin). `flags`: the update flags of every prim deleted.
-pub fn delete_warning(flags: &[u32]) -> Option<String> {
-    let locked = flags.iter().any(|f| f & flags::OBJECT_MOVE == 0);
-    let no_copy = flags.iter().any(|f| f & flags::OBJECT_COPY == 0);
-    let not_ours = flags.iter().any(|f| f & flags::OBJECT_YOU_OWNER == 0);
-    let mut lines = Vec::new();
-    if locked {
-        lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"));
+/// You can delete what you own or may modify, or what no one owns
+/// (LLObjectSelection::getFirstDeleteableObject,
+/// indra/newview/llselectmgr.cpp).
+pub fn deletable(flags: u32) -> bool {
+    flags & (flags::OBJECT_MODIFY | flags::OBJECT_YOU_OWNER) != 0 || flags & flags::OBJECT_ANY_OWNER == 0
+}
+
+/// What LLSelectMgr::selectDelete asks about before deleting: something
+/// locked, not copyable or not ours (ConfirmObjectDelete* of
+/// notifications.xml, French skin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeleteWarning {
+    locked: bool,
+    no_copy: bool,
+    not_ours: bool,
+}
+
+impl DeleteWarning {
+    /// None: nothing to ask about, the delete goes on at once.
+    pub fn from_flags(flags: impl IntoIterator<Item = u32>) -> Option<Self> {
+        let mut warning = Self {
+            locked: false,
+            no_copy: false,
+            not_ours: false,
+        };
+        for f in flags {
+            warning.locked |= f & flags::OBJECT_MOVE == 0;
+            warning.no_copy |= f & flags::OBJECT_COPY == 0;
+            warning.not_ours |= f & flags::OBJECT_YOU_OWNER == 0;
+        }
+        (warning.locked || warning.no_copy || warning.not_ours).then_some(warning)
     }
-    if no_copy {
-        lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-no-copy"));
+
+    /// Whether a yes to this question also answers `other`: it names
+    /// everything `other` warns about.
+    pub fn covers(self, other: Self) -> bool {
+        (self.locked || !other.locked) && (self.no_copy || !other.no_copy) && (self.not_ours || !other.not_ours)
     }
-    if not_ours {
-        lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-not-yours"));
-    }
-    (!lines.is_empty()).then(|| {
+
+    pub fn text(self) -> String {
+        let mut lines = Vec::new();
+        if self.locked {
+            lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"));
+        }
+        if self.no_copy {
+            lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-no-copy"));
+        }
+        if self.not_ours {
+            lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-not-yours"));
+        }
         aurora_i18n::tr!(
             "ui-context-are-you-sure-you-want-to-delete-these-objects",
-            value0 = lines
-                .join(
-                    "
-"
-                )
-                .to_string()
+            value0 = lines.join("\n")
         )
-    })
+    }
+}
+
+/// The question of the menus' Delete. `flags`: the update flags of every
+/// prim deleted.
+pub fn delete_warning(flags: &[u32]) -> Option<String> {
+    DeleteWarning::from_flags(flags.iter().copied()).map(DeleteWarning::text)
 }
 
 /// The delete confirmation; Some(true) to delete, Some(false) to cancel.
