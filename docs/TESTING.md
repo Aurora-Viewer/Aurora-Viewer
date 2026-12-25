@@ -14048,7 +14048,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   list: the planet with that list only (all of it beside the globe, the
   category still marked). `map`: the same with "Legacy map": the world map
   opens on the whole list, in the side panel layout and flat however far it
-  is zoomed out (no globe until it is closed and opened again), a
+  is zoomed out (no globe until it is closed and opened again, at the zoom
+  the world map had before), a
   pin on each place (the names of the pins under the pointer beside it); the
   pins follow the list, and leave when the map closes. Both buttons are
   over every list, for the whole list, and on a previewed place and an
