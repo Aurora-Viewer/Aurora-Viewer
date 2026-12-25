@@ -1519,7 +1519,8 @@ pub struct RtTuning {
     /// The sky's ambient is shut out of the places the probes find closed
     /// (gi.rs `ambient_share`), which their lamps, their glow and the light
     /// that comes in then light alone. Off by default: a place keeps the
-    /// ambient it has without ray tracing, as it was built for.
+    /// ambient it has without ray tracing, as it was built for. The
+    /// probes' alone: the viewer leaves it off without them.
     pub sky_shut: bool,
     // The traced indirect light's cost, set by the ray tracing quality
     // (High is the default, as before the qualities: Medium 3, 1024, 2;

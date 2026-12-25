@@ -18321,7 +18321,10 @@ What the inventory must show with these scenarios:
   it) and 0.052 on; `dark`, the room with no light of its own, 0.2225
   without the traced indirect light and off alike (the kept ambient is
   not bounced), 0.011 on; `1`, the room with its doorway, 0.322, 0.342
-  and 0.237. **`AURORA_RT_SUN_SOFTNESS=<0 to 4>`** sets the traced sun's softness
+  and 0.237. The viewer reads the setting with the probes alone: without
+  them (`AURORA_GI=0`) `AURORA_RT_SKY_SHUT=1` is the light before this
+  setting, the closed room at 0.558 where the sky's ambient bounced from
+  wall to wall, for 0.244 with `0`. **`AURORA_RT_SUN_SOFTNESS=<0 to 4>`** sets the traced sun's softness
   for the launch without writing the shared settings (types.rs
   `sun_softness_from_env`; 1 is the real sun's, a tester's 2.95 throws
   wide soft shadows). **`AURORA_RT_SUN_MORE=<0 to 3072>`** sets how many
@@ -18500,9 +18503,11 @@ What the inventory must show with these scenarios:
   everywhere, the neons lighting nothing. `closed`: the doorway walled up,
   the neons the only light with `AURORA_RT_SKY_SHUT=1` (the room pink and
   dimmer); `dark`: walled up
-  and the neons plain, no light at all: the room must be black with the
-  probes and `AURORA_RT_SKY_SHUT=1`, and lit by the sky's ambient as
-  without ray tracing with `AURORA_RT_SKY_SHUT=0`; with `AURORA_GI=0` it stays grey, the traced light's hits beyond
+  and the neons plain, no light at all: under a sky whose ambiance is 1 or
+  more (`AURORA_DEMO_TOD=0 AURORA_DEMO_SKY=1.5,0.8,0.4,2`) the room is
+  nearly black with the probes and `AURORA_RT_SKY_SHUT=1` (the picture's
+  mean luminance 0.011), and lit by the sky's ambient as without ray
+  tracing with `AURORA_RT_SKY_SHUT=0` (0.2225 both); with `AURORA_GI=0` it stays grey, the traced light's hits beyond
   the screen taking the open sky's hemisphere (what the probes are for).
   `board`: walled up, the strip and the tube fullbright white faces: with
   `AURORA_DEMO_TOD=0` and `AURORA_DEMO_SKY=1.08,0.8,0.1` (a dim sky
