@@ -98,8 +98,8 @@ pub struct Skin {
     /// them just before. Empty when its theme or its layout could not be read
     /// at the start: the next look differs, and the skin is read again.
     seen: Seen,
-    /// The theme or the layout to read is held by another program (said once
-    /// in the log).
+    /// The theme or the layout to read cannot be read now (said once in the
+    /// log).
     held: bool,
     /// None when the system refused its thread: no hot reload then.
     watch: Option<FileWatch<Seen>>,
@@ -190,7 +190,8 @@ fn choose(dirs: &[PathBuf]) -> Option<PathBuf> {
 /// Read the theme before graphics startup so early crashes use the same skin.
 pub fn recovery_theme() -> Theme {
     choose(&skin_dirs("aurora"))
-        .and_then(|dir| read_json(&dir.join("theme.json")))
+        .map(|dir| dir.join("theme.json"))
+        .and_then(|path| Some(parse_json(&path, read_file(&path).ok()?)))
         .unwrap_or_default()
 }
 
@@ -233,42 +234,48 @@ fn stamps(dir: &Path) -> Vec<FileStamp> {
 /// Time between two looks at the skin's files.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
 
-/// A JSON file of the skin, its defaults when it is not there or is no JSON.
-/// None when it is there but cannot be read now (another program holds it).
-fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Option<T> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+/// A file of the skin, None when it is not there. An error when it is there but
+/// cannot be read now (another program holds it, or no permission).
+fn read_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
-        // a value this build does not read costs that value only
-        Ok(b) => Some(crate::tolerant::from_slice(&b, &name).map(|read| read.value).unwrap_or_else(|| {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if path.is_file() => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// A JSON file of the skin as [`read_file`] gave it, its defaults when it is
+/// not there or is no JSON.
+fn parse_json<T: for<'de> Deserialize<'de> + Default>(path: &Path, bytes: Option<Vec<u8>>) -> T {
+    let Some(bytes) = bytes else { return T::default() };
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // a value this build does not read costs that value only
+    crate::tolerant::from_slice(&bytes, &name)
+        .map(|read| read.value)
+        .unwrap_or_else(|| {
             log::warn!("{}: unreadable (using defaults)", path.display());
             T::default()
-        })),
-        Err(_) => (!path.is_file()).then(T::default),
-    }
+        })
 }
 
 impl Skin {
     pub fn load(ctx: &egui::Context, name: &str, font_scale: f32) -> Skin {
         let watch = FileWatch::start("aurora-skin", CHECK_EVERY, |name: &Path| look(&skin_dirs(name)));
-        let (seen, theme, layout) = Skin::read(name);
-        let held = theme.is_none() || layout.is_none();
-        let mut skin = Skin::show(
-            ctx,
-            name,
-            font_scale,
-            (seen, theme.unwrap_or_default(), layout.unwrap_or_default()),
-            watch,
-        );
-        if held {
-            log::warn!("skin '{name}': theme or layout held by another program: defaults until it can be read");
+        let (seen, files) = Skin::read(name);
+        let error = files.as_ref().err().map(ToString::to_string);
+        let (theme, layout) = files.unwrap_or_default();
+        let mut skin = Skin::show(ctx, name, font_scale, (seen, theme, layout), watch);
+        if let Some(error) = error {
+            log::warn!("skin '{name}': theme or layout cannot be read now, defaults until both can: {error}");
             skin.seen = Seen::default();
             skin.held = true;
         }
         skin
     }
 
-    /// Read the skin's theme and layout, None for one that cannot be read now.
-    fn read(name: &str) -> (Seen, Option<Theme>, Option<Layout>) {
+    /// Read the skin's theme and layout: both, or an error while one of them
+    /// cannot be read.
+    fn read(name: &str) -> (Seen, std::io::Result<(Theme, Layout)>) {
         // Before the files are read: one saved meanwhile differs from what is
         // seen here, and the next look reloads it.
         let mut seen = look(&skin_dirs(name));
@@ -288,11 +295,15 @@ impl Skin {
             Some(d)
         });
         let Some(dir) = seen.dir.as_deref() else {
-            return (seen, Some(Theme::default()), Some(Layout::default()));
+            return (seen, Ok(Default::default()));
         };
-        let theme = read_json(&dir.join("theme.json"));
-        let layout = read_json(&dir.join("layout.json"));
-        (seen, theme, layout)
+        let (theme, layout) = (dir.join("theme.json"), dir.join("layout.json"));
+        // (both are read before either is parsed: a retry repeats no warning
+        // about the other's values)
+        let files = read_file(&theme)
+            .and_then(|t| Ok((t, read_file(&layout)?)))
+            .map(|(t, l)| (parse_json(&theme, t), parse_json(&layout, l)));
+        (seen, files)
     }
 
     /// Put a skin read in use. `watch` goes on from one skin to the next, so
@@ -323,30 +334,36 @@ impl Skin {
     }
 
     /// Reload when files changed. Returns true if reloaded. Called every
-    /// frame: only a reload reads files here.
+    /// frame: only a reload reads files here, or the try of one at each look
+    /// while the theme or the layout cannot be read.
     pub fn maybe_reload(&mut self, ctx: &egui::Context, font_scale: f32) -> bool {
         let Some(watch) = &mut self.watch else {
             return false;
         };
         // (the watch looks at all the folders of this name: another one than
         // the folder in use may be the one to read now)
-        let changed = watch
-            .poll(Path::new(&self.name), Instant::now())
-            .is_some_and(|seen| seen != self.seen);
-        if !changed {
-            return false;
-        }
-        let (seen, Some(theme), Some(layout)) = Skin::read(&self.name) else {
-            // The skin in use stays, and what was seen of it: the next look
-            // differs again, even when the file let go keeps its date.
-            if !std::mem::replace(&mut self.held, true) {
-                log::warn!("skin '{}': theme or layout held by another program: read once it can be", self.name);
-            }
+        let Some(seen) = watch.poll(Path::new(&self.name), Instant::now()) else {
             return false;
         };
-        let watch = self.watch.take();
-        *self = Skin::show(ctx, &self.name, font_scale, (seen, theme, layout), watch);
-        true
+        if seen == self.seen {
+            self.held = false;
+            return false;
+        }
+        match Skin::read(&self.name) {
+            (seen, Ok((theme, layout))) => {
+                let watch = self.watch.take();
+                *self = Skin::show(ctx, &self.name, font_scale, (seen, theme, layout), watch);
+                true
+            }
+            // The skin in use stays, and what was seen of it: the next look
+            // differs again, even when the file let go keeps its date.
+            (_, Err(e)) => {
+                if !std::mem::replace(&mut self.held, true) {
+                    log::warn!("skin '{}': theme or layout cannot be read now, tried again: {e}", self.name);
+                }
+                false
+            }
+        }
     }
 }
 
@@ -465,7 +482,7 @@ mod tests {
         let path = dir.join("theme.json");
         let file = serde_json::json!({ "violet": "#123456", "panel_alpha": "a newer kind of value", "a_newer_key": 1 });
         std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
-        let theme: Theme = read_json(&path).unwrap();
+        let theme: Theme = parse_json(&path, read_file(&path).unwrap());
         assert_eq!(theme.violet, "#123456");
         assert_eq!(theme.panel_alpha, Theme::default().panel_alpha);
         std::fs::remove_dir_all(dir).unwrap();
