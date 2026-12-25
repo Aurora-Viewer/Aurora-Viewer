@@ -4150,6 +4150,134 @@ mod tests {
         );
     }
 
+    /// Dragging the -X face of a linkset keeps the +X face still when the root
+    /// is not centred: the root moves about the anchor along the dragged axis
+    /// in this direction too, and the dragged face follows the factor.
+    #[test]
+    fn a_linkset_face_stretch_keeps_the_opposite_face_when_dragging_the_minus_x_face() {
+        let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+        settings.snap = false;
+        settings.stretch_linksets = true;
+        let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+        let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+        {
+            let r = world.objects.get_mut(root).unwrap();
+            r.rotation = Quat::IDENTITY;
+            r.scale = Vec3::ONE;
+        }
+        {
+            let c = world.objects.get_mut(child).unwrap();
+            c.rotation = Quat::IDENTITY;
+            c.position = Vec3::new(20.0, 0.0, 0.0);
+            c.scale = Vec3::new(2.0, 1.0, 1.0);
+        }
+        tool.click_select(&mut world, &settings, Some(root), false);
+        let now = Instant::now();
+        let sel = tool.selection.clone();
+        let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::new(2.0, 1.0, 1.0), now);
+        let mut drag = manip.drag.take().unwrap();
+        let b = drag.bounds;
+        let axis = b.rotation * unit(0);
+        // the -X handle: the opposite (+X) face is the anchor
+        drag.part = Part::Face(0, false);
+        drag.anchor = b.center + axis * b.half[0];
+        let anchor = drag.anchor;
+        let dragged = b.center - axis * b.half[0];
+        let mover = drag.movers[0].clone();
+        let expect_root = mover.pos + axis * ((mover.pos - anchor).dot(axis)) * (2.0 - 1.0);
+        let targets: Vec<(Vec3, Quat, Vec3)> = drag.movers.iter().map(|m| scale_target(&drag, m)).collect();
+        apply(&mut world, &drag, &targets);
+        let o = world.objects.get(mover.idx).unwrap();
+        assert!(
+            o.position.abs_diff_eq(expect_root - mover.region_off, 1e-4),
+            "root at {:?}, want {:?}",
+            o.position,
+            expect_root - mover.region_off
+        );
+        assert!((o.scale.x - 2.0).abs() < 1e-5);
+        let after = bounds_of(&world, &sel, false, now).unwrap();
+        let far = after.center + after.rotation * unit(0) * after.half[0];
+        let near = after.center - after.rotation * unit(0) * after.half[0];
+        assert!(far.abs_diff_eq(anchor, 1e-4), "the opposite (+X) face stays: {far:?} vs {anchor:?}");
+        assert!(
+            near.abs_diff_eq(anchor + (dragged - anchor) * 2.0, 1e-4),
+            "the dragged -X face follows the factor: {near:?}"
+        );
+    }
+
+    /// A turned child bounds a one-axis linkset stretch by its own size, not
+    /// by the linkset's width, on both faces: a child turned 45 degrees reaches
+    /// the size limit while the root is still far below its own, and the root
+    /// moves about the anchor of the dragged face in each direction.
+    #[test]
+    fn a_turned_child_bounds_a_linkset_face_stretch_on_both_faces() {
+        let max = super::super::MAX_PRIM_SCALE;
+        for pos in [true, false] {
+            let (mut world, mut tool, mut settings) = super::super::selection_tests::seated_fixture(false);
+            settings.snap = false;
+            settings.stretch_linksets = true;
+            let root = world.objects.iter().find(|(_, o)| o.key.local_id == 950).unwrap().0;
+            let child = world.objects.index_of_uuid(&uuid::Uuid::from_u128(951)).unwrap();
+            {
+                let r = world.objects.get_mut(root).unwrap();
+                r.rotation = Quat::IDENTITY;
+                r.scale = Vec3::new(1.0, 2.0, 1.0);
+            }
+            {
+                let c = world.objects.get_mut(child).unwrap();
+                c.rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+                c.position = Vec3::new(20.0, 0.0, 0.0);
+                c.scale = Vec3::new(10.0, 30.0, 1.0);
+            }
+            tool.click_select(&mut world, &settings, Some(root), false);
+            let now = Instant::now();
+            let sel = tool.selection.clone();
+            let mut manip = stretch_face_drag(&mut world, &settings, &sel, false, Vec3::ONE, now);
+            let mut drag = manip.drag.take().unwrap();
+            let b = drag.bounds;
+            let axis = b.rotation * unit(0);
+            let sgn = if pos { 1.0 } else { -1.0 };
+            drag.part = Part::Face(0, pos);
+            drag.anchor = b.center - axis * b.half[0] * sgn;
+            let cam = drag.camera;
+            // the pointer far past the face: the raw factor would be 50.5
+            let target = b.center + axis * b.half[0] * sgn * 100.0;
+            let dir = (axis + Vec3::new(0.0, 0.3, 0.0)).normalize();
+            let o = target - dir * 10.0;
+            scale_face(&mut drag, &settings, &cam, o, dir, (0.0, 0.0), 0, pos);
+            // a 45 degree turn makes each of the child's axes follow
+            // sqrt(1 + (f^2 - 1) / 2): its 30 m axis reaches 64 m first
+            let expect = (1.0 + 2.0 * ((max / 30.0).powi(2) - 1.0)).sqrt();
+            assert!(
+                (drag.factor[0] - expect).abs() < 1e-4,
+                "face pos={pos}: factor {} want {expect}",
+                drag.factor[0]
+            );
+            assert!(drag.factor[0] * 2.0 < max, "pos={pos}: the root is still below its limit");
+            let targets: Vec<(Vec3, Quat, Vec3)> = drag.movers.iter().map(|m| scale_target(&drag, m)).collect();
+            apply(&mut world, &drag, &targets);
+            let cs = world.objects.get(child).unwrap().scale;
+            let factor = max / 30.0;
+            assert!((cs.y - max).abs() < 1e-3, "pos={pos}: child Y at the limit: {cs:?}");
+            assert!(
+                (cs.x - 10.0 * factor).abs() < 1e-3,
+                "pos={pos}: child X follows the projection: {cs:?}"
+            );
+            let rs = world.objects.get(root).unwrap().scale;
+            assert!((rs.x - expect).abs() < 1e-4, "pos={pos}: root X: {rs:?}");
+            // the root still moves about the anchor along the dragged axis
+            let mover = drag.movers[0].clone();
+            let expect_root = mover.pos + axis * ((mover.pos - drag.anchor).dot(axis)) * (drag.factor[0] - 1.0);
+            let rp = world.objects.get(mover.idx).unwrap();
+            assert!(
+                rp.position.abs_diff_eq(expect_root - mover.region_off, 1e-3),
+                "pos={pos}: root at {:?}, want {:?}",
+                rp.position,
+                expect_root - mover.region_off
+            );
+        }
+    }
+
     /// A linkset wider than one prim's limit (64 m) does not shrink when a
     /// face handle is dragged: the factor is bounded by each prim's size, so
     /// the linkset can still grow until a prim reaches the limit.
