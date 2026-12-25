@@ -1824,6 +1824,7 @@ mod tests {
             "New version",
             "",
             Data::Update {
+                version: "9.9.9".into(),
                 ready: true,
                 blocked: false,
             },
