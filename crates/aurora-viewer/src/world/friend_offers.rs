@@ -180,6 +180,22 @@ pub fn fresh(kept: Vec<Kept>) -> Vec<Kept> {
         .collect()
 }
 
+/// How long after a failed write it is tried again.
+pub const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether a login reads its offers from this process's last save of the
+/// file (`written`, [`save`]'s result) rather than from the file: only while
+/// that save is not known to be written (still queued, or failed). Once it
+/// is, the file is the truth, and may hold what another viewer kept since.
+pub fn read_from_save(written: Option<bool>) -> bool {
+    written != Some(true)
+}
+
+/// Whether a save whose write failed is tried again, `since` it was asked.
+pub fn retry_due(written: Option<bool>, since: std::time::Duration) -> bool {
+    written == Some(false) && since >= RETRY_AFTER
+}
+
 /// Where an unreadable file of kept offers is set aside.
 fn damaged_name(path: &Path) -> std::path::PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();

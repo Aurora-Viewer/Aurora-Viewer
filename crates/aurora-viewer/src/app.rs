@@ -1031,9 +1031,9 @@ pub struct App {
     /// The friendship offers last sent to each file by this process, with
     /// whether they were written, and when the session's were last compared:
     /// a crash keeps them too (`autosave_friend_offers`). Kept across
-    /// sessions: a relog reads its offers from here, not from a file whose
-    /// save may still wait (or have failed), and a failed write is tried
-    /// again from the login screen.
+    /// sessions until written: a relog reads its offers from here while the
+    /// save may still wait or has failed (`friend_offers::read_from_save`),
+    /// and a failed write is tried again from the login screen.
     friend_offers_saved: std::collections::HashMap<std::path::PathBuf, FriendOffersSave>,
     friend_offers_checked: Option<Instant>,
     /// The spinning cat behind the Konami code (`crate::oiia`).
@@ -5507,13 +5507,18 @@ impl App {
                 // on the grid of the login (the demo's own name in the demo)
                 // (the demo reads it in `kept` mode only: not the leftovers of
                 // an earlier run into another scenario)
-                // (a file this process saved is read from that save: what it
-                // holds or will hold, with no wait for its write and nothing
-                // lost if the write failed)
+                // (a file whose save by this process is not written yet, or
+                // failed, is read from that save: no wait for its write, and
+                // nothing lost if it failed; once written, from the file,
+                // which another viewer may have changed since)
                 self.world.friend_offers.carried = if !self.demo || crate::demo::friend_prompt::mode().as_deref() == Some("kept") {
                     let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo);
                     let path = crate::settings::account_dir(&l.agent_id).join(crate::world::friend_offers::file_name(&grid));
-                    match self.friend_offers_saved.get(&path) {
+                    match self
+                        .friend_offers_saved
+                        .get(&path)
+                        .filter(|last| crate::world::friend_offers::read_from_save(last.written.get().copied()))
+                    {
                         Some(last) => crate::world::friend_offers::fresh(last.kept.clone()),
                         None => crate::world::friend_offers::load(&path),
                     }
@@ -9199,10 +9204,12 @@ impl App {
     /// offer answered meanwhile does not come back.
     fn autosave_friend_offers(&mut self, now: Instant) {
         if !matches!(self.screen, Screen::World) {
-            // out of the world: a write that failed (the one at the end of
-            // the session) is tried again, every 30 s
+            // out of the world: the saves written are forgotten (the next
+            // login reads their file), one that failed (the one at the end
+            // of the session) is tried again, every 30 s
+            self.friend_offers_saved.retain(|_, last| last.written.get() != Some(&true));
             for (path, last) in &mut self.friend_offers_saved {
-                if last.written.get() == Some(&false) && now.duration_since(last.at) >= Duration::from_secs(30) {
+                if crate::world::friend_offers::retry_due(last.written.get().copied(), now.duration_since(last.at)) {
                     last.written = crate::world::friend_offers::save(path, last.kept.clone());
                     last.at = now;
                 }
@@ -9225,7 +9232,7 @@ impl App {
         let path = self.friend_offers_path();
         if let Some(last) = self.friend_offers_saved.get(&path) {
             if last.written.get() == Some(&false) {
-                if now.duration_since(last.at) < Duration::from_secs(30) {
+                if !crate::world::friend_offers::retry_due(Some(false), now.duration_since(last.at)) {
                     return;
                 }
             } else if last.kept == kept {

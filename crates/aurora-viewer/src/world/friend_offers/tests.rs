@@ -294,6 +294,22 @@ fn a_kept_offer_is_not_dropped_for_an_older_one_arriving_first() {
     assert!(accepts(&out, 0x20), "{out:?}");
 }
 
+/// A login reads its offers from this process's own save only while that
+/// save is not written (queued or failed): once written, from the file,
+/// which another viewer may have changed. A failed write is tried again
+/// after a while, a queued or written one never.
+#[test]
+fn a_relog_reads_its_own_save_until_written_and_retries_a_failed_one() {
+    assert!(read_from_save(None), "still queued");
+    assert!(read_from_save(Some(false)), "failed");
+    assert!(!read_from_save(Some(true)), "written: the file");
+    let long = RETRY_AFTER + std::time::Duration::from_secs(1);
+    assert!(retry_due(Some(false), long));
+    assert!(!retry_due(Some(false), std::time::Duration::from_secs(1)));
+    assert!(!retry_due(None, long));
+    assert!(!retry_due(Some(true), long));
+}
+
 /// Blocked after their offer came, before the save: not kept for the next
 /// login, and it does not hold the exit.
 #[test]
