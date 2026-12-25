@@ -15161,11 +15161,7 @@ impl App {
             let slots = gfx.renderer.probe_slots_held(self.settings.probe_count.clamp(8, 256));
             // AURORA_PROBE_LEVEL for this launch (0 to 3), else the setting
             let level = crate::scene::probes::level_override().unwrap_or(self.settings.reflection_probes);
-            if self.probes.slots != slots || self.probes.level != level {
-                self.probes.slots = slots;
-                self.probes.level = level;
-                self.probes.reset();
-            }
+            self.probes.follow(slots, level, gfx.renderer.probe_set());
             self.probes.range = self.settings.probe_range.min(self.settings.draw_distance);
             self.probes.refresh_per_sec = crate::scene::probes::refresh_rate(self.settings.probe_refresh);
             if self.probes.hdr != self.settings.hdr_emissive {

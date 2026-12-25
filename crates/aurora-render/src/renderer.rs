@@ -15899,6 +15899,7 @@ impl Backend {
         );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
         stats.probe_slots = self.probes.slots;
+        stats.probe_set = self.probes.set;
         // (the last upscale's: set here, so that a skipped frame says it too)
         stats.dlss_drawing = self.dlss_drew;
         // the tiled photo is done: its context goes with the targets that

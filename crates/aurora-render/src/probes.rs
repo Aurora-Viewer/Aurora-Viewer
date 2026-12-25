@@ -319,6 +319,8 @@ pub fn box_mask(probes: &[ProbeGpu]) -> [u32; WORDS] {
 
 pub(crate) struct Probes {
     pub slots: u32,
+    /// Which set this is of all those made, from 1 (`RenderStats::probe_set`).
+    pub set: u32,
     /// Cube array view sampled by the scene shaders.
     pub array_view: wgpu::TextureView,
     /// Irradiance cubes (ambient of non classic skies), same slots.
@@ -603,8 +605,12 @@ impl Probes {
         };
         let irradiance_bgs = irradiance_from(&cube);
         let irr_source_bgs = irradiance_from(&irr_cube);
+        // (of all renderers: the headset's eyes and a renderer made again
+        // whole hold sets of their own)
+        static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         Probes {
             slots,
+            set: MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
             array_view,
             irradiance_view,
             capture_targets,

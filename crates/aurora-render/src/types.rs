@@ -3111,6 +3111,11 @@ pub struct RenderStats {
     /// than the settings ask for while the video memory refuses the larger
     /// set. 0 until the backend has answered a frame.
     pub probe_slots: u32,
+    /// Which reflection probe set the frame was drawn with, a later made one
+    /// having the higher number: a new set holds no capture, also when it
+    /// has as many slots as the viewer already placed probes in. 0 until the
+    /// backend has answered a frame.
+    pub probe_set: u32,
     /// A swapchain image was presented, including the egui frame.
     pub presented: bool,
     /// The window's image is kept, not presented: the compositor has not

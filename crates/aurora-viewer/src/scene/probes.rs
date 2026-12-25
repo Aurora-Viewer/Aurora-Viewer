@@ -296,6 +296,9 @@ pub struct ProbeManager {
     pub level: u8,
     /// Cube slots including the default probe's.
     pub slots: u32,
+    /// The newest of the renderer's probe sets seen (`Renderer::probe_set`):
+    /// the one the captures are drawn in.
+    set: u32,
     /// "HDR and Emissive" the captures were drawn with: when it changes
     /// they are all drawn again (`refresh`).
     pub hdr: bool,
@@ -356,6 +359,7 @@ impl Default for ProbeManager {
         ProbeManager {
             level: level::FULL,
             slots: 32,
+            set: 0,
             hdr: true,
             probes: HashMap::new(),
             default_complete: false,
@@ -451,6 +455,19 @@ fn next_anchor(previous: Option<Vec3>, eye: Vec3) -> Vec3 {
 }
 
 impl ProbeManager {
+    /// The slots, the level and the renderer's probe set of this frame: other
+    /// slots, another level or a newer set forget every capture. The set
+    /// counts on its own: fewer slots, refused by a full card and made later,
+    /// are as many as the probes were already placed in, but hold no capture.
+    /// An older set is no change: a frame the headset skips is drawn by the
+    /// window's renderer, with its own set, between the eyes' frames.
+    pub fn follow(&mut self, slots: u32, level: u8, set: u32) {
+        if (self.slots, self.level) != (slots, level) || set > self.set {
+            (self.slots, self.level, self.set) = (slots, level, set.max(self.set));
+            self.reset();
+        }
+    }
+
     /// Forget every capture (settings change, teleport).
     pub fn reset(&mut self) {
         self.probes.clear();
@@ -1383,6 +1400,35 @@ mod tests {
             m.probes.insert(cell_key(x), p);
         }
         (m, (0..n).map(cell_key).collect())
+    }
+
+    #[test]
+    fn a_set_made_late_is_captured_again_though_the_slots_stay() {
+        let start = Instant::now();
+        let (mut m, _) = settled(start, 3);
+        (m.slots, m.level, m.set) = (256, level::FULL, 1);
+        // fewer asked for: refused, so the 256 stay, and 64 of them are used
+        m.follow(64, level::FULL, 1);
+        assert!(m.probes.is_empty(), "placed again in the slots left");
+        // captured meanwhile in the set that stayed
+        let (captured, _) = settled(start, 3);
+        (m.probes, m.default_complete) = (captured.probes, true);
+        m.follow(64, level::FULL, 1);
+        assert_eq!(m.probes.len(), 3, "nothing changed: the captures stay");
+        // the 64 are made after all: as many slots, and nothing in them
+        m.follow(64, level::FULL, 2);
+        assert!(m.probes.is_empty() && !m.default_complete, "the new set is captured from the start");
+    }
+
+    #[test]
+    fn a_frame_drawn_with_an_older_set_keeps_the_captures() {
+        let (mut m, _) = settled(Instant::now(), 3);
+        // the eyes draw with set 5; the window draws the frames the headset skips, with set 2
+        (m.slots, m.level, m.set) = (64, level::FULL, 5);
+        for set in [2, 5, 2, 5] {
+            m.follow(64, level::FULL, set);
+            assert_eq!(m.probes.len(), 3, "set {set}");
+        }
     }
 
     /// The (slot, face) captured on each of `frames` frames of `dt` after `t`.
