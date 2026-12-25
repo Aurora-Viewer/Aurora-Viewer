@@ -279,8 +279,8 @@ impl BuildTool {
     /// modify (LLSelectedTEGetMatData, mIsOverride), whose contents are not
     /// on their way, no pathfinding object outside the agent's region
     /// (isPermanentEnforced), whose root gives copy and modify. Asked to
-    /// save its faces' materials as items, and to write them to an exported
-    /// file (app/object_export.rs).
+    /// save its faces' materials as items; a file asks more
+    /// ([`BuildTool::object_exports_materials`]).
     pub fn object_gives_materials(&self, world: &World, idx: usize) -> bool {
         let both = OBJECT_COPY | OBJECT_MODIFY;
         self.can_modify(world, idx)
@@ -293,6 +293,18 @@ impl BuildTool {
                 .objects
                 .get(crate::build::root_of(world, idx))
                 .is_some_and(|root| root.update_flags & both == both)
+    }
+
+    /// The object's half of LLMaterialEditor::canClipboardObjectsMaterial
+    /// (PERM_COPY, PERM_MODIFY and PERM_TRANSFER): asked to write its faces'
+    /// materials to an exported file (app/object_export.rs), which leaves
+    /// the grid's rights behind as a copied material does.
+    pub fn object_exports_materials(&self, world: &World, idx: usize) -> bool {
+        self.object_gives_materials(world, idx)
+            && world
+                .objects
+                .get(crate::build::root_of(world, idx))
+                .is_some_and(|root| root.update_flags & OBJECT_TRANSFER != 0)
     }
 
     /// LLMaterialEditor::canSaveObjectsMaterial (can_use_objects_material

@@ -832,7 +832,7 @@ impl App {
             let Some((i, o)) = index.and_then(|i| Some((i, self.world.objects.get(i)?))) else {
                 continue;
             };
-            let gives = self.build.object_gives_materials(&self.world, i);
+            let gives = self.build.object_exports_materials(&self.world, i);
             if !gives {
                 drawn.remove(&selected.key);
             }
@@ -890,7 +890,12 @@ impl App {
         let mut waiting_material = false;
         let mut withheld = HashSet::new();
         let mut unread_materials = HashSet::new();
-        let written: HashSet<Uuid> = files.iter().map(|(id, _)| *id).collect();
+        // (a map asks more than a face's own texture: `rights::material_map`)
+        let written: HashSet<Uuid> = files
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| rights::material_map(&cx, *id))
+            .collect();
         for selected in &mut allowed {
             for face in drawn.remove(&selected.key).into_iter().flatten() {
                 let Some(name) = named(&face.asset) else { continue };
@@ -1395,7 +1400,9 @@ fn texture_slots(m: &PbrMaterial) -> [Option<Uuid>; 4] {
     ]
 }
 
-/// The PBR faces of `o`; a material not loaded yet is asked for.
+/// The PBR faces of `o`; a material not loaded yet is asked for. The
+/// object's own materials, not a local one shown on this viewer only, as the
+/// other formats leave local textures out (`gather::Selection`).
 fn face_pbr(o: &Object, overrides: Option<&[(u8, PbrOverride)]>, streamer: &mut MaterialStreamer) -> Vec<FacePbr> {
     let faces = o.extra.render_materials.iter().filter(|(_, id)| !id.is_nil());
     faces
@@ -1413,11 +1420,12 @@ fn face_pbr(o: &Object, overrides: Option<&[(u8, PbrOverride)]>, streamer: &mut 
 }
 
 /// `material` with only the textures of `written`. The transparent texture
-/// left out leaves its alpha, 0 everywhere: the face it hides stays hidden,
-/// in "Skip transparent" (`model::skip_face`) and in the file.
+/// leaves its alpha, 0 everywhere, whether it is written or not (its pixels
+/// may not be read in time): the face it hides stays hidden, in "Skip
+/// transparent" (`model::skip_face`) and in the file.
 fn with_textures(mut material: PbrMaterial, written: &HashSet<Uuid>) -> PbrMaterial {
     let clear = aurora_prim::te::TRANSPARENT_TEXTURE;
-    if material.base_color_texture == Some(clear) && !written.contains(&clear) {
+    if material.base_color_texture == Some(clear) {
         material.base_color_factor[3] = 0.0;
     }
     for slot in [
@@ -1572,6 +1580,9 @@ mod tests {
         assert!(skipped(with_textures(material(clear), &none)));
         assert!(skipped(with_textures(material(clear), &HashSet::from([clear]))));
         assert!(!skipped(with_textures(material(Uuid::from_u128(1)), &none)));
+        // written or not: its pixels may still fail to be read
+        let kept = with_textures(material(clear), &HashSet::from([clear]));
+        assert_eq!(kept.base_color_factor[3], 0.0);
     }
 
     /// A PBR face in a glTF file asks for its material's textures, not its

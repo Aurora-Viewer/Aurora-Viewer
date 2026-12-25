@@ -149,6 +149,9 @@ pub fn events(at: Vec3) -> Vec<NetEvent> {
     let mut objects = vec![root, post, ring, globe];
     for o in &mut objects {
         o.owner_id = DEMO_AGENT;
+        // ours with every right: a material leaves only an object that gives
+        // transfer (`BuildTool::object_exports_materials`)
+        o.update_flags |= crate::ui::context::flags::OBJECT_TRANSFER;
     }
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
 }

@@ -568,6 +568,11 @@ fn a_material_saves_from_a_face_with_copy_and_modify_on_the_object_and_its_item(
     ] {
         w.objects.get_mut(idx).expect("object").update_flags = rights | OBJECT_YOU_OWNER;
         assert_eq!(tool.object_gives_materials(&w, idx), gives, "{rights:#x}");
+        // a file asks transfer too (canClipboardObjectsMaterial)
+        assert!(!tool.object_exports_materials(&w, idx), "{rights:#x}");
+        w.objects.get_mut(idx).expect("object").update_flags |= OBJECT_TRANSFER;
+        assert_eq!(tool.object_exports_materials(&w, idx), gives, "{rights:#x}");
+        w.objects.get_mut(idx).expect("object").update_flags &= !OBJECT_TRANSFER;
         assert_eq!(tool.material_save_allowed(&w, &face).is_some(), gives, "{rights:#x}");
     }
     // the blank material needs no item, and gives every right
