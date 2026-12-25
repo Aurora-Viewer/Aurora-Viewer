@@ -1045,9 +1045,14 @@ impl Editors {
                         let pending = e.saving.take();
                         if let Some(pending) = pending
                             && !e.recovery_choice_explicit
-                            && !e.compile_failure_stop_pending
                         {
-                            e.resume_running = e.requested_running.or(e.running).unwrap_or(pending.running);
+                            let newer_running = e.compile_failure_stop_pending && e.running == Some(true);
+                            if !e.compile_failure_stop_pending || newer_running {
+                                e.resume_running = e.requested_running.or(e.running).unwrap_or(pending.running);
+                                if newer_running {
+                                    e.compile_failure_stop_pending = false;
+                                }
+                            }
                         }
                         e.close_after_save = false;
                         e.compile_failed = true;
@@ -2989,6 +2994,87 @@ print(\"bye\")"
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(upload_running, Some(true), "preserve recovery Run across both failures");
+    }
+
+    #[test]
+    fn a_new_running_report_during_preprocessing_updates_implicit_recovery() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(99),
+            item: Uuid::from_u128(80),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Main".into(), true, true, 0).expect("load");
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, true, Some(CompileTarget::Mono));
+        editors.documents[0].experience.selected = Some(Uuid::nil());
+        editors.documents[0].source = "syntax error".into();
+        let Some(Action::Save { request, options, .. }) = editors.documents[0].save() else {
+            panic!("save source that fails compilation")
+        };
+        assert!(options.running);
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(100),
+                compiled: false,
+                checked: true,
+                errors: vec!["syntax error".into()],
+            }),
+        );
+        editors.running(target, false, None);
+        assert!(editors.documents[0].resume_running);
+        assert!(editors.documents[0].compile_failure_stop_pending);
+
+        let mut settings = settings::ScriptSettings {
+            preprocessor: true,
+            ..Default::default()
+        };
+        editors.documents[0].processor_settings = settings.clone();
+        editors.documents[0].source = "#error local preprocessing failure".into();
+        assert!(editors.documents[0].save().is_none());
+        assert!(editors.documents[0].saving.is_some());
+        editors.running(target, true, None);
+
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while editors.documents[0].processing.is_some() && std::time::Instant::now() < until {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                editors.show(ui.ctx(), &p, &mut settings, &mut crate::ui::color_picker::Preferences::default());
+            });
+            output.textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(editors.documents[0].compile_failed);
+        assert!(editors.documents[0].resume_running);
+        assert!(!editors.documents[0].compile_failure_stop_pending);
+        editors.running(target, false, None);
+        assert!(!editors.documents[0].resume_running, "a later independent Stop updates recovery");
+        editors.running(target, true, None);
+        assert!(editors.documents[0].resume_running);
+
+        editors.documents[0].source = "default { state_entry() {} }".into();
+        assert!(editors.documents[0].save().is_none());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut upload_running = None;
+        while std::time::Instant::now() < deadline && upload_running.is_none() {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                actions = editors.show(ui.ctx(), &p, &mut settings, &mut crate::ui::color_picker::Preferences::default());
+            });
+            output.textures_delta.clear();
+            upload_running = actions.into_iter().find_map(|action| match action {
+                Action::Save { options, .. } => Some(options.running),
+                _ => None,
+            });
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            upload_running,
+            Some(true),
+            "the newer Running report supersedes implicit recovery Stop"
+        );
     }
 
     #[test]
