@@ -1716,8 +1716,9 @@ impl Renderer {
         self.presentation
     }
 
-    /// Presentation mode the swapchain is configured with, as the backend
-    /// reported it with the last frame it finished (None before the first).
+    /// Presentation mode of the swapchain the window is shown by, as the
+    /// backend reported it with the last frame it finished (None before the
+    /// first).
     pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
         self.last_stats.present_mode
     }
