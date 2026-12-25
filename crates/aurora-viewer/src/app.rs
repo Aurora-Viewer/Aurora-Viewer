@@ -15576,10 +15576,16 @@ impl App {
             Some(f) => f.look.clone(),
             // the spinning cat's colours, when the photo mode shows no look,
             // then the world's own filters
-            None => self
-                .live_look((w, h), focus)
-                .or_else(|| self.oiia.look(w, h))
-                .or_else(|| self.world_look((w, h), focus)),
+            // and the retro style over whichever it is, on the picture the
+            // photos' looks are drawn on
+            None => {
+                let look = self
+                    .live_look((w, h), focus)
+                    .or_else(|| self.oiia.look(w, h))
+                    .or_else(|| self.world_look((w, h), focus));
+                let place = self.look_place((w, h));
+                crate::retro::over(look, crate::retro::drawn(&self.settings.retro), place, false)
+            }
         };
         // the filters catalogue's pictures, from the live view only
         fp.look_thumbs = match &photo {

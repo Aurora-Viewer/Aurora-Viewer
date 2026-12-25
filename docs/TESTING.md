@@ -16741,6 +16741,7 @@ What the inventory must show with these scenarios:
 | `AURORA_BLOOM=0`, `1` or `alt` | Bloom off, on or one second in two for this launch |
 | `AURORA_DITHER=0` | The final image without its dithering, to compare the bands of a slow gradient |
 | `AURORA_MOTION_BLUR=<0-100>` | Motion blur at that strength (%) for this launch, whatever the setting says (`0`: none) |
+| `AURORA_RETRO=<lines>[:<levels>][:plain][:wobble=<px>][:warp=<%>]` | The retro style with that vertical resolution, color levels, dithering (`plain`: none), vertex wobble and texture warping for this launch, whatever the setting says (`0`: no retro style) |
 | `AURORA_AUTO_EXPOSURE=0`, `1` or `alt` | Automatic exposure of non-classic skies off, on or one second in two |
 | `AURORA_SPECULAR_AA=0`, `1` or `alt` | Specular anti-aliasing off, on or one second in two for this launch |
 | `AURORA_FAR_OBJECTS=1` or `0` | The light objects on the far terrain shown or not for this launch, whatever the setting says (the far terrain has to be on) |
@@ -18679,12 +18680,12 @@ What the inventory must show with these scenarios:
 - **`AURORA_SHADER_PATHS=all|<seconds>`**: the optional paths of the
   scene's shaders (`shader_paths.rs`; `SOFT_PATH`, `SHADOW_PATH`,
   `TRACE_PATH`, `SCREEN_PATH`, `PROBE_PATH`, `MIRROR_PATH`,
-  `WATER_FX_PATH`, `WEATHER_PATH` and `DEBUG_PATH` in
+  `WATER_FX_PATH`, `WEATHER_PATH`, `DEBUG_PATH` and `RETRO_PATH` in
   `shaders/common.wgsl`). The soft shadows', the sun shadows' and the ray
   tracer's paths follow the settings; the pipelines are compiled without
   the others once no frame has used them for 15 seconds (the screen-space
   effects, reflection probes, a mirror, the water effects, Aurora
-  Weather's fog, the debug views). While the photo window is open the
+  Weather's fog, the debug views, the retro style's shapes). While the photo window is open the
   mirror's path is compiled and kept without one in view, for the photo
   quality (`RenderSettings::photo_paths`; before its switch is on, not
   where the quality changes the anti-aliasing, as at Potato and Low, nor
@@ -18775,6 +18776,37 @@ What the inventory must show with these scenarios:
   the camera still. Not drawn on photos, offline Director renders,
   cut-out frames, nor the first frame after a teleport. Off, nothing of it
   is made and the frame is drawn as before.
+- **`AURORA_RETRO=<lines>[:<levels>][:plain][:wobble=<px>][:warp=<%>]`**: the retro style
+  (Preferences › Just for fun, off by default;
+  `AURORA_DEMO_OPTIONS=fun:retro` opens its group) for this launch,
+  without changing the saved setting: `240` as Preferences first gives it, `160:8`
+  with larger pixels and fewer colors, `240:32:plain` without the dithering,
+  `240:wobble=0:warp=0` without the shapes' part;
+  `0` draws none. The values are brought within what the page offers (120 to
+  480 lines; 4, 8, 16, 32, 64 or 256 levels). A pixel of the style is a whole
+  number of the picture's, so the lines are about those asked (1080 rows and
+  240 lines: blocks of 4, 270 lines). To look at: the 3D view in blocks, the
+  sky's gradient in dots, the name tags, the HUDs (`AURORA_DEMO_HUDS=1`) and
+  the interface as sharp as without it; with
+  `AURORA_DEMO_SNAPSHOT=save:<W>x<H>:png:<folder>`, the photo has the blocks
+  of its own size, in one part or in tiles; the world filters
+  (`AURORA_DEMO_WORLD_LOOK`) are drawn under it. A 360° snapshot does not
+  take it, nor does a VR headset; the second camera's picture has pixels of
+  its own size. A value that cannot be read is said in the log and the
+  setting is used. Off, no pass is drawn for it and the scene's shaders are
+  compiled without its code (`RETRO_PATH`, `AURORA_SHADER_PATHS`): turned
+  on, its pixels show at once and its shapes once their pipelines are there
+  (1 to 2 s from the pipeline cache; 85 s with every cache empty, on an
+  RTX 2070). **Its shapes** (object.wgsl
+  `retro_snap`, `retro_warp`): `wobble` (0 to 4) is the grid the vertices
+  snap to, in the style's pixels, and `warp` (0 to 100) how far the textures
+  lose their perspective. With the camera still, nothing trembles, under any
+  anti-aliasing; as it moves, the corners jump from one pixel to the next.
+  The terrain snaps but its texture does not bend; water, particles, far
+  avatars' pictures, shadows, traced rays, water reflections, mirrors and
+  the reflection probes' captures keep the true shapes. In a
+  photo drawn in tiles (`AURORA_DEMO_SNAPSHOT_TILE=1024`), the shapes go
+  on across the tiles.
 - **`AURORA_AUTO_EXPOSURE=0|1|alt`**: the automatic exposure of skies that
   are not classic (reflection probe ambiance above 0), like the Legacy
   Viewer's dynamic exposure, for this launch: `0` off (exposure 1 on every

@@ -387,6 +387,9 @@ struct FrameU {
     /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
     /// (m), w the angle of the wind's steady way (rad).
     wind_frame: [f32; 4],
+    /// The retro style's shapes (`looks::Shapes::uniform`): the main view
+    /// and its pick; zero: none.
+    retro: [[f32; 4]; 2],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -15086,6 +15089,8 @@ impl Backend {
             // the headset shows no prompt, and a view that bends is
             // unpleasant in it: no light of a gift there
             p.params.gift_lights.clear();
+            // nor the retro style's trembling shapes and large pixels
+            p.params.look = p.params.look.take().and_then(crate::looks::PhotoLook::without_retro);
             p.surface.width = world.session.width;
             p.surface.height = world.session.height;
             if let Some(gpu) = &mut p.lists.gpu {
@@ -16823,6 +16828,14 @@ impl Backend {
         // grain of a normal map, object.wgsl `eval_material_base`)
         main.tex_lod[2] = self.taa_jitter.x;
         main.tex_lod[3] = self.taa_jitter.y;
+        // the retro style's shapes, on the pixels its look draws over them
+        // (once the scene's shaders have their code, which a frame that asks
+        // for them has compiled: every pass then snaps to the same grid)
+        let shapes = f.look.as_ref().and_then(|l| l.shapes((self.config.width, self.config.height)));
+        paths = paths.with(ShaderPaths::RETRO, shapes.is_some());
+        if let Some(shapes) = shapes.filter(|_| self.shader_paths.contains(ShaderPaths::RETRO)) {
+            main.retro = shapes.uniform(clip_jitter);
+        }
         // the objects fade at the edge of the draw distance: only where the
         // GPU culls them, which says how much of each goes
         if lists.gpu.is_some_and(|g| g.edge[0] > 0.0) {
@@ -17260,6 +17273,7 @@ impl Backend {
             fog_mode: main.fog_look[2][3],
             sky_obj_light_w: main.sky_obj_light[3],
             tex_lod_x: main.tex_lod[0],
+            retro_warp: main.retro[1][0],
             mirror_normal: [main.mirror_plane[0], main.mirror_plane[1], main.mirror_plane[2]],
             probes_enabled: 0,
         };
@@ -17312,6 +17326,7 @@ impl Backend {
             u.tex_lod[1] = 0.0;
             u.view_proj = (narrow * main_vp).to_cols_array_2d();
             u.eye_view_proj = (narrow * Mat4::from_cols_array_2d(&main.eye_view_proj)).to_cols_array_2d();
+            u.retro = crate::looks::Shapes::seen_through(main.retro, narrow);
             self.queue.write_buffer(&self.refl_buffers[6], 0, bytemuck::bytes_of(&u));
         }
         if let Some(view) = lists.hud_view {
@@ -17325,6 +17340,9 @@ impl Backend {
             // nor a planet under it: the curvature would lower every HUD face
             // by the drop at the camera's place in the region
             hud.curvature = [0.0; 4];
+            // nor the retro style's wobble: a HUD stays as sharp as the
+            // interface
+            hud.retro = [[0.0; 4]; 2];
             // (nothing of a HUD fades at the draw distance)
             hud.tex_lod[1] = 0.0;
             hud.screen = [

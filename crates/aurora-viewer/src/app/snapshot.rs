@@ -183,6 +183,8 @@ struct Job {
     /// The looks it is drawn with, chosen when it started, their strength,
     /// and the focus distance of their depth operations.
     looks: Vec<(Resolved, u8)>,
+    /// The retro style over them (`crate::retro`).
+    retro: Option<aurora_render::looks::LookOp>,
     focus: Option<f32>,
     /// The photo's size, before its supersampling or the preview's
     /// reduction: the look's pixels.
@@ -1254,6 +1256,7 @@ impl App {
             scale: job.size.1 as f32 / job.photo.1.max(1) as f32,
         };
         let look = looks::frame_look(&job.looks, place, None, !single, job.focus);
+        let look = crate::retro::over(look, job.retro, place, !single);
         Some(PhotoFrame {
             aspect: job.size.0 as f32 / job.size.1.max(1) as f32,
             tile: if single {
@@ -1838,6 +1841,7 @@ impl App {
             supersample,
             cutout: self.world.photo_isolation.empty_background(),
             looks: Vec::new(),
+            retro: crate::retro::drawn(&self.settings.retro).filter(|_| looks),
             focus: self.snapshots.look_focus,
             photo: full,
             hold: None,
@@ -1919,7 +1923,7 @@ impl App {
     /// over the photo's frame of the `window` (pixels; `ui::snapshot::fit`),
     /// with the viewfinder's before / after line.
     pub(super) fn live_look(&mut self, window: (u32, u32), focus: Option<f32>) -> Option<aurora_render::looks::PhotoLook> {
-        let (photo, frame) = self.look_frame(window)?;
+        self.look_frame(window)?;
         // the look pointed in the photo window's editor, or in the Director's
         let ui = match &self.snapshots.ui.looks.hover {
             None if self.panels.director && self.director.looks.hover.is_some() => &self.director.looks,
@@ -1932,11 +1936,7 @@ impl App {
         );
         let settings = self.settings.snapshot.look_settings.clone();
         let layers = looks::resolve_stack(&stack, &settings, self.photo_luts());
-        let place = Placement {
-            origin: [frame.left(), frame.top()],
-            photo,
-            scale: frame.height() / photo.1.max(1) as f32,
-        };
+        let place = self.look_place(window);
         let compare = self.snapshots.ui.looks.compare.filter(|_| self.viewfinder_on());
         looks::frame_look(&layers, place, compare, false, focus)
     }
@@ -1963,6 +1963,24 @@ impl App {
         }
     }
 
+    /// Where the looks of the live view are drawn: on the picture of the
+    /// photo window or the Director (`look_frame`), else on the whole
+    /// `window` (pixels).
+    pub(super) fn look_place(&self, window: (u32, u32)) -> Placement {
+        match self.look_frame(window) {
+            Some((photo, frame)) => Placement {
+                origin: [frame.left(), frame.top()],
+                photo,
+                scale: frame.height() / photo.1.max(1) as f32,
+            },
+            None => Placement {
+                origin: [0.0, 0.0],
+                photo: window,
+                scale: 1.0,
+            },
+        }
+    }
+
     /// The photo's looks on a frame of the Director's offline render, the
     /// whole frame `size` (pixels) its picture.
     pub(super) fn director_render_look(&mut self, size: (u32, u32)) -> Option<aurora_render::looks::PhotoLook> {
@@ -1974,7 +1992,8 @@ impl App {
             photo: size,
             scale: 1.0,
         };
-        looks::frame_look(&layers, place, None, false, self.snapshots.look_focus)
+        let look = looks::frame_look(&layers, place, None, false, self.snapshots.look_focus);
+        crate::retro::over(look, crate::retro::drawn(&self.settings.retro), place, false)
     }
 
     /// The filters catalogue's pictures (`snapshot::look_thumbs`): while its

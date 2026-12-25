@@ -112,7 +112,8 @@ pub(crate) const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrg
 pub(crate) const HEIGHT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
 /// The optional shader paths of the surveys (shader_paths.rs): every one
-/// but the settings' (`ShaderPaths::SETTINGS`).
+/// but the settings' (`ShaderPaths::SETTINGS`) and the retro style's: a
+/// survey keeps the true shapes.
 fn survey_paths() -> crate::shader_paths::ShaderPaths {
     use crate::shader_paths::ShaderPaths;
     ShaderPaths::SCREEN | ShaderPaths::PROBE | ShaderPaths::MIRROR | ShaderPaths::WATER_FX | ShaderPaths::WEATHER | ShaderPaths::DEBUG

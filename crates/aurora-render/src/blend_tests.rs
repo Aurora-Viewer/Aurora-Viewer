@@ -51,6 +51,9 @@ struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) @interpolate(flat)
 struct Material {{color:vec4<f32>}};
 struct Surface {{alpha:f32,color:vec3<f32>}};
 struct DepthMaskOut {{clip:vec4<f32>,record:u32,uv:vec2<f32>,world_pos:vec3<f32>,normal:vec3<f32>,motion_cur:vec4<f32>,motion_prev:vec4<f32>}};
+// (the retro style is off)
+fn unwarped(v:VsOut)->VsOut {{return v;}}
+fn unwarped_mask(v:DepthMaskOut)->DepthMaskOut {{return v;}}
 // (no pipeline of this test measures a texel against the surface behind it)
 fn texel_lies(r:DrawRecord,uv:vec2<f32>,clip:vec4<f32>,p:vec3<f32>,n:vec3<f32>)->f32 {{return 0.0;}}
 fn portal_surface(r:DrawRecord,uv:vec2<f32>,aa:f32)->Surface {{return Surface(1.0,vec3<f32>(1.0));}}
@@ -263,6 +266,8 @@ struct PickOut {{@builtin(position) clip:vec4<f32>,@location(0) uv:vec2<f32>,
     @location(1) st:vec2<f32>,@location(2) @interpolate(flat) record:u32,@location(3) world_pos:vec3<f32>}};
 fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
 fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0,1.0,1.0,f32(t)/255.0);}}
+// (the retro style is off)
+fn unwarped_pick(v:PickOut)->PickOut {{return v;}}
 {fragments}
 @vertex fn vs(@builtin(vertex_index) v:u32,@builtin(instance_index) r:u32)->PickOut {{
     let p=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0))[v];
@@ -1588,6 +1593,7 @@ var<private> records:array<DrawRecord,1>;
 var<private> given:vec4<f32>;
 var<private> lit:f32;
 struct VsOut {{clip:vec4<f32>,record:u32,world_pos:vec3<f32>}};
+fn unwarped(v:VsOut)->VsOut {{return v;}}
 struct Material {{color:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(vec4<f32>(0.25,0.25,0.25,given.x));}}

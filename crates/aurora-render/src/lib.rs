@@ -1682,10 +1682,15 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         // the same texture coordinates: vs_main (the plain mask prepass and
         // the scene pass) and diffuse_uv (vs_depth_mask_normal) agree on a
         // PBR face, animated or not, through te_uv / pbr_uv
-        for name in ["vs_depth_mask_normal", "vs_fiber_depth", "vs_fiber_depth_normal"] {
+        // (times the retro style's factor, which vs_main's take below)
+        for (name, warp) in [
+            ("vs_depth_mask_normal", "out.warp"),
+            ("vs_fiber_depth", "out.snow.y"),
+            ("vs_fiber_depth_normal", "out.warp"),
+        ] {
             has_line(
                 &fn_lines(src, name),
-                "out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);",
+                &format!("out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw) * {warp};"),
                 name,
             );
         }

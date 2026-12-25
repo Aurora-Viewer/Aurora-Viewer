@@ -518,6 +518,14 @@ photo-looks-color = Colour
 
 world-look-help = Filters and LUTs on the 3D view all the time, apart from the photos’ ones. The interface is never coloured.
 
+ui-options-retro-on-help = Draws the 3D view like a late-1990s game console: large pixels and few colours. Photos and films show it too, except 360° photos; HUDs and the interface stay sharp, and a VR headset does not show it. The first time, the wobble and the warping can take a minute or two to appear. Aurora’s own, off by default.
+
+ui-options-retro-levels = Colour levels
+
+ui-options-retro-levels-help = How many shades each of red, green and blue can take. Default is 32; 256 keeps every colour.
+
+ui-options-retro-dither-help = Draws the shades between two colours as a pattern of dots. Without it, gradients turn into flat bands.
+
 photo-look-a-bleach-bypass-tip = Washed-out colours and hard contrast, as a film that skipped its bleach
 
 photo-look-a-instant-tip = Soft warm colours, raised blacks, darker corners and a white border

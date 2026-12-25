@@ -261,6 +261,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     params.photo_job = None;
     params.film_job = None;
     params.part_pick = None;
+    params.look = params.look.map(|look| look.retro_placed_on(job.size));
     // focused for the window's camera
     params.dof = None;
     // (the window's alone: another copy of its pictures is not worth it)

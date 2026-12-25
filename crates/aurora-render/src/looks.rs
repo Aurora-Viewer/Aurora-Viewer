@@ -54,8 +54,11 @@ pub use parse::{AuroraLook, AuroraSection, LookError, aurora_look, aurora_looks,
 
 /// Operations of one look at most (Miniature has 27).
 pub const MAX_OPS: usize = 64;
-/// Layers of a frame at most.
+/// Looks the viewer stacks at most.
 pub const MAX_LAYERS: usize = 8;
+/// Layers of a frame at most: a full stack, and the retro style over it
+/// (`LookOp::Retro`), which has a switch of its own and takes no place in it.
+const FRAME_LAYERS: usize = MAX_LAYERS + 1;
 /// Passes of a frame at most (one per convolution, and the first of each
 /// layer): room for `MAX_LAYERS` of the heaviest look, the viewer letting
 /// the same look be stacked as often as there are layers
@@ -189,6 +192,20 @@ pub enum LookOp {
     },
     /// Blocks of this share of the height.
     Pixelate(f32),
+    /// The picture of a late 1990s console: about `lines` rows of square
+    /// pixels, each a whole number of the photo's, and `levels` levels for
+    /// each of red, green and blue, laid in an ordered pattern when
+    /// `dither`. One operation, since the pattern follows its pixels.
+    /// `wobble` (in its pixels) and `warp` (0..1) are the scene's to draw,
+    /// before the look: the grid the vertices snap to and how far the
+    /// textures bend ([`Shapes`]).
+    Retro {
+        lines: f32,
+        levels: f32,
+        dither: bool,
+        wobble: f32,
+        warp: f32,
+    },
     /// Bands of `band` torn by up to `amount`, the channels apart.
     Glitch {
         amount: f32,
@@ -312,6 +329,7 @@ impl LookOp {
             LookOp::Convolve { kernel, .. } => kernel.iter_mut().flatten().collect(),
             LookOp::ColorTransform(m) => m.iter_mut().flatten().collect(),
             LookOp::Grain { amount, size, .. } => vec![amount, size],
+            LookOp::Retro { lines, levels, .. } => vec![lines, levels],
             LookOp::Bars { ratio, color } => std::iter::once(ratio).chain(three(color)).collect(),
             LookOp::Frame { side, bottom, color } => [side, bottom].into_iter().chain(three(color)).collect(),
             LookOp::Selective { hue, width, soft } => vec![hue, width, soft],
@@ -356,6 +374,7 @@ impl LookOp {
                 | LookOp::Chroma(_)
                 | LookOp::Distort(_)
                 | LookOp::Pixelate(_)
+                | LookOp::Retro { .. }
                 | LookOp::Glitch { .. }
                 | LookOp::Paint(_)
                 | LookOp::Clarity { .. }
@@ -385,6 +404,10 @@ impl LookLayer {
     pub fn is_pointwise(&self) -> bool {
         self.ops.iter().all(LookOp::is_pointwise)
     }
+
+    fn has_retro(&self) -> bool {
+        self.ops.iter().any(|op| matches!(op, LookOp::Retro { .. }))
+    }
 }
 
 /// The looks of the frame (`FrameParams::look`).
@@ -410,7 +433,80 @@ pub struct PhotoLook {
     pub focus: Option<f32>,
 }
 
+/// How the retro style has the scene's shapes drawn (object.wgsl
+/// `retro_snap`, `retro_warp`): on the same grid as the pixels its look lays
+/// over them, whether the frame is the 3D view, a photo or one of its tiles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shapes {
+    /// A point of the vertices' grid, in normalised device coordinates.
+    pub origin: glam::Vec2,
+    /// Its cell, the same (0: the vertices stay where they are).
+    pub cell: glam::Vec2,
+    /// How far the textures bend: 0 not at all, 1 without any perspective.
+    pub warp: f32,
+}
+
+impl Shapes {
+    /// The frame uniform's `retro`, for a view moved by `jitter`
+    /// (normalised device coordinates): the grid moves with it, so that a
+    /// still view's vertices stay on the same cell in every frame.
+    pub(crate) fn uniform(&self, jitter: glam::Vec2) -> [[f32; 4]; 2] {
+        let at = self.origin + jitter;
+        [[at.x, at.y, self.cell.x, self.cell.y], [self.warp, jitter.x, jitter.y, 0.0]]
+    }
+
+    /// The grid as `narrow` shows it (the pick's view of a few pixels, a
+    /// scale and an offset of the main one's).
+    pub(crate) fn seen_through(uniform: [[f32; 4]; 2], narrow: glam::Mat4) -> [[f32; 4]; 2] {
+        let [[x, y, w, h], rest] = uniform;
+        let (sx, sy) = (narrow.x_axis.x, narrow.y_axis.y);
+        [[x * sx + narrow.w_axis.x, y * sy + narrow.w_axis.y, w * sx, h * sy], rest]
+    }
+}
+
 impl PhotoLook {
+    /// The look without the retro style (None: nothing is left). The
+    /// headset's eyes are drawn so: each has a size and a grid of its own,
+    /// and corners that jump differently in the two are unpleasant.
+    pub(crate) fn without_retro(mut self) -> Option<PhotoLook> {
+        self.layers.retain(|l| !l.has_retro());
+        (!self.layers.is_empty()).then_some(self)
+    }
+
+    /// The look on a whole picture of `size`, another than the frame's it
+    /// was placed on (the second camera's): the retro style's pixels are a
+    /// share of the picture's height, and cover all of it. A look without
+    /// the style stays as it is.
+    pub(crate) fn retro_placed_on(mut self, size: [u32; 2]) -> PhotoLook {
+        if self.layers.iter().any(LookLayer::has_retro) {
+            self.image = [0.0, 0.0, size[0] as f32, size[1] as f32];
+            self.scale = 1.0;
+        }
+        self
+    }
+
+    /// The retro style's shapes on a frame of `size` (pixels), when one of
+    /// the layers asks for them.
+    pub(crate) fn shapes(&self, size: (u32, u32)) -> Option<Shapes> {
+        let (lines, wobble, warp) = self.layers.iter().flat_map(|l| l.ops.iter()).find_map(|op| match *op {
+            LookOp::Retro { lines, wobble, warp, .. } => Some((lines, wobble, warp)),
+            _ => None,
+        })?;
+        let (wobble, warp) = (wobble.max(0.0), warp.clamp(0.0, 1.0));
+        if (wobble == 0.0 && warp == 0.0) || size.0 == 0 || size.1 == 0 {
+            return None;
+        }
+        // the block of looks.wgsl OP_RETRO, whose `round` goes to the even
+        // one halfway too
+        let block = (self.image[3] / lines.max(1.0)).round_ties_even().max(1.0);
+        let pixel = glam::Vec2::new(2.0 / size.0 as f32, 2.0 / size.1 as f32);
+        Some(Shapes {
+            origin: glam::Vec2::new(self.image[0] * pixel.x - 1.0, 1.0 - self.image[1] * pixel.y),
+            cell: pixel * (block * self.scale * wobble),
+            warp,
+        })
+    }
+
     /// A look that changes nothing (one layer at 0 %): the frame routed
     /// through the looks' input, where the catalogue pictures' still is
     /// taken (look_thumbs.rs).
@@ -629,6 +725,10 @@ fn plan(ops: &[LookOp]) -> Plan {
                 d: [0.0; 4],
             },
             LookOp::Pixelate(block) => kind(13.0, [block, 0.0, 0.0]),
+            LookOp::Retro { lines, levels, dither, .. } => kind(
+                23.0,
+                [lines.max(1.0), levels.clamp(2.0, 256.0).round(), f32::from(u8::from(dither))],
+            ),
             LookOp::Glitch { amount, band, seed } => kind(14.0, [amount, band, seed]),
             LookOp::Paint(radius) => kind(15.0, [radius, 0.0, 0.0]),
             LookOp::Clarity { amount, radius } => kind(16.0, [amount, radius, 0.0]),
@@ -962,7 +1062,7 @@ impl Looks {
             ops: buffer(
                 device,
                 "photo look ops",
-                (MAX_LAYERS * MAX_OPS * size_of::<GpuOp>()) as u64,
+                (FRAME_LAYERS * MAX_OPS * size_of::<GpuOp>()) as u64,
                 storage,
             ),
             luts: buffer(device, "photo look curves", (MAX_SLOTS * 256 * 4) as u64, storage),
@@ -976,7 +1076,7 @@ impl Looks {
             hist_u: buffer(
                 device,
                 "photo look histogram params",
-                MAX_LAYERS as u64 * HIST_STRIDE,
+                FRAME_LAYERS as u64 * HIST_STRIDE,
                 wgpu::BufferUsages::UNIFORM,
             ),
             layout,
@@ -1081,7 +1181,7 @@ impl Looks {
         let (Some(t), Some((_, final_pipeline))) = (&self.targets, &self.final_pipeline) else {
             return 0;
         };
-        let layers = &look.layers[..look.layers.len().min(MAX_LAYERS)];
+        let layers = &look.layers[..look.layers.len().min(FRAME_LAYERS)];
         if layers.is_empty() {
             return 0;
         }

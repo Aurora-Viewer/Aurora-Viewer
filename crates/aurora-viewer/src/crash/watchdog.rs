@@ -351,10 +351,11 @@ pub const OPTION_WORDS: &[&str] = &[
     "tonemapper",
     "tonemap-mix",
     "sharpen",
-    // Motion blur, world look, depth of field
+    // Motion blur, world look, retro style, depth of field
     "motion-blur",
     "motion-blur-strength",
     "world-look",
+    "retro",
     "dof",
     "dof-edit",
     "dof-focus",

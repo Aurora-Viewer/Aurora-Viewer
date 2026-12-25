@@ -229,6 +229,9 @@ pub(super) struct Words {
     pub fog_mode: f32,
     pub sky_obj_light_w: f32,
     pub tex_lod_x: f32,
+    /// `retro[1].x`: only whether it is set is folded, so that its slider
+    /// makes no set of its own at each step.
+    pub retro_warp: f32,
     /// `mirror_plane.xyz`.
     pub mirror_normal: [f32; 3],
     /// The `enabled` of the probes' set, as `Probes::upload` writes it.
@@ -258,7 +261,7 @@ const FLOATS: [(&str, fn(&Words) -> f32); 14] = [
 
 /// The constants of the groups of [`more`]: the name, the group, and whether
 /// the value is a float (its bits are kept) or a word.
-const EXTRA: [(&str, u32, bool); 10] = [
+const EXTRA: [(&str, u32, bool); 11] = [
     ("FOLD_LIGHT_MODE_Y", more::MODES, false),
     ("FOLD_LIGHT_MODE_Z", more::MODES, false),
     ("FOLD_PARAMS_Z", more::SHADOWS, true),
@@ -267,6 +270,7 @@ const EXTRA: [(&str, u32, bool); 10] = [
     ("FOLD_FOG_MODE", more::FOG, true),
     ("FOLD_SKY_OBJ_LIGHT_W", more::VALUES, true),
     ("FOLD_TEX_LOD_X", more::VALUES, true),
+    ("FOLD_RETRO_WARP", more::VALUES, false),
     ("FOLD_MIRROR_UNSET", more::MIRROR, false),
     ("FOLD_PROBES_ENABLED", more::PROBES, false),
 ];
@@ -345,6 +349,7 @@ fn extra_values(words: &Words) -> [Option<u32>; EXTRA.len()] {
         float(words.fog_mode),
         float(words.sky_obj_light_w),
         float(words.tex_lod_x),
+        Some(u32::from(words.retro_warp > 0.0)),
         mirror_unset,
         Some(words.probes_enabled),
     ]
@@ -1251,6 +1256,7 @@ mod tests {
             fog_mode: 3.0,
             sky_obj_light_w: 1.0,
             tex_lod_x: -0.5,
+            retro_warp: 0.4,
             mirror_normal: [0.0, 0.0, 1.0],
             probes_enabled: 1,
         }
@@ -1710,7 +1716,7 @@ mod tests {
     #[test]
     fn a_group_that_is_not_folded_is_no_switch() {
         let w = words();
-        let mut changes: [(u32, Words); 10] = [(0, w); 10];
+        let mut changes: [(u32, Words); 11] = [(0, w); 11];
         changes[0] = (
             more::MODES,
             Words {
@@ -1739,6 +1745,12 @@ mod tests {
         changes[7] = (more::VALUES, Words { sky_obj_light_w: 0.0, ..w });
         changes[8] = (more::VALUES, Words { tex_lod_x: 0.0, ..w });
         changes[9] = (more::PROBES, Words { probes_enabled: 0, ..w });
+        changes[10] = (more::VALUES, Words { retro_warp: 0.0, ..w });
+        // (the strength itself is no switch)
+        assert_eq!(
+            Switches::of(&Words { retro_warp: 0.9, ..w }, more::ALL),
+            Switches::of(&w, more::ALL)
+        );
         for (n, (group, other)) in changes.iter().enumerate() {
             // folded: another set
             assert_ne!(Switches::of(other, more::ALL), Switches::of(&w, more::ALL), "change {n}");
@@ -2296,6 +2308,7 @@ mod tests {
                 ("frame.fog_look[2].w", "frame_fog_mode()"),
                 ("frame.sky_obj_light.w", "frame_sky_obj_light_w()"),
                 ("frame.tex_lod.x", "frame_tex_lod_x()"),
+                ("frame.retro[1].x > 0.0", "frame_retro_warps()"),
                 ("frame.mirror_plane.xyz, frame.mirror_plane.xyz", "frame_mirror_unset()"),
                 ("probe_set.enabled", "probe_set_enabled()"),
             ] {

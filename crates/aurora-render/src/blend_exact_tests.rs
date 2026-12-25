@@ -429,6 +429,8 @@ struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) @interpolate(flat)
 struct Material {{color:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
 struct Surface {{alpha:f32,color:vec3<f32>}};
+// (the retro style is off)
+fn unwarped(v:VsOut)->VsOut {{return v;}}
 fn portal_surface(r:DrawRecord,uv:vec2<f32>,aa:f32)->Surface {{return Surface(1.0,vec3<f32>(1.0));}}
 fn apply_fog(c:vec3<f32>,p:vec3<f32>)->vec3<f32> {{return c;}}
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(records[v.record].base_color);}}
