@@ -503,6 +503,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(s.occlusion_culling, "occlusion", None);
     word(s.smooth_lod, "smooth-lod", None);
     word(s.object_fade, "object-fade", None);
+    word(s.ground_cover, "ground-cover", None);
     word(s.texture_budget_auto, "tex-auto", None);
     word(!s.texture_budget_auto, "tex-mb", Some(s.texture_budget_mb));
     word(true, "aniso", Some(u32::from(s.anisotropy)));
@@ -1002,6 +1003,7 @@ mod tests {
             attached_particles: true,
             occlusion_culling: true,
             object_fade: true,
+            ground_cover: true,
             texture_budget_auto: false,
             texture_budget_mb: 32_768,
             anisotropy: 16,

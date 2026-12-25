@@ -1822,12 +1822,6 @@ struct Pipelines {
     /// Aurora Weather's debris (debris.rs, `vs_debris`): cards and points
     /// tested against the depth, their edges a hashed alpha test.
     debris: wgpu::RenderPipeline,
-    /// The ground cover prototype (ground_cover.rs, `vs_ground_cover`):
-    /// tufts grown from the ground map, writing the depth. Made only when
-    /// `AURORA_GROUND_COVER` is set: off, no driver compiles its lighting.
-    ground_cover: Option<wgpu::RenderPipeline>,
-    /// Its ground map: the terrain's colour from above (`fs_ground_map`).
-    ground_map: Option<wgpu::RenderPipeline>,
     /// The bands of a gift's light (gift_light.rs, `vs_wrap`).
     gift_light: wgpu::RenderPipeline,
     /// Rain prototype's splashes (`vs_rain_splash`).
@@ -3376,8 +3370,15 @@ pub(crate) struct Backend {
     fog: Option<crate::fog::Fog>,
     /// Aurora Weather's debris (debris.rs): made while it is on.
     debris: Option<crate::debris::Debris>,
-    /// The ground cover prototype (ground_cover.rs): made once it is drawn.
+    /// The ground cover (ground_cover.rs): its maps, made once they are
+    /// drawn, its pipelines and those a worker thread is making. All let go
+    /// the frame it is turned off (`follow_ground_cover`).
     ground_cover: Option<crate::ground_cover::GroundCover>,
+    ground_cover_pipes: Option<crate::ground_cover::Pipes>,
+    ground_cover_build: Option<GroundCoverBuild>,
+    /// The samples they could not be made for, until it is turned off and on
+    /// again or the shaders are reloaded.
+    ground_cover_failed: StFailed,
     /// The bands of a gift's light (gift_light.rs): made with the first.
     gift_bands: Option<wgpu::Buffer>,
     /// When the debris last moved, and its step this frame (s).
@@ -3863,6 +3864,7 @@ impl Drop for Backend {
         self.present_gate.release();
         self.pipeline_build = None;
         self.st_build = None;
+        self.ground_cover_build = None;
         self.wait_pipeline_workers();
         // Windows: frame generation asked off and DLSS's feature let go
         // (`Dlss::retire`: off without its memory, then freed) before the
@@ -4672,7 +4674,7 @@ pub(crate) fn fiber_depth_vertices(limits: &wgpu::Limits, src: &str) -> (&'stati
 /// where the device has the barycentrics.
 pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) -> String {
     let src = format!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         common_shader_for(paths),
         crate::oit_stochastic::without_st(&paths.apply(&crate::object_shader_source(features))),
         crate::env_shader_source(features),
@@ -4682,8 +4684,7 @@ pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) 
             include_str!("shaders/gift_wrap.wgsl"),
             "\n",
             include_str!("shaders/gift_light.wgsl")
-        ),
-        crate::water_shader_source(&["ground_cover.wgsl"], crate::ground_cover::WGSL)
+        )
     );
     let mut src = crate::blend_exact::scene_source(src, features);
     if features.contains(wgpu::Features::SHADER_BARYCENTRICS) {
@@ -5360,7 +5361,7 @@ impl Backend {
     fn rain_shelter(&self, f: &FrameParams) -> bool {
         !f.scene_paused
             && (rain_drops(f.rain, f.rain_look.quality) > 0
-                || !f.cutout && (self.rain_wet.active() || self.fog_shelter || f.debris.is_some() || crate::ground_cover::enabled()))
+                || !f.cutout && (self.rain_wet.active() || self.fog_shelter || f.debris.is_some() || f.ground_cover.is_some()))
     }
 
     /// How many of the frame's first lights have their projector shadows
@@ -6313,6 +6314,23 @@ struct StBuild {
     started: std::time::Instant,
     /// The pipelines, or what the device refused.
     done: std::sync::mpsc::Receiver<Result<crate::oit_stochastic::Pipes, String>>,
+}
+
+/// The ground cover's pipelines being made on a worker thread
+/// (`Backend::follow_ground_cover`), as [`StBuild`]: the picture goes on
+/// without the cover until they are there.
+struct GroundCoverBuild {
+    /// As [`PipelineBuild`]'s: dropped with the build, it withdraws what
+    /// the worker has not started.
+    _ticket: Arc<()>,
+    samples: u32,
+    /// As [`PipelineBuild`]'s.
+    set: u64,
+    cached: bool,
+    noticed: bool,
+    started: std::time::Instant,
+    /// The pipelines, or what the device refused.
+    done: std::sync::mpsc::Receiver<Result<crate::ground_cover::Pipes, String>>,
 }
 
 /// The samples whose stochastic pipelines could not be made: each stays
@@ -8118,6 +8136,9 @@ impl Backend {
             fog: None,
             debris: None,
             ground_cover: None,
+            ground_cover_pipes: None,
+            ground_cover_build: None,
+            ground_cover_failed: StFailed::default(),
             gift_bands: None,
             debris_last: None,
             debris_dt: 0.0,
@@ -8521,6 +8542,205 @@ impl Backend {
             }
         }
         self.st_build = None;
+    }
+
+    /// The ground cover (ground_cover.rs) follows its switch. Off, all of it
+    /// goes: the pipelines, those being made, the maps. On, its pipelines
+    /// for the scene's samples are asked of a worker thread (never while
+    /// the scene's own set or a shader reload compiles, `st_step`) and taken
+    /// once made, then its maps are made; until both are there none is drawn.
+    fn follow_ground_cover(&mut self, on: bool) {
+        if !on {
+            if self.ground_cover_pipes.is_some() || self.ground_cover_build.is_some() {
+                log::info!("ground cover: off, its pipelines and maps let go");
+            }
+            self.ground_cover = None;
+            self.ground_cover_pipes = None;
+            self.ground_cover_build = None;
+            self.ground_cover_failed = StFailed::default();
+            return;
+        }
+        let samples = self.targets.depth_msaa_tex.as_ref().map_or(1, |t| t.sample_count());
+        let free = self.pipeline_build.is_none() && self.reload_build.is_none() && !self.lost.get();
+        let step = st_step(
+            samples,
+            self.ground_cover_pipes.as_ref().map(|p| p.samples),
+            self.ground_cover_build.as_ref().map(|b| b.samples),
+            self.ground_cover_failed.of(samples),
+            free,
+        );
+        match step {
+            StStep::Draw => self.ground_cover_build = None,
+            StStep::Wait => {}
+            StStep::Start => {
+                // (one still compiling for other samples is withdrawn)
+                let (build, worker) = self.start_ground_cover_build(samples);
+                self.pipeline_workers.retain(|w| !w.is_finished());
+                self.pipeline_workers.extend(worker);
+                self.ground_cover_build = Some(build);
+            }
+        }
+        // (one done while a photo or film frame is drawn waits for its end,
+        // as the scene's set: the cover would come in between two tiles)
+        if let Some(build) = &self.ground_cover_build
+            && !self.capturing
+            && self.snapshot_window.is_none()
+        {
+            let made = match build.done.try_recv() {
+                Ok(made) => Some(made),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("their worker stopped".to_owned())),
+            };
+            match made {
+                None => {}
+                Some(Ok(pipes)) => {
+                    log::info!(
+                        "ground cover: pipelines for {} sample(s) made in {:.0} ms on a worker{}",
+                        pipes.samples,
+                        build.started.elapsed().as_secs_f32() * 1000.0,
+                        if build.cached { ", from the pipeline cache" } else { "" }
+                    );
+                    crate::pipeline_cache::set_made(build.set);
+                    self.ground_cover_pipes = Some(pipes);
+                    self.ground_cover_build = None;
+                }
+                Some(Err(why)) => {
+                    log::error!(
+                        "ground cover: no pipelines for {} sample(s) ({why}): none is drawn with them until it is turned off and on again",
+                        build.samples
+                    );
+                    self.ground_cover_failed.note(build.samples);
+                    self.ground_cover_build = None;
+                }
+            }
+        }
+        if self.ground_cover_pipes.is_some() && self.ground_cover.is_none() {
+            self.ground_cover = extra(
+                &mut self.oom,
+                &self.device,
+                self.lost.get(),
+                "ground cover",
+                crate::ground_cover::GroundCover::new,
+            );
+        }
+    }
+
+    /// Make the ground cover's pipelines for `samples` on a worker thread
+    /// ([`GroundCoverBuild`]), as `start_st_build`.
+    fn start_ground_cover_build(&self, samples: u32) -> (GroundCoverBuild, Option<std::thread::JoinHandle<()>>) {
+        let (tx, done) = std::sync::mpsc::sync_channel(1);
+        let device = self.device.clone();
+        let layouts = [&self.frame_layout, &self.records_layout, &self.tex_layout, &self.shadow_layout].map(Clone::clone);
+        // (this renderer's cache, `start_pipeline_build`)
+        let cache = crate::pipeline_cache::capture(&device);
+        let ticket = Arc::new(());
+        let waiting = Arc::downgrade(&ticket);
+        log::info!("ground cover: making the pipelines for {samples} sample(s) on a worker");
+        let spawned = std::thread::Builder::new()
+            .name("aurora-ground-cover-pipelines".into())
+            .spawn(move || {
+                let schedule = pipeline_batch::Schedule::Settings(&waiting);
+                schedule.set_priority();
+                let _cache = crate::pipeline_cache::enter(&cache);
+                // (a pipeline the device refuses voids every frame drawn with it)
+                let (pipes, refused) = crate::gpu_alloc::scoped_error(&device, || {
+                    Self::make_ground_cover_pipes(&device, layouts.each_ref(), samples, schedule)
+                });
+                let Some(pipes) = pipes else { return };
+                // (refused when the renderer is gone or wants other samples)
+                let _ = tx.send(refused.map_or(Ok(pipes), Err));
+            });
+        // (the receiver reports a worker that could not start)
+        let worker = spawned
+            .inspect_err(|e| log::error!("ground cover: cannot start the pipeline worker: {e}"))
+            .ok();
+        let set = crate::pipeline_cache::set_key(&format!("ground cover|{samples}"));
+        let build = GroundCoverBuild {
+            _ticket: ticket,
+            samples,
+            set,
+            cached: crate::pipeline_cache::set_known(set),
+            // (`FrameParams` has it from the first frame when the setting was
+            // on already: only a change made in the world is said)
+            noticed: self.settings_applied,
+            started: std::time::Instant::now(),
+            done,
+        };
+        (build, worker)
+    }
+
+    /// The ground cover's pipelines, from a module of their own
+    /// (ground_cover.rs `shader_source`). `None` once nobody waits for them
+    /// (`Schedule::Settings`).
+    fn make_ground_cover_pipes(
+        device: &wgpu::Device,
+        [frame_layout, records_layout, tex_layout, shadow_layout]: [&wgpu::BindGroupLayout; 4],
+        samples: u32,
+        schedule: pipeline_batch::Schedule<'_>,
+    ) -> Option<crate::ground_cover::Pipes> {
+        if schedule.cancelled() {
+            return None;
+        }
+        let src = crate::ground_cover::shader_source(device.features());
+        let module = crate::shader_prune::create_shader_module(device, "ground cover", &src);
+        let own_layout = crate::ground_cover::layout(device);
+        // the tufts: the scene's groups and the ground map's
+        let tufts_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ground cover"),
+            bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout), Some(&own_layout)],
+            immediate_size: 0,
+        });
+        // the map: the shelter map's (`make_pipelines`, "shadow")
+        let map_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ground cover map"),
+            bind_group_layouts: &[None, Some(records_layout), Some(tex_layout), Some(shadow_layout)],
+            immediate_size: 0,
+        });
+        let tufts_desc = PipeDesc {
+            label: "ground cover",
+            vs: "vs_ground_cover",
+            fs: Some("fs_ground_cover"),
+            vb: Vb::None,
+            cull: None,
+            blend: None,
+            write_mask: wgpu::ColorWrites::COLOR,
+            depth_write: true,
+            depth_compare: wgpu::CompareFunction::GreaterEqual,
+            a2c: false,
+            samples,
+            format: Some(HDR_FORMAT),
+            gbuf: None,
+            albedo: false,
+            range: None,
+            depth_format: Some(DEPTH_FORMAT),
+            depth_bias: Default::default(),
+            constants: &[],
+            polygon_line: false,
+            unclipped_depth: false,
+        };
+        // the terrain's colour and height from above, the topmost kept
+        let map_desc = PipeDesc {
+            label: "ground cover map",
+            vs: "vs_shadow_terrain",
+            fs: Some("fs_ground_map"),
+            vb: Vb::Mesh,
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_compare: wgpu::CompareFunction::Less,
+            samples: 1,
+            format: Some(crate::ground_cover::MAP_FORMAT),
+            gbuf: Some(crate::ground_cover::HEIGHT_FORMAT),
+            depth_format: Some(wgpu::TextureFormat::Depth32Float),
+            ..tufts_desc
+        };
+        let batch = pipeline_batch::Batch::default();
+        let tufts = batch.add(&module, &tufts_pl, tufts_desc);
+        let map = batch.add(&module, &map_pl, map_desc);
+        let mut done = batch.compile(device, schedule)?;
+        Some(crate::ground_cover::Pipes {
+            samples,
+            tufts: tufts.resolve(&mut done),
+            map: map.resolve(&mut done),
+        })
     }
 
     /// Depth-based stochastic transparency's pipelines (oit_stochastic.rs):
@@ -10293,50 +10513,6 @@ impl Backend {
                 ..shadow_desc("rain shelter terrain", Some("fs_shadow_terrain"))
             },
         );
-        // the ground cover's ground map (ground_cover.rs): the terrain's
-        // colour from above, the topmost kept; with the tufts, made only
-        // while the prototype is on
-        let ground_cover_on = crate::ground_cover::enabled();
-        let ground_map = ground_cover_on.then(|| {
-            batch.add(
-                &module,
-                &shadow_pl,
-                PipeDesc {
-                    vs: "vs_shadow_terrain",
-                    format: Some(crate::ground_cover::MAP_FORMAT),
-                    gbuf: Some(crate::ground_cover::HEIGHT_FORMAT),
-                    depth_format: Some(wgpu::TextureFormat::Depth32Float),
-                    depth_compare: wgpu::CompareFunction::Less,
-                    depth_bias: level,
-                    ..shadow_desc("ground cover map", Some("fs_ground_map"))
-                },
-            )
-        });
-        // the tufts: the scene's groups and the ground map's
-        let ground_cover_pl = ground_cover_on.then(|| {
-            let ground_cover_layout = crate::ground_cover::layout(device);
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("ground cover"),
-                bind_group_layouts: &[
-                    Some(frame_layout),
-                    Some(records_layout),
-                    Some(tex_layout),
-                    Some(&ground_cover_layout),
-                ],
-                immediate_size: 0,
-            })
-        });
-        let ground_cover = ground_cover_pl.as_ref().map(|pl| {
-            batch.add(
-                &module,
-                pl,
-                PipeDesc {
-                    vb: Vb::None,
-                    cull: None,
-                    ..base("ground cover", "vs_ground_cover", "fs_ground_cover")
-                },
-            )
-        });
         // (a height map too: no bias; both faces, the nearest kept)
         let shore = batch.add(
             &module,
@@ -10457,8 +10633,6 @@ impl Backend {
             water_crest_mist: water_crest_mist.resolve(&mut done),
             rain: rain.resolve(&mut done),
             debris: debris.resolve(&mut done),
-            ground_cover: ground_cover.map(|p| p.resolve(&mut done)),
-            ground_map: ground_map.map(|p| p.resolve(&mut done)),
             gift_light: gift_light.resolve(&mut done),
             rain_wet: rain_wet.resolve(&mut done),
             rain_wet_g: rain_wet_g.resolve(&mut done),
@@ -12470,8 +12644,10 @@ impl Backend {
         let generation = crate::shader_reload::generation();
         // (a lost device makes nothing: the remade renderer reads the files)
         // (a settings change still compiling would leave it nothing to swap in)
-        // (nor the stochastic transparency's, `StBuild`)
-        let idle = self.reload_build.is_none() && self.pipeline_build.is_none() && self.st_build.is_none();
+        // (nor the stochastic transparency's, `StBuild`, nor the ground
+        // cover's)
+        let idle =
+            self.reload_build.is_none() && self.pipeline_build.is_none() && self.st_build.is_none() && self.ground_cover_build.is_none();
         if generation != self.reload_seen && idle && !self.lost.get() {
             self.reload_seen = generation;
             self.start_shader_reload(generation);
@@ -12534,6 +12710,9 @@ impl Backend {
         }
         // (the new files may make what the ones before could not)
         self.st_failed = StFailed::default();
+        // (the ground cover's are made again from them, `follow_ground_cover`)
+        self.ground_cover_pipes = None;
+        self.ground_cover_failed = StFailed::default();
         if !done {
             // what was made or asked meanwhile (a settings change, a resize
             // of the water) may come from the files before the reload
@@ -12614,6 +12793,7 @@ impl Backend {
                     modules.push(("SSR", format!("{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"))));
                     modules.push(("fog", crate::fog::shader_source()));
                     modules.push(("stochastic transparency", crate::oit_stochastic::st_scene_source(&device)));
+                    modules.push(("ground cover", crate::ground_cover::shader_source(features)));
                     for (label, source) in &modules {
                         crate::shader_reload::validate(label, source, &candidate)?;
                     }
@@ -15528,6 +15708,7 @@ impl Backend {
             self.follow_ray_tracing();
         }
         self.follow_st_build();
+        self.follow_ground_cover(params.ground_cover.is_some());
         self.retry_dlss_if_asked();
         self.dlss_after_resize();
         self.follow_metalfx();
@@ -15545,6 +15726,7 @@ impl Backend {
             (self.pipeline_build.as_ref().filter(|b| b.noticed).map(|b| b.cached).into_iter())
                 .chain(self.rt_build.as_ref().filter(|b| b.noticed).map(|b| b.cached))
                 .chain(self.st_build.as_ref().filter(|b| b.noticed).map(|b| b.cached))
+                .chain(self.ground_cover_build.as_ref().filter(|b| b.noticed).map(|b| b.cached))
                 .chain(self.reload_build.as_ref().map(|_| false)),
         );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
@@ -16497,7 +16679,7 @@ impl Backend {
         // (with snow about the cover takes the snow's prints only: the
         // Weather window's footprints switch rules the map, which the snow
         // reads too)
-        let mut trail_on = (f.rain_look.footprints && snow_about || crate::ground_cover::enabled() && !snow_about) && !f.cutout;
+        let mut trail_on = (f.rain_look.footprints && snow_about || f.ground_cover.is_some() && !snow_about) && !f.cutout;
         // the footprints' map and deep snow's base map their size only while
         // they are drawn (32 MB each, and deep snow's grid textures about
         // 55 MB more with its base map), one texel a side otherwise; a size
@@ -20253,12 +20435,11 @@ impl Backend {
         // grid around the camera
         if shelter_drawn_now
             && !f.cutout
-            && let Some(ground_map) = &self.pipelines.ground_map
+            && f.ground_cover.is_some()
+            && let Some(ground_map) = self.ground_cover_pipes.as_ref().map(|p| &p.map)
             && let Some((k, vp)) = self.rain_shelter_map(f)
+            && let Some(gc) = &mut self.ground_cover
         {
-            let gc = self
-                .ground_cover
-                .get_or_insert_with(|| crate::ground_cover::GroundCover::new(&self.device));
             let [map, height, depth] = gc.map_targets(vp);
             let target = |view, clear| {
                 Some(wgpu::RenderPassColorAttachment {
@@ -20298,7 +20479,7 @@ impl Backend {
             pass.set_bind_group(3, &self.shadow_bind_groups[CASCADES + k], &[]);
             draw(&mut pass, ground_map, rg.spot_terrain[k]);
         }
-        let ground_cover_cells = match (&mut self.ground_cover, crate::ground_cover::density()) {
+        let ground_cover_cells = match (&mut self.ground_cover, f.ground_cover) {
             (Some(gc), Some(density)) if !f.cutout && !f.scene_paused => {
                 // no jiggle under lying snow: with none falling its counter
                 // stops, and the prints would never age
@@ -21341,12 +21522,13 @@ impl Backend {
             // group without it), under what pass B draws over them
             if ground_cover_cells > 0
                 && let Some(gc) = &self.ground_cover
-                && let Some(tufts) = &self.pipelines.ground_cover
+                && let Some(pipes) = &self.ground_cover_pipes
+                && pipes.samples == self.targets.depth_msaa_tex.as_ref().map_or(1, |t| t.sample_count())
             {
                 let mut pass = begin_scene_b(&mut encoder, &self.targets, "ground cover", false, true);
                 bind_mesh(&mut pass, &self.groups.a);
                 pass.set_bind_group(3, gc.bind_group(), &[]);
-                pass.set_pipeline(tufts);
+                pass.set_pipeline(&pipes.tufts);
                 pass.draw(0..crate::ground_cover::VERTICES, 0..ground_cover_cells);
             }
             let last = !split && !st_on;

@@ -17431,6 +17431,8 @@ ui-options-smooth-lod = Smooth detail changes
 ui-options-smooth-lod-hint = When an object changes its level of detail, the two levels blend over a quarter of a second instead of swapping at once, and an object at the limit no longer switches back and forth.
 ui-options-object-fade = Fade objects in and out
 ui-options-object-fade-help = Objects that come within the draw distance, or go past it, and objects that load in front of you appear and vanish over a moment instead of all at once. Avatars and what they wear are not faded. Smoothest with TAA or FSR. Differs from Firestorm
+ui-options-ground-cover = Ground cover
+ui-options-ground-cover-help = Grass, flowers, small bushes and pebbles grow on the terrain around you, tinted by the ground under them, and lie flat for a moment where avatars walk. Only you see them. Off, nothing of it is loaded. Uses more of the graphics card. Firestorm does not have it
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-build-new-objects = New objects

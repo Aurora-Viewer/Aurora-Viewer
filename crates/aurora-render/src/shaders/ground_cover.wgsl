@@ -1,6 +1,7 @@
 // Ground cover prototype (ground_cover.rs; Aurora's own, no reference viewer
 // has it): grass, flowers, small bushes and pebbles grown on the terrain
-// around the camera, for this viewer only. Part of the scene module (after
+// around the camera, for this viewer only. A module of its own, made while the
+// cover is on (ground_cover.rs `shader_source`: after
 // common.wgsl, object.wgsl, env.wgsl and debris.wgsl).
 //
 // The ground map (`fs_ground_map`) is the terrain seen from straight above,

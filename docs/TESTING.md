@@ -16709,7 +16709,7 @@ What the inventory must show with these scenarios:
 | `AURORA_CLOUDS=aurora` or `legacy` | Volumetric clouds or the Legacy Viewer's flat layer for this launch, over the setting (and over `AURORA_DEMO_CLOUDS`) |
 | `AURORA_CLOUD_NOISE=<file>` | Cloud noise file to read instead of the built-in one (a missing or damaged file tests the GPU fallback) |
 | `AURORA_CLOUDS_DEBUG=weather` or `slice` | Measurement view of the volumetric clouds (the weather map, or vertical slices of the density) |
-| `AURORA_GROUND_COVER=1` or `<density>` | Grass, flowers, small bushes and pebbles grown on the terrain, tinted by its colour (off unless set; density up to 4) |
+| `AURORA_GROUND_COVER=0`, `1`, `<density>` or `alt` | Grass, flowers, small bushes and pebbles grown on the terrain, for this launch, over the setting (density up to 4), or ten seconds in twenty |
 | `AURORA_COLORED_AMBIENT=0`, `1` or `alt` | Sky ambient softened, grey under linear and HDR skies (Legacy Viewer), coloured at full strength like the first PBR release, or one second in two |
 | `AURORA_RIGGED_BLEND=exact`, `layers` or `exact-alt` | The order of the blended faces whatever the setting says: composed in the order of their fragments at each pixel; sorted, as the Standard choice of the setting; or the sorted order one second in three |
 | `AURORA_RIGGED_BLEND=split`, `runs`, `copy`, `depth05`, `write`, `sorted` or `alt` | Depth of the blended faces of rigged meshes: object by object, what is half covered writing its depth as drawn, then the fainter texels, then their depth from 1/255 on a copy (`layers`, the Standard order of the setting); the same without the fainter texels' depth (#1024); where nearly opaque before their colour, then point by point where half covered (#966); from 1/255 on a copy (#948); where half covered before their colour; from 1/255; none (sorted with the others); or `split` by turns |
@@ -17665,9 +17665,14 @@ What the inventory must show with these scenarios:
     those cubes have their texture. Before the fix they stayed white for
     as long as they were there.
 
-- **`AURORA_GROUND_COVER=1|<density>`**: grows procedural ground cover on
-  the terrain within 36 m of the camera, for this launch (`0`, `off` or
-  empty: off, the default; a number scales how much grows, up to 4). Each
+- **`AURORA_GROUND_COVER=0|1|<density>|alt`**: overrides Preferences ›
+  Graphics "Ground cover" (off by default) for this launch: procedural
+  ground cover on the terrain within 36 m of the camera (`0` or `off`: off;
+  a number scales how much grows, up to 4; `alt`: on ten seconds, off the
+  next ten, the switch turned as the viewer runs; empty: the setting). Turned on,
+  the log says `ground cover: making the pipelines` then `made in … ms on a
+  worker`, and the picture goes on meanwhile; turned off, `its pipelines and
+  maps let go`. A launch with it off has none of these lines. Each
   tuft reads the terrain's colour and height under it from a map drawn
   from above: green ground grows grass, flowers and bushes; rock grows
   sparse grass and pebbles; snow-coloured ground grows dead grass with

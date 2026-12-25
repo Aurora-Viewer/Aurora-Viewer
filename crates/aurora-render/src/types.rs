@@ -2813,6 +2813,9 @@ pub struct FrameParams {
     pub fog: Option<FogLook>,
     /// Aurora Weather's debris (debris.rs); None: none, at no cost.
     pub debris: Option<DebrisLook>,
+    /// The ground cover's density (ground_cover.rs `density`); None: none,
+    /// at no cost.
+    pub ground_cover: Option<f32>,
     /// The light of gifts around who receives them (gift_light.rs), the
     /// latest first; empty: none, at no cost.
     pub gift_lights: Vec<crate::gift_light::GiftLight>,

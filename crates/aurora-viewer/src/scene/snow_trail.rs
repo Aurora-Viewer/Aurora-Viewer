@@ -394,9 +394,21 @@ pub struct SnowTrails {
     last: Option<f32>,
     /// The region they are in (other coordinates elsewhere: started again).
     region: Option<u64>,
+    /// The ground cover was on last frame (`follow_grass`).
+    grass: bool,
 }
 
 impl SnowTrails {
+    /// The ground cover's switch this frame. Turned off with no snow about
+    /// (`snow`), the prints pressed in its grass go with it: nothing else
+    /// fills them in, and the next snow would show them.
+    pub fn follow_grass(&mut self, on: bool, snow: bool) {
+        if self.grass && !on && !snow {
+            self.clear();
+        }
+        self.grass = on;
+    }
+
     /// Every footprint gone at once (the Weather window's clean-up button);
     /// the next ones are pressed as before.
     pub fn clear(&mut self) {
@@ -869,6 +881,27 @@ fn oval_print(m: Mat4, ground: f32, down: f32, sunk: f32, press: f32, widest: f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Turned off, the ground cover leaves no prints behind; the snow's stay.
+    #[test]
+    fn the_grass_prints_go_with_the_ground_cover() {
+        let pressed = || SnowTrails {
+            prints: std::sync::Arc::new(vec![[0.0; 8]]),
+            grass: true,
+            ..Default::default()
+        };
+        let mut trails = pressed();
+        trails.follow_grass(true, false);
+        assert_eq!(trails.prints.len(), 1);
+        trails.follow_grass(false, false);
+        assert!(trails.prints.is_empty() && trails.epoch == 1);
+        // (only once: off, it touches nothing)
+        trails.follow_grass(false, false);
+        assert_eq!(trails.epoch, 1);
+        let mut snowy = pressed();
+        snowy.follow_grass(false, true);
+        assert_eq!(snowy.prints.len(), 1);
+    }
 
     #[test]
     fn a_still_foot_keeps_the_ground_its_last_ray_found() {

@@ -929,6 +929,16 @@ fn quality(cx: &mut Cx) {
                 .changed()
             },
         );
+        // Aurora's own, off by default (aurora-render ground_cover.rs): the
+        // Second Life viewer, Firestorm and Alchemy grow nothing on the
+        // terrain by themselves
+        cx.keywords("grass flowers bushes pebbles foliage vegetation terrain")
+            .experimental()
+            .toggle(
+                tr!("ui-options-ground-cover"),
+                tr!("ui-options-ground-cover-help"),
+                &field!(ground_cover),
+            );
         cx.row(
             tr!("common-particles"),
             tr!("ui-options-maximum-particles-0-disabled"),

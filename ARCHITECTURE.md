@@ -4281,8 +4281,12 @@ slots, passed in the frame's `debris_pictures`).
 Blowing sand (`WeatherSettings::sand_blowing`, `RainLook::sand`) feeds the
 snow's memory, its lying snow drawn in the sand's colour (the drifts), and
 `sand_snakes` in `shaders/env.wgsl` draws wisps racing along the open ground.
-The ground cover (`AURORA_GROUND_COVER`, off unless set) is `aurora-render`'s
-`ground_cover.rs` and `shaders/ground_cover.wgsl` (in the scene module): grass,
+The ground cover (Preferences › Graphics "Ground cover",
+`Settings::ground_cover`, off by default; `AURORA_GROUND_COVER` over it) is
+`aurora-render`'s `ground_cover.rs` and `shaders/ground_cover.wgsl`, a shader
+module of its own that a worker compiles when it is turned on
+(`Backend::follow_ground_cover`); turned off, its pipelines, maps and prints
+go, and nothing of it runs. It is grass,
 flowers, small bushes and pebbles grown on the terrain near the camera, with no
 mesh or picture. The `ground_map` pass draws the terrain again from above over
 the shelter map's square (forced on while the cover is) into a colour target

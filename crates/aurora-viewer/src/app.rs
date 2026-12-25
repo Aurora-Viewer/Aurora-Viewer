@@ -15166,13 +15166,17 @@ impl App {
         // (as the renderer's footprint map: in clear weather or with the
         // Weather window's main switch off, no avatar skeleton, prim scan or
         // ground ray)
-        // The ground cover prototype presses its grass with the same prints
+        // The ground cover (off by default) presses its grass with the same prints
         // (aurora-render ground_cover.rs): with no snow they spring back,
         // the counter that fills them running on time instead
         // (`GRASS_SPRING`). Under lying snow it takes the snow's prints
         // only, so the Weather window's footprints switch still rules them.
         let snow_prints = self.weather_now.footprints_pressed(gfx.renderer.snow_lying());
-        let grass_prints = aurora_render::ground_cover::enabled() && !gfx.renderer.snow_lying();
+        let ground_cover = aurora_render::ground_cover::density(self.settings.ground_cover);
+        self.scene
+            .snow_trails
+            .follow_grass(ground_cover.is_some(), snow_prints || gfx.renderer.snow_lying());
+        let grass_prints = ground_cover.is_some() && !gfx.renderer.snow_lying();
         if self.in_world() && !scene_paused && (snow_prints || grass_prints) {
             let reach = self.weather_now.footprints_reach() * 0.5 - 1.0;
             let centre = self.trail_centre();
@@ -15467,6 +15471,7 @@ impl App {
             look: None,
             look_thumbs: None,
             gift_lights: self.gift_lights(),
+            ground_cover,
             debris: {
                 // the exclusion list (a newly listed texture loses its mark)
                 self.scene.textures.set_foliage_excluded(&self.weather_now.debris_not_foliage);
@@ -16568,8 +16573,8 @@ impl App {
         // (the terrain under the weather: not while the 3D drawing is paused,
         // which draws none of it, `FrameParams::scene_paused`)
         if !fp.scene_paused {
-            // (and while the ground cover prototype grows on it)
-            let ground_cover = aurora_render::ground_cover::enabled();
+            // (and while the ground cover grows on it)
+            let ground_cover = fp.ground_cover.is_some();
             self.scene.update_rain_ground(&self.world, fp.camera_pos, raining || ground_cover);
             self.scene
                 .update_fog_ground(&self.world, fp.camera_pos, fp.water_height, fp.fog.is_some());

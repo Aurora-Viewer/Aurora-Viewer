@@ -1076,6 +1076,12 @@ pub struct Settings {
     /// founder's decision, 2026-12-08); no graphics level sets it, as
     /// `smooth_lod`.
     pub object_fade: bool,
+    /// Grass, flowers, bushes and pebbles grown on the terrain near the
+    /// camera (aurora-render ground_cover.rs, Aurora's own: the Second Life
+    /// viewer, Firestorm and Alchemy have none). Off by default, and nothing
+    /// of it loaded then; no graphics level sets it. `AURORA_GROUND_COVER`
+    /// overrides it for a launch.
+    pub ground_cover: bool,
     /// Texture memory sized from the detected video memory (else `texture_budget_mb`).
     pub texture_budget_auto: bool,
     pub texture_budget_mb: u32,
@@ -3157,6 +3163,7 @@ impl Default for Settings {
             smooth_lod: true,
             tree_lod_factor: 0.5,
             object_fade: true,
+            ground_cover: false,
             texture_budget_auto: true,
             texture_budget_mb: 1536,
             max_texture_resolution: MAX_TEXTURE_RESOLUTION,

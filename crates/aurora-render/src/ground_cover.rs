@@ -3,8 +3,14 @@
 //! drawn by this viewer only, from the terrain it already has (nothing read
 //! from or written to the grid).
 //!
-//! Off unless `AURORA_GROUND_COVER` is set (`1`, or a density such as
-//! `0.5` or `2`). While it is on, the weather's shelter map and terrain
+//! Preferences › Graphics "Ground cover", off by default
+//! (`AURORA_GROUND_COVER` over it for a launch: `0`, `1`, or a density such
+//! as `0.5` or `2`); the frame carries it (`FrameParams::ground_cover`).
+//! While it is off nothing of it exists: its shaders are a module of their
+//! own ([`shader_source`]), not a part of the scene's, compiled on a worker
+//! thread the first frame it is on (renderer.rs `follow_ground_cover`), and
+//! its pipelines, its maps, the prints and the heights it had kept go the
+//! frame it is turned off. While it is on, the weather's shelter map and terrain
 //! heights are kept (renderer.rs `rain_shelter`, the viewer's
 //! `update_rain_ground`), and after the shelter map the terrain is drawn
 //! once more from straight above into the ground map (`fs_ground_map`,
@@ -56,26 +62,63 @@ pub const JIGGLE: f32 = 1.5;
 /// The newest prints the tufts jiggle by (ground_cover.wgsl `touches`).
 pub const TOUCHES: usize = 16;
 
-/// `AURORA_GROUND_COVER`: the density (1 the default look), None when off.
-pub fn density() -> Option<f32> {
-    static DENSITY: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    *DENSITY.get_or_init(|| parse_density(std::env::var("AURORA_GROUND_COVER").ok().as_deref()))
+/// The density to draw (1 the default look), None when off: the setting's
+/// `on`, or `AURORA_GROUND_COVER` over it.
+pub fn density(on: bool) -> Option<f32> {
+    static VARIABLE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let variable = VARIABLE.get_or_init(|| std::env::var("AURORA_GROUND_COVER").ok()).as_deref();
+    if variable.is_some_and(alternates) {
+        let seconds = START.get_or_init(std::time::Instant::now).elapsed().as_secs();
+        return (seconds / ALTERNATE_SECS).is_multiple_of(2).then_some(1.0);
+    }
+    forced(variable).unwrap_or(on.then_some(1.0))
 }
 
-/// Whether the ground cover is on (`AURORA_GROUND_COVER`).
-pub fn enabled() -> bool {
-    density().is_some()
+/// `AURORA_GROUND_COVER=alt`: on this long, off this long, by turns (s): the
+/// switch turned while the viewer runs, without the settings.
+const ALTERNATE_SECS: u64 = 10;
+
+fn alternates(v: &str) -> bool {
+    v.trim().eq_ignore_ascii_case("alt")
 }
 
-fn parse_density(v: Option<&str>) -> Option<f32> {
+/// What `AURORA_GROUND_COVER` says: nothing (unset or empty), off, or on
+/// with a density.
+fn forced(v: Option<&str>) -> Option<Option<f32>> {
     let v = v?.trim();
-    if v.is_empty() || v == "0" || v.eq_ignore_ascii_case("off") {
+    if v.is_empty() {
         return None;
     }
-    match v.parse::<f32>() {
-        Ok(d) if d.is_finite() && d > 0.0 => Some(d.min(4.0)),
-        _ => Some(1.0),
+    if v == "0" || v.eq_ignore_ascii_case("off") {
+        return Some(None);
     }
+    Some(Some(match v.parse::<f32>() {
+        Ok(d) if d.is_finite() && d > 0.0 => d.min(4.0),
+        _ => 1.0,
+    }))
+}
+
+/// The module of its pipelines: the scene's, whose lighting it takes, and
+/// its own shaders. With every optional path (as the stochastic
+/// transparency's), so that a path coming on compiles nothing again.
+pub(crate) fn shader_source(features: wgpu::Features) -> String {
+    format!(
+        "{}\n{}",
+        crate::renderer::scene_shader_source(features, crate::shader_paths::ShaderPaths::ALL),
+        crate::water_shader_source(&["ground_cover.wgsl"], WGSL)
+    )
+}
+
+/// Its pipelines, for the scene's `samples` (renderer.rs
+/// `make_ground_cover_pipes`).
+pub(crate) struct Pipes {
+    pub samples: u32,
+    /// `vs_ground_cover`: the tufts grown from the ground map, writing the
+    /// depth.
+    pub tufts: wgpu::RenderPipeline,
+    /// `fs_ground_map`: the terrain's colour and height from above.
+    pub map: wgpu::RenderPipeline,
 }
 
 /// ground_cover.wgsl `GroundCoverU`.
@@ -281,15 +324,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn density_parses_on_off_and_values() {
-        assert_eq!(parse_density(None), None);
-        assert_eq!(parse_density(Some("")), None);
-        assert_eq!(parse_density(Some("0")), None);
-        assert_eq!(parse_density(Some("off")), None);
-        assert_eq!(parse_density(Some("1")), Some(1.0));
-        assert_eq!(parse_density(Some("0.5")), Some(0.5));
-        assert_eq!(parse_density(Some("9")), Some(4.0));
-        assert_eq!(parse_density(Some("yes")), Some(1.0));
+    fn the_variable_forces_on_off_and_a_density_or_leaves_the_setting() {
+        assert_eq!(forced(None), None);
+        assert_eq!(forced(Some("")), None);
+        assert_eq!(forced(Some("0")), Some(None));
+        assert_eq!(forced(Some("off")), Some(None));
+        assert_eq!(forced(Some("1")), Some(Some(1.0)));
+        assert_eq!(forced(Some("0.5")), Some(Some(0.5)));
+        assert_eq!(forced(Some("9")), Some(Some(4.0)));
+        assert_eq!(forced(Some("yes")), Some(Some(1.0)));
+    }
+
+    /// Off, no driver compiles any of it: the scene's module has none of its
+    /// shaders; its own has them, and is valid.
+    #[test]
+    fn the_shaders_are_a_module_of_their_own() {
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let features = wgpu::Features::empty();
+        let entries = ["fn vs_ground_cover(", "fn fs_ground_cover(", "fn fs_ground_map("];
+        let scene = crate::renderer::scene_shader_source(features, crate::shader_paths::ShaderPaths::ALL);
+        assert!(!scene.contains("ground_cover"));
+        let own = shader_source(features);
+        assert!(entries.iter().all(|e| own.contains(e)));
+        let module = naga::front::wgsl::parse_str(&own).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&own)));
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&own)));
     }
 
     #[test]
