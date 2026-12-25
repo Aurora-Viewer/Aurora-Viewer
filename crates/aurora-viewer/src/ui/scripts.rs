@@ -1067,8 +1067,9 @@ impl Editors {
                         let shown = view::visible_id(source, e.tools.processed);
                         ui.memory_mut(|memory| memory.request_focus(shown));
                     }
-                    // Ctrl+F too, also from the search of a tab in the back
-                    if free || hidden_texts.iter().any(|id| self.panels.search.owns(*id)) {
+                    // Ctrl+F too, also while a field of the group's windows
+                    // has the keyboard (the search of a tab in the back)
+                    if free || focus::typing_in(ui.ctx(), |owner| owner == source || hidden_texts.contains(&owner)) {
                         focus::activate(ui.ctx(), source);
                     }
                 }
@@ -1487,8 +1488,51 @@ mod tests {
         let _ = frame(&ctx, &mut editors, vec![]);
         assert!(editors.tab_hosts.view(targets[0].item).unwrap().active());
         assert_ne!(ctx.memory(|memory| memory.focused()), Some(source_id(targets[0])));
-        // nor Ctrl+F, before the field left lets go of the keyboard
-        assert!(!editors.panels.search.owns(source_id(targets[0])));
+    }
+
+    /// Ctrl+F stays with the field being typed in too, also with the search
+    /// of a tab in the back left open.
+    #[test]
+    fn a_failed_save_leaves_ctrl_f_with_the_field_being_typed_in() {
+        for search_open in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut editors, targets) = grouped_scripts(&ctx);
+            editors.documents[0].source.push_str("// draft");
+            let Some(Action::Save { request, .. }) = editors.documents[0].save() else {
+                panic!("save action")
+            };
+            click_label(&ctx, &mut editors, "Script 1");
+            settle(&ctx, &mut editors);
+            let find = || vec![key(egui::Key::F, egui::Modifiers::COMMAND)];
+            if search_open {
+                frame(&ctx, &mut editors, find()).textures_delta.clear();
+                assert!(editors.panels.search.owns(source_id(targets[1])));
+                settle(&ctx, &mut editors);
+            }
+            let chat = egui::Id::unique("chat line");
+            let typing = |editors: &mut Editors, events| {
+                let mut settings = settings::ScriptSettings::default();
+                frame_settings_extra(&ctx, editors, &mut settings, events, |ctx, _| {
+                    egui::Area::new(egui::Id::unique("chat")).show(ctx, |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut String::new()).id(chat));
+                    });
+                })
+                .textures_delta
+                .clear();
+            };
+            typing(&mut editors, vec![]);
+            ctx.memory_mut(|memory| memory.request_focus(chat));
+            typing(&mut editors, vec![]);
+            editors.saved(request, targets[0], &Err("offline".into()));
+            for _ in 0..3 {
+                typing(&mut editors, vec![]);
+            }
+            assert!(editors.tab_hosts.view(targets[0].item).unwrap().active());
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(chat), "search open: {search_open}");
+            assert!(!focus::editor_focused(&ctx), "search open: {search_open}");
+            typing(&mut editors, find());
+            assert!(!editors.panels.search.owns(source_id(targets[0])), "search open: {search_open}");
+        }
     }
 
     #[test]
