@@ -234,6 +234,11 @@ pub struct Motion {
     /// How far its pose moves its points a frame besides, lately (m): a
     /// skeleton built again ([`Skeleton::pace`]).
     pub pace: f32,
+    /// The body it is part of ([`body_of`]): an avatar's or an animated
+    /// object's skeleton, one with a rigged face traced, with all it wears,
+    /// which move together; or an object that moves, alone. 0 for a placed
+    /// face, part of none.
+    pub body: u32,
 }
 
 impl Motion {
@@ -242,6 +247,7 @@ impl Motion {
     const UNKNOWN: Self = Self {
         came: [0.0; 12],
         pace: PACE_UNKNOWN,
+        body: 0,
     };
 
     /// Of an instance placed by `then` last frame and by `now` this one
@@ -260,6 +266,7 @@ impl Motion {
         Self {
             came: std::array::from_fn(|k| was.col(k % 4)[k / 4] as f32),
             pace: 0.0,
+            body: 0,
         }
     }
 
@@ -270,6 +277,7 @@ impl Motion {
         for (word, value) in words.iter_mut().zip(self.came.iter().chain(std::iter::once(&self.pace))) {
             *word = value.to_bits();
         }
+        words[MOTION_WORDS - 1] = self.body;
         words
     }
 
@@ -285,7 +293,31 @@ impl Motion {
 
 /// Words before the records of each instance of the posed top level: its
 /// [`Motion`] (rt_common.wgsl `MOTION_WORDS`).
-const MOTION_WORDS: usize = 13;
+const MOTION_WORDS: usize = 14;
+
+/// The bit of the body of an object that moves alone ([`body_of`]).
+const BODY_ALONE: u32 = 1 << 31;
+
+/// The body of the instance keyed `key`, never 0. `worn`: its block of the
+/// palettes buffer (`types::PALETTE_STRIDE` entries) is a skeleton's, whose
+/// first entry keys its rigged meshes, and whose attachment points key the
+/// objects it wears unrigged: one body, the block's, plus one. Otherwise
+/// the key is the matrix of an object that moves (the viewer's
+/// `scene/anchors.rs` movers, up to 256 unrelated ones a block): a body of
+/// its own.
+///
+/// A block is known for a skeleton's by a rigged face traced in it: the
+/// records say nothing else of it, and a mover's matrix can sit where an
+/// attachment point's would. What an avatar with no such face wears (its
+/// own skin hidden, nothing rigged on it) are so bodies alone, and their
+/// shadows on each other count as ones that move, as they always did.
+fn body_of(key: u32, worn: bool) -> u32 {
+    if worn {
+        key / crate::types::PALETTE_STRIDE + 1
+    } else {
+        BODY_ALONE | key
+    }
+}
 /// How far a live morph at its full weight usually moves a vertex (m): an
 /// eyelid, a lip.
 const MORPH_REACH: f32 = 0.005;
@@ -2672,6 +2704,12 @@ fn choose_rebuilds(
             out.late = Some(out.late.map_or(distance, |nearest| nearest.min(distance)));
         }
     }
+    // the blocks of the palettes that are a skeleton's (`body_of`), in order
+    let rigged: Vec<u32> = skeletons
+        .iter()
+        .filter(|(_, s)| s.first & flags::SKINNED != 0)
+        .map(|(&key, _)| key / stride as u32)
+        .collect();
     for (&key, s) in skeletons.iter_mut() {
         let rebuild = chosen.binary_search(&key).is_ok();
         let first = out.posed.len() as u32;
@@ -2685,6 +2723,7 @@ fn choose_rebuilds(
         s.anchor_was = anchor;
         let jump = if rebuild { s.jump(joints_of(key)) } else { 0.0 };
         motion.pace = motion.pace.max(s.paced(jump));
+        motion.body = body_of(key, rigged.binary_search(&(key / stride as u32)).is_ok());
         if rebuild {
             out.posed.extend_from_slice(&s.faces);
             s.built = true;
@@ -3174,6 +3213,8 @@ struct Ab {
     /// `around`: the ambient occlusion's frame taken with its surface around
     /// where its history is short.
     around: bool,
+    /// `body`: a lamp's shadow that a body casts on itself.
+    body: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`, `stretch`: the traced
     /// indirect light's parts (`PART_*`).
     parts: u32,
@@ -3211,6 +3252,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         motion: false,
         smooth: false,
         around: false,
+        body: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3239,6 +3281,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "motion" => ab.motion = true,
             "smooth" => ab.smooth = true,
             "around" => ab.around = true,
+            "body" => ab.body = true,
             "records" => ab.records = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
@@ -3388,6 +3431,13 @@ pub(crate) fn ab_lying_off() -> bool {
 /// (rt_common.wgsl `own_rounding`).
 fn ab_own_off() -> bool {
     ab_out().is_some_and(|ab| ab.own)
+}
+
+/// Whether `body` is taken out this frame: the shadow a lamp's ray finds
+/// then counts as one that moves by how far what casts it moved, as it
+/// did, whatever it falls on (rt_lights.wgsl `lamp_trace`).
+fn ab_body_off() -> bool {
+    ab_out().is_some_and(|ab| ab.body)
 }
 
 /// Whether `facet` is taken out this frame: a ray from a face turned from
@@ -8345,7 +8395,7 @@ impl RtShadows {
                     sun_more_budget(t.size, LampQuality::of(tuning).sun_more),
                     LampQuality::of(tuning).reuse as f32,
                     // (16 more for the history's old place, `ab_off`)
-                    uncovered as f32 + if old_place { 16.0 } else { 0.0 },
+                    uncovered as f32 + if old_place { 16.0 } else { 0.0 } + if ab_body_off() { 32.0 } else { 0.0 },
                 ]
             },
             sun: self.sun.light,
@@ -10762,6 +10812,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             motion: false,
             smooth: false,
             around: false,
+            body: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -10803,6 +10854,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert_eq!(ab_of("motion"), Ok(Ab { motion: true, ..none }));
         assert_eq!(ab_of("smooth"), Ok(Ab { smooth: true, ..none }));
         assert_eq!(ab_of("around"), Ok(Ab { around: true, ..none }));
+        assert_eq!(ab_of("body"), Ok(Ab { body: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease+stretch+turn,8"),
             Ok(Ab {
@@ -10829,6 +10881,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 motion: false,
                 smooth: false,
                 around: false,
+                body: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })
@@ -11395,18 +11448,100 @@ fn rule(v: vec4<f32>) -> f32 {{
         let moved = Motion {
             came: std::array::from_fn(|k| k as f32),
             pace: 0.25,
+            body: 5,
         };
         let mut list = Vec::new();
         let starts = motion_records(&mut list, [(Motion::default(), &[7, 8][..]), (moved, &[9][..])].into_iter());
         let more = motion_records(&mut list, std::iter::once((Motion::UNKNOWN, &[10][..])));
         // an instance's custom index: its records, its motion just before
-        assert_eq!((starts, more), (vec![13, 28], vec![42]));
-        assert_eq!(list.len(), 43);
-        assert_eq!((&list[..13], &list[13..15]), (&[0u32; 13][..], &[7, 8][..]));
-        let words: Vec<f32> = list[15..28].iter().map(|w| f32::from_bits(*w)).collect();
+        assert_eq!((starts, more), (vec![14, 30], vec![45]));
+        assert_eq!(list.len(), 46);
+        assert_eq!((&list[..14], &list[14..16]), (&[0u32; 14][..], &[7, 8][..]));
+        let words: Vec<f32> = list[16..29].iter().map(|w| f32::from_bits(*w)).collect();
         assert_eq!(words[..12], moved.came);
-        assert_eq!((words[12], list[28]), (0.25, 9));
-        assert_eq!((f32::from_bits(list[41]), list[42]), (PACE_UNKNOWN, 10));
+        // its pace, then its body in the word before its records
+        // (rt_common.wgsl `caster_body`)
+        assert_eq!((words[12], list[29], list[30]), (0.25, 5, 9));
+        assert_eq!((f32::from_bits(list[43]), list[44], list[45]), (PACE_UNKNOWN, 0, 10));
+        let wgsl = include_str!("shaders/rt_common.wgsl");
+        assert!(wgsl.contains("return posed_records[custom - 1u];"));
+    }
+
+    #[test]
+    fn rt_shadows_an_avatar_and_what_it_wears_are_one_body() {
+        let stride = crate::types::PALETTE_STRIDE;
+        // a skeleton's own key is its palette's first entry; an unrigged
+        // object it wears is keyed by its attachment point's, an anchor of
+        // the same palette
+        let avatar = 3 * stride;
+        let worn = avatar + crate::types::SKELETON_ANCHOR + 5;
+        assert_eq!(body_of(avatar, true), body_of(worn, true));
+        assert_eq!(body_of(avatar, true), body_of(avatar + stride - 1, true));
+        // the next skeleton is another body, and none is 0, a placed face's
+        assert_ne!(body_of(avatar, true), body_of(avatar + stride, true));
+        assert_ne!(body_of(0, true), 0);
+        assert_eq!(Motion::default().body, 0);
+        // objects that move share a block of matrices, a matrix each, and
+        // nothing else: each is a body alone, and none a skeleton's
+        let (car, door) = (7 * stride + 208, 7 * stride + 209);
+        assert_ne!(body_of(car, false), body_of(door, false));
+        assert_ne!(body_of(car, false), body_of(car, true));
+        assert_ne!(body_of(0, false), 0);
+        // in the tracker: a rigged skeleton, an object worn on it, and an
+        // object that moves in another block, at an attachment point's place
+        let mut t = BTreeMap::new();
+        skinned(&mut t, 0);
+        let identity = glam::Mat4::IDENTITY;
+        read_placed(&mut t, crate::types::SKELETON_ANCHOR + 5, 40, identity, flags::ANCHORED);
+        read_placed(&mut t, stride + crate::types::SKELETON_ANCHOR + 5, 41, identity, flags::ANCHORED);
+        let palettes = vec![identity.to_cols_array_2d(); 2 * stride as usize];
+        let bodies: Vec<u32> = motions(&mut t, &palettes).iter().map(|m| m.1.body).collect();
+        assert_eq!(bodies, [1, 1, BODY_ALONE | (stride + crate::types::SKELETON_ANCHOR + 5)]);
+    }
+
+    /// A skeleton keyed 0 that did not move: nothing but its body.
+    const STILL: Motion = Motion {
+        came: [0.0; 12],
+        pace: 0.0,
+        body: 1,
+    };
+
+    /// A lamp's shadow that a body casts on itself is no shadow that moves:
+    /// what casts it and what it falls on go together. Counted by how far
+    /// the caster went, as on a wall, every such shadow on an avatar that
+    /// sways lost its history, and under two lamps or more the lamps' share
+    /// was a grain on it (`AURORA_RT_AB`'s `body` shows it).
+    #[test]
+    fn a_lamp_s_shadow_on_the_body_that_casts_it_keeps_its_history() {
+        let shader = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        // asked only of a shadow that moves, cast by a part of a body, and
+        // never with the rule out
+        assert!(shader.contains("return by > 0.0 && caster_body(custom) != 0u && (u32(params.tuning.w) & 32u) == 0u;"));
+        // the pixel's own surface: the nearest of the posed level behind
+        // where its rays start, as far as their lift may leave it, which
+        // grows with the distance
+        assert!(shader.contains("return max(BODY_REACH, 2.0 * ray_lift(distance(origin, params.camera.xyz)));"));
+        let own = "rayQueryInitialize(&rq, posed_tlas, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.0, body_reach(origin), origin, -flat));";
+        // one body, with nothing of what stands before it (a wall is no
+        // part of the body behind it): no movement
+        let same = "caster_body(under.instance_custom_data) == caster_body(stopper)";
+        let before = "rayQueryInitialize(&rq, scene_tlas, RayDesc(before, 0xFFu, 0.0, under.t, origin, -flat));";
+        let (own, same, before) = (shader.find(own), shader.find(same), shader.find(before));
+        assert!(own.is_some() && own < same && same < before, "{own:?} {same:?} {before:?}");
+        // either stretch of a lamp's ray comes to the rule, and nothing
+        // reads the caster's movement past it
+        assert_eq!(shader.matches("stopper = hit.instance_custom_data;").count(), 2);
+        assert_eq!(shader.matches("stopped = hit.t;").count(), 2);
+        assert_eq!(shader.matches("caster_shift(").count(), 1);
+        assert!(shader.contains("var by = caster_shift(stopper, origin + dir * stopped);"));
+        // the one query of the ray serves: a second one in the shader cost
+        // the lamps' rays a third more, asked or not
+        let trace = &shader[shader.find("fn lamp_trace(").expect("lamp_trace")..];
+        let trace = &trace[..trace.find("\nfn ").expect("the next function")];
+        assert_eq!(trace.matches("var rq: ray_query;").count(), 1);
+        assert_eq!(shader.matches("var rq: ray_query;").count(), 1);
+        // the switch's bit, apart from the other one of the same word
+        assert!(shader.contains("if ((u32(params.tuning.w) & 16u) != 0u) {"));
     }
 
     #[test]
@@ -11426,7 +11561,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             assert!(!m.0 && (m.1.shift(at) < last || last == 0.0), "frame {frame}");
             last = m.1.shift(at);
         }
-        assert_eq!(motions(&mut t, &palettes)[0].1, Motion::default());
+        assert_eq!(motions(&mut t, &palettes)[0].1, STILL);
         // it walks, its pose held: its level follows, and its shadow goes
         // as far as it does at each frame
         for frame in 1..4 {
@@ -11440,7 +11575,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             );
         }
         // it stops: still again at once
-        assert_eq!(motions(&mut t, &palettes)[0].1, Motion::default());
+        assert_eq!(motions(&mut t, &palettes)[0].1, STILL);
     }
 
     #[test]
@@ -11455,7 +11590,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         // a joint turns where it is (an eye): past what a shadow shows a
         // metre from it, its level is built again, and no shadow moves
         palettes[5] = glam::Mat4::from_rotation_x(0.5).to_cols_array_2d();
-        assert_eq!(motions(&mut t, &palettes)[0], (true, Motion::default()));
+        assert_eq!(motions(&mut t, &palettes)[0], (true, STILL));
         // a joint goes two centimetres from its place (a hand that sways):
         // its level is built again, and its shadow jumps by as much
         let jump = 0.02;

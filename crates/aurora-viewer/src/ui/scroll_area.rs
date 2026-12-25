@@ -1,3 +1,27 @@
+// `ScrollArea::show_rows` is adapted from egui's own (`containers/scroll_area.rs`,
+// egui 0.37), MIT OR Apache-2.0, used here under MIT
+// (https://github.com/emilk/egui):
+//
+// Copyright (c) 2018-2021 Emil Ernerfeldt
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 //! Aurora's scroll area: egui's `ScrollArea`, with the scroll bars of
 //! Preferences › Accessibility › Scrolling (`crate::scroll_bars`) drawn and
 //! driven here, on stock egui.
@@ -188,20 +212,12 @@ impl ScrollArea {
     }
 
     pub fn show<R>(self, ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> ScrollAreaOutput<R> {
-        let (inner, prepared) = self.prepare(ui);
-        let Some(prepared) = prepared else {
-            return inner.show(ui, add_contents);
-        };
-        let out = inner.show(ui, |ui| {
-            prepared.enter(ui);
-            let inner = add_contents(ui);
-            prepared.leave(ui);
-            inner
-        });
-        prepared.finish(ui, &out);
-        out
+        self.show_viewport(ui, |ui, _| add_contents(ui))
     }
 
+    /// Only the rows in view are drawn. Adapted from egui 0.37's
+    /// `ScrollArea::show_rows` (notice at the top of this file), which does
+    /// not say how wide the view is (`fit_view`).
     pub fn show_rows<R>(
         self,
         ui: &mut Ui,
@@ -209,27 +225,40 @@ impl ScrollArea {
         total_rows: usize,
         add_contents: impl FnOnce(&mut Ui, Range<usize>) -> R,
     ) -> ScrollAreaOutput<R> {
-        let (inner, prepared) = self.prepare(ui);
-        let Some(prepared) = prepared else {
-            return inner.show_rows(ui, row_height_sans_spacing, total_rows, add_contents);
-        };
-        let out = inner.show_rows(ui, row_height_sans_spacing, total_rows, |ui, rows| {
-            prepared.enter(ui);
-            let inner = add_contents(ui, rows);
-            prepared.leave(ui);
-            inner
-        });
-        prepared.finish(ui, &out);
-        out
+        let gap = ui.spacing().item_spacing.y;
+        let step = row_height_sans_spacing + gap;
+        self.show_viewport(ui, |ui, viewport| {
+            ui.set_height((step * total_rows as f32 - gap).max(0.0));
+            let mut first = (viewport.min.y / step).floor() as usize;
+            let mut end = (viewport.max.y / step).ceil() as usize + 1;
+            if end > total_rows {
+                // past the end (the list got shorter): the last rows
+                first = total_rows.saturating_sub(end.saturating_sub(first));
+                end = total_rows;
+            }
+            let top = ui.max_rect().top();
+            let rows = Rect::from_x_y_ranges(ui.max_rect().x_range(), top + first as f32 * step..=top + end as f32 * step);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rows), |ui| {
+                // (a row keeps its id while the list scrolls)
+                ui.skip_ahead_auto_ids(first);
+                add_contents(ui, first..end)
+            })
+            .inner
+        })
     }
 
     pub fn show_viewport<R>(self, ui: &mut Ui, add_contents: impl FnOnce(&mut Ui, Rect) -> R) -> ScrollAreaOutput<R> {
+        let enabled = self.enabled;
         let (inner, prepared) = self.prepare(ui);
         let Some(prepared) = prepared else {
-            return inner.show_viewport(ui, add_contents);
+            return inner.show_viewport(ui, |ui, viewport| {
+                fit_view(ui, viewport.size(), enabled);
+                add_contents(ui, viewport)
+            });
         };
         let out = inner.show_viewport(ui, |ui, viewport| {
             prepared.enter(ui);
+            fit_view(ui, viewport.size(), enabled);
             let inner = add_contents(ui, viewport);
             prepared.leave(ui);
             inner
@@ -328,6 +357,28 @@ impl ScrollArea {
             interactive,
         };
         (inner, Some(prepared))
+    }
+}
+
+/// Keep the content's room within the view on an axis that does not scroll.
+///
+/// egui rounds both sides of that room to whole pixels, each on its own: at
+/// an interface scale where the window's margins are not whole pixels, it
+/// comes out up to a pixel wider than the view. Content that fills it (a
+/// wrapped script) then widens the area, and with it the window. While an
+/// edge of a window is dragged, `widgets::resize` takes a window wider than
+/// asked for one that reached its least width, and `Floater::show` puts it
+/// back on whole pixels: the next pass was again too wide, and the window
+/// grew for as long as the edge was held (#7113).
+fn fit_view(ui: &mut Ui, view: Vec2, enabled: Vec2b) {
+    // (below zero in a room narrower than the bar's strip)
+    let view = view.max(Vec2::ZERO);
+    let room = ui.max_rect().size();
+    if !enabled.x && room.x > view.x {
+        ui.set_max_width(view.x);
+    }
+    if !enabled.y && room.y > view.y {
+        ui.set_max_height(view.y);
     }
 }
 

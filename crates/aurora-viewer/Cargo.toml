@@ -87,6 +87,12 @@ ttf-parser = "0.25.1"
 # brackets (RazrFalcon, of rustybuzz), MIT/Apache-2.0.
 unicode-bidi = "0.3.18"
 unicode-bidi-mirroring = "0.4.0"
+# Grapheme clusters (UAX #29): the script and notecard editors move and delete
+# whole emoji (#5753), and ui/bidi.rs cuts a word too long for its row between
+# clusters, so a mark stays with its letter. The segmentation epaint shapes its
+# clusters with (unicode-rs, already in the build through egui and epaint),
+# MIT OR Apache-2.0.
+unicode-segmentation = "1.13.3"
 uuid = { version = "1.27.0", features = ["v4"] }
 winit = "0.30"
 ron = "0.12.2"

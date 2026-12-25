@@ -273,6 +273,9 @@ pub(super) struct PhotoFrame {
     /// How many times taller it is than the viewfinder's view of it
     /// (`snapshot::viewfinder_scale`).
     pub scale: f32,
+    /// How many times its size it is drawn, to be reduced once complete
+    /// (`Job::supersample`).
+    pub reduced: u32,
     /// Its look, placed for the part drawn.
     pub look: Option<aurora_render::looks::PhotoLook>,
     pub context: aurora_render::PhotoContext,
@@ -577,9 +580,16 @@ pub(super) struct Snapshots {
     pub(super) click: Option<aurora_audio::SoundClip>,
     /// The self-timer's last beep: (its slot, its beat).
     pub(super) vf_tick_slot: Option<(i64, u64)>,
-    /// The shadow quality, the ambient occlusion and the shader paths kept
-    /// (`photo_paths`) last given to the renderer (`photo_render_settings`).
-    pub(super) quality_drawn: Option<(u8, u8, bool)>,
+    /// The shadow quality, the ambient occlusion, the shader paths kept
+    /// (`photo_paths`) and the projectors' shadow maps last given to the
+    /// renderer (`photo_render_settings`).
+    pub(super) quality_drawn: Option<(u8, u8, bool, u8)>,
+    /// The studio lights lit the world last frame (`app::placed_lights`).
+    pub(super) placed_lit: bool,
+    /// The move handles of the studio light the panel shows, and where the
+    /// light was when they were grabbed (its slot, global metres).
+    pub(super) placed_gizmo: crate::ik_edit::gizmo::Gizmo,
+    pub(super) placed_from: Option<(u8, [f64; 3])>,
     /// The viewfinder's tilt (radians) when it last closed: the view is
     /// levelled meanwhile, the next opening takes it back (feedback 585:
     /// leaving the photo mode to change a setting lost the angle).
@@ -769,9 +779,10 @@ struct DemoPhoto {
     /// AURORA_DEMO_SNAPSHOT=postcard | postcard-fail: sent by e-mail, the
     /// demo answering itself (too big with -fail).
     postcard: bool,
-    /// AURORA_DEMO_SNAPSHOT=dof | full-dof: the window's depth of field on,
-    /// f/1.4, focused by hand on the own avatar (3.3 m).
-    dof: bool,
+    /// AURORA_DEMO_SNAPSHOT=dof | full-dof, then `:<f-number>[:<largest
+    /// blur>[:<quality>]]`: the window's depth of field on (f/1.4 by
+    /// default), focused by hand on the own avatar (3.3 m).
+    dof: Option<crate::dof::PhotoDof>,
     /// AURORA_DEMO_SNAPSHOT=prefs-dof (or the viewfinder's prefsdof): the
     /// Preferences' depth of field on; prefs-dof leaves the window's at
     /// All sharp.
@@ -785,7 +796,7 @@ struct DemoPhoto {
     /// viewfinder…), the setting itself left alone.
     style: Option<crate::settings::PhotoWindowStyle>,
     /// AURORA_DEMO_SNAPSHOT=viewfinder[-essential|-hidden][-menu|-help|
-    /// -drawer][-mf|-afc][-point][-frozen][-focus|-shoot|-group]: the
+    /// -drawer][-aperture][-mf|-afc][-point][-frozen][-focus|-shoot|-group]: the
     /// viewfinder, its display, a panel open, its focus mode, and the own
     /// avatar focused (then the photo taken, or the others in view added)
     /// at AURORA_DEMO_SNAPSHOT_FRAME.
@@ -806,6 +817,8 @@ struct DemoViewfinder {
     menu: bool,
     help: bool,
     drawer: bool,
+    /// The lens ring on the aperture.
+    aperture: bool,
     light: bool,
     focus_mode: Option<crate::dof::PhotoFocus>,
     point: bool,
@@ -1010,6 +1023,9 @@ impl Default for Snapshots {
             click: None,
             vf_tick_slot: None,
             quality_drawn: None,
+            placed_lit: false,
+            placed_gizmo: Default::default(),
+            placed_from: None,
             roll_kept: 0.0,
             view_kept: None,
             reel: Default::default(),
@@ -1204,6 +1220,7 @@ impl App {
                 // (the tiles' levels of detail: the same depth)
                 height: job.size.1,
                 scale,
+                reduced: job.supersample,
                 look: None,
                 context: aurora_render::PhotoContext::Record,
                 cube_face: false,
@@ -1246,6 +1263,7 @@ impl App {
             },
             height: job.size.1,
             scale,
+            reduced: job.supersample,
             look,
             context: if job.context == ContextPass::Drawn {
                 aurora_render::PhotoContext::Use
@@ -2566,12 +2584,14 @@ impl App {
         self.photo_luts_update();
         self.photo_quality(renderer);
         self.photo_light();
+        self.placed_update();
         // the photo's shadows and occlusion reach the renderer when they
         // change (the window opening and closing included), not every frame
         let drawn = (
             self.photo_shadow_quality(),
             self.photo_ambient_occlusion(),
             snapshot::light::photo_paths(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
+            snapshot::light::projector_budget(&self.settings, &self.snapshots.ui.light, self.panels.snapshot),
         );
         if self.snapshots.quality_drawn != Some(drawn) {
             self.snapshots.quality_drawn = Some(drawn);
@@ -3393,6 +3413,7 @@ LUT_3D_SIZE {n}
                 quality_boost: self.settings.photo_held.is_some(),
                 hdr: self.settings.hdr_emissive,
                 shadows: self.photo_shadow_view(),
+                lens: self.photo_lens_view(),
                 env: env_view(&env_ui, &self.world.eep),
                 back_key: self.settings.keybinds.get(crate::keybinds::Action::ResetCamera)[0].clone(),
                 free_refused: self.world.rlva.camera_view_held(),
@@ -3487,6 +3508,7 @@ LUT_3D_SIZE {n}
                 quality_boost: self.settings.photo_held.is_some(),
                 hdr: self.settings.hdr_emissive,
                 shadows: self.photo_shadow_view(),
+                lens: self.photo_lens_view(),
                 env: env_view(&self.env_ui, &self.world.eep),
                 back_key: self.settings.keybinds.get(crate::keybinds::Action::ResetCamera)[0].clone(),
                 free_refused: self.world.rlva.camera_view_held(),
@@ -3872,6 +3894,14 @@ LUT_3D_SIZE {n}
         }
     }
 
+    /// Preferences' largest blur and quality, for the photo's rows.
+    fn photo_lens_view(&self) -> crate::ui::snapshot::LensView {
+        crate::ui::snapshot::LensView {
+            max_coc: self.settings.dof.max_coc,
+            quality: self.settings.dof.quality,
+        }
+    }
+
     /// The clouds are held still: a switch of the session (never saved)
     /// shared by the photo window and Phototools, kept when the photo
     /// window closes (`PhotoLight::closed`).
@@ -4230,6 +4260,7 @@ LUT_3D_SIZE {n}
                     menu: has("menu"),
                     help: has("help"),
                     drawer: has("drawer"),
+                    aperture: has("aperture"),
                     light: has("light") || windlight,
                     focus_mode: if has("mf") {
                         Some(crate::dof::PhotoFocus::Manual)
@@ -4286,7 +4317,20 @@ LUT_3D_SIZE {n}
                 inventory,
                 profile: kind.starts_with("profile"),
                 postcard: kind.starts_with("postcard"),
-                dof: kind.ends_with("dof") && kind != "prefs-dof",
+                // dof[:<f-number>[:<largest blur>[:<quality>]]]
+                dof: (kind.ends_with("dof") && kind != "prefs-dof").then(|| {
+                    let mut lens = mode.split(':').skip(1).map(|v| v.trim().parse::<f32>().ok());
+                    let mut dof = crate::dof::PhotoDof {
+                        enabled: true,
+                        f_number: lens.next().flatten().unwrap_or(1.4),
+                        focus: crate::dof::PhotoFocus::Manual,
+                        distance: 3.3,
+                        max_coc: lens.next().flatten(),
+                        quality: lens.next().flatten(),
+                    };
+                    dof.sanitize();
+                    dof
+                }),
                 prefs_dof: kind == "prefs-dof" || words.contains(&"prefsdof"),
                 quality: kind.ends_with("quality") || tight.is_some(),
                 tight,
@@ -4339,13 +4383,8 @@ LUT_3D_SIZE {n}
                 env.pick(crate::world::env_select::SettingsKind::Water, Some(water));
                 env.sun = Some(crate::ui::environment::rotation_from(80.0, 12.0));
             }
-            if demo.dof {
-                self.settings.snapshot.dof = crate::dof::PhotoDof {
-                    enabled: true,
-                    f_number: 1.4,
-                    focus: crate::dof::PhotoFocus::Manual,
-                    distance: 3.3,
-                };
+            if let Some(dof) = &demo.dof {
+                self.settings.snapshot.dof = dof.clone();
             }
             if demo.prefs_dof {
                 // a strong lens (its defaults, f/9 at 50 mm, hardly blur
@@ -4390,6 +4429,9 @@ LUT_3D_SIZE {n}
                 vf.menu = v.menu;
                 vf.help = v.help;
                 vf.drawer = v.drawer;
+                if v.aperture {
+                    vf.dial = crate::ui::viewfinder::Dial::Aperture;
+                }
                 vf.light = v.light;
                 vf.hinted = v.menu || v.help || v.drawer || vf.looks || v.light;
                 if v.poser && self.ik_editor.toggle_poser(&self.egui_ctx) {
@@ -4399,6 +4441,10 @@ LUT_3D_SIZE {n}
                 }
                 self.snapshots.quality_ask = v.quality_warning;
             }
+        }
+        // (once the settings are laid out)
+        if self.frame_count == 640 && (demo.dof.is_some() || demo.viewfinder.as_ref().is_some_and(|v| v.drawer && v.aperture)) {
+            self.snapshots.ui.reveal_dof = true;
         }
         if demo.windlight == Some(true) {
             if self.frame_count == 900 {
