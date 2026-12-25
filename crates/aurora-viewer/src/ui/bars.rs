@@ -4552,8 +4552,12 @@ fn toolbar_row_dyn(
         }
         if b.command == "favorites" {
             islands::demo_open(ui.ctx(), &response, demo::Open::Favorites);
-            favorites::open_held(ui, row.favorites, &response);
-            let mut fav = None;
+            // (while the bars are arranged, a landmark is a button to be)
+            let mut fav = if row.editing {
+                None
+            } else {
+                favorites::button_drop(ui, row.favorites, &response, !row.locked)
+            };
             let open = menu::dropdown_placed(
                 &response,
                 p,

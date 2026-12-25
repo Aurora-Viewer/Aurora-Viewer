@@ -13125,8 +13125,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `folded` (the row folded to its tab), `rowdrag` (frame 654: the second
   pill dragged after the fourth), `favdrop` (with `fav12` or `nofav`: a landmark of the
   inventory held over the favourites from frame 720, before the third of the
-  row or of the open menu, else over the place island's button, which opens
-  its menu; let go at frame 780, its copy is in the list), `dock` (the dock's Favorites button);
+  row, of the grid or of the open menu, else over the button of the menu or
+  of the grid, which it opens, the folded row's tab, or the empty row; let go
+  at frame 780, its copy is in the list), `dock` (the dock's Favorites button);
   with `favorites` the place island's menu or, with `dock`, the grid opens
   at frame 300, the mockup's row or tile under the pointer from frame 700.
   `chatname`: the newest resident's name of the chat pills clicked at

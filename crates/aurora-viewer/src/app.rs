@@ -20190,7 +20190,13 @@ impl App {
             self.world.inventory.request(f);
         }
         let ids = self.world.favorites.list(&self.world.inventory).to_vec();
-        let incoming = cargo.map_or_else(Default::default, |cargo| self.favorites_incoming(&ids, &cargo, folder));
+        let incoming = match cargo {
+            None => Default::default(),
+            Some(cargo) => self.world.favorites.weighed(&self.world.inventory, &cargo).unwrap_or_else(|| {
+                let answer = self.favorites_incoming(&ids, &cargo, folder);
+                self.world.favorites.weigh(&self.world.inventory, cargo, answer)
+            }),
+        };
         let mut list = Vec::with_capacity(ids.len());
         let now = std::time::Instant::now();
         for id in ids {
@@ -20299,17 +20305,8 @@ impl App {
         cargo: &[uuid::Uuid],
         folder: Option<uuid::Uuid>,
     ) -> crate::world::favorites::incoming::Incoming {
-        use crate::world::favorites::incoming::{Incoming, Step, incoming};
-        let found = incoming(&self.world.inventory, ids, cargo);
-        let locked = |step: &Step| {
-            matches!(step, Step::Copy(item) if !folder.is_some_and(|f| {
-                self.world.rlva_inventory_move_allowed(*item, f, uuid::Uuid::nil())
-            }))
-        };
-        match &found {
-            Incoming::Landmarks(steps) if steps.iter().any(locked) => Incoming::Refused,
-            _ => found,
-        }
+        let allowed = |item| folder.is_some_and(|f| self.world.rlva_inventory_move_allowed(item, f, uuid::Uuid::nil()));
+        crate::world::favorites::incoming::incoming(&self.world.inventory, ids, cargo).unless(|item| !allowed(item))
     }
 
     /// The answer to the copy of a landmark dropped on the favourites

@@ -1,19 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer, Firestorm and Alchemy sources (indra/):
+// Second Life viewer sources (indra/):
 //   [Second Life viewer] newview/llfavoritesbar.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   [Firestorm] newview/llfavoritesbar.cpp
+//   [Second Life viewer] newview/lltooldraganddrop.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   [Alchemy] newview/llfavoritesbar.cpp
-//     Copyright (C) 2010, Linden Research, Inc.
-//     originally LGPL 2.1 only
-// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
-// Viewer Project. Translated to Rust and modified by the Aurora Viewer
-// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
-// is distributed here under GPL-3.0-or-later.
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
 // See NOTICE.md.
 
 //! A landmark dropped on the favourites: what it becomes, and where its copy
@@ -23,16 +18,21 @@
 //! landmark is copied into the Favorites folder, the original stays where it
 //! is, and the copy takes the place it was dropped at.
 //!
-//! Two differences, both stricter. The reference viewers ask for the copy of
-//! a no-copy landmark all the same and the server refuses it: here the drop
-//! is refused. They copy a landmark that is already a favourite once more:
-//! here its favourite moves to the place of the drop.
+//! Three differences. The reference viewers ask for the copy of a no-copy
+//! landmark all the same and the server refuses it: here the drop is refused.
+//! They copy a landmark once more when its copy is a favourite already, and
+//! refuse one dragged out of the Favorites folder itself: here its favourite
+//! moves to the place of the drop. They ask nothing of RLVa's folder locks:
+//! here those refuse the copy (`Incoming::unless`), as they do in the
+//! inventory.
 
 use super::{FOLDER_FAVORITES, Favorites};
 use crate::world::inventory::{FetchState, Inventory, actions as rules};
 use crate::world::landmarks::inventory_item;
 use aurora_net::inventory::InvItem;
 use aurora_net::inventory::operations::CopyItem;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// What a drop does with one landmark.
@@ -55,9 +55,40 @@ pub enum Incoming {
     Landmarks(Vec<Step>),
 }
 
+impl Incoming {
+    /// Refused as a whole when one of the copies is `locked` (RLVa's folder
+    /// locks); a favourite that only moves stays in its folder.
+    pub fn unless(self, locked: impl Fn(Uuid) -> bool) -> Self {
+        match &self {
+            Self::Landmarks(steps) if steps.iter().any(|s| matches!(s, Step::Copy(item) if locked(*item))) => Self::Refused,
+            _ => self,
+        }
+    }
+}
+
+/// A copy on its way: the landmark, its asset, and the favourite the copy
+/// goes before (None: the end).
+pub(super) struct Landing {
+    item: Uuid,
+    asset: Uuid,
+    before: Option<Uuid>,
+}
+
+/// The answer for the cargo of a drag, good while the inventory stays the
+/// same, and `FRESH` at most: RLVa's locks may change.
+pub(super) struct Weighed {
+    cargo: Vec<Uuid>,
+    generation: u64,
+    at: Instant,
+    answer: Incoming,
+}
+
+const FRESH: Duration = Duration::from_millis(250);
+
 /// What dropping `cargo` (inventory entries) on the favourites would do;
 /// `favorites` is their list. All or nothing, as LLToolDragAndDrop does with
-/// a selection: one entry that cannot be taken refuses the drop.
+/// a selection (indra/newview/lltooldraganddrop.cpp): one entry that cannot
+/// be taken refuses the drop.
 pub fn incoming(inv: &Inventory, favorites: &[Uuid], cargo: &[Uuid]) -> Incoming {
     if cargo.is_empty() {
         return Incoming::Nothing;
@@ -65,35 +96,36 @@ pub fn incoming(inv: &Inventory, favorites: &[Uuid], cargo: &[Uuid]) -> Incoming
     // what Favorites holds must be known, to tell what is in it already
     let ready = rules::system(inv, FOLDER_FAVORITES)
         .is_some_and(|f| rules::destination(inv, f) && inv.folders.get(&f).is_some_and(|f| f.state == FetchState::Fetched));
+    if !ready {
+        return Incoming::Refused;
+    }
+    let known: Vec<_> = favorites
+        .iter()
+        .filter_map(|f| inventory_item(inv, *f).map(|it| (*f, it.id, it.asset_id)))
+        .collect();
     let mut steps = Vec::new();
-    let mut taken = Vec::new();
+    let mut taken = HashSet::new();
     for id in cargo {
-        let Some((step, asset)) = ready.then(|| step(inv, favorites, *id)).flatten() else {
+        let Some((step, asset)) = step(inv, &known, *id) else {
             return Incoming::Refused;
         };
         // a landmark picked with its link, or twice the same place
-        if steps.contains(&step) || !asset.is_nil() && taken.contains(&asset) {
-            continue;
+        let (Step::Move(item) | Step::Copy(item)) = step;
+        if taken.insert(item) && (asset.is_nil() || taken.insert(asset)) {
+            steps.push(step);
         }
-        steps.push(step);
-        taken.push(asset);
     }
     Incoming::Landmarks(steps)
 }
 
-/// The step of one entry and its landmark's asset, if it can be taken.
-fn step(inv: &Inventory, favorites: &[Uuid], id: Uuid) -> Option<(Step, Uuid)> {
+/// The step of one entry and its landmark's asset, if it can be taken;
+/// `known`: each favourite, its landmark and the asset of that.
+fn step(inv: &Inventory, known: &[(Uuid, Uuid, Uuid)], id: Uuid) -> Option<(Step, Uuid)> {
     let mark = inventory_item(inv, id)?;
-    let same = |other: Uuid| {
-        inventory_item(inv, other).is_some_and(|it| it.id == mark.id || !mark.asset_id.is_nil() && it.asset_id == mark.asset_id)
-    };
-    let known = favorites
-        .iter()
-        .copied()
-        .find(|f| *f == id)
-        .or_else(|| favorites.iter().copied().find(|f| same(*f)));
+    let same = |(_, item, asset): &&(Uuid, Uuid, Uuid)| *item == mark.id || !asset.is_nil() && *asset == mark.asset_id;
+    let known = known.iter().find(|k| k.0 == id).or_else(|| known.iter().find(same));
     let step = match known {
-        Some(favorite) => Step::Move(favorite),
+        Some((favorite, ..)) => Step::Move(*favorite),
         // the right `rules::copy_tree` asks for
         None if rules::library(inv, mark.id) || rules::held(inv, mark) & rules::COPY != 0 => Step::Copy(mark.id),
         None => return None,
@@ -102,9 +134,30 @@ fn step(inv: &Inventory, favorites: &[Uuid], id: Uuid) -> Option<(Step, Uuid)> {
 }
 
 impl Favorites {
+    /// The answer [`Favorites::weigh`] kept for `cargo`: a drag asks for it
+    /// every frame.
+    pub fn weighed(&self, inv: &Inventory, cargo: &[Uuid]) -> Option<Incoming> {
+        self.weighed
+            .as_ref()
+            .filter(|w| w.generation == inv.generation && w.cargo == cargo && w.at.elapsed() < FRESH)
+            .map(|w| w.answer.clone())
+    }
+
+    pub fn weigh(&mut self, inv: &Inventory, cargo: Vec<Uuid>, answer: Incoming) -> Incoming {
+        self.weighed = Some(Weighed {
+            cargo,
+            generation: inv.generation,
+            at: Instant::now(),
+            answer: answer.clone(),
+        });
+        answer
+    }
+
     /// `steps` are dropped before the favourite at `rank` (the end when past
-    /// it). Those already there move at once; the copies to ask for are
-    /// returned, each with the request [`Favorites::arrived`] knows it by.
+    /// it), in their order. Those already there move at once; the copies to
+    /// ask for are returned, each with the request [`Favorites::arrived`]
+    /// knows it by. A landmark whose copy is on its way is not asked for
+    /// again: that copy goes to the new place.
     pub fn drop_in(&mut self, inv: &Inventory, steps: &[Step], rank: usize) -> Vec<(Uuid, CopyItem)> {
         let Some(folder) = rules::system(inv, FOLDER_FAVORITES) else {
             return Vec::new();
@@ -117,13 +170,25 @@ impl Favorites {
             .copied()
             .find(|id| !steps.contains(&Step::Move(*id)));
         let mut copies = Vec::new();
-        for step in steps {
+        for (n, step) in steps.iter().enumerate() {
             match *step {
                 Step::Move(favorite) => self.place(inv, favorite, before),
                 Step::Copy(item) => {
                     let Some(it) = inv.items.get(&item) else { continue };
+                    let asset = it.asset_id;
+                    // before the favourite that moves next, there by then
+                    let next = steps[n..].iter().find_map(|s| match s {
+                        Step::Move(favorite) => Some(*favorite),
+                        Step::Copy(_) => None,
+                    });
+                    let before = next.or(before);
+                    let same = |l: &&mut Landing| l.item == item || !asset.is_nil() && l.asset == asset;
+                    if let Some(on_its_way) = self.landing.values_mut().find(same) {
+                        on_its_way.before = before;
+                        continue;
+                    }
                     let request = Uuid::new_v4();
-                    self.landing.insert(request, before);
+                    self.landing.insert(request, Landing { item, asset, before });
                     copies.push((
                         request,
                         CopyItem {
@@ -147,7 +212,9 @@ impl Favorites {
     /// The answer to a copy (LLItemCopiedCallback of
     /// handleNewFavoriteDragAndDrop): it takes its place, once in `inv`.
     pub fn arrived(&mut self, inv: &Inventory, request: Uuid, copy: Option<&InvItem>) {
-        let Some(before) = self.landing.remove(&request) else { return };
+        let Some(Landing { before, .. }) = self.landing.remove(&request) else {
+            return;
+        };
         if let Some(copy) = copy {
             self.place(inv, copy.id, before);
             self.added = Some((copy.id, std::time::Instant::now()));
@@ -172,8 +239,8 @@ mod tests {
 
     /// Three favourites (10, 11, 12) and, elsewhere, what can be dropped: a
     /// full-permission landmark (20), a no-copy one (21), a Library one (22),
-    /// the original of the favourite 11 (23), a link to 20 (24), and a
-    /// notecard (25).
+    /// the original of the favourite 11 (23), a link to 20 (24), a
+    /// notecard (25), a no-transfer landmark (26), and a no-modify one (27).
     fn world() -> Inventory {
         let mut inv = inventory(&[(10, "A", 3), (11, "B", 2), (12, "C", 1)]);
         inv.owner = AGENT;
@@ -192,7 +259,7 @@ mod tests {
             f
         };
         let (landmarks, shared) = (
-            folder(3, false, [20, 21, 23, 24, 25].map(id).to_vec()),
+            folder(3, false, [20, 21, 23, 24, 25, 26, 27].map(id).to_vec()),
             folder(4, true, vec![id(22)]),
         );
         inv.folders.insert(id(3), landmarks);
@@ -204,6 +271,8 @@ mod tests {
             (23, 3, 1011, AGENT, rules::FULL, 0),
             (24, 24, 20, AGENT, rules::FULL, 0),
             (25, 7, 1025, AGENT, rules::FULL, 0),
+            (26, 3, 1026, AGENT, rules::COPY | rules::MODIFY, 0),
+            (27, 3, 1027, AGENT, rules::COPY | rules::TRANSFER, 0),
         ] {
             inv.items.insert(
                 id(n),
@@ -251,6 +320,8 @@ mod tests {
             Incoming::Landmarks(vec![Step::Copy(id(20))]),
             "a link: its original"
         );
+        assert_eq!(take(&inv, &[26]), Incoming::Landmarks(vec![Step::Copy(id(26))]), "no transfer");
+        assert_eq!(take(&inv, &[27]), Incoming::Landmarks(vec![Step::Copy(id(27))]), "no modify");
         assert_eq!(take(&inv, &[21]), Incoming::Refused, "no copy");
         assert_eq!(take(&inv, &[25]), Incoming::Refused, "a notecard");
         assert_eq!(take(&inv, &[3]), Incoming::Refused, "a folder");
@@ -282,6 +353,16 @@ mod tests {
             Incoming::Landmarks(vec![Step::Copy(id(20)), Step::Move(id(11)), Step::Copy(id(22))])
         );
         assert_eq!(take(&inv, &[20, 21]), Incoming::Refused);
+    }
+
+    #[test]
+    fn a_locked_folder_refuses_the_copies_not_the_moves() {
+        let inv = world();
+        let locked = |item: Uuid| item == id(20);
+        assert_eq!(take(&inv, &[22, 20]).unless(locked), Incoming::Refused);
+        for free in [vec![22], vec![11], vec![]] {
+            assert_eq!(take(&inv, &free).unless(locked), take(&inv, &free), "{free:?}");
+        }
     }
 
     #[test]
@@ -333,6 +414,42 @@ mod tests {
             fav.arrived(&inv, *request, Some(&it));
         }
         assert_eq!(fav.list(&inv), [id(10), id(11), id(30), id(31), id(12)]);
+    }
+
+    #[test]
+    fn favourites_and_new_landmarks_keep_the_order_of_the_selection() {
+        let mut inv = world();
+        let mut fav = Favorites::default();
+        let steps = [Step::Move(id(12)), Step::Copy(id(20)), Step::Move(id(10)), Step::Copy(id(22))];
+        let copies = fav.drop_in(&inv, &steps, 1);
+        for ((request, copy), new) in copies.iter().zip([30, 31]) {
+            let it = copied(&mut inv, copy.item, new);
+            fav.arrived(&inv, *request, Some(&it));
+        }
+        assert_eq!(fav.list(&inv), [id(12), id(30), id(10), id(31), id(11)]);
+    }
+
+    #[test]
+    fn a_landmark_dropped_again_before_its_copy_came_makes_one_favourite() {
+        let mut inv = world();
+        let mut fav = Favorites::default();
+        let (request, _) = fav.drop_in(&inv, &[Step::Copy(id(20))], 0).remove(0);
+        assert!(fav.drop_in(&inv, &[Step::Copy(id(20))], 2).is_empty(), "one copy");
+        let it = copied(&mut inv, id(20), 30);
+        fav.arrived(&inv, request, Some(&it));
+        assert_eq!(fav.list(&inv), [id(10), id(11), id(30), id(12)], "at the last place");
+    }
+
+    #[test]
+    fn a_drag_is_weighed_again_only_when_something_changed() {
+        let mut inv = world();
+        let mut fav = Favorites::default();
+        assert_eq!(fav.weighed(&inv, &[id(20)]), None);
+        let answer = fav.weigh(&inv, vec![id(20)], take(&inv, &[20]));
+        assert_eq!(fav.weighed(&inv, &[id(20)]), Some(answer));
+        assert_eq!(fav.weighed(&inv, &[id(21)]), None, "another cargo");
+        inv.generation += 1;
+        assert_eq!(fav.weighed(&inv, &[id(20)]), None, "another inventory");
     }
 
     #[test]

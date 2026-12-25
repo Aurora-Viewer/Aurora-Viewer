@@ -408,8 +408,14 @@ fn landing(ctx: &egui::Context) {
     crate::ui::inventory::drag::feedback(ctx, egui::CursorIcon::Copy);
 }
 
+/// What the favourites do not take is let go there without effect.
+fn refuse(ctx: &egui::Context) {
+    crate::ui::inventory::drag::feedback(ctx, egui::CursorIcon::NotAllowed);
+    released(ctx);
+}
+
 fn released(ctx: &egui::Context) -> bool {
-    let released = ctx.input(|i| i.pointer.any_released());
+    let released = ctx.input(|i| i.pointer.button_released(egui::PointerButton::Primary));
     if released {
         egui::DragAndDrop::clear_payload(ctx);
     }
@@ -426,8 +432,7 @@ fn drop_on(ui: &egui::Ui, p: &Palette, view: &View, zone: Rect, rects: &[(usize,
         return None;
     }
     if matches!(cargo, Cargo::Refused) {
-        crate::ui::inventory::drag::feedback(ui.ctx(), egui::CursorIcon::NotAllowed);
-        released(ui.ctx());
+        refuse(ui.ctx());
         return None;
     }
     let only: Vec<Rect> = rects.iter().map(|(_, r)| *r).collect();
@@ -446,26 +451,53 @@ fn drop_on(ui: &egui::Ui, p: &Palette, view: &View, zone: Rect, rects: &[(usize,
 }
 
 /// A landmark let go on what stands for the favourites while they are not
-/// on screen (the closed menu's button, the folded row's tab): it goes last.
+/// all on screen (the closed menu's button, the folded row's tab, a filtered
+/// list): it goes last.
 fn drop_last(ui: &egui::Ui, view: &View, rect: Rect) -> Option<FavAction> {
-    let Some(Cargo::Landmarks(steps)) = Cargo::of(ui.ctx(), view) else {
-        return None;
-    };
-    if !ui.rect_contains_pointer(rect) {
-        return None;
+    let cargo = Cargo::of(ui.ctx(), view).filter(|_| ui.rect_contains_pointer(rect))?;
+    match cargo {
+        // it is one already: its place is chosen in the list
+        Cargo::Favorite(_) => None,
+        Cargo::Landmarks(steps) => {
+            landing(ui.ctx());
+            released(ui.ctx()).then(|| FavAction::Add(steps.to_vec(), view.list.len()))
+        }
+        Cargo::Refused => {
+            refuse(ui.ctx());
+            None
+        }
     }
-    landing(ui.ctx());
-    released(ui.ctx()).then(|| FavAction::Add(steps.to_vec(), view.list.len()))
 }
 
 /// A favourite or a landmark held over the button of a menu of favourites
 /// opens it, to drop it at its place there, as the reference viewers' "More"
 /// does (LLFavoritesBarCtrl::handleDragAndDrop: showDropDownMenu).
-pub(super) fn open_held(ui: &egui::Ui, view: &View, button: &egui::Response) {
+fn open_held(ui: &egui::Ui, view: &View, button: &egui::Response) {
     let carrying = matches!(Cargo::of(ui.ctx(), view), Some(Cargo::Favorite(_) | Cargo::Landmarks(_)));
     if crate::ui::inventory::drag::navigation::held_over(ui, button.rect, button.id, carrying) {
+        // the whole list, where every place can be chosen
+        ui.ctx().data_mut(|d| d.remove::<String>(filter_id()));
         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(button));
     }
+}
+
+/// The text typed in the menu's filter.
+fn filter_id() -> Id {
+    Id::unique("bars_favorites_filter")
+}
+
+/// What a drag does on the button of a menu of favourites: let go there, the
+/// landmark goes last; held, the menu opens. `bars_take`: the button is in a
+/// bar that makes buttons of what the favourites refuse.
+pub(super) fn button_drop(ui: &egui::Ui, view: &View, button: &egui::Response, bars_take: bool) -> Option<FavAction> {
+    if bars_take && matches!(Cargo::of(ui.ctx(), view), Some(Cargo::Refused)) {
+        return None;
+    }
+    let dropped = drop_last(ui, view, button.rect);
+    if dropped.is_none() {
+        open_held(ui, view, button);
+    }
+    dropped
 }
 
 /// Whether something the favourites answer for is dragged: they do not
@@ -594,8 +626,7 @@ pub fn menu_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out
     } else {
         ui.set_width(390.0 - 12.0);
         header(ui, p, icons, view.list.len());
-        let filter_id = Id::unique("bars_favorites_filter");
-        let mut filter = ui.ctx().data(|d| d.get_temp::<String>(filter_id)).unwrap_or_default();
+        let mut filter = ui.ctx().data(|d| d.get_temp::<String>(filter_id())).unwrap_or_default();
         ui.horizontal(|ui| {
             ui.add_space(2.0);
             let w = ui.available_width() - 2.0;
@@ -625,13 +656,16 @@ pub fn menu_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out
                 }
                 demo_target(ui.ctx(), "row", &rects);
             });
-        // the drop is only meaningful on the whole list
-        if filter.trim().is_empty()
-            && let Some(a) = drop_on(ui, p, view, shown.inner_rect, &rects, Flow::Down)
-        {
+        // a place is only meaningful in the whole list
+        let dropped = if filter.trim().is_empty() {
+            drop_on(ui, p, view, shown.inner_rect, &rects, Flow::Down)
+        } else {
+            drop_last(ui, view, shown.inner_rect)
+        };
+        if let Some(a) = dropped {
             *out = Some(a);
         }
-        ui.ctx().data_mut(|d| d.insert_temp(filter_id, filter));
+        ui.ctx().data_mut(|d| d.insert_temp(filter_id(), filter));
     }
     menu::separator(ui, p);
     if !view.list.is_empty() || view.loading {
@@ -663,8 +697,7 @@ pub fn place_button(ui: &mut egui::Ui, p: &Palette, icons: &Icons, rect: Rect, v
     let caret = Rect::from_center_size(Pos2::new(icon.right() + 6.0 + CARET / 2.0, rect.center().y), Vec2::splat(CARET));
     paint_icon(ui, icons, "chevron-down", caret, CARET, ink);
     super::islands::demo_open(ui.ctx(), &resp, super::demo::Open::Favorites);
-    let mut out = drop_last(ui, view, rect);
-    open_held(ui, view, &resp);
+    let mut out = button_drop(ui, view, &resp, false);
     menu::dropdown_placed(
         &resp,
         p,
@@ -1089,12 +1122,23 @@ fn demo_drop(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     };
     let third = crate::demo::place::bar_favorite_item(2);
     let target = on_screen(Id::unique(("bars_favorites_pill", third)))
+        .or_else(|| on_screen(Id::unique(("bars_favorites_tile", third))))
         .map(|r| Pos2::new(r.left() + 4.0, r.center().y))
         .or_else(|| {
             ctx.data(|d| d.get_temp::<Rect>(Id::unique(("bars_favorites_demo_target", "row"))))
                 .map(|r| Pos2::new(r.center().x, r.top() + 4.0))
         })
-        .or_else(|| on_screen(Id::unique("bars_place_favorites")).map(|r| r.center()));
+        .or_else(|| {
+            // no favourite on screen: the button of the menu or of the
+            // grid, the folded row's tab, or the empty row
+            let ids = [
+                Id::unique("bars_place_favorites"),
+                super::tool_button_id("favorites"),
+                Id::unique("bars_favorites_unfold"),
+                Id::unique("bars_favorites_row_back"),
+            ];
+            ids.into_iter().find_map(on_screen).map(|r| r.center())
+        });
     let pos = match target {
         Some(target) if frame >= 720 => target,
         _ => ctx.content_rect().center(),
@@ -1245,6 +1289,8 @@ mod tests {
                                     Shape::Grid => grid_body(ui, p, icons, view, &mut out),
                                     _ => {
                                         let rect = Rect::from_min_size(Pos2::new(20.0, 60.0), Vec2::new(40.0, 26.0));
+                                        // the island's own space, which it takes before its slots
+                                        ui.allocate_rect(rect, Sense::hover());
                                         out = bar(place_button(ui, p, icons, rect, view));
                                     }
                                 });
@@ -1356,13 +1402,43 @@ mod tests {
     #[test]
     fn what_the_favourites_refuse_is_let_go_there_without_effect() {
         let y = row_bounds(UNDER, false).center().y;
-        for (shape, at) in [(Shape::Menu, Pos2::new(200.0, 180.0)), (Shape::Row, Pos2::new(300.0, y))] {
+        let cursor = |bench: &Bench| crate::ui::inventory::drag::fed_back(&bench.ctx);
+        for (shape, at) in [
+            (Shape::Menu, Pos2::new(200.0, 180.0)),
+            (Shape::Row, Pos2::new(300.0, y)),
+            (Shape::Tab, row_bounds(UNDER, true).center()),
+            (Shape::Button, Pos2::new(40.0, 73.0)),
+        ] {
             let mut bench = Bench::new(shape, 3, Incoming::Refused);
             assert_eq!(bench.drop_at(at), None, "{shape:?}");
+            assert_eq!(cursor(&bench), Some(egui::CursorIcon::NotAllowed), "{shape:?}");
         }
-        // a drag the favourites have nothing to do with stays whole
+        // nothing is said about a drag that is not from the inventory
         let mut bench = Bench::new(Shape::Row, 3, Incoming::Nothing);
         assert_eq!(bench.drop_at(Pos2::new(300.0, y)), None);
+        assert_eq!(cursor(&bench), None);
+    }
+
+    #[test]
+    fn a_landmark_dropped_on_a_filtered_list_goes_last() {
+        let mut bench = Bench::new(Shape::Menu, 3, a_landmark());
+        bench.ctx.data_mut(|d| d.insert_temp(filter_id(), "Favourite 1".to_owned()));
+        bench.frame(vec![]);
+        // the only row left
+        let mut ranks: Vec<usize> = (60..260)
+            .step_by(8)
+            .filter_map(|y| bench.rank_at(Pos2::new(200.0, y as f32)))
+            .collect();
+        ranks.dedup();
+        assert_eq!(ranks, [3]);
+        // held over the button, it opens the whole list
+        let mut button = Bench::new(Shape::Button, 3, a_landmark());
+        button.ctx.data_mut(|d| d.insert_temp(filter_id(), "Favourite 1".to_owned()));
+        for _ in 0..12 {
+            button.hold(Pos2::new(40.0, 73.0));
+        }
+        let filter = button.ctx.data(|d| d.get_temp::<String>(filter_id()));
+        assert_eq!(filter.unwrap_or_default(), "");
     }
 
     #[test]

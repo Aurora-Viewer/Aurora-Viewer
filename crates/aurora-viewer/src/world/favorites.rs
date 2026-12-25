@@ -72,9 +72,10 @@ pub struct Favorites {
     /// Waiting for the next new favourite (an add was asked).
     expecting: bool,
     known: std::collections::HashSet<Uuid>,
-    /// Copies of dropped landmarks on their way, by request, and the
-    /// favourite each goes before (None: the end); see `incoming`.
-    landing: HashMap<Uuid, Option<Uuid>>,
+    /// Copies of dropped landmarks on their way, by request.
+    landing: HashMap<Uuid, incoming::Landing>,
+    /// What the drag of now would do.
+    weighed: Option<incoming::Weighed>,
 }
 
 impl Favorites {
