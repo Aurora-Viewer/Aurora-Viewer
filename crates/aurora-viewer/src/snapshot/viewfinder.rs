@@ -776,17 +776,6 @@ pub fn stop_place(f: f32) -> f32 {
     i as f32 + (f / a).ln() / (b / a).ln()
 }
 
-/// The mark after (`dir` > 0) or before the place `u` of a dial whose marks
-/// are the whole numbers. The tolerance only takes in the rounding of a place
-/// on a mark: a tenth of an f-number at f/114 is 0.008 of a stop.
-pub fn next_place(u: f32, dir: i32) -> f32 {
-    if dir > 0 {
-        (u + 0.001).floor() + 1.0
-    } else {
-        (u - 0.001).ceil() - 1.0
-    }
-}
-
 /// The aperture dial turned a stop (`dir` > 0 closes it) from `f`, the depth
 /// of field on or off: past the last stop all is sharp (off), and back.
 pub fn turn_aperture(on: bool, f: f32, dir: i32) -> (bool, f32) {
@@ -813,7 +802,11 @@ pub fn aperture_decimals(f: f32) -> usize {
 
 /// The stop after (`dir` > 0) or before `f` on the dial.
 pub fn step_aperture(f: f32, dir: i32) -> f32 {
-    STOPS[next_place(stop_place(f), dir).clamp(0.0, (STOPS.len() - 1) as f32) as usize]
+    if dir > 0 {
+        STOPS.into_iter().find(|s| *s > f).unwrap_or(STOPS[STOPS.len() - 1])
+    } else {
+        STOPS.into_iter().rev().find(|s| *s < f).unwrap_or(STOPS[0])
+    }
 }
 
 /// The focal length after a click of the dial: 6 % a click, at least one
@@ -1275,14 +1268,6 @@ mod tests {
     }
 
     #[test]
-    fn a_dial_goes_to_the_next_mark_from_between_two() {
-        assert_eq!((next_place(5.0, 1), next_place(5.0, -1)), (6.0, 4.0));
-        assert_eq!((next_place(5.4, 1), next_place(5.4, -1)), (6.0, 5.0));
-        // a hair off a mark is that mark
-        assert_eq!((next_place(4.9999, 1), next_place(5.0001, -1)), (6.0, 4.0));
-    }
-
-    #[test]
     fn all_is_sharp_past_the_last_stop_and_the_dial_comes_back_from_it() {
         assert_eq!(turn_aperture(true, 2.8, 1), (true, 3.2));
         assert_eq!(turn_aperture(true, 2.8, -1), (true, 2.5));
@@ -1313,9 +1298,21 @@ mod tests {
         // from between two stops (the slider's), the next one either way
         assert_eq!(step_aperture(3.8, 1), 4.0);
         assert_eq!(step_aperture(3.8, -1), 3.5);
-        // however close to a stop: it is not skipped
-        assert_eq!(step_aperture(114.1, -1), 114.0);
-        assert_eq!(step_aperture(113.9, 1), 114.0);
+        // however close to one: a tenth away is the slider's step, less is
+        // typed in the full-frame strip or read from a saved lens
+        for (above, below) in [(114.1, 113.9), (114.01, 113.99), (114.0001, 113.9999)] {
+            assert_eq!(step_aperture(above, -1), 114.0, "down from f/{above}");
+            assert_eq!(step_aperture(below, 1), 114.0, "up from f/{below}");
+        }
+        for pair in STOPS.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            assert_eq!((step_aperture(a, 1), step_aperture(b, -1)), (b, a), "from the stops themselves");
+            assert_eq!(
+                (step_aperture(a * 1.0005, -1), step_aperture(b * 0.9995, 1)),
+                (a, b),
+                "just inside them"
+            );
+        }
         assert_eq!(step_focal(50.0, 1, 10.0..=135.0), 53.0);
         assert_eq!(step_focal(10.0, -1, 10.0..=135.0), 10.0);
         assert_eq!(step_focal(12.0, 1, 10.0..=135.0), 13.0);
