@@ -1804,10 +1804,11 @@ impl Scene {
             }
             let Some(f) = f else { continue };
             let two_sided = mode == FacePick::Geometry || self.face_double_sided(world, o, face);
+            let blend = self.blend_face_mode(world, o, g, face, true);
             let mask = if matches!(mode, FacePick::Left | FacePick::LeftBlend | FacePick::Edit)
                 && !g.hud
                 && g.owner_avatar.is_none()
-                && self.blend_face_mode(world, o, g, face, true)
+                && blend
                 && !*scripted.get_or_init(|| self.touch_wins_alpha(world, idx))
             {
                 self.left_face_mask(world, o, g, face)
@@ -1817,7 +1818,10 @@ impl Scene {
             let accepts = |tri: [u16; 3], hit: &pick::TriangleHit| {
                 let uv = |i: u16| f.uvs.get(i as usize).map_or(Vec2::ZERO, |uv| Vec2::from_array(*uv));
                 let uv_hit = uv(tri[0]) * (1.0 - hit.u - hit.v) + uv(tri[1]) * hit.u + uv(tri[2]) * hit.v;
-                if !Self::media_accepts_uv(o, idx, face, uv_hit, media_accepts) {
+                // Opaque faces ignore the media alpha in rendering and in
+                // direct picking (`face_hit_in`), so only blended faces
+                // filter the page's transparent pixels.
+                if blend && !Self::media_accepts_uv(o, idx, face, uv_hit, media_accepts) {
                     return false;
                 }
                 mask.is_none_or(|mask| {

@@ -7094,13 +7094,14 @@ impl App {
         // a rigged mesh, a worn mesh or a worn prim with an action shown
         // there: what the GPU drew at the click (scene/drawn.rs), without a
         // face whose displayed media pixel is fully transparent
+        let mut filtered = picked.clone();
+        if !alt {
+            filtered.drawn.blend = filtered.drawn.blend.filter(|f| self.drawn_media_accepts(f));
+            filtered.drawn.opaque = filtered.drawn.opaque.filter(|f| self.drawn_media_accepts(f));
+        }
+        let drawn = if alt { &picked.drawn } else { &filtered.drawn };
         let shown = (!alt)
-            .then(|| {
-                let mut filtered = picked.clone();
-                filtered.drawn.blend = filtered.drawn.blend.filter(|f| self.drawn_media_accepts(f));
-                filtered.drawn.opaque = filtered.drawn.opaque.filter(|f| self.drawn_media_accepts(f));
-                self.designate(crate::scene::drawn::Gesture::Touch, &filtered, hit, None)
-            })
+            .then(|| self.designate(crate::scene::drawn::Gesture::Touch, &filtered, hit, None))
             .flatten();
         let hit = shown.map_or(hit, |d| Some(d.hit.point));
         // Only our displayed body takes the press, not empty space inside
@@ -7111,7 +7112,7 @@ impl App {
                 // The depth is older than the posed surface. Only a surface
                 // actually found by the CPU can occlude that newer answer.
                 let found = hit.filter(|p| Some(*p) != picked.depth);
-                return self.scene.own_avatar_surface(&self.world, &picked.drawn, (o, d), found);
+                return self.scene.own_avatar_surface(&self.world, drawn, (o, d), found);
             }
             let (t0, t1, axis) = self.own_avatar_ray(o, d)?;
             match hit.map(|p| (p - o).dot(d)) {

@@ -952,6 +952,14 @@ impl MediaManager {
     /// (a power-of-two texture; the media fills its bottom-left part in GL
     /// terms, i.e. the bottom rows of our top-down textures).
     fn upload_textures(&mut self, renderer: &mut Renderer, textures: &mut TextureStreamer) {
+        // A write the renderer confirmed since the last frame no longer
+        // holds the slot: commit its pick mask before the in-flight guard,
+        // so a continuously changing media uploads every frame rather than
+        // every other one.
+        let written = renderer.take_written_textures();
+        if !written.is_empty() {
+            self.texture_writes_confirmed(&written);
+        }
         let mut budget = UPLOAD_BUDGET;
         let mut next_mask_write = self.next_mask_write;
         for m in &mut self.impls {
