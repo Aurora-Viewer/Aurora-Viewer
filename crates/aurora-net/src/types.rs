@@ -509,6 +509,34 @@ pub struct OpenSimExtras {
     pub stun_servers: Vec<String>,
 }
 
+/// A STUN address (RFC 7064): `stun:`, a name or an address, and a port or
+/// none. Nothing else: no `//`, no query, no second address behind it.
+fn stun_address(url: &str) -> Option<String> {
+    let (scheme, server) = url.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("stun") {
+        return None;
+    }
+    let (host, port) = match server.strip_prefix('[') {
+        Some(rest) => {
+            let (address, port) = rest.split_once(']')?;
+            address.parse::<std::net::Ipv6Addr>().ok()?;
+            (address, port)
+        }
+        None => server.split_at(server.find(':').unwrap_or(server.len())),
+    };
+    let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+    if host.is_empty() || !server.starts_with('[') && !host.chars().all(named) {
+        return None;
+    }
+    if !port.is_empty() {
+        let port = port.strip_prefix(':')?;
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().ok()? == 0 {
+            return None;
+        }
+    }
+    Some(format!("stun:{server}"))
+}
+
 /// The most STUN servers taken from a region: each one is asked at every
 /// voice connection.
 const MAX_STUN_SERVERS: usize = 8;
@@ -521,9 +549,8 @@ pub fn stun_servers(list: &aurora_llsd::Llsd) -> Vec<String> {
     list.to_string_value()
         .split(',')
         .map(str::trim)
-        .filter(|url| url.strip_prefix("stun:").is_some_and(|host| !host.is_empty()))
+        .filter_map(stun_address)
         .take(MAX_STUN_SERVERS)
-        .map(str::to_owned)
         .collect()
 }
 
@@ -3021,6 +3048,36 @@ mod opensim_extras_tests {
             list("stun:one.example:3478, stun:two.example,,stun:,http://no.example"),
             ["stun:one.example:3478", "stun:two.example"]
         );
+        assert_eq!(
+            list("STUN:one.example,stun:192.0.2.1:3478,stun:[2001:db8::1]:3478,stun:[2001:db8::1]"),
+            [
+                "stun:one.example",
+                "stun:192.0.2.1:3478",
+                "stun:[2001:db8::1]:3478",
+                "stun:[2001:db8::1]"
+            ]
+        );
+        // one of these would fail the whole connection
+        for bad in [
+            "stun://one.example:3478",
+            "stun:one.example:3478?transport=udp",
+            "stun:one.example:3478 stun:two.example:3478",
+            "stun:one.example;stun:two.example",
+            "stun::3478",
+            "stun:one.example:",
+            "stun:one.example:abc",
+            "stun:one.example:+80",
+            "stun:one.example:99999",
+            "stun:one.example:3478/",
+            "stun:one.example#two",
+            "stun:[2001:db8::1",
+            "stun:[one.example]",
+            "stun:[2001:db8::1]3478",
+            "turn:one.example",
+            "stun",
+        ] {
+            assert!(list(bad).is_empty(), "{bad}");
+        }
         assert!(list("").is_empty() && stun_servers(&Llsd::Undef).is_empty());
         assert_eq!(list(&"stun:a.example,".repeat(50)).len(), MAX_STUN_SERVERS);
         // Second Life: no OpenSimExtras at all

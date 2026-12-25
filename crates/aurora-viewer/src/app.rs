@@ -124,7 +124,8 @@
 //     (FS:KC, static eyes), Liny Odell and Chaser Zaks (look-at distance
 //     limit), PanteraPolnocy (FS:PP, group notices in IM logs, camera reset
 //     on movement, no object return notices, open IMs restored, only the
-//     agent's region), Selo Jacobus (FIRE-2434, unnamed objects marked) and
+//     agent's region), Hecklezz (FS:TJ, STUN servers of an OpenSim region),
+//     Selo Jacobus (FIRE-2434, unnamed objects marked) and
 //     Zi Ree (FS:Zi, default Bento idle animation; FIRE-360, camera kept on
 //     a click on oneself; FIRE-24133, redirect chat channel messages)
 //   newview/llpresetsmanager.h
