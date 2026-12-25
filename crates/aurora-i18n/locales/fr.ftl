@@ -4226,16 +4226,64 @@ ui-options-toast-friends-seconds-hint = Le temps pendant lequel les toasts du Le
 ui-options-toast-friends-seconds-aurora = Pour les toasts du Legacy Viewer (Préférences › Aurora › Notifications) : le centre de notifications d'Aurora garde sa propre durée
 ui-options-toast-gap = Écart entre les toasts
 ui-options-toast-gap-hint = L'espace entre deux toasts ou cartes de notification empilés
-ui-options-friend-request-prompt = Offres d'amitié au milieu de l'écran
-ui-options-friend-request-prompt-hint = Une grande carte avec la photo du résident au lieu d'un toast ; Plus tard laisse l'offre sous la cloche
-ui-friend-prompt-wants = vous propose son amitié
-ui-friend-prompt-note = Vous pourrez voir quand l'autre est en ligne.
 ui-friend-prompt-later = Plus tard
-ui-friend-prompt-later-hint = Garder l'offre sous la cloche pour y répondre plus tard
-ui-friend-prompt-more = { $count ->
-    [one] Une autre offre d'amitié attend
-   *[other] { $count } autres offres d'amitié attendent
+ui-moment-later-hint = Répondre plus tard, sous la cloche ou dans votre conversation avec la personne
+ui-gift-moment-from = Un cadeau de { $name }
+ui-gift-moment-from-several = { $count ->
+    [one] { $count } cadeau de { $name }
+   *[other] { $count } cadeaux de { $name }
     }
+ui-gift-moment-accept-all = Tout accepter ({ $count })
+ui-gift-moment-made-by = Créé par
+ui-gift-moment-you-can = Vous pouvez
+ui-gift-moment-kept = Dans votre inventaire
+ui-gift-moment-kept-more = { $count ->
+    [one] { $name } et { $count } autre
+   *[other] { $name } et { $count } autres
+    }
+ui-gift-moment-open-inventory = Ouvrir l'inventaire
+ui-gift-moment-decline = Refuser ce cadeau ?
+ui-teleport-moment-decline = Refuser cette offre de téléportation ?
+ui-options-prompts = Notifications immersives
+ui-options-prompts-gifts = Cadeaux
+ui-options-prompts-gifts-hint = Les cadeaux des autres résidents s'affichent au centre de l'écran au lieu d'un toast
+ui-options-prompts-colors = Utiliser les couleurs de l'objet
+ui-options-prompts-colors-hint = L'effet reprend les couleurs de l'image de l'objet
+ui-options-prompts-teleports = Offres de téléportation
+ui-options-prompts-teleports-hint = Les offres de téléportation s'affichent au centre de l'écran, avec une image du lieu, au lieu d'un toast
+ui-options-prompts-requests = Demandes de téléportation
+ui-options-prompts-requests-hint = Les demandes pour vous rejoindre s'affichent au centre de l'écran au lieu d'un toast
+ui-options-prompts-friends = Demandes d'amitié
+ui-options-prompts-friends-hint = Les demandes d'amitié de tous les résidents s'affichent au centre de l'écran au lieu d'un toast
+ui-options-prompts-from = Afficher celles de
+ui-options-prompts-from-hint = Les cadeaux, les offres et les demandes de téléportation des autres s'affichent dans un toast
+ui-options-prompts-sent = Afficher un effet à l'envoi
+ui-options-prompts-sent-hint = Quand vous envoyez un cadeau, une offre de téléportation ou une demande d'amitié, une lumière va de votre avatar au destinataire, et revient quand il accepte. Vous seul la voyez
+ui-options-prompts-light = Éclairer les objets proches
+ui-options-prompts-light-hint = L'effet éclaire aussi les avatars et les objets autour. Vous seul le voyez. Nécessite les lumières locales
+ui-teleport-moment-invites = { $name } vous invite à
+ui-teleport-moment-wants = Souhaite vous rejoindre
+ui-teleport-moment-invite = Inviter
+ui-teleport-moment-coming = Destination
+ui-teleport-moment-here = Ici en ce moment
+ui-teleport-moment-place = Sa position
+ui-teleport-moment-region = Région
+ui-teleport-moment-there = Sur place
+ui-teleport-moment-people = { $count ->
+    [one] { $count } personne
+   *[other] { $count } personnes
+}
+ui-teleport-moment-welcome = Bienvenue à
+ui-teleport-moment-near = { $name } est à { $distance } m
+ui-friend-moment-wants = Souhaite devenir votre ami
+ui-friend-moment-friends = Vous êtes maintenant ami avec
+ui-friend-moment-note = Chacun verra quand l'autre est en ligne
+ui-friend-moment-decline = Refuser cette demande d'amitié ?
+ui-friend-moment-joined = Inscription
+ui-friend-moment-joined-date = { $month } { $year }
+ui-friend-moment-now = En ce moment
+ui-friend-moment-away = À { $distance } m
+ui-friend-moment-elsewhere = Pas à proximité
 ui-options-region-message-prompt = Messages de région au milieu de l'écran
 ui-options-region-message-prompt-hint = Une carte que l'on ferme avec OK au lieu d'un toast ; le message reste écrit dans le chat local
 ui-region-message-prompt-sent = a envoyé un message à la région
@@ -4384,6 +4432,8 @@ dev-toolbox-group-rendering-hint = superposé à la vue
 dev-toolbox-group-objects = Objets et avatars
 dev-toolbox-group-objects-hint = agissent sur la cible
 dev-toolbox-group-network = Réseau et performance
+dev-toolbox-group-prompts = Notifications immersives
+dev-toolbox-group-prompts-hint = aperçus, rien n'est envoyé
 dev-toolbox-j1 = Débogage → journal
 dev-toolbox-j2 = Débogage → presse-papiers
 dev-toolbox-j3 = Copier les avertissements
@@ -4432,6 +4482,13 @@ dev-toolbox-p6 = Profil dans le journal
 dev-toolbox-m1 = Débogage média
 dev-toolbox-t1 = Autotest RLVa
 dev-toolbox-t2 = Recharger les shaders
+dev-toolbox-v1 = Cadeau
+dev-toolbox-v2 = Trois cadeaux
+dev-toolbox-v3 = Offre de téléportation
+dev-toolbox-v4 = Demande de téléportation
+dev-toolbox-v5 = Demande d'amitié
+dev-toolbox-v6 = Lumière d'un cadeau envoyé
+dev-toolbox-preview-nobody = Personne n'est en vue pour recevoir la lumière.
 dev-toolbox-shader-reload-started = Rechargement des shaders depuis les sources…
 dev-toolbox-shader-reload-done = Shaders rechargés en { $ms } ms. Modifiés : { $files }
 dev-toolbox-shader-reload-failed = Échec du rechargement des shaders, les shaders actuels sont conservés : { $error }
@@ -8577,6 +8634,9 @@ demo-toast-are-you-there = Tu es là ? Viens voir la nouvelle fontaine ✨
 demo-toast-group-message = La réunion commence dans dix minutes sur la scène
 demo-toast-emote = fait signe depuis la fontaine 👋
 demo-toast-group-emote = installe la scène
+demo-gift-cardigan = Cardigan Thornknit
+demo-gift-rings = Chevalières
+demo-gift-shorts = Short Briar
 demo-friend-prompt-message = Coucou ! On s'est croisés à la fête du lagon hier soir, on reste en contact ? 🌊
 demo-region-message-restart = La région redémarre dans 10 minutes pour maintenance. Trouvez un endroit sûr ou téléportez-vous au lagon ; nous revenons très vite. Merci de votre patience !
 demo-region-message-event = La soirée dansante commence sur la place dans 5 minutes 🎶
@@ -12186,6 +12246,8 @@ web-browser-stop = Arrêter le chargement
 web-browser-secure = Connexion sécurisée (https)
 web-browser-not-secure = La connexion n'est pas sécurisée
 web-browser-loading = Chargement…
+web-view-copy-link-address = Copier l'adresse du lien
+web-view-open-link-external = Ouvrir le lien dans le navigateur externe
 marketplace-unavailable = La Place du marché s'affiche ici une fois connecté à Second Life.
 ui-bars-avatar-welcome-pack = Pack de bienvenue pour avatars…
 avatar-welcome-unavailable = Cette grille n’a pas de pack de bienvenue pour avatars.

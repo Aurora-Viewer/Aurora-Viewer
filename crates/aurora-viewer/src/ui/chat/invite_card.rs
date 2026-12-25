@@ -13,8 +13,8 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! The card of a teleport offer or request in the conversation with its
-//! sender, Firestorm's notification panel in an IM (LLIMToastNotifyPanel,
+//! The card of a teleport offer or request, or of an offer of friendship, in
+//! the conversation with its sender, Firestorm's notification panel in an IM (LLIMToastNotifyPanel,
 //! fschathistory.cpp): what it is, where it leads, the sender's message and
 //! the buttons, then its answer once given. A button goes through
 //! `World::answer_teleport_invite`, like the entry of the notification
@@ -38,8 +38,14 @@ use egui::{RichText, Vec2};
 /// Width of a card at most.
 const CARD_WIDTH: f32 = 300.0;
 const BUTTON: Vec2 = Vec2::new(88.0, 24.0);
-/// The icon of teleport offers, the same as in the notification centre.
-const ICON: &str = "plane-departure-filled";
+
+/// What the card is about, the same icon as in the notification centre.
+fn icon_of(v: &Invite) -> &'static str {
+    match v.kind {
+        InviteKind::Friendship { .. } => "heart-handshake",
+        InviteKind::Offer { .. } | InviteKind::Request => "plane-departure-filled",
+    }
+}
 
 /// What a card says, from its invitation.
 struct Texts {
@@ -57,7 +63,7 @@ struct Texts {
 fn texts(env: &LineEnv, line: &ChatLine, v: &Invite) -> Texts {
     // a teleport offer or request names its sender whatever `@shownames`
     // says (process_improved_im tests nothing for IM_LURE_USER and
-    // IM_TELEPORT_REQUEST, llimprocessing.cpp)
+    // IM_TELEPORT_REQUEST, llimprocessing.cpp), nor for IM_FRIENDSHIP_OFFERED
     let name = env
         .world
         .person_name_in(NameScope::Roster, &v.from)
@@ -94,6 +100,16 @@ fn texts(env: &LineEnv, line: &ChatLine, v: &Invite) -> Texts {
             message: v.message.clone(),
             question: Some(aurora_i18n::tr!("world-teleport-invites-offer-a-teleport").into()),
             buttons: (aurora_i18n::tr!("common-yes").into(), aurora_i18n::tr!("common-no").into()),
+        },
+        InviteKind::Friendship { .. } => Texts {
+            title: aurora_i18n::tr!("world-mod-offers-you-friendship", from = name),
+            place: None,
+            message: v.message.clone(),
+            question: Some(aurora_i18n::tr!("ui-friend-moment-note").into()),
+            buttons: (
+                aurora_i18n::tr!("ui-notifications-accept").into(),
+                aurora_i18n::tr!("ui-notifications-decline").into(),
+            ),
         },
     }
 }
@@ -175,7 +191,7 @@ pub(super) fn draw_card(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, i
     card_frame(ui, env, line, indent, done.is_some(), |ui, env| {
         let (ink, muted) = if done.is_some() { (p.muted, p.muted_dim) } else { (p.ink, p.muted) };
         ui.horizontal(|ui| {
-            icon(ui, env, ICON, if done.is_some() { p.muted_dim } else { p.teal });
+            icon(ui, env, icon_of(&v), if done.is_some() { p.muted_dim } else { p.teal });
             ui.add(egui::Label::new(RichText::new(&t.title).size(chat_size(ui.ctx(), 13.0)).strong().color(ink)).wrap());
         });
         if let Some(place) = &t.place {
@@ -312,7 +328,7 @@ pub(super) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, i
         text = format!("{text} {q}");
     }
     ui.horizontal_wrapped(|ui| {
-        icon(ui, env, ICON, if done.is_some() { p.muted_dim } else { p.teal });
+        icon(ui, env, icon_of(&v), if done.is_some() { p.muted_dim } else { p.teal });
         if let Rating::Exceeded(r) | Rating::Blocked(r) = v.rating {
             widgets::maturity_badge_of(ui, p, r, 14.0);
         }
