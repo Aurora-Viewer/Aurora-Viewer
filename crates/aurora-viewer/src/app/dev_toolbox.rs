@@ -275,7 +275,7 @@ impl App {
             }
             Outcome::Failed(failure) => {
                 let error = if failure.no_checkout() {
-                    tr!("dev-toolbox-shader-reload-no-checkout")
+                    tr!("dev-toolbox-shader-reload-no-checkout").to_owned()
                 } else {
                     failure.to_string()
                 };
