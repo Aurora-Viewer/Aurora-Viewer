@@ -272,6 +272,7 @@ impl Settings {
         self.photo_held = current.photo_held.clone();
         // (without it, the photo's lens would become the user's)
         self.photo_fov_before = current.photo_fov_before;
+        self.director_fov_before = current.director_fov_before;
         self.draw_stepping = current.draw_stepping;
         // (Autotune's hold: without it, the tuned values would become the
         // user's and be saved)
@@ -549,6 +550,19 @@ mod tests {
         s.camera.fov = 0.6;
         set(&mut s, "show_huds", json!(false)).expect("set");
         assert_eq!(s.photo_fov_before, Some(1.0));
+        assert_eq!(s.camera.fov, 0.6, "still the photo's");
+        assert_eq!(s.to_saved().camera.fov, 1.0, "the file keeps the user's");
+    }
+
+    #[test]
+    fn the_view_angle_the_director_holds_survives_a_change() {
+        let mut s = Settings {
+            director_fov_before: Some(1.0),
+            ..Settings::default()
+        };
+        s.camera.fov = 0.6;
+        set(&mut s, "show_huds", json!(false)).expect("set");
+        assert_eq!(s.director_fov_before, Some(1.0));
         assert_eq!(s.camera.fov, 0.6, "still the photo's");
         assert_eq!(s.to_saved().camera.fov, 1.0, "the file keeps the user's");
     }

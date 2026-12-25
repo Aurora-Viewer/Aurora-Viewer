@@ -1847,6 +1847,24 @@ mod tests {
         assert_eq!(settings.to_saved_holding(None).camera.fov, settings.camera.fov);
     }
 
+    /// Quitting with the Director open keeps the user's own view angle,
+    /// whichever of it and the photo mode was opened first.
+    #[test]
+    fn the_directors_lens_is_never_saved() {
+        let (own, lens, photo) = (1.0, 0.3, 0.5);
+        for photo_before in [None, Some(own), Some(lens)] {
+            let mut settings = crate::settings::Settings {
+                photo_fov_before: photo_before,
+                director_fov_before: Some(own),
+                ..Default::default()
+            };
+            settings.camera.fov = if photo_before.is_some() { photo } else { lens };
+            let saved = settings.to_saved_holding(None);
+            assert_eq!(saved.camera.fov, own);
+            assert!(saved.director_fov_before.is_none());
+        }
+    }
+
     /// AV-5096: the photo mode closed while the camera still travels to the
     /// kept shot: the shot stays the one composed, not the view on the way.
     #[test]

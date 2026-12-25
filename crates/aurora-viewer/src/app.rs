@@ -8757,6 +8757,8 @@ impl App {
         if !self.net.wait_viewer_stats(Duration::from_secs(2)) {
             log::debug!("the last viewer statistics report was still being posted at exit");
         }
+        // (after the logout: an encoder may need a while)
+        self.director_finish_before_exit(Duration::from_secs(20));
         if self.capture.is_none() {
             ui::layout::save(&self.egui_ctx);
         }

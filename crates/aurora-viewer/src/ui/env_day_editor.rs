@@ -3,6 +3,9 @@
 //   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h
 //     Copyright (C) 2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llpanelenvironment.cpp
+//     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -127,8 +130,8 @@ pub struct DayEditorUi {
     pub day_length: Option<f64>,
     /// Where the day comes from and goes back to.
     pub context: DayContext,
-    /// The region of the parcel of a parcel context, kept with it: the
-    /// commit goes to the agent's region with only the local id.
+    /// The region of a parcel or region context, kept with it: the commit
+    /// goes to the agent's region, with only the parcel's local id.
     pub parcel_region: Option<aurora_net::RegionHandle>,
     /// The day as opened in a parcel or region context: committed only when
     /// changed (onEditCommitted compares the hashes).
@@ -262,11 +265,14 @@ impl DayEditorUi {
         *self = DayEditorUi::default();
     }
 
-    /// A parcel context whose parcel is not in the agent's region (left by
-    /// a crossing, About Land closed or not): its commit would change the
-    /// parcel of that local id in the region entered.
-    pub fn parcel_elsewhere(&self, agent_region: Option<aurora_net::RegionHandle>) -> bool {
-        matches!(self.context, DayContext::Parcel(_)) && self.parcel_region != agent_region
+    /// A parcel or region context whose region is not the agent's (left by a
+    /// crossing or a teleport, About Land closed or not): its commit would
+    /// change the parcel of that local id, or the whole environment, of the
+    /// region entered. (LLPanelEnvironmentInfo::updateEditFloater loads the
+    /// new region's day instead, or disconnects the commit; here the edit
+    /// stays, to be saved or applied once back.)
+    pub fn land_elsewhere(&self, agent_region: Option<aurora_net::RegionHandle>) -> bool {
+        self.context != DayContext::Inventory && self.parcel_region != agent_region
     }
 
     /// The day as rendered (cached).
@@ -1172,18 +1178,21 @@ mod window_tests {
 mod parcel_region_tests {
     use super::*;
 
-    /// The day editor keeps its parcel's region: after About Land closes
-    /// (no selection) and a crossing, the commit is refused.
+    /// The day editor keeps the region of its parcel or region day: after
+    /// About Land closes (no selection) and a crossing, the commit is refused.
     #[test]
-    fn a_parcel_day_is_committed_only_in_its_region() {
+    fn a_land_day_is_committed_only_in_its_region() {
         let mut editor = DayEditorUi {
             context: DayContext::Parcel(4),
             parcel_region: Some(7),
             ..Default::default()
         };
-        assert!(!editor.parcel_elsewhere(Some(7)));
-        assert!(editor.parcel_elsewhere(Some(8)), "crossed into another region");
-        editor.context = DayContext::Region;
-        assert!(!editor.parcel_elsewhere(Some(8)));
+        for context in [DayContext::Parcel(4), DayContext::Region] {
+            editor.context = context;
+            assert!(!editor.land_elsewhere(Some(7)));
+            assert!(editor.land_elsewhere(Some(8)), "crossed into another region");
+        }
+        editor.context = DayContext::Inventory;
+        assert!(!editor.land_elsewhere(Some(8)));
     }
 }

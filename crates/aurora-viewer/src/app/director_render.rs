@@ -450,6 +450,13 @@ impl App {
                 self.director_render_stop(None);
             }
         }
+        self.director_files_poll();
+        self.director_cards(renderer);
+    }
+
+    /// The files being finished on threads: a render's, and the live film
+    /// given its sound.
+    pub(super) fn director_files_poll(&mut self) {
         if let Some(done) = self.director.films.finishing.as_mut().and_then(Finishing::done) {
             self.director.films.finishing = None;
             match &done {
@@ -475,7 +482,6 @@ impl App {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        self.director_cards(renderer);
     }
 
     /// The height a title card is drawn for: the render's picture, or the

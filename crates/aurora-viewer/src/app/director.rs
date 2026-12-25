@@ -419,6 +419,12 @@ impl App {
                 Err(TryRecvError::Empty) => {}
             }
         }
+        self.director_picture_poll();
+    }
+
+    /// The live film's picture finished: its sound is added, or it is the
+    /// film.
+    fn director_picture_poll(&mut self) {
         if let Some(done) = self.director.finishing.as_mut().and_then(Finishing::done) {
             self.director.finishing = None;
             match &done {
@@ -512,6 +518,25 @@ impl App {
         }
     }
 
+    /// The viewer closes: the film or the render under way ends as with its
+    /// Stop button, and what is finished on threads (the encoder, the sound
+    /// put with the picture) gets up to `limit`. Without it the process ended
+    /// under them, and a film with sound stayed in two files.
+    pub(super) fn director_finish_before_exit(&mut self, limit: std::time::Duration) {
+        self.director_record_stop();
+        self.director_render_cancel();
+        let start = Instant::now();
+        while self.director.finishing.is_some() || self.director_films_finishing() {
+            self.director_picture_poll();
+            self.director_files_poll();
+            if start.elapsed() >= limit {
+                log::warn!("director: a film was still being finished at exit");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     /// Before the frame is drawn: Record pressed starts or stops the film;
     /// a film of the track ends with its playback (before the hold on the
     /// last view), any film with the window; and when a frame of the film is
@@ -598,9 +623,17 @@ impl App {
         }
         let open = self.panels.director && self.in_world();
         match (open, self.director.before) {
-            (true, None) => self.director.before = Some((self.settings.camera.fov, self.camera.roll)),
+            (true, None) => {
+                self.director.before = Some((self.settings.camera.fov, self.camera.roll));
+                // a save made while it is open, the exit's too, writes the
+                // user's own view angle: not the Director's lens, nor the
+                // photo mode's when that one is open
+                let own = self.settings.photo_fov_before.unwrap_or(self.settings.camera.fov);
+                self.settings.director_fov_before = Some(own);
+            }
             (false, Some((fov, roll))) => {
                 self.director.before = None;
+                self.settings.director_fov_before = None;
                 self.camera.roll = roll;
                 if (self.settings.camera.fov - fov).abs() > 1e-6 {
                     self.settings.camera.fov = fov;
