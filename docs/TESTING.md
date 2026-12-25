@@ -1021,6 +1021,13 @@ Mode: the superseded lens must not return. Repeat with the force arriving
 immediately before closure, clearing it through a manual viewing-angle
 change after closing Photo Mode.
 
+The shot comes back as it was composed: keep a level shot, tilt the
+ordinary camera with the Controls window's roll and reopen the viewfinder,
+and it is level again. Close the viewfinder, press Escape (the camera goes
+back behind the avatar), then open the viewfinder and close it at once,
+while the camera still glides to the shot; repeat a few times. The next
+opening goes to the composed shot, not to the view on the way.
+
 On a seat with a camera of its own (#6937), add
 `AURORA_DEMO_CAMERA=sit-stay` (a sit camera) or `scripted-sit-stay` (a
 scripted follow camera): the avatar sits down at frame 300 and stays there.
@@ -1180,7 +1187,10 @@ settings keep the user's own values (`draw_distance` unchanged in
 `settings.json` after the run); a photo taken then logs
 `photo quality: details loaded in … ms` and is drawn at twice its size
 (`photo: reduced to …`); `save-quality:<W>x<H>…` takes such a photo like
-`save`.
+`save`. A photo is as blurred as its view, whatever its size: with
+`AURORA_DEMO_DOF=8:10.6`, `AURORA_WINDOW_SIZE=1280,681` and `AURORA_AA=3`,
+the own avatar, a little in front of the sharp range, is sharp in the
+capture and in a `save-quality:2880x1533` photo of the same moment.
 `quality-tight[:<MB>[:<MB later>]]` opens it the same on a card short of
 video memory: the photo quality reads the driver's budget as what the
 viewer held when it came on plus `<MB>` (900 by default), then plus
@@ -3692,6 +3702,11 @@ No real L$ and no connection to a grid.
   while `ignore-alt-build` focuses the screen (981). After changing the click action on the existing panel,
   `ignore-alt-switch-off` focuses 981 and `ignore-alt-switch-on` focuses 971. `ignore-build` selects this screen in
   build mode.
+- `buy`, `pay` and `open` outline the whole object, like a right click does,
+  until its window closes or the payment is made (with "Show highlight" on):
+  the terminal can still show a payment accepted, without the outline. What
+  the build tools or a right-click menu have selected is outlined instead, and
+  nothing in mouselook.
 - `open` shows three simulated content items.
 - `open-multi` (#1410): the Open window receives Ctrl+A at frame 420;
   every contents row is selected together. Ctrl/Shift clicks, a selected-row
@@ -4371,7 +4386,7 @@ object receives commands, and list/radial menus share visibility and ordering.
 Show Textures on an avatar or attachment opens the same grid;
 changing avatars replaces the inspected bakes without exposing full asset UUIDs.
 
-**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|take-locked|take-locked-yes|take-other|take-separate|take-separate-yes|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
+**`AURORA_DEMO_OBJECT_MENU=list|particle|scripts|scripts-run|return|return-yes|take-locked|take-locked-yes|take-other|take-separate|take-separate-yes|delete-key|wear|particle-block|link|drop|customize|customize-land|customize-self|customize-avatar|customize-other-attachment|avatar-menu|attachment-menu|customize-hud|pbr|textures|profile|profile-no-mod|profile-other|profile-sale|profile-hud|reset-lod|menu-export|menu-load|region-objects|characters`**
 `take-locked` locks the bell and opens Take's mandatory OK/Cancel warning at
 frame 740. `take-other` makes the bell another resident's modifiable and
 transferable object and warns about next-owner permissions. `take-separate`
@@ -4399,6 +4414,12 @@ open. The original selection policy still applies when the confirmation is answe
 property replies while Area Search is active and through cache trimming.
 For a reachable clicked surface, verify that the delayed Take respects the
 original menu selection policy and revalidates it at confirmation.
+`delete-key` opens the build tools on the bell, locks it and asks at frame 740
+what the Delete key asks: the question warns that at least one object is
+locked, and the bell stays, selected, until it is answered yes. Capture at
+frame 780. Then answer Cancel and try the key itself, in this order: Delete
+asks again about the bell (Cancel), a selection of the bell and the crate asks
+once (Cancel), and the unlocked crate selected alone goes at once.
 
 `profile` opens the bell's actual demo ObjectProperties in the directly editable
 General form: name/description, group and share/deed, everyone/next-owner rights,
@@ -8800,8 +8821,8 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GAMING_MODE=<frame>[,<end>]` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front or the `<end>` frame |
 | `AURORA_DEMO_IM_ANNOUNCE=1\|prefs` | Residents start typing IMs to us, then send them: the conversation announced before the message, and the unread count in the window title |
 | `AURORA_DEMO_MENTION=list\|names` | The chat bar's `@` list of residents to mention, or the prediction of a nearby resident's name |
-| `AURORA_DEMO_KEYWORDS=1\|sets\|prefs` | Keyword alerts on for the run: nearby chat, IM, group chat and object lines holding a keyword, coloured and with their sound, or the preferences' settings, the lines sent again and again |
-| `AURORA_DEMO_NOTIFS=1\|dnd\|list\|history\|legacy\|legacy-history\|object\|object-own\|object-group\|object-history\|legacy-object\|group-notice\|legacy-group-notice\|group-notice-saved\|group-notice-chat\|purchase\|purchase-open\|fees\|fees-answered\|fees-short\|pie-toasts\|legacy-pie-toasts` | Notification center: cards, burst, paused bell, history, Legacy toasts, object inventory offers, group notices, a delivered purchase, a group fee and a question to take L$, toasts a wider gap apart under a more transparent pie |
+| `AURORA_DEMO_KEYWORDS=1\|sets\|prefs\|quiet\|quiet-alerts` | Keyword alerts on for the run: nearby chat, IM, group chat and object lines holding a keyword, coloured and with their sound, or the preferences' settings, the lines sent again and again; `quiet` with the objects' lines compact, out of the unread count and silent; `quiet-alerts` sounding their keyword |
+| `AURORA_DEMO_NOTIFS=1\|dnd\|list\|history\|legacy\|legacy-history\|legacy-list\|legacy-cleared\|object\|object-own\|object-group\|object-history\|legacy-object\|group-notice\|legacy-group-notice\|group-notice-saved\|group-notice-chat\|purchase\|purchase-open\|fees\|fees-answered\|fees-short\|pie-toasts\|legacy-pie-toasts` | Notification center: cards, burst, paused bell, history, Legacy toasts, object inventory offers, group notices, a delivered purchase, a group fee and a question to take L$, toasts a wider gap apart under a more transparent pie |
 | `AURORA_DEMO_NOTIF_WIDTH=<px>` | Aurora's notification center widened to that width for the run, nothing saved |
 | `AURORA_DEMO_DELIVERY=1\|several\|open\|history` | A Marketplace delivery arriving in Received items: its card under the bell, several at once, "Show in inventory", its history entry |
 | `AURORA_DEMO_PRESENCE=<place>` | Friends' online / offline toasts at one of their six places, waiting under the bell's cards and list |
@@ -10250,7 +10271,7 @@ Viewer's upload window.
 - **`AURORA_DEMO_NOTIFS=pie-toasts|legacy-pie-toasts`**: ToastGap and PieMenuOpacity (Preferences › Chat › Toasts › "Gap between toasts"; Preferences › Appearance › Opacity › "Override the pie menu’s opacity" and "Pie menu"). At frame 600 the gap goes to 20 px (7 by default), the pie's opacity override on at 50 %, and four toasts arrive: two notices, an inventory offer from Orion and Orion coming online. At frame 630 the pie menu opens in the middle of the window. `pie-toasts` shows them in Aurora's style: the cards under the bell and the friend's toast, each 20 px apart (and 20 px above the nearby chat lines); `legacy-pie-toasts` in the Legacy toasts, top right, 20 px apart. The pie shows the scene through it in both. Capture at frame 700. For the human test, move the gap slider from 0 to 30 and the pie slider with the toasts or the pie out: the stack and the pie follow at once.
 - **`AURORA_DEMO_NOTIFS=purchase|purchase-open`**: a Marketplace purchase delivered at frame 700, in the grid's words, from no sender (#1604), with the demo inventory loaded just before. The nearby chat shows it as a notice (the box of items in compact rows, no "System" sender with its letter); "Received Items" in its text is a link to that folder. `purchase-open` clicks the link at frame 760: the inventory opens on its Received tab. Capture at frame 740 (`purchase`) or 820 (`purchase-open`).
 - **`AURORA_DEMO_NOTIF_WIDTH=<px>`**: the width of Aurora's notification center for this run, as if dragged by its grip (the left edge of its list and cards): wider than the default, it grows to the left, within the window; 0 or a narrower value gives the default width. The setting (`notification_width`) is neither read nor saved in that run, so the grip does not move it. With `AURORA_DEMO_NOTIFS=list`, capture at frame 760 at 360 (the default) and 560: the list, its cards and their buttons fill the wider panel, its right edge still under the bell.
-- **`AURORA_DEMO_NOTIFS=1|dnd|list|history|legacy|legacy-history`**: the notification
+- **`AURORA_DEMO_NOTIFS=1|dnd|list|history|legacy|legacy-history|legacy-list|legacy-cleared`**: the notification
   center's mockup, at 60 frames a second. An IM from Nova at frame 700
   unrolls from the bell at the right end of the top bar (violet bar of the
   time left, 6 s for information, 12 s for what waits for an answer) and
@@ -10270,7 +10291,12 @@ Viewer's upload window.
   inventory", "Put back in To do"). `legacy` plays the same with
   Firestorm's toasts (Preferences › Aurora › Notifications), for this
   session only; `legacy-history` opens its list on the History tab like
-  `history`. A script menu (`AURORA_DEMO_DIALOG=12`) stays rolled out
+  `history`; `legacy-list` opens it on To do at 2700, and
+  `legacy-cleared` clears it at 2650 first, with the call its "Clear all"
+  makes (`clear_all`, #6326), without a click on the button: the
+  information leaves for History, while the teleport and inventory offers
+  (answered from the conversation, as in Firestorm's well) and a script
+  menu (`AURORA_DEMO_DIALOG=12` with it) stay in To do. A script menu (`AURORA_DEMO_DIALOG=12`) stays rolled out
   until answered. Hover the cards to see them pause. The history is kept in
   memory in demo; on the grid it is saved per account.
 - **`AURORA_DEMO_OBJECT_IM=off|region|parcel|strict[,returns]`**: the filter of
@@ -10374,7 +10400,7 @@ Viewer's upload window.
   to have come: a light gathers at them (capture at
   `1000,1125,1150,1180,1290,1335,1380`). `request-decline` closes the line without
   a question.
-- **The prompts in the middle of the view together** (`AURORA_DEMO_GIFT`,
+- **The immersive notifications together** (`AURORA_DEMO_GIFT`,
   `AURORA_DEMO_TELEPORT_OFFER` and `AURORA_DEMO_FRIEND_PROMPT` in one run):
   one at a time, the teleport offer first, then the friendship offer, then
   the gift, 0.6 s apart. One nobody answers goes under the bell after 30 s
@@ -10594,20 +10620,30 @@ Viewer's upload window.
   letters of the nearest resident's user name (the log's `demo mention:`
   line): the rest of their first name and a space follow, selected; capture
   frame 620.
-- **`AURORA_DEMO_KEYWORDS=1|sets|prefs`**: keyword alerts on for the run, never saved
+- **`AURORA_DEMO_KEYWORDS=1|sets|prefs|quiet|quiet-alerts`**: keyword alerts on for the run, never saved
   (the two keywords of `demo-keywords-words`, "party, builders" in English,
   "fête, constructeurs" in French; colour change and sound on), with the
   Conversations window open on the nearby chat. A resident says a line
   holding a keyword at frame 700, another sends one in an IM (760), a third
   writes one in the Aurora Builders group chat (820), an object sends one in
-  an IM (880), and a line without one is said (940); capture with
-  `AURORA_FPS_LIMIT=60` at frame 1010. The four keyword lines are drawn in
+  an IM (880) and says one in nearby chat (910), and a line without one is
+  said (940); capture with
+  `AURORA_FPS_LIMIT=60` at frame 1010. The five keyword lines are drawn in
   orange in every chat style and play the keyword sound (silent in captures unless
   `AURORA_DEMO_SOUND=1`); with the system notifications on, each is told as
   a "Keyword alert". `AURORA_DEMO_OPTIONS=3:keywords` opens Preferences ›
   Chat on the group (it shows the saved settings, not the run's). `prefs`
   keeps the settings of Preferences › Chat › Keyword alerts, to try them by
-  hand, and sends the same five lines again every 1200 frames. `sets` is
+  hand, and sends the same six lines again every 1200 frames. `quiet` is `1`
+  with Preferences › Chat › "Compact messages that do not come from a
+  person" on for the run (#741): the object's two lines are compact rows,
+  still orange, without the keyword sound. `quiet-alerts` adds its
+  "Keyword alerts for compact messages too" (#6291): they play it as well.
+  Both force that second option for the run, whatever Preferences saved.
+  With `RUST_LOG=info,ui_sound=debug` the log has one `UISndFSKeywordSound`
+  per keyword line: three with `quiet`, five with `quiet-alerts`; this needs
+  Preferences › Sound and voice › Interface sounds on (with it off, no
+  interface sound is played nor logged, in either mode). `sets` is
   `1` with Tess and Nova in a Family contact set that colours their chat
   text green (in memory only, from frame 60): their keyword lines must
   still be orange, the keyword colour winning as in LLViewerChat::getChatColor
@@ -11771,9 +11807,10 @@ Viewer's upload window.
   `| Startup step | before the renderer |` and a `### Stack` section that
   opens with "Where the start stood, the window never shown (Startup step
   row)." This holds on Windows and Linux only: the macOS build has no
-  watchdog (`watchdog::start` does nothing there), and the watchdog writes
+  such watchdog, and the watchdog writes
   the sign of life these rows and stacks come from, so a macOS report has
-  none of the three. `oom`
+  none of the three (a real start held there for 90 s writes the main
+  thread's calls in the log instead, `crash/mac_start.rs`). `oom`
   asks for 64 TB at start: the allocator's failure path writes `oom.txt`
   and the process fails fast (`0xC0000409`); the report says
   `| Crash | Out of memory (70368744177664 bytes) |` with the allocation's
@@ -12961,7 +12998,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   group.
 - **`AURORA_DEMO_PEOPLE=recent`** includes an interaction 2,332 hours ago. In English its row shows “3 months ago”. Hover the row to see the original calendar date, clock time and zone. Combine with `AURORA_DEMO_BARS=clockslt,clock24` or `clocklocal,clock12` and hover the old row to compare its timestamp in the selected zone and hour format.
 - **`AURORA_DEMO_PEOPLE=recent-save|recent-restore`**: run with the same task title. `recent-save` seeds four recent residents and a private tab, enabling persistence only for the demo account's `social/demo-recent-people` profile. Wait at least two seconds after the list appears, then quit or terminate that viewer process. `recent-restore` does not seed those entries: they return with their original activity times. Both modes force tab reopening for the scenario only. Compare the ordinary `recent` scenario and `AURORA_DEMO_CHATLOG=restore` (private/group tabs), then `service` (the shared Chat Service client).
-- **Recent persistence regressions**: `cargo test --workspace social_history` covers scheduled saves, 600 updates from one resident over 9.6 simulated seconds producing one checkpoint, followed by a 30-second activity checkpoint and an exit flush, restart/killed process, open/closed tabs, disabled reopening, account/grid isolation, early activity, and unreadable files. `AURORA_SOCIAL_TEST_CHILD` is an internal child-test variable only. `cargo test --workspace recent_` covers retention, bounded metadata, and the shared list's gating/merging. Existing Chat Service tests retain its pacing, cooldown and epoch checks. On a real grid, a human must test restart and forced exit with nearby/IM contacts; reopen enabled and disabled; Aditi using the same account; disabled Chat Service or transcripts producing no list request; and one shared list request with the service enabled. The normal hourly and activity-triggered refreshes still belong to the manager.
+- **Recent persistence regressions**: `cargo test --workspace social_history` covers scheduled saves, 600 updates from one resident over 9.6 simulated seconds producing one checkpoint, followed by a 30-second activity checkpoint and an exit save, a logout while the disk holds every write (the next login reads the last changes), a write refused just before the logout, a logout or a switch of the log setting before the first read, restart/killed process, open/closed tabs, disabled reopening, account/grid isolation, early activity, and unreadable files. `AURORA_SOCIAL_TEST_CHILD` is an internal child-test variable only. `cargo test --workspace recent_` covers retention, bounded metadata, and the shared list's gating/merging. Existing Chat Service tests retain its pacing, cooldown and epoch checks. On a real grid, a human must test restart and forced exit with nearby/IM contacts; reopen enabled and disabled; Aditi using the same account; disabled Chat Service or transcripts producing no list request; and one shared list request with the service enabled. The normal hourly and activity-triggered refreshes still belong to the manager.
 
 - **`AURORA_DEMO_PEOPLE=sets[:width]`** and its scenes: People › Contact sets with three demo sets, each with a badge and a look (Family tinted and bordered, Clubbing tinted, Shop bordered), so that their tiles show the cases; Nova sits in two sets (her chips). From 470 points wide the sets have a column (try `sets:560`), narrower (`sets:380`) or beside a sheet they are a picker above the members. `sets-select` chooses two members (the selection bar); `sets-editor` opens Family's editor on Look, `sets-editor-badges` with the badge grid unfolded, `sets-editor-marker` scrolled to the marker's choices, `sets-editor-thin` in a window 560 wide (narrower than 700 the preview is a strip on top), `sets-editor-behaviour`, `sets-editor-replies` and `sets-editor-members` on those tabs; `sets-sort` opens Quick sort on the friends in no set; `sets-options` the options shared by every set. What to look for: the tiles follow each set's Name plate background (tint) and Name plate border switches; dragging a set in the column carries its card under the pointer while the others slide out of the way, and releasing it reorders the priority; the preview follows every switch at once, and the marker's preview shows while the marker is on.
 - **`AURORA_DEMO_RADAR_MARKS=1|legacy`**: radar marks, with
@@ -13026,7 +13063,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the rights each way on the rows, Nova's sheet with "Nickname and contact
   sets"), `friends-symbols` (`friends` with the contact sets of `visuals`:
   a set's symbol after the name where the set has one, its colour's dot
-  otherwise, #1104), `groups` (860 × 500: "No active group", Aurora Builders active,
+  otherwise, #1104), `friends-legacy` and `sets-legacy` (462 × 420: the
+  same contents in Firestorm's look, for this run only, #4458: the names of
+  Friends in the colours of their sets, and the Contact sets tab, last of
+  the six, with its set list, filter, members and buttons), `groups` (860 × 500: "No active group", Aurora Builders active,
   pinned, two notices unread and its sheet open, the market's chat
   blocked, "3 groups out of 42"; `groups-hover` puts the Northern Wolves under the pointer, its Activate out, and `groups-hover-active` the active Aurora Builders, its Deactivate), `sets` (520 × 430: Family, Clubbing and
   Shop, the wolf's nickname, a non-friend, Nova chosen with her quick
@@ -16955,6 +16995,18 @@ What the inventory must show with these scenarios:
     and no shadow on the top wherever a strand is seen before it (`back`).
   - `hair`: the traced shadows that an avatar's blended hair and clothes
     cast (rt_common.wgsl `strand_stops`), then none.
+  - `body`: a lamp's shadow that a body casts on itself (an avatar's
+    rigged meshes and what it wears, one body: rt_shadows.rs `body_of`)
+    keeps its history as a still shadow does, since what casts it and what
+    it falls on move together (rt_lights.wgsl `body_asked`); then counted
+    as one that moves by how far what casts it went, as before, whatever
+    it falls on: under two lamps or more, a grain on an avatar that sways
+    in an idle animation, on its skin, hair and clothes, the room around it
+    clean (the demo under `AURORA_DEMO_LAMP_WALK=ring` with
+    `AURORA_DEMO_PHYSICS=rock` and `AURORA_LOCAL_LIGHTS=64`: streaks and
+    blotches on the back of the head, smooth with the rule). With
+    `AURORA_RT_NOISE=1`, the lamps' pixels whose history has just begun
+    are fewer in the first state.
   - `lift`, the one name whose first state is not a launch's: a traced ray
     started at the skin whatever waits, then where the pose's wait puts it
     (`AURORA_RT_LIFT`).
