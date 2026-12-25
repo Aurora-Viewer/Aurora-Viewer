@@ -24,7 +24,7 @@
 //! new one came back attaches once.
 
 use crate::frame_profile::{Lap, Part, Parts};
-use crate::sys_probe::{GroupTime, ProcessMemory};
+use crate::sys_probe::{GroupReading, ProcessMemory};
 use aurora_net::{NetEvent, NetMilestoneKind};
 use aurora_render::{GpuElement, GpuSpans, RENDER_FG_MARKS, RENDER_PHASES, RenderStats, thread_cpu};
 use std::collections::{HashMap, VecDeque};
@@ -147,9 +147,10 @@ struct WorkerSample {
     at_us: u64,
     /// (group, share of one core %, busiest thread's share %, threads)
     groups: Vec<(String, f64, f64, usize)>,
-    /// The thread snapshot behind `groups` succeeded: only then
-    /// does a missing group mean its threads exited (a failed
-    /// snapshot reads empty with the threads still running).
+    /// The thread snapshot behind `groups` was complete (every listed
+    /// thread's counters read): only then does a missing group mean
+    /// its threads exited (a failed or partial snapshot omits a running
+    /// group instead).
     groups_valid: bool,
     /// (working set, private, peak working set) in MB and page faults
     /// per second over the interval, when known.
@@ -164,13 +165,14 @@ struct WorkerSample {
 /// successful thread snapshot (the group shares' span: the CPU
 /// baseline only advances on success, so a failed snapshot's time
 /// stays in the next reading's span), each group's CPU time in
-/// that span (ms) when the snapshot succeeded, the memory, and
-/// the system's power state when it reports one.
+/// that span (ms) and whether the snapshot was complete when it
+/// succeeded, the memory, and the system's power state when it
+/// reports one.
 type WorkerReading = (
     Instant,
     Duration,
     Duration,
-    Option<Vec<GroupTime>>,
+    Option<GroupReading>,
     Option<ProcessMemory>,
     Option<crate::power_state::State>,
 );
@@ -781,11 +783,14 @@ impl Recorder {
             return;
         };
         while let Ok((at, _interval, group_interval, groups, memory, power)) = rx.try_recv() {
-            // a failed thread snapshot reads as no groups: not an
-            // exit wave, just no group reading this sample (the
-            // memory counters below still ride it)
-            let groups_valid = groups.is_some();
-            let groups = groups.unwrap_or_default();
+            // only a complete thread snapshot can report exits: a failed
+            // one reads as no groups, a partial one omits its unread
+            // groups, and neither is an exit wave (the readable groups'
+            // rates and the memory counters below still ride the sample)
+            let (groups, groups_valid) = match groups {
+                Some(reading) => (reading.groups, reading.complete),
+                None => (Vec::new(), false),
+            };
             let interval_ms = group_interval.as_secs_f64() * 1000.0;
             // zero groups stay: a Perfetto counter holds its last
             // value, so an idle group must be emitted as 0.0 to fall
@@ -2278,6 +2283,7 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys_probe::GroupTime;
     use aurora_render::{GpuSpan, GpuSpans};
     use std::time::Duration;
 
@@ -2286,6 +2292,54 @@ mod tests {
         laps[Lap::Events as usize] = ms_events;
         laps[Lap::Ui as usize] = ms_ui;
         (laps, vec![0; Lap::ALL.len()])
+    }
+
+    #[test]
+    fn only_a_complete_thread_snapshot_can_report_group_exits() {
+        let mut rec = Recorder::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        rec.worker_rx = Some(rx);
+        let at = Instant::now();
+        let group = |name: &str| GroupTime {
+            group: name.to_string(),
+            ms: 10.0,
+            threads: 2,
+            busiest_ms: 6.0,
+        };
+        // a partial snapshot: its readable groups still ride the sample,
+        // and the missing group is not taken for an exit
+        tx.send((
+            at,
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Some(GroupReading {
+                groups: vec![group("aurora-jobs")],
+                complete: false,
+            }),
+            None,
+            None,
+        ))
+        .expect("sent");
+        // a complete one may report a group that is gone
+        tx.send((
+            at + Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Some(GroupReading {
+                groups: vec![group("aurora-jobs")],
+                complete: true,
+            }),
+            None,
+            None,
+        ))
+        .expect("sent");
+        rec.drain_workers();
+        assert_eq!(rec.workers.len(), 2);
+        let partial = &rec.workers[0];
+        assert!(!partial.groups_valid, "a partial snapshot reports no exits");
+        assert_eq!(partial.groups.len(), 1, "its readable group is kept");
+        assert_eq!(partial.groups[0].0, "aurora-jobs");
+        assert!(rec.workers[1].groups_valid, "a complete snapshot reports exits");
     }
 
     #[test]
@@ -3173,7 +3227,10 @@ mod tests {
             t0 + Duration::from_millis(5),
             Duration::from_millis(250),
             Duration::from_millis(250),
-            Some(vec![group(125.0)]),
+            Some(GroupReading {
+                groups: vec![group(125.0)],
+                complete: true,
+            }),
             None,
             None,
         ))
@@ -3182,7 +3239,10 @@ mod tests {
             t0 + Duration::from_millis(10),
             Duration::from_millis(250),
             Duration::from_millis(250),
-            Some(vec![group(0.0)]),
+            Some(GroupReading {
+                groups: vec![group(0.0)],
+                complete: true,
+            }),
             None,
             None,
         ))
@@ -3454,7 +3514,10 @@ mod tests {
             t0 + Duration::from_millis(5),
             Duration::from_millis(250),
             Duration::from_millis(250),
-            Some(vec![group("aurora-jobs", 125.0), group("main", 250.0)]),
+            Some(GroupReading {
+                groups: vec![group("aurora-jobs", 125.0), group("main", 250.0)],
+                complete: true,
+            }),
             None,
             Some(crate::power_state::State {
                 low_power: true,

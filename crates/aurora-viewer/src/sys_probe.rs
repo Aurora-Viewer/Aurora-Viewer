@@ -440,18 +440,33 @@ impl ThreadBaseline {
 
 /// One reading of the thread groups' CPU time since the baseline's
 /// last reading (which it replaces with this reading's): the profile
-/// timeline's worker lanes sample it on their own thread. `None`
-/// where threads cannot be read — a failed snapshot reads as an empty
-/// thread list, which is not "no threads": the caller must not report
-/// exits from it, and the baseline is kept for the next good reading.
-pub fn sample_group_times(main: u32, before: &mut ThreadBaseline) -> Option<Vec<GroupTime>> {
+/// timeline's worker lanes sample it on their own thread.
+pub struct GroupReading {
+    /// CPU time of each readable group since the last reading.
+    pub groups: Vec<GroupTime>,
+    /// Every listed thread's counters were read: only then does a
+    /// missing group mean its threads exited. An incomplete reading
+    /// (some thread unread) still reports the groups it read.
+    pub complete: bool,
+}
+
+/// One reading of the thread groups' CPU time since the baseline's
+/// last reading: the profile timeline's worker lanes sample it on
+/// their own thread. `None` where threads cannot be read — a failed
+/// snapshot reads as an empty thread list, which is not "no
+/// threads": the caller must not report exits from it, and the
+/// baseline is kept for the next good reading.
+pub fn sample_group_times(main: u32, before: &mut ThreadBaseline) -> Option<GroupReading> {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
         let (threads, _, unread) = read_threads();
         if threads.is_empty() {
             return None;
         }
-        Some(before.groups(&threads, &unread, main, aurora_render::thread_cpu::cycles_per_ms()))
+        Some(GroupReading {
+            groups: before.groups(&threads, &unread, main, aurora_render::thread_cpu::cycles_per_ms()),
+            complete: unread.is_empty(),
+        })
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
