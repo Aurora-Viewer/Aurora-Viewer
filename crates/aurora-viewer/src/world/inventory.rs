@@ -82,6 +82,9 @@ pub struct Inventory {
     /// moved elsewhere meanwhile: that read may still list it, and does not
     /// put it back.
     pub(crate) removed_while_read: HashMap<Uuid, HashSet<Uuid>>,
+    /// The items the simulator removed, and until when an answer about one of
+    /// them alone may be older than that (`drop_removed`).
+    pub(crate) removed_items: HashMap<Uuid, std::time::Instant>,
     /// The simulator's moves to a folder not known yet, by entry: done once
     /// that folder is there (`settle_moves`).
     pub(crate) waiting_moves: HashMap<Uuid, WaitingMove>,
@@ -593,6 +596,7 @@ impl Inventory {
     fn add_items_inner(&mut self, items: Vec<InvItem>) {
         self.generation += 1;
         for mut it in items {
+            self.removed_items.remove(&it.id);
             self.item_failures.remove(&it.id);
             self.item_retries.remove(&it.id);
             self.missing_items.remove(&it.id);
@@ -887,6 +891,8 @@ impl Inventory {
         items.retain(|id| seen.insert(*id) && (self.items.contains_key(id) || !self.item_reading(*id, attachment, now)));
         let chunk = aurora_net::inventory::ais::ITEM_CHUNK;
         for (index, id) in items.iter().enumerate() {
+            // (asked after its removal: the answer is to be believed)
+            self.removed_items.remove(id);
             if !self.items.contains_key(id) {
                 let chunks = u32::try_from(index / chunk + 1).unwrap_or(u32::MAX);
                 self.items_reading
@@ -906,6 +912,13 @@ impl Inventory {
         for id in ids {
             self.items_reading.remove(&(*id, attachment));
         }
+    }
+
+    /// Leaves out of the answer to a read of items by id those the simulator
+    /// removed since that read was asked: nothing would take them out again.
+    pub fn drop_removed(&mut self, items: &mut Vec<InvItem>, now: std::time::Instant) {
+        self.removed_items.retain(|_, until| now < *until);
+        items.retain(|item| !self.removed_items.contains_key(&item.id));
     }
 
     /// Links' originals unreadable after their attempts, not answered gone
@@ -1149,6 +1162,9 @@ impl Inventory {
             .copied()
             .collect();
         let reading = self.drop_from_reads(&told, None);
+        let until = std::time::Instant::now() + ITEM_READ_DEADLINE;
+        self.removed_items
+            .extend(told.iter().filter(|id| items.contains(id)).map(|id| (*id, until)));
         if gone.is_empty() {
             return;
         }

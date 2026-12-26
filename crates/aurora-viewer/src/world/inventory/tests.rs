@@ -2875,6 +2875,44 @@ fn a_recursive_read_older_than_a_server_removal_does_not_bring_it_back() {
     assert_eq!(inv.apply(vec![old]), [id(11)]);
 }
 
+/// An answer about one item, asked before the simulator removed it, does not
+/// bring it back; one asked since, or the simulator giving it again, does.
+#[test]
+fn an_item_read_older_than_a_server_removal_does_not_bring_it_back() {
+    let now = std::time::Instant::now();
+    let answer = |inv: &mut Inventory, at| {
+        let mut items = vec![InvItem {
+            id: id(20),
+            parent: id(1),
+            ..Default::default()
+        }];
+        inv.drop_removed(&mut items, at);
+        items.len()
+    };
+    let mut inv = simulator_inventory();
+    assert_eq!(answer(&mut inv, now), 1);
+    inv.server_removed(&[], &[id(20)]);
+    assert_eq!(answer(&mut inv, now), 0);
+    // asked again since
+    inv.claim_item_reads(&mut vec![id(20)], false, now);
+    assert_eq!(answer(&mut inv, now), 1);
+    // given again
+    inv.server_removed(&[], &[id(20)]);
+    inv.server_updated(
+        Vec::new(),
+        vec![InvItem {
+            id: id(20),
+            parent: id(11),
+            ..Default::default()
+        }],
+    );
+    assert_eq!(answer(&mut inv, now), 1);
+    // no read lasts that long
+    inv.server_removed(&[], &[id(20)]);
+    assert_eq!(answer(&mut inv, now + ITEM_READ_DEADLINE * 2), 1);
+    assert!(inv.removed_items.is_empty());
+}
+
 /// An item removed, then given again in another folder: the older read of its
 /// old folder still leaves it out, and that of its new one is asked again.
 #[test]
