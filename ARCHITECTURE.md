@@ -2674,16 +2674,17 @@ already.
 
 A record is what the decoder read in the file of a texture, its samples
 before the inverse transform, in a form of our own that it reads back
-many times faster than the file (`workshop::Record` of `aurora-j2k`), to
-the bit. It has a part for each size, the smallest first: a texture seen
-from afar reads the first ones. The transform, the mips and BC7 are done
-again at each return. The BC7 levels would be read faster still, but
-take five to six times the room: the limit of the cache then holds as
-many times fewer textures. A texture that the memory lowered on the GPU
-comes back from its record too. And when the camera comes closer to one,
-so that its file has to be read for a larger size, the blocks that the
-record has whole are not read a second time (`Shop::earlier`, for the
-two largest sizes: nothing is gained for the others).
+several times faster than the file (3.6 times at full size, 16 at 1/8;
+`workshop::Record` of `aurora-j2k`), to the bit. It has a part for each
+size, the smallest first: a texture seen from afar reads the first ones.
+The transform, the mips and BC7 are done again at each return. The BC7
+levels would be read faster still, but take five to six times the room:
+the limit of the cache then holds as many times fewer textures. A
+texture that the memory lowered on the GPU comes back from its record
+too. And when the camera comes closer to one, so that its file has to be
+read for a larger size, the blocks that the record has whole are not
+read a second time (`Shop::earlier`, for the two largest sizes: nothing
+is gained for the others).
 
 A record of the full size does for the file. When the bytes received give a
 finer size than the record, they are kept there too, under a key of their
@@ -4088,7 +4089,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `scene/texture_turn.rs` | The turn of a texture among the decodes that wait for a worker and among the pictures that wait for the GPU: first what the interface shows and our own avatar, then what is seen and shows nothing yet, then the largest side on screen for each byte that it costs. While more waits than the workers do in a frame or two, a large texture that shows nothing is made two levels coarser first |
 | `scene/texture_storm.rs` | Tests of the whole streamer, thrown about by dice: a network that answers in pieces, late or with an error, a disk that falls silent, a card without pages or memory, places left and come back to. After each step what the streamer counts and lists is what its entries say, and each picture given to the card is, to the last bit, the one that its file gives; once all is calm nothing is left undone, and a second visit asks the network for nothing (`AURORA_STORMS`) |
 | `scene/texture_early.rs` | Provisional pictures, of the textures whose rest is late (`Moment`), and of those that already show something only while a worker is at rest: the bytes held of a file tell at which level it is worth decoding them; made again once enough more came, never written to the disk cache (`AURORA_TEXTURE_EARLY`). A window, an export or a bake is never given one: it reads the level that the bytes held finish (`Entry::finished_level`), and what takes the place of a sharp texture waits for `TextureStreamer::is_sharp` |
-| `scene/texture_pack.rs`, `cache_pack.rs` | Disk cache of the textures: one record a texture in the store's pack (crate `aurora-texture-pack`, a few large sealed files with their index in memory) instead of a file each: what the decoder read in its JPEG 2000 file, in a form that it reads back many times faster, the smallest size first. Which sizes it gives is answered from memory, so the frame knows at once whether it needs the file, or the network; a worker makes the picture from it like any other (`DecodeSource::Record`). A finer record takes the place of a coarser one. A second record, under another key, has the bytes received of a texture whose own record is not of its full size (`keep_file`). Written after the texture is on its way to the card, by the thread `aurora-texcache`. The scene, the previews, the avatars' bakes and the bump maps read it. Its size counts in the store's limit, of which it has what the meshes' pack and the files leave (`cache_pack.rs`, `Shares`) |
+| `scene/texture_pack.rs`, `cache_pack.rs` | Disk cache of the textures: one record a texture in the store's pack (crate `aurora-texture-pack`, a few large sealed files with their index in memory) instead of a file each: what the decoder read in its JPEG 2000 file, in a form that it reads back several times faster, the smallest size first. Which sizes it gives is answered from memory, so the frame knows at once whether it needs the file, or the network; a worker makes the picture from it like any other (`DecodeSource::Record`). A finer record takes the place of a coarser one. A second record, under another key, has the bytes received of a texture whose own record is not of its full size (`keep_file`). Written after the texture is on its way to the card, by the thread `aurora-texcache`. The scene, the previews, the avatars' bakes and the bump maps read it. Its size counts in the store's limit, of which it has what the meshes' pack and the files leave (`cache_pack.rs`, `Shares`) |
 | `scene/texture_places.rs`, `scene/texture_travel.rs`, `world/teleport_region.rs` | A teleport to a known place has its textures on the card before the arrival. What a place shows is noted every two seconds and written in the disk cache when one leaves it (`Visit`: 16,384 textures at most, with their level and their side on screen, those near the landing point even if one walks away). From the request of a teleport on, when its region can be told (`World::teleport_region`), the textures of that list that the disk has are loaded and held (`Ahead`, `Entry::hold`), the heavy ones coarse first, behind all that the present place shows, and only while they cost the screen no more than one level (`Share::settle`). Nothing is downloaded for it. `AURORA_TEXTURE_PLACES` |
 | `cache_names.rs` | The names of the files that the store holds, in memory: a search for one that is not there costs no disk access |
 | `scene/texture_level.rs` | Which reduction of a texture fits a size on screen: the discard levels that a JPEG 2000 file, the GPU and the disk cache share |

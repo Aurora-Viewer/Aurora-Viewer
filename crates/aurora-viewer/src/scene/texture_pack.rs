@@ -2,7 +2,7 @@
 //! under a key of its own: its record, and its file.
 //!
 //! The record is what the decoder read in the file, in a form that it reads
-//! back many times faster (`aurora_j2k::record`). A texture back in view
+//! back several times faster (`aurora_j2k::record`). A texture back in view
 //! is made from it, at any size up to the one that was made before, without
 //! its file. The levels themselves would be read faster still, but they take
 //! five to six times the room of the file they come from; this takes a tenth
