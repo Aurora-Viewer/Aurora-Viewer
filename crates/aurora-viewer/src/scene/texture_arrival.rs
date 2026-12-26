@@ -1682,6 +1682,21 @@ mod tests {
         b.nothing_more();
     }
 
+    /// (or its next first picture would follow the usual rule for ever, which
+    /// stops too early at a lossless file)
+    #[test]
+    fn a_good_reply_makes_its_failures_forgotten() {
+        let mut b = Bench::new(4096);
+        let e = b.s.entries.get_mut(&b.id).expect("an entry");
+        (e.failures, e.gone, e.last_error) = (3, true, Some("status 503".to_owned()));
+        b.ends(4096);
+        assert_eq!(b.frame(), ("arrived", 0));
+        let e = b.entry();
+        assert_eq!((e.failures, e.gone, &e.last_error), (0, false, &None));
+        assert_eq!(b.frame(), ("picture", FINISHED));
+        b.nothing_more();
+    }
+
     #[test]
     fn what_was_held_gives_its_place_to_the_whole_reply() {
         let held = Bench::new(0).file.len() / 4;

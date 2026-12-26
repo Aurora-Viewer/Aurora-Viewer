@@ -413,10 +413,10 @@ struct Network {
     back: Vec<FetchResult>,
     /// The lengths at which the first bytes of each file were ever held.
     lengths: BTreeMap<(usize, usize), BTreeSet<usize>>,
-    /// The textures whose line broke behind some bytes, which are lost, and
-    /// those of which a request failed while nothing of them was shown yet
-    /// (`Storm::frame`).
-    broke: BTreeSet<usize>,
+    /// The textures that an error may have left short of bytes since they last
+    /// began: their line broke behind some, which are lost, or their first
+    /// picture had to make do with what was held (`Storm::frame`).
+    left_short: BTreeSet<usize>,
 }
 
 impl Network {
@@ -497,7 +497,7 @@ impl Network {
             // (the line breaks)
             0 => {
                 if reply.at > reply.start {
-                    self.broke.insert(asked.texture);
+                    self.left_short.insert(asked.texture);
                 }
                 self.fails(shop, asked, 0, false);
             }
@@ -690,7 +690,7 @@ impl Storm {
             heard: BTreeMap::new(),
             back: Vec::new(),
             lengths: BTreeMap::new(),
-            broke: BTreeSet::new(),
+            left_short: BTreeSet::new(),
         };
         let adaptive = dice.once_in(3);
         Self {
@@ -1006,11 +1006,18 @@ impl Storm {
             s.take_finished(Duration::from_millis(if late { 0 } else { 50 }));
             s.adaptive.tick(now, *adaptive && !s.full_resolution, moving);
             s.update(jobs, &b.fetcher, ONLINE);
-            // (after a failure, the first picture is made of the bytes held, by
-            // the usual rule, and no more of them are asked for at that size)
+            // (after a failure the first picture is made by the usual rule,
+            // `after_failure` in `TextureStreamer::update`. That one may call a
+            // lossless file finished with a quarter of the bytes that the early
+            // rule asks for: no more of them are asked for at that size)
             let makes_do = |texture: &usize| {
-                let e = s.entries.get(&WORLD[*texture].id);
-                e.is_some_and(|e| e.failures > 0 && e.info.is_some() && e.decoded.is_none() && !e.data.is_empty())
+                let failed = |e: &&Entry| e.failures > 0 && e.decoded.is_none() && !e.data.is_empty();
+                let Some(e) = s.entries.get(&WORLD[*texture].id).filter(failed) else {
+                    return false;
+                };
+                let picture = e.usual_picture();
+                let enough = |info| early::enough(info, &e.data, e.complete, picture.level);
+                picture.from == FINISHED && e.info.as_ref().is_some_and(|info| !enough(info))
             };
             let make_do: Vec<usize> = (0..WORLD.len()).filter(makes_do).collect();
             s.reduce(frame, |slot, levels, waited| card.shrink(slot, levels, waited));
@@ -1056,7 +1063,7 @@ impl Storm {
             s.travel_on(card, jobs, room, now);
             make_do
         });
-        self.network.broke.extend(make_do);
+        self.network.left_short.extend(make_do);
         let silent = self.b.s.silent.is_some_and(|until| Instant::now() < until);
         self.met[0] += u64::from(silent);
         // (by what was known of them before this frame: see above)
@@ -1073,6 +1080,8 @@ impl Storm {
             let known = self.known.entry(texture).or_insert((e.epoch.wrapping_sub(1), 0));
             if known.0 != e.epoch {
                 *known = (e.epoch, self.server[texture]);
+                // (it begins again, and asks for all that it needs)
+                self.network.left_short.remove(&texture);
             }
         }
         for (&key, id) in &self.b.s.by_fetch_key {
@@ -1128,14 +1137,20 @@ impl Storm {
     }
 
     /// What is held of its file, here or on the disk, does not finish the level
-    /// that it shows.
+    /// that is wanted.
     fn lacks_bytes(&self, texture: usize) -> bool {
         let Made { id, files, .. } = &WORLD[texture];
         let (e, file) = (&self.b.s.entries[id], &files[self.known[&texture].1]);
         let (mut bytes, mut whole) = (e.data.len(), e.complete);
         if let Some(pack) = self.b.s.cache_writes.pack.as_ref().filter(|_| e.data.is_empty()) {
-            let Some(Ok(has)) = texture_pack::has(pack, &[*id]).pop() else {
-                return false;
+            // (it does not know while its thread changes its index)
+            let until = Instant::now() + Duration::from_secs(60);
+            let has = loop {
+                if let Some(Ok(has)) = texture_pack::has(pack, &[*id]).pop() {
+                    break has;
+                }
+                assert!(Instant::now() < until, "the pack never answers");
+                std::thread::yield_now();
             };
             if has.finest.is_some_and(|finest| finest <= e.want) {
                 return false;
@@ -1254,10 +1269,12 @@ impl Storm {
         assert_eq!(s.uploads.chains, layers, "the layers that will be taken");
     }
 
-    /// Nothing is under way, nor left to do but what an error keeps waiting.
-    fn restless(&self) -> Option<String> {
+    /// What is under way. Without any of it the workers have nothing left but
+    /// what goes to the disk, the list of a place that comes from it, and memory
+    /// to free: none of these needs a frame.
+    fn under_way(&self) -> Option<String> {
         let s = &self.b.s;
-        let under_way = [
+        let counts = [
             ("decodes", s.decodes),
             ("requests", s.by_fetch_key.len()),
             ("uploads", s.uploads.len()),
@@ -1266,17 +1283,24 @@ impl Storm {
             ("replies", self.network.back.len()),
             ("forgotten", s.forgotten.len()),
         ];
-        if let Some((what, n)) = under_way.into_iter().find(|(_, n)| *n > 0) {
+        if let Some((what, n)) = counts.into_iter().find(|(_, n)| *n > 0) {
             return Some(format!("{n} {what}"));
         }
-        let now = Instant::now();
-        let restless = s.entries.iter().find(|(id, e)| {
+        let busy = s.entries.iter().find(|(_, e)| e.busy());
+        busy.map(|(id, _)| format!("{:x} {}", id.as_u128() & 0xFF, s.describe(id)))
+    }
+
+    /// What is left to do, but for what an error keeps waiting of a texture
+    /// that cannot be had.
+    fn left_to_do(&self) -> Option<String> {
+        let (s, now) = (&self.b.s, Instant::now());
+        let left = s.entries.iter().find(|(id, e)| {
             let sound = WORLD.iter().any(|made| made.id == **id && made.sound());
             // (the workers have the time for what nobody sees)
             let waits = e.waits && e.refs > 0;
-            e.busy() || waits || (e.has_work() && (sound || e.retry_at.is_none_or(|at| at <= now)))
+            waits || (e.has_work() && (sound || e.retry_at.is_none_or(|at| at <= now)))
         });
-        restless.map(|(id, _)| format!("{:x} {}", id.as_u128() & 0xFF, s.describe(id)))
+        left.map(|(id, _)| format!("{:x} {}", id.as_u128() & 0xFF, s.describe(id)))
     }
 
     /// The camera stops, the server answers, the card has room: all that is
@@ -1316,11 +1340,14 @@ impl Storm {
             if let Some(shop) = self.b.s.shop.clone() {
                 self.network.answers(&shop);
             }
-            let restless = self.restless();
-            if restless.is_none() {
-                // (the workers are waited for without one more frame: at each,
-                // a disk that takes nothing is given everything again, and a
-                // full machine has little time for them)
+            let under_way = self.under_way();
+            let over = under_way.is_none();
+            let restless = under_way.or_else(|| self.left_to_do());
+            if over {
+                // (the workers end what they have before the next frame: each
+                // one gives everything again to a disk that takes nothing, on
+                // threads that a full machine leaves little time to, and the
+                // clock waits for them. This time does not count)
                 let since = Instant::now();
                 self.waits_for_jobs();
                 until += since.elapsed();
@@ -1487,23 +1514,20 @@ impl Storm {
                 (*texture, format!("{}, {}", self.b.s.describe(id), self.on_the_disk(id)))
             })
             .collect();
-        // (the line of these broke once what had come made their picture: those
-        // bytes are lost, and nothing was left to ask for. Or a request failed
-        // before their first picture, and what was held had to do. A shorter
-        // reply may have come since)
-        let broke = |&texture: &usize| {
-            let failed = self.b.s.entries[&WORLD[texture].id].failures > 0;
-            failed || (self.network.broke.contains(&texture) && self.lacks_bytes(texture))
-        };
+        // (these ask for what an error left them short of: their line broke once
+        // what had come made their picture, and those bytes are lost; or what was
+        // held at a failure had to do. A good reply since clears the failure, and
+        // may have brought less than they lack: hence the note)
+        let short = |texture: &usize| self.network.left_short.contains(texture) && self.lacks_bytes(*texture);
         let sound = uses.keys().copied().filter(|texture| WORLD[*texture].sound());
-        let broke: BTreeSet<usize> = sound.filter(broke).collect();
+        let short: BTreeSet<usize> = sound.filter(short).collect();
         self.waits_for_jobs();
         let untrusted: BTreeSet<usize> = uses.keys().copied().filter(|texture| self.is_untrusted(*texture)).collect();
         self.leaves();
         // the same again: the disk has all of it
         let before = self.network.heard.clone();
         for (&texture, &seen) in &uses {
-            let lacks = [&self.spoilt, &broke, &untrusted].iter().any(|some| some.contains(&texture));
+            let lacks = [&self.spoilt, &short, &untrusted].iter().any(|some| some.contains(&texture));
             if WORLD[texture].sound() && !lacks {
                 self.comes(texture);
                 self.uses.insert(texture, Use { faces: 1, ..seen });
