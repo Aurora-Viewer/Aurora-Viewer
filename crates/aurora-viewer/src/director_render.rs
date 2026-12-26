@@ -469,14 +469,16 @@ impl RenderJob {
         step
     }
 
-    /// The film has a frame to draw at `now`: titles drawn, not at its end, the
-    /// writer keeping up, and not ahead of the real clock. Only then the user's
-    /// frame rate limit leaves the render alone (app.rs `render_cap`): the
-    /// frames in between are the window's. With enough frames in flight it
-    /// still does: the window's frames are what brings those back.
+    /// The film has a frame to draw at `now`: titles drawn, not at its end,
+    /// not waiting for video memory or the 3D view (`waits`), the writer
+    /// keeping up, and not ahead of the real clock. Only then the user's frame
+    /// rate limit leaves the render alone (app.rs `render_cap`): the frames in
+    /// between are the window's. With enough frames in flight it still does:
+    /// the window's frames are what brings those back.
     pub fn frame_due(&self, now: Instant) -> bool {
         self.titles_until.is_none()
             && self.next < self.schedule.count()
+            && (!self.waits || self.sub > 0)
             && self.backlog.is_empty()
             && self.base.0 + Duration::from_secs_f32(self.film_time(self.next, self.sub)) <= now
     }
@@ -912,6 +914,25 @@ mod tests {
             job.asked(0);
         }
         assert!(matches!(job.plan(late), Step::Window { .. }), "no other frame is begun");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_render_that_waits_has_no_frame_due() {
+        let root = std::env::temp_dir().join(format!("aurora-render-wait-due-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(0.05, 2);
+        let late = job.started;
+        assert!(job.frame_due(late));
+        job.asked(0);
+        // the frame begun is drawn whole, then the user's limit holds the
+        // window's frames until the wait is over
+        job.waits = true;
+        assert!(job.frame_due(late));
+        job.asked(0);
+        assert!(!job.frame_due(late));
+        job.waits = false;
+        assert!(job.frame_due(late));
         let _ = std::fs::remove_dir_all(&root);
     }
 
