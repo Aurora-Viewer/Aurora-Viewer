@@ -3,7 +3,8 @@
 //! the whole picture. In a dim room with a bright doorway in view that
 //! exposure goes down and the walls with it; here the walls are given back
 //! what it took from them, never more, and a small bright area is held back
-//! a little. A picture that is lit evenly is left as it is.
+//! a little. A picture that is lit evenly is left as it is, and light past
+//! white counts as white: a bright sky does not make a shadow of the rest.
 //!
 //! Between frames only the frame's level is kept, eased by the automatic
 //! exposure's own clock: a photo has a level of its own, the same for all
@@ -174,6 +175,7 @@ impl LocalExposure {
                 entry(0, wgpu::BindingResource::TextureView(scene)),
                 entry(1, wgpu::BindingResource::TextureView(&set.raw)),
                 entry(4, set.tiles.as_entire_binding()),
+                entry(6, exposure.as_entire_binding()),
             ],
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -277,6 +279,7 @@ impl Set {
                     entry(3, wgpu::BindingResource::TextureView(&wide_view)),
                     entry(4, tiles.as_entire_binding()),
                     entry(5, state.as_entire_binding()),
+                    entry(6, exposure.as_entire_binding()),
                 ],
             ),
             raw,
@@ -325,6 +328,7 @@ mod tests {
             "const LE_BRIGHT: f32 = 0.4;",
             "let lift = min(LE_SHADOW * max(-d - LE_SHADOW_BAND, 0.0), w.b) * post.local_exposure.z;",
             "let cut = LE_BRIGHT * max(d - LE_BRIGHT_BAND, 0.0);",
+            "let l = clamp(log2(max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-9)), LE_LOW, w.a);",
         ] {
             assert!(post.contains(line), "{line}");
         }
@@ -443,5 +447,12 @@ mod tests {
         assert_eq!(photo, held, "the photo has its own");
         let cut = run(&bright, LocalFrame::Live, eased(0.0, false, 2.0), true);
         assert!(near(cut[0], 0.0), "{cut:?}");
+        // a sky past white counts as white, whatever its strength (0.0625
+        // under 8, then under 32)
+        let level = ((0.0625f32 + 1.58) / 2.0).log2();
+        for sky in [0x4800, 0x5000] {
+            let sky = run(&picture(0x2C00, sky), LocalFrame::Live, eased(0.0, false, 2.0), true);
+            assert!(near(sky[0], level), "{sky:?} {level}");
+        }
     }
 }

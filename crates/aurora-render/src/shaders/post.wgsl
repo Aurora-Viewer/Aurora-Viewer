@@ -110,7 +110,8 @@ struct PostParams {
 // The bloom levels added up (half resolution, scene units), see bloom.wgsl.
 @group(1) @binding(0) var bloom_tex: texture_2d<f32>;
 // The local exposure's grid (sum, count) and its wide blur (the tiles' level,
-// the frame's, the stops the exposure took), see local_exposure.wgsl.
+// the frame's, the stops the exposure took, the level of white), see
+// local_exposure.wgsl.
 @group(1) @binding(1) var le_grid: texture_3d<f32>;
 @group(1) @binding(2) var le_wide: texture_2d<f32>;
 
@@ -255,8 +256,8 @@ fn local_gain(uv: vec2<f32>, c: vec3<f32>) -> f32 {
         return 1.0;
     }
     let whole = post.photo_part.xy + uv * post.photo_part.zw;
-    let l = clamp(log2(max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-9)), LE_LOW, LE_HIGH);
     let w = textureSampleLevel(le_wide, hdr_sampler, whole, 0.0);
+    let l = clamp(log2(max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-9)), LE_LOW, w.a);
     let g = textureSampleLevel(le_grid, hdr_sampler, vec3<f32>(whole, (l - LE_LOW) / (LE_HIGH - LE_LOW)), 0.0);
     let near = select(w.r, g.r / max(g.g, 1e-6), g.g > 1e-3);
     let d = mix(w.r, near, LE_NEAR) - w.g;

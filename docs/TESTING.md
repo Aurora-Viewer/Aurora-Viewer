@@ -19003,7 +19003,9 @@ What the inventory must show with these scenarios:
   because of a bright area in view, never more (the log line's `stops to give
   back`; 0 with the automatic exposure off or locked, and in a dim room seen
   alone, whose exposure is at its highest); those more than 1.5 stops over it
-  are held back, a stop at most. Shadows at 0: the bright parts alone. Demo: a
+  are held back, a stop at most. Light past white counts as white: under a
+  bright sky (the plaza, `AURORA_DEMO_SKY=1.5,0.8,0.4,2`) the ground stays as it
+  is, off or on. Shadows at 0: the bright parts alone. Demo: a
   dim room facing its bright doorway, `AURORA_DEMO_NEON_ROOM=1`. A photo in
   tiles measures the whole picture first, so that its tiles agree; none on a
   classic sky, a cut-out photo or a 360° one.

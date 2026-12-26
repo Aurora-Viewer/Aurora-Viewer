@@ -25,7 +25,7 @@ struct Params {
 // [2] 1 once there is one, [3] the stops the exposure took from the view,
 // 0 to 1: the most the shadows are given back
 @group(0) @binding(5) var<storage, read_write> level: array<f32, 4>;
-// exposure.wgsl `state`
+// exposure.wgsl `state`: [3] the whole exposure, [5] the curve's value
 @group(0) @binding(6) var<storage, read> exposure: array<f32, 6>;
 @group(0) @binding(7) var<uniform> p: Params;
 
@@ -35,6 +35,15 @@ const BINS: u32 = 32u;
 const LE_LOW: f32 = -10.0;
 const LE_HIGH: f32 = 6.0;
 const TAPS: u32 = 16u;
+// Where the tone mapping reaches white, as exposed light.
+const WHITE: f32 = 1.58;
+
+// The light shown as white. What is over it counts as white: a sky ten times
+// as bright looks the same, and taken whole it would put the frame's level
+// over all the rest, which would then be lifted as if it stood in shadow.
+fn white() -> f32 {
+    return select(64.0, clamp(WHITE / max(exposure[3], 1e-6), 1e-3, 64.0), exposure[3] > 0.0);
+}
 
 fn lum(c: vec3<f32>) -> f32 {
     let l = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -54,11 +63,12 @@ fn cs_build(@builtin(global_invocation_id) id: vec3<u32>) {
     var bins: array<vec2<f32>, 32>;
     var sum = vec2<f32>(0.0);
     let share = 1.0 / f32(TAPS * TAPS);
+    let most = white();
     for (var j = 0u; j < TAPS; j++) {
         for (var i = 0u; i < TAPS; i++) {
             let uv = (vec2<f32>(id.xy) + (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(TAPS)) / vec2<f32>(TILES);
             let c = textureLoad(scene, min(vec2<u32>(uv * size), dims - vec2<u32>(1u)), 0).rgb;
-            let l = lum(c);
+            let l = min(lum(c), most);
             let v = clamp(log2(max(l, 1e-9)), LE_LOW, LE_HIGH);
             let bin = min(u32((v - LE_LOW) / (LE_HIGH - LE_LOW) * f32(BINS)), BINS - 1u);
             bins[bin] += vec2<f32>(v, 1.0) * share;
@@ -141,5 +151,5 @@ fn cs_wide(@builtin(global_invocation_id) id: vec3<u32>) {
             weight += w;
         }
     }
-    textureStore(wide_out, at, vec4<f32>(sum / weight, level[0], level[3], 0.0));
+    textureStore(wide_out, at, vec4<f32>(sum / weight, level[0], level[3], log2(white())));
 }
