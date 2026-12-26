@@ -2777,6 +2777,54 @@ fn a_server_move_to_a_folder_not_known_waits_for_it() {
     }
 }
 
+/// Something not known here, moved twice before any read of its folders came:
+/// the read of the last one brings it, though the first move had it left out.
+#[test]
+fn an_unknown_item_moved_twice_is_listed_where_it_went_last() {
+    let mut inv = simulator_inventory();
+    inv.folders.get_mut(&id(1)).expect("folder").state = FetchState::Fetching;
+    for folder in [11, 12] {
+        inv.folders.get_mut(&id(folder)).expect("folder").state = FetchState::Fetched;
+    }
+    inv.server_moved(id(97), id(11), false, None);
+    inv.server_moved(id(97), id(12), false, None);
+    let read = || FolderContents {
+        folder_id: id(12),
+        owner_id: Uuid::nil(),
+        version: 9,
+        folders: Vec::new(),
+        items: vec![InvItem {
+            id: id(97),
+            parent: id(12),
+            ..Default::default()
+        }],
+    };
+    // a read that may be older than the move is asked again
+    if inv.apply(vec![read()]) == [id(12)] {
+        inv.apply(vec![read()]);
+    }
+    assert_eq!(inv.items.get(&id(97)).map(|item| item.parent), Some(id(12)));
+}
+
+/// What waits for a folder not known yet goes with it when the simulator
+/// removes that folder, unless the user moved it elsewhere since.
+#[test]
+fn what_waits_for_a_folder_goes_when_that_folder_is_removed() {
+    let mut inv = simulator_inventory();
+    for (entry, folder) in [(20, false), (22, false), (10, true)] {
+        inv.server_moved(id(entry), id(99), folder, None);
+    }
+    let mut elsewhere = inv.items[&id(20)].clone();
+    elsewhere.parent = id(12);
+    inv.add_items(vec![elsewhere]);
+
+    inv.server_removed(&[id(99)], &[]);
+
+    assert!(!inv.items.contains_key(&id(22)) && !inv.folders.contains_key(&id(10)));
+    assert_eq!(inv.items[&id(20)].parent, id(12), "where the user put it");
+    assert!(inv.waiting_moves.is_empty());
+}
+
 /// A read on its way when the simulator removes something not known yet, or
 /// a folder with what it holds, does not bring it back; what the simulator
 /// gives again does come.

@@ -1124,7 +1124,19 @@ impl Inventory {
     /// Stricter than the reference, which takes out whatever it is told:
     /// never a root, a system folder, a folder holding one, nor anything of
     /// the Library, whose loss would last until the next login.
+    /// What waits to move into a folder removed before it was known goes with
+    /// it.
     pub fn server_removed(&mut self, folders: &[Uuid], items: &[Uuid]) {
+        let (mut folders, mut items) = (folders.to_vec(), items.to_vec());
+        let ended: Vec<(Uuid, WaitingMove)> = self.waiting_moves.extract_if(|_, waiting| folders.contains(&waiting.to)).collect();
+        for (id, waiting) in ended {
+            // (unless moved elsewhere since, as in `settle_moves`)
+            if waiting.folder && self.folders.get(&id).is_some_and(|f| f.info.parent == waiting.from) {
+                folders.push(id);
+            } else if self.items.get(&id).is_some_and(|item| item.parent == waiting.from) {
+                items.push(id);
+            }
+        }
         // the system folders and every folder above them
         let mut held: HashSet<Uuid> = HashSet::new();
         if !folders.is_empty() {
@@ -1266,6 +1278,7 @@ impl Inventory {
             if !folder {
                 // a read of its old folder, whichever that is, may still list it
                 self.drop_from_reads(&[id], Some(parent));
+                self.listed_again(id, parent);
                 self.read_again(parent);
             }
             return;
