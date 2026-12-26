@@ -460,11 +460,15 @@ impl RenderJob {
     }
 
     /// The world's instant and clock, and whether it holds still, for this
-    /// frame (`snapshot::Hold`).
+    /// frame (`snapshot::Hold`). The network's events wait between two film
+    /// frames, but not while the render itself waits (`waits`), which may be
+    /// as long as the window stays behind: chat, messages, a teleport and a
+    /// lost link go on then. They come in the world's past as during a slow
+    /// render (`App::director_render_stamp`), and its instant stays.
     pub fn hold(&self) -> crate::snapshot::Hold {
         let (time, later) = match self.step {
             Some(Step::Film { time, .. }) => (time, false),
-            Some(Step::Window { time }) => (time, true),
+            Some(Step::Window { time }) => (time, !self.waits),
             None => (self.shown, true),
         };
         crate::snapshot::Hold {
@@ -856,6 +860,35 @@ mod tests {
             job.asked(0);
         }
         assert_eq!(index(job.plan(late)), (1, 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_networks_events_come_in_while_a_render_waits() {
+        let root = std::env::temp_dir().join(format!("aurora-render-events-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        let start = job.started;
+        assert!(matches!(job.plan(start), Step::Film { n: 0, .. }));
+        job.asked(0);
+        assert!(matches!(job.plan(start), Step::Film { n: 1, .. }));
+        job.asked(1);
+        // two on their way: the window's frame between them holds the events
+        assert!(matches!(job.plan(start), Step::Window { .. }));
+        let between = job.hold();
+        assert!(between.later);
+        // behind with its textures gone, for an hour: they come in at every
+        // frame, and the world shows the instant it had
+        job.waits = true;
+        for s in [1, 60, 3600] {
+            assert!(matches!(job.plan(start + Duration::from_secs(s)), Step::Window { .. }));
+            let hold = job.hold();
+            assert!(!hold.later, "after {s} s");
+            assert_eq!((hold.at, hold.clock, job.dt()), (between.at, between.clock, 0.0));
+        }
+        job.waits = false;
+        assert!(matches!(job.plan(start), Step::Window { .. }));
+        assert!(job.hold().later);
         let _ = std::fs::remove_dir_all(&root);
     }
 
