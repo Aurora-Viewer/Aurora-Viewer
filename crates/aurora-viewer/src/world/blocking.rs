@@ -37,7 +37,12 @@ impl World {
     /// Per frame: ask for the block list and our groups once in world, and
     /// fall back on the cached list when the server stays silent.
     pub fn tick_social(&mut self) {
-        if self.agent_id.is_nil() || !self.movement_complete {
+        if self.agent_id.is_nil() {
+            return;
+        }
+        // a teleport does not hold a group chat's join (LLSessionTimeoutTimer)
+        self.expire_group_joins(std::time::Instant::now());
+        if !self.movement_complete {
             return;
         }
         if self.mutes.state == LoadState::Initial {
