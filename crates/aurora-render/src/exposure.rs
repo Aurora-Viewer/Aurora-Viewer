@@ -156,6 +156,26 @@ fn steady_env(v: Option<&str>) -> Option<bool> {
     }
 }
 
+/// `AURORA_EXPOSURE_METER=picture|light`: what the exposure measures for
+/// this launch, in place of Preferences' ("Measure the light"). Anything else:
+/// Preferences'.
+fn meter_env(v: Option<&str>) -> Option<bool> {
+    match v?.trim() {
+        "picture" => Some(false),
+        "light" => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether the light on the surfaces is measured rather than the picture,
+/// with Preferences' `setting`: the scene's passes then draw their base
+/// colour (renderer.rs `meters_light`).
+pub(crate) fn meter_light(setting: bool) -> bool {
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    ENV.get_or_init(|| meter_env(std::env::var("AURORA_EXPOSURE_METER").ok().as_deref()))
+        .unwrap_or(setting)
+}
+
 /// `AURORA_EXPOSURE_DARK_BAND=<low>,<stops>`: another [`DARK_LOW`] and
 /// [`DARK_STOPS`] for this launch, to compare in-world without a build.
 fn band_env(v: Option<&str>) -> Option<(f32, f32)> {
@@ -182,6 +202,7 @@ struct ExposureU {
     a: [f32; 4],
     b: [f32; 4],
     c: [f32; 4],
+    d: [f32; 4],
 }
 
 /// Where the whole exposure the tone mapping applies (Preferences' times
@@ -211,6 +232,9 @@ pub(crate) struct FrameExposure {
     pub(crate) film_dt: Option<f32>,
     /// "Steady brightness in dim rooms" (`RenderSettings::exposure_steady_dark`).
     pub(crate) steady_dark: bool,
+    /// "Measure the light" (`RenderSettings::exposure_meter_light`), where the
+    /// surfaces' base colour is drawn.
+    pub(crate) meter_light: bool,
     /// The glow of the last frame is there to add (RenderGlow).
     pub(crate) glow: bool,
     /// Preferences' exposure as the post pass takes it (`PostU::exposure`:
@@ -258,6 +282,11 @@ pub(crate) struct Exposure {
     /// now and when the read back was taken.
     gives: bool,
     read_gives: bool,
+    /// Bound where the scene's passes draw no base colour.
+    no_albedo: wgpu::TextureView,
+    has_albedo: bool,
+    /// The light was measured rather than the picture, for the log.
+    metered: bool,
 }
 
 impl Exposure {
@@ -298,6 +327,7 @@ impl Exposure {
                     },
                     count: None,
                 },
+                tex(5, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
@@ -358,6 +388,19 @@ impl Exposure {
             read_range: (1.0, 1.0),
             gives: false,
             read_gives: false,
+            // a new texture reads zero: no surface
+            no_albedo: crate::renderer::make_view(
+                device,
+                "auto exposure no base colour",
+                1,
+                1,
+                crate::renderer::ALBEDO_FORMAT,
+                1,
+                wgpu::TextureUsages::TEXTURE_BINDING,
+            )
+            .1,
+            has_albedo: false,
+            metered: false,
         }
     }
 
@@ -385,7 +428,7 @@ impl Exposure {
                     let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
                     let (lo, hi) = self.read_range;
                     log::info!(
-                        "auto exposure: {:.3} (target {:.3}, average luminance {:.3}, level {:.4}, range {lo:.3} to {hi:.3}, {:.3} stops to give back)",
+                        "auto exposure: {:.3} (target {:.3}, average luminance {:.3}, level {:.4}, range {lo:.3} to {hi:.3}, {:.3} stops to give back), metered on the {}",
                         f(0),
                         f(4),
                         f(8),
@@ -394,7 +437,8 @@ impl Exposure {
                             (hi / f(20).max(1e-6)).log2().clamp(0.0, 1.0)
                         } else {
                             0.0
-                        }
+                        },
+                        if self.metered { "light" } else { "picture" }
                     );
                 }
                 self.readback.unmap();
@@ -413,8 +457,17 @@ impl Exposure {
     }
 
     /// Binds the scene image (resolved, before the tone mapping), its depth
-    /// prepass and the glow; again whenever the targets are made anew.
-    pub(crate) fn bind(&mut self, device: &wgpu::Device, scene: &wgpu::TextureView, depth: &wgpu::TextureView, glow: &wgpu::TextureView) {
+    /// prepass, the glow and the surfaces' base colour where it is drawn;
+    /// again whenever the targets are made anew.
+    pub(crate) fn bind(
+        &mut self,
+        device: &wgpu::Device,
+        scene: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        glow: &wgpu::TextureView,
+        albedo: Option<&wgpu::TextureView>,
+    ) {
+        self.has_albedo = albedo.is_some();
         let view = |binding, v| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(v),
@@ -434,6 +487,7 @@ impl Exposure {
                     binding: 4,
                     resource: self.state.as_entire_binding(),
                 },
+                view(5, albedo.unwrap_or(&self.no_albedo)),
             ],
         }));
     }
@@ -481,11 +535,14 @@ impl Exposure {
         let Some(bg) = &self.bg else {
             return eased;
         };
+        let metered = f.meter_light && self.has_albedo;
+        self.metered = metered;
         let (low, stops) = dark_band(f.steady_dark).unwrap_or((0.0, 1.0));
         let u = ExposureU {
             a: [dt, DIFFUSE_SCALE, if f.glow { 1.0 } else { 0.0 }, if reset { 1.0 } else { 0.0 }],
             b: [COEFFICIENT, lo, hi, if f.hold { -1.0 } else { eased.speed }],
             c: [f.scale, lock.unwrap_or(0.0), low, stops],
+            d: [if metered { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&u));
         {
@@ -517,14 +574,107 @@ impl Exposure {
 mod tests {
     use super::*;
 
-    /// The parameters match the shader's `Params` (three vec4), and DLSS
+    #[test]
+    fn the_meter_of_a_launch_is_named_or_preferences() {
+        assert_eq!(meter_env(Some("light")), Some(true));
+        assert_eq!(meter_env(Some(" picture ")), Some(false));
+        for other in [None, Some(""), Some("1"), Some("both")] {
+            assert_eq!(meter_env(other), None);
+        }
+    }
+
+    /// The light measured: a black wall and a white one lit alike count the
+    /// same, the sky as it is, and the picture still measured when asked.
+    #[test]
+    fn walls_lit_alike_count_alike_when_the_light_is_metered_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let texel = |format, bytes: &[u8]| {
+            wgpu::util::DeviceExt::create_texture_with_data(
+                &device,
+                &queue,
+                &wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d::default(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                bytes,
+            )
+            .create_view(&Default::default())
+        };
+        let depth = crate::renderer::make_view(
+            &device,
+            "test depth",
+            1,
+            1,
+            wgpu::TextureFormat::Depth32Float,
+            1,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        )
+        .1;
+        let glow = texel(wgpu::TextureFormat::Rgba8Unorm, &[0; 4]);
+        let post = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let measured = |color: f32, base: [u8; 4], meter_light: bool| {
+            let scene = texel(wgpu::TextureFormat::Rgba32Float, bytemuck::cast_slice(&[color, color, color, 1.0]));
+            let albedo = texel(crate::renderer::ALBEDO_FORMAT, &base);
+            let mut exposure = Exposure::new(&device);
+            exposure.bind(&device, &scene, &depth, &glow, Some(&albedo));
+            let back = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: crate::readback::readback_size(STATE_BYTES),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let frame = FrameExposure {
+                tone_mapped: true,
+                hdr: true,
+                hdr_scale: 1.0,
+                hold: false,
+                film_dt: None,
+                steady_dark: true,
+                meter_light,
+                glow: false,
+                scale: 1.0,
+            };
+            exposure.encode(&queue, &mut encoder, &frame, &post, 0);
+            encoder.copy_buffer_to_buffer(exposure.state(), 0, &back, 0, STATE_BYTES);
+            queue.submit([encoder.finish()]);
+            back.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            let view = back.get_mapped_range(..).expect("mapped");
+            bytemuck::pod_collect_to_vec::<u8, f32>(&view[..])[2]
+        };
+        // base colours of 1 and 0.0513 (sRGB 64), under the same light 0.1
+        let (white, dark) = ([255, 255, 255, 255], [64, 64, 64, 255]);
+        let lit = measured(0.1, white, true);
+        assert!((lit - 0.018).abs() < 1e-4, "{lit}");
+        assert!((measured(0.1 * 0.05127, dark, true) - lit).abs() < 1e-4);
+        assert!((measured(0.1, white, false) - 0.1).abs() < 1e-4, "the picture");
+        assert!((measured(0.1, [0; 4], true) - 0.1).abs() < 1e-4, "no surface there");
+    }
+
+    /// The parameters match the shader's `Params` (four vec4), and DLSS
     /// reads the whole exposure where the shader writes it (`state[3]`).
     #[test]
     fn dlss_reads_the_whole_exposure_where_the_shader_writes_it() {
-        assert_eq!(std::mem::size_of::<ExposureU>(), 3 * 16);
+        assert_eq!(std::mem::size_of::<ExposureU>(), 4 * 16);
         assert_eq!(STATE_WHOLE_OFFSET, 3 * 4);
         let shader = include_str!("shaders/exposure.wgsl");
-        assert!(shader.contains("c: vec4<f32>,"));
+        assert!(shader.contains("c: vec4<f32>,") && shader.contains("d: vec4<f32>,"));
         assert!(shader.contains("state[3] = s * p.c.x;"));
         assert!(shader.contains("state: array<f32, 6>;"));
         assert_eq!(STATE_BYTES, 6 * 4);

@@ -3691,6 +3691,12 @@ pub(crate) struct Backend {
     /// The pipelines and targets draw Ray Reconstruction's guides
     /// (`rr_here` when they were built).
     rr_compiled: bool,
+    /// They draw them for the exposure alone, which measures the light by
+    /// the base colour (`meters_light`): Ray Reconstruction does not draw.
+    base_metered: bool,
+    /// The video memory refused those targets: the exposure measures the
+    /// picture until the option is turned off and on again.
+    meter_refused: bool,
     /// A capture compiled super resolution's pipelines, Ray
     /// Reconstruction refused for the captures (`dlss::snapshot_rr_refused`,
     /// `snapshot_without_rr`): the window between two captures keeps them
@@ -4681,7 +4687,8 @@ fn paths_kept(used: ShaderPaths, traced: RayTracing, s: &RenderSettings, externa
 /// `current` those applied: all of `asked` when the set only changes the
 /// frames' paths (`paths_alone`: the same targets draw meanwhile, and a photo
 /// need not wait for the set, `Backend::photo_waits`). Otherwise the samples,
-/// SSR, soft shadows and Ray Reconstruction come with their pipelines (the
+/// SSR, soft shadows, Ray Reconstruction and the base colour the exposure
+/// measures by come with their pipelines (the
 /// sun shadows and the traced light wait for theirs in the frame,
 /// `shader_paths`; the soft shadows' mask is made once the pipelines that
 /// read it are there; the G-buffer keeps the format of the pipelines in use,
@@ -4693,6 +4700,7 @@ fn settings_meanwhile(current: &RenderSettings, asked: RenderSettings, paths_alo
     RenderSettings {
         aa: current.aa,
         ssr: current.ssr,
+        exposure_meter_light: current.exposure_meter_light,
         dlss: current.dlss,
         dlss_rr: current.dlss_rr,
         soft_shadows: current.soft_shadows,
@@ -7937,8 +7945,10 @@ impl Backend {
             }
         };
         // (asking starts DLSS, which the main thread's stack may not hold)
-        let rr =
+        let guides =
             start.rr_guides() && crate::render_thread::on_render_stack(|| rr_wanted(&device, &lost, external, &start)).unwrap_or(false);
+        // (or the base colour alone, which the exposure measures by)
+        let rr = guides || !external && crate::exposure::meter_light(start.exposure_meter_light);
         let impostor_layout = Impostors::layout(&device);
         let water_gate = crate::water_gate::WaterGate::new(&device);
         let make = |paths| {
@@ -8009,7 +8019,8 @@ impl Backend {
         let mut oom = crate::gpu_alloc::Refusals::default();
         // (Ray Reconstruction's own targets refused: the set is tried
         // again without them, `make_targets`)
-        if rr_refused && !lost.get() {
+        let meter_refused = rr_refused && !lost.get();
+        if meter_refused && guides {
             crate::dlss::rr_targets_refused(!external);
         }
         // (a device lost meanwhile ends the start at the next
@@ -8019,7 +8030,7 @@ impl Backend {
             oom.targets_failed(Instant::now());
         }
         let mut exposure = crate::exposure::Exposure::new(&device);
-        exposure.bind(&device, &targets.color, &targets.depth_ss, &glow.views[1]);
+        exposure.bind(&device, &targets.color, &targets.depth_ss, &glow.views[1], targets.albedo.as_ref());
         let local_exposure = crate::local_exposure::LocalExposure::new(&device, exposure.state());
         let mut histogram = crate::histogram::Histogram::new(&device);
         histogram.bind(&device, &targets.color);
@@ -8333,6 +8344,8 @@ impl Backend {
             gbuf_pipelines,
             gbuf_wide,
             rr_compiled: rr,
+            base_metered: rr && !guides,
+            meter_refused,
             snapshot_rr_off: None,
             pipeline_workers: Vec::new(),
             reload_seen,
@@ -11654,8 +11667,13 @@ impl Backend {
     /// The bind groups that read the render targets, all but the
     /// anti-aliasing's own (`Taa`).
     fn bind_targets(&mut self) {
-        self.exposure
-            .bind(&self.device, &self.targets.color, &self.targets.depth_ss, &self.glow.views[1]);
+        self.exposure.bind(
+            &self.device,
+            &self.targets.color,
+            &self.targets.depth_ss,
+            &self.glow.views[1],
+            self.targets.albedo.as_ref(),
+        );
         self.histogram.bind(&self.device, &self.targets.color);
         self.remake_frame_groups();
         self.gbuf_group = self.targets.gbuf.as_ref().map(|g| {
@@ -11831,6 +11849,31 @@ impl Backend {
         rr_wanted(&self.device, &self.lost, self.external, s) && self.snapshot_rr_off.is_none()
     }
 
+    /// The exposure measures the light on the surfaces with `s`
+    /// (exposure.rs `meter_light`), for which the scene's passes draw their
+    /// base colour even without Ray Reconstruction. Not the second camera's.
+    fn meters_light(&self, s: &RenderSettings) -> bool {
+        !self.external && !self.meter_refused && crate::exposure::meter_light(s.exposure_meter_light)
+    }
+
+    /// The scene's passes draw the surfaces' base colour with `s`: for Ray
+    /// Reconstruction or for the exposure.
+    fn base_colour_here(&self, s: &RenderSettings) -> bool {
+        self.rr_here(s) || self.meters_light(s)
+    }
+
+    /// Whether the base colour the pipelines draw is for the exposure alone
+    /// with `s` (`base_metered`): so it stays until Ray Reconstruction is
+    /// wanted or the pipelines no longer draw it. Never without the option.
+    fn metered_alone(&self, s: &RenderSettings) -> bool {
+        self.rr_compiled && (self.base_metered || self.meters_light(s)) && !self.rr_here(s)
+    }
+
+    /// The pipelines draw Ray Reconstruction's guides for it.
+    fn guides_drawn(&self) -> bool {
+        self.rr_compiled && !self.base_metered
+    }
+
     /// The run of captures `snapshot_rr_off` stands for is over: none
     /// began within `DLSS_ASIDE` of the last one's end (Try again or
     /// another model asked during it takes effect from here). The window's
@@ -11856,6 +11899,7 @@ impl Backend {
         let (samples, gbuf, paths) = (self.msaa_samples, self.gbuf_pipelines, self.shader_paths);
         log::warn!("snapshot: Ray Reconstruction refused for the captures: compiling super resolution's pipelines for them");
         self.pipeline_build = None;
+        let metered = self.meters_light(&self.settings);
         let (scene, impostors) = Self::make_pipelines(
             &self.device,
             &self.frame_layout,
@@ -11868,13 +11912,13 @@ impl Backend {
             self.water_gate.layout(),
             samples,
             self.config.format,
-            gbuf,
-            false,
+            gbuf_drawn(gbuf, metered),
+            metered,
             paths,
             pipeline_batch::Schedule::Immediate,
         )
         .expect("immediate pipelines cannot be cancelled");
-        self.rr_compiled = false;
+        self.rr_compiled = metered;
         // (makes the targets again, `rebuild_targets`)
         self.apply_settings_with(self.settings, Some((samples, gbuf, scene, impostors)));
     }
@@ -11901,7 +11945,7 @@ impl Backend {
     /// without the guides, from targets made without the copies
     /// (`make_targets_now`).
     fn dlss_inputs<'a>(&'a self, motion_read: &'a wgpu::TextureView) -> crate::dlss::Inputs<'a> {
-        let rr_here = !(self.snapshot_window.is_some() && self.snapshot_rr_refused());
+        let rr_here = self.guides_drawn() && !(self.snapshot_window.is_some() && self.snapshot_rr_refused());
         let (depth, motion) = match (&self.targets.rr_inputs, &self.targets.ao_depth) {
             (Some(rr), _) => (&rr.depth.1, &rr.motion.1),
             (None, Some((_, view))) => (view, motion_read),
@@ -11990,11 +12034,16 @@ impl Backend {
         // resolution's pipelines first, before any of its targets are
         // asked for again (the targets are made with them,
         // `snapshot_without_rr`)
-        if self.snapshot_window.is_some() && self.rr_compiled && (self.snapshot_rr_off.is_some() || self.snapshot_rr_refused()) {
+        if self.snapshot_window.is_some() && self.guides_drawn() && (self.snapshot_rr_off.is_some() || self.snapshot_rr_refused()) {
             self.snapshot_without_rr();
             return;
         }
         let (rr_refused, refused) = crate::gpu_alloc::scoped(&device, || self.make_targets_now(refuse, None));
+        // (first of what they serve to go: the exposure's own measure)
+        if self.memory_refused(rr_refused) && self.meters_light(&self.settings) {
+            log::warn!("render targets: no video memory for the base colour, the exposure measures the picture");
+            self.meter_refused = true;
+        }
         // a photo or film frame's: drawn again at once with super
         // resolution's pipelines and targets alone, the window's Ray
         // Reconstruction left as it was (the refused set gives way to a
@@ -12009,7 +12058,7 @@ impl Backend {
         // and the next try makes the set without them (`make_targets`); a
         // snapshot's is remembered for the captures alone
         // (`make_targets_now`)
-        if self.memory_refused(rr_refused) && self.snapshot_window.is_none() {
+        if self.memory_refused(rr_refused) && self.snapshot_window.is_none() && self.guides_drawn() {
             crate::dlss::rr_targets_refused(!self.external);
         }
         if self.memory_refused(refused || rr_refused) || refuse {
@@ -12188,7 +12237,7 @@ impl Backend {
                 // Reconstruction only while Streamline has not refused it (the
                 // guides' pipelines may still be compiled after a refusal,
                 // and super resolution's sizes are its own)
-                let rr = self.rr_compiled && crate::dlss::rr_ready_on(&self.device);
+                let rr = self.guides_drawn() && crate::dlss::rr_ready_on(&self.device);
                 crate::dlss::optimal_size(&self.device, &self.lost, window, ratio, rr)
                     .unwrap_or_else(|| crate::dlss::render_size(window, ratio))
             }
@@ -12216,7 +12265,7 @@ impl Backend {
         // (a snapshot's Ray Reconstruction targets refused: super
         // resolution draws every capture from here, the window's left as it
         // was)
-        if rr_refused && snapshot && !self.lost.get() {
+        if rr_refused && snapshot && self.guides_drawn() && !self.lost.get() {
             crate::dlss::snapshot_rr_targets_refused();
         }
         let smaa = (self.settings.aa == AntiAliasing::Smaa).then(|| {
@@ -12328,7 +12377,10 @@ impl Backend {
     pub fn apply_settings(&mut self, s: RenderSettings) {
         let samples = scene_samples(&self.msaa_supported, s.aa);
         let paths = self.paths_wanted(&s);
-        let albedo = self.rr_here(&s);
+        if !s.exposure_meter_light {
+            self.meter_refused = false;
+        }
+        let albedo = self.base_colour_here(&s);
         let gbuf = gbuf_wanted(&self.device, self.external, &self.gbuf_wide, &s, samples);
         // (the frames' paths alone change: the same targets draw with the
         // new set, which is swapped in as it is)
@@ -12859,6 +12911,11 @@ impl Backend {
             || s.water_reflection_scale != self.settings.water_reflection_scale
             || crate::water_optics::scale(s.water_effects) != crate::water_optics::scale(self.settings.water_effects)
             || s.mirror_scale != self.settings.mirror_scale;
+        // (Ray Reconstruction in the place of super resolution, or back, on
+        // the base colour the exposure keeps drawn)
+        let metered = self.metered_alone(&s);
+        targets_dirty |= metered != self.base_metered;
+        self.base_metered = metered;
         let taa_was = self.taa.is_some();
         if let Some((samples, gbuf, scene, impostors)) = rebuilt {
             self.msaa_samples = samples;
@@ -14771,7 +14828,7 @@ impl Backend {
     fn film_set(&self, f: &TargetSet, size: (u32, u32)) -> FilmSet {
         FilmSet {
             same_size: f.size == size,
-            rr_refused: self.rr_compiled && (self.snapshot_rr_off.is_some() || self.snapshot_rr_refused()),
+            rr_refused: self.guides_drawn() && (self.snapshot_rr_off.is_some() || self.snapshot_rr_refused()),
             dlss_missing: !self.film_dlss_retried
                 && self.dlss_wanted()
                 && !crate::dlss::refused_here()
@@ -15789,7 +15846,7 @@ impl Backend {
             // (nor while the window's pipelines are still compiled back: it
             // would draw without the guides)
             let follows =
-                !self.rr_compiled || self.capture_open.is_open() || self.capture_ended.is_some_and(|at| at.elapsed() <= DLSS_ASIDE);
+                !self.guides_drawn() || self.capture_open.is_open() || self.capture_ended.is_some_and(|at| at.elapsed() <= DLSS_ASIDE);
             let was = self.capture_open.drawing();
             let turn = self
                 .capture_open
@@ -15810,7 +15867,8 @@ impl Backend {
         // `paths_wanted`)
         if settings != self.settings
             || self.pipeline_build.is_some()
-            || self.rr_compiled != self.rr_here(&settings)
+            || self.rr_compiled != self.base_colour_here(&settings)
+            || self.base_metered != self.metered_alone(&settings)
             || self.paths_wanted(&settings) != self.shader_paths
         {
             self.apply_frame_settings(settings);
@@ -22450,6 +22508,7 @@ impl Backend {
                     && self.settings.hdr,
                 film_dt: f.film_dt,
                 steady_dark: self.settings.exposure_steady_dark,
+                meter_light: crate::exposure::meter_light(self.settings.exposure_meter_light),
                 glow: self.glow_drawn,
                 scale: post.exposure,
             },
@@ -24817,6 +24876,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
             ssr: true,
             dlss: true,
             dlss_rr: true,
+            exposure_meter_light: true,
             soft_shadows: true,
             rain_surfaces: true,
             photo_paths: true,

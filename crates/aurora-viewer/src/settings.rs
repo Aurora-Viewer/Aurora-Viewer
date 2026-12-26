@@ -2355,6 +2355,9 @@ pub struct Settings {
     /// Dim rooms keep their brightness as lamps leave the view
     /// (aurora-render `RenderSettings::exposure_steady_dark`).
     pub exposure_steady_dark: bool,
+    /// The automatic exposure measures the light, not the picture
+    /// (aurora-render `RenderSettings::exposure_meter_light`).
+    pub exposure_meter_light: bool,
     /// Local exposure (aurora-render `LocalExposureSettings`): on, how much
     /// of it, and of the shadows' lift, 0 to 1.
     pub local_exposure: bool,
@@ -3608,6 +3611,7 @@ impl Default for Settings {
             reflection_probes: 3,
             probe_cloud_ambient: true,
             exposure_steady_dark: true,
+            exposure_meter_light: false,
             local_exposure: true,
             local_exposure_strength: 1.0,
             local_exposure_shadows: 1.0,
@@ -5388,6 +5392,7 @@ impl Settings {
             rt_tuning: self.rt_tuning(),
             probe_cloud_ambient: aurora_render::probe_cloud_ambient_from_env().unwrap_or(self.probe_cloud_ambient),
             exposure_steady_dark: self.exposure_steady_dark,
+            exposure_meter_light: self.exposure_meter_light,
             local_exposure: self.local_exposure_now(),
             // set each frame by the app while it rains
             rain_surfaces: false,

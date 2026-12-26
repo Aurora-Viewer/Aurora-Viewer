@@ -16808,6 +16808,7 @@ What the inventory must show with these scenarios:
 | `AURORA_AUTO_EXPOSURE=0`, `1` or `alt` | Automatic exposure of non-classic skies off, on or one second in two |
 | `AURORA_EXPOSURE_DARK=mean` or `level` | A dark scene told by its average luminance (the way before) or its log-average, for this launch, instead of the setting |
 | `AURORA_EXPOSURE_DARK_BAND=<low>,<stops>` | The log-average under which a scene is truly dark, and the stops above it over which it stops being (`0.0006,4`); invalid: ignored |
+| `AURORA_EXPOSURE_METER=picture` or `light` | The automatic exposure measures the picture or the light on the surfaces, for this launch, instead of the setting |
 | `AURORA_LOCAL_EXPOSURE=0` or `1`, `AURORA_LOCAL_EXPOSURE_STRENGTH=<0-100>`, `AURORA_LOCAL_EXPOSURE_SHADOWS=<0-100>` | The local exposure off or on, its strength and the shadows' (%), for this launch, instead of the settings |
 | `AURORA_EXPOSURE_LOCK=<0.1-4>` | The exposure of non-classic skies held at that value for this launch, with the automatic exposure on or off; not a number or out of range: ignored |
 | `AURORA_SPECULAR_AA=0`, `1` or `alt` | Specular anti-aliasing off, on or one second in two for this launch |
@@ -18974,7 +18975,7 @@ What the inventory must show with these scenarios:
   a dark scene opens up, a bright one closes down; a classic sky keeps 1.
   The log gives the value every 30 s and 4 s after a change of sky:
   `auto exposure: 1.805 (target 1.809, average luminance 0.178, level
-  0.0912, range 0.500 to 2.000, 0.142 stops to give back)`. Demo: `AURORA_DEMO_SKY=1,0.8,0,1` (a non-classic sky of gamma
+  0.0912, range 0.500 to 2.000, 0.142 stops to give back), metered on the picture`. Demo: `AURORA_DEMO_SKY=1,0.8,0,1` (a non-classic sky of gamma
   1, like the library Midday) gives that line; `AURORA_DEMO_SKY=1,0.8,1,1`
   (ambient 1) a brighter scene and a lower exposure (about 1.6).
 - **`AURORA_EXPOSURE_DARK=mean|level`**, **`AURORA_EXPOSURE_DARK_BAND=<low>,<stops>`**:
@@ -18985,6 +18986,15 @@ What the inventory must show with these scenarios:
   `mean` tells it by the average, the way before, which followed the lamps in
   view: turn in the neon room (`AURORA_DEMO_NEON_ROOM=closed`,
   `AURORA_DEMO_NEON_LOOK`) until the strip leaves the view and the walls dim.
+- **`AURORA_EXPOSURE_METER=picture|light`**: what the automatic exposure
+  measures (Preferences › Graphics › Exposure and glow, "Measure the light", an
+  experiment, off by default). `light` divides each surface by its base colour
+  and counts it as a mid grey, so that a black floor and a white wall lit alike
+  call for the same exposure; the sky and the water count as they are. It has
+  the scene's passes draw the base colour that otherwise only Ray
+  Reconstruction asks for (the pipelines are compiled once when it is turned
+  on); without the video memory for it, the picture is measured. The log line
+  ends with `metered on the light` or `on the picture`.
 - **`AURORA_LOCAL_EXPOSURE=0|1`**, **`AURORA_LOCAL_EXPOSURE_STRENGTH=<0-100>`**,
   **`AURORA_LOCAL_EXPOSURE_SHADOWS=<0-100>`**: the local exposure
   (`aurora-render/src/local_exposure.rs`, Preferences › Graphics › Exposure

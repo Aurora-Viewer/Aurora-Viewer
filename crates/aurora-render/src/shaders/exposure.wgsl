@@ -34,6 +34,9 @@ struct Params {
     // z the level under which a scene is truly dark, w the stops above it
     // over which it stops being (`dark_factor`); z 0: by the average instead
     c: vec4<f32>,
+    // x 1: the light that falls on the surfaces is measured, not the picture
+    // (`albedo` holds their base colour)
+    d: vec4<f32>,
 };
 
 @group(0) @binding(0) var scene: texture_2d<f32>;
@@ -47,6 +50,8 @@ struct Params {
 // exposure, without the dark scene's part and eased as [0] is: what the
 // local exposure may give back (local_exposure.wgsl)
 @group(0) @binding(4) var<storage, read_write> state: array<f32, 6>;
+// the surfaces' base colour (alpha 0 where none was drawn: the sky, water)
+@group(0) @binding(5) var albedo: texture_2d<f32>;
 
 const SIDE: u32 = 16u;
 const GRID: f32 = 256.0;
@@ -55,6 +60,10 @@ var<workgroup> partial: array<vec2<f32>, 256>;
 
 // Black counts as this in the log-average.
 const LEVEL_FLOOR: f32 = 0.0001220703125; // 2^-13
+// What every surface counts as when the light is measured, a mid grey, and
+// the darkest base colour divided by: a black one would tell nothing.
+const MID_GREY: f32 = 0.18;
+const DARKEST: f32 = 0.04;
 
 fn lum(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -68,6 +77,14 @@ fn cell_luminance(cell: vec2<u32>) -> f32 {
     let uv = (vec2<f32>(cell) + 0.5) / GRID * 0.6 + vec2<f32>(0.2, 0.3);
     let px = min(vec2<u32>(uv * vec2<f32>(dims)), dims - vec2<u32>(1u));
     var c = textureLoad(scene, px, 0).rgb;
+    // Aurora's own, an experiment: a black floor or a white wall lit alike
+    // call for the same exposure
+    if (p.d.x > 0.5) {
+        let base = textureLoad(albedo, px, 0);
+        if (base.a > 0.5) {
+            c = c / max(base.rgb, vec3<f32>(DARKEST)) * MID_GREY;
+        }
+    }
     // RenderDiffuseLuminanceScale on everything but what no surface wrote
     // (luminanceF.glsl): the Legacy Viewer reads the G-buffer's flags, cleared
     // to 1, GBUFFER_FLAG_HAS_HDRI (LLViewerDisplay's glClearColor(1, 0, 1, 1)),

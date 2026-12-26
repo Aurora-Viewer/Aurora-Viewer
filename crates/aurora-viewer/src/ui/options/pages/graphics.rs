@@ -1434,6 +1434,11 @@ fn light(cx: &mut Cx) {
             &field!(exposure_steady_dark),
         );
         cx.experimental().toggle(
+            tr!("ui-options-exposure-meter-light"),
+            tr!("ui-options-exposure-meter-light-help"),
+            &field!(exposure_meter_light),
+        );
+        cx.experimental().toggle(
             tr!("ui-options-local-exposure"),
             tr!("ui-options-local-exposure-help"),
             &field!(local_exposure),

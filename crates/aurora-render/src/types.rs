@@ -2009,6 +2009,9 @@ pub struct RenderSettings {
     /// log-average luminance, which stays put as lamps enter and leave the
     /// view (exposure.wgsl `dark_factor`), not by its average.
     pub exposure_steady_dark: bool,
+    /// The automatic exposure measures the light on the surfaces, not the
+    /// picture (exposure.rs `meter_light`).
+    pub exposure_meter_light: bool,
     /// The local exposure (local_exposure.rs).
     pub local_exposure: LocalExposureSettings,
     /// Rain prototype: the G-buffer of the screen-space reflections is drawn
@@ -2113,6 +2116,7 @@ impl Default for RenderSettings {
             rt_tuning: RtTuning::default(),
             probe_cloud_ambient: true,
             exposure_steady_dark: true,
+            exposure_meter_light: false,
             local_exposure: LocalExposureSettings::default(),
             rain_surfaces: false,
             anisotropy: 8,
