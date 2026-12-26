@@ -4380,8 +4380,10 @@ impl App {
         // the build tools: a question (Abandon land, Divide…) and its land, a
         // colour being tried, and what was asked too late to be sent
         self.build.session_ended();
-        // (LLFloaterTools::onClose, like `BuildTool::close`)
+        // (as `BuildTool::close` leaves it)
         self.settings.build.edit_linked = false;
+        // the object profile has an editor of its own
+        self.object_profile = Default::default();
     }
 
     fn back_to_login(&mut self, error: Option<String>) {

@@ -996,6 +996,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
                 match m {
                     EqMessage::Event(e) => s.on_eq_event(e),
                     EqMessage::Lost(sim) => s.on_eq_lost(sim),
+                    EqMessage::Answer(answer) => emit(s.sh, *answer),
                 }
             }
             Some((addr, seed, caps)) = caps_rx.recv() => {

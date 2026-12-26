@@ -15,38 +15,28 @@
 //! event.
 
 use super::{EqMessage, Session};
-use crate::EventSender;
 use crate::currency::{self, CurrencyQuote, Password};
 use crate::land_tool::{self, LandToolBuy};
 use crate::types::NetEvent;
 use tokio::sync::mpsc;
 
-/// Where a helper's answer goes: to the session that asked. The events are
-/// shared by every session of the viewer, and an answer names no purchase: a
-/// late one would release what the next login, of another account maybe, has
-/// pending.
-struct Answers {
-    events: EventSender,
-    /// Closed once that session is over.
-    session: mpsc::UnboundedSender<EqMessage>,
-}
+/// Where a helper's answer goes: to the session that asked, which tells the
+/// viewer. The viewer's events are shared by every session, and an answer
+/// names no purchase: a late one would release what the next login, of another
+/// account maybe, has pending.
+struct Answers(mpsc::UnboundedSender<EqMessage>);
 
 impl Answers {
     fn send(&self, answer: NetEvent) {
-        if self.session.is_closed() {
+        if self.0.send(EqMessage::Answer(Box::new(answer))).is_err() {
             log::info!("the answer of a purchase helper came after its session: dropped");
-            return;
         }
-        let _ = self.events.send(answer);
     }
 }
 
 impl Session<'_> {
     fn answers(&self) -> Answers {
-        Answers {
-            events: self.sh.events.clone(),
-            session: self.eq_tx.clone(),
-        }
+        Answers(self.eq_tx.clone())
     }
 
     /// LLCurrencyUIManager::Impl::updateCurrencyInfo.
@@ -133,17 +123,16 @@ mod tests {
     /// A purchase accepted after the logout is not told to the next session.
     #[test]
     fn a_helper_s_answer_ends_with_its_session() {
-        let (tx, received) = crossbeam_channel::unbounded();
-        let (session, session_rx) = mpsc::unbounded_channel();
-        let answers = Answers {
-            events: EventSender(tx),
-            session,
+        let (session, mut received) = mpsc::unbounded_channel();
+        let answers = Answers(session);
+        answers.send(NetEvent::LandToolPrepared(Ok(())));
+        let Ok(EqMessage::Answer(answer)) = received.try_recv() else {
+            panic!("told to the session that asked");
         };
+        assert!(matches!(*answer, NetEvent::LandToolPrepared(Ok(()))));
+        // over: the answer has nowhere to go
+        drop(received);
         answers.send(NetEvent::LandToolPrepared(Ok(())));
-        assert!(matches!(received.try_recv(), Ok((_, NetEvent::LandToolPrepared(Ok(()))))));
-        drop(session_rx);
-        answers.send(NetEvent::LandToolPrepared(Ok(())));
-        answers.send(NetEvent::CurrencyBought(Ok(())));
-        assert!(received.try_recv().is_err());
+        assert!(answers.0.is_closed());
     }
 }

@@ -1584,9 +1584,15 @@ impl BuildTool {
     /// session. The windows close, as `close` leaves them; a field added to
     /// the struct is not carried over unless it is named below.
     pub fn session_ended(&mut self) {
-        if self.replacement_busy() {
-            // what it already sent stays done: nobody is left to finish it
-            log::warn!("object replacement interrupted by the end of the session: the objects may be partly changed");
+        // what these already sent stays done: nobody is left to finish it
+        for (job, busy) in [
+            ("object replacement", self.replacement_busy()),
+            ("contents permissions", self.ui.bulk.job.is_some()),
+            ("deep permissions", self.ui.bulk.deep.is_some()),
+        ] {
+            if busy {
+                log::warn!("{job}: interrupted by the end of the session, the objects may be partly changed");
+            }
         }
         let mut old = std::mem::take(self);
         old.ui.session_ended();
