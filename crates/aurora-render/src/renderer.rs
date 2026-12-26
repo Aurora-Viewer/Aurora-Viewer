@@ -16672,7 +16672,11 @@ impl Backend {
         // (and the traced light for the pipelines that read it: while the
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
-        self.rt_now = f.shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        let rt_ready = f.shadows && self.shader_paths.traced() && self.targets.rt.is_some() && rt_faces.is_some();
+        // (nor with no level to trace while a refusal is waited out: the
+        // shadow maps are drawn meanwhile, `RtShadows::start_frame`)
+        self.rt_now = rt_ready && self.rt.as_mut().is_some_and(|rt| rt.start_frame(&self.queue));
+        let rt_idle = rt_ready && !self.rt_now;
         // (the traced shadows take the soft ones' place)
         self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
@@ -19820,9 +19824,26 @@ impl Backend {
                 rt.encode_noise(&self.device, &self.queue, &mut encoder, t, &self.dummies.black);
             }
         } else if let Some(faces) = &rt_faces {
-            // a frame not traced (its shadows off, the pipelines compiling,
-            // no targets): the skeletons its faces build again, `Faces::hand_back`
-            faces.hand_back();
+            if rt_idle && let (Some(rt), Some(t)) = (&mut self.rt, &self.targets.rt) {
+                // no level and none can be made: what was let go of is still
+                // released, the skeletons handed back and the targets the
+                // shading binds cleared
+                rt.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    t,
+                    &self.targets.depth_ss,
+                    &self.dummies.black,
+                    &scene,
+                    faces,
+                );
+            } else {
+                // a frame not traced (its shadows off, the pipelines
+                // compiling, no targets): the skeletons its faces build again,
+                // `Faces::hand_back`
+                faces.hand_back();
+            }
         }
         mark(&mut encoder, MARK_CONTACT_END);
         // ---- soft sun shadows: the shadow of each pixel of the prepass (or
@@ -23786,8 +23807,8 @@ impl Backend {
         }
         // (the skeletons' levels let go of are held until the card says it
         // is done with the frame that built without them, or a later one:
-        // each frame drawn and accepted, traced or not, and only here, never
-        // at the encode, rt_shadows.rs `Finished`)
+        // each frame drawn and accepted, traced or not; else only at a fresh
+        // start, never for the frame being encoded, rt_shadows.rs `Finished`)
         if !rejected && let Some(rt) = &self.rt {
             rt.submitted(&self.queue);
         }
