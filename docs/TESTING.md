@@ -7775,8 +7775,9 @@ both open states and the selection count. Capture at frame 620.
   side of the red wall to the other in `frames` frames (120 if the value is
   not a number) and back, and so on; from the frame `stop` it stays as it
   is (the log line `demo lamp: the projector stopped at frame`). For what
-  must follow a beam that turns: with `AURORA_RT_SHADOWS=1 AURORA_RT_GI=1`,
-  a capture a few frames after `stop` must show the light the wall bounces
+  must follow a beam that turns: with `AURORA_SHADOWS=3
+  AURORA_RT_SHADOWS=1 AURORA_RT_GI=1` (nothing is traced with the shadows
+  off), a capture a few frames after `stop` must show the light the wall bounces
   where one taken 600 frames later does, not a trail of where the beam was
   (rt_gi.wgsl `lamp_step`).
 - **`AURORA_DEMO_LAMP_ROWS=1`** (`demo_lamp_rows.rs`): from 6 m to 16 m
@@ -18686,8 +18687,8 @@ What the inventory must show with these scenarios:
   `projector`: walled up, the neons plain, and a white projector by the
   south wall turned to the red one, the room's only light. Under a sky
   that lights nothing (`AURORA_DEMO_TOD=0
-  AURORA_DEMO_SKY=1,0.8,0.0001,2,0`), with `AURORA_RT_SHADOWS=1
-  AURORA_RT_GI=1` at frame 4000 the floor, the ball, the far wall and our
+  AURORA_DEMO_SKY=1,0.8,0.0001,2,0`), with `AURORA_SHADOWS=3
+  AURORA_RT_SHADOWS=1 AURORA_RT_GI=1` at frame 4000 the floor, the ball, the far wall and our
   avatar take the red the lit wall bounces, with `AURORA_RT_SKY_KEPT=100` as
   with `0` (the picture's mean luminance 0.268 and 0.218, against 0.196
   with `AURORA_RT_GI=0`; before rt_light.wgsl `projector_light`, 0.196

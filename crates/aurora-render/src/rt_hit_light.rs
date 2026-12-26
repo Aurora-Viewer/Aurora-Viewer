@@ -389,6 +389,13 @@ mod tests {
         assert_eq!(rows[8], [0.25, 0.25, 0.25, s.density_multiplier]);
         assert_eq!(rows[9], [0.5, 0.6, 0.7, s.haze_horizon]);
         assert_eq!(rows[10], [0.24, 0.45, 0.76, s.haze_density]);
+        // under a cloudy sky the probes light by, the hits leave out the
+        // clouds' share where the view reads it from the probes, and keep
+        // the whole of it where it does not
+        let clouds = crate::probes::cloud_ambient(0.5);
+        (s.cloud_shadow, s.probe_ambiance, s.classic, s.no_post) = (0.5, 1.0, false, false);
+        assert_eq!(sky_rows(&s, 0.0, true)[11], [clouds, 1.0, 0.0, 0.0]);
+        assert_eq!(sky_rows(&s, 0.0, false)[11], [clouds, 0.0, 0.0, 0.0]);
         s.studio_aurora[0][3] = 1.0;
         assert_eq!(sky_rows(&s, 0.0, true)[6][3], 0.0);
     }

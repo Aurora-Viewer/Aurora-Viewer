@@ -660,7 +660,7 @@ fn sky_pixel(in: SkyOut) -> vec4<f32> {
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     let sky = sky_pixel(in);
-    capture_sky = grey_of(sky.rgb);
+    capture_sky = sky.rgb;
     return vec4<f32>(sky.rgb, capture_alpha(sky.a));
 }
 

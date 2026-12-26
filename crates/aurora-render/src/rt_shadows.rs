@@ -11082,7 +11082,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(
             shade.contains("let sky = mix(1.0, screen_sky(frag), traced_ambient());")
                 && shade.contains("let kept = ao * sky;")
-                && shade.contains("mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced);"),
+                && shade.contains("mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced, diffuse_color);"),
             "{shade}"
         );
         // the sky's reflection by the same share as its ambient
@@ -11161,10 +11161,11 @@ fn rule(v: vec4<f32>) -> f32 {{
         // the lamps' light once: the larger of the probes' and the traced,
         // by the view's own rule and switch
         assert!(reflect.contains("if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {"));
-        assert!(reflect.contains("around = larger_of(lit, around) - lit;"));
+        assert!(reflect.contains("around = larger_of(lit, around, base) - lit;"));
         let probes = norm(RT_PROBES)
-            .replace("dot(p, LUMA)", "grey_of(p)")
-            .replace("dot(t, LUMA)", "grey_of(t)");
+            .replace("dot(base, LUMA)", "grey_of(base)")
+            .replace("dot(p * sent, LUMA)", "grey_of(p * sent)")
+            .replace("dot(t * sent, LUMA)", "grey_of(t * sent)");
         assert_eq!(
             crate::blend_tests::shader_function(&probes, "larger_of", &[]),
             crate::blend_tests::shader_function(&common, "larger_of", &[])

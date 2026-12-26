@@ -761,13 +761,14 @@ fn the_larger_bounce_is_never_under_the_probes_nor_over_the_larger() {
     // the other without an edge, where they cross included
     assert!(source.contains("return (p + t) * ((lp + f) / (lp + lt));"), "{source}");
     let grey = |c: glam::Vec3| c.dot(glam::Vec3::new(0.2126, 0.7152, 0.0722));
-    let mixed = |p: glam::Vec3, t: glam::Vec3| {
-        if grey(t) <= 0.0 {
-            p
-        } else {
-            (p + t) * (larger_of(grey(p), grey(t)) / (grey(p) + grey(t)))
-        }
+    assert!(source.contains("let lp = grey_of(p * sent);") && source.contains("let lt = grey_of(t * sent);"));
+    assert!(source.contains("select(vec3<f32>(1.0), base / max(shown, 1e-6), shown > 1e-6)"));
+    let on = |p: glam::Vec3, t: glam::Vec3, base: glam::Vec3| {
+        let sent = if grey(base) > 1e-6 { base / grey(base) } else { glam::Vec3::ONE };
+        let (lp, lt) = (grey(p * sent), grey(t * sent));
+        if lt <= 0.0 { p } else { (p + t) * (larger_of(lp, lt) / (lp + lt)) }
     };
+    let mixed = |p: glam::Vec3, t: glam::Vec3| on(p, t, glam::Vec3::ONE);
     let (dim, red) = (glam::Vec3::new(0.05, 0.045, 0.04), glam::Vec3::new(0.12, 0.02, 0.015));
     assert_eq!(mixed(dim, glam::Vec3::ZERO), dim);
     let share = |c: glam::Vec3| c.x / c.element_sum();
@@ -779,5 +780,28 @@ fn the_larger_bounce_is_never_under_the_probes_nor_over_the_larger() {
         assert!(out.min_element() >= 0.0, "{t}: {out}");
         assert!(share(out) >= last && share(out) - last < 0.005, "an edge at {t}: {out}");
         last = share(out);
+    }
+    // on a coloured face too, whatever the two lights' colours: what it
+    // sends back is never under what the probes' light alone had it send,
+    // nor over the larger of the two
+    let colours = [
+        glam::Vec3::X,
+        glam::Vec3::Y,
+        glam::Vec3::Z,
+        glam::Vec3::ONE,
+        glam::Vec3::new(0.8, 0.05, 0.02),
+        glam::Vec3::new(0.02, 0.03, 0.4),
+        glam::Vec3::splat(0.01),
+        glam::Vec3::ZERO,
+    ];
+    for base in colours {
+        for p in colours {
+            for t in colours.iter().flat_map(|t| [0.01, 0.3, 1.0, 5.0].map(|k| *t * k)) {
+                let (with, without) = (grey(on(p, t, base) * base), grey(p * base));
+                let most = without.max(grey(t * base));
+                assert!(with >= without * (1.0 - 1e-5), "{base} {p} {t}: {without} -> {with}");
+                assert!(with <= most * (1.0 + 1e-5), "{base} {p} {t}: {most} -> {with}");
+            }
+        }
     }
 }

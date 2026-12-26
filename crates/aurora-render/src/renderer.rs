@@ -15226,7 +15226,6 @@ impl Backend {
             p.params.photo_job = None;
             p.params.film_job = None;
             p.params.film_dt = None;
-            p.params.exposure_cut = false;
             // the headset shows no prompt, and a view that bends is
             // unpleasant in it: no light of a gift there
             p.params.gift_lights.clear();
@@ -15776,6 +15775,9 @@ impl Backend {
             self.wait_for_sub_frames();
         }
         self.motion_cut |= motion_cut;
+        if params.exposure_cut {
+            self.local_exposure.cut();
+        }
         self.shift_weather(world_shift);
         let mut stats = RenderStats::default();
         if let Some(t) = &mut self.timer {
@@ -17427,10 +17429,8 @@ impl Backend {
         };
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
-        // (without the probes no face takes the clouds' share from them, and
-        // the hits keep it)
-        let probes_read = crate::probes::enabled_word(f.probes.enabled, probe_list.len()) != 0;
-        let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1], self.settings.probe_cloud_ambient && probes_read);
+        let clouds_read = crate::probes::clouds_read(self.settings.probe_cloud_ambient, f.probes.enabled, probe_list.len());
+        let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1], clouds_read);
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from
         let fu_snow = {
@@ -22539,7 +22539,6 @@ impl Backend {
             self.exposure.state(),
             local_frame,
             &eased,
-            f.exposure_cut,
             f.photo_job.is_some(),
         );
         mark(&mut encoder, MARK_LOCAL_EXPOSURE_END);

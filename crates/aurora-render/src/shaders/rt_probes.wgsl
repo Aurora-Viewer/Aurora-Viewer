@@ -201,9 +201,11 @@ fn ambient_at(lit: HitLight, p: vec3<f32>, n: vec3<f32>) -> ProbeLight {
 }
 
 // common.wgsl `larger_of`, word for word but for the luminance's name.
-fn larger_of(p: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
-    let lp = dot(p, LUMA);
-    let lt = dot(t, LUMA);
+fn larger_of(p: vec3<f32>, t: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    let shown = dot(base, LUMA);
+    let sent = select(vec3<f32>(1.0), base / max(shown, 1e-6), shown > 1e-6);
+    let lp = dot(p * sent, LUMA);
+    let lt = dot(t * sent, LUMA);
     if (lt <= 0.0) { return p; }
     let d = max(lt - lp, 0.0);
     let k = max(0.1 * lp, 1e-6);

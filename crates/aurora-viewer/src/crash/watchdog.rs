@@ -323,6 +323,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "probes",
     "probe-count",
     "probe-range",
+    "probe-clouds",
     "water-fx",
     "water-fx-quality",
     "water-waves",

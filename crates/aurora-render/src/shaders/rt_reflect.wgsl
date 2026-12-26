@@ -280,7 +280,7 @@ fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, occlusion: f
     var around = gi_bounced(r) * (occlusion * params.indirect.x);
     if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {
         let lit = ambient.lit * open;
-        around = larger_of(lit, around) - lit;
+        around = larger_of(lit, around, base) - lit;
     }
     return hit_diffuse(params.lit, base, metallic, pbr, s.normal, -normalize(ray), direct,
                        ambient.rgb * open, open, around);

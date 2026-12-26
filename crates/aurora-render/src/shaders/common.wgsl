@@ -3182,14 +3182,18 @@ fn traced_bounced() -> f32 {
     return select(w, 1.0, w >= 2.0);
 }
 
-// The larger of two lights by their luminance, `p`'s where they are close,
-// without a step as one passes the other: by luminance never under `p`,
-// never over the larger, at most a twentieth of `p` under it (gi/tests.rs
-// mirrors it). Its hue is the sum's: the larger's own drew an edge on a wall
-// where a grey light met a coloured one. A channel of `p` may drop.
-fn larger_of(p: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
-    let lp = grey_of(p);
-    let lt = grey_of(t);
+// The larger of two lights on a face of colour `base`, by the luminance each
+// gives it: a red wall sends back nothing of a green light, which must not
+// stand for the red one it shows. `p`'s where they are close, without a step
+// as one passes the other: by that luminance never under `p`, never over the
+// larger, at most a twentieth of `p` under it (gi/tests.rs mirrors it). Its
+// hue is the sum's: the larger's own drew an edge on a wall where a grey
+// light met a coloured one. A channel of `p` may drop.
+fn larger_of(p: vec3<f32>, t: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    let shown = grey_of(base);
+    let sent = select(vec3<f32>(1.0), base / max(shown, 1e-6), shown > 1e-6);
+    let lp = grey_of(p * sent);
+    let lt = grey_of(t * sent);
     if (lt <= 0.0) { return p; }
     let d = max(lt - lp, 0.0);
     let k = max(0.1 * lp, 1e-6);
@@ -3203,13 +3207,14 @@ fn larger_of(p: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
 // so their sum counted a lamp-lit room twice: the larger of the two stands
 // for that light. A face is never darker than without ray tracing, and
 // takes the bounce the probes miss. Their sum with "larger bounce" off, and
-// with the screen's own indirect light. Aurora's own: the Second Life
-// viewer has no traced light.
-fn ambient_with_bounce(kept: vec3<f32>, lit: vec3<f32>, bounced: vec3<f32>) -> vec3<f32> {
+// with the screen's own indirect light. `base`: the face's diffuse colour,
+// which the result is multiplied by. Aurora's own: the Second Life viewer
+// has no traced light.
+fn ambient_with_bounce(kept: vec3<f32>, lit: vec3<f32>, bounced: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
     if (!traced_mode(TRACED_LARGER)) {
         return kept + bounced;
     }
-    return kept - lit + larger_of(lit, bounced);
+    return kept - lit + larger_of(lit, bounced, base);
 }
 
 // `screen_sky` and `screen_open` in a reflection pass, which has no screen
@@ -3419,7 +3424,7 @@ fn read_skip() -> bool {
 // filtering takes from the colour to tell the light of the place apart
 // (probe_filter.wgsl `cs_irradiance_capture`).
 override CAPTURE_SKY_ALPHA: bool = false;
-var<private> capture_sky: f32 = 0.0;
+var<private> capture_sky: vec3<f32> = vec3<f32>(0.0);
 // Whether the water's fog lies on the way to the face just shaded, as its
 // shading asked `water_fogs_source`: `capture_sky_through` does not ask again.
 var<private> shaded_in_water: bool = false;
@@ -3429,12 +3434,12 @@ var<private> shaded_in_water: bool = false;
 // the fog's) is the sky's too. After the shading, before `capture_alpha`.
 fn capture_sky_through(world_pos: vec3<f32>) {
     if (CAPTURE_SKY_ALPHA) {
-        capture_sky = grey_of(apply_fog_known(vec3<f32>(capture_sky) * water_scene_light(world_pos), world_pos, shaded_in_water));
+        capture_sky = apply_fog_known(capture_sky * water_scene_light(world_pos), world_pos, shaded_in_water);
     }
 }
 
 fn capture_alpha(alpha: f32) -> f32 {
-    if (CAPTURE_SKY_ALPHA) { return capture_sky; }
+    if (CAPTURE_SKY_ALPHA) { return grey_of(capture_sky); }
     return alpha;
 }
 
@@ -3563,9 +3568,9 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         occl *= sky;
     }
     let kept = ao * sky;
-    capture_sky = grey_of(diffuse_color * amb) * kept * mat_ao;
+    capture_sky = diffuse_color * amb * (kept * mat_ao);
     let bounced = screen_indirect(frag) * traced_bounced();
-    col += diffuse_color * mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced);
+    col += diffuse_color * mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced, diffuse_color);
     if (legacy) {
         return col;
     }

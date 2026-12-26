@@ -99,7 +99,7 @@ pub(crate) struct LocalExposure {
     wide: wgpu::ComputePipeline,
     live: Set,
     /// The next live frame that measures takes its level at once: it was cut
-    /// (`encode`), or off since the last one. A photo or a held frame in
+    /// (`cut`), or off since the last one. A photo or a held frame in
     /// between leaves it asked.
     restart: bool,
     /// A photo's, while one is drawn: the window's frames between its tiles
@@ -140,9 +140,15 @@ impl LocalExposure {
         }
     }
 
+    /// Another place than the last frame's: the next live frame that
+    /// measures takes its level at once. Asked as the frame comes, for one
+    /// that is not drawn (no image to draw it into) does not `encode`.
+    pub(crate) fn cut(&mut self) {
+        self.restart = true;
+    }
+
     /// Measures `scene`, the image the tone mapping reads, after the
-    /// automatic exposure and by its clock (`eased`). `cut`: another place
-    /// than the last frame's, its level taken at once. `photo_open`: a
+    /// automatic exposure and by its clock (`eased`). `photo_open`: a
     /// photo is being drawn in parts, whose measure is kept for its tiles.
     #[allow(clippy::too_many_arguments, reason = "the frame's inputs, each its own")]
     pub(crate) fn encode(
@@ -154,10 +160,9 @@ impl LocalExposure {
         exposure: &wgpu::Buffer,
         frame: LocalFrame,
         eased: &crate::exposure::Eased,
-        cut: bool,
         photo_open: bool,
     ) {
-        self.restart |= cut || frame == LocalFrame::Off;
+        self.restart |= frame == LocalFrame::Off;
         let set = match frame {
             LocalFrame::Off | LocalFrame::Apart | LocalFrame::Live if !photo_open => {
                 self.photo = None;
@@ -450,7 +455,10 @@ mod tests {
                 mapped_at_creation: false,
             });
             let mut encoder = device.create_command_encoder(&Default::default());
-            local.encode(&device, &queue, &mut encoder, scene, &exposure, frame, &eased, cut, true);
+            if cut {
+                local.cut();
+            }
+            local.encode(&device, &queue, &mut encoder, scene, &exposure, frame, &eased, true);
             encoder.copy_buffer_to_buffer(&local.live.state, 0, &back, 0, 16);
             queue.submit([encoder.finish()]);
             back.map_async(wgpu::MapMode::Read, .., |r| r.expect("map"));

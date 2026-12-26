@@ -78,7 +78,7 @@ fn traced_ambient() -> f32 { return 1.0; }
 fn traced_bounced() -> f32 { return 1.0; }
 fn traced_mode(bits: u32) -> bool { return true; }
 const TRACED_LARGER: u32 = 0x20000u;
-var<private> capture_sky: f32 = 0.0;
+var<private> capture_sky: vec3<f32> = vec3<f32>(0.0);
 fn probe_pass_radiance() -> f32 { return 1.0; }
 fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, want_b: bool, automatic: bool,
                       amblit: vec3<f32>) -> ProbePair {

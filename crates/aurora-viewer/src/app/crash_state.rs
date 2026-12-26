@@ -565,6 +565,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(true, "probes", Some(u32::from(s.reflection_probes)));
     word(true, "probe-count", Some(s.probe_count));
     word(true, "probe-range", Some(whole(s.probe_range)));
+    word(s.probe_cloud_ambient, "probe-clouds", None);
     word(water, "water-fx", None);
     word(water, "water-fx-quality", Some(u32::from(water_quality)));
     for (on, name) in [
@@ -1091,6 +1092,7 @@ mod tests {
             wet_test_level: 0.0,
         };
         s.exposure_meter_light = true;
+        s.probe_cloud_ambient = true;
         s.motion_blur.enabled = true;
         s.world_look.on = true;
         s.dof.enabled = true;

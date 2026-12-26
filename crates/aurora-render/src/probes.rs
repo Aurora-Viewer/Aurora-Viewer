@@ -7,6 +7,12 @@
 //   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llsettingsvo.cpp
+//     Copyright (C) 2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -378,6 +384,15 @@ pub(crate) struct Probes {
 /// (pipeline_fold.rs).
 pub(crate) fn enabled_word(enabled: bool, probes: usize) -> u32 {
     u32::from(enabled && probes > 0)
+}
+
+/// Whether the view takes the clouds' share of the ambient from the probes,
+/// so that the traced hits leave it out (gi.rs `cloud_carried`): their
+/// captures keep it (`RenderSettings::probe_cloud_ambient`), and the shaders
+/// read them. Before the sky probe's first capture they do not, and the
+/// hits have it all.
+pub(crate) fn clouds_read(kept: bool, enabled: bool, probes: usize) -> bool {
+    kept && enabled_word(enabled, probes) != 0
 }
 
 impl Probes {
@@ -996,6 +1011,11 @@ mod tests {
     #[test]
     fn the_irradiance_capture_keeps_the_clouds_share_of_the_ambient() {
         // (atmosphericsFuncs.glsl, an ambient colour of zero)
+        // the hits leave it out where the probes are read alone
+        for (kept, enabled, probes) in [(false, true, 3), (true, false, 3), (true, true, 0)] {
+            assert!(!clouds_read(kept, enabled, probes));
+        }
+        assert!(clouds_read(true, true, 1));
         assert_eq!(cloud_ambient(0.0), 0.0);
         assert!((cloud_ambient(0.27) - 0.5f32.mul_add(0.27, 0.0).powf(0.9) * 0.57).abs() < 1e-6);
         assert!(cloud_ambient(0.5) > cloud_ambient(0.27));

@@ -300,10 +300,12 @@ fn projector_light(lt: Light, p: vec3<f32>, n: vec3<f32>, pbr: bool) -> LampLigh
     let last = f32(textureNumLevels(tex_pages[texture_page_index(tex_loc.values[slot])])) - 1.0;
     var amb = vec3<f32>(0.0);
     if (ambiance > 0.0) {
-        // the image's mean colour, fading from the middle of the frustum
+        // the image's mean colour, fading from the middle of the frustum:
+        // its alpha with it, as getTexture2DLodAmbient fades all four
         let mean = projector_image(slot, vec2<f32>(0.5), last);
         let off = uv - vec2<f32>(0.5);
-        amb = lt.color_falloff.rgb * mean.rgb * mean.a * clamp((0.25 - dot(off, off)) / 0.25, 0.0, 1.0);
+        let fade = clamp((0.25 - dot(off, off)) / 0.25, 0.0, 1.0);
+        amb = lt.color_falloff.rgb * mean.rgb * mean.a * (fade * fade);
     }
     if (nl <= 0.0) {
         // spotLightF: the ambiance lights a legacy face turned away
