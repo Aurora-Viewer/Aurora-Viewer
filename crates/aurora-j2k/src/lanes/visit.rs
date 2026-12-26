@@ -452,18 +452,27 @@ impl<K: Kind> Unit<K> {
         // SAFETY: asked of the caller; the maps have 32 stripes, and eight of them have 64 tiles.
         unsafe {
             let way = near & (visit ^ visit.wrapping_sub(1));
-            let columns = self.pass_over(tables, lane, 8 * way.count_ones());
-            // the empty tiles, then the one to visit: the lane goes to the one after those that are told
-            let candidates = way | visit.isolate_lowest_one();
-            let passed = columns / 8;
-            let tile = if K::PEXT {
-                K::apart(*tables.powers.get_unchecked(passed as usize), candidates)
+            // The empty tiles, then the one to visit: the lane goes to the one after those that are told
+            let (columns, tile) = if K::COUNTS {
+                let candidates = way | visit.isolate_lowest_one();
+                let ones = K::ones(candidates);
+                let empty = (ones >> 56) as u32 - u32::from(visit != 0);
+                let columns = self.pass_over(tables, lane, 8 * empty);
+                (columns, K::nth(candidates, ones, columns / 8))
             } else {
-                let mut left = candidates;
-                for _ in 0..passed {
-                    left &= left - 1;
-                }
-                left.isolate_lowest_one()
+                let columns = self.pass_over(tables, lane, 8 * way.count_ones());
+                let candidates = way | visit.isolate_lowest_one();
+                let passed = columns / 8;
+                let tile = if K::PEXT {
+                    K::apart(*tables.powers.get_unchecked(passed as usize), candidates)
+                } else {
+                    let mut left = candidates;
+                    for _ in 0..passed {
+                        left &= left - 1;
+                    }
+                    left.isolate_lowest_one()
+                };
+                (columns, tile)
             };
             if tile == 0 {
                 cold_path();

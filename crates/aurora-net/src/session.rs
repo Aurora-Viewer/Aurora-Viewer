@@ -129,6 +129,7 @@ use crate::agent_update::{AgentUpdateRule, FarStep};
 use crate::caps::{self, EqEvent, EqMessage};
 use crate::circuit::{Circuit, Resend};
 use crate::login::{self, LoginError, LoginRequest, LoginResponse};
+use crate::objcache::Taken;
 use crate::objects;
 use crate::stats::NetStats;
 use crate::terrain;
@@ -273,6 +274,9 @@ struct Sim {
     /// This circuit's last RegionHandshake, published for the handle it
     /// holds; dropped when its host answers for another region.
     handshake: Option<Arc<crate::types::RegionInfo>>,
+    /// The last `NetCommand::CheckObjects` of this circuit, and the local
+    /// ids the region has not answered.
+    check: Option<(u64, Vec<u32>)>,
     /// The object capacity of this circuit's last SimStats, published again
     /// with its region info; dropped with it.
     max_tasks: Option<u32>,
@@ -340,6 +344,7 @@ impl Sim {
             features_owed: false,
             features_answered: Arc::new(AtomicBool::new(false)),
             handshake: None,
+            check: None,
             max_tasks: None,
             handshake_owed: false,
             last_ping: Instant::now(),
@@ -871,7 +876,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
     let (notecard_copy_tx, mut notecard_copy_rx) = mpsc::unbounded_channel();
     let (inventory_move_tx, mut inventory_move_rx) = mpsc::unbounded_channel();
     let (inventory_udp_tx, mut inventory_udp_rx) = mpsc::unbounded_channel();
-    let (object_cache, mut object_cache_rx) = object_cache::ObjectCaches::new(sh.object_cache_dir.lock().clone());
+    let (object_cache, mut object_cache_rx) = object_cache::ObjectCaches::new(sh.object_cache_dir.lock().clone(), &req.login_uri);
     let mut s = Session {
         sh,
         sock: sock.clone(),
@@ -2130,6 +2135,7 @@ impl Session<'_> {
         // its handshake described the region it was; the region it is now
         // has its own
         sim.handshake = None;
+        sim.check = None;
         sim.max_tasks = None;
         let caps = sim.caps.clone();
         if shadows {
@@ -2273,6 +2279,7 @@ impl Session<'_> {
         self.send_queued_attachment(now);
         self.publish_motion();
         self.object_cache.save_when_due(now);
+        self.settle_saved(now);
         let stats = self.sh.stats.clone();
         // Deferred CompleteAgentMovement once UseCircuitCode is acked. At
         // login it waits for the ack itself, as llstartup.cpp STATE_WORLD_WAIT
@@ -2620,6 +2627,14 @@ impl Session<'_> {
                     self.request_objects(addr, &local_ids);
                 }
             }
+            NetCommand::CheckObjects { handle, check, local_ids } => {
+                if let Some(addr) = self.sim_for_handle(handle) {
+                    self.request_objects(addr, &local_ids);
+                    if let Some(sim) = self.sims.get_mut(&addr) {
+                        sim.check = Some((check, local_ids));
+                    }
+                }
+            }
             NetCommand::ChatReply { message, channel } => {
                 if let Some(packet) = crate::chat_reply::packet(self.agent_id(), self.session_id(), channel, &message) {
                     self.send_main(&packet, true);
@@ -2846,23 +2861,25 @@ impl Session<'_> {
                 experiences,
             } => self.query_experiences(handle, parcel, experiences),
             NetCommand::UpdateExperience { experience, body } => self.update_experience(experience, body),
-            NetCommand::Touch { local_id } => {
+            NetCommand::Touch { handle, local_id } => {
                 // a click is a grab immediately followed by a release
                 // (LLToolGrab), each sent once, unreliable, as the Legacy
                 // Viewer's send_ObjectGrab_message / send_ObjectDeGrab_message
                 // (lltoolgrab.cpp): the simulator gets the click exactly as
-                // it expects it, never a resend of it
+                // it expects it, never a resend of it. To the object's region:
+                // a local id names another object in each
+                let Some(addr) = self.sim_for_handle(handle) else { return };
                 let mut g = ObjectGrab::default();
                 g.agent_data.agent_id = self.agent_id();
                 g.agent_data.session_id = self.session_id();
                 g.object_data.local_id = local_id;
                 g.object_data.grab_offset = Vec3::ZERO;
-                self.send_main(&g, false);
+                self.send(addr, &g, false);
                 let mut d = ObjectDeGrab::default();
                 d.agent_data.agent_id = self.agent_id();
                 d.agent_data.session_id = self.session_id();
                 d.object_data.local_id = local_id;
-                self.send_main(&d, false);
+                self.send(addr, &d, false);
             }
             NetCommand::RequestSit { handle, target, offset } => {
                 // handle_object_sit (Firestorm llviewermenu.cpp) sends to the
@@ -5229,7 +5246,7 @@ impl Session<'_> {
             return;
         }
         if self.on_social_eq(&e.message, b)
-            || self.on_land_eq(&e.message, b)
+            || self.on_land_eq(&e.message, self.handle_of(e.sim), b)
             || self.on_search_eq(&e.message, b)
             || self.on_groups_eq(&e.message, b)
             || self.on_build_eq(&e.message, self.handle_of(e.sim), b)
@@ -5521,6 +5538,7 @@ impl Session<'_> {
                 sim.cancel_features();
                 sim.owe_features();
                 sim.handshake = None;
+                sim.check = None;
                 sim.max_tasks = None;
                 sim.handshake_owed = false;
             }
@@ -5700,6 +5718,17 @@ impl Session<'_> {
             self.sh.stats.note_objects_full(self.handle_of(from), objects.len() as u64);
             crate::probe::objects(crate::probe::ObjectKind::Full, objects.len());
             self.trace_read(from, crate::worn_trace::Form::Full, &objects);
+            let mut taken = Taken::default();
+            let me = self.agent_id();
+            if let Some(cache) = self.object_cache.get_mut(from) {
+                for o in &objects {
+                    cache.sent(o, me, &mut taken);
+                    // (only the compressed form is saved)
+                    cache.forget_saved(o.local_id);
+                }
+            }
+            self.hide_saved(from, &mut taken);
+            self.answer_check(from, &objects);
             if !objects.is_empty() {
                 emit(
                     self.sh,
@@ -5709,6 +5738,7 @@ impl Session<'_> {
                     },
                 );
             }
+            self.show_saved(from, taken);
         } else if id == ObjectUpdateCompressed::ID {
             let m: ObjectUpdateCompressed = pkt.decode()?;
             self.set_time_dilation(from, m.region_data.time_dilation);
@@ -5718,6 +5748,8 @@ impl Session<'_> {
                 });
             }
             let mut unread = Vec::new();
+            let mut taken = Taken::default();
+            let me = self.agent_id();
             let mut cache = self.object_cache.get_mut(from);
             let objects: Vec<_> = m
                 .object_data
@@ -5727,7 +5759,9 @@ impl Session<'_> {
                         unread.push(b);
                         return None;
                     };
-                    if let Some(c) = cache.as_mut() {
+                    if let Some(c) = cache.as_mut()
+                        && c.sent(&u, me, &mut taken)
+                    {
                         c.put(u.local_id, u.crc, b.update_flags, &b.data);
                     }
                     Some(u)
@@ -5741,6 +5775,8 @@ impl Session<'_> {
                 self.note_rejected_compressed(from, &b.data, b.update_flags);
             }
             self.trace_read(from, crate::worn_trace::Form::Compressed, &objects);
+            self.hide_saved(from, &mut taken);
+            self.answer_check(from, &objects);
             if !objects.is_empty() {
                 emit(
                     self.sh,
@@ -5750,6 +5786,7 @@ impl Session<'_> {
                     },
                 );
             }
+            self.show_saved(from, taken);
         } else if id == ImprovedTerseObjectUpdate::ID {
             let m: ImprovedTerseObjectUpdate = pkt.decode()?;
             self.set_time_dilation(from, m.region_data.time_dilation);
@@ -5776,58 +5813,18 @@ impl Session<'_> {
                     "first object update of the region (ObjectUpdateCached)".to_string()
                 });
             }
-            // cache hits (same CRC) are applied locally, misses requested
-            let mut hits = Vec::new();
-            let mut misses = Vec::new();
-            // the simulator does not resend the overrides of a cache hit
-            let mut overrides = Vec::new();
-            for o in &m.object_data {
-                let cache = self.object_cache.get(from);
-                let cached = cache
-                    .and_then(|c| c.get(o.id, o.crc))
-                    .and_then(|e| objects::parse_compressed(&e.data, o.update_flags));
-                match cached {
-                    Some(u) => {
-                        if let Some(ov) = cache.and_then(|c| c.gltf_override(o.id)).and_then(objects::parse_gltf_override) {
-                            overrides.push(ov);
-                        }
-                        hits.push(u)
-                    }
-                    None => misses.push(o.id),
-                }
-            }
-            self.sh.stats.object_cache_hits.fetch_add(hits.len() as u64, Ordering::Relaxed);
-            self.sh.stats.object_cache_misses.fetch_add(misses.len() as u64, Ordering::Relaxed);
             crate::probe::objects(crate::probe::ObjectKind::Cached, m.object_data.len());
-            crate::probe::objects(crate::probe::ObjectKind::CacheHit, hits.len());
-            self.attach_queue
-                .observe(hits.iter().map(|o| o.name_values.as_str()), Instant::now());
-            crate::probe::objects(crate::probe::ObjectKind::CacheMiss, misses.len());
-            self.trace_read(from, crate::worn_trace::Form::Cached, &hits);
-            if crate::worn_trace::enabled() {
-                let handle = self.handle_of(from);
-                self.sh.stats.worn.lock().asked(handle, &misses, Instant::now());
-            }
-            if !hits.is_empty() {
-                emit(
-                    self.sh,
-                    NetEvent::ObjectUpdates {
-                        handle: self.handle_of(from),
-                        objects: hits,
-                    },
-                );
-            }
-            for (local_id, sides) in overrides {
-                emit(
-                    self.sh,
-                    NetEvent::GltfOverrides {
-                        handle: self.handle_of(from),
-                        local_id,
-                        sides,
-                    },
-                );
-            }
-            self.request_objects(from, &misses);
+            // cache hits (same CRC) are applied locally, misses requested
+            let me = self.agent_id();
+            let named = m.object_data.iter().map(|o| (o.id, o.crc, o.update_flags));
+            let taken = match self.object_cache.get_mut(from) {
+                Some(cache) => cache.take(named, me, Instant::now()),
+                None => Taken {
+                    ask: named.map(|(id, ..)| id).collect(),
+                    ..Taken::default()
+                },
+            };
+            self.show_saved(from, taken);
         } else if id == GenericStreamingMessage::ID {
             let m: GenericStreamingMessage = pkt.decode()?;
             if m.method_data.method == objects::METHOD_GLTF_MATERIAL_OVERRIDE {
@@ -7227,7 +7224,7 @@ impl Session<'_> {
         // The region's object cache is loaded before the simulator starts
         // sending (LLViewerRegion::loadObjectCache): the reply tells it
         // whether there is one.
-        self.answer_region_handshake(from, m.region_info2.region_id);
+        self.answer_region_handshake(from, m.region_info2.region_id, r.cache_id);
         self.request_terrain_transforms(handle);
     }
 }
@@ -8207,6 +8204,48 @@ mod event_queue_tests {
         assert_eq!(session.agent_parcel.as_ref().unwrap().env_version, 4);
     }
 
+    /// A parcel's environment is asked of its own region, whatever region the
+    /// agent is in by then; one that is gone fails that parcel's request.
+    #[tokio::test]
+    async fn a_parcel_environment_goes_to_its_own_region() {
+        use crate::land::{LandCommand, LandEvent};
+        use tokio::io::AsyncReadExt;
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let (main, neighbour) = ("127.0.0.1:13001".parse().unwrap(), "127.0.0.1:13002".parse().unwrap());
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, neighbour);
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for (sim, path) in [(main, "main"), (neighbour, "neighbour")] {
+            session.sims.get_mut(&sim).unwrap().caps = Arc::new(HashMap::from([(
+                "ExtEnvironment".into(),
+                format!("http://{}/{path}", server.local_addr().unwrap()),
+            )]));
+        }
+        let handle = session.sims[&neighbour].handle;
+        for (command, method) in [
+            (LandCommand::EnvironmentRequest { handle, local_id: 42 }, "GET"),
+            (LandCommand::EnvironmentReset { handle, local_id: 42 }, "DELETE"),
+        ] {
+            session.on_command(NetCommand::Land(command));
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut request = vec![0; 4096];
+            let size = stream.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..size]).starts_with(&format!("{method} /neighbour?parcelid=42 ")));
+            crate::test_http::finish(stream);
+        }
+        session.sims.remove(&neighbour);
+        while received.try_recv().is_ok() {}
+        session.on_command(NetCommand::Land(LandCommand::EnvironmentRequest { handle, local_id: 43 }));
+        assert!(received.try_iter().any(|event| matches!(
+            event,
+            (_, NetEvent::Land(LandEvent::Environment { handle: h, local_id: 43, result: Err(_) })) if h == handle
+        )));
+    }
+
     #[tokio::test]
     async fn run_updates_only_send_on_changes_and_resync_after_region_arrival() {
         let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
@@ -8845,7 +8884,7 @@ mod event_queue_tests {
             login_arrival: false,
             agent_parcel: None,
             pending_named_tp: None,
-            object_cache: object_cache::ObjectCaches::new(None).0,
+            object_cache: object_cache::ObjectCaches::new(None, "").0,
             throttle: crate::throttle::Throttle::new(crate::throttle::DEFAULT_KBPS, Instant::now()),
             social: Default::default(),
             tasks: Default::default(),
@@ -11143,7 +11182,7 @@ mod script_dialog_tests {
             login_arrival: false,
             agent_parcel: None,
             pending_named_tp: None,
-            object_cache: super::object_cache::ObjectCaches::new(None).0,
+            object_cache: super::object_cache::ObjectCaches::new(None, "").0,
             throttle: crate::throttle::Throttle::new(crate::throttle::DEFAULT_KBPS, Instant::now()),
             social: Default::default(),
             tasks: Default::default(),
@@ -11878,7 +11917,7 @@ mod script_dialog_tests {
         sock.writable().await.expect("socket ready");
         let object = Uuid::from_u128(7);
         let commands = [
-            NetCommand::Touch { local_id: 42 },
+            NetCommand::Touch { handle: 10, local_id: 42 },
             NetCommand::ObjectGrab {
                 handle: 10,
                 local_id: 42,
@@ -11932,6 +11971,55 @@ mod script_dialog_tests {
             );
         }
         assert!(sim.try_recv_from(&mut [0; 1200]).is_err(), "nothing else");
+    }
+
+    /// A touch goes to the object's region, not to the agent's, and a long
+    /// unlink leaves no prim out (LLSelectMgr::sendListToRegions: 254 a
+    /// message).
+    #[tokio::test]
+    async fn object_commands_reach_their_region_whole() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("the agent's region");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour");
+        let (main_addr, addr) = (main.local_addr().expect("address"), neighbour.local_addr().expect("address"));
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(main_addr, Sim::new(main_addr, 10)), (addr, Sim::new(addr, 20))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, main_addr);
+        sock.writable().await.expect("socket ready");
+        session.on_command(NetCommand::Touch { handle: 20, local_id: 42 });
+        for id in [ObjectGrab::ID, ObjectDeGrab::ID] {
+            let mut datagram = [0; 1500];
+            let (size, _) = tokio::time::timeout(Duration::from_secs(2), neighbour.recv_from(&mut datagram))
+                .await
+                .expect("the packet reaches the object's region")
+                .expect("packet");
+            assert_eq!(parse_packet(&datagram[..size]).expect("datagram").id, id);
+        }
+        let prims: Vec<u32> = (1..=400).collect();
+        session.on_command(NetCommand::Build(crate::build::BuildCmd::Delink {
+            handle: 20,
+            local_ids: prims.clone(),
+        }));
+        let messages: Vec<ObjectDelink> = received(&neighbour, 2).await;
+        let sent: Vec<u32> = messages
+            .iter()
+            .flat_map(|m| m.object_data.iter().map(|o| o.object_local_id))
+            .collect();
+        assert_eq!(sent, prims);
+        let ids: Vec<Uuid> = (1..=300).map(Uuid::from_u128).collect();
+        session.on_command(NetCommand::Build(crate::build::BuildCmd::Undo {
+            handle: 20,
+            ids: ids.clone(),
+            group_id: Uuid::nil(),
+        }));
+        let mut undone = Vec::new();
+        while undone.len() < ids.len() {
+            let messages: Vec<Undo> = received(&neighbour, 1).await;
+            undone.extend(messages[0].object_data.iter().map(|o| o.object_id));
+        }
+        assert_eq!(undone, ids);
+        assert!(main.try_recv_from(&mut [0; 1500]).is_err(), "nothing for the agent's region");
     }
 }
 

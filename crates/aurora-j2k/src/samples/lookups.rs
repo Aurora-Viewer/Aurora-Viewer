@@ -4,6 +4,7 @@ use super::tables::{SHAPES, USUAL};
 
 /// By how many bits of each number a group has with it: how the 8 numbers are taken out of its bytes, one in each 16 bits. Up to 8 bits
 /// each they are one after the other; above, their low bytes come first, and this is for what is over 8 bits.
+#[cfg(target_arch = "x86_64")]
 #[repr(C, align(64))]
 pub struct Take {
     /// The two bytes that hold each.
@@ -17,6 +18,7 @@ pub struct Take {
     pub low: [[u8; 16]; 16],
 }
 
+#[cfg(target_arch = "x86_64")]
 pub static TAKE: Take = {
     let mut take = Take {
         bytes: [[0x80; 16]; 16],
@@ -87,6 +89,7 @@ pub static RANKS: [[u8; 8]; 256] = {
 
 /// For each set of samples of 8 that are not zero, what brings the sign of each to the top: its bit of the signs of the set, which are in
 /// the high byte of 16 bits, is bit 15 of the product. 0 for a zero.
+#[cfg(target_arch = "x86_64")]
 pub static SIGNS: [[u8; 8]; 256] = {
     let mut signs = [[0; 8]; 256];
     let mut i = 0;
@@ -98,6 +101,33 @@ pub static SIGNS: [[u8; 8]; 256] = {
         i += 1;
     }
     signs
+};
+
+/// For each set of 8, the bit of each among those of the set: the lowest one for the first of them. 0 for those that are not in it.
+#[cfg(any(target_arch = "aarch64", test))]
+pub static BITS: [[u16; 8]; 256] = {
+    let mut bits = [[0; 8]; 256];
+    let mut i = 0;
+    while i < 256 * 8 {
+        let rank = RANKS[i / 8][i % 8];
+        if rank < 8 {
+            bits[i / 8][i % 8] = 1 << rank;
+        }
+        i += 1;
+    }
+    bits
+};
+
+/// How many are in each set of 8. (ARM processors count in their vectors only: to go there and back takes longer than this.)
+#[cfg(any(target_arch = "aarch64", test))]
+pub static COUNTS: [u8; 256] = {
+    let mut counts = [0; 256];
+    let mut set = 0;
+    while set < 256 {
+        counts[set] = (set as u32).count_ones() as u8;
+        set += 1;
+    }
+    counts
 };
 
 /// The other way than [`RANKS`]: for each set of 8, where the ones of the set are, then nothing.
@@ -115,6 +145,7 @@ pub static TO_FRONT: [[u8; 8]; 256] = {
 };
 
 /// By how many bits, 8 at most, each of 8 numbers has: what brings them side by side.
+#[cfg(target_arch = "x86_64")]
 #[repr(C, align(16))]
 pub struct Pack {
     /// These bits, in 16.
@@ -129,6 +160,7 @@ pub struct Pack {
     pub bytes: [u8; 16],
 }
 
+#[cfg(target_arch = "x86_64")]
 pub static PACK: [Pack; 16] = {
     let mut pack = [const {
         Pack {
