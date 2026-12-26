@@ -59,6 +59,11 @@ impl ChatKeys {
         )
     }
 
+    /// Whether the event is a press of any chat shortcut.
+    pub(super) fn any_pressed(&self, event: &egui::Event) -> bool {
+        self.map.iter().any(|(a, _)| self.pressed(*a, event))
+    }
+
     /// The first binding's keys, for a tooltip; None when unbound.
     pub(super) fn label(&self, a: Action) -> Option<String> {
         self.bindings(a).next().map(Binding::label)
