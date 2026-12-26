@@ -710,7 +710,7 @@ fn frames_per_second(cx: &mut Cx) {
         // switch is turned on for
         cx.unfolded().toggle(
             tr!("extra-limit-frame-rate"),
-            tr!("ui-options-caps-frames-per-second-less-heat-and-noise-enabled"),
+            tr!("ui-options-limit-frame-rate-help"),
             &field!(fps_cap),
         );
         let off = !cx.s.fps_cap;
