@@ -733,6 +733,31 @@ pub fn selected_together(world: &World, s: &BuildSettings, idxs: &[usize]) -> Ve
     taken
 }
 
+/// What a Delete of these objects, whole linksets, asks about as they are now
+/// (LLSelectMgr::selectDelete); None: it goes on at once.
+pub fn delete_asks(world: &World, ids: &[Uuid]) -> Option<crate::ui::context::DeleteWarning> {
+    let flags = ids
+        .iter()
+        .filter_map(|id| world.objects.index_of_uuid(id))
+        .flat_map(|idx| family(world, root_of(world, idx)))
+        .filter_map(|i| world.objects.get(i).map(|o| o.update_flags));
+    crate::ui::context::DeleteWarning::from_flags(flags)
+}
+
+/// The objects a Return was asked for, as `handle` numbers them now: a
+/// region's numbers are given again, so another object may have one of them
+/// by the time of the yes (LLObjectReturn keeps the objects too). Those
+/// gone, worn, linked under another or in another region stay out.
+pub fn still_returnable(world: &World, handle: aurora_net::RegionHandle, ids: &[Uuid]) -> Vec<u32> {
+    ids.iter()
+        .filter_map(|id| world.objects.index_of_uuid(id))
+        .filter(|&idx| root_of(world, idx) == idx && crate::ui::context::wearer(world, idx).is_none())
+        .filter_map(|idx| world.objects.get(idx))
+        .filter(|o| o.key.region == handle)
+        .map(|o| o.key.local_id)
+        .collect()
+}
+
 /// The switches of Build > Options (menu_viewer.xml), as the menu shows and
 /// sets them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

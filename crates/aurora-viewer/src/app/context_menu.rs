@@ -1113,16 +1113,8 @@ impl App {
                     self.blender_live.object_action = Some((source, crate::blender_live::objects::Action::Derez));
                     return;
                 }
-                let Some(idx) = self.world.objects.index_of_uuid(&id) else {
-                    return;
-                };
-                let family = crate::build::family(&self.world, linkset_root(&self.world, idx));
-                let prim_flags: Vec<u32> = family
-                    .iter()
-                    .filter_map(|&i| self.world.objects.get(i).map(|o| o.update_flags))
-                    .collect();
-                match ui::context::delete_warning(&prim_flags) {
-                    Some(text) => self.delete_confirm = Some((DeleteAsked::Menu(id), text)),
+                match crate::build::delete_asks(&self.world, &[id]) {
+                    Some(warning) => self.delete_confirm = Some((DeleteAsked::Menu(id), warning)),
                     None => self.on_ctx_action(CtxAction::DeleteConfirmed(id)),
                 }
             }

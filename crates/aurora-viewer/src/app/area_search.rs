@@ -522,15 +522,8 @@ impl App {
             Action::Delete(ids) => {
                 // (checked again once confirmed)
                 let Some(ids) = self.selectable(&ids) else { return };
-                // LLSelectMgr::selectDelete's question, on all their linksets
-                let flags: Vec<u32> = ids
-                    .iter()
-                    .filter_map(|id| self.world.objects.index_of_uuid(id))
-                    .flat_map(|idx| crate::build::family(&self.world, context_menu::linkset_root(&self.world, idx)))
-                    .filter_map(|i| self.world.objects.get(i).map(|o| o.update_flags))
-                    .collect();
-                match ui::context::delete_warning(&flags) {
-                    Some(text) => self.delete_confirm = Some((DeleteAsked::Rows(ids), text)),
+                match crate::build::delete_asks(&self.world, &ids) {
+                    Some(warning) => self.delete_confirm = Some((DeleteAsked::Rows(ids), warning)),
                     None => self.delete_objects(&ids),
                 }
             }

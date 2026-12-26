@@ -1055,7 +1055,7 @@ pub struct App {
     mic_was: bool,
     context_menu_was: bool,
     /// "Delete" waiting for a yes: what to delete, and why it asks.
-    delete_confirm: Option<(DeleteAsked, String)>,
+    delete_confirm: Option<(DeleteAsked, ui::context::DeleteWarning)>,
     /// "Freeze" / "Eject" waiting for an answer (app/land_moderation.rs).
     moderation_ask: Option<land_moderation::Ask>,
     /// A resident's Admin › Kick / Freeze / Unfreeze, waiting for its message.
@@ -24381,11 +24381,19 @@ impl App {
                 self.group_chat_moderation_ui(&ctx, &p);
                 self.unblock_link_question(&ctx, &p);
                 self.page_chat_question(&ctx, &p);
-                if let Some((asked, text)) = self.delete_confirm.clone()
-                    && let Some(yes) = ui::context::delete_confirm(&ctx, &p, &text)
+                if let Some((asked, warning)) = self.delete_confirm.clone()
+                    && let Some(yes) = ui::context::delete_confirm(&ctx, &p, &warning.text())
                 {
-                    self.delete_confirm = None;
+                    let ids = match &asked {
+                        DeleteAsked::Menu(id) => std::slice::from_ref(id),
+                        DeleteAsked::Rows(ids) => ids.as_slice(),
+                    };
+                    // what they need a warning for now and it did not give is
+                    // asked again, as for the Delete key (confirm_delete)
+                    let again = crate::build::delete_asks(&self.world, ids).filter(|now| yes && !warning.covers(*now));
+                    self.delete_confirm = again.map(|now| (asked.clone(), now));
                     match asked {
+                        _ if again.is_some() => {}
                         DeleteAsked::Menu(id) if yes => ui::context::request(&ctx, ui::context::CtxAction::DeleteConfirmed(id)),
                         DeleteAsked::Rows(ids) if yes => self.delete_objects(&ids),
                         _ => {}
