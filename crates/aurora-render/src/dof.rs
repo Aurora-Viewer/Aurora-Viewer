@@ -654,7 +654,10 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             pass.dispatch_workgroups(scene.side, 1, 1);
         }
         queue.submit([encoder.finish()]);
-        crate::test_gpu::read(device, queue, &row)
+        let row: Vec<[f32; 2]> = crate::test_gpu::read(device, queue, &row);
+        // (no comparison below fails on a pixel that is not a number)
+        assert!(row.iter().flatten().all(|v| v.is_finite()), "not a number: {row:?}");
+        row
     }
 
     /// How wide the step from dark to light is, in the view's pixels: the
@@ -1030,6 +1033,36 @@ fn read(@builtin(global_invocation_id) id: vec3<u32>) {
             // (drawn over black: what is covered is as light as the foreground)
             let light: Vec<f32> = row.iter().map(|[light, _]| *light).collect();
             wrong.extend(worst(&light, 100, 348, 0.02, |x| cover[x as usize]).map(|w| format!("circle {circle}, light: {w}")));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// A surface of a cut-out photo all but at the focus is not taken for its
+    /// emptiness, which is told by a circle of its own (`EMPTY` in dof.wgsl):
+    /// the photo had a hole there, along a blurred foreground.
+    #[test]
+    fn a_surface_near_the_focus_is_no_hole_in_a_cut_out_photo() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = crate::test_gpu::device() else {
+            return;
+        };
+        let mut wrong = Vec::new();
+        // (that circle and those around it, by half the steps the distance has
+        // there: one of them is rounded to it)
+        for step in -48..=48 {
+            let circle = -(1.0 / 1024.0) + step as f32 / 2_097_152.0;
+            let plane = |to, circle, light| Plane { to, circle, light };
+            let planes = [plane(48, 4.0, true), plane(96, circle, true)];
+            let scene = Scene {
+                side: 96,
+                scale: 1,
+                largest: 4.0,
+                planes: &planes,
+                cutout: true,
+            };
+            let row = drawn_with_alpha(&device, &queue, &scene);
+            let through: Vec<f32> = row.iter().map(|[_, through]| *through).collect();
+            wrong.extend(worst(&through, 0, 96, 0.01, |_| 0.0).map(|w| format!("circle {circle:e}, seen through: {w}")));
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }

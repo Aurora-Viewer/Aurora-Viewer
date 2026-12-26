@@ -6045,8 +6045,8 @@ both open states and the selection count. Capture at frame 620.
 - **`AURORA_DEMO_DOF=<f-number>:<distance>[:<largest blur>][:debug]`**: the
   depth of field on whatever Preferences say, at that aperture, focused at
   that distance (m, along the view axis, no transition), its largest blur
-  (pixels of the window) Preferences' unless given. At frame 600 the log
-  gives the scene's distances: `dof demo: … own avatar at 3.3 m, other
+  (pixels of the window, 1 to 64) Preferences' unless given. At frame 600
+  the log gives the scene's distances: `dof demo: … own avatar at 3.3 m, other
   avatars at 7.9 m` (the foreground, the subject with its panels; the sphere
   and the hills are the background, 15 to 40 m). Compare `1.4:3.3` (the avatar
   sharp, the rest blurred), `1.4:7.9` (the subject sharp, the avatar a soft

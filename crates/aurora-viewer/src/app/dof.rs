@@ -22,7 +22,7 @@ use aurora_render::{DepthOfField, Renderer};
 /// AURORA_DEMO_DOF=<f-number>:<focus distance m>[:<largest blur>][:debug]:
 /// the effect on, at that aperture, focused at that distance (no
 /// transition), its largest blur (pixels of the window) Preferences' unless
-/// given.
+/// given, and within what Preferences allow.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct DemoLens {
     f_number: f32,
@@ -40,7 +40,7 @@ impl DemoLens {
         Some(DemoLens {
             f_number,
             distance,
-            largest: rest.first().and_then(|v| v.parse().ok()),
+            largest: rest.first().and_then(|v| v.parse().ok()).filter(|v: &f32| v.is_finite()),
             debug: rest.last() == Some(&"debug"),
         })
     }
@@ -50,7 +50,9 @@ impl DemoLens {
         dof::Settings {
             enabled: true,
             f_number: self.f_number,
-            max_coc: self.largest.unwrap_or(s.max_coc),
+            max_coc: self
+                .largest
+                .map_or(s.max_coc, |v| v.clamp(*dof::MAX_COC.start(), *dof::MAX_COC.end())),
             ..s.clone()
         }
     }
@@ -274,6 +276,19 @@ mod tests {
         assert_eq!(DemoLens::parse("1.4:7.9:48"), lens(Some(48.0), false));
         assert_eq!(DemoLens::parse("1.4:7.9:48:debug"), lens(Some(48.0), true));
         assert_eq!(DemoLens::parse("1.4"), None);
+    }
+
+    #[test]
+    fn the_demo_lens_blurs_no_more_than_preferences_can() {
+        let user = crate::dof::Settings::default();
+        let largest = |v: &str| DemoLens::parse(v).expect("a lens").applied(&user).max_coc;
+        assert_eq!(largest("1.4:7.9:48"), 48.0);
+        // (each more tiles looked in for every one of the image)
+        assert_eq!(largest("1.4:7.9:1000000"), 64.0);
+        assert_eq!(largest("1.4:7.9:0"), 1.0);
+        for v in ["1.4:7.9", "1.4:7.9:inf", "1.4:7.9:NaN", "1.4:7.9:debug"] {
+            assert_eq!(largest(v), user.max_coc, "{v}");
+        }
     }
 
     #[test]

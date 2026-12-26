@@ -52,7 +52,7 @@ struct Dof {
 const TILE: i32 = 16;
 const GOLDEN_ANGLE: f32 = 2.39996323;
 // The circle told of a cut-out photo's empty pixels: as sharp as none, and
-// no surface's (a half float holds it exactly).
+// no surface's (`coc_at` sees to it; a half float holds it exactly).
 const EMPTY: f32 = -0.0009765625;
 
 struct Out {
@@ -96,13 +96,17 @@ fn coc_at(px: vec2<i32>) -> f32 {
     let size = vec2<i32>(textureDimensions(t_depth));
     let p = clamp(px, vec2<i32>(0), size - vec2<i32>(1));
     let d = textureLoad(t_depth, p, 0);
-    if (dof.tiles.w > 0.5 && d <= 0.0) {
+    let cutout = dof.tiles.w > 0.5;
+    if (cutout && d <= 0.0) {
         // a cut-out photo's empty pixel: sharp, so that its black never
         // blurs into a subject behind the focus
         return EMPTY;
     }
     let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(size);
-    return coc(view_depth(d, uv));
+    let c = coc(view_depth(d, uv));
+    // a surface with that circle or one a half float rounds to it: sharp
+    // too, and not empty
+    return select(c, 0.0, cutout && abs(c) < -2.0 * EMPTY);
 }
 
 // Half resolution: the circle of the nearest of four pixels (in
