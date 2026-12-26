@@ -10248,6 +10248,7 @@ ui-env-editor-unable-to-edit = Cet objet ne peut pas être modifié : il n'a pas
 ui-env-editor-load-failed = Impossible de charger le réglage « { $name } ».
 ui-env-editor-applied = Appliqué à vous seulement.
 ui-env-editor-saved = Enregistré dans l'inventaire.
+ui-env-editor-away-not-saved = Un problème est survenu à l’enregistrement du réglage « { $name } » : { $error }
 ui-env-editor-copied = Une copie arrive dans l'inventaire.
 ui-env-editor-source-unknown = Les droits des réglages affichés ne sont pas connus : ceux-ci peuvent être modifiés et appliqués à vous seul.
 ui-env-editor-source-no-save = Les réglages affichés ne peuvent pas être enregistrés : ceux-ci peuvent seulement être appliqués à vous seul.

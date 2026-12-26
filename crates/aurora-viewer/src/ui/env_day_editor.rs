@@ -1,6 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h
+//   [Firestorm] newview/llfloatereditextdaycycle.cpp,
+//   newview/llfloatereditextdaycycle.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfloatereditenvironmentbase.cpp,
+//   newview/llfloatereditenvironmentbase.h
 //     Copyright (C) 2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -21,7 +26,7 @@
 //! the sky and water editors); Save (or "Apply To Parcel / Region" in those
 //! contexts) with its menu and Cancel. Originally LGPL 2.1.
 
-use super::env_editor::{EditorAccess, EnvEditorUi};
+use super::env_editor::{Away, EditorAccess, EnvEditorUi, Sent};
 use super::widgets::{self, ActionKind, Floater};
 use crate::theme::Palette;
 use crate::world::World;
@@ -104,7 +109,11 @@ pub struct DayEditorUi {
     pub rights: Rights,
     pub dirty: bool,
     pub loading: Option<Uuid>,
+    /// Save request in flight (`save_sent`).
     pub saving: Option<Uuid>,
+    /// The day as that request took it.
+    sent: Option<Sent<DayDoc>>,
+    away: Away<DayDoc>,
     pub message: Option<(String, bool)>,
     /// LLSettingsDay::TRACK_*: 0 water, 1 ground, 2..=4 skies.
     pub track: usize,
@@ -185,6 +194,66 @@ pub fn track_label(t: usize, altitudes: Option<&[f32; 4]>) -> String {
 }
 
 impl DayEditorUi {
+    fn renamed_since(&self, sent: &DayDoc) -> bool {
+        self.name != sent.name() || self.doc.as_ref().is_some_and(|doc| doc.name() != sent.name())
+    }
+
+    /// The day is on its way to the inventory as it is now.
+    pub fn save_sent(&mut self, request: Uuid, over: Option<Uuid>, name: &str) {
+        self.saving = Some(request);
+        self.sent = self
+            .doc
+            .clone()
+            .map(|doc| Sent::new(request, doc, name.to_owned(), over, self.rights));
+    }
+
+    /// `item`'s save is still to be answered: as `EnvEditorUi::resume`.
+    pub fn resume(&mut self, item: Uuid) -> bool {
+        let sent = match self.sent.take_if(|sent| sent.is_over(item)) {
+            Some(sent) => sent,
+            None => match self.away.back(item) {
+                Some(sent) => sent,
+                None => return false,
+            },
+        };
+        self.start(sent.doc.clone(), Some(item), sent.rights());
+        self.message = None;
+        self.dirty = true;
+        self.saving = Some(sent.request());
+        self.sent = Some(sent);
+        true
+    }
+
+    /// As `EnvEditorUi::save_refused`.
+    pub fn save_refused(&mut self, error: String) {
+        self.sent = None;
+        self.dirty = true;
+        // (while another item loads, a notice tells it)
+        self.message = self.loading.is_none().then_some((error, true));
+    }
+
+    /// As `EnvEditorUi::away_answered`.
+    pub fn away_answered(&mut self, request: Uuid) -> Option<(String, Option<Uuid>)> {
+        self.away.answered(request)
+    }
+
+    /// As `EnvEditorUi::forget_saves`.
+    pub fn forget_saves(&mut self) {
+        *self = DayEditorUi::default();
+    }
+
+    /// The name of the day on its way.
+    pub fn sent_name(&self) -> Option<&str> {
+        self.sent.as_ref().map(|sent| sent.name.as_str())
+    }
+
+    /// Another day takes the window: the answer of a save under way is no
+    /// longer its own (`EnvEditorUi::leave_save`).
+    fn leave_save(&mut self) {
+        self.saving = None;
+        self.away.left(self.sent.take());
+    }
+
     pub fn start(&mut self, mut doc: DayDoc, item: Option<Uuid>, rights: Rights) {
         doc.ensure_defaults();
         self.open = true;
@@ -194,6 +263,7 @@ impl DayEditorUi {
         self.rights = rights;
         self.dirty = false;
         self.loading = None;
+        self.leave_save();
         self.track = TRACK_GROUND;
         self.sky_track = TRACK_GROUND;
         self.pos = 0.0;
@@ -259,7 +329,11 @@ impl DayEditorUi {
     }
 
     pub fn close(&mut self) {
-        *self = DayEditorUi::default();
+        self.leave_save();
+        *self = DayEditorUi {
+            away: std::mem::take(&mut self.away),
+            ..DayEditorUi::default()
+        };
     }
 
     /// A parcel context whose parcel is not in the agent's region (left by
@@ -285,16 +359,30 @@ impl DayEditorUi {
         Some(doc.frames_at(day, pos, sky_track))
     }
 
-    /// The editor follows a save (onInventoryCreated / Updated).
+    /// The editor follows a save (onInventoryCreated / Updated), clean unless
+    /// the day changed since it was sent.
     pub fn saved(&mut self, item: Uuid, name: &str, rights: Rights) {
-        if let Some(doc) = &mut self.doc {
-            doc.set_name(name);
+        // what was changed since is still to be saved, the name included
+        let sent = self.sent.take().map(|sent| sent.doc);
+        let renamed = sent.as_ref().is_some_and(|sent| self.renamed_since(sent));
+        self.dirty = renamed || sent.is_some() && sent != self.doc;
+        if !renamed {
+            if let Some(doc) = &mut self.doc {
+                doc.set_name(name);
+            }
+            self.name = name.to_owned();
         }
-        self.name = name.to_owned();
         self.item = Some(item);
-        self.rights = rights;
-        self.dirty = false;
-        self.message = Some((aurora_i18n::tr!("ui-env-editor-saved").into(), false));
+        // settings that may not be transferred never become so by a save (a
+        // no-transfer frame or track taken since;
+        // LLFloaterEditEnvironmentBase::loadInventoryItem takes it as can_trans)
+        let transfer = rights.transfer && self.rights.transfer;
+        self.rights = Rights { transfer, ..rights };
+        // (under the item that loads, it would be said of that one)
+        self.message = self
+            .loading
+            .is_none()
+            .then(|| (aurora_i18n::tr!("ui-env-editor-saved").into(), false));
     }
 
     fn changed(&mut self, out: &mut Vec<DayAction>) {
@@ -1185,5 +1273,78 @@ mod parcel_region_tests {
         assert!(editor.parcel_elsewhere(Some(8)), "crossed into another region");
         editor.context = DayContext::Region;
         assert!(!editor.parcel_elsewhere(Some(8)));
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    fn day(name: &str) -> DayDoc {
+        let mut doc = DayDoc::from_llsd(DayCycle::fixed(Default::default(), Default::default()).settings_llsd()).expect("a day");
+        doc.set_name(name);
+        doc
+    }
+
+    /// As the sky and water editor (`env_editor`): a save's answer belongs to
+    /// the day it was sent for, and what changed since stays to be saved.
+    #[test]
+    fn a_saves_answer_belongs_to_the_day_it_was_sent_for() {
+        let [a, b, request] = [1, 2, 3].map(Uuid::from_u128);
+        let mut ui = DayEditorUi::default();
+        ui.start(day("Dawn"), Some(a), Rights::FREE);
+        ui.save_sent(request, Some(a), "Dawn");
+        ui.start(day("Dusk"), Some(b), Rights::FREE);
+        assert!(ui.saving.is_none());
+        // the first one opened again takes its save up, closed or not
+        ui.close();
+        assert!(ui.resume(a) && ui.dirty && ui.saving == Some(request));
+        assert_eq!(ui.doc.as_ref().map(DayDoc::name), Some("Dawn"));
+        // another one loads over it: its save is still the window's, for the
+        // day shown again if that fails
+        ui.start_loading(b);
+        assert_eq!((ui.saving.take(), ui.sent_name()), (Some(request), Some("Dawn")));
+        ui.saved(a, "Dawn", Rights::FREE);
+        assert!(ui.item == Some(a) && !ui.dirty && ui.message.is_none());
+        // opened in its place: the inventory's, a new item's too
+        for over in [Some(a), None] {
+            ui.start(day("Dawn"), Some(a), Rights::FREE);
+            ui.save_sent(request, over, "Dawn");
+            ui.start(day("Dusk"), Some(b), Rights::FREE);
+            assert_eq!(ui.away_answered(request), Some(("Dawn".to_owned(), over)));
+            assert!(!ui.resume(a));
+        }
+        // refused: opened again, it is the inventory's
+        ui.start(day("Dawn"), Some(a), Rights::FREE);
+        ui.save_sent(request, Some(a), "Dawn");
+        ui.saving = None;
+        ui.save_refused("no".into());
+        ui.close();
+        assert!(!ui.resume(a));
+        for changed in [false, true] {
+            ui.start(day("Dawn"), Some(a), Rights::FREE);
+            ui.dirty = true;
+            ui.save_sent(request, Some(a), "Dawn");
+            if changed && let Some(doc) = &mut ui.doc {
+                let key = doc.tracks[TRACK_GROUND][0].1.clone();
+                doc.tracks[TRACK_GROUND].push((0.5, key));
+            }
+            ui.saving = None;
+            ui.saved(a, "Dawn", Rights::FREE);
+            assert_eq!(ui.dirty, changed);
+            assert_eq!(ui.rights, Rights::FREE);
+        }
+        // renamed since, and a no-transfer track accepted since
+        ui.start(day("Dawn"), Some(a), Rights::FREE);
+        ui.save_sent(request, Some(a), "Dawn");
+        if let Some(doc) = &mut ui.doc {
+            doc.set_name("Noon");
+        }
+        ui.name = "Noon".into();
+        ui.accept_no_trans(NoTransLoad::Track(day("Dusk")), &mut Vec::new());
+        ui.saving = None;
+        ui.saved(a, "Dawn", Rights::FREE);
+        assert!(ui.dirty && !ui.rights.transfer);
+        assert_eq!((ui.name.as_str(), ui.doc.as_ref().map(DayDoc::name)), ("Noon", Some("Noon")));
     }
 }

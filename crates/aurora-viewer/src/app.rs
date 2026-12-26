@@ -4589,9 +4589,9 @@ impl App {
         self.env_scan = false;
         self.panels.environment = false;
         self.panels.personal_lighting = false;
-        self.env_editor.close();
+        self.env_editor.forget_saves();
         self.env_import = None;
-        self.day_editor.close();
+        self.day_editor.forget_saves();
         self.day_fetch = None;
         self.day_import = None;
         self.env_applying = None;
@@ -4933,6 +4933,20 @@ impl App {
             if self.day_editor.saving == Some(request) {
                 self.day_editor_saved(result);
                 return;
+            }
+            // settings no longer in their editor: the item keeps the name
+            // they were saved with, as in `env_editor_saved`
+            let mut result = result;
+            let away = self.env_editor.away_answered(request);
+            if let Some((name, over)) = away.or_else(|| self.day_editor.away_answered(request)) {
+                match &mut result {
+                    Ok(item) if over.is_some() => item.name = name.trim().to_owned(),
+                    Ok(_) => {}
+                    Err(e) => {
+                        log::warn!("environment settings not saved: {e}");
+                        self.settings_not_saved(name, e);
+                    }
+                }
             }
             if self.gesture_save_pending(request, item) {
                 self.gesture_saved(request, item, result);
@@ -8920,6 +8934,7 @@ impl App {
         crate::spelling::dictionaries::save_before_exit();
         crate::world::flying_at_exit::save_before_exit();
         crate::world::derender::save_before_exit();
+        crate::world::eep_env::save_before_exit();
         crate::world::region_tracker::save_before_exit();
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();
@@ -11700,25 +11715,14 @@ impl App {
     /// (LLEnvironment::saveToSettings; the file goes when there is nothing
     /// to keep or EnvironmentPersistAcrossLogin is off).
     fn save_local_environment(&mut self) {
-        if !self.world.eep.take_local_dirty() {
+        if !self.world.eep.take_to_save(self.settings.env_persist) {
             return;
         }
         let Some(path) = self.local_env_path() else {
             return;
         };
-        match self.world.eep.saved_session().filter(|_| self.settings.env_persist) {
-            Some(data) => {
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                if let Err(e) = std::fs::write(&path, aurora_llsd::to_binary(&data)) {
-                    log::warn!("local environment not saved ({e}): {}", path.display());
-                }
-            }
-            None => {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
+        let data = self.world.eep.saved_session().filter(|_| self.settings.env_persist);
+        crate::world::eep_env::write_session(&path, data.as_ref());
     }
 
     /// The last session's local environment (LLEnvironment::loadFromSettings).
@@ -11729,7 +11733,7 @@ impl App {
         let Some(path) = self.local_env_path() else {
             return;
         };
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Some(bytes) = crate::world::eep_env::read_session(&path) else {
             return;
         };
         match aurora_llsd::from_binary_local(&bytes) {

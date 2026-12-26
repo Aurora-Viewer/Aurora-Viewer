@@ -348,6 +348,17 @@ impl OwedFiles {
         written
     }
 
+    /// The file goes, with what is still owed for it: no later try brings it
+    /// back.
+    pub fn remove(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let mut files = self.files.lock();
+        files.retain(|(p, _)| p != path);
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// The bytes still owed for `path`: what a read of it should see.
     pub fn owed(&self, path: &std::path::Path) -> Option<Vec<u8>> {
         self.files.lock().iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())

@@ -128,6 +128,10 @@ impl App {
             self.env_editor.message = Some((aurora_i18n::tr!("ui-env-editor-unable-to-edit").into(), true));
             return;
         }
+        if self.env_editor.resume(item) {
+            self.show_env_edit();
+            return;
+        }
         self.env_editor.start_loading(kind, item);
         self.env_editor_scan();
         self.send(NetCommand::PreviewInventoryItem(it));
@@ -143,6 +147,7 @@ impl App {
             // stays to say why, the previous settings with it if any)
             let name = self.world.inventory.items.get(&item).map(|it| it.name.clone()).unwrap_or_default();
             log::warn!("environment settings of item {item} could not be loaded");
+            self.env_editor.load_failed();
             self.env_editor.message = Some((aurora_i18n::tr!("ui-env-editor-load-failed", name = name), true));
             return;
         };
@@ -334,7 +339,7 @@ impl App {
                 // indra/newview/llsettingsvo.cpp); the port kept the old name
                 // and put it back over the one typed
                 self.rename_settings_item(&it, doc.name());
-                self.env_editor.saving = Some(request);
+                self.env_editor.save_sent(request, Some(it.id), doc.name());
                 self.send(NetCommand::SaveInventoryContent {
                     request,
                     item: it.id,
@@ -373,7 +378,7 @@ impl App {
                 let name = name.unwrap_or_else(|| doc.name().to_owned());
                 doc.set_name(&name);
                 let subtype = subtype_of(&doc);
-                self.env_editor.saving = Some(request);
+                self.env_editor.save_sent(request, None, &name);
                 self.send(NetCommand::CreateSettingsItem {
                     request,
                     parent,
@@ -415,10 +420,10 @@ impl App {
                 // saved over the item: it keeps the name given (renamed
                 // alongside), not the one the answer still carries
                 if self.env_editor.item == Some(it.id)
-                    && let Some(doc) = &self.env_editor.doc
+                    && let Some(name) = self.env_editor.sent_name()
                 {
                     // (trimmed, as the rename sent it)
-                    it.name = doc.name().trim().to_owned();
+                    it.name = name.trim().to_owned();
                 }
                 self.world.inventory.add_items(vec![it.clone()]);
                 self.env_editor.saved(it.id, &it.name, rights);
@@ -426,9 +431,23 @@ impl App {
             }
             Err(e) => {
                 log::warn!("environment settings not saved: {e}");
-                self.env_editor.message = Some((e, true));
+                if self.env_editor.loading.is_some() {
+                    self.settings_not_saved(self.env_editor.sent_name().unwrap_or_default().to_owned(), &e);
+                }
+                self.env_editor.save_refused(e);
             }
         }
+    }
+
+    /// A save refused once its settings left their editor, or while another
+    /// item loads over them: no window says it, so a notice does.
+    pub(super) fn settings_not_saved(&mut self, name: String, error: &str) {
+        self.world.notifications.push(
+            crate::world::notifications::Kind::Alert,
+            aurora_i18n::tr!("common-environment"),
+            aurora_i18n::tr!("ui-env-editor-away-not-saved", name = name, error = error.to_owned()),
+            crate::world::notifications::Data::None,
+        );
     }
 
     /// `AURORA_DEMO_ENV_EDITOR=item-save`: brightness raised and saved over

@@ -269,6 +269,32 @@ struct Outside {
 /// LOCAL_ENV_STORAGE_FILE of LLEnvironment (in the account folder).
 pub const LOCAL_ENV_FILE: &str = "local_environment_data.bin";
 
+/// The local environments whose write was refused: tried again without
+/// another change of them, and at exit.
+static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-environment-retry", "local environment");
+
+/// The local environment kept for the next session, whole or not at all;
+/// `None`: there is nothing to keep, its file goes.
+pub fn write_session(path: &std::path::Path, data: Option<&Llsd>) {
+    let written = match data {
+        Some(data) => OWED.write(path, aurora_llsd::to_binary(data)),
+        None => OWED.remove(path),
+    };
+    if let Err(e) = written {
+        log::warn!("local environment not saved ({e}): {}", path.display());
+    }
+}
+
+/// What `write_session` kept, written yet or not.
+pub fn read_session(path: &std::path::Path) -> Option<Vec<u8>> {
+    OWED.owed(path).or_else(|| std::fs::read(path).ok())
+}
+
+/// The viewer closing: a refused one is tried once more.
+pub fn save_before_exit() {
+    OWED.finish();
+}
+
 /// A day cycle in one of the environment slots (LLEnvironment::DayInstance).
 #[derive(Debug, Clone)]
 struct Slot {
@@ -409,6 +435,9 @@ pub struct EnvSelector {
     failed_local: Vec<Uuid>,
     /// The local environment changed since the last save.
     local_dirty: bool,
+    /// EnvironmentPersistAcrossLogin was off at the last look
+    /// ([`Self::take_to_save`]).
+    not_kept: bool,
     /// FSEnvironmentManualTransitionTime (s): crossfade of manual changes.
     manual_transition: f32,
     /// Next local change without crossfade (TRANSITION_INSTANT).
@@ -1097,6 +1126,18 @@ impl EnvSelector {
         std::mem::take(&mut self.local_dirty)
     }
 
+    /// The file of the next session is to be written, or to go: the local
+    /// environment changed, or whether it is kept (`persist`,
+    /// EnvironmentPersistAcrossLogin). LLEnvironment::saveToSettings looks at
+    /// the option as the session ends, changed environment or not.
+    pub fn take_to_save(&mut self, persist: bool) -> bool {
+        if self.not_kept == persist {
+            self.not_kept = !persist;
+            self.local_dirty = true;
+        }
+        self.take_local_dirty()
+    }
+
     /// A choice changed the local environment: to save.
     fn note_local_choice(&mut self) {
         self.local_dirty = true;
@@ -1392,12 +1433,24 @@ impl EnvSelector {
     /// Restore the last session's local environment (loadFromSettings): the
     /// day first, then the fixed sky and water.
     pub fn restore_local(&mut self, data: &Llsd) {
+        let timing = Some((data["day_length"].as_i32() as f64, data["day_offset"].as_i32() as f64));
         if data.has("day_id") && !data["day_id"].as_uuid().is_nil() {
             self.pending.push_back(Pending {
                 asset: data["day_id"].as_uuid(),
                 kind: SettingsKind::Day,
                 state: PendingState::Waiting,
-                timing: Some((data["day_length"].as_i32() as f64, data["day_offset"].as_i32() as f64)),
+                timing,
+                preset: 0,
+            });
+        } else if data.has("day_llsd")
+            && let Some(Settings::Day(day)) = Settings::from_llsd(&data["day_llsd"])
+            && day.is_valid()
+        {
+            self.pending.push_back(Pending {
+                asset: Uuid::nil(),
+                kind: SettingsKind::Day,
+                state: PendingState::Ready(Arc::new(Settings::Day(day)), None),
+                timing,
                 preset: 0,
             });
         }
@@ -1679,8 +1732,14 @@ fn local_rights(l: &LocalEnv, kind: SettingsKind) -> SourceRights {
 /// The saved form of a local environment (`EnvSelector::saved_local`).
 fn saved_of(l: &LocalEnv) -> Option<Llsd> {
     let mut m = aurora_llsd::Map::new();
-    if let Some((id, _)) = &l.day {
-        m.insert("day_id".into(), Llsd::from(*id));
+    if let Some((id, day)) = &l.day {
+        // a day without an asset (the editor's "Apply only to myself") is kept
+        // whole (LLEnvironment::saveToSettings, "day_llsd")
+        if id.is_nil() {
+            m.insert("day_llsd".into(), day.settings_llsd());
+        } else {
+            m.insert("day_id".into(), Llsd::from(*id));
+        }
         m.insert("day_length".into(), Llsd::from(l.length as i32));
         m.insert("day_offset".into(), Llsd::from(l.offset as i32));
     }
@@ -2611,6 +2670,50 @@ pub(super) mod tests {
         assert!(sel.capture_parcel().is_none(), "a failed pick is not saved");
     }
 
+    /// A write refused once is made later without another change, a relog
+    /// meanwhile reads it, and a removal forgets it.
+    #[test]
+    fn a_refused_write_of_the_local_environment_stays_owed() {
+        let dir = std::env::temp_dir().join(format!("aurora-local-env-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("account").join(LOCAL_ENV_FILE);
+        let data = aurora_llsd::llsd_map! { "day_id" => DAY };
+        let bytes = aurora_llsd::to_binary(&data);
+        // a file stands where the account's folder goes
+        std::fs::write(dir.join("account"), b"").unwrap();
+        write_session(&path, Some(&data));
+        assert!(std::fs::read(&path).is_err());
+        assert_eq!(read_session(&path).as_ref(), Some(&bytes));
+        std::fs::remove_file(dir.join("account")).unwrap();
+        OWED.retry_now();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(OWED.owed(&path).is_none());
+        write_session(&path, None);
+        assert!(!path.exists() && read_session(&path).is_none());
+        // gone while its write is still owed: no later try makes it
+        std::fs::remove_dir(dir.join("account")).unwrap();
+        std::fs::write(dir.join("account"), b"").unwrap();
+        write_session(&path, Some(&data));
+        assert!(OWED.owed(&path).is_some());
+        write_session(&path, None);
+        std::fs::remove_file(dir.join("account")).unwrap();
+        OWED.retry_now();
+        assert!(!path.exists() && read_session(&path).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The option alone changes what is kept: off, the file goes; on again,
+    /// the environment of now is written.
+    #[test]
+    fn turning_the_option_off_or_on_is_to_save() {
+        let mut sel = region_selector();
+        assert!(!sel.take_to_save(true));
+        assert!(sel.take_to_save(false) && !sel.take_to_save(false));
+        assert!(sel.take_to_save(true) && !sel.take_to_save(true));
+        // off since before the login: a file left from earlier goes
+        assert!(region_selector().take_to_save(false));
+    }
+
     #[test]
     fn local_environment_is_saved_and_restored_like_firestorm() {
         let mut sel = region_selector();
@@ -2654,6 +2757,51 @@ pub(super) mod tests {
         assert_eq!(next.local_view().sky, ListShown::Personal);
         // shared: nothing to keep
         next.clear_local();
+        assert!(next.saved_local().is_none());
+    }
+
+    /// A day the editor applied "only to myself" has no asset: it is kept
+    /// whole, all its tracks, for a parcel, a camera preset or the next login.
+    #[test]
+    fn a_local_day_without_an_asset_is_kept_whole() {
+        let sky = |gamma| SkyFrame {
+            gamma,
+            ..SkyFrame::default()
+        };
+        let water = |fog_density| WaterFrame {
+            fog_density,
+            ..WaterFrame::default()
+        };
+        let mut day = DayCycle::fixed(sky(1.5), water(4.0));
+        day.sky_tracks[0].push((0.5, sky(2.5)));
+        day.sky_tracks[2].push((0.25, sky(3.5)));
+        day.water.push((0.75, water(9.0)));
+        let mut sel = region_selector();
+        sel.apply_local_day(day.clone());
+        let saved = sel.saved_local().expect("something to keep");
+        assert!(!saved.has("day_id"));
+        // through the file it is written in
+        let saved = aurora_llsd::from_notation(aurora_llsd::to_notation(&saved).as_bytes()).expect("notation");
+        let mut next = region_selector();
+        next.restore_local(&saved);
+        assert!(next.wanted_settings().is_empty() && !next.take_local_dirty());
+        let kept = next.local.as_ref().and_then(|l| l.day.as_ref()).expect("the day is back");
+        assert!(kept.0.is_nil());
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        for (was, is) in day.sky_tracks.iter().zip(&kept.1.sky_tracks) {
+            assert_eq!(was.len(), is.len());
+            assert!(was.iter().zip(is).all(|(a, b)| near(a.0, b.0) && near(a.1.gamma, b.1.gamma)));
+        }
+        assert_eq!(day.water.len(), kept.1.water.len());
+        assert!(
+            day.water
+                .iter()
+                .zip(&kept.1.water)
+                .all(|(a, b)| near(a.0, b.0) && near(a.1.fog_density, b.1.fog_density))
+        );
+        // an unusable day restores nothing
+        let mut next = region_selector();
+        next.restore_local(&llsd_map! {"day_llsd" => llsd_map! {"type" => "daycycle"}});
         assert!(next.saved_local().is_none());
     }
 
