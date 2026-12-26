@@ -1539,10 +1539,7 @@ mod tests {
         assert_eq!(bakes.baked.len(), 1, "its bakes are kept");
         bakes.note_region(8, Some("home.example"));
         assert!(bakes.dirty.is_some(), "a new region starts a round");
-        assert!(
-            bakes.baked.is_empty(),
-            "the bakes of the region left are not kept for it"
-        );
+        assert!(bakes.baked.is_empty(), "the bakes of the region left are not kept for it");
         assert!(!bakes.queried && bakes.query.is_none(), "the new region is asked what it keeps");
         assert_eq!(bakes.inputs, worn, "the same items are worn on it");
         assert_eq!(bakes.sent_inputs, Some(worn), "until it is sent again nothing claims otherwise");
