@@ -1,7 +1,7 @@
 //! A drop-down list opens with its current choice in view.
 
-use super::choice_value;
 use super::elide_tests::Frames;
+use super::{ChoiceList as _, choice_value};
 use egui::{Event, Id, Key, Modifiers, Pos2, Rect};
 
 const CHOICES: usize = 40;
@@ -14,6 +14,12 @@ struct Bench {
     button_id: Id,
     /// The current choice is greyed.
     greyed: bool,
+    /// egui's own list and entries, to compare with.
+    plain: bool,
+    /// The most layouts one frame took.
+    layouts: usize,
+    /// What the last frame painted.
+    painted: Vec<egui::Shape>,
     /// The entries fully in view, once the list is drawn.
     shown: Vec<usize>,
 }
@@ -28,6 +34,9 @@ impl Bench {
             button: Rect::NOTHING,
             button_id: Id::NULL,
             greyed: false,
+            plain: false,
+            layouts: 0,
+            painted: Vec::new(),
             shown: Vec::new(),
         };
         bench.idle(2);
@@ -36,20 +45,35 @@ impl Bench {
 
     fn frame(&mut self, events: Vec<Event>) {
         let (mut shown, value, button, button_id) = (Vec::new(), &mut self.value, &mut self.button, &mut self.button_id);
-        let greyed = self.greyed.then_some(*value);
-        self.frames.run(events, |ui| {
+        let (greyed, plain, mut layouts) = (self.greyed.then_some(*value), self.plain, 0);
+        self.painted = self.frames.shapes(events, |ui| {
             shown.clear(); // a pass before this one was not shown
-            let list = egui::ComboBox::from_id_salt("list").selected_text("list").show_ui(ui, |ui| {
+            layouts += 1;
+            let mut choices = |ui: &mut egui::Ui| {
                 for i in 0..CHOICES {
-                    let entry = ui.add_enabled_ui(greyed != Some(i), |ui| choice_value(ui, value, i, format!("choice {i}")));
+                    let label = format!("choice {i}");
+                    let entry = ui.add_enabled_ui(greyed != Some(i), |ui| {
+                        if plain {
+                            ui.selectable_value(value, i, label)
+                        } else {
+                            choice_value(ui, value, i, label)
+                        }
+                    });
                     let entry = entry.inner;
                     if !ui.is_sizing_pass() && ui.clip_rect().contains_rect(entry.rect) {
                         shown.push(i);
                     }
                 }
-            });
+            };
+            let list = egui::ComboBox::from_id_salt("list").selected_text("list");
+            let list = if plain {
+                list.show_ui(ui, &mut choices)
+            } else {
+                list.show_choices(ui, &mut choices)
+            };
             (*button, *button_id) = (list.response.rect, list.response.id);
         });
+        self.layouts = self.layouts.max(layouts);
         self.shown = shown;
     }
 
@@ -81,6 +105,28 @@ impl Bench {
         self.idle(1);
         self.press(Key::Space);
         self.idle(4);
+    }
+
+    fn is_open(&self) -> bool {
+        egui::ComboBox::is_open(&self.frames.ctx, self.button_id)
+    }
+
+    /// The boxes and the texts of the last frame, where they are, in an order
+    /// of their own.
+    fn look(&self) -> Vec<String> {
+        let mut look: Vec<String> = self
+            .painted
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(r) if r.fill.a() > 0 || r.stroke.width > 0.0 => {
+                    Some(format!("{:?} {:?} {:?} {:?}", r.rect, r.corner_radius, r.fill, r.stroke))
+                }
+                egui::Shape::Text(t) => Some(format!("{:?} {}", t.pos, t.galley.text())),
+                _ => None,
+            })
+            .collect();
+        look.sort();
+        look
     }
 
     fn wheel_to_top(&mut self) {
@@ -234,5 +280,117 @@ fn the_first_arrow_starts_from_the_current_choice_wherever_the_list_is_scrolled(
         assert!(bench.shown.contains(&21), "21 is not in {:?}", bench.shown);
         bench.press(Key::Enter);
         assert_eq!(bench.value, 21);
+    }
+}
+
+#[test]
+fn opening_a_list_takes_one_layout_per_frame() {
+    for value in [0, 20, CHOICES - 1, CHOICES] {
+        for keyboard in [false, true] {
+            let mut bench = Bench::new(value);
+            bench.layouts = 0;
+            if keyboard {
+                bench.open_with_keyboard();
+            } else {
+                bench.click(bench.button.center());
+            }
+            bench.idle(10);
+            assert!(bench.is_open());
+            assert_eq!(bench.layouts, 1, "choice {value}, keyboard {keyboard}");
+        }
+    }
+}
+
+#[test]
+fn a_long_list_looks_as_egui_draws_it() {
+    // (its first entry the current one: both open at the top)
+    let [ours, egui] = [false, true].map(|plain| {
+        let mut bench = Bench::new(0);
+        bench.plain = plain;
+        bench.click(bench.button.center());
+        // past the fade and the opening of the bar's strip
+        bench.idle(60);
+        let popup = bench
+            .frames
+            .ctx
+            .memory(|m| m.area_rect(bench.button_id.with("popup")))
+            .expect("the list");
+        let room = bench.frames.ctx.global_style().spacing.combo_height;
+        assert!(
+            popup.height() >= room && popup.height() < room + 40.0,
+            "it stops at its height: {popup:?}"
+        );
+        assert!(bench.shown.len() < CHOICES / 2, "it is longer than it shows");
+        bench.look()
+    });
+    assert_eq!(ours, egui);
+}
+
+#[test]
+fn a_long_list_shows_its_scroll_bar() {
+    let mut bench = Bench::new(CHOICES - 1);
+    bench.click(bench.button.center());
+    bench.idle(60);
+    let list = bench
+        .frames
+        .ctx
+        .memory(|m| m.area_rect(bench.button_id.with("popup")))
+        .expect("the list");
+    let width = bench.frames.ctx.global_style().spacing.scroll.bar_width;
+    let bars = bench.painted.iter().filter_map(|shape| match shape {
+        egui::Shape::Rect(r) if r.fill.a() > 0 && (r.rect.width() - width).abs() < 0.5 && list.contains_rect(r.rect) => Some(r.rect),
+        _ => None,
+    });
+    let bars: Vec<Rect> = bars.collect();
+    let [track, handle] = bars[..] else {
+        panic!("a track and its handle, not {bars:?}");
+    };
+    assert!(handle.height() < track.height() / 2.0, "{handle:?} in {track:?}");
+    assert!((handle.bottom() - track.bottom()).abs() < 1.0, "at the end, with the last choice");
+}
+
+#[test]
+fn a_list_closes_and_picks_as_egui_does() {
+    /// What is done, the list open, and whether it closes and what is chosen.
+    type Case = (&'static str, fn(&mut Bench), bool, usize);
+    let entry = |bench: &mut Bench| {
+        // the third entry in view, by its height
+        let at = bench.button.left_bottom() + egui::vec2(30.0, 60.0);
+        bench.click(at);
+    };
+    let cases: [Case; 5] = [
+        ("a click outside", |b| b.click(egui::pos2(900.0, 700.0)), true, CHOICES),
+        ("a click on the button", |b| b.click(b.button.center()), true, CHOICES),
+        ("Escape", |b| b.press(Key::Escape), true, CHOICES),
+        // (it picks and leaves the list open)
+        (
+            "the arrows, then Enter",
+            |b| {
+                for key in [Key::ArrowDown, Key::ArrowDown, Key::Enter] {
+                    b.press(key);
+                    b.idle(2);
+                }
+            },
+            false,
+            1,
+        ),
+        ("a click on an entry", entry, true, 2),
+    ];
+    for (what, act, closes, chosen) in cases {
+        for plain in [true, false] {
+            // (without a current choice, both start from the top)
+            let mut bench = Bench::new(CHOICES);
+            bench.plain = plain;
+            bench.click(bench.button.center());
+            bench.idle(10);
+            assert!(bench.is_open());
+            act(&mut bench);
+            bench.idle(2);
+            assert_eq!(
+                (!bench.is_open(), bench.value),
+                (closes, chosen),
+                "{what}, egui's own list: {plain}"
+            );
+        }
     }
 }

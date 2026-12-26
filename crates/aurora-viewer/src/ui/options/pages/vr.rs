@@ -1,5 +1,6 @@
 //! Headset controls and per-eye resolution preferences.
 use super::super::cx::{Cx, field, fields};
+use crate::ui::widgets::ChoiceList as _;
 use aurora_i18n::tr;
 
 pub fn page(cx: &mut Cx) {
@@ -46,7 +47,7 @@ pub fn page(cx: &mut Cx) {
                 };
                 egui::ComboBox::from_id_salt(ui.scope_id().with("vr-resolution"))
                     .selected_text(label(preset))
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for choice in [None, Some(2160), Some(2560), Some(0)] {
                             if crate::ui::widgets::choice_value(ui, &mut preset, choice, label(choice)).changed() {
                                 s.camera.vr.resolution_custom = choice == Some(0);

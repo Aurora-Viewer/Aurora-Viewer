@@ -29,7 +29,7 @@
 use super::super::cx::{Cx, Nothing, field};
 use crate::autoreplace::List;
 use crate::theme::Palette;
-use crate::ui::widgets::{self, ActionKind};
+use crate::ui::widgets::{self, ActionKind, ChoiceList as _};
 use egui::{RichText, Vec2};
 use std::sync::mpsc;
 
@@ -134,7 +134,7 @@ fn main_dictionary(ui: &mut egui::Ui, p: &Palette, s: &mut crate::spelling::Spel
         .width(super::super::COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for d in catalogue.iter().filter(|d| d.primary) {
                 if widgets::choice_label(ui, d.name == s.main, &d.language).clicked() && d.name != s.main {
                     // LLFloaterSpellCheckerSettings: the new main one is no

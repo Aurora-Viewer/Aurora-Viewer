@@ -24,6 +24,7 @@ use crate::camera::{CameraPreset, DEFAULT_FOV, FOV_RANGE, SMOOTHING_RANGE};
 // The offsets' fields are the camera position window's
 // (`ui::camera_position`), which keeps a value set past their range.
 use crate::ui::camera_position::{mark_custom as custom, offset_fields as offset};
+use crate::ui::widgets::ChoiceList as _;
 
 pub fn page(cx: &mut Cx, tab: usize) {
     use aurora_i18n::tr;
@@ -43,7 +44,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         egui::ComboBox::from_id_salt(ui.scope_id().with("camera_preset"))
                             .width(COMBO_W)
                             .selected_text(preset.label())
-                            .show_ui(ui, |ui| {
+                            .show_choices(ui, |ui| {
                                 for v in CameraPreset::ALL {
                                     ch |= crate::ui::widgets::choice_value(ui, &mut preset, v, v.label()).changed();
                                 }

@@ -1,10 +1,31 @@
-//! The entries of a drop-down list. egui opens a list where it was last
-//! scrolled, at first its top, and shows about six entries: a current choice
-//! further down is out of sight. These entries bring it into view as the
-//! list opens. (Firestorm's lists grow up to about the window's height
-//! instead: LLComboBox::showList.)
+//! The drop-down lists. egui opens a list where it was last scrolled, at
+//! first its top, and shows about six entries: a current choice further down
+//! is out of sight. These lists open with it in view. (Firestorm's lists grow
+//! up to about the window's height instead: LLComboBox::showList.)
 
+use crate::ui::scroll_area::ScrollArea;
 use egui::{Align, IntoAtoms, Key, Response, Ui, style::ScrollAnimation};
+
+/// A drop-down list whose entries are drawn with `choice_value`,
+/// `choice_label` or `reveal_choice`.
+pub trait ChoiceList {
+    /// `ComboBox::show_ui`, in a scroll area of our own. egui lays an opening
+    /// list out once unseen; its own area takes a scroll asked for there as
+    /// an animation, one layout late: the first frame seen would show the
+    /// list where it was before. Without animation the list is in place when
+    /// that layout ends. (A height given to the `ComboBox` has no effect.)
+    fn show_choices<R>(self, ui: &mut Ui, choices: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>>;
+}
+
+impl ChoiceList for egui::ComboBox<'_> {
+    fn show_choices<R>(self, ui: &mut Ui, choices: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
+        let height = ui.spacing().combo_height;
+        self.height(f32::INFINITY).show_ui(ui, |ui| {
+            let list = ScrollArea::vertical().animated(false).max_height(height);
+            list.show(ui, choices).inner
+        })
+    }
+}
 
 /// `Ui::selectable_value` for an entry of a drop-down list.
 pub fn choice_value<'a, T: PartialEq>(ui: &mut Ui, value: &mut T, choice: T, label: impl IntoAtoms<'a>) -> Response {
@@ -27,24 +48,13 @@ pub fn choice_label<'a>(ui: &mut Ui, current: bool, label: impl IntoAtoms<'a>) -
     entry
 }
 
-/// For an entry drawn another way. egui lays a popup out once, unseen, each
-/// time it opens (its sizing pass): asked for then only, the scroll to the
-/// current choice never moves a list the user is scrolling.
+/// For an entry drawn another way. The scroll to the current choice is asked
+/// for only in the unseen layout of an opening list (its sizing pass): it
+/// never moves a list the user is scrolling.
 pub fn reveal_choice(ui: &Ui, entry: &Response, current: bool) {
-    let in_view = ui.clip_rect().contains_rect(entry.rect);
     let opens_on = current && ui.is_sizing_pass();
-    if current {
-        let (opened, pass) = (entry.id.with("list opened"), ui.cumulative_pass_nr_for(egui::ViewportId::ROOT));
-        if opens_on {
-            ui.data_mut(|d| d.insert_temp(opened, pass));
-        } else if !in_view && ui.data(|d| d.get_temp::<u64>(opened)).is_some_and(|before| before + 1 == pass) {
-            // egui scrolls the list for the pass after this one: this one,
-            // the first to be seen, would show it where it was before
-            ui.ctx().request_discard("a list opens on its current choice");
-        }
-    }
     // what the arrows reach stays in view too
-    let reached = entry.gained_focus() && !in_view;
+    let reached = entry.gained_focus() && !ui.clip_rect().contains_rect(entry.rect);
     if opens_on || reached {
         entry.scroll_to_me_animation(current.then_some(Align::Center), ScrollAnimation::none());
     }

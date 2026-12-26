@@ -91,7 +91,7 @@ mod tracks;
 mod unread;
 mod volume;
 mod workspace;
-pub use choice::{choice_label, choice_value, reveal_choice};
+pub use choice::{ChoiceList, choice_label, choice_value, reveal_choice};
 pub use color::color_button;
 pub use copy_on_click::{copied_feedback, copy_on_click, show_copied};
 pub(crate) use drag_autoscroll::{drag_autoscroll, text_drag_autoscroll, text_edit, text_edit_output};

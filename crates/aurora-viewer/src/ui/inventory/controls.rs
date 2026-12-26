@@ -12,7 +12,7 @@
 //! Firestorm inventory view menu and finder options, presented with Aurora widgets.
 use super::view::{Age, Creator, Filters, InventoryPreferences, Links, SearchField, types};
 use super::{Inventory, InventoryUi, Palette};
-use crate::ui::widgets::{self, Floater, flat_button, switch, underlined_button};
+use crate::ui::widgets::{self, ChoiceList as _, Floater, flat_button, switch, underlined_button};
 use egui::{RichText, Vec2};
 
 fn check(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut bool) -> bool {
@@ -153,7 +153,7 @@ pub fn recent_period(ui: &mut egui::Ui, hours: &mut u32) -> bool {
         } else {
             aurora_i18n::tr!("ui-inventory-recent-set-period")
         })
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             changed |= widgets::choice_value(
                 ui,
                 &mut since_logout,

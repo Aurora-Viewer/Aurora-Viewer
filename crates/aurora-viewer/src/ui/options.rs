@@ -48,7 +48,7 @@ use super::icons::Icons;
 use super::widgets::{Floater, keycap};
 use crate::settings::Settings;
 use crate::theme::Palette;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use aurora_i18n::UiUpper;
 use cx::{Counts, Cx, Mode};
 use egui::{Rect, RichText, Sense, Vec2, pos2, vec2};
@@ -1211,7 +1211,7 @@ fn combo<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &
         .width(COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label) in choices {
                 changed |= super::widgets::choice_value(ui, value, *v, *label).changed();
             }
@@ -1228,7 +1228,7 @@ fn combo_blocked<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices:
         .width(COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label, blocked) in choices {
                 let r = ui
                     .add_enabled_ui(blocked.is_none(), |ui| super::widgets::choice_value(ui, value, *v, *label))
@@ -1254,7 +1254,7 @@ pub(crate) fn combo_blocked_pick<T: PartialEq + Copy>(ui: &mut egui::Ui, value: 
         .width(COMBO_W)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (v, label, blocked) in choices {
                 let r = ui
                     .add_enabled_ui(blocked.is_none(), |ui| super::widgets::choice_value(ui, value, *v, *label))
@@ -1334,7 +1334,7 @@ fn maturity_choice(ui: &mut egui::Ui, p: &Palette, access: aurora_net::search::A
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("ui-maturity")
             .selected_text(label(access.preferred))
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (m, name) in &choices {
                     // the badges of the navigation bar, as the Legacy
                     // Viewer's rating icons, before each choice
@@ -1682,7 +1682,7 @@ fn choice_combo(
         .width(width)
         .selected_text(shown)
         .truncate()
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             changed |= super::widgets::choice_value(ui, value, String::new(), default_label).changed();
             for d in devices {
                 changed |= super::widgets::choice_value(ui, value, d.clone(), d).changed();

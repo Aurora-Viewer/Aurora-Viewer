@@ -4,7 +4,7 @@ use super::{OptionsResult, OptionsUi};
 use crate::graphics_presets::saved::{self, Saved, valid_name};
 use crate::settings::Settings;
 use crate::theme::Palette;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use aurora_i18n::tr;
 use egui::{RichText, Vec2};
 
@@ -93,7 +93,7 @@ pub(super) fn controls(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mu
             .width(list_width)
             .truncate()
             .selected_text(label)
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for (name, active) in &current {
                     let (load, delete) = profile_row(ui, p, name, *active).inner;
                     if load {
