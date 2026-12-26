@@ -27,13 +27,29 @@ struct Open {
     /// Its scroll bar, if any, in the points of its layer (a list opened from
     /// a bar has the bars' scale).
     bar: Rect,
+    /// Its current choice is still to be brought into view: none of its
+    /// entries was it so far (sound devices still being looked for), or they
+    /// all fitted, and the user has neither scrolled nor taken the arrows.
+    due: bool,
+    /// Where it is scrolled, once it is seen.
+    offset: Option<f32>,
+}
+
+/// Where the open list is kept.
+fn open_list() -> Id {
+    Id::unique("the open choice list")
+}
+
+/// The keyboard is not on an entry of the list `list` yet: its button or
+/// nothing has it.
+fn no_entry_has_keyboard(ui: &Ui, list: LayerId) -> bool {
+    ui.memory(|m| m.focused().is_none_or(|button| button.with("popup") == list.id))
 }
 
 impl ChoiceList for egui::ComboBox<'_> {
     fn show_choices<R>(self, ui: &mut Ui, choices: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
         let height = ui.spacing().combo_height;
-        let key = Id::unique("the open choice list");
-        let last = ui.data(|d| d.get_temp::<Open>(key));
+        let last = ui.data(|d| d.get_temp::<Open>(open_list()));
         // a click on the bar (its arrow buttons, its track) scrolls, only
         // elsewhere does it close the list
         let on_bar =
@@ -44,19 +60,27 @@ impl ChoiceList for egui::ComboBox<'_> {
             PopupCloseBehavior::CloseOnClick
         };
         self.height(f32::INFINITY).close_behavior(close).show_ui(ui, |ui| {
+            let last = last.filter(|o| o.list == ui.layer_id() && !ui.is_sizing_pass());
+            let due = ui.is_sizing_pass() || (last.is_some_and(|o| o.due) && no_entry_has_keyboard(ui, ui.layer_id()));
             let mut open = Open {
                 list: ui.layer_id(),
                 fits: false,
                 bar: Rect::NOTHING,
+                due,
+                offset: None,
             };
             // egui's area gives its room rounded to whole pixels: a list that
             // fits, a hair short of it, would show a bar
             let room = ui.clip_rect().height();
-            let inner = if !ui.is_sizing_pass() && last.is_some_and(|o| o.list == open.list && o.fits) {
+            let inner = if last.is_some_and(|o| o.fits) {
+                // (no area here to scroll: the next frame has it if they no
+                // longer fit)
+                ui.data_mut(|d| d.insert_temp(open_list(), Open { due: false, ..open }));
                 let (inner, fits) = all_in_view(ui, height.min(room), choices);
                 open.fits = fits;
                 inner
             } else {
+                ui.data_mut(|d| d.insert_temp(open_list(), open));
                 ui.set_max_height(room);
                 let list = ScrollArea::vertical().animated(false).max_height(height).show(ui, choices);
                 if list.content_size.y > list.inner_rect.height() {
@@ -68,9 +92,13 @@ impl ChoiceList for egui::ComboBox<'_> {
                     // when it is short again, until it is closed)
                     open.fits = ui.is_sizing_pass();
                 }
+                open.offset = (!ui.is_sizing_pass()).then_some(list.state.clamped_offset().y);
+                let scrolled = last.and_then(|o| o.offset).is_some_and(|at| Some(at) != open.offset);
+                let still_due = ui.data(|d| d.get_temp::<Open>(open_list())).is_some_and(|o| o.due);
+                open.due = due && (open.fits || (still_due && !scrolled));
                 list.inner
             };
-            ui.data_mut(|d| d.insert_temp(key, open));
+            ui.data_mut(|d| d.insert_temp(open_list(), open));
             inner
         })
     }
@@ -116,15 +144,26 @@ pub fn choice_label<'a>(ui: &mut Ui, current: bool, label: impl IntoAtoms<'a>) -
 }
 
 /// For an entry drawn another way. The scroll to the current choice is asked
-/// for only in the unseen layout of an opening list (its sizing pass): it
-/// never moves a list the user is scrolling.
+/// for once: in the unseen layout of an opening list (its sizing pass), or
+/// when the choice is found later. It never moves a list the user is
+/// scrolling.
 pub fn reveal_choice(ui: &Ui, entry: &Response, current: bool) {
-    let opens_on = current && ui.is_sizing_pass();
+    let opens_on = current && take_due(ui);
     // what the arrows reach stays in view too
     let reached = entry.gained_focus() && !ui.clip_rect().contains_rect(entry.rect);
     if opens_on || reached {
         entry.scroll_to_me_animation(current.then_some(Align::Center), ScrollAnimation::none());
     }
+}
+
+/// Whether the open list's current choice is still to be brought into view;
+/// not any more after this.
+fn take_due(ui: &Ui) -> bool {
+    let open = ui.data(|d| d.get_temp::<Open>(open_list())).filter(|o| o.due);
+    if let Some(open) = open {
+        ui.data_mut(|d| d.insert_temp(open_list(), Open { due: false, ..open }));
+    }
+    open.is_some()
 }
 
 /// The first arrow pressed in an open list goes to the entry beside the
@@ -133,8 +172,7 @@ pub fn reveal_choice(ui: &Ui, entry: &Response, current: bool) {
 /// the last.
 fn arrows_from(ui: &Ui, entry: &Response) {
     let arrow = |i: &egui::InputState| i.modifiers.is_none() && (i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp));
-    let not_in_yet = |m: &egui::Memory| m.focused().is_none_or(|button| button.with("popup") == entry.layer_id.id);
-    if !ui.is_sizing_pass() && entry.enabled() && ui.input(arrow) && ui.memory(not_in_yet) {
+    if !ui.is_sizing_pass() && entry.enabled() && ui.input(arrow) && no_entry_has_keyboard(ui, entry.layer_id) {
         entry.request_focus();
     }
 }

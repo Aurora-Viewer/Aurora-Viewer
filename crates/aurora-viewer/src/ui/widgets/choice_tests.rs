@@ -174,12 +174,17 @@ impl Bench {
     }
 
     fn wheel_to_top(&mut self) {
+        self.wheel(5000.0);
+    }
+
+    /// Up with a positive `points`.
+    fn wheel(&mut self, points: f32) {
         let over = self.button.center_bottom() + egui::vec2(0.0, 60.0);
         self.frame(vec![
             Event::PointerMoved(over),
             Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, 5000.0),
+                delta: egui::vec2(0.0, points),
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
                 modifiers: Modifiers::NONE,
@@ -581,6 +586,79 @@ fn a_list_that_grows_while_open_gets_its_scroll_bar() {
     bench.click(bench.button.center());
     bench.idle(10);
     assert_eq!((bench.areas, bench.shown.len()), (1, 4));
+}
+
+/// Sound devices are looked for while their list can already be open.
+#[test]
+fn a_current_choice_found_while_the_list_is_open_comes_into_view_once() {
+    // (a list that all fitted until then, and one with a bar)
+    for before in [1, 4, 20] {
+        for keyboard in [false, true] {
+            let mut bench = Bench::new(30);
+            bench.choices = before;
+            bench.idle(1);
+            if keyboard {
+                bench.open_with_keyboard();
+            } else {
+                bench.click(bench.button.center());
+            }
+            bench.idle(20);
+            assert_eq!(bench.shown.first(), Some(&0));
+
+            let what = format!("{before} entries, then {CHOICES}, keyboard {keyboard}");
+            bench.choices = CHOICES;
+            bench.idle(4);
+            assert!(bench.shown.contains(&30), "{what}: 30 is not in {:?}", bench.shown);
+            let found = bench.shown.clone();
+            bench.idle(20);
+            assert_eq!(bench.shown, found, "{what}: it stays there");
+
+            // never again: neither after a scroll nor when it comes back
+            bench.wheel_to_top();
+            bench.idle(60);
+            assert_eq!(bench.shown.first(), Some(&0), "{what}");
+            bench.choices = 20;
+            bench.idle(4);
+            bench.choices = CHOICES;
+            bench.idle(20);
+            assert_eq!(bench.shown.first(), Some(&0), "{what}: found a second time");
+            assert_eq!(bench.value, 30);
+        }
+    }
+}
+
+#[test]
+fn a_current_choice_found_late_leaves_a_list_in_use_alone() {
+    // scrolled
+    let mut bench = Bench::new(35);
+    bench.choices = 30;
+    bench.idle(1);
+    bench.click(bench.button.center());
+    bench.idle(20);
+    bench.wheel(-100.0);
+    bench.idle(60);
+    let scrolled = bench.shown.clone();
+    assert!(scrolled.first().is_some_and(|first| *first > 0), "{scrolled:?}");
+    bench.choices = CHOICES;
+    bench.idle(20);
+    assert_eq!(bench.shown, scrolled);
+
+    // the arrows are on an entry
+    for before in [4, 30] {
+        let mut bench = Bench::new(35);
+        bench.choices = before;
+        bench.idle(1);
+        bench.open_with_keyboard();
+        bench.press(Key::ArrowDown);
+        bench.idle(20);
+        let entry = bench.frames.ctx.memory(|m| m.focused());
+        bench.choices = CHOICES;
+        bench.idle(20);
+        assert_eq!(bench.shown.first(), Some(&0), "from {before} entries");
+        assert_eq!(bench.frames.ctx.memory(|m| m.focused()), entry);
+        bench.press(Key::Enter);
+        assert_eq!(bench.value, 0);
+    }
 }
 
 #[test]
