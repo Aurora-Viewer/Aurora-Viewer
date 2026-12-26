@@ -88,9 +88,18 @@ pub fn own_normals(vertices: &[Vertex], indices: &[u16]) -> bool {
             let [Some(a), Some(b), Some(c)] = t.map(corner) else {
                 return false;
             };
-            [(a, b), (b, c), (c, a)].into_iter().all(|((p, n), (q, m))| {
-                let edge = q - p;
-                edge.dot(n).abs().max(edge.dot(m).abs()) <= OFF * edge.length() + STEP
+            // its longest side and the height over it: the two ways across
+            // it, however thin it is (the sides of a sliver are all one way)
+            let (mut side, mut other) = (b.0 - a.0, c.0 - a.0);
+            for (p, q, r) in [(b, c, a), (c, a, b)] {
+                if (q.0 - p.0).length_squared() > side.length_squared() {
+                    (side, other) = (q.0 - p.0, r.0 - p.0);
+                }
+            }
+            let height = other - side * (other.dot(side) / side.length_squared().max(f32::MIN_POSITIVE));
+            [side, height].into_iter().all(|across| {
+                let most = OFF * across.length() + STEP;
+                [a.1, b.1, c.1].into_iter().all(|n| across.dot(n).abs() <= most)
             })
         })
 }
@@ -217,6 +226,11 @@ mod tests {
         // a triangle without a surface says nothing against them
         indices.extend([1, 1, 2]);
         assert!(own_normals(&slab, &indices));
+        // nor a sliver whose corners the asset's steps moved off its plane
+        for off in [0.0, 1.5e-5] {
+            let sliver = [[-0.5, 0.0, 0.0], [0.5, 0.0, off], [0.0, 1e-4, -off]].map(|p| Vertex::new(p, [0.0, 0.0, 1.0], [0.0; 2]));
+            assert!(own_normals(&sliver, &[0, 1, 2]), "{off}");
+        }
     }
 
     #[test]
@@ -224,6 +238,11 @@ mod tests {
         // a plant's card, its normals up; a flat one a little off
         assert!(!own_normals(&square(Vec3::ZERO, Vec3::Y, 0.5, Vec3::Z), &SQUARE));
         assert!(!own_normals(&square(Vec3::ZERO, Vec3::Z, 0.5, Vec3::new(0.06, 0.0, 1.0)), &SQUARE));
+        // a sliver, its normals in its plane, across all its sides
+        for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let sliver = [[-0.5, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 1e-3, 0.0]].map(|p| Vertex::new(p, [0.0, 1.0, 0.0], [0.0; 2]));
+            assert!(!own_normals(&sliver, &order), "{order:?}");
+        }
         // one bent card among flat ones
         let mut cards = square(Vec3::ZERO, Vec3::Z, 0.5, Vec3::Z).to_vec();
         cards.extend(square(Vec3::X, Vec3::X, 0.5, Vec3::Z));
