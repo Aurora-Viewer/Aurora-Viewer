@@ -7121,7 +7121,8 @@ impl RtShadows {
     /// mesh was given since the last frame ([`Faces::refilled`]), those of
     /// the still set at its next set ([`StillLevels::refill`]). For every frame handed
     /// over, also one that is skipped or not traced (a window without an
-    /// image, pipelines that compile): the main thread names each range once.
+    /// image, pipelines that compile, the frames the headset draws): the
+    /// main thread names each range once.
     pub(crate) fn let_go(&mut self, faces: &Faces) {
         // (retired on the frame to come: the last one traced may use them)
         let frame = self.frame + 1;

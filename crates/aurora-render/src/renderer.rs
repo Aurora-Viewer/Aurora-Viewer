@@ -14980,6 +14980,13 @@ impl Backend {
             eye.shift_weather(shift);
         }
         self.shift_weather(shift);
+        // the window's ray tracer, idle while the headset draws, hears of the
+        // refilled places too: the eyes' backends draw the packet, and the
+        // main thread names each range once. A frame the headset skips tells
+        // it twice (`render` again), which changes nothing
+        if let (Some(rt), Some(faces)) = (&mut self.rt, &packet.rt) {
+            rt.let_go(faces);
+        }
         if !self.vr.wanted() {
             world.session.request_stop();
         }
@@ -23735,7 +23742,9 @@ impl Backend {
             }
             _ => {
                 log::error!("render: a command encoder thread panicked");
-                if let Some(rt) = &mut self.rt {
+                if self.rt_now
+                    && let Some(rt) = &mut self.rt
+                {
                     rt.frame_lost();
                 }
                 let spent = Spent { writes, lists: draw_lists };
@@ -23769,7 +23778,10 @@ impl Backend {
         // (a rejected submit ran none of the frame's passes, its copy included)
         let rejected = crate::device_lost::gpu_errors() != errors;
         // (nor its acceleration structures: rt_shadows.rs)
-        if rejected && let Some(rt) = &mut self.rt {
+        if rejected
+            && self.rt_now
+            && let Some(rt) = &mut self.rt
+        {
             rt.frame_lost();
         }
         if self.shutter_now.is_some() {
