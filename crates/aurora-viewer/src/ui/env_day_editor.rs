@@ -265,6 +265,18 @@ impl DayEditorUi {
         *self = DayEditorUi::default();
     }
 
+    /// The editor closes: it is handed back as it was, for `refused`, with
+    /// its day when that one was changed since it was opened.
+    pub fn commit(&mut self) -> (DayEditorUi, Option<aurora_llsd::Llsd>) {
+        let sent = std::mem::take(self);
+        let day = sent
+            .doc
+            .as_ref()
+            .map(DayDoc::to_llsd)
+            .filter(|day| sent.committed.as_ref() != Some(day));
+        (sent, day)
+    }
+
     /// The day of the commit that closed the editor was refused: the editor
     /// is there again as it was `sent`, with why. False, the edit let go,
     /// when another day has been opened meanwhile.
@@ -1236,5 +1248,36 @@ mod parcel_region_tests {
         };
         assert!(!editor.refused(sent(), why()));
         assert!(editor.context == DayContext::Region && !editor.dirty);
+    }
+
+    /// From the commit of a changed day to its refusal: the day edited is
+    /// there again, and is still a change to commit.
+    #[test]
+    fn a_changed_day_goes_through_a_refusal_unharmed() {
+        let mut doc = DayDoc::from_llsd(aurora_llsd::llsd_map! {"type" => "daycycle"}).expect("day");
+        doc.ensure_defaults();
+        let mut editor = DayEditorUi {
+            open: true,
+            committed: Some(doc.to_llsd()),
+            doc: Some(doc),
+            context: DayContext::Parcel(4),
+            parcel_region: Some(7),
+            ..Default::default()
+        };
+        // opened and committed as it was: nothing to send
+        let (same, day) = editor.commit();
+        assert!(day.is_none() && !editor.open);
+        editor = same;
+        let edited = editor.doc.as_mut().expect("the day");
+        edited.set_name("Edited");
+        let edited = edited.clone();
+        let (sent, day) = editor.commit();
+        assert_eq!(day, Some(edited.to_llsd()));
+        assert!(!editor.open && editor.doc.is_none());
+        // the region was left before the answer
+        assert!(editor.refused(sent, ("Not applied".to_owned(), true)));
+        assert!(editor.open && editor.doc.as_ref() == Some(&edited));
+        assert!(editor.land_elsewhere(Some(8)) && !editor.land_elsewhere(Some(7)));
+        assert_eq!(editor.commit().1, Some(edited.to_llsd()));
     }
 }

@@ -542,7 +542,9 @@ impl App {
     /// and offset. Better than the reference, where a refused day is lost
     /// with the window: it is kept until the answer (`env_apply_answers`).
     pub(super) fn day_editor_commit(&mut self) {
-        let Some(doc) = self.day_editor.doc.clone() else { return };
+        let Some(flags) = self.day_editor.doc.as_ref().map(DayDoc::flags) else {
+            return;
+        };
         let (context, timing, region) = (self.day_editor.context, self.day_editor.timing, self.day_editor.parcel_region);
         // refused before the editor closes, so the edit is not lost; the
         // region was kept with the editor (About Land may be closed)
@@ -554,9 +556,7 @@ impl App {
             );
             return;
         }
-        let day = doc.to_llsd();
-        let changed = self.day_editor.committed.as_ref() != Some(&day);
-        let sent = std::mem::take(&mut self.day_editor);
+        let (sent, day) = self.day_editor.commit();
         self.day_fetch = None;
         self.world.eep.clear_edit();
         let target = match context {
@@ -564,15 +564,15 @@ impl App {
             DayContext::Region => Target::Region,
             DayContext::Inventory => return,
         };
-        if !changed {
+        let Some(day) = day else {
             log::info!("environment: the day is unchanged, nothing to apply");
             return;
-        }
+        };
         let cmd = LandCommand::EnvironmentApplyDay {
             region,
             local_id: target.local_id(),
             track: None,
-            flags: doc.flags(),
+            flags,
             day,
             day_length: timing.0,
             day_offset: timing.1,
