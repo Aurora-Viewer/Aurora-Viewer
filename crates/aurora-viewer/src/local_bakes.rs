@@ -501,6 +501,13 @@ impl LocalBakes {
         // composed. A refreshed texture on a completed face cannot block them.
         let mut sources = HashMap::new();
         let mut ready = true;
+        // It waits for the finest picture of each texture, then takes what there
+        // is (LLViewerTexLayerSetBuffer::isReadyToUpload). A face is uploaded
+        // once: Firestorm, the only reference viewer that still bakes, sends one
+        // that took what there was again once its textures are final (doUpload),
+        // and gives the region no valid key for it until then
+        // (LLAgent::sendAgentSetAppearance).
+        let late = self.source_deadline.is_some_and(|at| now >= at);
         self.wanted.clear();
         for (&slot, &texture) in values.iter().flat_map(|value| &value.textures) {
             if crate::wearable_editor::slot_bake(slot).is_none_or(|te| !compose.contains(&te))
@@ -512,7 +519,7 @@ impl LocalBakes {
             }
             scene.textures.note_usage(&texture, f32::MAX);
             let source = scene.textures.bake_source(&texture);
-            ready &= source.bake_ready(texture);
+            ready &= source.bake_final(texture) || (late && source.bake_ready(texture));
             sources.insert(texture, source);
         }
         if now < start {
@@ -878,6 +885,30 @@ mod tests {
         let request = upload(&bakes.update_at(&world, &mut scene, poll));
         assert!(bakes.uploaded(request, &Ok(Uuid::from_u128(123))));
         dispatch(&mut bakes, &world, &mut scene, poll, Dispatch::Sent);
+    }
+
+    #[test]
+    fn a_bake_waits_for_the_finest_pictures_then_takes_what_there_is() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let now = Instant::now();
+        for comes in [true, false] {
+            let (world, mut scene, mut bakes, texture) = local_outfit(now);
+            // a quarter of its size, the rest is on its way
+            scene.textures.test_used(texture, 1, Some(2));
+            assert!(bakes.update_at(&world, &mut scene, now).is_empty());
+            let deadline = now + SOURCE_WAIT;
+            assert_eq!((bakes.job.is_some(), bakes.source_deadline), (false, Some(deadline)));
+            let mut at = deadline;
+            if comes {
+                scene.textures.test_used(texture, 1, Some(0));
+                at = now + SOURCE_POLL;
+            }
+            assert!(bakes.update_at(&world, &mut scene, at - Duration::from_millis(1)).is_empty());
+            assert!(bakes.job.is_none());
+            assert!(bakes.update_at(&world, &mut scene, at).is_empty());
+            assert!(bakes.job.is_some(), "it comes: {comes}");
+            assert!(bakes.source_deadline.is_none() && bakes.source_watch.is_none());
+        }
     }
 
     #[test]
