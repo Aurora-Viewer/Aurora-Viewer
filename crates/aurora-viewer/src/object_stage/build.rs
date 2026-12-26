@@ -19,7 +19,7 @@ use crate::scene::Scene;
 use crate::scene::anim::SkeletonBase;
 use crate::scene::avatar::{AvatarLibrary, IMG_INVISIBLE};
 use crate::scene::jobs::SculptMap;
-use crate::scene::meshes::FinestLevel;
+use crate::scene::meshes::{FinestLevel, NoFaces};
 use crate::scene::textures::{PreviewRevision, PreviewSource, is_builtin_transparent};
 use crate::shape_editor::material::Face;
 use crate::world::World;
@@ -45,6 +45,34 @@ const PLAIN_BODY: [f32; 4] = [0.62, 0.58, 0.66, 1.0];
 const MAX_DEPTH: usize = 16;
 /// A prim has at most nine faces, a mesh eight, a sculpt one.
 const MAX_FACES: usize = 9;
+
+/// The faces of a mesh at one of its levels of detail: which one (0 to 3), and where
+/// its block is in the asset.
+#[derive(Clone)]
+struct Detail {
+    lod: usize,
+    block: (usize, usize),
+    faces: Arc<Vec<aurora_assets::MeshFace>>,
+}
+
+impl Detail {
+    /// The finest that can be had: `level`, or what the view has so far, which stays
+    /// while the mesh is downloaded again, its coarse levels first. True: the disk could
+    /// not give `level` back.
+    fn finest(level: Option<&FinestLevel>, so_far: Option<&Detail>) -> (Option<Detail>, bool) {
+        let is_new = |level: &&FinestLevel| so_far.is_none_or(|d| d.lod <= level.lod() && d.block != level.block());
+        let Some(level) = level.filter(is_new) else {
+            return (so_far.cloned(), false);
+        };
+        match level.decode() {
+            Ok(faces) => {
+                let (lod, block, faces) = (level.lod(), level.block(), Arc::new(faces));
+                (Some(Detail { lod, block, faces }), false)
+            }
+            Err(why) => (so_far.cloned(), why == NoFaces::Gone),
+        }
+    }
+}
 
 enum Shape {
     Mesh {
@@ -184,6 +212,17 @@ impl Input {
             key: hasher.finish().max(1),
         }
     }
+
+    /// One of these meshes is in memory.
+    pub fn holds_any(&self, meshes: &[Uuid]) -> bool {
+        let holds = |shape: &Shape| match shape {
+            Shape::Mesh {
+                asset, level: Some(level), ..
+            } => level.is_held() && meshes.contains(asset),
+            _ => false,
+        };
+        !meshes.is_empty() && self.prims.iter().any(|prim| holds(&prim.shape))
+    }
 }
 
 fn hash_prim(prim: &RawPrim, hasher: &mut impl Hasher) {
@@ -192,7 +231,7 @@ fn hash_prim(prim: &RawPrim, hasher: &mut impl Hasher) {
         Shape::Mesh { asset, level, skin } => {
             asset.hash(hasher);
             // a finer level that arrives makes another model
-            level.as_ref().map(FinestLevel::size).hash(hasher);
+            level.as_ref().map(FinestLevel::block).hash(hasher);
             skin.as_ref().map(|s| s.joint_names.len()).hash(hasher);
         }
         Shape::Prim(params) => format!("{params:?}").hash(hasher),
@@ -398,7 +437,17 @@ pub struct StageModel {
     /// The bones at rest.
     still: Arc<[Mat4]>,
     images: HashMap<Uuid, (PreviewRevision, Arc<Image>)>,
-    meshes: HashMap<(Uuid, usize), Arc<Vec<aurora_assets::MeshFace>>>,
+    meshes: HashMap<Uuid, Detail>,
+}
+
+/// What was made of an [`Input`].
+#[derive(Default)]
+pub struct Prepared {
+    /// None when nothing of it can be drawn.
+    pub model: Option<StageModel>,
+    /// The meshes that it was made without, or with a coarser level: they left the
+    /// memory, and the disk could not give them back.
+    pub gone: Vec<Uuid>,
 }
 
 /// How the model stands in a frame.
@@ -416,8 +465,8 @@ struct Drawn {
 }
 
 impl Input {
-    /// The model; None when nothing of it can be drawn.
-    pub fn prepare(self, lib: &AvatarLibrary, previous: Option<&StageModel>) -> Option<StageModel> {
+    /// The model. What `previous` has of it already is not made again.
+    pub fn prepare(self, lib: &AvatarLibrary, previous: Option<&StageModel>) -> Prepared {
         let images: HashMap<Uuid, (PreviewRevision, Arc<Image>)> = self
             .textures
             .into_par_iter()
@@ -432,27 +481,21 @@ impl Input {
                 Some((id, (revision, image)))
             })
             .collect();
-        let decoded: Vec<Option<(Uuid, usize, Arc<Vec<aurora_assets::MeshFace>>)>> = self
+        // (of each prim that is a mesh, and the mesh if it is gone)
+        let decoded: Vec<(Option<(Uuid, Detail)>, Option<Uuid>)> = self
             .prims
             .par_iter()
             .map(|prim| {
                 let Shape::Mesh { asset, level, .. } = &prim.shape else {
-                    return None;
+                    return (None, None);
                 };
-                let level = level.as_ref()?;
-                let key = (*asset, level.size());
-                let faces = match previous.and_then(|p| p.meshes.get(&key)) {
-                    Some(faces) => faces.clone(),
-                    None => Arc::new(level.decode()?),
-                };
-                Some((key.0, key.1, faces))
+                let so_far = previous.and_then(|p| p.meshes.get(asset));
+                let (detail, is_gone) = Detail::finest(level.as_ref(), so_far);
+                (detail.map(|detail| (*asset, detail)), is_gone.then_some(*asset))
             })
             .collect();
-        let meshes: HashMap<(Uuid, usize), Arc<Vec<aurora_assets::MeshFace>>> = decoded
-            .iter()
-            .flatten()
-            .map(|(asset, len, faces)| ((*asset, *len), faces.clone()))
-            .collect();
+        let gone = decoded.iter().filter_map(|(_, gone)| *gone).collect();
+        let meshes: HashMap<Uuid, Detail> = decoded.iter().filter_map(|(detail, _)| detail.clone()).collect();
         let rig = &lib.rig;
         let skeleton = self.worn.then(|| rest(lib, &self.prims, self.body.as_deref()));
         let own: Vec<Own> = self
@@ -480,9 +523,9 @@ impl Input {
             worn: self.worn,
             ..Building::default()
         };
-        for (prim, decoded) in self.prims.iter().zip(&decoded) {
-            let drawn = match (&prim.shape, decoded) {
-                (Shape::Mesh { .. }, Some((_, _, faces))) => mesh_faces(faces),
+        for (prim, (detail, _)) in self.prims.iter().zip(&decoded) {
+            let drawn = match (&prim.shape, detail) {
+                (Shape::Mesh { .. }, Some((_, detail))) => mesh_faces(&detail.faces),
                 (Shape::Mesh { .. }, None) => continue,
                 (Shape::Prim(params), _) => prim_faces(&aurora_prim::generate_volume(params, aurora_prim::volume::DETAIL_SCALES[3])),
                 (Shape::Sculpt(params, map), _) => prim_faces(&aurora_prim::generate_sculpt(
@@ -510,7 +553,8 @@ impl Input {
             out.extra(extra, roots.len());
             roots.push(extra.id);
         }
-        out.finish(roots, skeleton, rig, own, images, meshes)
+        let model = out.finish(roots, skeleton, rig, own, images, meshes);
+        Prepared { model, gone }
     }
 }
 
@@ -847,7 +891,7 @@ impl Building {
         rig: &crate::scene::anim::Rig,
         own: Vec<Own>,
         images: HashMap<Uuid, (PreviewRevision, Arc<Image>)>,
-        meshes: HashMap<(Uuid, usize), Arc<Vec<aurora_assets::MeshFace>>>,
+        meshes: HashMap<Uuid, Detail>,
     ) -> Option<StageModel> {
         if self.units.is_empty() {
             return None;
@@ -1093,6 +1137,12 @@ impl Steady {
 }
 
 impl StageModel {
+    /// The level of detail that a mesh is shown at.
+    #[cfg(test)]
+    pub fn level_of(&self, mesh: &Uuid) -> Option<usize> {
+        self.meshes.get(mesh).map(|detail| detail.lod)
+    }
+
     /// Every bone, for the joints of `skeleton`: the wearer's, then those of
     /// each animesh (those at rest for the ones it lacks).
     pub fn bones(&self, skeleton: &[Mat4]) -> Arc<[Mat4]> {

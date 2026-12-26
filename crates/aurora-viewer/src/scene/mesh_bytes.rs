@@ -25,8 +25,8 @@
 //! endian). Firestorm writes the blocks at their offsets in a sparse file
 //! with flags for those present; one file of parts does the same without
 //! holes. That was before the pack of meshes, which keeps each part as it comes
-//! (`mesh_pack.rs`): such files are still read, and written when there is no
-//! pack.
+//! (`mesh_pack.rs`): such files are still read, and written for what the pack
+//! does not take, or when there is none.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};

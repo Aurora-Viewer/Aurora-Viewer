@@ -477,6 +477,21 @@ fn what_is_cleared_is_gone_at_once() {
     assert!(nothing(&b) && segments(&folder).is_empty());
 }
 
+/// The files go a moment later: whoever tells the user that all is removed waits for
+/// that.
+#[test]
+fn a_flush_waits_until_what_was_cleared_has_left_the_disk() {
+    let folder = Folder::new("cleared-and-flushed");
+    let pack = Pack::start(inner(folder.path(), &options(), KEY)).unwrap();
+    assert!(pack.wait(LONG));
+    for n in 0..3 {
+        assert!(Texture::new(n, 1, &[100, 5000]).put(&pack.inner) && pack.flush(LONG));
+        assert!(!segments(&folder).is_empty());
+        pack.clear();
+        assert!(pack.flush(LONG) && segments(&folder).is_empty());
+    }
+}
+
 /// Two threads made the same texture: the second record is taken while nobody
 /// can tell. Its memory goes once the writer has seen it, and whoever waits for
 /// all to be written does not wait for ever.

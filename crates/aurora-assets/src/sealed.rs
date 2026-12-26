@@ -476,6 +476,11 @@ impl<R: Read + Seek> Reader<R> {
         self.len == 0
     }
 
+    /// The underlying stream, to ask about it: not to read from it, nor to move in it.
+    pub fn get_ref(&self) -> &R {
+        &self.inner
+    }
+
     /// Return the underlying stream at its current physical position.
     /// This can differ from the plaintext position by a buffered chunk.
     pub fn into_inner(self) -> R {

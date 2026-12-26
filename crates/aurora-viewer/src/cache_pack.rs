@@ -10,6 +10,7 @@
 use aurora_assets::sealed::PackKey;
 use aurora_texture_pack::{Options, Pack};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -217,10 +218,29 @@ pub(super) fn bytes_of(dir: &str) -> u64 {
     if dir == "mesh" { MESHES.bytes() } else { 0 }
 }
 
+/// Bytes of the files of meshes that their pack has removed since this was last asked:
+/// it has them itself. (Counted in both, they would take room from the others until
+/// the next walk.)
+pub(super) fn moved() -> u64 {
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    more_than(&SAID, MESHES.pack().map_or(0, |pack| pack.stats().freed))
+}
+
+/// What a count that only grows has more than it had when this was last asked.
+fn more_than(said: &AtomicU64, count: u64) -> u64 {
+    count.saturating_sub(said.swap(count, Ordering::Relaxed))
+}
+
+/// Removes all that is there, and waits until its files are gone: a minute at most.
 pub(super) fn clear() {
     if let Some(pack) = MESHES.pack() {
-        pack.clear();
+        empty(pack);
     }
+}
+
+fn empty(pack: &Pack) {
+    pack.clear();
+    pack.flush(Duration::from_secs(60));
 }
 
 /// At the quit: what waits is written, for `within` at most.
@@ -292,6 +312,40 @@ mod tests {
             others: 0,
         };
         assert_eq!(super::room(20 * GB), room);
+    }
+
+    /// "Clear cache" is over once the files of the pack have left the disk too.
+    #[test]
+    fn what_is_emptied_has_no_file_left() {
+        let folder = std::env::temp_dir().join(format!("aurora-pack-emptied-{}", uuid::Uuid::new_v4()));
+        let key = aurora_assets::sealed::Key::from_bytes([7; 32]);
+        let minute = Duration::from_secs(60);
+        let options = Options {
+            direct: Some(false),
+            ..Options::default()
+        };
+        let pack = Pack::open(&folder, Arc::new(Seal::of(&key, false)), &options).unwrap();
+        assert!(pack.wait(minute));
+        let files = || std::fs::read_dir(&folder).unwrap().count();
+        let before = files();
+        let new = aurora_texture_pack::New {
+            id: [1; 16],
+            kind: 1,
+            grade: 0,
+            meta: &[],
+            sizes: &[5],
+        };
+        assert!(pack.put(&new, vec![1; 5]) && pack.flush(minute) && files() > before);
+        empty(&pack);
+        assert_eq!(files(), before);
+        drop(pack);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn what_a_count_has_more_is_said_once() {
+        let said = AtomicU64::new(0);
+        assert_eq!([0, 5, 5, 8].map(|count| more_than(&said, count)), [0, 5, 0, 3]);
     }
 
     #[test]

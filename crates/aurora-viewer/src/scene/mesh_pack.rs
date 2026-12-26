@@ -32,7 +32,7 @@ use std::io::Read;
 use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
 /// The bytes of an asset. (Up to 4: for the textures.)
@@ -95,11 +95,13 @@ pub(super) fn read(pack: Option<&Pack>, file: &Path, id: &Uuid) -> Option<MeshBy
         read.push((ranges, bytes));
     }
     // (to look for one that is not there costs nothing)
-    let before = crate::cache::read(file).ok().and_then(MeshBytes::decode);
-    if let Some(before) = &before {
+    let before = crate::cache::read_dated(file)
+        .ok()
+        .and_then(|(bytes, date)| Some((MeshBytes::decode(bytes)?, date)));
+    if let Some((before, date)) = &before {
         // a file that stays is marked as used. Not one that the pack takes: with a new
         // date somebody seems to have written in it, and the pack would leave it there
-        if !add(pack, file, id, before, true)
+        if !add(pack, file, id, before, Some(*date))
             && let Ok(reader) = crate::cache::reader(file)
         {
             crate::cache::touch_reader(reader);
@@ -108,7 +110,7 @@ pub(super) fn read(pack: Option<&Pack>, file: &Path, id: &Uuid) -> Option<MeshBy
             return Some(before.clone());
         }
     }
-    let mut pieces: Vec<_> = before.iter().flat_map(MeshBytes::parts).collect();
+    let mut pieces: Vec<_> = before.iter().flat_map(|(before, _)| before.parts()).collect();
     for (ranges, bytes) in &read {
         let mut rest = &bytes[..];
         for &(start, len) in ranges {
@@ -124,19 +126,21 @@ pub(super) fn read(pack: Option<&Pack>, file: &Path, id: &Uuid) -> Option<MeshBy
 /// arrival may bring them faster than a busy PC writes them: this waits until the
 /// pack has room, on the threads that are there for it (`RawWriter`, jobs.rs). What
 /// the pack does not take even then goes to the file, and from there into the pack
-/// the next time that the mesh is read. False: neither of them has it.
+/// the next time that the mesh is read, if it has a place left there. False: neither
+/// of them has it.
 pub(super) fn save(pack: Option<&Pack>, file: &Path, id: &Uuid, bytes: &MeshBytes) -> bool {
     match pack {
         // (it waits without the lock of `add`, which those who read this mesh take too)
-        Some(pack) if pack.wait_for_room(bytes.held() + LEFT, PATIENCE) && add(pack, file, id, bytes, false) => true,
+        Some(pack) if pack.wait_for_room(bytes.held() + LEFT, PATIENCE) && add(pack, file, id, bytes, None) => true,
         _ => bytes.save(file).is_ok(),
     }
 }
 
-/// Gives the pack what it does not have of these bytes. `moved`: they are what
-/// is in `file`, which goes once all of them are on the disk. False: too much waits
-/// for it, the pack has not taken them.
-fn add(pack: &Pack, file: &Path, id: &Uuid, bytes: &MeshBytes, moved: bool) -> bool {
+/// Gives the pack what it does not have of these bytes. `moved`: they are what was in
+/// `file` when it had this date; it goes once all of them are on the disk, unless
+/// somebody has written there since. False: the pack has not taken them, as too much
+/// waits for it or this mesh has no place left there.
+fn add(pack: &Pack, file: &Path, id: &Uuid, bytes: &MeshBytes, moved: Option<SystemTime>) -> bool {
     // (two threads would choose the same place)
     let _one = one_writer(file);
     let records = records(pack, id);
@@ -150,13 +154,15 @@ fn add(pack: &Pack, file: &Path, id: &Uuid, bytes: &MeshBytes, moved: bool) -> b
     // (no asset is that long: a reply that says so is not believed)
     pieces.retain(|piece| u32::try_from(piece.start).is_ok());
     if pieces.is_empty() {
-        if moved && records.iter().flatten().all(Found::is_written) {
-            let _ = crate::cache::remove(file);
+        if let Some(date) = moved
+            && records.iter().flatten().all(Found::is_written)
+        {
+            let _ = crate::cache::remove_dated(file, date);
         }
         return true;
     }
-    // (in more pieces than any asset has, these are not kept)
-    let Some(place) = place else { return true };
+    // (in more pieces than any asset has: its file has them)
+    let Some(place) = place else { return false };
     let starts: Vec<u8> = pieces.iter().flat_map(|piece| (piece.start as u32).to_le_bytes()).collect();
     let sizes: Vec<u32> = pieces.iter().map(|piece| piece.as_ref().len() as u32).collect();
     let bytes = Piece::together(&pieces);
@@ -169,15 +175,11 @@ fn add(pack: &Pack, file: &Path, id: &Uuid, bytes: &MeshBytes, moved: bool) -> b
         sizes: &sizes,
     };
     let len = bytes.as_ref().len();
-    let given = |is_taken| crate::disk_io::given(crate::disk_io::Origin::Meshes, len, is_taken);
-    if !moved {
-        return given(pack.put(&new, bytes));
-    }
-    let is_taken = given(pack.put_instead_of(file.into(), &new, bytes));
-    if is_taken {
-        crate::cache::moved(len);
-    }
-    is_taken
+    let is_taken = match moved {
+        Some(date) => pack.put_instead_of(file.into(), date, &new, bytes),
+        None => pack.put(&new, bytes),
+    };
+    crate::disk_io::given(crate::disk_io::Origin::Meshes, len, is_taken)
 }
 
 /// What the pack has of a mesh, by place: from memory alone.
@@ -216,6 +218,9 @@ fn made_in<T>(pack: Option<&Pack>, file: &Path, sizes: RangeInclusive<usize>, us
         return sizes.contains(&bytes.len()).then(|| usable(bytes.to_vec())).flatten();
     }
     let mut reader = crate::cache::reader(file).ok()?;
+    // (a file that has no date stays)
+    let date = reader.get_ref().metadata().and_then(|about| about.modified());
+    let date = date.unwrap_or(SystemTime::UNIX_EPOCH);
     let len = usize::try_from(reader.len()).ok().filter(|len| sizes.contains(len))?;
     let mut bytes = vec![0; len];
     reader.read_exact(&mut bytes).ok()?;
@@ -226,9 +231,7 @@ fn made_in<T>(pack: Option<&Pack>, file: &Path, sizes: RangeInclusive<usize>, us
         return Some(made);
     };
     let made = usable(bytes.clone())?;
-    if put_made(pack, id, 0, bytes, file) {
-        crate::cache::moved(len);
-    } else if pack.find(&id).is_none() {
+    if !put_made(pack, id, 0, bytes, file, date) && pack.find(&id).is_none() {
         // (a file that stays is marked as used, as in `read`)
         crate::cache::touch_reader(reader);
     }
@@ -257,13 +260,15 @@ fn keep_made_in(pack: Option<&Pack>, file: &Path, bytes: Vec<u8>) -> Option<Vec<
     }
     // (no order among them: the last one made is the one that is wanted)
     let grade = last.map_or(0, |last| last.grade().saturating_add(1));
-    put_made(pack, id, grade, bytes, file);
+    // (nor is what the file has of any use now)
+    put_made(pack, id, grade, bytes, file, SystemTime::now());
     None
 }
 
-/// The pack takes this, unless too much waits for the disk (false), and `file`
-/// goes: it is the same, or older.
-fn put_made(pack: &Pack, id: Id, grade: u32, mut bytes: Vec<u8>, file: &Path) -> bool {
+/// The pack takes this, unless too much waits for the disk (false), and `file` goes,
+/// which has the same or something older, unless somebody has written there since
+/// `date`.
+fn put_made(pack: &Pack, id: Id, grade: u32, mut bytes: Vec<u8>, file: &Path, date: SystemTime) -> bool {
     // (it stays in memory for some seconds, room for the worst case included)
     bytes.shrink_to_fit();
     let Ok(size) = u32::try_from(bytes.len()) else { return false };
@@ -274,7 +279,7 @@ fn put_made(pack: &Pack, id: Id, grade: u32, mut bytes: Vec<u8>, file: &Path) ->
         meta: &[],
         sizes: &[size],
     };
-    let is_taken = pack.put_instead_of(file.into(), &new, bytes);
+    let is_taken = pack.put_instead_of(file.into(), date, &new, bytes);
     crate::disk_io::given(crate::disk_io::Origin::Meshes, size as usize, is_taken)
 }
 
@@ -394,7 +399,7 @@ impl Drop for Bench {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::time::{Instant, SystemTime};
+    use std::time::Instant;
 
     /// A pack, and a folder for the files beside it.
     struct Store {
@@ -552,16 +557,21 @@ mod tests {
         assert_eq!(store.has(&id), all.map(|range| vec![range]));
     }
 
+    /// Replies that each bring a little more of a block: the pack has no place for all
+    /// of them.
     #[test]
-    fn more_pieces_than_a_mesh_can_have_leave_those_that_are_there() {
+    fn more_pieces_than_a_mesh_can_have_go_to_its_file() {
         let store = Store::new(Bench::new());
         let (asset, id) = (asset_of(60_000), Uuid::from_u128(4));
-        for i in 0..PLACES + 5 {
-            store.save(&id, &blocks(&asset, &[(i * 1000, 10)]));
+        let pieces: Vec<_> = (0..PLACES + 5).map(|i| (i * 1000, 10)).collect();
+        for piece in &pieces {
+            store.save(&id, &blocks(&asset, std::slice::from_ref(piece)));
         }
-        let back = store.read(&id).unwrap();
-        assert_eq!(back.parts().count(), PLACES - PIECES);
-        assert!(holds(&back, &asset, &[(0, 10), (8000, 10)]));
+        assert_eq!((store.has(&id).len(), store.files()), (PLACES - PIECES, 1));
+        for _ in 0..2 {
+            assert!(holds(&store.read(&id).unwrap(), &asset, &pieces));
+            assert!(store.written() && store.files() == 1);
+        }
         store.save(&id, &MeshBytes::whole(asset));
         assert!(store.read(&id).unwrap().is_whole());
     }
@@ -663,7 +673,8 @@ mod tests {
         assert_eq!(store.has(&id), [[(0, 500)], [(900, 1500)]]);
         // somebody else took the room meanwhile
         let (pack, whole) = (Bench::stuck().pack(), MeshBytes::whole(asset));
-        assert!(!add(&pack, &store.file(&id), &id, &whole, false) && !add(&pack, &store.file(&id), &id, &whole, true));
+        let taken = [None, Some(SystemTime::now())].map(|moved| add(&pack, &store.file(&id), &id, &whole, moved));
+        assert_eq!(taken, [false; 2]);
     }
 
     /// The pack has what is in a file, which is to be removed at a quiet moment. Before
@@ -695,6 +706,55 @@ mod tests {
             assert_eq!(there(Some(&pack), &level), Some(vec![2; 9]));
             assert!(store.written());
         }
+    }
+
+    /// This viewer has read the file, another one adds to it what it received, and
+    /// only then the pack has what was read.
+    #[test]
+    fn what_a_file_was_given_since_it_was_read_is_not_lost() {
+        let store = Store::new(Bench::new());
+        let (asset, id) = (asset_of(3000), Uuid::from_u128(25));
+        let ranges = [(0, 500), (900, 1500)];
+        blocks(&asset, &ranges).save(&store.file(&id)).unwrap();
+        let now = SystemTime::now();
+        let [read, written] = [100, 50].map(|ago| now - Duration::from_secs(ago));
+        let file = std::fs::File::options().append(true).open(store.file(&id)).unwrap();
+        file.set_modified(written).unwrap();
+        drop(file);
+        // (twice: the pack takes it, then it has it already)
+        for _ in 0..2 {
+            assert!(add(
+                &store.bench.pack(),
+                &store.file(&id),
+                &id,
+                &blocks(&asset, &ranges[..1]),
+                Some(read)
+            ));
+            assert!(store.written() && store.files() == 1);
+        }
+        for _ in 0..2 {
+            assert!(holds(&store.read(&id).unwrap(), &asset, &ranges));
+            assert!(store.written() && store.files() == 0);
+        }
+    }
+
+    /// The same for the file of a level, written again while this one is being read.
+    #[test]
+    fn a_level_written_again_while_it_is_read_is_not_lost() {
+        let store = Store::new(Bench::new());
+        let (level, now) = (store.dir.join("mesh").join("g.lv31"), SystemTime::now());
+        crate::cache::write(&level, &[1; 5]).unwrap();
+        let written = |ago: u64| {
+            let file = std::fs::File::options().append(true).open(&level).unwrap();
+            file.set_modified(now - Duration::from_secs(ago)).unwrap();
+        };
+        written(100);
+        let made = made_in(Some(&store.bench.pack()), &level, 2..=9, |bytes| {
+            written(50);
+            Some(bytes)
+        });
+        assert_eq!(made, Some(vec![1; 5]));
+        assert!(store.written() && store.files() == 1);
     }
 
     /// (the server says where the bytes of a reply go)

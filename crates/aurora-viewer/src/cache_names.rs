@@ -10,13 +10,13 @@
 //!
 //! The list comes from each walk of the store, then follows what this viewer
 //! writes. It only ever says that a file is *not* there, and only in the
-//! folders whose files all come through [`super::write`] and its like. A file
-//! removed since stays in the list: the search then goes to the disk, as
-//! before. Another viewer writes in the same store without a word: while there
-//! is one, a list is believed for ten seconds only (longer when the walk itself
-//! took that long), and the store is listed again when many searches had to go
-//! to the disk. What the other wrote meanwhile is fetched once more, which costs
-//! less than all these searches.
+//! folders whose files all come through [`super::write`] and its like, as long
+//! as the walk could read them whole. A file removed since stays in the list:
+//! the search then goes to the disk, as before. Another viewer writes in the
+//! same store without a word: while there is one, a list is believed for ten
+//! seconds only (longer when the walk itself took that long), and the store is
+//! listed again when many searches had to go to the disk. What the other wrote
+//! meanwhile is fetched once more, which costs less than all these searches.
 
 use parking_lot::RwLock;
 use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
@@ -71,10 +71,20 @@ fn now() -> u64 {
 #[derive(Default)]
 struct Held {
     files: Set,
+    /// The folders of [`FOLDERS`] that the walk could not read whole: nobody knows
+    /// what is not there.
+    unread: [bool; FOLDERS.len()],
     /// Those written since the walk under way began, which may not see them.
     since: Vec<u64>,
     /// When the walk under way began.
     walking: Option<u64>,
+}
+
+impl Held {
+    /// None of these files, all of the folder `at` of [`FOLDERS`], is there.
+    fn lacks(&self, at: usize, mut files: impl Iterator<Item = u64>) -> bool {
+        !self.unread[at] && !files.any(|hash| self.files.contains(&hash))
+    }
 }
 
 fn hash(folder: &str, stem: &[u8], ext: &[u8]) -> u64 {
@@ -83,19 +93,21 @@ fn hash(folder: &str, stem: &[u8], ext: &[u8]) -> u64 {
     hash.finish()
 }
 
-fn hash_of(path: &Path) -> Option<u64> {
+/// Which folder of [`FOLDERS`] a file is in, and its hash.
+fn hash_of(path: &Path) -> Option<(usize, u64)> {
     let folder = path.parent()?.file_name()?;
-    let folder = FOLDERS.iter().find(|f| folder == **f)?;
+    let at = FOLDERS.iter().position(|f| folder == *f)?;
     let (stem, ext) = (path.file_stem()?, path.extension().unwrap_or_default());
-    Some(hash(folder, stem.as_encoded_bytes(), ext.as_encoded_bytes()))
+    Some((at, hash(FOLDERS[at], stem.as_encoded_bytes(), ext.as_encoded_bytes())))
 }
 
 impl Names {
-    const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             root: OnceLock::new(),
             held: RwLock::new(Held {
                 files: Set::with_hasher(BuildHasherDefault::new()),
+                unread: [false; FOLDERS.len()],
                 since: Vec::new(),
                 walking: None,
             }),
@@ -114,21 +126,28 @@ impl Names {
     }
 
     fn follow_at(&self, root: &Path, now: u64) {
-        // (the store of a run never moves)
-        let _ = self.root.set(root.to_owned());
+        // (a run has one store, which never moves; the tests have several)
+        if self.root.get_or_init(|| root.to_owned()) != root {
+            return;
+        }
         let mut held = self.held.write();
         held.walking = Some(now);
         held.since.clear();
     }
 
-    /// The files that the walk found.
-    pub fn list<'a>(&self, files: impl Iterator<Item = &'a Path>) {
-        self.list_at(files, now());
+    /// The files that the walk of `root` found, and the folders that it could not
+    /// read whole.
+    pub fn list<'a>(&self, root: &Path, files: impl Iterator<Item = &'a Path>, unread: &[&str]) {
+        self.list_at(root, files, unread, now());
     }
 
-    fn list_at<'a>(&self, files: impl Iterator<Item = &'a Path>, now: u64) {
-        let mut files: Set = files.filter_map(hash_of).collect();
+    fn list_at<'a>(&self, root: &Path, files: impl Iterator<Item = &'a Path>, unread: &[&str], now: u64) {
+        if self.root.get().is_none_or(|r| r != root) {
+            return;
+        }
+        let mut files: Set = files.filter_map(hash_of).map(|(_, hash)| hash).collect();
         let mut held = self.held.write();
+        held.unread = FOLDERS.map(|folder| unread.contains(&folder));
         files.extend(held.since.drain(..));
         // (freed out of the lock)
         let before = std::mem::replace(&mut held.files, files);
@@ -150,7 +169,7 @@ impl Names {
         if self.root.get().is_none() {
             return;
         }
-        let Some(hash) = hash_of(path) else { return };
+        let Some((_, hash)) = hash_of(path) else { return };
         let mut held = self.held.write();
         held.files.insert(hash);
         if held.walking.is_some() {
@@ -202,7 +221,7 @@ impl Names {
         let Some(root) = path.parent().and_then(Path::parent) else {
             return false;
         };
-        hash_of(path).is_some_and(|hash| self.knows(root, now) && !self.held.read().files.contains(&hash))
+        hash_of(path).is_some_and(|(at, hash)| self.knows(root, now) && self.held.read().lacks(at, std::iter::once(hash)))
     }
 }
 
@@ -220,7 +239,7 @@ mod tests {
         names.follow(root);
         names.add(&root.join(written));
         assert!(!absent(never), "the walk is not over");
-        names.list([root.join(found)].iter().map(PathBuf::as_path));
+        names.list(root, [root.join(found)].iter().map(PathBuf::as_path), &[]);
         assert!(!names.set_alone(true), "listed already");
         assert!(absent(never));
         assert!(!absent(found) && !absent(written));
@@ -239,14 +258,14 @@ mod tests {
         let theirs = root.join("mesh").join("dd.mesh");
         names.follow_at(root, 5);
         assert!(!names.set_alone(true), "the walk under way does");
-        names.list_at(std::iter::empty(), 6);
+        names.list_at(root, std::iter::empty(), &[], 6);
         assert!(!names.set_alone(true) && names.absent(&theirs));
         assert!(!names.set_alone(false));
         assert!(!names.absent_at(&theirs, 5 + BELIEVED_MS), "they may have written it");
         assert!(names.set_alone(true), "to list again");
         assert!(!names.absent(&theirs), "until then, the disk is asked");
         names.follow(root);
-        names.list([theirs.clone()].iter().map(PathBuf::as_path));
+        names.list(root, [theirs.clone()].iter().map(PathBuf::as_path), &[]);
         assert!(!names.absent(&theirs));
         assert!(names.absent(&root.join("mesh").join("ee.mesh")));
         assert!(!names.set_alone(true), "nothing changed");
@@ -260,7 +279,7 @@ mod tests {
         assert!(!names.set_alone(false), "nothing was looked for");
         assert!(!names.absent_at(&file(0), 1), "there is no list yet");
         names.follow_at(root, 100);
-        names.list_at([file(7)].iter().map(PathBuf::as_path), 110);
+        names.list_at(root, [file(7)].iter().map(PathBuf::as_path), &[], 110);
         assert!(names.absent_at(&file(0), 100 + BELIEVED_MS - 1));
         assert!(!names.absent_at(&file(7), 100));
         // too old: the disk is asked, and after many searches a walk
@@ -274,7 +293,7 @@ mod tests {
         assert!(!names.set_alone(false), "asked for once");
         names.follow_at(root, old + 50);
         assert!(!names.absent_at(&file(0), old + 60), "it is under way");
-        names.list_at([file(7), file(8)].iter().map(PathBuf::as_path), old + 65);
+        names.list_at(root, [file(7), file(8)].iter().map(PathBuf::as_path), &[], old + 65);
         assert!(names.absent_at(&file(0), old + 70) && !names.absent_at(&file(8), old + 70));
         assert!(!names.set_alone(false));
         // the other is gone: what it wrote behind this walk has to be seen
@@ -297,7 +316,7 @@ mod tests {
         names.set_alone(false);
         names.follow_at(root, 100);
         let (walk, there) = (3 * BELIEVED_MS, 100 + 3 * BELIEVED_MS);
-        names.list_at(std::iter::empty(), there);
+        names.list_at(root, std::iter::empty(), &[], there);
         assert!(names.absent_at(&file, there) && names.absent_at(&file, there + walk - 1));
         assert!(!names.absent_at(&file, there + walk));
     }
@@ -309,12 +328,47 @@ mod tests {
         let file = |n: &str| root.join("sound").join(n);
         names.set_alone(true);
         names.follow(root);
-        names.list([file("old.ogg")].iter().map(PathBuf::as_path));
+        names.list(root, [file("old.ogg")].iter().map(PathBuf::as_path), &[]);
         names.add(&file("cleared.ogg"));
         names.follow(root);
         names.add(&file("new.ogg"));
-        names.list(std::iter::empty());
+        names.list(root, std::iter::empty(), &[]);
         assert!(names.absent(&file("old.ogg")) && names.absent(&file("cleared.ogg")));
         assert!(!names.absent(&file("new.ogg")));
+    }
+
+    /// (a viewer has one store, the tests have several)
+    #[test]
+    fn the_walk_of_another_store_changes_nothing() {
+        let names = Names::new();
+        let (root, other) = (Path::new("store"), Path::new("other"));
+        names.set_alone(true);
+        for (store, file) in [(root, "1.j2c"), (other, "2.j2c")] {
+            names.follow(store);
+            names.list(store, [store.join("tex").join(file)].iter().map(PathBuf::as_path), &[]);
+        }
+        let absent = |store: &Path, file: &str| names.absent(&store.join("tex").join(file));
+        assert!(!absent(root, "1.j2c") && absent(root, "2.j2c"));
+        assert!(!absent(other, "1.j2c") && !absent(other, "2.j2c"), "nothing is known of that one");
+        // one that begins during a walk of the store
+        names.follow(root);
+        names.add(&root.join("tex").join("3.j2c"));
+        names.follow(other);
+        names.list(root, std::iter::empty(), &[]);
+        assert!(absent(root, "1.j2c") && !absent(root, "3.j2c"), "written meanwhile");
+    }
+
+    /// A folder may let its files be read and not its list.
+    #[test]
+    fn nothing_is_absent_from_a_folder_that_could_not_be_read_whole() {
+        let names = Names::new();
+        let root = Path::new("store");
+        names.set_alone(true);
+        for (unread, is_known) in [(&["mesh"][..], false), (&[], true)] {
+            names.follow(root);
+            names.list(root, std::iter::empty(), unread);
+            assert_eq!(names.absent(&root.join("mesh").join("1.mesh")), is_known);
+            assert!(names.absent(&root.join("tex").join("1.j2c")));
+        }
     }
 }

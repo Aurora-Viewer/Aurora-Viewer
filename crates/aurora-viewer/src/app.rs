@@ -12549,7 +12549,7 @@ impl App {
         );
         self.scene.textures.set_card_sharing(!self.demo && !timed);
         let peers = self.instances.peers();
-        self.disk_cache.set_alone(peers.list.is_empty());
+        self.disk_cache.set_alone(!self.instances.others());
         self.scene.textures.set_peers(&peers);
         aurora_render::frame_priority::apply();
         aurora_render::frame_priority::frame_thread_turn();

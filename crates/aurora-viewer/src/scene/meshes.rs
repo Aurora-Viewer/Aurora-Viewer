@@ -278,6 +278,9 @@ struct MeshEntry {
     /// Its number among those that nothing uses any more (`idle::Idle`), 0
     /// when it is not one of them.
     idle: u32,
+    /// The finest level that its bytes held when they left the memory. (`face_count`
+    /// may tell of a finer one, that the disk lost before that.)
+    rested: Option<usize>,
     /// Size on screen of its largest user, in pixels, and whether one is
     /// ours (`MeshStreamer::need`): the rank of its downloads.
     px: f32,
@@ -690,6 +693,16 @@ impl MeshView {
     }
 }
 
+/// Why a level has no faces to give.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoFaces {
+    /// It left the memory, and the disk does not have it any more, or does not answer
+    /// (`idle.rs`): it may come back.
+    Gone,
+    /// There is nothing in it that could be used, and there never will be.
+    Bad,
+}
+
 /// The finest level of detail held of a mesh, for those who want its triangles
 /// outside the scene and away from the frame.
 pub struct FinestLevel {
@@ -701,19 +714,37 @@ pub struct FinestLevel {
 }
 
 impl FinestLevel {
-    /// The size of its block in the asset, which tells it from another level.
-    pub fn size(&self) -> usize {
-        self.range.1
+    /// Where its block is in the asset, `(start, length)`: it tells it from another
+    /// level, which may be as long.
+    pub fn block(&self) -> (usize, usize) {
+        self.range
+    }
+
+    /// Its number, 0 to 3.
+    pub fn lod(&self) -> usize {
+        self.lod
+    }
+
+    /// The memory has it: the disk is not needed.
+    pub fn is_held(&self) -> bool {
+        self.file.is_none()
     }
 
     /// Its faces. On a worker: it may read the disk.
-    pub fn decode(&self) -> Option<Vec<MeshFace>> {
-        let decode = |bytes: &MeshBytes| bytes.block(self.range)?.decode_lod().ok();
+    pub fn decode(&self) -> Result<Vec<MeshFace>, NoFaces> {
+        let decode = |bytes: &MeshBytes| Some(bytes.block(self.range)?.decode_lod().map_err(|_| NoFaces::Bad));
         match &self.file {
-            Some((pack, file, id)) => decode(&mesh_pack::read(pack.as_deref(), file, id)?),
-            None => decode(&self.bytes),
+            Some((pack, file, id)) => mesh_pack::read(pack.as_deref(), file, id)
+                .and_then(|bytes| decode(&bytes))
+                .unwrap_or(Err(NoFaces::Gone)),
+            None => decode(&self.bytes).unwrap_or(Err(NoFaces::Bad)),
         }
     }
+}
+
+/// The finest level whose block is there.
+fn finest_in(header: &MeshHeader, bytes: &MeshBytes) -> Option<usize> {
+    (0..4).rev().find(|&lod| header.lods[lod].is_some_and(|range| bytes.holds(range)))
 }
 
 fn finest_face_count(header: &MeshHeader, bytes: &MeshBytes) -> Option<(usize, usize)> {
@@ -1541,20 +1572,14 @@ impl MeshStreamer {
         })
     }
 
-    /// The finest level of detail held of mesh `id`. None while no level is
-    /// held.
+    /// The finest level of detail held of mesh `id`, by the disk alone if its file left
+    /// the memory. None while no level is held.
     pub fn finest_level(&self, id: &Uuid) -> Option<FinestLevel> {
         let e = self.entries.get(id)?;
         let header = e.header.as_ref()?;
         let rests = e.rests();
-        let (lod, range) = if rests {
-            let (lod, _) = e.face_count?;
-            (lod, header.lods[lod]?)
-        } else {
-            (0..4usize)
-                .rev()
-                .find_map(|lod| Some((lod, header.lods[lod].filter(|range| e.bytes.holds(*range))?)))?
-        };
+        let lod = if rests { e.rested } else { finest_in(header, &e.bytes) }?;
+        let range = header.lods[lod]?;
         // (the name of a file costs a hash: only for those that need it)
         let file = rests.then(|| cache_path(&self.tangents.dir, id)).flatten();
         Some(FinestLevel {
@@ -1569,12 +1594,12 @@ impl MeshStreamer {
     /// frame: for the footprints of the maps (`world::footprints`). A rigged
     /// mesh has no triangles to give, whatever is held of it: its shape is
     /// its skeleton's.
-    pub fn finest_held(&self, id: &Uuid) -> Option<(u8, impl FnOnce() -> Option<Vec<MeshFace>> + Send + 'static + use<>)> {
+    pub fn finest_held(&self, id: &Uuid) -> Option<(u8, impl FnOnce() -> Result<Vec<MeshFace>, NoFaces> + Send + 'static + use<>)> {
         let level = self.finest_level(id)?;
         let e = self.entries.get(id)?;
         let rigged = e.skin.is_some() || e.header.as_ref()?.skin.is_some();
         let lod = if rigged { 3 } else { level.lod as u8 };
-        Some((lod, move || if rigged { None } else { level.decode() }))
+        Some((lod, move || if rigged { Err(NoFaces::Bad) } else { level.decode() }))
     }
 
     /// TE slots of the finest LOD held, including empty material slots.
@@ -6495,15 +6520,15 @@ mod tests {
 
     /// A rigged mesh asset with its high level of detail.
     pub(super) fn rigged_asset(lib: &crate::scene::avatar::AvatarLibrary) -> Vec<u8> {
-        asset_of(lib, true)
+        asset_of(lib, true, 1)
     }
 
-    /// The same mesh, with its `skin` or without.
-    pub(super) fn asset_of(lib: &crate::scene::avatar::AvatarLibrary, skin: bool) -> Vec<u8> {
+    /// The same mesh, with its `skin` or without: its so many finest levels are alike.
+    pub(super) fn asset_of(lib: &crate::scene::avatar::AvatarLibrary, skin: bool, levels: usize) -> Vec<u8> {
         let mut model = crate::demo::auto_hover::rigged_model(lib);
         model.normalize().expect("model");
         aurora_assets::import_mesh::encode::asset(
-            &[None, None, None, Some(model)],
+            &std::array::from_fn(|lod| (lod + levels >= 4).then(|| model.clone())),
             None,
             &aurora_assets::import_mesh::process::Physics::default(),
             aurora_assets::import_mesh::encode::Options {

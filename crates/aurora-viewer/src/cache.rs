@@ -44,9 +44,6 @@ pub const CLIPBOARD_IMAGES: &str = "clipboard-images";
 /// Bytes written to the cache since the last walk.
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 
-/// Bytes of the files of meshes that went to their pack since the last walk.
-static MOVED: AtomicU64 = AtomicU64::new(0);
-
 /// The key the cache files are sealed with (cache_key.rs). Read once, on
 /// the first use: the app asks for it at startup, before any streamer.
 pub fn key() -> &'static aurora_assets::sealed::Key {
@@ -226,13 +223,6 @@ fn publish(path: &Path, sealed: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The pack of meshes was given the `len` bytes of a file, which it removes once
-/// it has them on the disk (`scene/mesh_pack.rs`). (Counted in both, they would
-/// take room from the others until the next walk.)
-pub fn moved(len: usize) {
-    MOVED.fetch_add(len as u64, Ordering::Relaxed);
-}
-
 fn written(path: &Path, len: usize) {
     NAMES.add(path);
     WRITTEN.fetch_add(len as u64, Ordering::Relaxed);
@@ -287,6 +277,17 @@ pub fn read(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
     };
     crate::disk_io::read(origin_of(path.as_ref()), d.len());
     open(d, plain_files_read())
+}
+
+/// [`read`], with the date that the file had at that moment ([`remove_dated`]).
+pub fn read_dated(path: &Path) -> std::io::Result<(Vec<u8>, SystemTime)> {
+    use std::io::Read;
+    let mut file = open_recent(path)?;
+    let date = file.metadata()?.modified()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    crate::disk_io::read(origin_of(path), bytes.len());
+    Ok((open(bytes, plain_files_read())?, date))
 }
 
 /// `search` of a file of the store, without the disk for one that is known
@@ -350,6 +351,14 @@ pub fn remove(path: impl AsRef<Path>) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         r => r,
     }
+}
+
+/// [`remove`], unless somebody has written in the file since it had this `date`.
+pub fn remove_dated(path: &Path, date: SystemTime) -> std::io::Result<()> {
+    if std::fs::metadata(path)?.modified()? == date {
+        remove(path)?;
+    }
+    Ok(())
 }
 
 /// Open once for both the read and, after validation, the LRU timestamp.
@@ -652,32 +661,68 @@ pub struct DiskCache {
     tx: crossbeam_channel::Sender<Cmd>,
 }
 
-fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, SystemTime)>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
+/// The files of `dir` and of its folders. False: some of it could not be read, and
+/// there may be more. (What is not there has no file.)
+fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, SystemTime)>) -> bool {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
     };
-    for e in rd.flatten() {
-        let Ok(md) = e.metadata() else {
-            continue;
-        };
-        if md.is_dir() {
-            walk(&e.path(), out);
-        } else if !e.file_name().to_string_lossy().ends_with(".tmp") {
-            out.push((e.path(), md.len(), md.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+    let mut whole = true;
+    for e in rd {
+        // (the next one may be the same error, for ever)
+        let Ok(e) = e else { return false };
+        match e.metadata() {
+            Ok(md) if md.is_dir() => whole &= walk(&e.path(), out),
+            Ok(md) => {
+                if !e.file_name().to_string_lossy().ends_with(".tmp") {
+                    out.push((e.path(), md.len(), md.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+                }
+            }
+            // (one that was removed meanwhile)
+            Err(e) => whole &= e.kind() == std::io::ErrorKind::NotFound,
         }
     }
+    whole
 }
 
-/// Every file of the cache, and the bytes of each folder of [`DIRS`].
-fn scan(root: &Path) -> (Vec<(PathBuf, u64, SystemTime)>, [u64; DIRS.len()]) {
-    let mut files = Vec::new();
-    let mut by_dir = [0u64; DIRS.len()];
-    for (i, d) in DIRS.iter().enumerate() {
-        let start = files.len();
-        walk(&root.join(d), &mut files);
-        by_dir[i] = files[start..].iter().map(|f| f.1).sum();
+/// What a walk of the cache found.
+struct Scan {
+    files: Vec<(PathBuf, u64, SystemTime)>,
+    /// The bytes of each folder of [`DIRS`].
+    sizes: [u64; DIRS.len()],
+    /// The folders that could not be read whole.
+    unread: Vec<&'static str>,
+}
+
+/// Every file of the cache.
+fn scan(root: &Path) -> Scan {
+    let mut found = Scan {
+        files: Vec::new(),
+        sizes: [0; DIRS.len()],
+        unread: Vec::new(),
+    };
+    for (i, d) in DIRS.into_iter().enumerate() {
+        let start = found.files.len();
+        if !walk(&root.join(d), &mut found.files) {
+            found.unread.push(d);
+        }
+        found.sizes[i] = found.files[start..].iter().map(|f| f.1).sum();
     }
-    (files, by_dir)
+    found
+}
+
+/// The same, and searches know from then on which files there are
+/// (cache_names.rs).
+fn listed(root: &Path) -> Scan {
+    listed_in(&NAMES, root)
+}
+
+fn listed_in(names: &names::Names, root: &Path) -> Scan {
+    names.follow(root);
+    let found = scan(root);
+    names.list(root, found.files.iter().map(|f| f.0.as_path()), &found.unread);
+    found
 }
 
 /// Folders of [`DIRS`] kept out of the cache's limit, each with a limit of
@@ -790,7 +835,7 @@ impl DiskCache {
                             kept.done(Instant::now());
                             // estimate from the bytes written, and moved to a pack; walk only when needed
                             let sizes = std::array::from_fn(|i| by_dir[i].load(Ordering::Relaxed));
-                            let (written, moved) = (WRITTEN.swap(0, Ordering::Relaxed), MOVED.swap(0, Ordering::Relaxed));
+                            let (written, moved) = (WRITTEN.swap(0, Ordering::Relaxed), packs::moved());
                             let (estimate, sizes) = since(usage.load(Ordering::Relaxed), sizes, written, moved);
                             usage.store(estimate, Ordering::Relaxed);
                             store_sizes(&by_dir, &sizes);
@@ -809,22 +854,20 @@ impl DiskCache {
                         // (seen to above)
                         Cmd::Limit => {}
                         Cmd::List => {
-                            NAMES.follow(&root);
-                            NAMES.list(scan(&root).0.iter().map(|f| f.0.as_path()));
+                            listed(&root);
                         }
                         Cmd::Clear => {
                             packs::clear();
-                            MOVED.store(0, Ordering::Relaxed);
                             let mut freed = 0u64;
-                            for (path, len, _) in scan(&root).0 {
+                            for (path, len, _) in scan(&root).files {
                                 if std::fs::remove_file(&path).is_ok() {
                                     freed += len;
                                 }
                             }
                             log::info!("cache cleared ({} MB)", freed / (1024 * 1024));
-                            NAMES.follow(&root);
-                            let (files, sizes) = scan(&root);
-                            NAMES.list(files.iter().map(|f| f.0.as_path()));
+                            WRITTEN.store(0, Ordering::Relaxed);
+                            let Scan { files, sizes, .. } = listed(&root);
+                            packs::moved();
                             usage.store(files.iter().map(|f| f.1).sum(), Ordering::Relaxed);
                             store_sizes(&by_dir, &sizes);
                             clearing.store(false, Ordering::Release);
@@ -832,10 +875,10 @@ impl DiskCache {
                         Cmd::Trim => {
                             last_walk = Instant::now();
                             WRITTEN.store(0, Ordering::Relaxed);
-                            MOVED.store(0, Ordering::Relaxed);
-                            NAMES.follow(&root);
-                            let (mut files, mut sizes) = scan(&root);
-                            NAMES.list(files.iter().map(|f| f.0.as_path()));
+                            let Scan { mut files, mut sizes, .. } = listed(&root);
+                            // (after the walk: a file that went during it counts, rather
+                            // than one too many being taken off)
+                            packs::moved();
                             let mut total: u64 = files.iter().map(|f| f.1).sum();
                             // least recently used first
                             files.sort_by_key(|f| f.2);
@@ -985,6 +1028,26 @@ mod tests {
         drop(rx);
         writer.write(PathBuf::new(), vec![0]);
         assert_eq!(writer.queued.load(Ordering::Relaxed), 0);
+    }
+
+    /// What a walk could not read may be there all the same.
+    #[test]
+    fn a_walk_says_which_folders_it_could_not_read_whole() {
+        let root = std::env::temp_dir().join(format!("aurora-cache-walk-{}", uuid::Uuid::new_v4()));
+        let folder = root.join("tex").join("ab");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("x.j2c"), b"abc").unwrap();
+        std::fs::write(folder.join("x.j2c.tmp"), b"being written").unwrap();
+        // (no list of files can be read there; the other folders do not exist)
+        std::fs::write(root.join("mesh"), b"a file in the place of the folder").unwrap();
+        let names = names::Names::new();
+        names.set_alone(true);
+        let found = listed_in(&names, &root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!((found.files.len(), found.sizes.iter().sum::<u64>()), (1, 3));
+        assert_eq!(found.unread, ["mesh"]);
+        let is_absent = |folder: &str| names.absent(&root.join(folder).join("y.part"));
+        assert!(is_absent("tex") && is_absent("sound") && !is_absent("mesh"));
     }
 
     #[test]

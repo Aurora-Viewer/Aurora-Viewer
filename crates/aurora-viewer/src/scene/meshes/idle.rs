@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 
-use super::{FastMap, Jobs, MeshBytes, MeshEntry, MeshStreamer, Ordering, Stage, Uuid};
+use super::{FastMap, Jobs, MeshBytes, MeshEntry, MeshStreamer, Ordering, Stage, Uuid, finest_in};
 
 /// A frame looks at so many of them at most.
 const AT_ONCE: usize = 256;
@@ -96,6 +96,7 @@ impl MeshEntry {
         let saved = !waits && !self.unsaved.load(Ordering::Acquire);
         (saved && self.stage == Stage::Known && self.unused()).then(|| {
             self.stage = Stage::New;
+            self.rested = self.header.as_ref().and_then(|header| finest_in(header, &self.bytes));
             std::mem::take(&mut self.bytes)
         })
     }
@@ -138,8 +139,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::super::tests::{asset_of, failed, idle_fetcher, reply, rigged_asset, take_part};
-    use super::super::{HeldBytes, arrival, cache_path};
+    use super::super::{HeldBytes, NoFaces, arrival, cache_path};
     use super::*;
+    use crate::object_stage::{self, Group, Input, Place};
     use crate::scene::jobs::JobResult;
     use crate::scene::mesh_pack;
 
@@ -411,11 +413,42 @@ mod tests {
         assert!(b.of(1).buildable() && !b.s.failed(&id(1)));
     }
 
+    /// What comes first of a mesh that has two levels: all but the finest.
+    fn coarse(asset: &[u8]) -> MeshBytes {
+        let header = aurora_assets::parse_mesh_header(asset).expect("a header");
+        let mut some = MeshBytes::default();
+        for (start, len) in [Some((0, header.header_size)), header.skin, header.lods[2]].into_iter().flatten() {
+            some.add(start, Arc::new(asset[start..start + len].to_vec()));
+        }
+        some
+    }
+
+    /// The disk had lost it, and only its coarse levels came again: once it has left, it
+    /// is not looked for at a level that the disk does not have.
+    #[test]
+    fn one_that_comes_back_coarser_is_known_by_that_level() {
+        let asset = asset_of(&crate::scene::avatar::AvatarLibrary::load(), false, 2);
+        let mut b = Bench::new(0, 1..=1);
+        b.of(1).bytes = MeshBytes::default();
+        for (bytes, lod) in [(MeshBytes::whole(Arc::new(asset.clone())), 3), (coarse(&asset), 2)] {
+            let path = cache_path(&b.dir, &id(1)).expect("a cache folder");
+            let _ = std::fs::remove_file(&path);
+            bytes.save(&path).expect("saved");
+            (b.of(1).stage, b.of(1).in_scene) = (Stage::Fetching, true);
+            assert!(b.s.keep(id(1), arrival(bytes, None, true), true));
+            b.leaves(1);
+            assert!(b.pass().is_empty() && b.of(1).rests());
+            let (finest, faces) = b.s.finest_held(&id(1)).expect("a level");
+            assert_eq!(finest, lod);
+            assert!(faces().is_ok_and(|faces| !faces.is_empty()));
+        }
+    }
+
     /// The maps go on drawing what it is seen as from above.
     #[test]
     fn the_triangles_of_one_that_left_are_read_from_the_disk() {
         let library = crate::scene::avatar::AvatarLibrary::load();
-        let whole = MeshBytes::whole(Arc::new(asset_of(&library, false)));
+        let whole = MeshBytes::whole(Arc::new(asset_of(&library, false, 1)));
         let triangles = |b: &Bench| {
             let (lod, faces) = b.s.finest_held(&id(1)).expect("a level");
             let faces = faces().map(|faces| faces.into_iter().map(|f| (f.positions, f.indices)).collect::<Vec<_>>());
@@ -429,11 +462,11 @@ mod tests {
             b.of(1).bytes = MeshBytes::default();
             assert!(b.s.keep(id(1), arrival(whole.clone(), None, true), true));
             let held = triangles(&b);
-            assert!(held.0 == 3 && held.1.as_ref().is_some_and(|faces| !faces.is_empty()));
+            assert!(held.0 == 3 && held.1.as_ref().is_ok_and(|faces| !faces.is_empty()));
             b.leaves(1);
             assert!(b.pass().is_empty() && b.of(1).rests());
             // (the disk does not have it)
-            assert_eq!(triangles(&b), (3, None));
+            assert_eq!(triangles(&b), (3, Err(NoFaces::Gone)));
             let path = cache_path(&b.dir, &id(1)).expect("a cache folder");
             mesh_pack::save(b.s.pack.as_deref(), &path, &id(1), &whole);
             assert_eq!(path.exists(), b.s.pack.is_none());
@@ -441,40 +474,154 @@ mod tests {
         }
     }
 
-    /// The 3D view of Inspect and Area Search shows it as before: the scene may
-    /// have no use for an object that the window lists.
+    /// An object in the 3D view of Inspect and Area Search. Its mesh is the only one of
+    /// the bench: the scene may have no use for what the window lists.
+    struct View {
+        b: Bench,
+        world: crate::world::World,
+        scene: crate::scene::Scene,
+        group: Group,
+    }
+
+    impl View {
+        const MESH: u128 = crate::demo::ANIMESH_MESH.as_u128();
+
+        fn new() -> View {
+            let library = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+            let mut world = crate::world::World::new(library.clone());
+            for event in crate::demo::events().into_iter().chain(crate::demo::animesh_events()) {
+                world.apply(event);
+            }
+            let (root, object) = world.objects.iter().find(|(_, o)| o.key.local_id == 9200).expect("an animesh");
+            let group = Group {
+                root: object.full_id,
+                prims: crate::build::family(&world, root),
+            };
+            let mut b = Bench::new(0, View::MESH..=View::MESH);
+            b.of(View::MESH).bytes = MeshBytes::default();
+            let scene = crate::scene::Scene::new(b.dir.clone(), library);
+            View { b, world, scene, group }
+        }
+
+        /// The memory has this of the mesh.
+        fn comes(&mut self, bytes: MeshBytes) {
+            self.b.of(View::MESH).stage = Stage::Fetching;
+            assert!(self.b.s.keep(id(View::MESH), arrival(bytes, None, true), true));
+        }
+
+        fn leaves(&mut self) {
+            self.b.leaves(View::MESH);
+            assert!(self.b.pass().is_empty() && self.b.of(View::MESH).rests());
+        }
+
+        fn input(&mut self) -> Input {
+            std::mem::swap(&mut self.scene.meshes, &mut self.b.s);
+            let input = Input::capture(&self.world, &self.scene, std::slice::from_ref(&self.group), Place::World);
+            std::mem::swap(&mut self.scene.meshes, &mut self.b.s);
+            input
+        }
+
+        fn update(&mut self, stage: &mut object_stage::Stage, now: Instant) {
+            let (group, ctx) = (self.group.clone(), egui::Context::default());
+            std::mem::swap(&mut self.scene.meshes, &mut self.b.s);
+            let of = |_: &Uuid| Some(group.clone());
+            stage.update(&self.world, &self.scene, &[group.root], of, Place::World, &ctx, now);
+            std::mem::swap(&mut self.scene.meshes, &mut self.b.s);
+        }
+    }
+
     #[test]
     fn one_that_left_is_shown_in_the_3d_view() {
-        use crate::object_stage::{Group, Input, Place};
-        let library = Arc::new(crate::scene::avatar::AvatarLibrary::load());
-        let mut world = crate::world::World::new(library.clone());
-        for event in crate::demo::events().into_iter().chain(crate::demo::animesh_events()) {
-            world.apply(event);
-        }
-        let (root, object) = world.objects.iter().find(|(_, o)| o.key.local_id == 9200).expect("an animesh");
-        let group = Group {
-            root: object.full_id,
-            prims: crate::build::family(&world, root),
-        };
-        let n = crate::demo::ANIMESH_MESH.as_u128();
-        let mut b = Bench::new(0, n..=n);
-        let whole = MeshBytes::whole(Arc::new(rigged_asset(&library)));
-        whole.save(&cache_path(&b.dir, &id(n)).expect("a cache folder")).expect("saved");
-        b.of(n).bytes = MeshBytes::default();
-        assert!(b.s.keep(id(n), arrival(whole, None, true), true));
-        let mut scene = crate::scene::Scene::new(b.dir.clone(), library.clone());
-        let mut shown = |b: &mut Bench| {
-            std::mem::swap(&mut scene.meshes, &mut b.s);
-            let input = Input::capture(&world, &scene, std::slice::from_ref(&group), Place::World);
-            std::mem::swap(&mut scene.meshes, &mut b.s);
+        let mut view = View::new();
+        let whole = MeshBytes::whole(Arc::new(rigged_asset(&view.world.avatar_lib)));
+        let file = cache_path(&view.b.dir, &id(View::MESH)).expect("a cache folder");
+        whole.save(&file).expect("saved");
+        view.comes(whole);
+        let shown = |view: &mut View| {
+            let input = view.input();
             let key = input.key;
-            let model = input.prepare(&library, None).expect("the animesh").model;
+            let model = input.prepare(&view.world.avatar_lib, None).model.expect("the animesh").model;
             (key, model.parts.iter().map(|part| part.vertices.len()).collect::<Vec<_>>())
         };
-        let held = shown(&mut b);
-        b.leaves(n);
-        assert!(b.pass().is_empty() && b.of(n).rests());
-        assert_eq!(shown(&mut b), held);
+        let held = shown(&mut view);
+        view.leaves();
+        assert_eq!(shown(&mut view), held);
+    }
+
+    /// Two levels of a mesh may have blocks of the same length.
+    #[test]
+    fn a_finer_level_makes_another_model_in_the_3d_view() {
+        let mut view = View::new();
+        let asset = asset_of(&view.world.avatar_lib, true, 2);
+        let header = aurora_assets::parse_mesh_header(&asset).expect("a header");
+        assert_eq!(header.lods[2].expect("a level").1, header.lods[3].expect("another one").1);
+        view.comes(coarse(&asset));
+        let before = view.input().key;
+        view.comes(MeshBytes::whole(Arc::new(asset)));
+        assert_ne!(view.input().key, before);
+    }
+
+    /// What the 3D view has of a mesh stays until something finer comes: while it is
+    /// downloaded again, its coarse levels first, and when the disk has lost the finer one.
+    #[test]
+    fn one_that_is_lost_stays_as_it_was_in_the_3d_view() {
+        let mut view = View::new();
+        let (mesh, asset) = (id(View::MESH), asset_of(&view.world.avatar_lib, true, 2));
+        let whole = MeshBytes::whole(Arc::new(asset.clone()));
+        let mut shown = None;
+        let mut shows = |view: &mut View| {
+            let made = view.input().prepare(&view.world.avatar_lib, shown.as_ref());
+            shown = made.model;
+            (shown.as_ref().and_then(|model| model.level_of(&mesh)), made.gone.len())
+        };
+        view.comes(coarse(&asset));
+        assert_eq!(shows(&mut view), (Some(2), 0));
+        // (the view did not look while the memory had it)
+        view.comes(whole.clone());
+        view.leaves();
+        assert_eq!(shows(&mut view), (Some(2), 1));
+        view.comes(whole);
+        assert_eq!(shows(&mut view), (Some(3), 0));
+        view.leaves();
+        view.b.of(View::MESH).stage = Stage::Fetching;
+        assert!(view.b.s.finest_level(&mesh).is_none());
+        assert_eq!(shows(&mut view), (Some(3), 0));
+        view.comes(coarse(&asset));
+        assert_eq!(shows(&mut view), (Some(3), 0));
+    }
+
+    /// Neither the memory nor the disk has it: the view does without, and does not make
+    /// its model again until one of them does.
+    #[test]
+    fn one_that_the_disk_lost_comes_back_in_the_3d_view() {
+        for disk in [false, true] {
+            let mut view = View::new();
+            let whole = MeshBytes::whole(Arc::new(rigged_asset(&view.world.avatar_lib)));
+            view.comes(whole.clone());
+            view.leaves();
+            let (mut stage, begin) = (object_stage::Stage::default(), Instant::now());
+            let mut looks = 0;
+            // looks until that many models were made, and some more times (every second: the
+            // disk is asked again meanwhile)
+            let mut look = |view: &mut View, models: u64| {
+                let mut more = 40;
+                while more > 0 && begin.elapsed() < Duration::from_secs(60) {
+                    looks += 1;
+                    view.update(&mut stage, begin + Duration::from_secs(looks));
+                    more -= usize::from(stage.serial() >= models);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                (stage.serial(), stage.model().is_ok())
+            };
+            assert_eq!(look(&mut view, 1), (1, false));
+            if disk {
+                let file = cache_path(&view.b.dir, &id(View::MESH)).expect("a cache folder");
+                whole.save(&file).expect("saved");
+            } else {
+                view.comes(whole);
+            }
+            assert_eq!(look(&mut view, 2), (2, true), "{disk}");
+        }
     }
 
     #[test]
