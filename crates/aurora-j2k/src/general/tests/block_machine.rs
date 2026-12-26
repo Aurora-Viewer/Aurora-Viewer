@@ -1,6 +1,7 @@
 //! Which blocks go to the machine of the caller: all those that it can take, but for the narrow ones that are decoded faster one by one.
 
-use super::maker::by_hand::{Header, blocks_of};
+use super::maker::by_hand::{Header, RowOfBlocks, blocks_of, part};
+use super::maker::codestream::{EOC, segment};
 use super::{PROOF, Untidy};
 use crate::block::{Blocks, Job};
 use crate::general::Decoder;
@@ -98,6 +99,35 @@ fn a_machine_gets_the_blocks_that_it_can_take() {
     ] {
         assert_eq!(blocks.given(), expected, "{what}");
     }
+}
+
+/// A region of interest is told in planes above those of its band, and not always just above them. A machine knows nothing of that: it gets
+/// the blocks that have no plane but those of the band.
+#[test]
+fn a_block_with_planes_above_those_of_its_band_stays_here() {
+    // a band of 9 planes, and the region 3 planes higher than it needs to be
+    let (band, shift) = (9, 12);
+    let given = |planes: u32| {
+        let header = Header {
+            components: 1,
+            levels: 0,
+            guard_bits: 1,
+            ..Header::of_one_tile(64, 64)
+        };
+        let mut file = header.start();
+        segment(&mut file, 0xFF5E, &[0, 0, shift]);
+        let (head, body) = RowOfBlocks::new(&[(0, band + u32::from(shift) - planes)]).packet(&[vec![(1, &[0x5A])]]);
+        part(&mut file, 0, 0, &[], &[head, body].concat());
+        file.extend(EOC);
+        let mut machine = Counted::default();
+        let made = Decoder::default().decode(&file, 0, PROOF, &Limits::default(), &mut machine, &mut vec![]);
+        assert!(made.is_ok_and(|made| made.has_enough), "{planes} planes");
+        machine.blocks
+    };
+    // of the band alone; then up to the region, as only a damaged file says; then of the region
+    assert_eq!([1, 8, 9].map(given), [1; 3]);
+    assert_eq!([10, 11, 12].map(given), [0; 3]);
+    assert_eq!([13, 14].map(given), [0; 2]);
 }
 
 /// Narrow blocks: when they are short, or when there are too few of them for a machine that has many open at a time.
