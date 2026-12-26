@@ -273,8 +273,10 @@ impl App {
                 // RlvActions::canTouch refused: nothing is sent nor reported
                 Some(o) if !self.world.rlva_can_touch(o.key.region, o.key.local_id) => {}
                 Some(o) => {
-                    let local_id = o.key.local_id;
-                    self.send(NetCommand::Touch { local_id });
+                    self.send(NetCommand::Touch {
+                        handle: o.key.region,
+                        local_id: o.key.local_id,
+                    });
                     self.report_command(aurora_i18n::tr!(
                         "app-chat-commands-touched-object-with-key",
                         id = format!("{}", id)

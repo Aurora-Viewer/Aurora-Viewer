@@ -76,7 +76,8 @@ pub(super) fn commit_day(world: &mut World, length_h: f32, offset_h: f32) {
     }
     world
         .land
-        .environment(world.main_region, |local_id| LandCommand::EnvironmentUpdate {
+        .environment(world.main_region, |handle, local_id| LandCommand::EnvironmentUpdate {
+            handle,
             local_id,
             day_length: length,
             day_offset: offset,
