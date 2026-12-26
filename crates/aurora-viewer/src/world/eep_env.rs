@@ -273,18 +273,43 @@ pub const LOCAL_ENV_FILE: &str = "local_environment_data.bin";
 /// another change of them, and at exit.
 static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-environment-retry", "local environment");
 
+/// A local environment asked to be kept (`None`: its file goes) and not
+/// written yet, numbered: the save that ends takes its own away only.
+struct Asked {
+    path: std::path::PathBuf,
+    number: u64,
+    bytes: Option<Arc<Vec<u8>>>,
+}
+
+/// The latest one asked of each file, until its save has run: a login that
+/// comes first reads it here, without a wait.
+static ASKED: parking_lot::Mutex<Vec<Asked>> = parking_lot::Mutex::new(Vec::new());
+
 /// The local environment kept for the next session, whole or not at all;
 /// `None`: there is nothing to keep, its file goes. Written on the file's
 /// save thread (`saves`): a slider of the personal lighting asks for it at
 /// each step.
 pub fn write_session(path: &std::path::Path, data: Option<&Llsd>) {
-    let bytes = data.map(aurora_llsd::to_binary);
+    static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let number = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let bytes = data.map(|data| Arc::new(aurora_llsd::to_binary(data)));
     let path = path.to_owned();
+    {
+        let mut asked = ASKED.lock();
+        asked.retain(|a| a.path != path);
+        asked.push(Asked {
+            path: path.clone(),
+            number,
+            bytes: bytes.clone(),
+        });
+    }
     crate::saves::replace(path.clone(), move || {
         let written = match bytes {
-            Some(bytes) => OWED.write(&path, bytes),
+            Some(bytes) => OWED.write(&path, bytes.to_vec()),
             None => OWED.remove(&path),
         };
+        // (written, or owed from here on)
+        ASKED.lock().retain(|a| a.number != number);
         if let Err(e) = written {
             log::warn!("local environment not saved ({e}): {}", path.display());
         }
@@ -293,7 +318,10 @@ pub fn write_session(path: &std::path::Path, data: Option<&Llsd>) {
 
 /// What `write_session` kept, written yet or not.
 pub fn read_session(path: &std::path::Path) -> Option<Vec<u8>> {
-    crate::saves::wait_for(path, crate::saves::BEFORE_READ);
+    let asked = ASKED.lock().iter().find(|a| a.path == path).map(|a| a.bytes.clone());
+    if let Some(bytes) = asked {
+        return bytes.map(|bytes| bytes.to_vec());
+    }
     if OWED.removal_owed(path) {
         return None;
     }
@@ -2721,6 +2749,32 @@ pub(super) mod tests {
         std::fs::remove_file(dir.join("account")).unwrap();
         OWED.retry_now();
         assert!(!path.exists() && read_session(&path).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A login that comes before the last save has run reads what was asked,
+    /// a removal too, not the file as it still is, and waits for nothing.
+    #[test]
+    fn a_local_environment_not_written_yet_is_read_as_asked() {
+        let dir = std::env::temp_dir().join(format!("aurora-local-env-asked-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(LOCAL_ENV_FILE);
+        std::fs::write(&path, b"older").unwrap();
+        // the file's save thread is held
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        crate::saves::in_turn(path.clone(), move || {
+            let _ = held.recv();
+        });
+        let data = aurora_llsd::llsd_map! { "day_id" => DAY };
+        write_session(&path, Some(&data));
+        assert_eq!(read_session(&path), Some(aurora_llsd::to_binary(&data)));
+        write_session(&path, None);
+        assert!(read_session(&path).is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), b"older", "nothing written yet");
+        release.send(()).unwrap();
+        assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(10)));
+        assert!(!path.exists() && read_session(&path).is_none());
+        assert!(!ASKED.lock().iter().any(|a| a.path == path), "nothing is kept of it");
         let _ = std::fs::remove_dir_all(dir);
     }
 

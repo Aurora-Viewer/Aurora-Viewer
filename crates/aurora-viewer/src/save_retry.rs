@@ -540,8 +540,12 @@ mod tests {
         std::fs::create_dir(&held).unwrap();
         assert!(FILES.remove(&held).is_err());
         assert!(FILES.removal_owed(&held) && FILES.owed(&held).is_none());
-        std::fs::remove_dir(&held).unwrap();
-        std::fs::write(&held, b"old").unwrap();
+        {
+            // (the retry's thread must not find it gone in between)
+            let _files = FILES.files.lock();
+            std::fs::remove_dir(&held).unwrap();
+            std::fs::write(&held, b"old").unwrap();
+        }
         FILES.retry_now();
         assert!(!held.exists() && !FILES.removal_owed(&held));
         // a newer write takes its place
