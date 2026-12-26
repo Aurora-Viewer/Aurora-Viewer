@@ -14227,7 +14227,8 @@ impl App {
                 render_fov,
                 [w as f32, h as f32],
                 self.egui_ctx.pixels_per_point(),
-            );
+            )
+            .bent(aurora_render::curvature::Curvature::new(render_eye, self.settings.planet_radius()));
             if self.build.tool == crate::build::Tool::Edit
                 && self.build.hud_selected(&self.world)
                 && let Some(view) = drag_view
@@ -14252,7 +14253,12 @@ impl App {
                     self.camera.fov_y,
                     [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
-                );
+                )
+                // (the bend around the camera as panned, the frame's to come)
+                .bent(aurora_render::curvature::Curvature::new(
+                    self.camera.position,
+                    self.settings.planet_radius(),
+                ));
             }
             let over_ui = self.ui_takes_pointer();
             let mods = crate::build::Mods {
@@ -14434,7 +14440,8 @@ impl App {
                     self.camera.fov_y,
                     [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
-                );
+                )
+                .bent(aurora_render::curvature::Curvature::new(render_eye, self.settings.planet_radius()));
             }
             self.scene.update_beacons(&mut self.world, &self.settings.beacons, &cull);
             if studio_view.is_some() {
@@ -16111,7 +16118,10 @@ impl App {
             ui::chat::shortcuts::publish(ui.ctx(), &self.settings.keybinds);
             ui::inventory::publish_shortcuts(ui.ctx(), &self.settings.keybinds);
             let t = Instant::now();
-            let projector = ui::hud::Projector::for_ui(ui.ctx(), vp, [w as f32, h as f32]);
+            // (the labels follow the planet's bend, as the world is drawn:
+            // the renderer's, around the same eye)
+            let projector = ui::hud::Projector::for_ui(ui.ctx(), vp, [w as f32, h as f32])
+                .bent(aurora_render::curvature::Curvature::new(render_eye, self.settings.planet_radius()));
             // A discarded pass (`request_discard`) is followed by one that
             // gets no input events: what the first pass clicked must survive
             // the second, or a click that changed a row's size is lost.

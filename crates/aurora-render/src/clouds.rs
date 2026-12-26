@@ -98,7 +98,7 @@ const EARTH_KM: f32 = crate::curvature::EARTH_RADIUS / 1000.0;
 /// as the sea's, within the radii the setting allows.
 fn planet_km(radius: f32) -> f32 {
     if radius.is_finite() {
-        radius.clamp(crate::curvature::RADIUS_MIN, crate::curvature::RADIUS_MAX) / 1000.0
+        radius.clamp(crate::curvature::radius_floor(), crate::curvature::RADIUS_MAX) / 1000.0
     } else {
         EARTH_KM
     }

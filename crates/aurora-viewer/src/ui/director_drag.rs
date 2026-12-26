@@ -354,6 +354,7 @@ mod tests {
         let view = glam::camera::rh::view::look_at_mat4(eye, at, Vec3::Z);
         let proj = glam::camera::rh::proj::vulkan::perspective(1.0, 1600.0 / 900.0, 0.1, 1000.0);
         Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: proj * view,
             width: 1600.0,
             height: 900.0,
