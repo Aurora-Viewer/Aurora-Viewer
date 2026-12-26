@@ -671,6 +671,7 @@ impl App {
                         } else {
                             ui::inventory::InvAction::Preview(id, None)
                         };
+                        self.photo_inventory_says(&action);
                         self.apply_inventory_action(action);
                     }
                 }
@@ -699,7 +700,11 @@ impl App {
                         self.texture_library.export_texture(item, png);
                     }
                 }
-                library::Action::Profile(resident) => self.apply_inventory_action(ui::inventory::InvAction::Profile(resident)),
+                library::Action::Profile(resident) => {
+                    let action = ui::inventory::InvAction::Profile(resident);
+                    self.photo_inventory_says(&action);
+                    self.apply_inventory_action(action);
+                }
                 library::Action::MaterialMapFile { item, slot } => {
                     if !self.world.inventory.items.get(&item).is_some_and(|it| {
                         it.owner == self.world.agent_id
