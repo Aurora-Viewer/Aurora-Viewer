@@ -65,11 +65,8 @@ pub(super) fn remember(what: Remember) {
 
 fn keep(root: &Path, what: Remember, now: u64) {
     let path = root.join(FILE);
-    // renamed over the one before it: whole or not at all
-    let write = |text: String| {
-        let pending = root.join("gpu-lost-at.pending");
-        std::fs::write(&pending, text).and_then(|()| std::fs::rename(&pending, &path))
-    };
+    // whole or not at all, another viewer writing it at the same time or not
+    let write = |text: String| crate::atomic_file::write(&path, text.as_bytes());
     let _ = match what {
         Remember::Loss => write(now.to_string()),
         // its time stays: the seven days are the first loss's
@@ -151,17 +148,27 @@ mod tests {
     }
 
     #[test]
-    fn a_loss_that_could_not_be_written_leaves_the_one_before_it() {
+    fn two_viewers_that_write_at_once_leave_a_whole_time() {
         let dir = root();
         let root = dir.as_path();
         let at = 1_800_000_000;
         keep(root, Remember::Loss, at);
-        // in the way of the new one, as a full disk is
-        std::fs::create_dir(root.join("gpu-lost-at.pending")).unwrap();
-        for what in [Remember::Loss, Remember::Missed] {
-            keep(root, what, at + 86_400);
-            assert_eq!(held(root), Some((at, false)));
-        }
+        std::thread::scope(|scope| {
+            let write = || {
+                for _ in 0..50 {
+                    keep(root, Remember::Loss, at);
+                    keep(root, Remember::Missed, at);
+                }
+            };
+            let writing = [scope.spawn(write), scope.spawn(write)];
+            while !writing.iter().all(|thread| thread.is_finished()) {
+                // (refused for a moment on Windows: read again)
+                if let Ok(text) = std::fs::read_to_string(root.join(FILE)) {
+                    assert!(["1800000000", "1800000000 missed"].contains(&text.as_str()), "{text:?}");
+                }
+            }
+        });
+        assert_eq!(held(root).map(|(at, _)| at), Some(at));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

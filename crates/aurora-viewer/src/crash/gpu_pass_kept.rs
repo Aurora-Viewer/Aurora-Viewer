@@ -108,10 +108,10 @@ fn keep(dir: &Path, now: u64) -> bool {
         return true;
     };
     let name = if passes.later.is_some() { GPU_FAULT_LATER } else { GPU_FAULT };
-    let at = written(name).unwrap_or(now).min(now);
-    if newer_kept(at) {
+    // gone since it was read: another process removes it, its pass kept
+    let Some(at) = written(name).map(|at| at.min(now)) else {
         return true;
-    }
+    };
     let earlier = written(GPU_FAULT)
         .filter(|_| passes.first.is_some())
         .map_or(0, |first| at.saturating_sub(first));
@@ -119,12 +119,14 @@ fn keep(dir: &Path, now: u64) -> bool {
     if let Some(on) = super::summary::viewer_and_card(dir) {
         text.push_str(&format!("on {on}\n"));
     }
+    // after all that is read of the folder: another process that removes it
+    // meanwhile has kept its pass before
+    if newer_kept(at) {
+        return true;
+    }
     text.extend(passes.first.map(|first| first.encode_public()));
     text.extend(passes.later.map(|later| later.encode_public()));
-    // written in the session's folder, then renamed: whole or not at all
-    let pending = dir.join("gpu-pass-kept.pending");
-    let kept = std::fs::write(&pending, text).and_then(|()| std::fs::rename(&pending, root.join(FILE)));
-    kept.is_ok() || over(at)
+    crate::atomic_file::write(&root.join(FILE), text.as_bytes()).is_ok() || over(at)
 }
 
 /// What the file holds.

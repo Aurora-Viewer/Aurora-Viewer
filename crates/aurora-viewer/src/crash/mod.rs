@@ -2295,6 +2295,50 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A session's watcher and the next start, or two starts at once: what is
+    /// kept is whole at every moment, and says what one of them alone would.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn two_that_remove_a_session_at_once_keep_its_whole_pass() {
+        for _ in 0..200 {
+            let root = scratch_root();
+            let quiet = test_session(&root, std::process::id(), 1, &["normal"]);
+            let card = "[t INFO  aurora_render::main_thread] GPU: One (Vulkan, driver 1, memory 8192 MB)\n";
+            std::fs::write(quiet.join("session.log"), card).unwrap();
+            let lost = unix_now() - 2 * 3600;
+            for (name, text, at) in [
+                (GPU_FAULT, "f2 1 1 3 0 0 0 1 8 1\n", lost - 28 * 3600),
+                (GPU_FAULT_LATER, "l1 2 8 6\n", lost),
+            ] {
+                std::fs::write(quiet.join(name), text).unwrap();
+                let file = std::fs::File::options().write(true).open(quiet.join(name)).unwrap();
+                file.set_modified(UNIX_EPOCH + Duration::from_secs(at)).unwrap();
+            }
+            let whole = format!(
+                "k1 {lost} {}\non Aurora 0.4.0, One (Vulkan, driver 1, memory 8192 MB)\nf2 1 1 3 0 0 0 1 8 1\nl1 2 8 6\n",
+                28 * 3600
+            );
+            let kept = root.join("gpu-pass-kept");
+            let start = std::sync::Barrier::new(3);
+            std::thread::scope(|scope| {
+                let remove = || {
+                    start.wait();
+                    gpu_pass_kept::remove_session(&quiet, &root);
+                };
+                let removing = [scope.spawn(remove), scope.spawn(remove)];
+                start.wait();
+                while !removing.iter().all(|thread| thread.is_finished()) {
+                    // (refused or absent for a moment: read again)
+                    if let Ok(text) = std::fs::read_to_string(&kept) {
+                        assert_eq!(text, whole);
+                    }
+                }
+            });
+            assert_eq!(std::fs::read_to_string(&kept).unwrap(), whole);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     /// Whichever of them the folder lists first.
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
