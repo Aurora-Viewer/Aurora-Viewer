@@ -46,6 +46,7 @@
 
 use super::super::cx::{Cx, Nothing, field, fields};
 use super::super::{COMBO_W, Folder, FolderChoice, parse_uuid_text, path_label, swatch, toggle, uuid_text};
+use crate::ui::widgets::ChoiceList as _;
 use egui::{RichText, Vec2};
 
 pub fn page(cx: &mut Cx, tab: usize) {
@@ -1019,9 +1020,9 @@ fn notifications(cx: &mut Cx) {
                         egui::ComboBox::from_id_salt(ui.scope_id().with("presence-position"))
                             .width(COMBO_W)
                             .selected_text(s.presence_position.label())
-                            .show_ui(ui, |ui| {
+                            .show_choices(ui, |ui| {
                                 for at in crate::settings::PresencePosition::ALL {
-                                    changed |= ui.selectable_value(&mut s.presence_position, at, at.label()).changed();
+                                    changed |= crate::ui::widgets::choice_value(ui, &mut s.presence_position, at, at.label()).changed();
                                 }
                             });
                     });

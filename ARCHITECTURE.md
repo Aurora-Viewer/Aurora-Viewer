@@ -4845,6 +4845,10 @@ area around them.
 redrawn windows (group profile, About Land, People).
 The "Invisible" status (right to see us online withdrawn from each friend, then given back to those who had it)
 is in `world/status.rs`.
+`ui/widgets/choice.rs` draws the drop-down lists that open with the current
+choice in view, the lists of Preferences: `show_choices` in place of
+`ComboBox::show_ui`, with `choice_value` and `choice_label` in place of egui's
+`selectable_value` and `selectable_label` for the entries.
 `ui/widgets/tracks.rs` holds the tracks: choices with an icon (and a
 short word) in one sunken bar, the chosen cell lit and sliding
 (`icon_track`; `segmented` is its plain-text form), clusters of square

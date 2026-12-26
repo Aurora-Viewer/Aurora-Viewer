@@ -19,6 +19,7 @@ use super::super::COMBO_W;
 use super::super::cx::{Cx, Nothing, field, fields};
 use super::super::{Folder, FolderChoice};
 use crate::language_file::{Failure, Shown};
+use crate::ui::widgets::ChoiceList as _;
 use egui::{RichText, Vec2};
 
 fn language_choices() -> &'static [(&'static str, String)] {
@@ -62,12 +63,11 @@ pub fn page(cx: &mut Cx) {
                     egui::ComboBox::from_id_salt(ui.scope_id().with("ui-language"))
                         .width(COMBO_W)
                         .selected_text(selected)
-                        .show_ui(ui, |ui| {
-                            changed |= ui
-                                .selectable_value(&mut s.language, "default".to_owned(), tr!("language-system"))
+                        .show_choices(ui, |ui| {
+                            changed |= crate::ui::widgets::choice_value(ui, &mut s.language, "default".to_owned(), tr!("language-system"))
                                 .changed();
                             for (code, label) in choices {
-                                changed |= ui.selectable_value(&mut s.language, (*code).to_owned(), label).changed();
+                                changed |= crate::ui::widgets::choice_value(ui, &mut s.language, (*code).to_owned(), label).changed();
                             }
                         })
                 })

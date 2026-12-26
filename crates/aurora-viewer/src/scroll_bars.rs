@@ -32,8 +32,8 @@
 //! drives the bars on stock egui, for every window's scroll areas, from
 //! the `Config` the theme installs (`config`). The width also sizes egui's
 //! own strip (`style`, through `ui::widgets::reserved_scroll_style`, read
-//! process-wide from `set`), and the bars egui draws itself (combo box
-//! lists, menus).
+//! process-wide from `set`), and the bars egui draws itself (menus, the
+//! combo box lists not shown with `ui::widgets::ChoiceList`).
 
 use crate::theme::Palette;
 use serde::{Deserialize, Serialize};

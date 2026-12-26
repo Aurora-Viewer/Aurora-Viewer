@@ -27,7 +27,7 @@
 
 use super::super::cx::{Custom, Cx, Nothing, field};
 use super::super::{SLIDER_W, binding_cell, device_combo, named_combo, parse_uuid_text, uuid_text};
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use egui::Vec2;
 
 pub(crate) fn ear_choice(ui: &mut egui::Ui, value: &mut crate::settings::VoiceEar) -> bool {
@@ -50,9 +50,9 @@ pub(crate) fn noise_choice(ui: &mut egui::Ui, id: &str, value: &mut u8, width: f
     egui::ComboBox::from_id_salt(id)
         .width(width)
         .selected_text(labels[usize::from((*value).min(4))])
-        .show_ui(ui, |ui| {
+        .show_choices(ui, |ui| {
             for (i, label) in labels.iter().enumerate() {
-                changed |= ui.selectable_value(value, i as u8, *label).changed();
+                changed |= widgets::choice_value(ui, value, i as u8, *label).changed();
             }
         });
     changed
@@ -435,9 +435,9 @@ fn interface_sounds(cx: &mut Cx) {
                 egui::ComboBox::from_id_salt(ui.scope_id().with("mode"))
                     .width(SLIDER_W + 90.0)
                     .selected_text(mode.label())
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         for m in ImSoundMode::ALL {
-                            ch |= ui.selectable_value(mode, m, m.label()).changed();
+                            ch |= widgets::choice_value(ui, mode, m, m.label()).changed();
                         }
                     });
                 if widgets::flat_button(ui, &p, tr!("ui-options-listen")).clicked()

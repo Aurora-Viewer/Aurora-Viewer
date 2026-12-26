@@ -31,7 +31,7 @@ use crate::game_control::{
     mappings::{self, Action},
 };
 use crate::settings::Settings;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, ChoiceList as _};
 use aurora_i18n::tr;
 
 /// A binding waiting for the controller's next input.
@@ -373,9 +373,9 @@ fn actions_tab(cx: &mut Cx) {
             let mut m = edited;
             egui::ComboBox::from_id_salt("game-control-mode")
                 .selected_text(mode_title(m))
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for mode in Mode::ALL {
-                        ui.selectable_value(&mut m, mode, mode_title(mode));
+                        widgets::choice_value(ui, &mut m, mode, mode_title(mode));
                     }
                 });
             if m != edited {
@@ -514,15 +514,15 @@ fn binding_row(cx: &mut Cx, mode: Mode, axis: bool, action: Action) {
                 let text = with_glyph(ui, current.as_deref().unwrap_or(none), &text, None);
                 egui::ComboBox::from_id_salt(("game-control-binding", mode as u8, axis, label))
                     .selected_text(text)
-                    .show_ui(ui, |ui| {
+                    .show_choices(ui, |ui| {
                         if axis {
                             for (name, index) in AXIS_INPUTS {
-                                if ui
-                                    .selectable_label(
-                                        current.as_deref().unwrap_or(AXIS_NONE) == name,
-                                        with_glyph(ui, name, axis_input_name(index), None),
-                                    )
-                                    .clicked()
+                                if widgets::choice_label(
+                                    ui,
+                                    current.as_deref().unwrap_or(AXIS_NONE) == name,
+                                    with_glyph(ui, name, axis_input_name(index), None),
+                                )
+                                .clicked()
                                 {
                                     chosen = Some(name.to_owned());
                                 }
@@ -530,17 +530,17 @@ fn binding_row(cx: &mut Cx, mode: Mode, axis: bool, action: Action) {
                         } else {
                             for i in 0..NUM_BUTTONS {
                                 let name = gc::button_name(i);
-                                if ui
-                                    .selectable_label(
-                                        current.as_deref() == Some(name.as_str()),
-                                        with_glyph(ui, &name, &button_input_name(i), None),
-                                    )
-                                    .clicked()
+                                if widgets::choice_label(
+                                    ui,
+                                    current.as_deref() == Some(name.as_str()),
+                                    with_glyph(ui, &name, &button_input_name(i), None),
+                                )
+                                .clicked()
                                 {
                                     chosen = Some(name);
                                 }
                             }
-                            if ui.selectable_label(current.is_none(), tr!("common-none")).clicked() {
+                            if widgets::choice_label(ui, current.is_none(), tr!("common-none")).clicked() {
                                 chosen = Some(BUTTON_NONE.to_owned());
                             }
                         }
@@ -628,9 +628,9 @@ fn device_picker(cx: &mut Cx, all: bool) -> Option<String> {
                 .map_or(picked.as_str(), |(_, n)| n.as_str());
             egui::ComboBox::from_id_salt("game-control-device")
                 .selected_text(name)
-                .show_ui(ui, |ui| {
+                .show_choices(ui, |ui| {
                     for (id, name) in &list {
-                        if ui.selectable_label(*id == picked, name).clicked() {
+                        if widgets::choice_label(ui, *id == picked, name).clicked() {
                             st.game_control_device = id.clone();
                             st.game_control_calibration = None;
                         }
@@ -697,10 +697,10 @@ fn device_mappings_tab(cx: &mut Cx) {
                     let mut choice = current;
                     egui::ComboBox::from_id_salt(("game-control-axis-map", phys))
                         .selected_text(with_glyph(ui, output_input(current), output_name(current), None))
-                        .show_ui(ui, |ui| {
+                        .show_choices(ui, |ui| {
                             for out in AXIS_OUTPUTS {
                                 let text = with_glyph(ui, output_input(out), output_name(out), None);
-                                ui.selectable_value(&mut choice, out, text);
+                                widgets::choice_value(ui, &mut choice, out, text);
                             }
                         });
                     if choice == current {
@@ -726,10 +726,10 @@ fn device_mappings_tab(cx: &mut Cx) {
                     let mut choice = current;
                     egui::ComboBox::from_id_salt(("game-control-button-map", phys))
                         .selected_text(with_glyph(ui, &gc::button_name(current), &button_input_name(current), None))
-                        .show_ui(ui, |ui| {
+                        .show_choices(ui, |ui| {
                             for out in 0..NUM_BUTTONS {
                                 let text = with_glyph(ui, &gc::button_name(out), &button_input_name(out), None);
-                                ui.selectable_value(&mut choice, out, text);
+                                widgets::choice_value(ui, &mut choice, out, text);
                             }
                         });
                     if choice == current {

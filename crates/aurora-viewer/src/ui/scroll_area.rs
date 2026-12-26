@@ -49,9 +49,9 @@
 //! egui sees it (`Plugin::input_hook`): it clicks nothing.
 //!
 //! Every window's scroll areas go through this type; `ui/theme_guard.rs`
-//! keeps egui's from coming back. The areas egui makes itself (combo box
-//! lists, menus) keep egui's bar, at the width and in the colours of
-//! `scroll_bars::style`.
+//! keeps egui's from coming back. The areas egui makes itself (menus, the
+//! combo box lists not shown with `widgets::ChoiceList`) keep egui's bar, at
+//! the width and in the colours of `scroll_bars::style`.
 
 use crate::scroll_bars::{LINE, Look, ScrollBars};
 use egui::scroll_area::{ScrollAreaOutput, ScrollBarVisibility, ScrollSource, State};
