@@ -247,6 +247,7 @@ pub fn closed(ctx: &Context, id: &str) {
         Arc::make_mut(&mut snap.previous).retain(|e| Id::unique(e.id.as_str()) != layer);
         d.insert_temp(snap_id, snap);
     });
+    forget_place(ctx, id);
 }
 
 /// A window's open instance, while its lifetime is still live.
@@ -351,11 +352,33 @@ struct Cache {
     order: VecDeque<(Id, u64)>,
 }
 
-/// Thumbnails kept at most, and shapes in one at most: a floater with
-/// more than the cap keeps its previous thumbnail (or none, and the
-/// tooltip stands in).
+/// Thumbnails kept at most, shapes in one at most, and shapes in all of
+/// them at most: a floater with more than the per-window cap keeps its
+/// previous thumbnail (or none, and the tooltip stands in). When the whole
+/// cache passes its budget the oldest thumbnails leave first, so many open
+/// windows never keep an unbounded copy of their frames.
 const MAX_PREVIEWS: usize = 32;
 const MAX_SHAPES: usize = 8000;
+const MAX_TOTAL_SHAPES: usize = 24_000;
+
+/// Keep `cache` under `max_previews` entries and `max_shapes` shapes in
+/// all of them, dropping the oldest thumbnails first and never the one
+/// just stored (`keep`).
+fn trim_cache(cache: &mut Cache, keep: &(Id, u64), max_previews: usize, max_shapes: usize) {
+    let mut total: usize = cache.map.values().map(|cached| cached.shapes.len()).sum();
+    while (cache.order.len() > max_previews || total > max_shapes) && cache.order.len() > 1 {
+        let old = cache.order.pop_front().expect("over the cap");
+        if old == *keep {
+            cache.order.push_back(old);
+            continue;
+        }
+        if !cache.order.contains(&old)
+            && let Some(dropped) = cache.map.remove(&old)
+        {
+            total = total.saturating_sub(dropped.shapes.len());
+        }
+    }
+}
 
 /// Store floater `id`'s just-drawn layer shapes as its thumbnail. Called
 /// from `Floater::show_dyn` while the window is drawn expanded, so the
@@ -426,12 +449,7 @@ pub fn capture(ctx: &Context, id: Id, instance: u64, layer: LayerId, rect: Rect)
             cache.order.push_back(key);
         }
         cache.map.insert(key, cached);
-        while cache.order.len() > MAX_PREVIEWS {
-            let old = cache.order.pop_front().expect("over the cap");
-            if !cache.order.contains(&old) {
-                cache.map.remove(&old);
-            }
-        }
+        trim_cache(cache, &key, MAX_PREVIEWS, MAX_TOTAL_SHAPES);
         d.insert_temp(Id::unique("window_tray_cache"), arc);
     });
 }
@@ -736,6 +754,55 @@ pub fn orphans<'a>(entries: &'a [Entry], in_bars: &HashSet<&str>) -> Vec<&'a Ent
     out
 }
 
+/// The user's tray order (window ids), saved with the UI layout.
+fn saved_order(ctx: &Context) -> Vec<String> {
+    ctx.data_mut(|d| d.get_persisted::<Vec<String>>(Id::unique("window_tray_order")))
+        .unwrap_or_default()
+}
+
+fn save_order(ctx: &Context, order: Vec<String>) {
+    ctx.data_mut(|d| d.insert_persisted(Id::unique("window_tray_order"), order));
+}
+
+/// The orphans in the saved order; a window with no saved place yet follows
+/// the placed ones in open-time order (oldest first). Without a drag this
+/// is the open-time order alone.
+pub fn ordered<'a>(ctx: &Context, mut entries: Vec<&'a Entry>) -> Vec<&'a Entry> {
+    let saved = saved_order(ctx);
+    let place = |id: &str| saved.iter().position(|saved| saved == id).unwrap_or(usize::MAX);
+    entries.sort_by_key(|e| (place(&e.id), e.instance));
+    entries
+}
+
+/// Move window `id` to slot `to` among `entries` (the tray's order this
+/// frame) and remember that order with the UI layout.
+pub fn reorder(ctx: &Context, entries: &[&Entry], id: &str, to: usize) {
+    let mut order: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+    let Some(from) = order.iter().position(|entry| entry == id) else {
+        return;
+    };
+    let to = to.min(order.len().saturating_sub(1));
+    if from == to {
+        return;
+    }
+    let moved = order.remove(from);
+    order.insert(to, moved);
+    save_order(ctx, order);
+}
+
+/// Forget `id`'s saved place when its window closes, so the same window
+/// opening again takes its place by open time.
+fn forget_place(ctx: &Context, id: &str) {
+    ctx.data_mut(|d| {
+        if let Some(mut order) = d.get_persisted::<Vec<String>>(Id::unique("window_tray_order"))
+            && order.iter().any(|entry| entry == id)
+        {
+            order.retain(|entry| entry != id);
+            d.insert_persisted(Id::unique("window_tray_order"), order);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -827,6 +894,86 @@ mod tests {
 
     /// The tray lists windows by when they opened, oldest first, not in
     /// the frame's draw order.
+    /// A dragged order overrides open time and is kept with the layout;
+    /// a window not placed yet follows the placed ones, oldest first, and a
+    /// closed window loses its place.
+    #[test]
+    fn the_saved_tray_order_overrides_open_time_until_a_window_closes() {
+        let ctx = egui::Context::default();
+        let mut a = entry("a");
+        a.instance = 1;
+        let mut b = entry("b");
+        b.instance = 2;
+        let mut c = entry("c");
+        c.instance = 3;
+        let open = || vec![&a, &b, &c];
+        assert_eq!(
+            ordered(&ctx, open()).iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"],
+            "open-time order is the default"
+        );
+        reorder(&ctx, &open(), "c", 0);
+        assert_eq!(
+            ordered(&ctx, open()).iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["c", "a", "b"],
+            "the dragged window takes the first slot"
+        );
+        // a new window, never placed, follows the placed ones
+        let mut d = entry("d");
+        d.instance = 4;
+        let with_d = vec![&a, &b, &c, &d];
+        assert_eq!(
+            ordered(&ctx, with_d).iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["c", "a", "b", "d"]
+        );
+        // closing a window drops its place
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            record(ui.ctx(), entry("c"));
+            closed(ui.ctx(), "c");
+        });
+        out.textures_delta.clear();
+        assert_eq!(
+            ordered(&ctx, open()).iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"],
+            "a closed window returns to open-time order when reopened"
+        );
+    }
+
+    /// The whole preview cache stays under its shape budget: the oldest
+    /// thumbnails leave first and the one just stored is never dropped.
+    #[test]
+    fn the_preview_cache_stays_under_its_shape_budget() {
+        let shape = || egui::epaint::ClippedShape {
+            clip_rect: Rect::NOTHING,
+            shape: egui::Shape::Noop,
+            transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
+        };
+        let cached = |n: usize| {
+            Arc::new(Cached {
+                shapes: Arc::new((0..n).map(|_| shape()).collect()),
+                rect: Rect::from_min_size(Pos2::ZERO, Vec2::splat(10.0)),
+            })
+        };
+        let key = |n: u64| (Id::unique(format!("w{n}")), n);
+        let mut cache = Cache::default();
+        for n in 1..=4u64 {
+            cache.order.push_back(key(n));
+            cache.map.insert(key(n), cached(1000));
+        }
+        let keep = key(4);
+        trim_cache(&mut cache, &keep, 32, 2500);
+        assert!(cache.map.contains_key(&keep), "the newest thumbnail stays");
+        assert!(!cache.map.contains_key(&key(1)), "the oldest thumbnail left");
+        let total: usize = cache.map.values().map(|c| c.shapes.len()).sum();
+        assert!(total <= 2500, "total shapes under budget: {total}");
+        // a single thumbnail over the budget is kept: never drop what was just stored
+        let mut one = Cache::default();
+        one.order.push_back(keep);
+        one.map.insert(keep, cached(1000));
+        trim_cache(&mut one, &keep, 32, 100);
+        assert!(one.map.contains_key(&keep));
+    }
+
     #[test]
     fn orphans_are_ordered_by_open_time() {
         let mut first = entry("profile-1");

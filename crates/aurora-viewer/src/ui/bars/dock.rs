@@ -384,7 +384,7 @@ pub fn bottom(
     let tray_entries: Vec<&crate::ui::widgets::tray::Entry> = match &tray_snapshot {
         Some(snapshot) => {
             let claimed = crate::ui::widgets::tray::bar_commands(toolbar_settings, layout);
-            crate::ui::widgets::tray::orphans(snapshot, &claimed)
+            crate::ui::widgets::tray::ordered(&ctx, crate::ui::widgets::tray::orphans(snapshot, &claimed))
         }
         None => Vec::new(),
     };
@@ -619,6 +619,11 @@ pub(super) fn tray_island(
     // frame's other focus requests (an editor's text) would win over the
     // one below, and a capture has no hand at the keyboard either way
     let demo_first_ring = super::demo::get().tray_focus;
+    // where each shown chicklet stands (the preview hold finds its anchor)
+    let mut slot_rects: Vec<(String, Rect)> = Vec::new();
+    // the chicklet being dragged with the pointer, and a drop to apply
+    let mut dragging: Option<String> = None;
+    let mut drag_done: Option<(String, Pos2)> = None;
     // whether a chicklet or the overflow slot actually painted: the dock
     // publishes suppression only on this, so a clipped tray that painted
     // nothing reachable leaves the floating title bars standing
@@ -635,7 +640,15 @@ pub(super) fn tray_island(
         // the chicklet of one window: its icon, its state, its click
         let mut chicklet = |ui: &mut egui::Ui, entry: &crate::ui::widgets::tray::Entry, at: f32| {
             let rect = Rect::from_min_size(Pos2::new(at, inner.top()), Vec2::new(slot, h));
-            let resp = ui.interact(rect, Id::unique(("window_tray", &entry.id)), Sense::click());
+            let resp = ui.interact(rect, Id::unique(("window_tray", &entry.id)), Sense::click_and_drag());
+            slot_rects.push((entry.id.clone(), rect));
+            if resp.dragged() {
+                dragging = Some(entry.id.clone());
+            }
+            if resp.drag_stopped() {
+                let at = resp.interact_pointer_pos().or(resp.hover_pos()).unwrap_or(rect.center());
+                drag_done = Some((entry.id.clone(), at));
+            }
             let first_slot = slot_ids.is_empty();
             slot_ids.push(resp.id);
             if resp.has_focus() {
@@ -819,7 +832,31 @@ pub(super) fn tray_island(
                 },
             );
         }
+        // while a chicklet is dragged, the slot it would land in is lit
+        if let Some(_id) = &dragging
+            && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+        {
+            let target = tray_slot_at(pos.x, inner.left(), slot, entries.len().min(fits));
+            let at = Rect::from_min_size(
+                Pos2::new(inner.left() + target as f32 * (slot + GAP), inner.top()),
+                Vec2::new(slot, h),
+            );
+            ui.painter().rect_stroke(
+                at.expand(1.5),
+                ui.visuals().window_corner_radius,
+                egui::Stroke::new(1.5, p.violet_light),
+                egui::StrokeKind::Inside,
+            );
+        }
     });
+    // a dropped chicklet takes the slot under the pointer, remembered with
+    // the layout; open-time order stays the default for windows not placed
+    if let Some((id, at)) = drag_done {
+        let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
+        let fits = ((inner.width() + GAP) / (geo.button + GAP)).floor().max(0.0) as usize;
+        let to = tray_slot_at(at.x, inner.left(), geo.button, entries.len().min(fits));
+        crate::ui::widgets::tray::reorder(&ctx, entries, &id, to);
+    }
     // the arrow keys while focus is in the tray: left and right move
     // between the slots (Enter and Space are the click, as egui gives it
     // to a focused slot)
@@ -847,31 +884,109 @@ pub(super) fn tray_island(
     }
     // the hover preview, after its rest: the window's last visible frame
     // reduced, or nothing (the chicklet's tooltip stands in). Never over
-    // the chicklet's own menu.
+    // the chicklet's own menu. The card stays while the pointer rests on
+    // it, so its close cross and its click can be reached.
     if previews {
-        let shown = if super::demo::get().tray_preview {
-            first_rect.map(|rect| (entries[0].id.clone(), rect))
-        } else if crate::ui::widgets::tray::hover_aged(&ctx, hovered.as_ref().map(|(id, _)| Id::unique(("window_tray", id.as_str())))) {
-            hovered.clone()
+        let now = ctx.input(|i| i.time);
+        let pointer = ctx.pointer_hover_pos();
+        let hold_id = Id::unique("window_tray_preview_hold");
+        let hold = ctx.data(|d| d.get_temp::<PreviewHold>(hold_id));
+        let hovered_id = hovered.as_ref().map(|(id, _)| Id::unique(("window_tray", id.as_str())));
+        let hovered_aged = crate::ui::widgets::tray::hover_aged(&ctx, hovered_id);
+        let on_card = hold.as_ref().zip(pointer).is_some_and(|(hold, pos)| hold.card.contains(pos));
+        // moving from the chicklet onto the card crosses a small gap: keep
+        // the card for a short grace while the pointer crosses it
+        let keep = if hovered.is_none() && !super::demo::get().tray_preview {
+            hold.as_ref().and_then(|hold| {
+                let since = hold.left.unwrap_or(now);
+                (on_card || now - since <= 0.25).then(|| {
+                    slot_rects
+                        .iter()
+                        .find(|(id, _)| *id == hold.id)
+                        .map(|(id, rect)| (id.clone(), *rect))
+                        .unwrap_or((hold.id.clone(), hold.anchor))
+                })
+            })
         } else {
             None
         };
+        let shown = if super::demo::get().tray_preview {
+            first_rect.map(|rect| (entries[0].id.clone(), rect))
+        } else if hovered_aged {
+            hovered.clone()
+        } else if let Some((id, rect)) = hovered.clone() {
+            // back on the same chicklet from its card: no flicker
+            hold.as_ref().filter(|hold| hold.id == id).map(|_| (id, rect))
+        } else {
+            keep
+        };
+        let mut shown_card = None;
         if let Some((id, anchor)) = shown
             && let Some(entry) = entries.iter().find(|entry| entry.id == id)
             && hovered_popup.is_none_or(|popup| !egui::Popup::is_id_open(&ctx, popup))
             && let Some(cached) = crate::ui::widgets::tray::preview(&ctx, &id, entry.instance)
         {
-            tray_preview_card(ui, p, icons, entry, anchor, &cached);
+            let card = tray_preview_card(ui, p, icons, entry, anchor, &cached);
+            shown_card = Some((id, anchor, card));
+        }
+        match shown_card {
+            Some((id, anchor, card)) => {
+                let resting = pointer
+                    .is_some_and(|pos| card.contains(pos) || slot_rects.iter().any(|(slot_id, rect)| *slot_id == id && rect.contains(pos)));
+                let left = if resting {
+                    None
+                } else {
+                    hold.as_ref().filter(|h| h.id == id).and_then(|h| h.left).or(Some(now))
+                };
+                ctx.data_mut(|d| d.insert_temp(hold_id, PreviewHold { id, anchor, card, left }));
+            }
+            None => {
+                ctx.data_mut(|d| d.remove_temp::<PreviewHold>(hold_id));
+            }
         }
     } else {
         crate::ui::widgets::tray::hover_aged(&ctx, None);
+        ctx.data_mut(|d| d.remove_temp::<PreviewHold>(Id::unique("window_tray_preview_hold")));
     }
     painted
 }
 
+/// The tray slot under `x` among `visible` chicklets: the one whose slot
+/// holds the pointer, the ends clamped to the first and last slots.
+fn tray_slot_at(x: f32, left: f32, slot: f32, visible: usize) -> usize {
+    if visible == 0 {
+        return 0;
+    }
+    let idx = ((x - left) / (slot + GAP)).floor();
+    idx.clamp(0.0, (visible - 1) as f32) as usize
+}
+
+/// The preview card last shown: its window, the chicklet it hangs on, its
+/// rect, and when the pointer left it (to cross the gap to the card).
+#[derive(Clone)]
+struct PreviewHold {
+    id: String,
+    anchor: Rect,
+    card: Rect,
+    left: Option<f64>,
+}
+
+impl Default for PreviewHold {
+    fn default() -> Self {
+        PreviewHold {
+            id: String::new(),
+            anchor: Rect::NOTHING,
+            card: Rect::NOTHING,
+            left: None,
+        }
+    }
+}
+
 /// One chicklet's preview card above it: the island's glass under the
-/// window's title (and its muted state when minimized), and the window
-/// itself reduced, its own shapes scaled into the card.
+/// window's title (and its muted state when minimized), the window itself
+/// reduced, its own shapes scaled into the card, and a close cross when
+/// the window has one. A click on the card brings the window front; the
+/// card's rect is returned for the hover hold.
 fn tray_preview_card(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -879,7 +994,7 @@ fn tray_preview_card(
     entry: &crate::ui::widgets::tray::Entry,
     anchor: Rect,
     cached: &crate::ui::widgets::tray::Cached,
-) {
+) -> Rect {
     let ctx = ui.ctx().clone();
     let layout = crate::ui::widgets::tray::preview_layout(anchor, cached.rect, crate::ui::bar_scale::screen(&ctx));
     crate::ui::bar_scale::mark_local(&ctx, egui::LayerId::new(egui::Order::Foreground, Id::unique("window_tray_preview")));
@@ -887,11 +1002,36 @@ fn tray_preview_card(
         .constrain_to(crate::ui::bar_scale::screen(&ctx))
         .order(egui::Order::Foreground)
         .fixed_pos(layout.card.min)
-        .interactable(false)
+        .interactable(true)
         .fade_in(false)
         .show(&ctx, |ui| {
-            let painter = ui.painter();
+            ui.set_min_size(layout.card.size());
+            let painter = ui.painter().clone();
             painter.add(crate::ui::widgets::island_shape(&ctx, p, layout.card));
+            // the card's click brings the window front; its close cross,
+            // drawn over it, takes its own clicks and follows the window's
+            // close cross, like the chicklet menu's Close
+            let body = ui.interact(layout.card, Id::unique(("window_tray_preview_body", &entry.id)), Sense::click());
+            let close = entry.closable.then(|| {
+                let rect = Rect::from_center_size(Pos2::new(layout.card.right() - 16.0, layout.card.top() + 13.0), Vec2::splat(18.0));
+                let resp = ui.interact(rect, Id::unique(("window_tray_preview_close", &entry.id)), Sense::click());
+                (rect, resp)
+            });
+            let mut closed = false;
+            if let Some((rect, resp)) = &close {
+                if resp.clicked() {
+                    crate::ui::widgets::close_floater_of(&ctx, &entry.id, entry.instance);
+                    closed = true;
+                }
+                if resp.hovered() || resp.has_focus() {
+                    painter.rect_filled(*rect, ui.visuals().window_corner_radius, p.ink.gamma_multiply(0.20));
+                }
+                paint_icon(ui, icons, "x", *rect, 12.0, if resp.hovered() { p.ink } else { p.muted });
+                resp.clone().on_hover_text(aurora_i18n::tr!("common-close"));
+            }
+            if body.clicked() && !closed {
+                crate::ui::widgets::bring_floater_front_of(&ctx, &entry.id, entry.instance);
+            }
             let title_rect = Rect::from_min_size(layout.card.min, Vec2::new(layout.card.width(), 24.0));
             paint_icon(
                 ui,
@@ -902,9 +1042,10 @@ fn tray_preview_card(
                 p.muted,
             );
             // a long title elides rather than running under the state
-            // label at the card's right end
+            // label and the close cross at the card's right end
             let title_font = egui::FontId::proportional(12.0);
-            let mut avail = layout.card.width() - 36.0;
+            let close_room = if entry.closable { 22.0 } else { 0.0 };
+            let mut avail = layout.card.width() - 36.0 - close_room;
             if entry.minimized {
                 let label_w = painter
                     .layout_no_wrap(
@@ -928,7 +1069,7 @@ fn tray_preview_card(
             );
             if entry.minimized {
                 painter.text(
-                    Pos2::new(title_rect.right() - 8.0, title_rect.center().y),
+                    Pos2::new(title_rect.right() - 8.0 - close_room, title_rect.center().y),
                     egui::Align2::RIGHT_CENTER,
                     aurora_i18n::tr!("window-tray-minimized"),
                     egui::FontId::proportional(11.0),
@@ -956,6 +1097,7 @@ fn tray_preview_card(
                 replay.with_clip_rect(clip).add(shape);
             }
         });
+    layout.card
 }
 
 /// The chat island: the field with "Nearby chat" as its placeholder and the
@@ -1707,6 +1849,204 @@ mod tests {
         frame(release(center(0)), &mut open_a, &mut open_b);
         frame(vec![], &mut open_a, &mut open_b);
         assert!(!crate::ui::widgets::floater_minimized(&ctx, "tray_a"), "restored on the release");
+    }
+
+    /// Dragging a chicklet to another slot reorders the tray and remembers
+    /// that order with the UI layout; the next frame follows it.
+    #[test]
+    fn dragging_a_chicklet_reorders_the_tray_and_remembers_it() {
+        use crate::ui::widgets::{Floater, tray};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut open_a = true;
+        let mut open_b = true;
+        let mut open_c = true;
+        let geo = Geometry {
+            chat: Rect::NOTHING,
+            dock: Rect::NOTHING,
+            thumbs: Rect::NOTHING,
+            tray: Rect::from_min_size(Pos2::new(600.0, 500.0), Vec2::new(PAD * 2.0 + 3.0 * 34.0 + 2.0 * GAP, 42.0)),
+            button: 34.0,
+            height: 42.0,
+            widths: Vec::new(),
+        };
+        let center = |i: usize| {
+            let inner = geo.tray.shrink2(Vec2::new(PAD, V_PAD));
+            Pos2::new(inner.left() + i as f32 * (34.0 + GAP) + 17.0, inner.top() + 17.0)
+        };
+        let frame = |events: Vec<egui::Event>, open_a: &mut bool, open_b: &mut bool, open_c: &mut bool| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let make = |id: &str, title: &str| tray::Entry {
+                        id: id.into(),
+                        title: title.into(),
+                        minimized: false,
+                        compact: false,
+                        headless: false,
+                        closable: true,
+                        attention: false,
+                        badge: false,
+                        instance: tray::instance_of(ui.ctx(), id).unwrap_or(0),
+                    };
+                    let entry_a = make("tray_a", "Tray A");
+                    let entry_b = make("tray_b", "Tray B");
+                    let entry_c = make("tray_c", "Tray C");
+                    let entries = tray::ordered(ui.ctx(), vec![&entry_a, &entry_b, &entry_c]);
+                    tray::publish(
+                        ui.ctx(),
+                        ["tray_a", "tray_b", "tray_c"].into_iter().map(egui::Id::unique).collect(),
+                        false,
+                    );
+                    tray_island(ui, &p, &icons, &geo, &entries, false);
+                    Floater::new("tray_a", "Tray A", Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_a, |_| {});
+                    Floater::new("tray_b", "Tray B", Pos2::new(300.0, 40.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_b, |_| {});
+                    Floater::new("tray_c", "Tray C", Pos2::new(300.0, 200.0), Vec2::new(200.0, 120.0)).show(ui.ctx(), &p, open_c, |_| {});
+                },
+            );
+            out.textures_delta.clear();
+        };
+        let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        for _ in 0..3 {
+            frame(vec![], &mut open_a, &mut open_b, &mut open_c);
+        }
+        // drag the first chicklet to the third slot
+        frame(
+            vec![egui::Event::PointerMoved(center(0)), button(center(0), true)],
+            &mut open_a,
+            &mut open_b,
+            &mut open_c,
+        );
+        frame(vec![egui::Event::PointerMoved(center(1))], &mut open_a, &mut open_b, &mut open_c);
+        frame(vec![egui::Event::PointerMoved(center(2))], &mut open_a, &mut open_b, &mut open_c);
+        frame(vec![button(center(2), false)], &mut open_a, &mut open_b, &mut open_c);
+        for _ in 0..2 {
+            frame(vec![], &mut open_a, &mut open_b, &mut open_c);
+        }
+        let mut a = tray::Entry {
+            id: "tray_a".into(),
+            title: "Tray A".into(),
+            minimized: false,
+            compact: false,
+            headless: false,
+            closable: true,
+            attention: false,
+            badge: false,
+            instance: 1,
+        };
+        let mut b = a.clone();
+        b.id = "tray_b".into();
+        b.instance = 2;
+        let mut c = a.clone();
+        c.id = "tray_c".into();
+        c.instance = 3;
+        a.instance = 1;
+        let order: Vec<String> = tray::ordered(&ctx, vec![&a, &b, &c]).iter().map(|e| e.id.clone()).collect();
+        assert_eq!(order, ["tray_b", "tray_c", "tray_a"], "the dragged chicklet moved to the last slot");
+        // the order persists with the layout
+        let saved: Vec<String> = ctx
+            .data_mut(|d| d.get_persisted::<Vec<String>>(egui::Id::unique("window_tray_order")))
+            .expect("saved order");
+        assert_eq!(saved, ["tray_b", "tray_c", "tray_a"]);
+    }
+
+    /// The preview card: a click on it brings its window front (the dock's
+    /// rule), and its close cross closes the window through the same close
+    /// request as the chicklet menu, leaving the other window open.
+    #[test]
+    fn the_preview_card_brings_its_window_front_and_closes_it() {
+        use crate::ui::widgets::{Floater, tray};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
+        let anchor = Rect::from_min_size(Pos2::new(400.0, 620.0), Vec2::new(34.0, 34.0));
+        let cached = tray::Cached {
+            shapes: std::sync::Arc::new(Vec::new()),
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)),
+        };
+        let layout = tray::preview_layout(anchor, cached.rect, screen);
+        let close_at = Pos2::new(layout.card.right() - 16.0, layout.card.top() + 13.0);
+        let body_at = layout.thumb.center();
+        let mut open_a = true;
+        let mut open_b = true;
+        let frame = |events: Vec<egui::Event>, open_a: &mut bool, open_b: &mut bool| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    Floater::new("preview_a", "Preview A", Pos2::new(40.0, 40.0), Vec2::new(200.0, 120.0)).show(
+                        ui.ctx(),
+                        &p,
+                        open_a,
+                        |_| {},
+                    );
+                    Floater::new("preview_b", "Preview B", Pos2::new(300.0, 40.0), Vec2::new(200.0, 120.0)).show(
+                        ui.ctx(),
+                        &p,
+                        open_b,
+                        |_| {},
+                    );
+                    let entry = tray::Entry {
+                        id: "preview_a".into(),
+                        title: "Preview A".into(),
+                        minimized: false,
+                        compact: false,
+                        headless: false,
+                        closable: true,
+                        attention: false,
+                        badge: false,
+                        instance: tray::instance_of(ui.ctx(), "preview_a").unwrap_or(0),
+                    };
+                    tray_preview_card(ui, &p, &icons, &entry, anchor, &cached);
+                },
+            );
+            out.textures_delta.clear();
+        };
+        let click = |at: Pos2, open_a: &mut bool, open_b: &mut bool| {
+            let event = |pressed| {
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ]
+            };
+            frame(event(true), open_a, open_b);
+            frame(event(false), open_a, open_b);
+            for _ in 0..2 {
+                frame(vec![], open_a, open_b);
+            }
+        };
+        for _ in 0..3 {
+            frame(vec![], &mut open_a, &mut open_b);
+        }
+        assert_eq!(tray::front_floater(&ctx).as_deref(), Some("preview_b"), "B is drawn last, in front");
+        click(body_at, &mut open_a, &mut open_b);
+        assert_eq!(
+            tray::front_floater(&ctx).as_deref(),
+            Some("preview_a"),
+            "the card's click brought its window front"
+        );
+        click(close_at, &mut open_a, &mut open_b);
+        assert!(!open_a, "the preview card's close cross closed the window");
+        assert!(open_b, "the other window stays open");
     }
 
     /// The chicklet's right-click menu: Restore brings a covered or minimized
