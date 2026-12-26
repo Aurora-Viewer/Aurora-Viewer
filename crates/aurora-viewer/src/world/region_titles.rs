@@ -376,7 +376,7 @@ impl RegionTitles {
         let saved = match crate::atomic_file::read_published(&path) {
             Published::Bytes(bytes) => serde_json::from_slice::<Saved>(&bytes).unwrap_or_else(|e| {
                 log::warn!("region group titles unreadable ({e}): {}", path.display());
-                crate::tolerant::backup(&path);
+                crate::tolerant::backup_bytes(&path, bytes);
                 Saved::default()
             }),
             Published::Absent => Saved::default(),
