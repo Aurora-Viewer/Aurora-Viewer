@@ -56,7 +56,7 @@ use crate::gpu_cull::{
 use crate::helpers::Helpers;
 use crate::light_tiles::{self, LightCulling, LightSets};
 use crate::outside::NoImage;
-use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, draws_capture};
+use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, draws_capture, in_parts};
 use crate::pipeline_cache::CachedPipelines;
 use crate::shader_paths::{PathUse, ShaderPaths};
 use crate::types::*;
@@ -3490,7 +3490,8 @@ pub(crate) struct Backend {
     probes_wanted: Option<u32>,
     /// The video memory refused the shadow atlas the settings ask for: the
     /// one made before is drawn in until it can be made (`make_shadows`).
-    shadows_refused: bool,
+    /// The size refused.
+    shadows_refused: Option<(u32, u32)>,
     /// Faces (bit per face) of the probe being captured that have their
     /// irradiance capture: all six, its irradiance comes from it.
     probe_irr_faces: u8,
@@ -5978,11 +5979,6 @@ fn first_use(oom: &mut crate::gpu_alloc::Refusals, what: &str, required: bool, r
     refused
 }
 
-/// The frame belongs to a photo drawn in parts (`FrameParams::photo_job`).
-fn in_parts(params: &FrameParams) -> bool {
-    params.photo_job.is_some() || params.photo_context != crate::types::PhotoContext::None
-}
-
 /// How long `Targets::water_copy` is kept unused before it is let go: a
 /// shower that stops and starts again does not make it anew each time. Also
 /// how long the large sets that can wait do so after a required target was
@@ -8344,7 +8340,7 @@ impl Backend {
             capture_ended: None,
             settings_applied: false,
             probes_wanted: None,
-            shadows_refused: false,
+            shadows_refused: None,
             shader_paths,
             path_use: PathUse::new(shader_paths, Instant::now(), keep_all),
             gbuf_pipelines,
@@ -11753,7 +11749,7 @@ impl Backend {
         let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
         if !((asked > 0 && res != self.shadow_size) || count != self.shadow_count) {
             // (back to the atlas made: nothing left to ask for)
-            self.shadows_refused = false;
+            self.shadows_refused = None;
             return false;
         }
         // one more map for the rain's shelter where it fits: free up to
@@ -11783,10 +11779,10 @@ impl Backend {
                     self.shadow_dims.1
                 );
             }
-            self.shadows_refused = true;
+            self.shadows_refused = Some((width, height));
             return false;
         }
-        if std::mem::take(&mut self.shadows_refused) {
+        if self.shadows_refused.take().is_some() {
             self.oom.shadow_atlas(false, now);
             log::info!("shadow atlas: made after a refusal");
         }
@@ -15182,6 +15178,7 @@ impl Backend {
             drawn: Vec::new(),
             drawn_forgotten: Vec::new(),
             capture: None,
+            capture_under_way: packet.capture_under_way,
             memory_free: None,
             equirect: None,
             histogram: None,
@@ -15735,17 +15732,15 @@ impl Backend {
         if self.remake && self.oom.targets_due(Instant::now()) && !self.frame_slow() {
             self.remake_refused(&packet.scene, packet.settings);
         }
-        // (this frame's own capture: `capturing` is still the last frame's
-        // here. The window's frames between a film's belong to it too)
-        let capturing = draws_capture(packet.capture.as_ref(), in_parts(&packet.params))
-            || self.snapshot_window.is_some()
-            || packet.params.film_job.is_some();
-        let late_sets = self.oom.late_sets_ready(Instant::now(), WATER_COPY_IDLE, capturing);
+        // (this frame's own: `capturing` is still the last frame's here)
+        let capturing = packet.capture_under_way || self.snapshot_window.is_some();
+        let late_set = |oom: &crate::gpu_alloc::Refusals, shrinks| oom.late_sets_ready(Instant::now(), WATER_COPY_IDLE, capturing, shrinks);
+        let texels = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
         // a shadow atlas the memory refused, asked again (`make_shadows`), but
         // not one this frame's settings no longer ask for: they are applied
         // below, and making the old one first would only fill the card
-        if self.shadows_refused
-            && late_sets
+        if let Some(refused) = self.shadows_refused
+            && late_set(&self.oom, texels(refused) < texels(self.shadow_dims))
             && !self.remake
             && packet.settings.asks_same_atlas(&self.settings)
             && self.oom.shadow_atlas_ready(Instant::now())
@@ -15760,9 +15755,10 @@ impl Backend {
             }
         }
         // probes the memory refused, asked again (`make_probes`), as long as
-        // this frame's settings still ask for them
+        // this frame's settings still ask for them (the atlas just made may
+        // have left the targets no room: they wait for those too)
         if let Some(slots) = self.probes_wanted
-            && late_sets
+            && late_set(&self.oom, slots < self.probes.slots)
             && !self.remake
             && slots == crate::probes::Probes::fitted_slots(&self.device, packet.settings.probe_slots)
             && self.oom.probes_ready(Instant::now())
@@ -15789,6 +15785,7 @@ impl Backend {
             drawn,
             drawn_forgotten,
             capture: wanted,
+            capture_under_way: _,
             memory_free,
             // (taken by `render` before the frame)
             equirect: _,

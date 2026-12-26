@@ -293,6 +293,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         drawn: Vec::new(),
         drawn_forgotten: Vec::new(),
         capture: None,
+        capture_under_way: main.capture_under_way,
         memory_free: None,
         equirect: None,
         histogram: None,

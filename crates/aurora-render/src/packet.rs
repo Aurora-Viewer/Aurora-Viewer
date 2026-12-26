@@ -61,6 +61,11 @@ pub(crate) fn capture_for(scene: bool, full: bool, can_capture: bool) -> Option<
     }
 }
 
+/// The frame belongs to a photo drawn in parts (`FrameParams::photo_job`).
+pub(crate) fn in_parts(params: &FrameParams) -> bool {
+    params.photo_job.is_some() || params.photo_context != crate::types::PhotoContext::None
+}
+
 /// A frame drawn offscreen at a photo's or a film's own size, or one of a
 /// photo drawn in parts (`in_parts`), the frames between its parts included.
 pub(crate) fn draws_capture(wanted: Option<&Capture>, in_parts: bool) -> bool {
@@ -153,6 +158,11 @@ pub(crate) struct FramePacket {
     /// drawn for if they still wait.
     pub drawn_forgotten: Vec<u64>,
     pub capture: Option<Capture>,
+    /// A photo or a film is under way, the frames between its parts
+    /// included. The second camera's and the headset's packets keep it:
+    /// their own `capture`, `photo_job` and `film_job` are cleared, but they
+    /// share the card with it.
+    pub capture_under_way: bool,
     /// The video memory free, in bytes, negative past the budget, and when
     /// it was read, with a capture or a photo under way (none without a
     /// reading): what a Ray

@@ -2418,6 +2418,8 @@ impl Renderer {
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
+        let capture_under_way =
+            crate::packet::draws_capture(capture.as_ref(), crate::packet::in_parts(&params)) || params.film_job.is_some();
         let packet = FramePacket {
             output,
             index,
@@ -2441,6 +2443,7 @@ impl Renderer {
             drawn: std::mem::take(&mut self.drawn_requests),
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
+            capture_under_way,
             memory_free,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
