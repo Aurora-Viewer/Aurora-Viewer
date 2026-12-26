@@ -62,6 +62,10 @@ fn is_bake(url: &str) -> bool {
     !url.contains('?') && url.contains("/texture/")
 }
 
+/// Trial (AURORA_TEXTURE_TRACE of the viewer): told the key of each reply as
+/// its last byte arrives.
+pub static ON_REPLY: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
+
 /// The pace shared by the dispatcher and the requests' attempts, and when
 /// its limit was last logged.
 struct Paced {
@@ -308,7 +312,7 @@ pub fn body_extent(status: u16, range: Option<ByteRange>, content_range: Option<
     };
     let offset = content_range.map_or(range.start, |c| c.first);
     let complete = match (content_range.and_then(|c| c.total), range.requested_len()) {
-        (Some(total), _) => offset + body_len >= total,
+        (Some(total), _) => offset.saturating_add(body_len) >= total,
         (None, Some(asked)) => body_len < asked,
         // open range without a total: everything up to the end was sent
         (None, None) => true,
@@ -699,9 +703,33 @@ impl FetchQueue {
     }
 }
 
+/// Sees the replies on the network's threads, before the frame does.
+pub trait Tap: Send + Sync {
+    /// A reply is whole, or failed. Gives it back when it does not take it.
+    fn take(&self, reply: FetchResult) -> Option<FetchResult>;
+
+    /// A part of a body has come, and more will. Returns how long it is to
+    /// be when it is shown again (`usize::MAX`: not before its end).
+    fn grows(&self, part: &Growing<'_>) -> usize;
+}
+
+/// The beginning of a body on its way.
+pub struct Growing<'a> {
+    pub key: u64,
+    pub status: u16,
+    /// Where the body starts in the asset.
+    pub offset: u64,
+    pub body: &'a [u8],
+    /// How long it will be, when the server says it.
+    pub length: Option<usize>,
+}
+
+type TapSlot = Arc<std::sync::OnceLock<Box<dyn Tap>>>;
+
 #[derive(Clone)]
 pub struct Fetcher {
     tx: mpsc::UnboundedSender<Msg>,
+    tap: TapSlot,
 }
 
 impl Fetcher {
@@ -753,8 +781,25 @@ impl Fetcher {
     ) -> (Fetcher, crossbeam_channel::Receiver<FetchResult>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (res_tx, res_rx) = crossbeam_channel::unbounded();
-        rt.spawn(dispatcher(rx, res_tx, clients, mode, stats, policy));
-        (Fetcher { tx }, res_rx)
+        let tap = TapSlot::default();
+        rt.spawn(dispatcher(
+            rx,
+            Replies {
+                tx: res_tx,
+                tap: tap.clone(),
+            },
+            clients,
+            mode,
+            stats,
+            policy,
+        ));
+        (Fetcher { tx, tap }, res_rx)
+    }
+
+    /// The replies go through `make()` from now on, unless something sees
+    /// them already.
+    pub fn tap(&self, make: impl FnOnce() -> Box<dyn Tap>) {
+        self.tap.get_or_init(make);
     }
 
     /// Queue a request, superseding any older request under the same key.
@@ -777,9 +822,27 @@ impl Fetcher {
     }
 }
 
+/// Where the replies go.
+struct Replies {
+    tx: crossbeam_channel::Sender<FetchResult>,
+    tap: TapSlot,
+}
+
+impl Replies {
+    fn send(&self, r: FetchResult) {
+        let r = match self.tap.get() {
+            Some(tap) => tap.take(r),
+            None => Some(r),
+        };
+        if let Some(r) = r {
+            let _ = self.tx.send(r);
+        }
+    }
+}
+
 async fn dispatcher(
     mut rx: mpsc::UnboundedReceiver<Msg>,
-    res_tx: crossbeam_channel::Sender<FetchResult>,
+    replies: Replies,
     clients: AssetClients,
     mut mode: AssetConnections,
     stats: Arc<NetStats>,
@@ -803,7 +866,7 @@ async fn dispatcher(
             match rx.try_recv() {
                 Ok(msg) => {
                     if let Some(r) = queue.apply(msg) {
-                        let _ = res_tx.send(r);
+                        replies.send(r);
                     }
                 }
                 Err(mpsc::error::TryRecvError::Disconnected) => return,
@@ -846,7 +909,7 @@ async fn dispatcher(
                 }
                 m=rx.recv()=>{
                     let Some(msg)=m else{return;};
-                    if let Some(r)=queue.apply(msg){let _=res_tx.send(r);}
+                    if let Some(r)=queue.apply(msg){replies.send(r);}
                 }
                 Some(done) = jobs.join_next_with_id(), if !jobs.is_empty() => {
                     let result = match done {
@@ -858,7 +921,7 @@ async fn dispatcher(
                         }
                     };
                     if let Some(result) = result {
-                        let _ = res_tx.send(result);
+                        replies.send(result);
                     }
                 }
                 _=async {if let Some(at)=wake{tokio::time::sleep_until(at).await;}},if wake.is_some()=>{}
@@ -892,11 +955,12 @@ async fn dispatcher(
         let (key, priority) = (req.key, req.priority);
         let stats = stats.clone();
         let paced = paced.clone();
+        let tap = replies.tap.clone();
         let worker = jobs.spawn(async move {
             let (_bake, _place) = (bake, place);
             let _active = InFlight::start(&stats);
             let timed = kind.and_then(probe::HttpRequest::start);
-            let result = match attempt(&http, &req, asset_kind, retry + 1, Some(&paced)).await {
+            let result = match attempt(&http, &req, asset_kind, retry + 1, Some(&paced), tap.get().map(|tap| &**tap)).await {
                 Attempt::Done(result) => result,
                 Attempt::Retry { retry_after, .. } if retry < policy.retries => {
                     return WorkerResult::Retry(req, Deadline::now() + policy.delay(retry, retry_after), retry + 1, kind);
@@ -929,6 +993,9 @@ async fn dispatcher(
                 Err(_) => {
                     stats.http_failed.fetch_add(1, Ordering::Relaxed);
                 }
+            }
+            if let Some(told) = ON_REPLY.get() {
+                told(result.key);
             }
             WorkerResult::Done(result)
         });
@@ -1007,7 +1074,14 @@ pub(crate) fn cut_when_stalled(builder: reqwest::ClientBuilder, stall: Duration)
     builder.read_timeout(stall)
 }
 
-async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, attempts: u32, paced: Option<&Paced>) -> Attempt {
+async fn attempt(
+    http: &reqwest::Client,
+    req: &FetchRequest,
+    kind: HttpKind,
+    attempts: u32,
+    paced: Option<&Paced>,
+    tap: Option<&dyn Tap>,
+) -> Attempt {
     // Like llcorehttp's GET: Accept from the caller, Range when asked, and
     // no Accept-Encoding (the client does not decode content). The URL gets
     // the scheme libcurl would guess when the grid omitted it.
@@ -1138,9 +1212,9 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
                 BodyError::Transport(_) => ("body read failed".to_owned(), true),
             })
     } else {
-        resp.bytes()
+        let (offset, _) = body_extent(status, req.range, content_range, 0);
+        read_body(resp, req.key, offset, tap)
             .await
-            .map(|body| body.to_vec())
             .map_err(|e| (describe_transport_error(&e), transport_retryable(&e)))
     };
     match body {
@@ -1171,6 +1245,34 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, kind: HttpKind, att
             }
         }
     }
+}
+
+/// What a body may be said to take before a byte of it came: a longer one
+/// takes its memory as it comes.
+const TRUSTED_LENGTH: usize = 16 * 1024 * 1024;
+
+/// The whole body of `resp`, shown to `tap` on its way.
+async fn read_body(mut resp: reqwest::Response, key: u64, offset: u64, tap: Option<&dyn Tap>) -> reqwest::Result<Vec<u8>> {
+    let status = resp.status().as_u16();
+    let length = resp.content_length().and_then(|length| usize::try_from(length).ok());
+    let mut body = Vec::with_capacity(length.unwrap_or(0).min(TRUSTED_LENGTH));
+    let mut due = 1;
+    while let Some(part) = resp.chunk().await? {
+        body.extend_from_slice(&part);
+        if let Some(tap) = tap
+            && body.len() >= due
+            && length.is_none_or(|length| body.len() < length)
+        {
+            due = tap.grows(&Growing {
+                key,
+                status,
+                offset,
+                body: &body,
+                length,
+            });
+        }
+    }
+    Ok(body)
 }
 
 // Dropping the dispatcher aborts its workers, including active requests.
@@ -1752,6 +1854,9 @@ mod tests {
         assert_eq!(body_extent(206, open, None, 10), (99, true));
         let cr = parse_content_range("bytes 99-199/500");
         assert_eq!(body_extent(206, open, cr, 101), (99, false));
+        // whatever the server says
+        let cr = parse_content_range("bytes 18446744073709551614-18446744073709551615/9000");
+        assert_eq!(body_extent(206, r, cr, 10), (u64::MAX - 1, true));
     }
 
     #[test]
@@ -1879,7 +1984,7 @@ mod tests {
                 MESH_WHOLE_XFER_TIMEOUT,
                 "{what}: a whole mesh, with the longest transfer timeout"
             );
-            let outcome = tokio::time::timeout(Duration::from_secs(5), attempt(&http, &req, kind, 1, None))
+            let outcome = tokio::time::timeout(Duration::from_secs(5), attempt(&http, &req, kind, 1, None, None))
                 .await
                 .unwrap_or_else(|_| panic!("{what}: the attempt still waits after 25 times the stall timeout"));
             match outcome {
@@ -1928,17 +2033,77 @@ mod tests {
         req.url = format!("{base}/cap/?texture_id=1");
         req.accept = "image/x-j2c";
         let kind = HttpKind::of_asset(&req.url, req.accept);
-        let Attempt::Done(r) = attempt(&http, &req, kind, 1, None).await else {
+        let Attempt::Done(r) = attempt(&http, &req, kind, 1, None, None).await else {
             panic!("the length alone should refuse this download");
         };
         assert!(r.data.unwrap_err().contains("too large"));
-        assert!(matches!(attempt(&http, &req, kind, 1, None).await, Attempt::Retry { .. }));
-        let Attempt::Done(r) = attempt(&http, &req, kind, 2, None).await else {
+        assert!(matches!(attempt(&http, &req, kind, 1, None, None).await, Attempt::Retry { .. }));
+        let Attempt::Done(r) = attempt(&http, &req, kind, 2, None, None).await else {
             panic!("a complete chunked body should succeed");
         };
         assert_eq!(r.data.unwrap(), b"abcd");
         assert!(r.complete && !r.cancelled);
         assert_eq!(server.await.unwrap().len(), 3);
+    }
+
+    /// A body that comes in parts is shown on its way, when it is as long as
+    /// was asked, and never once it is whole: that is the reply.
+    #[tokio::test]
+    async fn a_body_is_seen_on_its_way_then_whole() {
+        struct Seen {
+            /// Bytes to come back at, after each time it is shown.
+            due: usize,
+            parts: std::sync::Mutex<Vec<(u64, u64, Vec<u8>, Option<usize>)>>,
+        }
+        impl Tap for Arc<Seen> {
+            fn take(&self, reply: FetchResult) -> Option<FetchResult> {
+                Some(reply)
+            }
+
+            fn grows(&self, part: &Growing<'_>) -> usize {
+                let Growing {
+                    key, offset, body, length, ..
+                } = part;
+                self.parts.lock().unwrap().push((*key, *offset, body.to_vec(), *length));
+                body.len() + self.due
+            }
+        }
+        // the parts leave one by one, each once the one before was read
+        for (due, seen_at) in [(1, vec![3, 5, 8]), (4, vec![3, 8]), (usize::MAX / 2, vec![3])] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local server");
+            let url = format!("http://{}/cap/?texture_id=1", listener.local_addr().expect("local address"));
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.expect("client");
+                let mut request = [0; 1024];
+                let _ = socket.read(&mut request).await.expect("request");
+                socket
+                    .write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 10\r\nContent-Range: bytes 600-609/9000\r\n\r\n")
+                    .await
+                    .expect("head");
+                for part in [&b"abc"[..], b"de", b"fgh", b"ij"] {
+                    socket.write_all(part).await.expect("part");
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+            });
+            let (fetcher, rx) = Fetcher::with_policy(&tokio::runtime::Handle::current(), client(), Some(1), Arc::default(), FAST);
+            let seen = Arc::new(Seen {
+                due,
+                parts: Default::default(),
+            });
+            fetcher.tap(|| Box::new(seen.clone()));
+            let mut req = request(7, 1.0, Lane::Bulk);
+            req.url = url;
+            req.range = Some(ByteRange {
+                start: 600,
+                end: Some(609),
+            });
+            fetcher.request(req);
+            let reply = tokio::task::spawn_blocking(move || rx.recv().unwrap()).await.unwrap();
+            assert_eq!((reply.offset, reply.data.unwrap()), (600, b"abcdefghij".to_vec()));
+            let whole = b"abcdefghij";
+            let expected: Vec<_> = seen_at.iter().map(|&n| (7, 600, whole[..n].to_vec(), Some(10))).collect();
+            assert_eq!(*seen.parts.lock().unwrap(), expected, "back after {due} bytes");
+        }
     }
 
     #[tokio::test]

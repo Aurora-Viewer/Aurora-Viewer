@@ -41,6 +41,7 @@ mod blend_exact_tests;
 #[cfg(test)]
 mod blend_tests;
 mod bloom;
+mod chunk_pool;
 mod clouds;
 pub mod clouds_noise;
 mod compute_modules;
@@ -163,6 +164,8 @@ mod gpu_validation;
 mod gtao;
 mod helpers;
 mod histogram;
+mod host_memory;
+mod host_pool;
 pub mod hud;
 mod label_depth;
 #[cfg(test)]
@@ -203,6 +206,7 @@ pub mod projector_shadows;
 mod puddle_tests;
 mod readback;
 mod render_thread;
+pub use render_thread::{ON_HANDED, ON_PRESENTED};
 mod renderer;
 mod rlva;
 #[cfg(test)]
@@ -229,6 +233,8 @@ mod soft_shadows;
 #[cfg(test)]
 mod specular_aa;
 pub mod spirv_fix;
+#[cfg(test)]
+mod staging_bench;
 pub mod stars;
 pub mod start_progress;
 pub mod stereo_view;
@@ -238,6 +244,7 @@ mod terrain_tests;
 #[cfg(test)]
 mod test_gpu;
 pub mod tex_anim;
+pub mod texture_costs;
 pub mod textures;
 pub mod thread_cpu;
 pub mod thumbnail;

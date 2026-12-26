@@ -34,9 +34,10 @@ impl MissingTextureDemo {
         if !self.sent && frame >= ARRIVE_FRAME {
             self.sent = true;
             let tex = textures.cache_dir().join("tex");
-            for ext in ["j2c", "part", "bc7"] {
+            for ext in ["j2c", "part"] {
                 let _ = std::fs::remove_file(tex.join(format!("{MISSING_TEXTURE}.{ext}")));
             }
+            crate::cache::forget_texture(&MISSING_TEXTURE);
             let objects = [[1.0, 1.0, 1.0, 1.0], [0.24, 0.24, 0.24, 0.3]]
                 .into_iter()
                 .enumerate()

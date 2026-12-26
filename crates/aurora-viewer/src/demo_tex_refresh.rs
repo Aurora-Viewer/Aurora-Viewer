@@ -76,9 +76,8 @@ impl TexRefreshDemo {
         };
         let tex = cache_dir.join("tex");
         // (left by a previous run: the stale file must be the one read)
-        for ext in ["part", "bc7"] {
-            let _ = std::fs::remove_file(tex.join(format!("{TEXTURE}.{ext}")));
-        }
+        let _ = std::fs::remove_file(tex.join(format!("{TEXTURE}.part")));
+        crate::cache::forget_texture(&TEXTURE);
         if let Err(e) = std::fs::create_dir_all(&tex).and_then(|()| crate::cache::write_plain(tex.join(format!("{TEXTURE}.j2c")), &stale)) {
             log::warn!("demo texture refresh: stale file not written ({e})");
         }

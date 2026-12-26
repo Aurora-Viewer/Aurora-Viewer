@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llpreviewtexture.cpp, newview/llpreviewtexture.h,
-//   newview/lltexturectrl.cpp
+//   newview/lltexturectrl.cpp, newview/llviewertexture.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, uploader and
@@ -22,18 +22,38 @@ pub(crate) struct Metadata {
     pub uploader: Option<Uuid>,
     pub date: Option<String>,
 }
+impl Metadata {
+    /// As a record of the disk cache keeps it: a nil uploader, and digits
+    /// that are not a date, are those of a file that does not say.
+    pub fn of(uploader: Uuid, digits: &str) -> Self {
+        Self {
+            uploader: Some(uploader).filter(|id| !id.is_nil()),
+            date: dated(digits),
+        }
+    }
+}
+/// The date that `z=YYYYMMDDHHMMSS` gives.
+fn dated(digits: &str) -> Option<String> {
+    if digits.len() != 14 || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!(
+        "{}-{}-{} {}:{}:{} UTC",
+        &digits[..4],
+        &digits[4..6],
+        &digits[6..8],
+        &digits[8..10],
+        &digits[10..12],
+        &digits[12..]
+    ))
+}
 struct Decoded {
     image: Option<(egui::TextureHandle, Arc<aurora_render::preview::Image>, bool)>,
     metadata: Metadata,
 }
 
-fn decode_source(ctx: &egui::Context, asset: Uuid, mut source: crate::scene::textures::PreviewSource) -> Decoded {
-    if source.bytes.is_empty()
-        && let Ok(bytes) = std::fs::read(&source.jpeg)
-    {
-        source.bytes = Arc::new(bytes);
-    }
-    let metadata = metadata(&source.bytes);
+fn decode_source(ctx: &egui::Context, asset: Uuid, source: crate::scene::textures::PreviewSource) -> Decoded {
+    let metadata = source.uploaded(&asset);
     // Missing dimensions in a cache-only scene entry do not mean its pixels
     // are full resolution. Only procedural images can arrive without a level.
     let complete = source.decoded.is_none_or(|level| level == 0);
@@ -76,17 +96,7 @@ pub(crate) fn metadata(bytes: &[u8]) -> Metadata {
                 if let Some((key, value)) = field.split_once('=') {
                     match key {
                         "a" => result.uploader = Uuid::parse_str(value).ok().filter(|id| !id.is_nil()),
-                        "z" if value.len() == 14 && value.bytes().all(|c| c.is_ascii_digit()) => {
-                            result.date = Some(format!(
-                                "{}-{}-{} {}:{}:{} UTC",
-                                &value[..4],
-                                &value[4..6],
-                                &value[6..8],
-                                &value[8..10],
-                                &value[10..12],
-                                &value[12..]
-                            ));
-                        }
+                        "z" => result.date = dated(value).or(result.date.take()),
                         _ => {}
                     }
                 }
@@ -95,6 +105,16 @@ pub(crate) fn metadata(bytes: &[u8]) -> Metadata {
         pos += 2 + length;
     }
     result
+}
+
+/// `file` with this comment in its headers, as the grid writes who uploaded a
+/// texture and when.
+#[cfg(test)]
+pub(crate) fn marked(file: &[u8], mark: &str) -> Vec<u8> {
+    let first_tile = file.windows(2).position(|w| w == [0xff, 0x90]).expect("a tile");
+    let (headers, tiles) = file.split_at(first_tile);
+    let comment = [&[0xff, 0x64, 0, mark.len() as u8 + 4, 0, 1][..], mark.as_bytes()].concat();
+    [headers, &comment, tiles].concat()
 }
 
 #[derive(Default)]
@@ -608,17 +628,51 @@ mod tests {
             let source = crate::scene::textures::PreviewSource {
                 local: None,
                 bytes: bytes.clone(),
+                whole: true,
                 jpeg: Default::default(),
-                blocks: Default::default(),
+                pack: None,
                 decoded: Some(level),
                 size: None, // Cache-only entries can lack the original J2K dimensions.
                 cache_pending: false,
                 procedural: false,
+                missing: Default::default(),
             };
             let (_, image, complete) = decode_source(&ctx, Uuid::from_u128(799), source).image.expect("decoded pixels");
             assert_eq!(image.size, [1024 >> level, 512 >> level]);
             assert_eq!(complete, level == 0, "a coarse preview must not unlock PNG/TGA export");
         }
+    }
+    #[test]
+    fn a_texture_that_only_the_disk_cache_holds_is_shown_with_its_uploader() {
+        let pixels = aurora_assets::DecodedImage {
+            width: 64,
+            height: 32,
+            components: 3,
+            data: [48, 96, 144].repeat(64 * 32),
+            discard: 0,
+        };
+        let bare = aurora_assets::import_texture::encode(&pixels, Default::default()).expect("encode fixture");
+        let uploader = Uuid::from_u128(12);
+        let file = marked(&bare, &format!("a={uploader}&z=20260102030405"));
+        let path = std::env::temp_dir().join(format!("aurora-texture-view-{}.j2c", Uuid::new_v4()));
+        crate::cache::write(&path, &file).expect("a cache file");
+        let source = crate::scene::textures::PreviewSource {
+            local: None,
+            bytes: Default::default(),
+            whole: false,
+            jpeg: path.clone(),
+            pack: None,
+            decoded: Some(0),
+            size: None,
+            cache_pending: false,
+            procedural: false,
+            missing: Default::default(),
+        };
+        let Decoded { image, metadata } = decode_source(&egui::Context::default(), Uuid::from_u128(799), source);
+        std::fs::remove_file(path).expect("temporary cache file cleanup");
+        assert_eq!(image.expect("its pixels").1.size, [64, 32]);
+        assert_eq!(metadata.uploader, Some(uploader));
+        assert_eq!(metadata.date.as_deref(), Some("2026-01-02 03:04:05 UTC"));
     }
     #[test]
     fn image_fit_preserves_stretches_and_displays_native_pixels_at_any_dpi() {

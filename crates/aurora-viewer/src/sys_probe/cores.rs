@@ -10,9 +10,9 @@
 //! pools decoded, nothing of it off the processor: a decode on the other
 //! thread of its core, or on its core between two of its turns.
 //!
-//! So on a hybrid processor the background pools (`aurora-jobs` and pnj2k's
-//! shared pool, `aurora-j2k`) keep off the last two performance cores, both
-//! threads of each, and the main and the render thread are kept on them
+//! So on a hybrid processor the background pool (`aurora-jobs`) keeps off
+//! the last two performance cores, both threads of each, and the main and
+//! the render thread are kept on them
 //! (CPU sets: `SetThreadSelectedCpuSets`). Windows did not move the main
 //! thread there by itself: 4 to 10 % of its laps when only the pools were
 //! kept off. The pool workers that help the frame (frame_par.rs) still run
@@ -88,11 +88,24 @@ fn kept_now() -> bool {
     KEPT_NOW.load(Ordering::Relaxed) != 0
 }
 
-/// Start of a background pool's thread (`aurora-jobs`, `aurora-j2k`): kept
-/// off the frame's cores, when there are some.
+/// Start of a background pool's thread (`aurora-jobs`): kept off the
+/// frame's cores, when there are some.
 pub fn register_background_thread() {
     #[cfg(windows)]
     win::register();
+}
+
+/// The logical processors that the background pools run on; `None` when no
+/// core is kept off them.
+pub fn background_processors() -> Option<usize> {
+    #[cfg(windows)]
+    {
+        win::reserved().as_ref().map(|_| win::pool_ids().len())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 /// Keep the frame's cores, or give every thread back to the system's
@@ -261,7 +274,7 @@ mod win {
 
     pub fn register() {
         use windows_sys::Win32::System::Threading::{GetCurrentThreadId, OpenThread, THREAD_SET_LIMITED_INFORMATION};
-        // (once a thread: a jobs thread also joins pnj2k's pool)
+        // (once a thread)
         if reserved().is_none() || REGISTERED.with(|r| r.borrow().is_some()) {
             return;
         }
@@ -378,7 +391,7 @@ mod win {
 
     /// The CPU set ids the background pools run on: every one but the kept
     /// processors'.
-    fn pool_ids() -> &'static [u32] {
+    pub fn pool_ids() -> &'static [u32] {
         static IDS: OnceLock<Vec<u32>> = OnceLock::new();
         IDS.get_or_init(|| match reserved() {
             Some(r) => processors().iter().filter(|p| !r.contains(p)).map(|p| p.id).collect(),

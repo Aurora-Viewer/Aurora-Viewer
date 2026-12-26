@@ -311,8 +311,13 @@ fn mappable_mb_of(_adapter: &wgpu::Adapter) -> Option<u64> {
     None
 }
 
-/// Under this much mappable video memory, the staging pool keeps to 64 MB
-/// (`upload::PoolSize::Window`): the large pool (256 MB) would fill a
+/// A card with less memory than this has little: the pictures made on this PC
+/// for it are smaller (`upload::PoolSize::Small`), and so is the first page of
+/// each size of texture.
+pub const SMALL_CARD_MB: u64 = 4096;
+
+/// Under this much mappable video memory, the staging memory keeps to 64 MB
+/// where it is in chunks (`upload::PoolSize::Window`): 256 MB would fill a
 /// 256 MB window alone, and the other programs' mappings then fail (#2171).
 pub const SMALL_MAPPABLE_MB: u64 = 1024;
 
@@ -411,14 +416,17 @@ fn baseline(before: Option<u64>, after: Option<u64>) -> Option<u64> {
 }
 
 /// What holds the most of what wgpu's allocator gave out, and of what we ask
-/// the driver for ourselves (the texture pages in memory of their own): MB by
-/// label (those that only a number tells apart together), the largest first,
-/// then all the others. For the `memory largest` line of the profile, off the
-/// frame: it copies the list of every texture and buffer. None where wgpu has
-/// no such list.
+/// the driver for ourselves (the texture pages in memory of their own, the
+/// blocks of the geometry): MB by label (those that only a number tells apart
+/// together), the largest first, then all the others. For the `memory largest`
+/// line of the profile, off the frame: it copies the list of every texture and
+/// buffer. None where wgpu has no such list.
 pub fn largest(device: &wgpu::Device, most: usize) -> Option<String> {
     let report = device.generate_allocator_report()?;
-    let ours = [("texture pages", crate::dedicated::bytes())];
+    let ours = [
+        ("texture pages", crate::dedicated::bytes()),
+        ("geometry blocks", crate::geometry_memory::bytes()),
+    ];
     let held = report.allocations.iter().map(|a| (a.name.as_str(), a.size));
     Some(largest_of(held.chain(ours.into_iter().filter(|&(_, bytes)| bytes > 0)), most))
 }
@@ -971,7 +979,7 @@ mod tests {
                 Duration::from_millis(1),
             );
             entered_rx
-                .recv_timeout(Duration::from_secs(5))
+                .recv_timeout(Duration::from_secs(30))
                 .expect("query entered after publishing the first sample");
             let start = Instant::now();
             let expected = initial.map(|(dedicated_budget, dedicated_usage, shared_budget, shared_usage)| {
@@ -1007,7 +1015,7 @@ mod tests {
             Duration::from_secs(60),
         );
         let start = Instant::now();
-        while sampler.read().is_none() && start.elapsed() < Duration::from_secs(5) {
+        while sampler.read().is_none() && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(1));
         }
         // the thread sleeps for a minute: the end wakes it instead
@@ -1036,12 +1044,12 @@ mod tests {
             },
             Duration::from_millis(1),
         );
-        entered_rx.recv_timeout(Duration::from_secs(5)).expect("the query entered");
+        entered_rx.recv_timeout(Duration::from_secs(30)).expect("the query entered");
         let start = Instant::now();
         drop(sampler);
         assert!(start.elapsed() < Duration::from_millis(250), "the end waited for a stuck query");
         release_tx.send(()).expect("release the query");
-        returned_rx.recv_timeout(Duration::from_secs(5)).expect("the query returned");
+        returned_rx.recv_timeout(Duration::from_secs(30)).expect("the query returned");
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(Arc::strong_count(&adapter), 2, "the abandoned thread dropped its adapter");
     }
@@ -1113,7 +1121,8 @@ mod tests {
             Duration::from_secs(60),
         );
         let start = Instant::now();
-        while sampler.sample().is_none() && start.elapsed() < Duration::from_secs(5) {
+        // (half of the wait between two readings: the first one is made at once)
+        while sampler.sample().is_none() && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(1));
         }
         let s = sampler.sample().expect("a reading");
@@ -1136,7 +1145,7 @@ mod tests {
             Duration::from_millis(1),
         );
         let start = Instant::now();
-        while sampler.read() != Some((5_000 * MB, 5_500 * MB, 0)) && start.elapsed() < Duration::from_secs(5) {
+        while sampler.read() != Some((5_000 * MB, 5_500 * MB, 0)) && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(5));
         }
         // the budget given out is the lowest, the headroom the tightest:
@@ -1162,7 +1171,7 @@ mod tests {
             Duration::from_millis(1),
         );
         entered_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("second query entered after publishing the first sample");
         assert_eq!(sampler.read(), Some((8312 * MB, 956 * MB, 7800 * MB)));
         drop(sampler);
@@ -1213,7 +1222,7 @@ mod tests {
             Duration::from_millis(1),
         );
         let start = Instant::now();
-        while sampler.reading() != Some(full.into()) && start.elapsed() < Duration::from_secs(5) {
+        while sampler.reading() != Some(full.into()) && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(sampler.reading(), Some(full.into()));

@@ -106,12 +106,14 @@ mod tests {
         let source = || PreviewSource {
             local: None,
             bytes: Arc::new(bytes.clone()),
+            whole: true,
             jpeg: std::env::temp_dir().join("unused-hover-cache.j2c"),
-            blocks: std::env::temp_dir().join("unused-hover-cache.bc7"),
+            pack: None,
             decoded: Some(0),
             size: Some((64, 64)),
             cache_pending: false,
             procedural: false,
+            missing: Default::default(),
         };
         let mut images = Images::default();
         let mut ready = HashMap::new();
@@ -154,12 +156,14 @@ mod tests {
         let source = || PreviewSource {
             local: None,
             bytes: Arc::default(),
+            whole: false,
             jpeg: jpeg.clone(),
-            blocks: dir.join("portrait.bc7"),
+            pack: None,
             decoded: Some(0),
             size: Some((1024, 512)),
             cache_pending: false,
             procedural: false,
+            missing: Default::default(),
         };
         let wanted = HashSet::from([id]);
         let mut jobs_ui = Images::default();
@@ -190,12 +194,14 @@ mod tests {
             let source = PreviewSource {
                 local: None,
                 bytes: if resident { Arc::new(bytes.clone()) } else { Arc::default() },
+                whole: resident,
                 jpeg: jpeg.clone(),
-                blocks: cache.join("missing.bc7"),
+                pack: None,
                 decoded: resident.then_some(0),
                 size: resident.then_some((64, 64)),
                 cache_pending: false,
                 procedural: false,
+                missing: Default::default(),
             };
             let mut images = Images::default();
             let mut ready = HashMap::new();

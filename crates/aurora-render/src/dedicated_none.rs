@@ -8,7 +8,12 @@ pub fn bytes() -> u64 {
     0
 }
 
+/// What a texture takes beside its texels is not known here.
+pub fn costs(_: &wgpu::Device, _: wgpu::TextureUsages) -> Option<crate::texture_costs::TextureCosts> {
+    None
+}
+
 /// Never made here: the caller falls back to wgpu's allocator.
-pub fn texture(_: &wgpu::Device, _: &wgpu::TextureDescriptor, _: bool) -> Option<Result<wgpu::Texture, String>> {
+pub fn texture(_: &wgpu::Device, _: &wgpu::TextureDescriptor, _: bool) -> Option<Result<(wgpu::Texture, u64), String>> {
     None
 }

@@ -22,7 +22,7 @@ impl Scene {
     pub(super) fn begin_rest(&mut self, now: Instant) {
         // (under a pressure of the meshes too: the first frames of the next
         // login would let them go, `IdleGeometry::pop_due`)
-        let short = self.textures.short() || self.geometry_pressure > 0;
+        let short = self.textures.leave_share() || self.geometry_pressure > 0;
         let leave = if short { now } else { now + KEPT };
         if self.meshes_leave.is_some_and(|at| at <= leave) {
             return;
@@ -150,13 +150,13 @@ mod tests {
         let mut scene = left(10, 0, start);
         assert_eq!(scene.meshes_leave, Some(start + KEPT));
         // (logged out from behind, a card with room is not short)
-        scene.textures.set_short(false, true);
+        scene.textures.step_behind(start, false);
         scene.begin_rest(start);
         assert_eq!(scene.meshes_leave, Some(start + KEPT));
-        let shortages: [fn(&mut TextureStreamer); 3] = [|t| t.set_short(true, false), |t| t.set_short(true, true), |t| t.crowd_behind()];
+        let shortages: [fn(&mut TextureStreamer, Instant); 2] = [|t, now| t.crowd(now), |t, now| t.step_behind(now, true)];
         for shortage in shortages {
             scene.meshes_leave = None;
-            shortage(&mut scene.textures);
+            shortage(&mut scene.textures, start);
             scene.begin_rest(start);
             assert_eq!(scene.meshes_leave, Some(start));
         }
@@ -170,12 +170,11 @@ mod tests {
         let mut scene = left(10, 0, start);
         scene.begin_rest(start + FRAME);
         assert_eq!(scene.meshes_leave, Some(start + KEPT), "a card with room");
-        // the next place is short, and its textures are gone the second time
+        // the next place is short, and says so only once
         scene.world_frame();
         assert_eq!(scene.meshes_leave, None);
-        scene.textures.set_short(true, false);
+        scene.textures.crowd(start);
         scene.begin_rest(start);
-        scene.textures.set_short(false, false);
         scene.begin_rest(start + FRAME);
         assert_eq!(scene.meshes_leave, Some(start), "a card that was short");
         // and the one after it is not

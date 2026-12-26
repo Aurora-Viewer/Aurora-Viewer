@@ -27,7 +27,8 @@ roxmltree = "0.21.1"
 iana-time-zone = "0.1.65"
 chrono-tz = "0.10.4"
 aurora-assets = { version = "0.1.0", path = "../aurora-assets" }
-# The disk cache's records in a few large files (src/cache_pack.rs).
+# The texture codec (JPEG 2000): our own.
+aurora-j2k = { path = "../aurora-j2k" }
 aurora-texture-pack = { path = "../aurora-texture-pack" }
 aurora-audio = { version = "0.1.0", path = "../aurora-audio" }
 aurora-editor-sync = { version = "0.1.0", path = "../aurora-editor-sync" }

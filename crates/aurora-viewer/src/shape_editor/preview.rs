@@ -691,6 +691,7 @@ mod tests {
         let mut source = scene.textures.preview_source(&skin_id);
         source.bytes =
             Arc::new(aurora_assets::j2k::encode_texture_j2k(64, 64, 4, &[190, 120, 80, 255].repeat(64 * 64), true).expect("skin jpeg"));
+        source.whole = true;
         input.textures.insert(skin_id, source);
         let snapshot = input.prepare(None);
         let model = snapshot.model(&library, &[], &BTreeMap::new(), 1, 0.0);
@@ -730,48 +731,48 @@ mod tests {
         assert_eq!(blank.rgba.as_ref(), &[255; 4]);
         let id = Uuid::from_u128(142);
         let mut source = scene.textures.preview_source(&id);
-        source.bytes =
-            Arc::new(aurora_assets::j2k::encode_texture_j2k(64, 64, 4, &[200, 100, 50, 255].repeat(64 * 64), true).expect("jpeg"));
-        source.decoded = Some(3);
+        // (its first bytes, as many as the level shown takes)
+        let noise: Vec<u8> = (0..64 * 64 * 4u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        let mut jpeg = aurora_assets::j2k::encode_texture_j2k(64, 64, 4, &noise, true).expect("jpeg");
+        let info = aurora_assets::j2k_info(&jpeg).expect("its headers");
+        jpeg.truncate(aurora_assets::bytes_for_discard(&info, 3));
+        (source.bytes, source.decoded) = (Arc::new(jpeg), Some(3));
         let pixels = source.image(id).expect("same resolution as world");
         assert_eq!(pixels.size, [8, 8]);
     }
 
     #[test]
-    fn texture_hints_read_progressive_jpeg_and_cache_only_bc7_pixels() {
+    fn texture_hints_read_progressive_jpeg_and_cache_only_records() {
         let scene = scene(Arc::new(AvatarLibrary::load()));
         let id = Uuid::from_u128(111);
         let source = scene.textures.preview_source(&id);
+        // (flat above, noise below: a file too long for its first bytes to be
+        // all of it)
+        let noise = |i: u32| (i.wrapping_mul(2_654_435_761) >> 24) as u8;
+        let rgba: Vec<u8> = (0..256 * 256)
+            .flat_map(|i| {
+                if i < 256 * 128 {
+                    [210, 120, 60, 255]
+                } else {
+                    [noise(i), 120, noise(i + 7), 255]
+                }
+            })
+            .collect();
+        let jpeg = aurora_assets::j2k::encode_texture_j2k(256, 256, 4, &rgba, true).expect("texture");
+        std::fs::write(source.jpeg.with_extension("part"), &jpeg[..jpeg.len() - 1]).expect("progressive cache");
+        let image = source.image(id).expect("progressive pixels");
+        assert_eq!(image.size, [128, 128], "the finest size that these bytes finish");
+        assert_eq!(&image.rgba[..4], &[210, 120, 60, 255]);
         let rgba = [210u8, 120, 60, 255].repeat(64 * 64);
         let jpeg = aurora_assets::j2k::encode_texture_j2k(64, 64, 4, &rgba, true).expect("texture");
-        std::fs::write(source.jpeg.with_extension("part"), jpeg).expect("progressive cache");
-        let image = source.image(id).expect("progressive pixels");
-        assert_eq!(&image.rgba[..4], &[210, 120, 60, 255]);
-        let mips = aurora_render::build_mips(64, 64, rgba, 16);
-        let chain = aurora_render::bc7::encode_chain(&mips, false).expect("blocks");
-        let meta = crate::scene::texture_cache::Meta {
-            info: aurora_assets::J2kInfo {
-                width: 64,
-                height: 64,
-                components: 4,
-                levels: 6,
-            },
-            discard: 0,
-            alpha: crate::scene::jobs::AlphaKind::Opaque,
-            alpha_channel: false,
-        };
-        let source = scene.textures.preview_source(&id);
-        std::fs::remove_file(source.jpeg.with_extension("part")).expect("only BC7 remains");
-        std::fs::write(
-            &source.blocks,
-            crate::scene::texture_cache::encode(&meta, None, &chain).expect("cache"),
-        )
-        .expect("write");
+        let cache = crate::scene::texture_pack::Bench::new();
+        cache.keep(id, &jpeg, 0, false);
+        let mut source = scene.textures.preview_source(&id);
+        source.pack = Some(cache.pack());
+        std::fs::remove_file(source.jpeg.with_extension("part")).expect("only its record remains");
         let image = source.image(id).expect("cache-only pixels");
         assert_eq!(image.size, [64, 64]);
-        for (actual, expected) in image.rgba[..4].iter().zip([210u8, 120, 60, 255]) {
-            assert!(actual.abs_diff(expected) < 5);
-        }
+        assert_eq!(&image.rgba[..4], &[210, 120, 60, 255]);
     }
 
     #[test]
@@ -992,12 +993,14 @@ mod tests {
                 crate::scene::textures::PreviewSource {
                     local: None,
                     bytes: Arc::new(vec![0]),
+                    whole: false,
                     jpeg: Default::default(),
-                    blocks: Default::default(),
+                    pack: None,
                     decoded: None,
                     size: None,
                     cache_pending: false,
                     procedural: false,
+                    missing: Default::default(),
                 },
             )]),
             body: HashMap::new(),

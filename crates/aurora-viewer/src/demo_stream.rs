@@ -20,14 +20,15 @@
 //! eviction (`demo stream: textures evicted`).
 //!
 //! With `,j2k=<folder>` after the counts, the textures are the `.j2c` files
-//! of that folder (a viewer's `cache/tex`, cycled if there are fewer than
-//! objects) instead of drawn checkers: each file is handed to the streamer
+//! of that folder (cycled if there are fewer than objects; plain files, or in
+//! a development build also a store's `tex`, as for `AURORA_DEMO_ARRIVAL`)
+//! instead of drawn checkers: each file is handed to the streamer
 //! as a disk cache hit, when it looks for the JPEG 2000 data and has
 //! none, and goes through the real path from the JPEG 2000 decode on, at
 //! the level its size on screen asks for. This is the return to a region
 //! already in the cache; the streamer's `texture load:` line gives what it
-//! cost. Run twice, the second run finds the transcoded chains the first
-//! one left in the demo's cache folder and asks for almost no file.
+//! cost. Run twice, the second run makes the textures from the records that
+//! the first one left in the demo's store and asks for almost no file.
 //!
 //! With `,net=<ms>` after `j2k=`, the files are downloaded instead: a local
 //! asset server (demo_asset_server.rs) answers each request after `ms`
@@ -270,18 +271,17 @@ fn spawn_decodes(jobs: &Jobs, pool: Option<Arc<StagingPool>>, textures: Vec<u32>
     });
 }
 
-/// `j2k=<folder>`: the J2C file of each texture, read on the background
-/// pool and handed over as a disk cache hit. The streamer decodes it at the
-/// level its size on screen asks for, as a texture of the grid.
 /// Asked again after this long if the data still has not come.
 const FEED_AGAIN: Duration = Duration::from_secs(2);
 
+/// `j2k=<folder>`: the J2C file of each texture, read on the background
+/// pool and handed over as a disk cache hit. The streamer decodes it at the
+/// level its size on screen asks for, as a texture of the grid.
 fn spawn_cache_hits(jobs: &Jobs, files: Arc<Vec<PathBuf>>, textures: Vec<u32>) {
     jobs.spawn_many(textures, move |i| JobResult::TextureCache {
         id: texture(i),
         data: super::source::read(&files[i as usize % files.len()]).ok(),
         complete: true,
-        keep_rgba: false,
     });
 }
 
@@ -572,7 +572,7 @@ impl StreamDemo {
         }
         // `j2k=`: the file of each texture whose disk cache lookup found no
         // JPEG 2000 data, where the grid would start a download (not the
-        // textures shown from their transcoded chain)
+        // textures shown from the texture pack)
         if let Some(files) = &self.j2k
             && self.net.is_none()
             && frame.is_multiple_of(4)
