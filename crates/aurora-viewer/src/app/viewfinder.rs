@@ -708,6 +708,11 @@ impl App {
         if !self.viewfinder_on() || self.camera.mouselook() || self.alt || self.object_view {
             return false;
         }
+        // an eyedropper (a studio light's texture or colour) samples what is
+        // clicked: the focus stays where it is
+        if self.texture_pipette() || self.color_pipette() {
+            return false;
+        }
         let poser_owns = self.ik_editor.open && self.ik_editor.poser_owns_pointer();
         // not over the part a poser's Ctrl + click opens (nor a handle):
         // passed to the world as a plain click, the press would act on the
@@ -1229,6 +1234,8 @@ impl App {
             posing: self.ik_editor.open && self.ik_editor.posing(),
             reel: &reel,
             placed: self.placed_view(),
+            placed_texture: self.placed_texture_shown(),
+            images: &self.ui_images,
         };
         // the demo aims at the own avatar's face, then shoots
         let (aim, shoot) = self.photo_demo_viewfinder();
@@ -1297,6 +1304,7 @@ impl App {
             }
         }
         self.placed_handles(ctx, p, projector);
+        self.placed_texture_window(ctx, p);
     }
 }
 

@@ -640,8 +640,9 @@ enum Blur {
 /// The screen-space indirect light's targets and bind groups.
 pub(crate) struct IndirectTargets {
     main: wgpu::BindGroup,
-    /// `main` reading the kept screen, for the targets' first frame.
-    main_kept: Option<wgpu::BindGroup>,
+    /// `main` reading the kept screen, for the targets' first frame, and
+    /// that screen.
+    main_kept: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     /// In order; the last one writes `result` (at half resolution the
     /// half-resolution light, which `upsample` takes to `result`).
     denoise: Vec<(wgpu::BindGroup, bool)>,
@@ -687,6 +688,16 @@ pub(crate) struct Targets {
     pub normals: wgpu::TextureView,
     /// With the screen-space indirect light.
     pub indirect: Option<IndirectTargets>,
+}
+
+impl Targets {
+    /// The next frame drawn into them has none before it, as in new targets:
+    /// its accumulation starts again, and its indirect light reads the kept
+    /// screen rather than their own scene copy.
+    pub(crate) fn start_afresh(&mut self) {
+        self.history = History::default();
+        self.drawn = false;
+    }
 }
 
 fn uniform_entry() -> wgpu::BindGroupLayoutEntry {
@@ -1133,7 +1144,7 @@ impl Gtao {
                 )
             };
             let main = main_reading(scene);
-            let main_kept = self.kept.as_ref().map(|k| main_reading(&k.view));
+            let main_kept = self.kept.as_ref().map(|k| (k.view.clone(), main_reading(&k.view)));
             // four turns more than the occlusion's blur: one bounce from a few
             // samples is grainy, and the light has no sharp detail to keep
             let il_passes = passes + INDIRECT_EXTRA_BLUR;
@@ -1198,6 +1209,16 @@ impl Gtao {
                 clip_from_world,
             });
         }
+    }
+
+    /// `t` was made before the view had a frame to keep, or with the frame
+    /// of targets the view no longer has: a film frame drawn into it again
+    /// would miss the light that new targets read from the kept one.
+    pub(crate) fn screen_changed(&self, t: &Targets) -> bool {
+        self.kept
+            .as_ref()
+            .zip(t.indirect.as_ref())
+            .is_some_and(|(kept, il)| il.main_kept.as_ref().is_none_or(|(view, _)| *view != kept.view))
     }
 
     /// After a frame of the view: the screen kept for a photo is let go.
@@ -1277,7 +1298,7 @@ impl Gtao {
         let il = t.indirect.as_ref().filter(|_| indirect);
         if let Some(il) = il {
             pass.set_pipeline(&self.main_bitmask.0);
-            pass.set_bind_group(0, il.main_kept.as_ref().unwrap_or(&il.main), &[]);
+            pass.set_bind_group(0, il.main_kept.as_ref().map_or(&il.main, |(_, group)| group), &[]);
             dispatch(&mut pass, groups(t.size));
         }
         let denoise = match t.accumulate {
