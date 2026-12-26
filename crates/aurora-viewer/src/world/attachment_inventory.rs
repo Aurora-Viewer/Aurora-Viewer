@@ -1365,12 +1365,21 @@ mod tests {
     }
 
     /// All the copies of an item come off together, so a lock on the point of
-    /// any of them holds the item.
+    /// any of them holds the item, its inventory record known or not.
     #[test]
     fn a_second_copy_on_a_locked_point_keeps_the_item_on() {
-        for locked in ["left hand", "right hand"] {
+        for (locked, known) in [
+            ("left hand", true),
+            ("right hand", true),
+            ("left hand", false),
+            ("right hand", false),
+        ] {
             let (mut world, object, item) = fixture();
-            world.inventory.add_items(vec![item.clone()]);
+            if known {
+                world.inventory.add_items(vec![item.clone()]);
+            } else {
+                world.inventory.items.remove(&item.id);
+            }
             let mut first = object.clone();
             first.state = 5u8.rotate_left(4);
             world.apply(NetEvent::ObjectUpdates {
@@ -1384,7 +1393,7 @@ mod tests {
             world.rlva_configure(true);
             assert!(world.rlva_can_remove(item.id, Uuid::nil()));
             restriction(&mut world, Uuid::from_u128(90_300), &format!("@remattach:{locked}=n"));
-            assert!(!world.rlva_can_remove(item.id, Uuid::nil()), "{locked}");
+            assert!(!world.rlva_can_remove(item.id, Uuid::nil()), "{locked}, record known: {known}");
         }
     }
 
