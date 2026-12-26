@@ -1073,6 +1073,14 @@ login-accounts-remove = Retirer le compte
 login-accounts-confirm = Cette action concerne uniquement { $name }. Confirmer ?
 
 import-title = Importer des assets
+import-drop-title = { $count ->
+    [one] Déposez le fichier pour l’importer
+   *[other] Déposez les { $count } fichiers pour les importer
+}
+import-drop-detail = { $count ->
+    [one] Il s’ouvre dans la fenêtre d’import : rien n’est importé avant votre confirmation.
+   *[other] Ils s’ouvrent dans la fenêtre d’import : rien n’est importé avant votre confirmation.
+}
 import-open-inventory = Voir dans l’inventaire
 import-lod-high = Haut
 import-lod-medium = Moyen

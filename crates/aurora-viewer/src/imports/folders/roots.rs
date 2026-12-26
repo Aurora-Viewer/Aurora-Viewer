@@ -27,6 +27,18 @@ impl SourceRoots {
         }
     }
 
+    /// Forget the renames of roots no row has any more, so a new folder that
+    /// gets the same root name does not take an old rename over.
+    pub(in crate::imports) fn keep_sources(&mut self, sources: &BTreeSet<String>) {
+        self.names.retain(|source, _| sources.contains(source));
+    }
+
+    /// Inventory folder names the roots already use besides their own: the
+    /// user's renames and the loose files' folder.
+    pub(in crate::imports) fn names_in_use(&self) -> Vec<String> {
+        self.names.values().chain(&self.loose).cloned().collect()
+    }
+
     pub fn name(&self, source: &str) -> String {
         self.names.get(source).cloned().unwrap_or_else(|| folder_name(source))
     }

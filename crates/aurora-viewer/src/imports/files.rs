@@ -26,10 +26,12 @@ use aurora_assets::{
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, path::Path};
 
+mod dropped;
 mod folder;
 pub(crate) mod lods;
 mod loose_material;
 pub(super) mod texture_names;
+pub use dropped::Dropped;
 pub(super) use folder::load as load_folder;
 pub(super) use folder::load_within as load_folder_within;
 
@@ -1278,7 +1280,7 @@ impl Imports {
             if paths.len() == 1 && paths[0].is_dir() {
                 return load_folder_within(&paths[0], &prefs, options, sound_limit, budget);
             }
-            load_paths_within(paths, choice, options, sound_limit, &prefs, local, filters, budget)
+            load_mixed(paths, choice, options, sound_limit, &prefs, local, filters, budget)
         };
         if native {
             file_picker::spawn(request, tx, wake, work);
@@ -1286,6 +1288,110 @@ impl Imports {
             jobs.execute(move || file_picker::complete(request, tx, wake, work));
         }
     }
+}
+
+/// Files and folders dragged from the system together: the files load as
+/// the picker's would, each folder as a folder import under its own name.
+fn load_mixed(
+    paths: Vec<PathBuf>,
+    choice: Choice,
+    options: import_texture::Options,
+    sound_limit: u32,
+    prefs: &Preferences,
+    local: bool,
+    filters: [bool; 5],
+    budget: Budget,
+) -> Vec<Entry> {
+    let (folders, paths): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.is_dir());
+    // one budget for the whole drop: each folder gets what the rows loaded
+    // before it leave
+    let base = budget.after_rows(&[]);
+    let mut entries = load_paths_within(paths, choice, options, sound_limit, prefs, local, filters, budget);
+    for folder in &folders {
+        let more = load_folder_within(folder, prefs, options, sound_limit, base.after_rows(&entries));
+        entries.extend(more);
+    }
+    entries
+}
+
+/// Two folders of the same name (`a/Textures`, `b/Textures`), dropped or
+/// picked together or one after the other, are two roots: the later one is
+/// renamed `Textures (2)`, so each keeps its own inventory folder and rename
+/// control instead of sharing one. Names compare as the inventory writes
+/// them (`folder_name`: ASCII, 63 bytes), so two long or accented names that
+/// end the same there are told apart too; the same folder loaded again
+/// keeps its root. `also` are inventory folder names already in use by no
+/// folder of the load (a root the user renamed, the loose files' folder).
+/// The `(n)` name keeps the folder's own text, cut so the number survives
+/// the inventory's 63 bytes.
+pub(super) fn unique_roots(existing: &[Entry], also: &[String], loaded: &mut [Entry]) {
+    use aurora_net::inventory::operations::folder_name;
+    use std::collections::HashMap;
+    // inventory name -> folder it came from, and folder -> its root
+    let mut taken: HashMap<String, Option<PathBuf>> = HashMap::new();
+    let mut kept: HashMap<PathBuf, String> = HashMap::new();
+    for entry in existing {
+        if let Some(root) = entry.source_folders.first() {
+            taken.entry(folder_name(root)).or_insert_with(|| root_dir(entry));
+            if let Some(dir) = root_dir(entry) {
+                kept.entry(dir).or_insert_with(|| root.clone());
+            }
+        }
+    }
+    for name in also {
+        taken.entry(folder_name(name)).or_insert(None);
+    }
+    let mut renamed: HashMap<(String, Option<PathBuf>), String> = HashMap::new();
+    for entry in loaded.iter_mut() {
+        let Some(root) = entry.source_folders.first().cloned() else {
+            continue;
+        };
+        let dir = root_dir(entry);
+        let key = (root.clone(), dir.clone());
+        if let Some(name) = renamed.get(&key) {
+            entry.source_folders[0].clone_from(name);
+            continue;
+        }
+        let name = match dir.as_ref().and_then(|dir| kept.get(dir)) {
+            Some(name) => name.clone(),
+            None => {
+                let free = |candidate: &str| taken.get(&folder_name(candidate)).is_none_or(|from| *from == dir);
+                let name = if free(&root) {
+                    root.clone()
+                } else {
+                    (2..)
+                        .map(|n| {
+                            // the inventory writes one character per byte
+                            let suffix = format!(" ({n})");
+                            let room = 63usize.saturating_sub(suffix.len());
+                            let mut cut = String::new();
+                            for c in root.trim().chars() {
+                                if cut.len() + c.len_utf8() > room {
+                                    break;
+                                }
+                                cut.push(c);
+                            }
+                            format!("{}{suffix}", cut.trim_end())
+                        })
+                        .find(|candidate| free(candidate))
+                        .unwrap_or_else(|| root.clone())
+                };
+                taken.insert(folder_name(&name), dir.clone());
+                if let Some(dir) = &dir {
+                    kept.insert(dir.clone(), name.clone());
+                }
+                name
+            }
+        };
+        entry.source_folders[0].clone_from(&name);
+        renamed.insert(key, name);
+    }
+}
+
+/// The folder on disk a row's root stands for: `source_folders` are the
+/// folders between it and the row's file (`folder::load_within`).
+fn root_dir(entry: &Entry) -> Option<PathBuf> {
+    entry.path.ancestors().nth(entry.source_folders.len()).map(Path::to_path_buf)
 }
 
 /// do_bulk_upload / LLMaterialEditor::loadMaterial: accept all materials in
@@ -1667,6 +1773,140 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+    #[test]
+    fn files_and_folders_dropped_together_share_one_budget() {
+        let files = Files::new();
+        let prefs = Preferences::default();
+        let mut paths = vec![files.0.join("texture-demo.png")];
+        for name in ["first", "second"] {
+            let folder = files.0.join(name);
+            std::fs::create_dir(&folder).expect("folder");
+            std::fs::copy(files.0.join("texture-demo.png"), folder.join("inner.png")).expect("copy");
+            paths.push(folder);
+        }
+        // room for the first image alone: the folders' images count it
+        let entries = load_mixed(paths, Choice::Bulk, Default::default(), 30, &prefs, false, [true; 5], Budget::of(1));
+        assert_eq!(entries.len(), 3);
+        assert!(matches!(entries[0].source, Some(Source::Texture(_))));
+        for entry in &entries[1..] {
+            assert!(matches!(entry.source, Some(Source::Stored(..))), "{}", entry.name);
+        }
+    }
+
+    #[test]
+    fn files_and_folders_dropped_together_each_load() {
+        let files = Files::new();
+        let folder = files.0.join("dropped-folder");
+        std::fs::create_dir(&folder).expect("folder");
+        std::fs::copy(files.0.join("sound-demo.wav"), folder.join("inner.wav")).expect("copy");
+        let prefs = Preferences::default();
+        let paths = vec![files.0.join("texture-demo.png"), folder.clone(), files.0.join("notes.txt")];
+        let entries = load_mixed(
+            paths,
+            Choice::Bulk,
+            Default::default(),
+            30,
+            &prefs,
+            false,
+            [true; 5],
+            Budget::default(),
+        );
+        assert!(matches!(entries[0].source, Some(Source::Texture(_))));
+        // a file the importer cannot read shows its error in the queue
+        assert!(entries[1].source.is_none());
+        let inner = entries.iter().find(|e| e.path == folder.join("inner.wav")).expect("folder file");
+        assert!(matches!(inner.source, Some(Source::Sound(_))));
+        assert_eq!(inner.source_folders, ["dropped-folder"]);
+    }
+
+    #[test]
+    fn dropped_folders_of_the_same_name_keep_their_own_roots() {
+        let files = Files::new();
+        let mut paths = Vec::new();
+        for parent in ["a", "b"] {
+            let folder = files.0.join(parent).join("Textures");
+            std::fs::create_dir_all(&folder).expect("folder");
+            std::fs::copy(files.0.join("texture-demo.png"), folder.join("inner.png")).expect("copy");
+            paths.push(folder);
+        }
+        let prefs = Preferences::default();
+        let mut entries = load_mixed(
+            paths,
+            Choice::Bulk,
+            Default::default(),
+            30,
+            &prefs,
+            false,
+            [true; 5],
+            Budget::default(),
+        );
+        unique_roots(&[], &[], &mut entries);
+        let roots: Vec<_> = entries.iter().map(|entry| entry.source_folders[0].as_str()).collect();
+        assert_eq!(roots, ["Textures", "Textures (2)"]);
+    }
+
+    fn root(path: &str, root: &str) -> Entry {
+        let mut entry = Entry::new(PathBuf::from(path).join("inner.png"), Err("test".into()), Default::default());
+        entry.source_folders = vec![root.into()];
+        entry
+    }
+
+    #[test]
+    fn a_folder_loaded_after_another_of_the_same_name_keeps_its_own_root() {
+        let existing = [root("a/Textures", "Textures")];
+        let mut loaded = [root("b/Textures", "Textures"), root("b/Textures", "Textures")];
+        unique_roots(&existing, &[], &mut loaded);
+        assert!(loaded.iter().all(|entry| entry.source_folders[0] == "Textures (2)"));
+        // the same folder again keeps its root
+        let mut again = [root("a/Textures", "Textures")];
+        unique_roots(&existing, &[], &mut again);
+        assert_eq!(again[0].source_folders[0], "Textures");
+        // one already called so moves on
+        let mut more = [root("c/Textures (2)", "Textures (2)"), root("d/Textures", "Textures")];
+        unique_roots(
+            &[root("a/Textures", "Textures"), root("b/Textures", "Textures (2)")],
+            &[],
+            &mut more,
+        );
+        assert_eq!(more[0].source_folders[0], "Textures (2) (2)");
+        assert_eq!(more[1].source_folders[0], "Textures (3)");
+    }
+
+    #[test]
+    fn long_or_accented_folder_names_stay_apart_in_the_inventory() {
+        use aurora_net::inventory::operations::folder_name;
+        let long = "x".repeat(70);
+        let existing = [root("a/long", &long), root("a/accent", "Texturé")];
+        let mut loaded = [root("b/long", &long), root("b/accent", "Texturè")];
+        unique_roots(&existing, &[], &mut loaded);
+        let names: Vec<_> = existing
+            .iter()
+            .chain(&loaded)
+            .map(|entry| folder_name(&entry.source_folders[0]))
+            .collect();
+        assert_eq!(names[0].len(), 63);
+        assert_ne!(names[0], names[2]);
+        assert_ne!(names[1], names[3]);
+        assert!(names[2].len() <= 63 && names[2].ends_with(" (2)"));
+    }
+
+    #[test]
+    fn folders_named_in_other_scripts_keep_their_text() {
+        // the inventory writes both as blanks, so they compare as one name
+        let existing = [root("a/textures", "纹理")];
+        let mut loaded = [root("b/models", "模型")];
+        unique_roots(&existing, &[], &mut loaded);
+        assert_eq!(loaded[0].source_folders[0], "模型 (2)");
+    }
+
+    #[test]
+    fn a_folder_named_like_a_renamed_root_keeps_its_own() {
+        let existing = [root("a/Textures", "Textures")];
+        let mut loaded = [root("b/Sounds", "Sounds")];
+        unique_roots(&existing, &["Sounds".into()], &mut loaded);
+        assert_eq!(loaded[0].source_folders[0], "Sounds (2)");
+    }
+
     #[test]
     fn local_picker_detects_textures_materials_collada_and_gltf_meshes_together() {
         let files = Files::new();

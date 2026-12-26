@@ -196,3 +196,25 @@ fn admitting_a_source_folder_preserves_the_current_tab_and_selects_the_first_fil
         assert_eq!(imports.active, Some(id));
     }
 }
+
+#[test]
+fn a_second_drop_of_a_folder_with_the_same_name_gets_its_own_root() {
+    let (_, world, inventory) = fixture();
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut imports = Imports::default();
+    for dir in ["a", "b"] {
+        let request = Uuid::new_v4();
+        imports.pending_files = Some(request);
+        let mut entry = Entry::new(
+            std::path::PathBuf::from(dir).join("Textures").join("new.png"),
+            Ok(Source::Texture(crate::imports::tests::image(16, 16))),
+            Default::default(),
+        );
+        entry.source_folders = vec!["Textures".into()];
+        imports.tx.send(Worker::Loaded(request, vec![entry])).unwrap();
+        imports.poll(&ctx, &jobs, &world, &inventory);
+    }
+    let roots: Vec<_> = imports.source_roots().into_iter().collect();
+    assert_eq!(roots, ["Textures", "Textures (2)"]);
+}

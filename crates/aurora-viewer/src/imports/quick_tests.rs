@@ -707,3 +707,228 @@ fn an_upload_stopped_by_a_file_before_it_is_paid_for_opens_the_window() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn an_unreadable_file_leaves_the_queue_with_the_batch_it_came_in() {
+    let mut f = fixture(0);
+    let uploaded = Entry::new("a.png".into(), Ok(Source::Texture(image(16, 16))), Default::default());
+    let mut kept = Entry::new("b.png".into(), Ok(Source::Texture(image(16, 16))), Default::default());
+    kept.selected = false;
+    let unreadable = Entry::new("notes.txt".into(), Err("unsupported".into()), Default::default());
+    let (kept_id, unreadable_id) = (kept.id, unreadable.id);
+    f.imports.choice = Choice::Bulk;
+    f.imports.entries = vec![uploaded, kept, unreadable];
+    // nothing uploaded yet: the unreadable file stays to say why
+    f.frame();
+    assert_eq!(f.imports.entries.len(), 3);
+    // the window's Upload all leaves it out (`start`)
+    f.imports.left_out = f.imports.unreadable_rows();
+    assert_eq!(f.imports.left_out, [unreadable_id]);
+    f.imports.entries[0].status = Status::Done(Uuid::new_v4());
+    f.frame();
+    // the unchecked draft stays for a later upload; the unreadable file can never upload
+    assert_eq!(f.imports.entries.iter().map(|entry| entry.id).collect::<Vec<_>>(), [kept_id]);
+}
+
+#[test]
+fn an_unreadable_file_being_reloaded_stays_when_a_batch_is_retired() {
+    let mut f = fixture(0);
+    let uploaded = Entry::new("a.png".into(), Ok(Source::Texture(image(16, 16))), Default::default());
+    let mut reloading = Entry::new("fixed.png".into(), Err("unreadable".into()), Default::default());
+    // fixed on disk and reloaded: its result needs the entry
+    reloading.reloading = true;
+    let reloading_id = reloading.id;
+    f.imports.entries = vec![uploaded, reloading];
+    f.imports.left_out = vec![reloading_id];
+    f.imports.entries[0].status = Status::Done(Uuid::new_v4());
+    f.frame();
+    assert_eq!(f.imports.entries.iter().map(|entry| entry.id).collect::<Vec<_>>(), [reloading_id]);
+    // the reload fails: its new error stays to be read
+    f.imports.entries[0].reloading = false;
+    f.frame();
+    assert_eq!(f.imports.entries.iter().map(|entry| entry.id).collect::<Vec<_>>(), [reloading_id]);
+}
+
+#[test]
+fn the_window_upload_takes_its_unreadable_rows_a_quick_import_none() {
+    let mut f = fixture(10);
+    f.imports.choice = Choice::Bulk;
+    let broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    let broken_id = broken.id;
+    f.imports.entries = vec![texture("a.png", 16), broken];
+    // rows land in the inventory's root, as a load puts them (`Worker::Loaded`)
+    f.imports.entries.iter_mut().for_each(|entry| entry.folder = f.world.inventory.root);
+    f.frame();
+    f.imports.start_confirmed(&f.world, &f.inventory, &f.prefs, &f.prices);
+    assert!(f.imports.busy(), "the window's upload starts: {}", f.imports.message);
+    assert_eq!(f.imports.left_out, [broken_id]);
+    // a quick import's upload records none, even a row the window's kind accepts
+    let mut f = fixture(10);
+    f.imports.choice = Choice::Texture;
+    let mut broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    broken.load_choice = Some(Choice::Texture);
+    f.imports.entries.push(broken);
+    f.pick(Choice::Texture, vec![texture("b.png", 16)]);
+    f.answer(Answer::Upload(None));
+    assert!(f.imports.busy());
+    assert!(f.imports.left_out.is_empty());
+}
+
+#[test]
+fn a_reload_that_fails_after_the_upload_keeps_its_row() {
+    let mut f = fixture(10);
+    f.imports.choice = Choice::Bulk;
+    let mut broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    // Reload pressed before Upload all: the state `load_again` makes
+    broken.reloading = true;
+    broken.status = Status::Preparing;
+    let broken_id = broken.id;
+    let uploaded = texture("a.png", 16);
+    let uploaded_id = uploaded.id;
+    f.imports.entries = vec![uploaded, broken];
+    f.imports.entries.iter_mut().for_each(|entry| entry.folder = f.world.inventory.root);
+    f.imports.start_confirmed(&f.world, &f.inventory, &f.prefs, &f.prices);
+    assert!(f.imports.busy(), "the window's upload starts: {}", f.imports.message);
+    assert!(f.imports.left_out.is_empty(), "a row reloading is not left out");
+    // a.png goes up while the reload still reads
+    f.imports.current = None;
+    f.imports.queue.clear();
+    for entry in f.imports.entries.iter_mut().filter(|entry| entry.id == uploaded_id) {
+        entry.status = Status::Done(Uuid::new_v4());
+    }
+    f.frame();
+    // then the reload fails: its row and its new error stay
+    f.imports
+        .tx
+        .send(Worker::Reloaded(broken_id, Err("still unreadable".into())))
+        .expect("reloaded");
+    f.frame();
+    f.frame();
+    let row = f.imports.entries.iter().find(|entry| entry.id == broken_id).expect("kept");
+    assert!(matches!(row.status, Status::Error(_)));
+}
+
+#[test]
+fn a_row_being_reloaded_does_not_hold_back_the_retirement() {
+    let mut f = fixture(10);
+    f.imports.choice = Choice::Bulk;
+    let broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    let broken_id = broken.id;
+    let mut reloading = Entry::new("again.png".into(), Err("unreadable".into()), Default::default());
+    // Reload pressed: `load_again` marks the row Preparing while it reads
+    reloading.reloading = true;
+    reloading.status = Status::Preparing;
+    let reloading_id = reloading.id;
+    let uploaded = texture("a.png", 16);
+    f.imports.entries = vec![uploaded, broken, reloading];
+    f.imports.left_out = vec![broken_id];
+    f.imports.entries[0].status = Status::Done(Uuid::new_v4());
+    f.frame();
+    f.frame();
+    let ids: Vec<_> = f.imports.entries.iter().map(|entry| entry.id).collect();
+    assert_eq!(ids, [reloading_id], "the left-out row goes, the reloading one stays");
+}
+
+#[test]
+fn an_unreadable_file_stays_when_another_upload_ends() {
+    let mut f = fixture(0);
+    // a toolbar quick import the file had no part in
+    let uploaded = texture("other.png", 16);
+    let unreadable = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    let unreadable_id = unreadable.id;
+    f.imports.entries = vec![uploaded, unreadable];
+    f.imports.entries[0].status = Status::Done(Uuid::new_v4());
+    f.frame();
+    assert_eq!(f.imports.entries.iter().map(|entry| entry.id).collect::<Vec<_>>(), [unreadable_id]);
+}
+
+#[test]
+fn a_reload_that_ends_while_the_price_is_confirmed_stays_unchecked() {
+    for confirming in [true, false] {
+        let mut f = fixture(10);
+        f.imports.choice = Choice::Bulk;
+        let broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+        let id = broken.id;
+        f.imports.entries = vec![texture("a.png", 16), broken];
+        f.frame();
+        let before = f.imports.total(&f.prices);
+        assert!(before.is_some_and(|total| total > 0));
+        f.imports.confirm = confirming;
+        let mut fixed = texture("broken.png", 16);
+        fixed.id = id;
+        f.imports.tx.send(Worker::Reloaded(id, Ok(vec![fixed]))).expect("reloaded");
+        f.frame();
+        let row = f.imports.entries.iter().find(|entry| entry.id == id).expect("kept");
+        assert!(row.source.is_some(), "the reload is applied");
+        if confirming {
+            assert!(!row.selected, "the amount asked does not grow by itself");
+            assert_eq!(f.imports.total(&f.prices), before);
+        } else {
+            assert!(row.selected, "its first good load joins the next upload");
+            assert_eq!(f.imports.total(&f.prices), before.map(|total| total * 2));
+        }
+    }
+}
+
+#[test]
+fn files_dropped_while_a_quick_import_asks_wait_for_it() {
+    let mut f = fixture(10);
+    let picked = f.pick(Choice::Texture, vec![texture("a.png", 16)]);
+    assert!(f.ask().is_some());
+    f.imports.drop_file("dropped.png".into());
+    f.imports.load_dropped(&f.jobs, &f.ctx, Default::default());
+    assert!(f.imports.pending_files.is_none(), "nothing read while the question waits");
+    assert!(!f.imports.open, "the question stays alone");
+    f.answer(Answer::Upload(None));
+    assert!(f.imports.busy(), "the answer starts its own upload");
+    f.imports.load_dropped(&f.jobs, &f.ctx, Default::default());
+    assert!(f.imports.pending_files.is_none(), "still held during its upload");
+    // uploaded: the quick import ends and the dropped files load
+    f.imports.current = None;
+    f.imports.queue.clear();
+    for entry in f.imports.entries.iter_mut().filter(|entry| picked.contains(&entry.id)) {
+        entry.status = Status::Done(Uuid::new_v4());
+    }
+    f.frame();
+    assert!(f.imports.quick.is_none());
+    f.imports.load_dropped(&f.jobs, &f.ctx, Default::default());
+    assert!(f.imports.pending_files.is_some());
+    assert!(f.imports.open);
+}
+
+#[test]
+fn an_unreadable_file_stays_while_the_rest_of_its_upload_goes_on() {
+    let mut f = fixture(0);
+    let uploaded = texture("a.png", 16);
+    let mut uploading = texture("b.png", 16);
+    uploading.status = Status::Uploading;
+    let unreadable = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
+    f.imports.left_out = vec![unreadable.id];
+    f.imports.entries = vec![uploaded, uploading, unreadable];
+    f.imports.entries[0].status = Status::Done(Uuid::new_v4());
+    f.frame();
+    // b.png still uploads: the row that says why broken.png was left out stays
+    assert_eq!(f.imports.entries.len(), 2);
+    f.imports.entries[0].status = Status::Error("refused".into());
+    f.frame();
+    // the upload is over (its last row failed): the unreadable file leaves
+    assert_eq!(f.imports.entries.len(), 1);
+    assert!(f.imports.entries[0].source.is_some());
+}
+
+#[test]
+fn an_unreadable_checked_file_is_unchecked_and_lets_the_batch_be_priced() {
+    let mut f = fixture(10);
+    let mut unreadable = Entry::new("notes.txt".into(), Err("unsupported".into()), Default::default());
+    // checked by hand before it was read, or by an older queue
+    unreadable.selected = true;
+    f.imports.choice = Choice::Bulk;
+    f.imports.entries = vec![texture("a.png", 16), unreadable];
+    f.frame();
+    assert!(!f.imports.entries[1].selected, "nothing to upload: it cannot stay checked");
+    assert!(f.imports.entries[0].selected);
+    assert!(
+        f.imports.total(&f.prices).is_some(),
+        "the unreadable file does not hold the batch back"
+    );
+}

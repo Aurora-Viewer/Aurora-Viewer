@@ -2446,13 +2446,15 @@ fn queue_row(
         let text_width = (price_pos.x - 6.0 - text_left).max(10.0);
         // one line each, cut with an ellipsis: a long name never runs into its
         // detail (the whole name is in the row's tooltip)
+        // a file that could not be read: its name greyed, it has nothing to upload
+        let name_color = if entry.source.is_some() { p.ink } else { p.muted };
         widgets::paint_elided(
             ui,
             &entry.name,
             egui::pos2(text_left, rect.center().y - 8.0),
             text_width,
             egui::FontId::proportional(13.0),
-            on_face(p.ink),
+            on_face(name_color),
         );
         widgets::paint_elided(
             ui,
@@ -2477,7 +2479,8 @@ fn queue_row(
     }
     response.context_menu(|ui| {
         let entry = &mut imports.entries[index];
-        let can_pick = !busy && matches!(entry.status, Status::Ready | Status::Error(_));
+        // a file that could not be read stays out of the upload (Imports::poll)
+        let can_pick = !busy && entry.source.is_some() && matches!(entry.status, Status::Ready | Status::Error(_));
         if entry.local {
             // its upload is a draft of its own, the preview stays
             ui.add_enabled_ui(!busy && matches!(entry.status, Status::Ready), |ui| {

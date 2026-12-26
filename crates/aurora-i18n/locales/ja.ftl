@@ -1052,6 +1052,8 @@ login-accounts-remove = アカウントを削除
 login-accounts-confirm = これは{ $name }にのみ影響します。よろしいですか？
 
 import-title = アセットのインポート
+import-drop-title = ファイル{ $count }個をドロップしてインポート
+import-drop-detail = { $count }個のファイルがインポートウィンドウに追加されます。確認するまでインベントリには追加されません。
 import-open-inventory = インベントリに表示
 import-lod-high = 高
 import-lod-medium = 中

@@ -1088,6 +1088,15 @@ pub struct Imports {
     pub anchors_claimed: HashSet<Uuid>,
     pub persistence: persistence::State,
     pub local_status: ui::local_status::State,
+    /// Files dragged onto a window from the system (`files::Dropped`).
+    dropped: files::Dropped,
+    /// The files that could not be read, shown beside the window's upload
+    /// under way and left out of it (`start`), whichever load they came
+    /// from: they leave with it once it is over, if it uploaded anything. A
+    /// toolbar quick import records none, and a row reloading is not one.
+    left_out: Vec<Uuid>,
+    /// The upload under way retired rows (`poll`).
+    retire_unreadable: bool,
     /// What the build selection offers Try it on, set by the app each frame.
     pub try_context: try_on::Context,
     /// The toolbar's local preview asked for files: the window asks for
@@ -1179,6 +1188,9 @@ impl Default for Imports {
             anchors_claimed: HashSet::new(),
             persistence: Default::default(),
             local_status: Default::default(),
+            dropped: Default::default(),
+            left_out: Vec::new(),
+            retire_unreadable: false,
             try_context: Default::default(),
             pick_local: false,
             live: Default::default(),
@@ -1696,10 +1708,24 @@ impl Imports {
                 }
             }
         }
+        // the window's own upload (a quick import has `only`): the files it
+        // could not read leave with it (`poll`)
+        self.retire_unreadable = false;
+        self.left_out = if self.only.is_none() { self.unreadable_rows() } else { Vec::new() };
         self.check = stored::Check::Due;
         self.confirm = false;
         self.spent = 0;
         self.message.clear();
+    }
+    /// The rows of the window that could not be read: an upload of the
+    /// window leaves them out. A row reloading may still read: its result,
+    /// even a failure, stays to be seen.
+    pub(super) fn unreadable_rows(&self) -> Vec<Uuid> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.source.is_none() && !entry.local && !entry.reloading && self.choice.accepts(entry))
+            .map(|entry| entry.id)
+            .collect()
     }
     pub fn cancel_remaining(&mut self) {
         self.pending_confirmed = None;
@@ -1950,7 +1976,36 @@ impl Imports {
         for index in (0..self.entries.len()).rev() {
             if !self.entries[index].local && matches!(self.entries[index].status, Status::Done(_)) {
                 jobs.discard(self.entries.remove(index));
+                self.retire_unreadable = true;
             }
+        }
+        // a file that could not be read (an unsupported type dropped with the
+        // others) can never upload: it leaves with the upload it was left out
+        // of once that is over and sent something, never while the rest of
+        // it is still going (its row says why it was left out until then).
+        // A toolbar quick import's upload, and a row the user reloads, leave
+        // them. A reloading row shows Preparing (`load_again`): its own
+        // reload is not the upload.
+        let uploading = self
+            .entries
+            .iter()
+            .any(|entry| !entry.reloading && matches!(entry.status, Status::Preparing | Status::Uploading));
+        if !self.left_out.is_empty() && !self.busy() && !uploading {
+            let left_out = std::mem::take(&mut self.left_out);
+            if std::mem::take(&mut self.retire_unreadable) {
+                for index in (0..self.entries.len()).rev() {
+                    let entry = &self.entries[index];
+                    if left_out.contains(&entry.id) && entry.source.is_none() && !entry.local && !entry.reloading {
+                        jobs.discard(self.entries.remove(index));
+                    }
+                }
+            }
+        }
+        // a file that could not be read at all (an unsupported type) has
+        // nothing to upload: it never stays checked, so it never holds back
+        // the price and the upload of the rest of the batch (`estimate`)
+        for entry in self.entries.iter_mut().filter(|entry| entry.source.is_none()) {
+            entry.selected = false;
         }
         if self.active.is_some_and(|id| self.entries.iter().all(|entry| entry.id != id)) {
             self.active = self.entries.iter().find(|entry| self.choice.accepts(entry)).map(|entry| entry.id);
@@ -2001,6 +2056,10 @@ impl Imports {
                     let failed = std::mem::take(&mut self.picker_files)
                         .then(|| entries.iter().find(|e| matches!(e.status, Status::Error(_))).map(|e| e.id))
                         .flatten();
+                    // a folder of the same name as one already here keeps its own root
+                    let sources = self.source_roots();
+                    self.folders.roots.keep_sources(&sources);
+                    files::unique_roots(&self.entries, &self.folders.roots.names_in_use(), &mut entries);
                     self.quick_loaded(request, &entries);
                     self.entries.extend(entries);
                     self.release_pixels(jobs);
@@ -2037,6 +2096,10 @@ impl Imports {
                         .into_iter()
                         .partition(|reply| matches!(reply, Worker::MeshFile(row, ..) if *row == id));
                     self.after_reset = kept;
+                    // a row reloaded while a price is being confirmed or an
+                    // upload goes on stays unchecked: the amount the user is
+                    // asked to pay, or already approved, never grows by itself
+                    let may_check = !self.confirm && !self.busy();
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                         entry.resetting = false;
                         entry.reloading = false;
@@ -2096,6 +2159,13 @@ impl Imports {
                                     if let Some(shape) = shape {
                                         draft.options.physics_source = shape;
                                     }
+                                }
+                                // a row whose first load failed was never
+                                // checked (Imports::poll): its first good
+                                // load joins the next upload, as a fresh row
+                                // would, unless one is being confirmed or runs
+                                if may_check && entry.source.is_none() && !entry.local {
+                                    entry.selected = true;
                                 }
                                 jobs.discard(entry.source.take());
                                 entry.source = updated.source.take();
