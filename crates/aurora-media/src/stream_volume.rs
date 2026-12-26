@@ -28,11 +28,13 @@
 //! stream's volume per application name, so a page we mute would have left
 //! the user's own Chromium muted.
 //!
-//! Only the pages of the world are tagged (`MediaPlugin::launch_in_world`),
-//! and a stream is only touched once its plugin has been given a volume. The
-//! web windows keep CEF's own stream name and the sound they always had: with
-//! our name they would start at the volume the server saved for it, the last
-//! one set on a world page.
+//! Every page is tagged, those of the world and those of the viewer's own
+//! windows, and a stream is only touched once its plugin has been given a
+//! volume. They share the name, so a page starts at the volume the server
+//! saved for it, the last one set on any of them (0 for a page muted). The
+//! viewer gives each one its own at the latest in the frame after its launch
+//! (`MediaManager`, and `App::sync_web_volume` for the windows), long before
+//! the browser plays a sound, and it is set as soon as the stream appears.
 //!
 //! All of it runs on a thread of its own, over the server's protocol
 //! (`pulseaudio`, through pipewire-pulse under PipeWire): the frame only

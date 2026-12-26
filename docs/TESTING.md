@@ -14206,7 +14206,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   asks for a new window (`target="_blank"`) does nothing. The page is
   silent like every media of the demo: add `AURORA_DEMO_SOUND=ui` to hear
   it. Its sound follows the Master and Media volumes and their mutes, also
-  while the window is rolled up, and stops when the window is closed.
+  while the window is rolled up, and stops when the window is closed. On
+  Linux, `pactl list sink-inputs` shows it as a stream of "Aurora Viewer
+  media", at 74 % with the demo's volumes (0.8 × 0.5, on the server's cubic
+  scale).
 - **`AURORA_DEMO_AVATAR_WELCOME=<page>|sl`**: the Avatar Welcome Pack
   (toolbar `avatar`, Me › Avatar Welcome Pack… after Experiences,
   LLFloaterAvatarWelcomePack) stands for this page in demo and opens at
