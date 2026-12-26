@@ -81,7 +81,6 @@ impl App {
             let (Some(it), Some(mut doc)) = (it, doc) else {
                 let name = self.world.inventory.items.get(&item).map(|it| it.name.clone()).unwrap_or_default();
                 log::warn!("day cycle of item {item} could not be loaded");
-                self.day_editor.load_failed();
                 self.day_editor.message = Some((aurora_i18n::tr!("ui-env-editor-load-failed", name = name), true));
                 return true;
             };
@@ -326,6 +325,9 @@ impl App {
             }
             Err(e) => {
                 log::warn!("day cycle not saved: {e}");
+                if self.day_editor.loading.is_some() {
+                    self.settings_not_saved(self.day_editor.sent_name().unwrap_or_default().to_owned(), &e);
+                }
                 self.day_editor.save_refused(e);
             }
         }

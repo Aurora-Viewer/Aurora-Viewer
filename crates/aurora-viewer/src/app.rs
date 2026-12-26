@@ -4864,21 +4864,14 @@ impl App {
             // settings no longer in their editor: the item keeps the name
             // they were saved with, as in `env_editor_saved`
             let mut result = result;
-            let saved = result.is_ok();
-            let name = self.env_editor.away_answered(request, saved);
-            if let Some(name) = name.or_else(|| self.day_editor.away_answered(request, saved)) {
+            let away = self.env_editor.away_answered(request);
+            if let Some((name, over)) = away.or_else(|| self.day_editor.away_answered(request)) {
                 match &mut result {
-                    Ok(item) => item.name = name.trim().to_owned(),
-                    // (no window has them any more: a notice says it)
+                    Ok(item) if over.is_some() => item.name = name.trim().to_owned(),
+                    Ok(_) => {}
                     Err(e) => {
                         log::warn!("environment settings not saved: {e}");
-                        let text = aurora_i18n::tr!("ui-env-editor-away-not-saved", name = name, error = e.clone());
-                        self.world.notifications.push(
-                            crate::world::notifications::Kind::Alert,
-                            aurora_i18n::tr!("common-environment"),
-                            text,
-                            crate::world::notifications::Data::None,
-                        );
+                        self.settings_not_saved(name, e);
                     }
                 }
             }

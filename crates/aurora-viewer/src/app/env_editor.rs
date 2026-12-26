@@ -431,9 +431,23 @@ impl App {
             }
             Err(e) => {
                 log::warn!("environment settings not saved: {e}");
+                if self.env_editor.loading.is_some() {
+                    self.settings_not_saved(self.env_editor.sent_name().unwrap_or_default().to_owned(), &e);
+                }
                 self.env_editor.save_refused(e);
             }
         }
+    }
+
+    /// A save refused once its settings left their editor, or while another
+    /// item loads over them: no window says it, so a notice does.
+    pub(super) fn settings_not_saved(&mut self, name: String, error: &str) {
+        self.world.notifications.push(
+            crate::world::notifications::Kind::Alert,
+            aurora_i18n::tr!("common-environment"),
+            aurora_i18n::tr!("ui-env-editor-away-not-saved", name = name, error = error.to_owned()),
+            crate::world::notifications::Data::None,
+        );
     }
 
     /// `AURORA_DEMO_ENV_EDITOR=item-save`: brightness raised and saved over

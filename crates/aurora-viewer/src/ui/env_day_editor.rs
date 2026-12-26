@@ -206,9 +206,12 @@ impl DayEditorUi {
 
     /// `item`'s save is still to be answered: as `EnvEditorUi::resume`.
     pub fn resume(&mut self, item: Uuid) -> bool {
-        self.leave_save();
-        let Some(sent) = self.away.back(item) else {
-            return false;
+        let sent = match self.sent.take_if(|sent| sent.is_over(item)) {
+            Some(sent) => sent,
+            None => match self.away.back(item) {
+                Some(sent) => sent,
+                None => return false,
+            },
         };
         self.start(sent.doc.clone(), Some(item), sent.rights());
         self.message = None;
@@ -225,19 +228,9 @@ impl DayEditorUi {
         self.message = Some((error, true));
     }
 
-    /// As `EnvEditorUi::load_failed`.
-    pub fn load_failed(&mut self) {
-        self.sent = self.item.and_then(|item| self.away.back(item));
-        self.saving = self.sent.as_ref().map(Sent::request);
-    }
-
     /// As `EnvEditorUi::away_answered`.
-    pub fn away_answered(&mut self, request: Uuid, saved: bool) -> Option<String> {
-        let sent = self.away.answered(request)?;
-        if self.item == sent.over {
-            self.dirty = !saved || self.renamed_since(&sent.doc) || self.doc.as_ref() != Some(&sent.doc);
-        }
-        Some(sent.doc.name().to_owned())
+    pub fn away_answered(&mut self, request: Uuid) -> Option<(String, Option<Uuid>)> {
+        self.away.answered(request).map(|(doc, over)| (doc.name().to_owned(), over))
     }
 
     /// As `EnvEditorUi::forget_saves`.
@@ -284,7 +277,6 @@ impl DayEditorUi {
     pub fn start_loading(&mut self, item: Uuid) {
         self.open = true;
         self.loading = Some(item);
-        self.leave_save();
         self.message = None;
     }
 
@@ -382,7 +374,11 @@ impl DayEditorUi {
         // LLFloaterEditEnvironmentBase::loadInventoryItem takes it as can_trans)
         let transfer = rights.transfer && self.rights.transfer;
         self.rights = Rights { transfer, ..rights };
-        self.message = Some((aurora_i18n::tr!("ui-env-editor-saved").into(), false));
+        // (under the item that loads, it would be said of that one)
+        self.message = self
+            .loading
+            .is_none()
+            .then(|| (aurora_i18n::tr!("ui-env-editor-saved").into(), false));
     }
 
     fn changed(&mut self, out: &mut Vec<DayAction>) {
@@ -1300,17 +1296,20 @@ mod save_tests {
         ui.close();
         assert!(ui.resume(a) && ui.dirty && ui.saving == Some(request));
         assert_eq!(ui.doc.as_ref().map(DayDoc::name), Some("Dawn"));
+        // another one loads over it: its save is still the window's, for the
+        // day shown again if that fails
         ui.start_loading(b);
-        assert!(ui.saving.is_none());
-        // that one fails to load: the first day's save is the window's again
-        ui.load_failed();
-        assert_eq!((ui.saving, ui.sent_name()), (Some(request), Some("Dawn")));
-        ui.start_loading(b);
-        // answered meanwhile: shown again if that load fails, and saved
-        assert_eq!(ui.away_answered(request, true).as_deref(), Some("Dawn"));
-        ui.load_failed();
-        assert!(ui.item == Some(a) && !ui.dirty && ui.saving.is_none());
-        assert!(!ui.resume(a));
+        assert_eq!((ui.saving.take(), ui.sent_name()), (Some(request), Some("Dawn")));
+        ui.saved(a, "Dawn", Rights::FREE);
+        assert!(ui.item == Some(a) && !ui.dirty && ui.message.is_none());
+        // opened in its place: the inventory's, a new item's too
+        for over in [Some(a), None] {
+            ui.start(day("Dawn"), Some(a), Rights::FREE);
+            ui.save_sent(request, over);
+            ui.start(day("Dusk"), Some(b), Rights::FREE);
+            assert_eq!(ui.away_answered(request), Some(("Dawn".to_owned(), over)));
+            assert!(!ui.resume(a));
+        }
         // refused: opened again, it is the inventory's
         ui.start(day("Dawn"), Some(a), Rights::FREE);
         ui.save_sent(request, Some(a));
