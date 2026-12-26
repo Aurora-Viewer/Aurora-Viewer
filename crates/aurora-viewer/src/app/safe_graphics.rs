@@ -1628,6 +1628,43 @@ mod tests {
         }
     }
 
+    /// A graphics level chosen while the draw distance climbs, and the safe
+    /// graphics forced before the next frame's step has seen it: the level's
+    /// own distance is saved and kept aside, not the one the steps climbed
+    /// to, also over an Autotune.
+    #[test]
+    fn a_level_chosen_during_the_steps_is_kept_aside_as_chosen() {
+        use crate::settings::{autotune, draw_stepping};
+        let mut high = crate::settings::Settings::default();
+        Preset::High.apply(&mut high);
+        for tuned in [false, true] {
+            let mut settings = crate::settings::Settings::default();
+            Preset::Medium.apply(&mut settings);
+            settings.draw_distance = 256.0;
+            if tuned {
+                let mut hold = autotune::Hold::new(&settings);
+                let to = autotune::Tuned {
+                    draw_distance: 100.0,
+                    max_avatars: settings.max_avatars,
+                };
+                hold.write(&mut settings, to);
+                settings.autotune_hold = Some(hold);
+            }
+            let (steps, first) = draw_stepping::start(None, settings.draw_distance, Duration::from_secs(20), Instant::now());
+            (settings.draw_stepping, settings.draw_distance) = (Some(steps), first);
+            Preset::High.apply(&mut settings);
+            assert_eq!(settings.to_saved().draw_distance, high.draw_distance, "in the file, tuned {tuned}");
+            let (dir, queue, path) = files();
+            let (mut job, mut card) = (Job::default(), None);
+            let (done, woke) = woken();
+            force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+            woke.recv_timeout(Duration::from_secs(10)).expect("written");
+            let kept = read_backup(&path).expect("kept aside");
+            assert_eq!(kept.values, Values::read(&high), "tuned {tuned}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     /// The safe graphics forced while the draw distance climbs, at 64 m, the
     /// Potato level's own distance: the steps end, and the file has the
     /// level's distance at once, or the next start would find the level left
