@@ -156,6 +156,8 @@ const PROTECTIVE: &[&str] = &[
     "media.allow_scripted",
     "media.filter",
     "media.filter_trust_own_worn",
+    // Only seeing the filter's first-use explanation should dismiss it.
+    "media.filter_explained",
     "audio.music_autoplay",
     "media.show_on_others",
     // Where previews may load and whether group pictures stay blurred
