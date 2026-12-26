@@ -45,7 +45,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                             .selected_text(preset.label())
                             .show_ui(ui, |ui| {
                                 for v in CameraPreset::ALL {
-                                    ch |= ui.selectable_value(&mut preset, v, v.label()).changed();
+                                    ch |= crate::ui::widgets::choice_value(ui, &mut preset, v, v.label()).changed();
                                 }
                             });
                         if ch {

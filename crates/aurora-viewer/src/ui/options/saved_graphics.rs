@@ -40,10 +40,10 @@ fn profile_row(ui: &mut egui::Ui, p: &Palette, name: &str, active: bool) -> egui
                     Vec2::new(width, 20.0),
                     egui::Button::selectable(active, ()).left_text(name).truncate(),
                 )
-                .on_hover_text(name)
-                .clicked();
+                .on_hover_text(name);
+            widgets::reveal_choice(ui, &load, active);
             let delete = widgets::icon_button(ui, p, "trash-filled", tr!("common-delete"), true);
-            (load, delete)
+            (load.clicked(), delete)
         })
     })
     .inner

@@ -1021,7 +1021,7 @@ fn notifications(cx: &mut Cx) {
                             .selected_text(s.presence_position.label())
                             .show_ui(ui, |ui| {
                                 for at in crate::settings::PresencePosition::ALL {
-                                    changed |= ui.selectable_value(&mut s.presence_position, at, at.label()).changed();
+                                    changed |= crate::ui::widgets::choice_value(ui, &mut s.presence_position, at, at.label()).changed();
                                 }
                             });
                     });

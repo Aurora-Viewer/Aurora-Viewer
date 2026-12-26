@@ -63,11 +63,10 @@ pub fn page(cx: &mut Cx) {
                         .width(COMBO_W)
                         .selected_text(selected)
                         .show_ui(ui, |ui| {
-                            changed |= ui
-                                .selectable_value(&mut s.language, "default".to_owned(), tr!("language-system"))
+                            changed |= crate::ui::widgets::choice_value(ui, &mut s.language, "default".to_owned(), tr!("language-system"))
                                 .changed();
                             for (code, label) in choices {
-                                changed |= ui.selectable_value(&mut s.language, (*code).to_owned(), label).changed();
+                                changed |= crate::ui::widgets::choice_value(ui, &mut s.language, (*code).to_owned(), label).changed();
                             }
                         })
                 })

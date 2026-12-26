@@ -3871,3 +3871,67 @@ fn a_close_outside_while_the_interface_is_hidden_saves_once() {
     assert!(!watch.closed(&ctx, panel, true), "saved already");
     assert!(!watch.closed(&ctx, panel, false));
 }
+
+/// Click the row's list, whose value reads `shown`; the texts once it is open.
+fn open_list(frames: &mut Frames, s: &mut Settings, page: Page, tab: usize, shown: &str) -> Vec<crate::ui::widgets::elide_tests::Text> {
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let mut frame = |frames: &mut Frames, events| page_frame(frames, s, &mut st, &mut r, page, tab, events);
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = frame(frames, Vec::new());
+    }
+    let at = texts.iter().find(|t| t.source == shown).expect("the list's value").rect.center();
+    for events in click(at) {
+        frame(frames, events);
+    }
+    for _ in 0..4 {
+        texts = frame(frames, Vec::new());
+    }
+    texts
+}
+
+#[test]
+fn the_language_list_opens_on_the_current_language() {
+    let mut frames = Frames::new();
+    // (the system's own language is at the top of the list)
+    let code = if aurora_i18n::system_language().starts_with("uk") {
+        "tr"
+    } else {
+        "uk"
+    };
+    let mut s = Settings {
+        language: code.to_owned(),
+        ..Default::default()
+    };
+    let name = format!("{} ({code})", aurora_i18n::text_in(code, "language-name"));
+    let texts = open_list(&mut frames, &mut s, Page::System, 0, &name);
+    let first = aurora_i18n::tr!("language-system");
+    // (its row shows it too)
+    assert_eq!(
+        texts.iter().filter(|t| t.source == name).count(),
+        2,
+        "the current language is in view"
+    );
+    assert!(!texts.iter().any(|t| t.source == first), "the list is longer than it shows");
+}
+
+#[test]
+fn a_list_of_the_shared_rows_opens_on_its_current_choice() {
+    use crate::world::names::GroupTitles;
+
+    let mut frames = Frames::new();
+    // (short enough for the four choices to need scrolling)
+    frames.ctx.all_styles_mut(|style| style.spacing.combo_height = 40.0);
+    let [first, .., last] = GroupTitles::ALL;
+    let mut s = Settings {
+        group_titles: last,
+        ..Default::default()
+    };
+    let texts = open_list(&mut frames, &mut s, Page::Avatars, 1, last.label());
+    assert_eq!(
+        texts.iter().filter(|t| t.source == last.label()).count(),
+        2,
+        "the current choice is in view"
+    );
+    assert!(!texts.iter().any(|t| t.source == first.label()), "the list is longer than it shows");
+}

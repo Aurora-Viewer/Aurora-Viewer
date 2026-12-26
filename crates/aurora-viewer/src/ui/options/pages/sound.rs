@@ -52,7 +52,7 @@ pub(crate) fn noise_choice(ui: &mut egui::Ui, id: &str, value: &mut u8, width: f
         .selected_text(labels[usize::from((*value).min(4))])
         .show_ui(ui, |ui| {
             for (i, label) in labels.iter().enumerate() {
-                changed |= ui.selectable_value(value, i as u8, *label).changed();
+                changed |= widgets::choice_value(ui, value, i as u8, *label).changed();
             }
         });
     changed
@@ -437,7 +437,7 @@ fn interface_sounds(cx: &mut Cx) {
                     .selected_text(mode.label())
                     .show_ui(ui, |ui| {
                         for m in ImSoundMode::ALL {
-                            ch |= ui.selectable_value(mode, m, m.label()).changed();
+                            ch |= widgets::choice_value(ui, mode, m, m.label()).changed();
                         }
                     });
                 if widgets::flat_button(ui, &p, tr!("ui-options-listen")).clicked()

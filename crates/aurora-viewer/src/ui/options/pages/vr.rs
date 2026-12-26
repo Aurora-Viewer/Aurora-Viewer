@@ -48,7 +48,7 @@ pub fn page(cx: &mut Cx) {
                     .selected_text(label(preset))
                     .show_ui(ui, |ui| {
                         for choice in [None, Some(2160), Some(2560), Some(0)] {
-                            if ui.selectable_value(&mut preset, choice, label(choice)).changed() {
+                            if crate::ui::widgets::choice_value(ui, &mut preset, choice, label(choice)).changed() {
                                 s.camera.vr.resolution_custom = choice == Some(0);
                                 s.camera.vr.resolution = choice.map(|n| {
                                     if n == 0 {

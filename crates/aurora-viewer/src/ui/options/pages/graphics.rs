@@ -61,7 +61,7 @@ fn environment(cx: &mut Cx) {
                     .selected_text(names[s.time_of_day.min(crate::world::env::TIME_OF_DAY_PRESETS) as usize])
                     .show_ui(ui, |ui| {
                         for i in std::iter::once(0).chain(crate::world::env::TIME_OF_DAY_ORDER) {
-                            changed |= ui.selectable_value(&mut s.time_of_day, i, names[i as usize]).changed();
+                            changed |= crate::ui::widgets::choice_value(ui, &mut s.time_of_day, i, names[i as usize]).changed();
                         }
                     });
                 changed

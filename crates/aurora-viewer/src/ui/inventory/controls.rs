@@ -154,12 +154,14 @@ pub fn recent_period(ui: &mut egui::Ui, hours: &mut u32) -> bool {
             aurora_i18n::tr!("ui-inventory-recent-set-period")
         })
         .show_ui(ui, |ui| {
-            changed |= ui
-                .selectable_value(&mut since_logout, true, aurora_i18n::tr!("ui-inventory-controls-since-last-logout"))
-                .changed();
-            changed |= ui
-                .selectable_value(&mut since_logout, false, aurora_i18n::tr!("ui-inventory-recent-set-period"))
-                .changed();
+            changed |= widgets::choice_value(
+                ui,
+                &mut since_logout,
+                true,
+                aurora_i18n::tr!("ui-inventory-controls-since-last-logout"),
+            )
+            .changed();
+            changed |= widgets::choice_value(ui, &mut since_logout, false, aurora_i18n::tr!("ui-inventory-recent-set-period")).changed();
         });
     if since_logout {
         *hours = 0;
