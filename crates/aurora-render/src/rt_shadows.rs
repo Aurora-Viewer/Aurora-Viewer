@@ -13677,9 +13677,51 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(shader.contains("if (lights[i].apex.w > 0.0) { return lights[i].apex.w; }"));
         // what stands nearer than the light is wide still casts
         assert!(shader.contains("let body = max(lt.source.x, select(max(size, 0.05), 0.05, lt.apex.w > 0.0));"));
+        // its disc lies across its beam, as in its shadow map's filter
+        assert!(shader.contains("if (lt.apex.w > 0.0) { axis = normalize(vec3<f32>(lt.beam[0].w, lt.beam[1].w, lt.beam[2].w)); }"));
         // a translucent layer sends it four rays, with that softness at 0 too
         assert!(shader.contains("sized = sized || lights[i].apex.w > 0.0;"));
         assert!(shader.contains("let count = select(1u, 4u, sized || params.tuning.x > 0.0 ||"));
+    }
+
+    /// What rt_lights.wgsl `light_ray` lays a softbox's disc across: the w of
+    /// the first three columns of `beam` is the way the lamp shines.
+    #[test]
+    fn rt_shadows_a_projector_tells_its_rays_which_way_it_shines() {
+        use crate::types::{PointLight, Projector};
+        use glam::{Quat, Vec3};
+        let at = Vec3::new(120.0, 34.0, 2603.5);
+        for rotation in [
+            // straight down, straight up, and level
+            Quat::IDENTITY,
+            Quat::from_rotation_x(std::f32::consts::PI),
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            // on each side of where the shader takes another vector for the
+            // disc's sides (0.9 of the way down)
+            Quat::from_rotation_x(0.44),
+            Quat::from_rotation_x(0.46),
+            Quat::from_euler(glam::EulerRot::ZYX, 0.7, -1.1, 0.3),
+        ] {
+            let beam = Projector {
+                light_radius: 0.5,
+                ..Projector::new(at, rotation, Vec3::new(0.3, 0.2, 0.1), 15.0, Vec3::new(1.6, 0.0, 0.0), 0)
+            };
+            let light = PointLight {
+                position: at,
+                radius: 15.0,
+                color: Vec3::ONE,
+                falloff: 0.0,
+                projector: Some(beam),
+                source_radius: 0.0,
+                source_id: 0,
+            };
+            let listed = traced_lights(&[light], &mut HashMap::new(), crate::RtTuning::default());
+            let [x, y, z, _] = listed[0].beam.map(|column| column[3]);
+            let shines = Vec3::new(x, y, z).normalize();
+            // (either way along it: a disc is the same from both sides)
+            assert!(shines.dot(rotation * Vec3::NEG_Z).abs() > 1.0 - 1e-6, "{rotation}: {shines}");
+        }
     }
 
     /// `AURORA_RT_POSED_BUILD`: `trace` alone asks the fast trace.

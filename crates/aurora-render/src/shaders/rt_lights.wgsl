@@ -20,7 +20,8 @@
 // not at random nor carried over from last frame, so the frames a pixel's
 // history averages cover its lights instead of repeating a choice; then
 // one shadow ray toward it. A light has a size (`light_size`): the ray
-// goes to a point of the disc it shows the pixel, another each frame, so
+// goes to a point of its disc, which faces the pixel (a softbox's lies
+// across its beam, `light_ray`), another each frame, so
 // its shadow has a penumbra, narrow at the foot of what casts it and wider
 // away from it. The light drawn and what the ray found are written to `mid`.
 // `cs_lights_reuse`: the share of the local light that arrives, from the
@@ -851,8 +852,8 @@ fn pane_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, own: f32, lying:
     return glass_passes(c, posed, dir);
 }
 
-// The ray from `origin` to the point `u` (two numbers in 0..1) of the disc
-// light `i` shows it: w -1 when nothing stands in its way, xyz then what
+// The ray from `origin` to the point `u` (two numbers in 0..1) of light
+// `i`'s disc: w -1 when nothing stands in its way, xyz then what
 // the glass on its way leaves of the light (`lamp_trace`); else w the
 // width of the penumbra there (m): the light's width seen through what
 // stopped the ray, from as far behind it as the pixel is, and xyz 0: a
@@ -864,10 +865,15 @@ fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, shift: pt
     let lt = lights[i];
     let size = light_size(i);
     // the sphere about the light's prim, and the disc the rays aim at (a
-    // projector's about its apex)
+    // projector's about its apex), which faces the point
     let centre = lt.pos_radius.xyz - origin;
     let aim = light_aim(i) - origin;
-    let axis = aim / max(length(aim), 1e-6);
+    var axis = aim / max(length(aim), 1e-6);
+    // but a light with a size of its own is flat across its beam, as a real
+    // softbox and as its shadow map's filter have it: turned to each point,
+    // it was too wide for those beside its axis, and so was their penumbra.
+    // (`beam` gives the way it shines: its w is the depth along the beam.)
+    if (lt.apex.w > 0.0) { axis = normalize(vec3<f32>(lt.beam[0].w, lt.beam[1].w, lt.beam[2].w)); }
     let side = normalize(cross(axis, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(axis.z) > 0.9)));
     let up = cross(axis, side);
     let r = size * sqrt(u.x);
