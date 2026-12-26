@@ -3672,8 +3672,9 @@ struct TracedLightU {
     color_falloff: [f32; 4],
     source: [f32; 4],
     /// A projector's world to texture and its frustum's apex, which its
-    /// rays aim at (rt_lights.wgsl `light_target`, `light_aim`); zero for a
-    /// point light.
+    /// rays aim at (rt_lights.wgsl `light_target`, `light_aim`), with the
+    /// radius of its light in w (`Projector::light_radius`, `light_size`);
+    /// zero for a point light.
     beam: [[f32; 4]; 4],
     apex: [f32; 4],
 }
@@ -8189,7 +8190,7 @@ fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, 
                     emitter_key(l.source_id),
                 ],
                 beam: l.projector.map_or([[0.0; 4]; 4], |p| p.matrix.to_cols_array_2d()),
-                apex: l.projector.map_or([0.0; 4], |p| p.origin.extend(0.0).to_array()),
+                apex: l.projector.map_or([0.0; 4], |p| p.origin.extend(p.light_radius).to_array()),
             }
         })
         .collect()
@@ -13645,6 +13646,40 @@ fn rule(v: vec4<f32>) -> f32 {{
                 count
             );
         }
+    }
+
+    #[test]
+    fn rt_shadows_a_softbox_gives_its_size_to_its_rays() {
+        use crate::types::{PointLight, Projector};
+        let at = glam::Vec3::new(3.0, 4.0, 5.0);
+        let params = glam::Vec3::new(1.0, 0.0, 0.0);
+        let beam = Projector::new(at, glam::Quat::IDENTITY, glam::Vec3::splat(0.5), 10.0, params, 0);
+        let light = |light_radius: f32| PointLight {
+            position: at,
+            radius: 10.0,
+            color: glam::Vec3::ONE,
+            falloff: 0.5,
+            projector: Some(Projector { light_radius, ..beam }),
+            source_radius: 0.4,
+            source_id: 3,
+        };
+        let (sized, plain) = (light(0.5), light(0.0));
+        let listed = traced_lights(&[sized, plain], &mut HashMap::new(), crate::RtTuning::default());
+        assert_eq!([listed[0].apex[3], listed[1].apex[3]], [0.5, 0.0]);
+        // where they aim is the same
+        assert_eq!(listed[0].apex[..3], listed[1].apex[..3]);
+    }
+
+    #[test]
+    fn rt_shadows_a_softbox_keeps_its_size_and_its_near_casters() {
+        let shader = include_str!("shaders/rt_lights.wgsl");
+        // whatever the lamps' softness in Preferences, and over 30 cm
+        assert!(shader.contains("if (lights[i].apex.w > 0.0) { return lights[i].apex.w; }"));
+        // what stands nearer than the light is wide still casts
+        assert!(shader.contains("let body = max(lt.source.x, select(max(size, 0.05), 0.05, lt.apex.w > 0.0));"));
+        // a translucent layer sends it four rays, with that softness at 0 too
+        assert!(shader.contains("sized = sized || lights[i].apex.w > 0.0;"));
+        assert!(shader.contains("let count = select(1u, 4u, sized || params.tuning.x > 0.0 ||"));
     }
 
     /// `AURORA_RT_POSED_BUILD`: `trace` alone asks the fast trace.

@@ -517,8 +517,12 @@ fn weighted_light(fraction: f32, total: f32, reaching: vec2<u32>, world: vec3<f3
     return to;
 }
 
-// (times Preferences' softness: 0 a point, whose shadows are sharp)
+// The radius of the disc light `i`'s rays aim at (m). A light with a size of
+// its own (the photo mode's softbox, `apex.w`) keeps it, as its shadow map's
+// filter does (softbox_shadow.wgsl). The others take their prim's, times
+// Preferences' softness: 0 a point, whose shadows are sharp.
 fn light_size(i: u32) -> f32 {
+    if (lights[i].apex.w > 0.0) { return lights[i].apex.w; }
     return clamp(lights[i].source.x, LIGHT_SIZE_MIN, LIGHT_SIZE_MAX) * params.tuning.x;
 }
 
@@ -873,8 +877,10 @@ fn light_ray(i: u32, origin: vec3<f32>, flat: vec3<f32>, u: vec2<f32>, shift: pt
     let dir = toward / max(span, 1e-6);
     // up to where the ray enters the sphere that holds the light's own
     // prim, then (`EMITTER_SPHERE` aside) on to the light past that prim
-    // alone, short of the light's point by a centimetre
-    let body = max(lt.source.x, max(size, 0.05));
+    // alone, short of the light's point by a centimetre. A light with a size
+    // of its own is wider than its prim: the sphere is not widened to it, or
+    // what stands nearer to it than that would cast nothing.
+    let body = max(lt.source.x, select(max(size, 0.05), 0.05, lt.apex.w > 0.0));
     let along = dot(centre, dir);
     let beside = dot(centre, centre) - along * along;
     let inside = body * body - beside;
@@ -1470,9 +1476,15 @@ fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
     var near = lights_near(px, world, min(u32(params.mode.x), MAX_LIGHTS));
     var reaching = vec2<u32>(0u);
     var total = 0.0;
+    // one of them has a size of its own, whatever the lamps' softness
+    var sized = false;
     for (var i = next_light(&near); i < MAX_LIGHTS; i = next_light(&near)) {
         let weight = light_target(i, world, n);
-        if (weight > 0.0) { total += weight; reaching = with_light(reaching, i); }
+        if (weight > 0.0) {
+            total += weight;
+            reaching = with_light(reaching, i);
+            sized = sized || lights[i].apex.w > 0.0;
+        }
     }
     if (total <= 0.0) {
         textureStore(out_layer_lamps, at, vec4<f32>(0.0));
@@ -1483,7 +1495,7 @@ fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
     let origin = ray_origin(world, flat, layer.z);
     var sent = vec3<f32>(0.0);
     var arrived = vec3<f32>(0.0);
-    let count = select(1u, 4u, params.tuning.x > 0.0 || countOneBits(reaching.x) + countOneBits(reaching.y) > 1u);
+    let count = select(1u, 4u, sized || params.tuning.x > 0.0 || countOneBits(reaching.x) + countOneBits(reaching.y) > 1u);
     let spread = (u32(params.changes.w) & 4u) == 0u;
     for (var r = 0u; r < count; r++) {
         let t = (f32(r)+0.5)/f32(count);
