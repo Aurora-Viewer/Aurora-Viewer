@@ -580,6 +580,7 @@ mod tests {
             ..Locks::default()
         };
         assert!(im.locked("autoresponse.dnd_text") && !im.locked("autoresponse.autorespond_text"));
+        assert!(!im.locked("autoresponse.send_dnd"), "only the text");
         let held = Locks {
             restricted: true,
             ..Locks::default()

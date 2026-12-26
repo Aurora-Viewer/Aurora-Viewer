@@ -943,8 +943,9 @@ impl World {
                     self.social.session_mut(inv.from);
                 }
                 self.call_note(conversation, aurora_i18n::tr!("world-calls-auto-rejected").to_owned());
-                let text = self.dnd_response_to(&inv.from);
-                self.auto_im(inv.from, inv.session, &text);
+                if let Some(text) = self.dnd_response_to(&inv.from) {
+                    self.auto_im(inv.from, inv.session, &text);
+                }
             }
             self.decline_voice_invite(&inv);
             return;
@@ -1410,6 +1411,13 @@ mod tests {
         w.on_call_event(NetEvent::VoiceInvite(inv.clone()));
         assert!(w.groups.out.iter().any(|c| matches!(c,
             NetCommand::SendImDialog { to, dialog, .. } if *to == inv.from && *dialog == super::super::status::AUTO_RESPONSE)));
+        // its response off: the call is declined without a word to them
+        let mut w = world();
+        w.status.dnd = true;
+        w.status.cfg.send_dnd = false;
+        w.on_call_event(NetEvent::VoiceInvite(inv.clone()));
+        assert!(!w.groups.out.iter().any(|c| matches!(c, NetCommand::SendImDialog { .. })));
+        assert_eq!(calls_sent(&mut w), vec![(CallMethod::DeclineP2p, inv.session)]);
         // friends only: a Linden still gets through, a friend too
         let mut w = world();
         w.status.cfg.friends_only = true;

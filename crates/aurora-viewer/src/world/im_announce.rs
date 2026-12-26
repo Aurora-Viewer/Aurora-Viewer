@@ -170,6 +170,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_announcement_comes_alone_when_do_not_disturb_answers_nothing() {
+        for setup in [(|w| w.status.cfg.send_dnd = false) as fn(&mut World), |w| {
+            w.status.cfg.dnd_text.clear()
+        }] {
+            let mut world = world();
+            world.announce_incoming_im = true;
+            world.status.dnd = true;
+            setup(&mut world);
+            world.apply(typing(&world, IM_TYPING_START));
+            assert_eq!(lines(&world).len(), 1, "the announcement alone");
+            assert!(
+                !world
+                    .groups
+                    .take_commands()
+                    .iter()
+                    .any(|c| matches!(c, aurora_net::NetCommand::SendImDialog { .. }))
+            );
+        }
+    }
+
     /// typingNameCallback (llimview.cpp): @recvim does not stop the
     /// announcement; only the automatic response is withheld.
     #[test]
