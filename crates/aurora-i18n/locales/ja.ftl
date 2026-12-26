@@ -17199,6 +17199,12 @@ ui-options-smooth-lod = 詳細レベルの滑らかな切り替え
 ui-options-smooth-lod-hint = オブジェクトの詳細レベルが変わるとき、一瞬で切り替えずに０．２５秒かけて２つのレベルを溶け込ませます。境界付近のオブジェクトが何度も切り替わることもなくなります。
 ui-options-object-fade = オブジェクトのフェードイン・アウト
 ui-options-object-fade-help = 描画距離に入るオブジェクトと出るオブジェクト、そして目の前で読み込まれるオブジェクトが、一度にではなく短い時間をかけて現れて消えます。アバターと着用物は対象外です。TAAまたはFSRで最も滑らかになります。Firestormとは異なる表示になります
+ui-options-ground-cover = 地面の草花
+ui-options-ground-cover-help = 周囲の地形に、地面の色に合わせた草、花、低い茂み、小石が生えます。アバターが歩いた所はしばらく倒れます。あなたの画面にのみ表示されます。オフのときは何も読み込まれません。グラフィックカードの負荷が増えます。Firestormにはない機能です
+ui-options-ground-cover-density = 草花の密度
+ui-options-ground-cover-density-help = 生える量です。１が標準です。多いほどグラフィックカードの負荷が増えます
+ui-options-ground-cover-distance = 草花の距離
+ui-options-ground-cover-distance-help = カメラからどこまで生えるかです。短いほどグラフィックカードの負荷が減ります
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-build-new-objects = 新しいオブジェクト

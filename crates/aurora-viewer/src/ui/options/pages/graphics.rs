@@ -929,6 +929,33 @@ fn quality(cx: &mut Cx) {
                 .changed()
             },
         );
+        // Aurora's own, off by default (aurora-render ground_cover.rs): the
+        // Second Life viewer, Firestorm and Alchemy grow nothing on the
+        // terrain by themselves
+        cx.keywords("grass flowers bushes pebbles foliage vegetation terrain")
+            .experimental()
+            .toggle(
+                tr!("ui-options-ground-cover"),
+                tr!("ui-options-ground-cover-help"),
+                &field!(ground_cover),
+            );
+        let bare = !cx.s.ground_cover;
+        cx.subs(bare, |cx| {
+            cx.keywords("grass flowers amount").slider(
+                tr!("ui-options-ground-cover-density"),
+                tr!("ui-options-ground-cover-density-help"),
+                &field!(ground_cover_density),
+                aurora_render::ground_cover::DENSITIES,
+                "×",
+            );
+            cx.keywords("grass flowers range").slider_whole(
+                tr!("ui-options-ground-cover-distance"),
+                tr!("ui-options-ground-cover-distance-help"),
+                &field!(ground_cover_distance),
+                aurora_render::ground_cover::DISTANCES,
+                " m",
+            );
+        });
         cx.row(
             tr!("common-particles"),
             tr!("ui-options-maximum-particles-0-disabled"),

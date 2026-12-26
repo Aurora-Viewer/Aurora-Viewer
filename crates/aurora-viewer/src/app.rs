@@ -15320,11 +15320,28 @@ impl App {
         // (as the renderer's footprint map: in clear weather or with the
         // Weather window's main switch off, no avatar skeleton, prim scan or
         // ground ray)
-        if self.in_world() && !scene_paused && self.weather_now.footprints_pressed(gfx.renderer.snow_lying()) {
+        // The ground cover (off by default) presses its grass with the same prints
+        // (aurora-render ground_cover.rs): with no snow they spring back,
+        // the counter that fills them running on time instead
+        // (`GRASS_SPRING`). With snow about it takes the snow's prints
+        // only, so the Weather window's footprints switch still rules them.
+        let snow_prints = self.weather_now.footprints_pressed(gfx.renderer.snow_lying());
+        let snow_about = self.weather_now.snow_about(gfx.renderer.snow_lying());
+        let ground_cover = aurora_render::ground_cover::look(
+            self.settings.ground_cover,
+            aurora_render::ground_cover::Look {
+                density: self.settings.ground_cover_density,
+                distance: self.settings.ground_cover_distance,
+            },
+        );
+        self.scene.snow_trails.follow_grass(ground_cover.is_some(), snow_about);
+        let grass_prints = ground_cover.is_some() && !snow_about;
+        if self.in_world() && !scene_paused && (snow_prints || grass_prints) {
             let reach = self.weather_now.footprints_reach() * 0.5 - 1.0;
             let centre = self.trail_centre();
             let snowing = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
-            crate::scene::snow_trail::SnowTrails::press(&mut self.scene, &self.world, centre, reach, world_clock(), snowing);
+            let springing = if snow_prints { 0.0 } else { crate::scene::snow_trail::GRASS_SPRING };
+            crate::scene::snow_trail::SnowTrails::press(&mut self.scene, &self.world, centre, reach, world_clock(), snowing, springing);
         }
         // demo: every frame drawn from the camera has the position its view
         // looks from (#3645). The Avatar Studio and VR place their own eyes,
@@ -15614,6 +15631,7 @@ impl App {
             look: None,
             look_thumbs: None,
             gift_lights: self.gift_lights(),
+            ground_cover,
             debris: {
                 // the exclusion list (a newly listed texture loses its mark)
                 self.scene.textures.set_foliage_excluded(&self.weather_now.debris_not_foliage);
@@ -16715,7 +16733,9 @@ impl App {
         // (the terrain under the weather: not while the 3D drawing is paused,
         // which draws none of it, `FrameParams::scene_paused`)
         if !fp.scene_paused {
-            self.scene.update_rain_ground(&self.world, fp.camera_pos, raining);
+            // (and while the ground cover grows on it)
+            let ground_cover = fp.ground_cover.is_some();
+            self.scene.update_rain_ground(&self.world, fp.camera_pos, raining || ground_cover);
             self.scene
                 .update_fog_ground(&self.world, fp.camera_pos, fp.water_height, fp.fog.is_some());
         }
