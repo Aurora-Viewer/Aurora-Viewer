@@ -221,14 +221,15 @@ impl App {
     /// viewfinder open (`AURORA_DEMO_SNAPSHOT=viewfinder`): at frame 605, a
     /// front light on our avatar (`bulb`, `spot`, `angled`), a spot through a
     /// texture (`texture`, `texture-turned`: turned and a little blurred,
-    /// `texture-blurred`: as blurred as it gets), or four
-    /// lights (`four`: two spots and two bulbs, `spots`: spots alone);
-    /// `panel` opens their page of the light panel, `picker` the choice of
-    /// the first one's texture too. With `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or
-    /// `save-object`), the presets saved at 610 keep them, they are taken
-    /// away at 650 and the preset applied at 660 brings them back: the log
-    /// gives where they are at 605 and 700. At 780 they are aimed at the
-    /// subject: with `viewfinder-point-focus`, the point in focus.
+    /// `texture-blurred`: as blurred as it gets), four lights (`four`: two
+    /// spots and two bulbs, `spots`: spots alone), or eight spots, the most
+    /// lights there can be (`eight`); `panel` opens their page of the light
+    /// panel, `picker` the choice of the first one's texture too. With
+    /// `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or `save-object`), the presets
+    /// saved at 610 keep them, they are taken away at 650 and the preset
+    /// applied at 660 brings them back: the log gives where they are at 605 and
+    /// 700. At 780 they are aimed at the subject: with
+    /// `viewfinder-point-focus`, the point in focus.
     fn placed_demo(&mut self) {
         if !self.demo || !matches!(self.frame_count, 605 | 650 | 700 | 780) || !self.viewfinder_on() {
             return;
@@ -325,9 +326,21 @@ impl App {
                     [-130.0, -10.0, 2.0],
                 ),
             ],
+            // a ring of weak spots, from warm to cool, each with its shadow
+            "eight" => (0..8u8)
+                .map(|i| {
+                    let i = f32::from(i);
+                    let light = PlacedLight {
+                        brightness: 0.35,
+                        tint: Tint::Kelvin(2500.0 + 900.0 * i),
+                        ..spot
+                    };
+                    (light, [22.5 + 45.0 * i, 30.0, 3.0])
+                })
+                .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled, texture, texture-turned, texture-blurred, four or spots, then :panel or :picker"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected bulb, spot, angled, texture, texture-turned, texture-blurred, four, spots or eight, then :panel or :picker"
                 );
                 return;
             }

@@ -21,8 +21,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::ops::RangeInclusive;
 use uuid::Uuid;
 
-/// The most lights at once.
-pub const MAX: usize = 4;
+/// The most lights at once. Every one may be a spot, which asks for a
+/// projector shadow map (`snapshot::light::projector_budget`): no more than
+/// the renderer has.
+pub const MAX: usize = 8;
+const _: () = assert!(MAX <= aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS);
 /// 1: the brightest prim light (white, intensity 1).
 pub const BRIGHTNESS: RangeInclusive<f32> = 0.0..=4.0;
 /// Colour temperature (K).
@@ -138,7 +141,7 @@ pub struct FrameLight {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlacedLight {
-    /// Its number less one (0 to 3), kept while the others come and go.
+    /// Its number less one (under [`MAX`]), kept while the others come and go.
     pub slot: u8,
     pub on: bool,
     pub kind: Kind,
@@ -596,19 +599,19 @@ mod tests {
     }
 
     #[test]
-    fn slots_are_kept_and_a_fifth_light_is_refused() {
+    fn slots_are_kept_and_one_light_too_many_is_refused() {
         let mut lights = PlacedLights::default();
-        for slot in 0..4 {
+        for slot in 0..8 {
             assert_eq!(lights.add(EYE, SUBJECT), Some(slot));
         }
         assert_eq!(lights.add(EYE, SUBJECT), None);
         lights.selected = Some(1);
         lights.remove(1);
-        assert_eq!(lights.lights.iter().map(|l| l.slot).collect::<Vec<_>>(), [0, 2, 3]);
+        assert_eq!(lights.lights.iter().map(|l| l.slot).collect::<Vec<_>>(), [0, 2, 3, 4, 5, 6, 7]);
         assert_eq!(lights.selected, Some(0));
         assert_eq!(lights.add(EYE, SUBJECT), Some(1), "the free number is taken again");
-        assert_eq!(lights.lights.iter().map(|l| l.slot).collect::<Vec<_>>(), [0, 1, 2, 3]);
-        for slot in 0..4 {
+        assert_eq!(lights.lights.iter().map(|l| l.slot).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 7]);
+        for slot in 0..8 {
             lights.remove(slot);
         }
         assert_eq!((lights.lights.len(), lights.selected), (0, None));
@@ -907,7 +910,7 @@ mod tests {
         let mut lights = vec![nowhere];
         lights.extend([bad; 50]);
         sanitize(&mut lights);
-        assert_eq!(lights.iter().map(|l| l.slot).collect::<Vec<_>>(), [0, 1, 2, 3]);
+        assert_eq!(lights.iter().map(|l| l.slot).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 7]);
         let l = lights[0];
         assert_eq!((l.brightness, l.tint, l.reach, l.beam), (0.5, Tint::Kelvin(DAYLIGHT), 20.0, 10.0));
         assert_eq!((l.tilt, l.turn), (0.0, 90.0));

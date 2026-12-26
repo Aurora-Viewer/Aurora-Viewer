@@ -20,6 +20,10 @@ use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use uuid::Uuid;
 
+/// The lights' buttons on a row: as many as the panel is wide for, in every
+/// language.
+const BUTTONS_A_ROW: usize = 4;
+
 /// What the section is given of the world, in global metres.
 #[derive(Debug, Clone, Copy)]
 pub struct PlacedView {
@@ -147,15 +151,17 @@ pub(super) fn section(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights,
             ui.add(egui::Label::new(hint).wrap());
             return;
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for l in &lights.lights {
-                let label = tr!("photo-placed-number", number = i64::from(l.slot) + 1);
-                if chip(ui, p, &label, None, lights.selected == Some(l.slot), true).clicked() {
-                    lights.selected = Some(l.slot);
+        for some in lights.lights.chunks(BUTTONS_A_ROW) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for l in some {
+                    let label = tr!("photo-placed-number", number = i64::from(l.slot) + 1);
+                    if chip(ui, p, &label, None, lights.selected == Some(l.slot), true).clicked() {
+                        lights.selected = Some(l.slot);
+                    }
                 }
-            }
-        });
+            });
+        }
         let Some(light) = lights.current() else {
             return;
         };
@@ -202,7 +208,7 @@ fn header(ui: &mut egui::Ui, p: &Palette, lights: &mut PlacedLights, view: &Plac
                 .add_enabled_ui(room, |ui| widgets::flat_button(ui, p, tr!("photo-placed-add")))
                 .inner
                 .on_hover_text(tr!("photo-placed-add-tip"))
-                .on_disabled_hover_text(tr!("photo-placed-full"));
+                .on_disabled_hover_text(tr!("photo-placed-most", most = placed::MAX));
             if add.clicked() {
                 lights.add(view.eye, view.subject);
             }
@@ -484,11 +490,13 @@ mod tests {
         assert!(!pick.is_open());
     }
 
-    fn draw(lights: &mut PlacedLights, view: &PlacedView) {
+    /// The section drawn in a panel 360 points wide; how wide it came out.
+    fn draw(lights: &mut PlacedLights, view: &PlacedView) -> f32 {
         let ctx = egui::Context::default();
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
         let p = theme.palette();
+        let mut width = 0.0;
         for _ in 0..2 {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 900.0))),
@@ -506,8 +514,21 @@ mod tests {
                     pick: &mut TexturePick::default(),
                 };
                 section(ui, &p, lights, view, &mut textures);
+                width = ui.min_rect().width();
             }));
         }
+        width
+    }
+
+    /// The buttons of as many lights as there can be stay in the panel.
+    #[test]
+    fn every_lights_button_fits_in_the_panel() {
+        let mut lights = PlacedLights::default();
+        let empty = draw(&mut lights, &VIEW);
+        for _ in 0..placed::MAX {
+            lights.add(VIEW.eye, VIEW.subject).expect("room");
+        }
+        assert_eq!(draw(&mut lights, &VIEW), empty);
     }
 
     /// Drawn and left alone, the section moves nothing: the sliders read a
