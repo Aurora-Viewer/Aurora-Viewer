@@ -4375,6 +4375,44 @@ impl App {
         if self.demo { crate::demo::emoji_toggle_or(chosen) } else { chosen }
     }
 
+    /// Closes the windows that hold what the departing account typed or
+    /// chose, or the page it is signed in to: a profile's Feed and notes, a
+    /// report, a payment, unsaved land changes. The next session may be
+    /// another account's, which must not see nor send them. The reference
+    /// viewers close with the session.
+    fn close_account_windows(&mut self) {
+        // (the pictures' banners stay with the pictures, which are kept too:
+        // they are only made with them, `picture_pixels`)
+        let banners = std::mem::take(&mut self.profile_ui.banners);
+        self.profile_ui = Default::default();
+        self.profile_ui.banners = banners;
+        self.group_profile_ui = Default::default();
+        self.experience_profile_ui = Default::default();
+        self.report_abuse = Default::default();
+        self.pay_ui = Default::default();
+        self.buy_land_ui = Default::default();
+        self.land_ui = Default::default();
+        self.panels.about_land = false;
+        self.display_name_ui = Default::default();
+        self.create_landmark_ui = Default::default();
+        self.call_invite_ui = Default::default();
+        // nicknames and names to block being typed (each resident's sheet)
+        self.people_ui.session_ended();
+        self.contacts_people_ui = Default::default();
+        // the region's changes, its messages and the questions asked
+        self.region_ui = Default::default();
+        self.panels.region_estate = false;
+        self.sim_console_input = Default::default();
+        self.panels.sim_console = false;
+        // the build tools: a question (Abandon land, Divide…) and its land, a
+        // colour being tried, and what was asked too late to be sent
+        self.build.session_ended();
+        // (as `BuildTool::close` leaves it)
+        self.settings.build.edit_linked = false;
+        // the object profile has an editor of its own
+        self.object_profile = Default::default();
+    }
+
     fn back_to_login(&mut self, error: Option<String>) {
         self.vf_end_session();
         self.attention.title.set_account(None);
@@ -4611,6 +4649,13 @@ impl App {
         self.reset_avatar_health();
         self.avatar_reloads = Default::default();
         self.interactions = Default::default();
+        self.close_account_windows();
+        // the microphone too: left on, it would talk to the next login's
+        // neighbours by itself, whatever the account. Without the toggle's
+        // sound (LLVoiceClient starts each session with the talk state off)
+        self.mic_on = false;
+        self.mic_was = false;
+        self.mic_button_held = false;
         self.screen = Screen::Login;
         // (the next session starts in the default mode: asked again there)
         self.interest_list = Default::default();
