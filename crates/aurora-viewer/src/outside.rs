@@ -26,8 +26,10 @@
 //! for it, or its title-bar move drag crosses the viewer's edge
 //! (`widgets::Floater::goes_outside`: every eligible window, but the Dev
 //! Toolbox; none goes by itself).
-//! The wish ([`wanted`]) lasts while the window is open, for this session
-//! only: closed, or at the next start, it opens inside again. The window draws its body
+//! The wish ([`wanted`]) is kept with the interface's layout, until the
+//! user closes the window or brings it back inside: at the next start, or
+//! when its code draws it again after a logout, it opens outside again
+//! (issue #6985). The window draws its body
 //! in its window outside once there is one ([`native`]), asks for it
 //! otherwise ([`ask`]), and says at
 //! each pass that it drew there ([`seen`]). [`Outside::reconcile`], before
@@ -223,22 +225,29 @@ pub(crate) fn seen_now(ctx: &egui::Context) -> Vec<egui::Id> {
     ctx.data(|d| d.get_temp(seen_id())).unwrap_or_default()
 }
 
-/// The user sent the window `window` outside, in this session. Not written
-/// with the interface's layout: every window starts inside the viewer's
-/// window, and goes outside only when the user sends it there again
-/// (human request of 2026-12-03). A wish an older layout file holds is
-/// read back serialized, which `get_temp` ignores.
+/// The user sent the window `window` outside, and has not closed it or
+/// brought it back inside since. Written with the interface's layout, so
+/// that it opens outside again at the next start, as it was left (issue
+/// #6985). Its key is not the one 0.9.14 and older wrote (`"outside"`):
+/// a wish those layout files hold, which a later close could not forget,
+/// is not read back.
 pub(crate) fn wanted(ctx: &egui::Context, window: egui::Id) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(window.with("outside"))).unwrap_or(false)
+    ctx.data_mut(|d| d.get_persisted::<bool>(wanted_id(window))).unwrap_or(false)
 }
 
 pub(crate) fn want(ctx: &egui::Context, window: egui::Id, outside: bool) {
     ctx.data_mut(|d| {
-        d.insert_temp(window.with("outside"), outside);
-        if !outside {
+        if outside {
+            d.insert_persisted(wanted_id(window), true);
+        } else {
+            d.remove::<bool>(wanted_id(window));
             d.remove_temp::<egui::Pos2>(drag_start_id(window));
         }
     });
+}
+
+fn wanted_id(window: egui::Id) -> egui::Id {
+    window.with("outside kept")
 }
 
 fn drag_start_id(window: egui::Id) -> egui::Id {
@@ -574,6 +583,33 @@ fn on_wayland(window: &Window) -> bool {
     window
         .window_handle()
         .is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)))
+}
+
+/// What [`Outside::reconcile`] does with a window outside that nothing drew
+/// in at the last pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gone {
+    /// Closed. `by_user`: its cross, while it was left as it is, which
+    /// forgets the wish ([`wanted`]). Otherwise its code stopped drawing it
+    /// (a logout, a panel its code closed): the wish stays, and the window
+    /// opens outside again when its code draws it (issue #6985). The user's
+    /// other closes forget it where they happen (`Floater::show_outside`,
+    /// `widgets::toggle_floater`, `widgets::closed_by_user`).
+    Close { by_user: bool },
+    /// Left as it is ([`left_as_it_is`]), its cross not pressed.
+    Leave,
+}
+
+/// `left`: the window is left as it is ([`left_as_it_is`]); `close_asked`:
+/// its cross was pressed meanwhile, asked only of a window left as it is.
+fn let_go(left: bool, close_asked: impl FnOnce() -> bool) -> Gone {
+    if !left {
+        Gone::Close { by_user: false }
+    } else if close_asked() {
+        Gone::Close { by_user: true }
+    } else {
+        Gone::Leave
+    }
 }
 
 /// Whether a window of the interface nothing drew in at the last pass is
@@ -1269,23 +1305,18 @@ impl Outside {
         }
         for id in gone {
             let drawn_before = self.shared.borrow().windows.get(&id).is_some_and(|native| native.drawn);
-            if !left_as_it_is(kept, drawn_before, kept_before) {
-                self.close(renderer, ctx, id);
-                // closed (or brought back inside): it opens inside the
-                // viewer's window the next time, and only a drag or its
-                // button sends it out again (human request of 2026-12-03)
-                want(ctx, id.0, false);
-                continue;
-            }
             // left as it is (`keep`): what the system sent it is dropped,
             // not kept for the day its code runs again, and the keys go on
             // to the viewer. Its cross closes it at once; its code, which
             // alone says the window is closed, hears of it when it runs
             // again
-            if crate::ui::widgets::keep_close_asked(ctx, id.0) {
+            let left = left_as_it_is(kept, drawn_before, kept_before);
+            if let Gone::Close { by_user } = let_go(left, || crate::ui::widgets::keep_close_asked(ctx, id.0)) {
                 self.close(renderer, ctx, id);
-                self.closed.push(id.0);
-                want(ctx, id.0, false);
+                if by_user {
+                    self.closed.push(id.0);
+                    want(ctx, id.0, false);
+                }
                 continue;
             }
             if let Some(native) = self.shared.borrow_mut().windows.get_mut(&id) {
@@ -2114,9 +2145,10 @@ mod tests {
         assert_eq!(whole(egui::vec2(256.0, 203.5), 1.0), winit::dpi::LogicalSize::new(256.0, 204.0));
     }
 
-    /// A restart: the layout is written at exit and read at the next start.
+    /// A restart: the wish is written with the layout at exit and read at
+    /// the next start; the window itself (`native`) is opened again then.
     #[test]
-    fn a_window_sent_outside_starts_inside_after_a_restart() {
+    fn a_window_sent_outside_opens_outside_again_after_a_restart() {
         let ctx = egui::Context::default();
         let window = egui::Id::unique("conversations");
         want(&ctx, window, true);
@@ -2124,18 +2156,47 @@ mod tests {
         let saved = crate::ui::layout::text(&ctx).expect("the layout is written");
         let next = egui::Context::default();
         crate::ui::layout::apply(&next, &saved).expect("the layout is read");
-        assert!(!wanted(&next, window));
+        assert!(wanted(&next, window));
         assert!(!native(&next, window));
-        // a layout written before kept the wish: it is not read back either
+        // brought back inside (or closed by the user), it starts inside
+        want(&next, window, false);
+        let saved = crate::ui::layout::text(&next).expect("the layout is written");
+        let after = egui::Context::default();
+        crate::ui::layout::apply(&after, &saved).expect("the layout is read");
+        assert!(!wanted(&after, window));
+    }
+
+    /// 0.9.14 and older wrote the wish under another key, which a close
+    /// did not always forget: a layout file of theirs sends nothing outside.
+    #[test]
+    fn the_wish_an_older_layout_kept_is_not_read_back() {
+        let window = egui::Id::unique("conversations");
         let old = egui::Context::default();
         old.data_mut(|d| d.insert_persisted(window.with("outside"), true));
         let saved = crate::ui::layout::text(&old).expect("the layout is written");
         let next = egui::Context::default();
         crate::ui::layout::apply(&next, &saved).expect("the layout is read");
         assert!(!wanted(&next, window));
-        // and sent outside again, it goes
         want(&next, window, true);
         assert!(wanted(&next, window));
+    }
+
+    /// A window outside nothing drew in: only its cross forgets the wish.
+    /// Its code no longer drawing it (a logout) keeps it.
+    #[test]
+    fn only_the_users_close_forgets_the_wish_of_a_window_nothing_drew() {
+        let mut asked = false;
+        // not left as it is: closed, and the close is not asked about
+        assert_eq!(
+            let_go(false, || {
+                asked = true;
+                true
+            }),
+            Gone::Close { by_user: false }
+        );
+        assert!(!asked);
+        assert_eq!(let_go(true, || true), Gone::Close { by_user: true });
+        assert_eq!(let_go(true, || false), Gone::Leave);
     }
 
     #[test]

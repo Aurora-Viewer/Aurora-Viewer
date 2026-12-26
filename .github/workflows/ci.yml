@@ -54,6 +54,12 @@ jobs:
       - name: Code changed?
         id: changes
         uses: ./.github/actions/code-changed
+      # AGENTS.md stays loadable whole by the agents. Not tied to "Code
+      # changed?": a change to AGENTS.md alone is what this is for
+      - name: AGENTS.md can be read whole
+        if: github.event_name != 'push'
+        shell: powershell
+        run: ./scripts/test-agents-md.ps1
       # the version of rust-toolchain.toml, the same as on every PC: not the
       # runner's own stable, which changes the day a release comes out
       - name: Rust stable

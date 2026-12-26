@@ -89,7 +89,7 @@ pub(super) fn show(
     };
     let can = v.can(powers::LAND_CHANGE_MEDIA);
     let mime = if parcel.media.mime.is_empty() || parcel.media.mime == "none/none" {
-        "aucun/aucun".to_owned()
+        "none/none".to_owned()
     } else {
         parcel.media.mime.clone()
     };
@@ -328,9 +328,13 @@ fn with_held(shown: (i32, i32), held: Option<HeldMediaSize>) -> (i32, i32) {
 /// - A typed value is committed on Enter or when the field loses focus, not
 ///   at each keystroke, like Firestorm's spinner (`LLSpinCtrl::onEditorCommit`,
 ///   indra/llui/llspinctrl.cpp): typing 600 sends 600, not 6 then 60.
+/// - A field left with the number it shows changes nothing
+///   (`LLSpinCtrl::onEditorLostFocus`): egui would read a scripted 2048 back
+///   clamped to 1024, so its own number is not read as an edit.
 pub(super) fn media_size_field(value: &mut i32) -> egui::DragValue<'_> {
+    let shown = f64::from(*value);
     egui::DragValue::new(value)
-        .custom_parser(aurora_i18n::parse_number)
+        .custom_parser(move |text| aurora_i18n::parse_number(text).filter(|v| *v != shown))
         .range(0..=MEDIA_SIZE_MAX)
         .clamp_existing_to_range(false)
         .update_while_editing(false)
@@ -405,6 +409,17 @@ mod tests {
     /// `refreshed`, then presses Enter. Returns the commits seen while
     /// typing, then the field's value and every commit at the end.
     fn type_a_size(digits: &str, before: MediaTarget, after: MediaTarget, refreshed: i32) -> (Vec<i32>, i32, Vec<i32>) {
+        type_and_leave(digits, egui::Key::Enter, before, after, refreshed)
+    }
+
+    /// The same, leaving the field with the key `leave`.
+    fn type_and_leave(
+        digits: &str,
+        leave: egui::Key,
+        before: MediaTarget,
+        after: MediaTarget,
+        refreshed: i32,
+    ) -> (Vec<i32>, i32, Vec<i32>) {
         use crate::ui::widgets::elide_tests::Frames;
         let mut frames = Frames::new();
         crate::theme::Theme::default().apply(&frames.ctx, 1.0);
@@ -419,6 +434,8 @@ mod tests {
                 if r.changed() {
                     commits.push(*value);
                 }
+                // (what Tab goes to)
+                let _ = ui.button("next");
             });
         };
         let key = |key: egui::Key, modifiers: egui::Modifiers| {
@@ -453,7 +470,7 @@ mod tests {
         target.set(after);
         value = refreshed;
         run(&mut frames, &mut value, &mut commits, vec![]);
-        run(&mut frames, &mut value, &mut commits, key(egui::Key::Enter, egui::Modifiers::NONE));
+        run(&mut frames, &mut value, &mut commits, key(leave, egui::Modifiers::NONE));
         run(&mut frames, &mut value, &mut commits, vec![]);
         (typing, value, commits)
     }
@@ -466,6 +483,20 @@ mod tests {
         let (typing, value, commits) = type_a_size("600", here, here, 2048);
         assert_eq!(typing, Vec::<i32>::new(), "nothing is sent while typing");
         assert_eq!((value, commits), (600, vec![600]), "Enter sends the typed size once");
+    }
+
+    /// A field entered and left without typing sends nothing, with Enter or
+    /// Tab: a scripted 2048 is not read back as 1024. One typed in is sent,
+    /// clamped to the range.
+    #[test]
+    fn a_size_left_as_it_was_found_is_not_sent() {
+        let here = Some((7, 3));
+        for leave in [egui::Key::Enter, egui::Key::Tab] {
+            let (_, value, commits) = type_and_leave("", leave, here, here, 2048);
+            assert_eq!((value, commits), (2048, vec![]), "{leave:?}");
+            let (_, value, commits) = type_and_leave("3000", leave, here, here, 2048);
+            assert_eq!((value, commits), (1024, vec![1024]), "{leave:?}");
+        }
     }
 
     /// A size typed for one parcel is dropped when the selection changes

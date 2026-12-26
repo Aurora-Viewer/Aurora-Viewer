@@ -501,25 +501,72 @@ fn water_micro_count(quality:u32)->u32 {
     let q=min(quality,3u);
     return select(12u+4u*(q-2u),6u+2u*q,q<2u);
 }
+// The two tables are read at constant indices only, one wave a call, never
+// in a loop over `i`: with the loop's index, Radeon drivers (RX 7900 XTX and
+// RX 9070 XT, Vulkan, 26.3.1 to 26.12.1) drew the water in wide regular
+// stripes at the highest quality, worse with the viewing angle's reflections
+// (#4796, #5377), while other GPUs drew it right. The sums, their order and
+// each quality's count are those of the loop.
+fn water_micro_term(p: vec2<f32>, time: f32, footprint: f32, i: u32, mode: vec2<f32>, amplitude: f32) -> vec3<f32> {
+    let k=mode*0.3926990817;let frequency=length(k);
+    let phase=dot(k,p)-time*sqrt(9.81*frequency)+f32(i)*2.31;
+    let attenuation=1.0-smoothstep(0.6,2.5,frequency*footprint);
+    return vec3<f32>(k*cos(phase),sin(phase))*amplitude*attenuation;
+}
 // xy slope, z height. The same normals bend the rays in the caustics map.
 fn water_micro(p: vec2<f32>, time: f32, quality: u32, footprint: f32) -> vec3<f32> {
+    let count=water_micro_count(quality);
     var wave=vec3<f32>(0.0);
-    for(var i=0u;i<water_micro_count(quality);i++) {
-        let k=WATER_MICRO_MODES[i]*0.3926990817;let frequency=length(k);
-        let phase=dot(k,p)-time*sqrt(9.81*frequency)+f32(i)*2.31;
-        let attenuation=1.0-smoothstep(0.6,2.5,frequency*footprint);
-        wave+=vec3<f32>(k*cos(phase),sin(phase))*WATER_MICRO_AMPLITUDES[i]*attenuation;
-    }
+    wave+=water_micro_term(p,time,footprint,0u,WATER_MICRO_MODES[0],WATER_MICRO_AMPLITUDES[0]);
+    wave+=water_micro_term(p,time,footprint,1u,WATER_MICRO_MODES[1],WATER_MICRO_AMPLITUDES[1]);
+    wave+=water_micro_term(p,time,footprint,2u,WATER_MICRO_MODES[2],WATER_MICRO_AMPLITUDES[2]);
+    wave+=water_micro_term(p,time,footprint,3u,WATER_MICRO_MODES[3],WATER_MICRO_AMPLITUDES[3]);
+    wave+=water_micro_term(p,time,footprint,4u,WATER_MICRO_MODES[4],WATER_MICRO_AMPLITUDES[4]);
+    wave+=water_micro_term(p,time,footprint,5u,WATER_MICRO_MODES[5],WATER_MICRO_AMPLITUDES[5]);
+    if(count<=6u){return wave;}
+    wave+=water_micro_term(p,time,footprint,6u,WATER_MICRO_MODES[6],WATER_MICRO_AMPLITUDES[6]);
+    wave+=water_micro_term(p,time,footprint,7u,WATER_MICRO_MODES[7],WATER_MICRO_AMPLITUDES[7]);
+    if(count<=8u){return wave;}
+    wave+=water_micro_term(p,time,footprint,8u,WATER_MICRO_MODES[8],WATER_MICRO_AMPLITUDES[8]);
+    wave+=water_micro_term(p,time,footprint,9u,WATER_MICRO_MODES[9],WATER_MICRO_AMPLITUDES[9]);
+    wave+=water_micro_term(p,time,footprint,10u,WATER_MICRO_MODES[10],WATER_MICRO_AMPLITUDES[10]);
+    wave+=water_micro_term(p,time,footprint,11u,WATER_MICRO_MODES[11],WATER_MICRO_AMPLITUDES[11]);
+    if(count<=12u){return wave;}
+    wave+=water_micro_term(p,time,footprint,12u,WATER_MICRO_MODES[12],WATER_MICRO_AMPLITUDES[12]);
+    wave+=water_micro_term(p,time,footprint,13u,WATER_MICRO_MODES[13],WATER_MICRO_AMPLITUDES[13]);
+    wave+=water_micro_term(p,time,footprint,14u,WATER_MICRO_MODES[14],WATER_MICRO_AMPLITUDES[14]);
+    wave+=water_micro_term(p,time,footprint,15u,WATER_MICRO_MODES[15],WATER_MICRO_AMPLITUDES[15]);
     return wave;
 }
 
+// One wave's share of water_micro_curvature (constant indices: water_micro_term).
+fn water_micro_curvature_term(p:vec2<f32>,time:f32,i:u32,mode:vec2<f32>,amplitude:f32)->vec3<f32> {
+    let k=mode*0.3926990817;
+    let phase=dot(k,p)-time*sqrt(9.81*length(k))+f32(i)*2.31;
+    return vec3<f32>(k.x*k.x,k.x*k.y,k.y*k.y)*sin(phase)*amplitude;
+}
 // xx, xy, yy second derivatives of the same surface, for its optical Jacobian.
 fn water_micro_curvature(p:vec2<f32>,time:f32,quality:u32)->vec3<f32> {
+    let count=water_micro_count(quality);
     var curvature=vec3<f32>(0.0);
-    for(var i=0u;i<water_micro_count(quality);i++) {
-        let k=WATER_MICRO_MODES[i]*0.3926990817;
-        let phase=dot(k,p)-time*sqrt(9.81*length(k))+f32(i)*2.31;
-        curvature-=vec3<f32>(k.x*k.x,k.x*k.y,k.y*k.y)*sin(phase)*WATER_MICRO_AMPLITUDES[i];
-    }
+    curvature-=water_micro_curvature_term(p,time,0u,WATER_MICRO_MODES[0],WATER_MICRO_AMPLITUDES[0]);
+    curvature-=water_micro_curvature_term(p,time,1u,WATER_MICRO_MODES[1],WATER_MICRO_AMPLITUDES[1]);
+    curvature-=water_micro_curvature_term(p,time,2u,WATER_MICRO_MODES[2],WATER_MICRO_AMPLITUDES[2]);
+    curvature-=water_micro_curvature_term(p,time,3u,WATER_MICRO_MODES[3],WATER_MICRO_AMPLITUDES[3]);
+    curvature-=water_micro_curvature_term(p,time,4u,WATER_MICRO_MODES[4],WATER_MICRO_AMPLITUDES[4]);
+    curvature-=water_micro_curvature_term(p,time,5u,WATER_MICRO_MODES[5],WATER_MICRO_AMPLITUDES[5]);
+    if(count<=6u){return curvature;}
+    curvature-=water_micro_curvature_term(p,time,6u,WATER_MICRO_MODES[6],WATER_MICRO_AMPLITUDES[6]);
+    curvature-=water_micro_curvature_term(p,time,7u,WATER_MICRO_MODES[7],WATER_MICRO_AMPLITUDES[7]);
+    if(count<=8u){return curvature;}
+    curvature-=water_micro_curvature_term(p,time,8u,WATER_MICRO_MODES[8],WATER_MICRO_AMPLITUDES[8]);
+    curvature-=water_micro_curvature_term(p,time,9u,WATER_MICRO_MODES[9],WATER_MICRO_AMPLITUDES[9]);
+    curvature-=water_micro_curvature_term(p,time,10u,WATER_MICRO_MODES[10],WATER_MICRO_AMPLITUDES[10]);
+    curvature-=water_micro_curvature_term(p,time,11u,WATER_MICRO_MODES[11],WATER_MICRO_AMPLITUDES[11]);
+    if(count<=12u){return curvature;}
+    curvature-=water_micro_curvature_term(p,time,12u,WATER_MICRO_MODES[12],WATER_MICRO_AMPLITUDES[12]);
+    curvature-=water_micro_curvature_term(p,time,13u,WATER_MICRO_MODES[13],WATER_MICRO_AMPLITUDES[13]);
+    curvature-=water_micro_curvature_term(p,time,14u,WATER_MICRO_MODES[14],WATER_MICRO_AMPLITUDES[14]);
+    curvature-=water_micro_curvature_term(p,time,15u,WATER_MICRO_MODES[15],WATER_MICRO_AMPLITUDES[15]);
     return curvature;
 }

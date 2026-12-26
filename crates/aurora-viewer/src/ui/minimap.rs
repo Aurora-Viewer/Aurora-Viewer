@@ -1047,6 +1047,14 @@ pub(super) fn draw_directions_avoiding(painter: &egui::Painter, rect: Rect, rot:
     draw_directions_styled(painter, rect, rot, font_size, &Directions::PLAIN, blocked);
 }
 
+/// The four major letters alone, north up, clear of the map's overlays: the
+/// world map's full-frame layout. Its panels hold the corners, where the
+/// Second Life viewer puts the minor ones (LLWorldMapView::updateDirections);
+/// pushed inwards off them, NE or SW floated over the middle of the map.
+pub(super) fn draw_major_directions_avoiding(painter: &egui::Painter, rect: Rect, font_size: f32, blocked: impl Fn(Rect) -> bool) {
+    draw_directions_styled(painter, rect, 0.0, font_size, &Directions::MAJOR, blocked);
+}
+
 /// The look of the cardinal letters.
 struct Directions {
     /// North set apart: its colour, and the fill and radius of the chip
@@ -1070,6 +1078,12 @@ impl Directions {
         minor: LETTERS,
         shadow: false,
         minor_from: None,
+    };
+
+    /// The world map's letters without the minor directions.
+    const MAJOR: Directions = Directions {
+        minor_from: Some(f32::INFINITY),
+        ..Directions::PLAIN
     };
 }
 
@@ -1498,8 +1512,14 @@ impl MiniMap {
             }
         }
         self.dragging = interactive && resp.dragged();
-        if interactive && resp.hovered() && pan_drag {
+        // the hand shows on a press, or with Shift held; a locked map hovered
+        // keeps the plain pointer, as most of its use is hovering and
+        // clicking (human request, 2026-12-12)
+        if interactive && resp.hovered() && ui.input(|i| i.modifiers.shift) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if interactive && pan_drag && resp.is_pointer_button_down_on() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
         if self.dragging {
             self.pan += resp.drag_delta();
@@ -2089,6 +2109,11 @@ impl MiniMap {
                 true,
             ) {
                 opts.mini_locked = !opts.mini_locked;
+            }
+            // Aurora: the windows' title-bar reset (#4756), here since the
+            // map has no title bar; greyed while its place is locked
+            if menu::item_if(ui, p, "restore", aurora_i18n::tr!("common-window-reset"), !opts.mini_locked) {
+                super::widgets::reset_window(ui.ctx(), "minimap");
             }
             menu::submenu(ui, p, "messages-filled", aurora_i18n::tr!("ui-minimap-chat-range"), true, |ui| {
                 let mut k = super::colors::get();

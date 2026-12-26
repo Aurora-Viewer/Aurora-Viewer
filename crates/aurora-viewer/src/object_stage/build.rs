@@ -19,7 +19,7 @@ use crate::scene::Scene;
 use crate::scene::anim::SkeletonBase;
 use crate::scene::avatar::{AvatarLibrary, IMG_INVISIBLE};
 use crate::scene::jobs::SculptMap;
-use crate::scene::meshes::MeshView;
+use crate::scene::meshes::{FinestLevel, NoFaces};
 use crate::scene::textures::{PreviewRevision, PreviewSource, is_builtin_transparent};
 use crate::shape_editor::material::Face;
 use crate::world::World;
@@ -46,10 +46,38 @@ const MAX_DEPTH: usize = 16;
 /// A prim has at most nine faces, a mesh eight, a sculpt one.
 const MAX_FACES: usize = 9;
 
+/// The faces of a mesh at one of its levels of detail: which one (0 to 3), and where
+/// its block is in the asset.
+#[derive(Clone)]
+struct Detail {
+    lod: usize,
+    block: (usize, usize),
+    faces: Arc<Vec<aurora_assets::MeshFace>>,
+}
+
+impl Detail {
+    /// The finest that can be had: `level`, or what the view has so far, which stays
+    /// while the mesh is downloaded again, its coarse levels first. True: the disk could
+    /// not give `level` back.
+    fn finest(level: Option<&FinestLevel>, so_far: Option<&Detail>) -> (Option<Detail>, bool) {
+        let is_new = |level: &&FinestLevel| so_far.is_none_or(|d| d.lod <= level.lod() && d.block != level.block());
+        let Some(level) = level.filter(is_new) else {
+            return (so_far.cloned(), false);
+        };
+        match level.decode() {
+            Ok(faces) => {
+                let (lod, block, faces) = (level.lod(), level.block(), Arc::new(faces));
+                (Some(Detail { lod, block, faces }), false)
+            }
+            Err(why) => (so_far.cloned(), why == NoFaces::Gone),
+        }
+    }
+}
+
 enum Shape {
     Mesh {
         asset: Uuid,
-        data: Option<Box<MeshView>>,
+        level: Option<FinestLevel>,
         skin: Option<Arc<SkinInfo>>,
     },
     Prim(Box<VolumeParams>),
@@ -106,9 +134,21 @@ pub(super) struct RawPrim {
     own: Option<usize>,
 }
 
+/// A rigged mesh worn on the stage that is no object of the world: the
+/// import window's, as its preview draws it (its parts' skins on the
+/// default skeleton's joints, `imports::preview`), shown on our own outfit
+/// (human request, 2026-12-21).
+#[derive(Clone)]
+pub struct Extra {
+    pub id: Uuid,
+    pub model: Arc<Model>,
+}
+
 /// Everything a model is made from, held by reference: cheap to take.
 pub struct Input {
     prims: Vec<RawPrim>,
+    /// Worn after the objects, as a group of its own.
+    pub extra: Option<Extra>,
     roots: Vec<Uuid>,
     worn: bool,
     /// The wearer's shape.
@@ -162,6 +202,7 @@ impl Input {
         }
         Input {
             prims,
+            extra: None,
             roots: groups.iter().map(|g| g.root).collect(),
             worn,
             body,
@@ -171,15 +212,26 @@ impl Input {
             key: hasher.finish().max(1),
         }
     }
+
+    /// One of these meshes is in memory.
+    pub fn holds_any(&self, meshes: &[Uuid]) -> bool {
+        let holds = |shape: &Shape| match shape {
+            Shape::Mesh {
+                asset, level: Some(level), ..
+            } => level.is_held() && meshes.contains(asset),
+            _ => false,
+        };
+        !meshes.is_empty() && self.prims.iter().any(|prim| holds(&prim.shape))
+    }
 }
 
 fn hash_prim(prim: &RawPrim, hasher: &mut impl Hasher) {
     prim.id.hash(hasher);
     match &prim.shape {
-        Shape::Mesh { asset, data, skin } => {
+        Shape::Mesh { asset, level, skin } => {
             asset.hash(hasher);
             // a finer level that arrives makes another model
-            data.as_ref().and_then(|d| d.lod_section(3)).map(<[u8]>::len).hash(hasher);
+            level.as_ref().map(FinestLevel::block).hash(hasher);
             skin.as_ref().map(|s| s.joint_names.len()).hash(hasher);
         }
         Shape::Prim(params) => format!("{params:?}").hash(hasher),
@@ -221,14 +273,14 @@ fn raw_prim(
     let params = object.visual_volume();
     let shape = match params.sculpt {
         Some(sculpt) if params.is_mesh() => {
-            let data = scene.meshes.view(&sculpt.texture).map(Box::new);
-            let skin = data
-                .as_ref()
-                .and_then(|m| m.skin.clone())
+            let skin = scene
+                .meshes
+                .meta(&sculpt.texture)
+                .and_then(|m| m.skin)
                 .filter(|skin| (worn || own.is_some()) && !skin.joint_names.is_empty());
             Shape::Mesh {
                 asset: sculpt.texture,
-                data,
+                level: scene.meshes.finest_level(&sculpt.texture),
                 skin,
             }
         }
@@ -385,7 +437,17 @@ pub struct StageModel {
     /// The bones at rest.
     still: Arc<[Mat4]>,
     images: HashMap<Uuid, (PreviewRevision, Arc<Image>)>,
-    meshes: HashMap<(Uuid, usize), Arc<Vec<aurora_assets::MeshFace>>>,
+    meshes: HashMap<Uuid, Detail>,
+}
+
+/// What was made of an [`Input`].
+#[derive(Default)]
+pub struct Prepared {
+    /// None when nothing of it can be drawn.
+    pub model: Option<StageModel>,
+    /// The meshes that it was made without, or with a coarser level: they left the
+    /// memory, and the disk could not give them back.
+    pub gone: Vec<Uuid>,
 }
 
 /// How the model stands in a frame.
@@ -403,8 +465,8 @@ struct Drawn {
 }
 
 impl Input {
-    /// The model; None when nothing of it can be drawn.
-    pub fn prepare(self, lib: &AvatarLibrary, previous: Option<&StageModel>) -> Option<StageModel> {
+    /// The model. What `previous` has of it already is not made again.
+    pub fn prepare(self, lib: &AvatarLibrary, previous: Option<&StageModel>) -> Prepared {
         let images: HashMap<Uuid, (PreviewRevision, Arc<Image>)> = self
             .textures
             .into_par_iter()
@@ -419,27 +481,21 @@ impl Input {
                 Some((id, (revision, image)))
             })
             .collect();
-        let decoded: Vec<Option<(Uuid, usize, Arc<Vec<aurora_assets::MeshFace>>)>> = self
+        // (of each prim that is a mesh, and the mesh if it is gone)
+        let decoded: Vec<(Option<(Uuid, Detail)>, Option<Uuid>)> = self
             .prims
             .par_iter()
             .map(|prim| {
-                let Shape::Mesh { asset, data, .. } = &prim.shape else {
-                    return None;
+                let Shape::Mesh { asset, level, .. } = &prim.shape else {
+                    return (None, None);
                 };
-                let section = data.as_ref()?.lod_section(3)?;
-                let key = (*asset, section.len());
-                let faces = match previous.and_then(|p| p.meshes.get(&key)) {
-                    Some(faces) => faces.clone(),
-                    None => Arc::new(aurora_assets::decode_mesh_lod(section).ok()?),
-                };
-                Some((key.0, key.1, faces))
+                let so_far = previous.and_then(|p| p.meshes.get(asset));
+                let (detail, is_gone) = Detail::finest(level.as_ref(), so_far);
+                (detail.map(|detail| (*asset, detail)), is_gone.then_some(*asset))
             })
             .collect();
-        let meshes: HashMap<(Uuid, usize), Arc<Vec<aurora_assets::MeshFace>>> = decoded
-            .iter()
-            .flatten()
-            .map(|(asset, len, faces)| ((*asset, *len), faces.clone()))
-            .collect();
+        let gone = decoded.iter().filter_map(|(_, gone)| *gone).collect();
+        let meshes: HashMap<Uuid, Detail> = decoded.iter().filter_map(|(detail, _)| detail.clone()).collect();
         let rig = &lib.rig;
         let skeleton = self.worn.then(|| rest(lib, &self.prims, self.body.as_deref()));
         let own: Vec<Own> = self
@@ -467,9 +523,9 @@ impl Input {
             worn: self.worn,
             ..Building::default()
         };
-        for (prim, decoded) in self.prims.iter().zip(&decoded) {
-            let drawn = match (&prim.shape, decoded) {
-                (Shape::Mesh { .. }, Some((_, _, faces))) => mesh_faces(faces),
+        for (prim, (detail, _)) in self.prims.iter().zip(&decoded) {
+            let drawn = match (&prim.shape, detail) {
+                (Shape::Mesh { .. }, Some((_, detail))) => mesh_faces(&detail.faces),
                 (Shape::Mesh { .. }, None) => continue,
                 (Shape::Prim(params), _) => prim_faces(&aurora_prim::generate_volume(params, aurora_prim::volume::DETAIL_SCALES[3])),
                 (Shape::Sculpt(params, map), _) => prim_faces(&aurora_prim::generate_sculpt(
@@ -492,7 +548,13 @@ impl Input {
             };
             out.prim(prim, drawn, skin, rig, &images);
         }
-        out.finish(self.roots, skeleton, rig, own, images, meshes)
+        let mut roots = self.roots;
+        if let Some(extra) = &self.extra {
+            out.extra(extra, roots.len());
+            roots.push(extra.id);
+        }
+        let model = out.finish(roots, skeleton, rig, own, images, meshes);
+        Prepared { model, gone }
     }
 }
 
@@ -683,6 +745,7 @@ impl Building {
             self.vertices += vertices.len();
             self.parts.push(Part {
                 diagnostic: false,
+                guide: None,
                 vertices,
                 indices: d.indices,
                 textures,
@@ -731,6 +794,96 @@ impl Building {
         });
     }
 
+    /// `extra`'s parts as the group `group`: a bone per joint of each skin,
+    /// on the wearer's joint of that index, as a rigged mesh worn; a part
+    /// without a skin (a level or piece the file left unrigged) stands where
+    /// the import preview draws it, as its Weights view shows it unposed.
+    /// Its guides and diagnostic parts are the import preview's own. Never
+    /// cut for the outfit's vertices: it is what the view is for.
+    fn extra(&mut self, extra: &Extra, group: usize) {
+        let (first_bone, first_part, first_cluster) = (self.bind.len(), self.parts.len(), self.clusters.len());
+        let shown = extra.model.parts.iter().filter(|part| part.guide.is_none() && !part.diagnostic);
+        let mut skins: Vec<(*const Skin, Arc<Skin>)> = Vec::new();
+        let mut still: Option<Arc<Skin>> = None;
+        for part in shown {
+            let ours = match &part.skin {
+                Some(skin) => self.extra_skin(&mut skins, skin),
+                None => still
+                    .get_or_insert_with(|| {
+                        let bone = self.bind.len();
+                        self.drivers.push(Driver::Still(Mat4::IDENTITY));
+                        self.bind.push(Mat4::IDENTITY);
+                        Arc::new(Skin {
+                            joints: vec![bone],
+                            inverse_bind: vec![Mat4::IDENTITY],
+                            rest: vec![Mat4::IDENTITY],
+                        })
+                    })
+                    .clone(),
+            };
+            // (a part without a skin: its vertices on the one still bone)
+            let vertices: Arc<[Vertex]> = if part.skin.is_some() {
+                part.vertices.clone()
+            } else {
+                part.vertices
+                    .iter()
+                    .map(|v| Vertex {
+                        joints: [0; 4],
+                        weights: [1.0, 0.0, 0.0, 0.0],
+                        ..*v
+                    })
+                    .collect()
+            };
+            let start = ours.joints.first().copied().unwrap_or(first_bone);
+            self.clusters
+                .extend(clusters(&vertices, &part.indices, start, ours.joints.len(), self.parts.len()));
+            self.vertices += vertices.len();
+            self.parts.push(Part {
+                diagnostic: false,
+                guide: None,
+                vertices,
+                indices: part.indices.clone(),
+                textures: part.textures.clone(),
+                material: part.material,
+                skin: Some(ours),
+            });
+        }
+        if self.parts.len() == first_part {
+            self.drivers.truncate(first_bone);
+            self.bind.truncate(first_bone);
+            return;
+        }
+        self.units.push(Unit {
+            id: extra.id,
+            group,
+            clusters: first_cluster..self.clusters.len(),
+            bones: first_bone..self.bind.len(),
+            parts: first_part..self.parts.len(),
+        });
+    }
+
+    /// The bones of an extra part's skin (shared by the parts that share
+    /// it): the wearer's joints it names.
+    fn extra_skin(&mut self, skins: &mut Vec<(*const Skin, Arc<Skin>)>, skin: &Arc<Skin>) -> Arc<Skin> {
+        match skins.iter().find(|(at, _)| std::ptr::eq(*at, Arc::as_ptr(skin))) {
+            Some((_, ours)) => ours.clone(),
+            None => {
+                let start = self.bind.len();
+                for (joint, matrix) in skin.joints.iter().zip(&skin.inverse_bind) {
+                    self.drivers.push(Driver::Joint(*joint));
+                    self.bind.push(*matrix);
+                }
+                let ours = Arc::new(Skin {
+                    joints: (start..self.bind.len()).collect(),
+                    inverse_bind: self.bind[start..].to_vec(),
+                    rest: vec![Mat4::IDENTITY; self.bind.len() - start],
+                });
+                skins.push((Arc::as_ptr(skin), ours.clone()));
+                ours
+            }
+        }
+    }
+
     fn finish(
         self,
         roots: Vec<Uuid>,
@@ -738,7 +891,7 @@ impl Building {
         rig: &crate::scene::anim::Rig,
         own: Vec<Own>,
         images: HashMap<Uuid, (PreviewRevision, Arc<Image>)>,
-        meshes: HashMap<(Uuid, usize), Arc<Vec<aurora_assets::MeshFace>>>,
+        meshes: HashMap<Uuid, Detail>,
     ) -> Option<StageModel> {
         if self.units.is_empty() {
             return None;
@@ -884,6 +1037,17 @@ impl Frame {
     }
 }
 
+/// How much larger an upright figure has to show before it is framed again
+/// (`Steady::upright`): more of its outfit arrived, past what a pose
+/// spreading its arms or legs makes of it.
+const UPRIGHT_GROWN: f32 = 1.5;
+
+/// How far an upright figure's body goes before it is framed again, in radii
+/// of its frame: past a sit's lowered hip and a walk's bob.
+const UPRIGHT_AWAY: f32 = 0.6;
+/// How near its body the frame then stops.
+const UPRIGHT_THERE: f32 = 0.05;
+
 /// The frame of a moving avatar: held by its body, so that nothing that moves
 /// on it (a tail, wings, arms, a swaying hip) moves the picture.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -891,6 +1055,8 @@ pub struct Steady {
     pub frame: Frame,
     /// Where the body is for the frame to stay as it is.
     body: Vec3,
+    /// An upright figure went far from its frame, which glides after it.
+    gliding: bool,
 }
 
 impl Steady {
@@ -906,7 +1072,42 @@ impl Steady {
             // avatar small)
             frame.radius = half.length().clamp(frame.radius, frame.radius * 1.2);
         }
-        Steady { frame, body }
+        Steady {
+            frame,
+            body,
+            gliding: false,
+        }
+    }
+
+    /// The frame of an upright figure in its own view (`StageUi::upright`):
+    /// `held` as it is while the figure moves in it, framed again only when
+    /// it changes size a lot (its outfit still arriving; not a pose that
+    /// spreads its arms), or when its body is far from where it was framed
+    /// (an animation that moved the hip, or left it moved): the view would
+    /// turn about an empty spot, and its reset would show nothing. It then
+    /// glides there, `ease` (0 to 1) of the way each time, so that a move
+    /// that travels does not make the picture jump.
+    pub fn upright(held: Option<Steady>, bounds: &Bounds, body: Vec3, ease: f32) -> Steady {
+        let now = Steady::of(bounds, body);
+        let Some(mut held) = held.filter(|held| {
+            let radius = held.frame.radius;
+            now.frame.radius < radius * UPRIGHT_GROWN && now.frame.radius > radius * 0.6
+        }) else {
+            return now;
+        };
+        let away = body.distance(held.body);
+        held.gliding = away > held.frame.radius * if held.gliding { UPRIGHT_THERE } else { UPRIGHT_AWAY };
+        if held.gliding {
+            held.body = held.body.lerp(now.body, ease);
+            held.frame.center = held.frame.center.lerp(now.frame.center, ease);
+            held.frame.low += (now.frame.low - held.frame.low) * ease;
+        }
+        held
+    }
+
+    /// The frame is still on its way (`upright`).
+    pub fn gliding(&self) -> bool {
+        self.gliding
     }
 
     /// What is shown now is of another size (more of it has arrived).
@@ -936,6 +1137,12 @@ impl Steady {
 }
 
 impl StageModel {
+    /// The level of detail that a mesh is shown at.
+    #[cfg(test)]
+    pub fn level_of(&self, mesh: &Uuid) -> Option<usize> {
+        self.meshes.get(mesh).map(|detail| detail.lod)
+    }
+
     /// Every bone, for the joints of `skeleton`: the wearer's, then those of
     /// each animesh (those at rest for the ones it lacks).
     pub fn bones(&self, skeleton: &[Mat4]) -> Arc<[Mat4]> {

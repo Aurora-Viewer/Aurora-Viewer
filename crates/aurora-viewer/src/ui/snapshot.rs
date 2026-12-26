@@ -1,10 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterenvironmentadjust.cpp,
+//   [Firestorm] newview/llfloaterenvironmentadjust.cpp,
 //   newview/llfloaterenvironmentadjust.h,
 //   newview/llpanelsnapshotinventory.cpp, newview/llpanelsnapshotpostcard.cpp
 //     Copyright (C) 2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/floater_snapshot.xml,
+//   newview/skins/default/xui/en/panel_snapshot_local.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Beq Janus (FS:Beq, optional timestamps in names) and
+//     Liny Odell (FS:LO, folder kept between sessions)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -48,6 +54,8 @@ const FOCAL_PRESETS: [f32; 5] = [24.0, 35.0, 50.0, 85.0, 135.0];
 
 #[derive(Default)]
 pub struct SnapshotUi {
+    /// The settings scroll to the depth of field once (the demo's).
+    pub reveal_dof: bool,
     /// The full-frame view instead of the interface.
     pub full_frame: bool,
     /// The photo is taken and shown still until saved or released.
@@ -65,6 +73,11 @@ pub struct SnapshotUi {
     /// The quick light, for the photo only (never saved), set in the
     /// viewfinder's light panel (`light_only`).
     pub light: crate::snapshot::light::PhotoLight,
+    /// The studio lights placed around the subject (never saved but in a
+    /// camera preset; they last until the logout).
+    pub placed: crate::snapshot::placed_lights::PlacedLights,
+    /// The choice of a studio spot's texture.
+    pub placed_texture: super::viewfinder::placed_lights::TexturePick,
     /// The free camera's switch and flight (never saved).
     pub free: crate::camera::free::FreeSettings,
     /// The looks editor's state (`ui::looks_editor`).
@@ -207,11 +220,17 @@ pub struct View<'a> {
     /// The session's photos, shown instead of the folder's once there is
     /// one (None in the Legacy style).
     pub reel: Option<crate::ui::photo_reel::ReelView<'a>>,
-    pub folder: PathBuf,
+    /// The photos' folder, as shown.
+    pub folder: &'a str,
     /// The destination is the inventory.
     pub inventory: Option<InventoryView>,
     /// The message tells of a photo saved to the inventory ("Show").
     pub item_saved: bool,
+    /// The message is a notice (a refused dialog, an import), not a result:
+    /// no button of an earlier result beside it.
+    pub notice: bool,
+    /// That notice is a refused click: what to do is said in it.
+    pub refusal: bool,
     /// The destination is the profile feed.
     pub profile: Option<ProfileView>,
     /// The message tells of a post to the profile feed ("View").
@@ -232,6 +251,8 @@ pub struct View<'a> {
     pub hdr: bool,
     /// Preferences' shadow softness and intensity, under the photo's own.
     pub shadows: ShadowView,
+    /// Preferences' largest blur and quality, under the photo's own.
+    pub lens: LensView,
     pub env: EnvView<'a>,
     /// The key that brings the free camera back (Escape by default).
     pub back_key: Option<crate::keybinds::Binding>,
@@ -260,6 +281,14 @@ pub struct ShadowView {
     pub softness: f32,
     pub intensity: f32,
     pub soft: bool,
+}
+
+/// What the depth of field's rows show of Preferences' lens until the photo
+/// has its own (`PhotoDof::max_coc`, `quality`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LensView {
+    pub max_coc: f32,
+    pub quality: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -557,23 +586,30 @@ impl SnapshotUi {
         });
         if let Some((fraction, what)) = &view.busy {
             widgets::progress(ui, p, "photo_progress", *fraction, ui.available_width(), what, None);
-        } else if let Some((text, true)) = view.message {
-            // an error has no button beside it: its reason wraps, never cut,
-            // and scrolls past a few lines (from its top: each message said,
-            // the same text again included, has its own place)
+        }
+        // under the progress too, a notice is said: a click refused meanwhile
+        // (a LUT import, its file dialog already open) is never silent. The
+        // outcome of an earlier photo waits for the end of the progress.
+        let message = view.message.filter(|_| !busy || view.notice);
+        if let Some((text, error)) = message.filter(|(_, error)| *error || view.refusal) {
+            // an error or a refusal has no button beside it: its reason
+            // wraps, never cut, and scrolls past a few lines (from its top:
+            // each message said, the same text again included, has its own
+            // place)
+            let color = if *error { p.danger } else { p.warn };
             crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("photo_error", view.message_seq))
                 .max_height(ERROR_MAX_HEIGHT)
                 .show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.danger)).wrap())
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).wrap())
                 });
-        } else if let Some((text, error)) = view.message {
+        } else if let Some((text, _)) = message {
             // the button on the right, the text cut before it (a long file
             // name never widens the window)
             let line = Vec2::new(ui.available_width(), 26.0);
             ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let button = match () {
-                    _ if *error => None,
+                    _ if view.notice => None,
                     _ if view.item_saved => Some((aurora_i18n::tr!("photo-show-in-inventory"), Action::ShowItem)),
                     _ if view.profile_posted => Some((aurora_i18n::tr!("photo-profile-show"), Action::ShowProfile)),
                     _ => view
@@ -585,9 +621,8 @@ impl SnapshotUi {
                 {
                     out.push(action);
                 }
-                let color = if *error { p.danger } else { p.success };
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).truncate());
+                    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.success)).truncate());
                 });
             });
         }
@@ -820,6 +855,8 @@ impl SnapshotUi {
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-360-format")).color(p.ink));
                 });
+                // (the 360° image takes its own name: the region and the time)
+                file_rows(ui, p, s, view, false, out);
             }
             (None, None, None) => {
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
@@ -835,6 +872,7 @@ impl SnapshotUi {
                         ui.add(egui::Slider::new(&mut s.jpeg_quality, 1..=100));
                     });
                 }
+                file_rows(ui, p, s, view, true, out);
             }
         }
 
@@ -976,9 +1014,16 @@ impl SnapshotUi {
         {
             out.push(Action::TurnToCamera);
         }
+        row(ui, p, aurora_i18n::tr!("photo-sound"), None, |ui| {
+            widgets::switch(ui, p, &mut s.sound);
+        });
 
+        let dof = ui.cursor();
         section(ui, p, "focus-centered", aurora_i18n::tr!("photo-section-dof"));
-        ui.add_enabled_ui(!self.pano, |ui| dof_rows(ui, p, &mut s.dof));
+        ui.add_enabled_ui(!self.pano, |ui| dof_rows(ui, p, &mut s.dof, view.lens));
+        if std::mem::take(&mut self.reveal_dof) {
+            ui.scroll_to_rect(dof.with_max_y(ui.cursor().top()), Some(egui::Align::Center));
+        }
         // (the photo's light: the viewfinder dock's sun button, `light_only`)
 
         let filter = ui.cursor();
@@ -996,33 +1041,6 @@ impl SnapshotUi {
         if std::mem::take(&mut self.looks.reveal) {
             ui.scroll_to_rect(filter.with_max_y(ui.cursor().top()), Some(egui::Align::Center));
         }
-
-        ui.add_space(2.0);
-        widgets::collapsing(ui, p, "photo_file", aurora_i18n::tr!("photo-section-file"), false, |ui| {
-            row(ui, p, aurora_i18n::tr!("photo-base-name"), None, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut s.base_name).desired_width(150.0));
-            });
-            row(ui, p, aurora_i18n::tr!("photo-timestamp"), None, |ui| {
-                widgets::switch(ui, p, &mut s.timestamp_names);
-            });
-            row(
-                ui,
-                p,
-                aurora_i18n::tr!("photo-folder"),
-                Some(&view.folder.display().to_string()),
-                |ui| {
-                    if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-folder-change")).clicked() {
-                        out.push(Action::ChooseFolder);
-                    }
-                },
-            );
-            row(ui, p, aurora_i18n::tr!("photo-remember-folder"), None, |ui| {
-                widgets::switch(ui, p, &mut s.remember_folder);
-            });
-            row(ui, p, aurora_i18n::tr!("photo-sound"), None, |ui| {
-                widgets::switch(ui, p, &mut s.sound);
-            });
-        });
     }
 
     /// The warning before "Photo quality" is first turned on: it raises
@@ -1295,10 +1313,83 @@ fn resolutions(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View) {
     });
 }
 
-/// The window's depth of field (the mockup's card): on, aperture, focus by
-/// click, pointer or a distance set by hand. It drives the view's effect
-/// while the window is open; Preferences › Graphics keeps its own.
-fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof) {
+/// The photo's aperture on a slider, the same here and in Phototools: by
+/// hundredths under f/1, where a tenth is half a stop.
+pub(crate) fn aperture_slider(f: &mut f32) -> egui::Slider<'_> {
+    let decimals = if *f < 1.0 { 2 } else { 1 };
+    egui::Slider::new(f, crate::dof::PHOTO_F_NUMBER)
+        .logarithmic(true)
+        .prefix("f/")
+        .fixed_decimals(decimals)
+        .clamping(egui::SliderClamping::Edits)
+        .custom_parser(aurora_i18n::parse_number)
+}
+
+/// The photo's largest blur (pixels at the window's height) on a slider.
+pub(crate) fn largest_blur_slider(px: &mut f32) -> egui::Slider<'_> {
+    egui::Slider::new(px, crate::dof::MAX_COC)
+        .suffix(" px")
+        .fixed_decimals(1)
+        .clamping(egui::SliderClamping::Edits)
+        .custom_parser(aurora_i18n::parse_number)
+}
+
+/// The quality of the photo's blur on a slider.
+pub(crate) fn blur_quality_slider(quality: &mut f32) -> egui::Slider<'_> {
+    egui::Slider::new(quality, crate::dof::QUALITY)
+        .fixed_decimals(2)
+        .clamping(egui::SliderClamping::Edits)
+        .custom_parser(aurora_i18n::parse_number)
+}
+
+/// A value that is the photo's own once moved (`own`), Preferences'
+/// (`base`) until then: its slider, and the button that gives Preferences'
+/// back.
+pub(crate) fn own_slider(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    own: &mut Option<f32>,
+    base: f32,
+    reset: &str,
+    slider: impl for<'a> FnOnce(&'a mut f32) -> egui::Slider<'a>,
+) {
+    // (shown, Preferences' value must not turn into the photo's own)
+    let mut value = own.unwrap_or(base);
+    if ui.add(slider(&mut value)).changed() {
+        *own = Some(value);
+    }
+    if widgets::icon_button(ui, p, "restore", reset, own.is_some()) {
+        *own = None;
+    }
+}
+
+/// A row of the lens: its label (`tip` on hover), then its slider, as wide
+/// as the rest of the line allows with `after` points kept for what
+/// follows it: the wider it is, the finer the aperture turns.
+fn lens_row(ui: &mut egui::Ui, p: &Palette, label: &str, tip: &str, after: f32, control: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        let label_w = ui.available_width() * 0.32;
+        let left = ui.cursor().left();
+        let text = widgets::elided_label(ui, RichText::new(label).color(p.ink), label_w);
+        let shown = ui.add(text);
+        if !tip.is_empty() {
+            shown.on_hover_text(tip);
+        }
+        ui.add_space((left + label_w - ui.cursor().left()).max(0.0));
+        // (the value's box, as wide on every row, then what follows)
+        ui.spacing_mut().interact_size.x = 70.0;
+        ui.spacing_mut().slider_width = (ui.available_width() - 82.0 - after).max(60.0);
+        control(ui);
+    });
+}
+
+/// The window's depth of field (the mockup's card): on, aperture, largest
+/// blur and quality, focus by click, pointer or a distance set by hand. It
+/// drives the view's effect while the window is open; Preferences ›
+/// Graphics keeps its own. The largest blur (CameraMaxCoF, "Circle of
+/// Confusion" in Black Dragon) and the quality (CameraDoFResScale) are
+/// Preferences' (`base`) until moved here.
+fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof, base: LensView) {
     use crate::dof::PhotoFocus;
     row(
         ui,
@@ -1310,20 +1401,27 @@ fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof) {
         },
     );
     ui.add_enabled_ui(d.enabled, |ui| {
-        row(ui, p, aurora_i18n::tr!("photo-dof-aperture"), None, |ui| {
-            // the slider, then its value, like the focal length's
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.spacing_mut().slider_width = (ui.available_width() - 72.0).max(60.0);
-                ui.add(
-                    egui::Slider::new(&mut d.f_number, 1.0..=22.0)
-                        .logarithmic(true)
-                        .prefix("f/")
-                        .fixed_decimals(1)
-                        .clamping(egui::SliderClamping::Edits)
-                        .custom_parser(aurora_i18n::parse_number),
-                );
-            });
+        lens_row(ui, p, aurora_i18n::tr!("photo-dof-aperture"), "", 0.0, |ui| {
+            ui.add(aperture_slider(&mut d.f_number));
         });
+        const RESET_W: f32 = 30.0;
+        let reset = aurora_i18n::tr!("photo-light-shadow-reset");
+        lens_row(
+            ui,
+            p,
+            aurora_i18n::tr!("ui-options-dof-max-blur"),
+            aurora_i18n::tr!("ui-options-dof-max-blur-help"),
+            RESET_W,
+            |ui| own_slider(ui, p, &mut d.max_coc, base.max_coc, reset, largest_blur_slider),
+        );
+        lens_row(
+            ui,
+            p,
+            aurora_i18n::tr!("ui-options-dof-quality"),
+            aurora_i18n::tr!("ui-options-dof-quality-help"),
+            RESET_W,
+            |ui| own_slider(ui, p, &mut d.quality, base.quality, reset, blur_quality_slider),
+        );
         row(ui, p, aurora_i18n::tr!("photo-dof-focus"), None, |ui| {
             let modes = [PhotoFocus::Click, PhotoFocus::Pointer, PhotoFocus::Manual];
             let mut i = modes.iter().position(|m| *m == d.focus).unwrap_or(0);
@@ -1337,18 +1435,15 @@ fn dof_rows(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof) {
             }
         });
         if d.focus == PhotoFocus::Manual {
-            row(ui, p, aurora_i18n::tr!("photo-dof-distance"), None, |ui| {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().slider_width = (ui.available_width() - 72.0).max(60.0);
-                    ui.add(
-                        egui::Slider::new(&mut d.distance, 0.3..=200.0)
-                            .logarithmic(true)
-                            .suffix(" m")
-                            .fixed_decimals(1)
-                            .clamping(egui::SliderClamping::Edits)
-                            .custom_parser(aurora_i18n::parse_number),
-                    );
-                });
+            lens_row(ui, p, aurora_i18n::tr!("photo-dof-distance"), "", 0.0, |ui| {
+                ui.add(
+                    egui::Slider::new(&mut d.distance, 0.3..=200.0)
+                        .logarithmic(true)
+                        .suffix(" m")
+                        .fixed_decimals(1)
+                        .clamping(egui::SliderClamping::Edits)
+                        .custom_parser(aurora_i18n::parse_number),
+                );
             });
         }
     });
@@ -1382,113 +1477,113 @@ fn light_rows(
     out: &mut Vec<Action>,
 ) {
     use crate::snapshot::light::{EXPOSURE, SHADOW_INTENSITY, SHADOW_SOFTNESS};
-    ui.add_enabled_ui(!env.locked, |ui| env_rows(ui, p, l, env))
+    ui.add_enabled_ui(!env.locked, |ui| env_rows(ui, p, l, env, true))
         .response
         .on_disabled_hover_text(aurora_i18n::tr!("rlva-blocked"));
-    if let Some(view) = quality {
-        use aurora_i18n::tr;
-        ui.add_enabled_ui(view.busy.is_none(), |ui| {
-            row(ui, p, tr!("ui-options-shadow-quality"), None, |ui| {
-                quality_slider(
-                    ui,
-                    p,
-                    &mut l.shadow_quality,
-                    view.shadow_quality,
-                    view.quality_boost,
-                    &[
-                        tr!("ui-options-disabled-2"),
-                        tr!("ui-options-low"),
-                        tr!("common-medium"),
-                        tr!("ui-options-high"),
-                        tr!("ui-options-ultra"),
-                    ],
-                );
+    light_group(ui, p, aurora_i18n::tr!("photo-light-group-shadows"), |ui| {
+        if let Some(view) = quality {
+            use aurora_i18n::tr;
+            ui.add_enabled_ui(view.busy.is_none(), |ui| {
+                level_row(ui, p, tr!("ui-options-shadow-quality"), None, |ui| {
+                    quality_slider(
+                        ui,
+                        p,
+                        &mut l.shadow_quality,
+                        view.shadow_quality,
+                        view.quality_boost,
+                        &[
+                            tr!("ui-options-disabled-2"),
+                            tr!("ui-options-low"),
+                            tr!("common-medium"),
+                            tr!("ui-options-high"),
+                            tr!("ui-options-ultra"),
+                        ],
+                    );
+                });
+                level_row(ui, p, tr!("ui-options-ambient-occlusion"), None, |ui| {
+                    quality_slider(
+                        ui,
+                        p,
+                        &mut l.ambient_occlusion,
+                        view.ambient_occlusion,
+                        view.quality_boost,
+                        &[tr!("ui-options-disabled"), tr!("ui-options-low"), tr!("ui-options-high")],
+                    );
+                });
             });
-            row(ui, p, tr!("ui-options-ambient-occlusion"), None, |ui| {
-                quality_slider(
-                    ui,
-                    p,
-                    &mut l.ambient_occlusion,
-                    view.ambient_occlusion,
-                    view.quality_boost,
-                    &[tr!("ui-options-disabled"), tr!("ui-options-low"), tr!("ui-options-high")],
-                );
-            });
-        });
-    }
-    row(ui, p, aurora_i18n::tr!("photo-light-exposure"), None, |ui| {
-        // (no exposure without HDR: LLPipeline::gammaCorrect)
-        ui.add_enabled_ui(hdr, |ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                // (the value and the reset button after it)
-                ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(40.0);
-                let mut value = l.exposure.unwrap_or(exposure);
-                // (shown, the sky's exposure must not turn into a fixed one)
-                let slider = egui::Slider::new(&mut value, EXPOSURE)
-                    .logarithmic(true)
-                    .fixed_decimals(2)
-                    .clamping(egui::SliderClamping::Edits)
-                    .custom_parser(aurora_i18n::parse_number);
-                if ui.add(slider).changed() {
-                    l.exposure = Some(value);
-                }
-                if widgets::icon_button(
-                    ui,
-                    p,
-                    "restore",
-                    aurora_i18n::tr!("photo-light-exposure-reset"),
-                    l.exposure.is_some(),
-                ) {
-                    l.exposure = None;
-                }
+        }
+        level_row(ui, p, aurora_i18n::tr!("photo-light-exposure"), None, |ui| {
+            // (no exposure without HDR: LLPipeline::gammaCorrect)
+            ui.add_enabled_ui(hdr, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    // (the value and the reset button after it)
+                    ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(40.0);
+                    let mut value = l.exposure.unwrap_or(exposure);
+                    // (shown, the sky's exposure must not turn into a fixed one)
+                    let slider = egui::Slider::new(&mut value, EXPOSURE)
+                        .logarithmic(true)
+                        .fixed_decimals(2)
+                        .clamping(egui::SliderClamping::Edits)
+                        .custom_parser(aurora_i18n::parse_number);
+                    if ui.add(slider).changed() {
+                        l.exposure = Some(value);
+                    }
+                    if widgets::icon_button(
+                        ui,
+                        p,
+                        "restore",
+                        aurora_i18n::tr!("photo-light-exposure-reset"),
+                        l.exposure.is_some(),
+                    ) {
+                        l.exposure = None;
+                    }
+                })
             })
-        })
-        .response
-        .on_disabled_hover_text(aurora_i18n::tr!("ui-options-needs-hdr-emissive"));
-    });
-    // (the softness acts with the soft shadows only: greyed otherwise)
-    row(ui, p, aurora_i18n::tr!("photo-light-shadow-softness"), None, |ui| {
-        ui.add_enabled_ui(shadows.soft, |ui| {
+            .response
+            .on_disabled_hover_text(aurora_i18n::tr!("ui-options-needs-hdr-emissive"));
+        });
+        // (the softness acts with the soft shadows only: greyed otherwise)
+        level_row(ui, p, aurora_i18n::tr!("photo-light-shadow-softness"), None, |ui| {
+            ui.add_enabled_ui(shadows.soft, |ui| {
+                shadow_slider(
+                    ui,
+                    p,
+                    &mut l.shadow_softness,
+                    shadows.softness,
+                    SHADOW_SOFTNESS,
+                    aurora_i18n::tr!("photo-light-shadow-reset"),
+                )
+            })
+            .response
+            .on_disabled_hover_text(aurora_i18n::tr!("ui-options-shadow-softness-needs-soft"));
+        });
+        level_row(ui, p, aurora_i18n::tr!("photo-light-shadow-intensity"), None, |ui| {
             shadow_slider(
                 ui,
                 p,
-                &mut l.shadow_softness,
-                shadows.softness,
-                SHADOW_SOFTNESS,
+                &mut l.shadow_intensity,
+                shadows.intensity,
+                SHADOW_INTENSITY,
                 aurora_i18n::tr!("photo-light-shadow-reset"),
-            )
-        })
-        .response
-        .on_disabled_hover_text(aurora_i18n::tr!("ui-options-shadow-softness-needs-soft"));
+            );
+        });
     });
-    row(ui, p, aurora_i18n::tr!("photo-light-shadow-intensity"), None, |ui| {
-        shadow_slider(
+    light_group(ui, p, aurora_i18n::tr!("photo-light-group-scene"), |ui| {
+        level_switch(
             ui,
             p,
-            &mut l.shadow_intensity,
-            shadows.intensity,
-            SHADOW_INTENSITY,
-            aurora_i18n::tr!("photo-light-shadow-reset"),
+            aurora_i18n::tr!("photo-light-pause-clouds"),
+            aurora_i18n::tr!("photo-light-pause-clouds-hint"),
+            &mut l.clouds_paused,
+        );
+        level_switch(
+            ui,
+            p,
+            aurora_i18n::tr!("photo-light-attached"),
+            aurora_i18n::tr!("photo-light-attached-hint"),
+            &mut l.attached_lights,
         );
     });
-    row(
-        ui,
-        p,
-        aurora_i18n::tr!("photo-light-pause-clouds"),
-        Some(aurora_i18n::tr!("photo-light-pause-clouds-hint")),
-        |ui| {
-            widgets::switch(ui, p, &mut l.clouds_paused);
-        },
-    );
-    row(
-        ui,
-        p,
-        aurora_i18n::tr!("photo-light-attached"),
-        Some(aurora_i18n::tr!("photo-light-attached-hint")),
-        |ui| {
-            widgets::switch(ui, p, &mut l.attached_lights);
-        },
-    );
     ui.horizontal(|ui| {
         let keep = !l.env.is_empty() && !env.loading && !env.locked;
         if ui
@@ -1512,18 +1607,18 @@ fn light_rows(
 fn shadow_slider(ui: &mut egui::Ui, p: &Palette, own: &mut Option<f32>, base: f32, range: std::ops::RangeInclusive<f32>, reset: &str) {
     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(40.0);
-        let mut value = own.unwrap_or(base);
-        let slider = egui::Slider::new(&mut value, range)
-            .fixed_decimals(2)
-            .clamping(egui::SliderClamping::Edits)
-            .custom_parser(aurora_i18n::parse_number);
-        if ui.add(slider).changed() {
-            *own = Some(value);
-        }
-        if widgets::icon_button(ui, p, "restore", reset, own.is_some()) {
-            *own = None;
-        }
+        own_slider(ui, p, own, base, reset, |value| {
+            egui::Slider::new(value, range)
+                .fixed_decimals(2)
+                .clamping(egui::SliderClamping::Edits)
+                .custom_parser(aurora_i18n::parse_number)
+        });
     });
+}
+
+/// A group of rows of the Light panel, as the studio lights' (`placed_lights`).
+fn light_group(ui: &mut egui::Ui, p: &Palette, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    super::viewfinder::placed_lights::group(ui, p, title, body);
 }
 
 /// Width of a list's label in the Light section.
@@ -1531,10 +1626,26 @@ const ENV_LABEL_W: f32 = 86.0;
 
 /// The photo's time of day, sky, water, day cycle and sun over the
 /// environment shown (`world::eep_photo`); each row's restore button gives
-/// the user's own back.
-pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::light::PhotoLight, env: &EnvView) {
-    use crate::world::env_select::SettingsKind;
-    ui.label(RichText::new(aurora_i18n::tr!("photo-light-time")).color(p.ink));
+/// the user's own back. `grouped`: in titled wells, the labels level with
+/// their controls, as the viewfinder shows them; Phototools does not.
+pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::light::PhotoLight, env: &EnvView, grouped: bool) {
+    let time = aurora_i18n::tr!("photo-light-time");
+    if grouped {
+        light_group(ui, p, time, |ui| time_chips(ui, p, l));
+        light_group(ui, p, aurora_i18n::tr!("photo-light-group-environment"), |ui| {
+            env_lists(ui, p, l, env)
+        });
+        light_group(ui, p, aurora_i18n::tr!("photo-light-group-sun"), |ui| sun_rows(ui, p, l, env, true));
+    } else {
+        ui.label(RichText::new(time).color(p.ink));
+        time_chips(ui, p, l);
+        ui.add_space(2.0);
+        env_lists(ui, p, l, env);
+        sun_rows(ui, p, l, env, false);
+    }
+}
+
+fn time_chips(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::light::PhotoLight) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
         let times = [
@@ -1550,7 +1661,11 @@ pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::
             }
         }
     });
-    ui.add_space(2.0);
+}
+
+/// The photo's sky, water and day cycle.
+fn env_lists(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::light::PhotoLight, env: &EnvView) {
+    use crate::world::env_select::SettingsKind;
     let shown = l.env.shown(env.own);
     let lists = [
         (
@@ -1586,7 +1701,13 @@ pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::
             // the two arrows and the restore button after the list
             let gap = ui.spacing().item_spacing.x;
             let width = (ui.available_width() - 3.0 * (20.0 + gap) - 12.0).max(60.0);
-            if let Some(id) = super::environment::settings_list(ui, p, env.catalog, kind, shown, ("photo_env_list", kind as u8), width) {
+            // "Shared environment" stays a state label here: the photo's
+            // reset (the ↺ after the list) returns to the user's own
+            // environment, which need not be the shared one
+            let salt = ("photo_env_list", kind as u8);
+            if let Some(super::environment::ListPick::Item(id)) =
+                super::environment::settings_list(ui, p, env.catalog, kind, shown, salt, width, false)
+            {
                 l.env.pick(kind, Some(id));
             }
             let own = l.env.of(kind).is_some() || (kind == SettingsKind::Sky && l.env.time.is_some());
@@ -1598,6 +1719,9 @@ pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::
             }
         });
     }
+}
+
+fn sun_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::light::PhotoLight, env: &EnvView, level: bool) {
     // the sun: LLFloaterEnvironmentAdjust's azimuth and elevation, over any
     // sky; each row's restore button gives back the sky's own value of its
     // slider and keeps the other's
@@ -1622,7 +1746,7 @@ pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::
             false,
         ),
     ] {
-        row(ui, p, label, None, |ui| {
+        let control = |ui: &mut egui::Ui| {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().slider_width = (ui.available_width() - 100.0).max(40.0);
                 // (shown, the sky's sun must not turn into a fixed one)
@@ -1638,7 +1762,12 @@ pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::
                     restored = true;
                 }
             });
-        });
+        };
+        if level {
+            level_row(ui, p, label, None, control);
+        } else {
+            row(ui, p, label, None, control);
+        }
     }
     if restored {
         // both back: the sky's own sun again, moving with its day
@@ -1666,12 +1795,14 @@ fn strip_aperture(ui: &mut egui::Ui, p: &Palette, d: &mut crate::dof::PhotoDof) 
     }
     ui.add_enabled_ui(d.enabled, |ui| {
         ui.label(RichText::new(aurora_i18n::tr!("photo-dof-aperture")).size(12.0).color(p.muted));
+        // (a hundredth of the value a point: as fine wide open as closed)
+        let (speed, decimals) = (d.f_number * 0.01, if d.f_number < 1.0 { 2 } else { 1 });
         ui.add(
             egui::DragValue::new(&mut d.f_number)
-                .range(1.0..=22.0)
-                .speed(0.05)
+                .range(crate::dof::PHOTO_F_NUMBER)
+                .speed(speed)
                 .prefix("f/")
-                .fixed_decimals(1),
+                .fixed_decimals(decimals),
         );
     });
 }
@@ -2009,9 +2140,45 @@ fn icon_image(ui: &mut egui::Ui, icon: &str, side: f32, tint: Color32) {
     }
 }
 
+/// The file rows of the Disk destination, under the destination rather
+/// than in a section of their own at the end of the settings (#5870): the
+/// folder and name options sit with saving to the computer, as in
+/// Firestorm's panel_snapshot_local.xml ("Persist location and filename",
+/// "Include date/time in filename"). The folder's own row, with Change… and
+/// Open the folder, is Aurora's: Firestorm asks for it in Save As….
+/// Alchemy keeps the Second Life viewer's panel_snapshot_local.xml, without
+/// these two options: Firestorm followed.
+/// `names`: the file name and the date in it, which the 360° image does not
+/// take (`app::capture_360`, the region and the time).
+fn file_rows(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View, names: bool, out: &mut Vec<Action>) {
+    row(ui, p, aurora_i18n::tr!("photo-folder"), Some(view.folder), |ui| {
+        if widgets::action_button(ui, p, "folder-open-filled", "", ActionKind::Flat, Vec2::new(30.0, 26.0))
+            .on_hover_text(aurora_i18n::tr!("photo-open-folder"))
+            .clicked()
+        {
+            out.push(Action::OpenFolder);
+        }
+        if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-folder-change")).clicked() {
+            out.push(Action::ChooseFolder);
+        }
+    });
+    row(ui, p, aurora_i18n::tr!("photo-remember-folder"), None, |ui| {
+        widgets::switch(ui, p, &mut s.remember_folder);
+    });
+    if !names {
+        return;
+    }
+    row(ui, p, aurora_i18n::tr!("photo-base-name"), None, |ui| {
+        ui.add(egui::TextEdit::singleline(&mut s.base_name).desired_width(150.0));
+    });
+    row(ui, p, aurora_i18n::tr!("photo-timestamp"), None, |ui| {
+        widgets::switch(ui, p, &mut s.timestamp_names);
+    });
+}
+
 /// A setting: its label (and a hint under it) on the left, its control on
 /// the right.
-fn row(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn row(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         let width = ui.available_width();
         ui.vertical(|ui| {
@@ -2025,6 +2192,88 @@ fn row(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str>, control:
         let align = if hint.is_some() { egui::Align::Min } else { egui::Align::Center };
         ui.with_layout(egui::Layout::right_to_left(align), control);
     });
+}
+
+/// The part of a `level_row` its label takes.
+const LEVEL_LABEL: f32 = 0.42;
+
+/// A row of the viewfinder's Light panel: its label (and a hint under it),
+/// level with its control on the right. `row`, which other windows share,
+/// hangs its label from the top instead. Where the label and the control are.
+pub(crate) fn level_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    hint: Option<&str>,
+    control: impl FnOnce(&mut egui::Ui),
+) -> (Rect, Rect) {
+    level_row_dyn(ui, p, label, hint, LEVEL_LABEL, &mut widgets::dyn_once(control))
+}
+
+/// A `level_row` whose control is `tall` points high, past a line of text.
+pub(crate) fn tall_level_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    hint: Option<&str>,
+    tall: f32,
+    control: impl FnOnce(&mut egui::Ui),
+) -> (Rect, Rect) {
+    ui.scope(|ui| {
+        let line = &mut ui.spacing_mut().interact_size.y;
+        *line = line.max(tall);
+        level_row(ui, p, label, hint, control)
+    })
+    .inner
+}
+
+/// A `level_row` of a switch, small enough to leave its hint most of the row.
+fn level_switch(ui: &mut egui::Ui, p: &Palette, label: &str, hint: &str, on: &mut bool) {
+    level_row_dyn(ui, p, label, Some(hint), 0.8, &mut |ui| {
+        widgets::switch(ui, p, on);
+    });
+}
+
+fn level_row_dyn(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    hint: Option<&str>,
+    share: f32,
+    control: &mut dyn FnMut(&mut egui::Ui),
+) -> (Rect, Rect) {
+    let width = ui.available_width();
+    let label_w = width * share;
+    let hint = hint.map(|h| {
+        ui.painter()
+            .layout(h.to_owned(), egui::FontId::proportional(11.0), p.muted, label_w)
+    });
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    // egui lines up what follows with the row's height, not what is laid
+    // already: the row is as tall as its tallest part from the start
+    let button = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+    let block = line + hint.as_ref().map_or(0.0, |g| g.size().y);
+    let height = block.max(button).max(ui.spacing().interact_size.y).max(24.0);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(Vec2::new(width, height), layout, |ui| {
+        ui.set_min_height(height);
+        let block = Vec2::new(label_w, block);
+        let shown = ui.allocate_ui_with_layout(block, egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_size(block);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let text = widgets::elided_label(ui, RichText::new(label).color(p.ink), label_w);
+            ui.add(text);
+            if let Some(hint) = hint {
+                ui.label(hint);
+            }
+        });
+        // (with larger text a slider's value is taller than its rail: they
+        // share the line from the start, or the value hangs under it)
+        ui.spacing_mut().interact_size.y = ui.spacing().interact_size.y.max(button);
+        let control = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| control(ui));
+        (shown.response.rect, control.response.rect)
+    })
+    .inner
 }
 
 /// A choice among several shown side by side: the accent when chosen.
@@ -2122,9 +2371,11 @@ mod tests {
             last_saved: None,
             gallery: &[],
             reel: None,
-            folder: PathBuf::new(),
+            folder: "",
             inventory: None,
             item_saved: false,
+            notice: false,
+            refusal: false,
             profile: None,
             profile_posted: false,
             email: None,
@@ -2137,6 +2388,10 @@ mod tests {
                 softness: 0.25,
                 intensity: 1.0,
                 soft: false,
+            },
+            lens: LensView {
+                max_coc: 10.0,
+                quality: 0.7,
             },
             env: EnvView {
                 catalog,
@@ -2183,6 +2438,129 @@ mod tests {
         );
     }
 
+    /// The first place along the row labelled `label` where a click changes
+    /// `start`, and what it makes of it (None: nowhere).
+    fn click_along(label: &str, start: &crate::dof::PhotoDof, base: LensView) -> Option<crate::dof::PhotoDof> {
+        clicks_along(label, start, base).into_iter().find(|d| d != start)
+    }
+
+    /// What a click makes of `start` at each place along the row labelled
+    /// `label` of the depth of field's rows.
+    fn clicks_along(label: &str, start: &crate::dof::PhotoDof, base: LensView) -> Vec<crate::dof::PhotoDof> {
+        use crate::ui::widgets::elide_tests::Frames;
+        let p = crate::theme::Theme::default().palette();
+        let mut out = Vec::new();
+        for x in (8..(WIDTH as i32 - 36)).step_by(6) {
+            let mut d = start.clone();
+            let mut frames = Frames::new();
+            let mut draw = |ui: &mut egui::Ui| {
+                ui.set_width(WIDTH - 36.0);
+                dof_rows(ui, &p, &mut d, base);
+            };
+            frames.run(Vec::new(), &mut draw);
+            let texts = frames.run(Vec::new(), &mut draw);
+            let Some(row) = texts.iter().find(|t| t.source == label).map(|t| t.rect) else {
+                panic!("no row labelled {label}");
+            };
+            frames.click(egui::pos2(x as f32, row.center().y), &mut draw);
+            out.push(d);
+        }
+        out
+    }
+
+    /// The photo window's depth of field has the largest blur and the
+    /// quality: Preferences' until moved, then the photo's own, and
+    /// Preferences' again from the button beside each.
+    #[test]
+    fn the_largest_blur_and_the_quality_are_the_photos_once_moved() {
+        use crate::dof::PhotoDof;
+        let base = LensView {
+            max_coc: 10.0,
+            quality: 0.7,
+        };
+        let start = PhotoDof::default();
+        let blur = aurora_i18n::tr!("ui-options-dof-max-blur");
+        let moved = click_along(blur, &start, base).expect("the largest blur is changed by a click on its row");
+        let own = moved.max_coc.expect("the photo's own blur");
+        assert!((1.0..=64.0).contains(&own) && own != base.max_coc);
+        assert_eq!(
+            PhotoDof {
+                max_coc: None,
+                ..moved.clone()
+            },
+            start,
+            "only the largest blur"
+        );
+        assert!(
+            clicks_along(blur, &moved, base).contains(&start),
+            "a button gives Preferences' blur back"
+        );
+
+        let quality = aurora_i18n::tr!("ui-options-dof-quality");
+        let moved = click_along(quality, &start, base).expect("the quality is changed by a click on its row");
+        let own = moved.quality.expect("the photo's own quality");
+        assert!((0.25..=1.0).contains(&own) && own != base.quality);
+        assert_eq!(
+            PhotoDof {
+                quality: None,
+                ..moved.clone()
+            },
+            start,
+            "only the quality"
+        );
+        assert!(
+            clicks_along(quality, &moved, base).contains(&start),
+            "a button gives Preferences' quality back"
+        );
+    }
+
+    /// The aperture's slider reaches the whole lens, f/0.5 to f/128.
+    #[test]
+    fn the_aperture_slider_reaches_both_ends_of_the_lens() {
+        let base = LensView {
+            max_coc: 10.0,
+            quality: 0.7,
+        };
+        let start = crate::dof::PhotoDof::default();
+        let all: Vec<f32> = clicks_along(aurora_i18n::tr!("photo-dof-aperture"), &start, base)
+            .iter()
+            .map(|d| d.f_number)
+            .collect();
+        assert!(all.iter().any(|f| *f < 0.7), "wide open: {all:?}");
+        assert!(all.iter().any(|f| *f > 90.0), "closed down: {all:?}");
+    }
+
+    /// Showing the lens changes none of its values, whatever they are (a
+    /// slider rounds only what the user moves).
+    #[test]
+    fn showing_the_lens_leaves_it_alone() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let p = crate::theme::Theme::default().palette();
+        let odd = crate::dof::PhotoDof {
+            f_number: 0.5637,
+            distance: 3.3333,
+            focus: crate::dof::PhotoFocus::Manual,
+            max_coc: Some(33.337),
+            quality: Some(0.3333),
+            ..Default::default()
+        };
+        for start in [odd, Default::default()] {
+            let mut d = start.clone();
+            let mut frames = Frames::new();
+            for _ in 0..3 {
+                frames.run(Vec::new(), |ui| {
+                    ui.set_width(WIDTH - 36.0);
+                    let base = LensView {
+                        max_coc: 12.345,
+                        quality: 0.6789,
+                    };
+                    dof_rows(ui, &p, &mut d, base);
+                });
+            }
+            assert_eq!(d, start);
+        }
+    }
+
     /// The photo window in its 360° format keeps its size at every scale, in
     /// both styles, with its shutter inside it.
     #[test]
@@ -2210,6 +2588,119 @@ mod tests {
                     ui.show(ctx, p, &mut true, settings, fov, crate::camera::DEFAULT_FOV, &view, classic);
                 },
             );
+        }
+    }
+
+    /// The texts painted by the photo window's shutter row and its line.
+    fn actions_texts(view: &View) -> Vec<String> {
+        let (galleys, _) = actions_galleys(view);
+        galleys.iter().map(|galley| galley.text().to_owned()).collect()
+    }
+
+    /// The same as laid out, with the palette they are painted in.
+    fn actions_galleys(view: &View) -> (Vec<std::sync::Arc<egui::Galley>>, Palette) {
+        fn texts(shape: &egui::Shape, out: &mut Vec<std::sync::Arc<egui::Galley>>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.clone()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut panel = SnapshotUi::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(WIDTH);
+            panel.actions(ui, &p, view, &mut Vec::new());
+        });
+        output.textures_delta.clear();
+        let mut out = Vec::new();
+        output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut out));
+        (out, p)
+    }
+
+    /// A refusal is read whole, on several rows, in the warning colour; a
+    /// result keeps its one row in the success one.
+    #[test]
+    fn a_refusal_wraps_in_the_warning_colour() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let title = aurora_i18n::tr!("photo-folder-dialog");
+        let message = (aurora_i18n::tr!("photo-dialog-already-open", dialog = title).to_owned(), false);
+        let drawn = |refusal: bool| {
+            let view = View {
+                message: Some(&message),
+                notice: true,
+                refusal,
+                ..test_view(&catalog)
+            };
+            let (galleys, p) = actions_galleys(&view);
+            let line = galleys.iter().find(|galley| galley.text() == message.0).expect("the line is drawn");
+            (line.elided, line.rows.len() > 1, line.job.sections[0].format.color, p)
+        };
+        let (cut, wrapped, color, p) = drawn(true);
+        assert!(!cut && wrapped, "never cut");
+        assert_eq!(color, p.warn);
+        let (_, wrapped, color, p) = drawn(false);
+        assert!(!wrapped, "a result has one row");
+        assert_eq!(color, p.success);
+    }
+
+    /// A click refused while a photo is sent says so under the progress
+    /// (both window styles draw this row); the outcome of an earlier photo
+    /// is not said there.
+    #[test]
+    fn a_refusal_shows_under_the_progress_and_an_earlier_outcome_does_not() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let message = ("the line".to_owned(), false);
+        let said = |busy: bool, notice: bool| {
+            let view = View {
+                busy: busy.then(|| (0.5, "sending".to_owned())),
+                message: Some(&message),
+                notice,
+                ..test_view(&catalog)
+            };
+            actions_texts(&view).iter().any(|text| text == "the line")
+        };
+        assert!(said(true, true), "a refusal during the progress");
+        assert!(!said(true, false), "an earlier outcome during the progress");
+        assert!(said(false, true) && said(false, false), "nothing in progress");
+    }
+
+    /// A result has its action beside it (Show in inventory, View, Open);
+    /// a refusal said in its place offers none, and the result that comes
+    /// back once it ends has it again.
+    #[test]
+    fn a_result_shows_its_action_and_a_refusal_none() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let message = ("the line".to_owned(), false);
+        let photo = std::path::Path::new("photo.png");
+        let shown = |item_saved: bool, profile_posted: bool, notice: bool| {
+            let view = View {
+                message: Some(&message),
+                last_saved: Some(photo),
+                item_saved,
+                profile_posted,
+                notice,
+                ..test_view(&catalog)
+            };
+            let texts = actions_texts(&view);
+            assert!(texts.iter().any(|text| text == "the line"));
+            [
+                aurora_i18n::tr!("photo-show-in-inventory"),
+                aurora_i18n::tr!("photo-profile-show"),
+                aurora_i18n::tr!("photo-open"),
+            ]
+            .map(|label| texts.iter().any(|text| text == label))
+        };
+        for (item, profile, action) in [
+            (true, false, [true, false, false]),
+            (false, true, [false, true, false]),
+            (false, false, [false, false, true]),
+        ] {
+            assert_eq!(shown(item, profile, false), action, "a result");
+            assert_eq!(shown(item, profile, true), [false; 3], "a refusal");
         }
     }
 
@@ -2284,5 +2775,143 @@ mod tests {
         assert_eq!(light.exposure, None);
         assert_eq!((light.shadow_softness, light.shadow_intensity), (None, None));
         assert!(light.env.is_empty(), "showing the Light section picked {:?}", light.env);
+    }
+
+    /// The label of a row of the Light panel stands level with its control,
+    /// whatever the control and the text size, and nothing leaves the row.
+    #[test]
+    fn a_level_rows_label_is_level_with_its_control() {
+        for text in [1.0, 2.0] {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, text);
+            let p = theme.palette();
+            let mut rows: Vec<(&str, Rect, Rect, Rect)> = Vec::new();
+            for _ in 0..2 {
+                rows.clear();
+                crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.set_max_width(328.0);
+                    let room = ui.max_rect();
+                    let (mut value, mut on) = (0.5_f32, true);
+                    let (label, control) = level_row(ui, &p, "Brightness", None, |ui| {
+                        ui.spacing_mut().slider_width = 60.0;
+                        ui.add(egui::Slider::new(&mut value, 0.0..=1.0));
+                    });
+                    rows.push(("slider", label, control, room));
+                    let (label, control) = level_row(ui, &p, "On", None, |ui| {
+                        widgets::switch(ui, &p, &mut on);
+                    });
+                    rows.push(("switch", label, control, room));
+                    let (label, control) = level_row(ui, &p, "Type", Some("A hint long enough to take two lines"), |ui| {
+                        chip(ui, &p, "Spot", None, true, true);
+                    });
+                    rows.push(("chips", label, control, room));
+                    let (label, control) = tall_level_row(ui, &p, "Texture", Some("Blinds"), 40.0, |ui| {
+                        ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
+                    });
+                    rows.push(("swatch", label, control, room));
+                }));
+            }
+            for (what, label, control, room) in &rows {
+                let off = (label.center().y - control.center().y).abs();
+                assert!(off <= 1.0, "{what}, text {text}: {label:?} {control:?}");
+                assert!(control.right() <= room.right() + 0.5, "{what}, text {text}: {control:?}");
+            }
+        }
+    }
+
+    /// The texts `draw` paints, in a panel as wide as the Light panel.
+    fn texts_of(mut draw: impl FnMut(&mut egui::Ui, &Palette)) -> Vec<String> {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 2000.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.set_width(360.0);
+            draw(ui, &p);
+            assert!(ui.min_rect().width() <= 360.5, "{}", ui.min_rect().width());
+        });
+        output.textures_delta.clear();
+        let mut out = Vec::new();
+        output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut out));
+        out
+    }
+
+    fn sky_titles() -> [&'static str; 4] {
+        use aurora_i18n::tr;
+        [
+            tr!("photo-light-group-environment"),
+            tr!("photo-light-group-sun"),
+            tr!("photo-light-group-shadows"),
+            tr!("photo-light-group-scene"),
+        ]
+    }
+
+    /// Grouped, the Sky page has every row it had, and its titles.
+    #[test]
+    fn the_sky_page_keeps_every_row() {
+        use aurora_i18n::tr;
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let view = test_view(&catalog);
+        let mut panel = SnapshotUi::default();
+        let drawn = texts_of(|ui, p| panel.light_only(ui, p, &view, &mut Vec::new()));
+        let rows = [
+            tr!("photo-light-time"),
+            tr!("photo-light-time-current"),
+            tr!("photo-light-sky"),
+            tr!("common-water"),
+            tr!("photo-light-day"),
+            tr!("photo-light-sun-azimuth"),
+            tr!("photo-light-sun-elevation"),
+            tr!("ui-options-shadow-quality"),
+            tr!("ui-options-ambient-occlusion"),
+            tr!("photo-light-exposure"),
+            tr!("photo-light-shadow-softness"),
+            tr!("photo-light-shadow-intensity"),
+            tr!("photo-light-pause-clouds"),
+            tr!("photo-light-attached"),
+            tr!("photo-light-keep"),
+            tr!("common-personal-lighting"),
+        ];
+        for text in rows.into_iter().chain(sky_titles()) {
+            assert!(drawn.iter().any(|t| t == text), "{text} is missing: {drawn:?}");
+        }
+    }
+
+    /// Phototools shares the environment's rows, without the groups.
+    #[test]
+    fn phototools_keeps_its_environment_rows() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let view = test_view(&catalog);
+        let mut light = crate::snapshot::light::PhotoLight::default();
+        let drawn = texts_of(|ui, p| env_rows(ui, p, &mut light, &view.env, false));
+        assert!(drawn.iter().any(|t| t == aurora_i18n::tr!("photo-light-sky")));
+        for title in sky_titles() {
+            assert!(!drawn.iter().any(|t| t == title), "{title}");
+        }
+    }
+
+    /// The hint of a switch has the width the switch leaves: in the labels'
+    /// column it stood four lines high, and the panel with it.
+    #[test]
+    fn a_switchs_hint_takes_the_width_it_leaves() {
+        let mut height = 0.0;
+        texts_of(|ui, p| {
+            let top = ui.cursor().top();
+            level_switch(ui, p, "Clouds", aurora_i18n::tr!("photo-light-pause-clouds-hint"), &mut false);
+            height = ui.min_rect().bottom() - top;
+        });
+        assert!(height < 54.0, "{height}");
     }
 }
