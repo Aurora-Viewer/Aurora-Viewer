@@ -542,15 +542,19 @@ impl AvatarNames {
     /// `@shownames`, its exceptions, the residents around), for the views
     /// that keep names a while (the inventory's creator column).
     pub fn privacy_key(&self) -> u64 {
-        use std::hash::{BuildHasher, BuildHasherDefault};
         if !self.rlva_private {
             return 0;
         }
-        let hasher = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
-        // order-free: the sum of each id's hash
-        let sum = |ids: &HashSet<Uuid>| ids.iter().fold(0u64, |sum, id| sum.wrapping_add(hasher.hash_one(id)));
-        1u64.wrapping_add(sum(&self.rlva_allowed))
-            .wrapping_add(sum(&self.rlva_nearby).rotate_left(29))
+        self.hidden_key().wrapping_add(sum_of(&self.rlva_nearby).rotate_left(29))
+    }
+
+    /// The same without who is around: `@shownames` and its exceptions, all
+    /// that `NameScope::World` reads. 0 while no name is hidden.
+    pub fn hidden_key(&self) -> u64 {
+        if !self.rlva_private {
+            return 0;
+        }
+        1u64.wrapping_add(sum_of(&self.rlva_allowed))
     }
 
     /// `scope` shows the real name of `id` (see `NameScope`).
@@ -861,6 +865,13 @@ impl AvatarNames {
             }
         });
     }
+}
+
+/// A number for a set, whatever its order: the sum of each id's hash.
+fn sum_of(ids: &HashSet<Uuid>) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+    let hasher = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+    ids.iter().fold(0u64, |sum, id| sum.wrapping_add(hasher.hash_one(id)))
 }
 
 #[cfg(test)]

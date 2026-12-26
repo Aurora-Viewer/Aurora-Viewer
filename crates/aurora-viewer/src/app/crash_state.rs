@@ -481,6 +481,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(!upscaler && s.render_scale_auto, "scale-auto", None);
     word(!upscaler && !s.render_scale_auto, "scale", Some(s.render_scale_percent));
     word(s.vsync, "vsync", None);
+    word(!s.vsync && s.direct_present, "direct-present", None);
     word(s.window_fullscreen, "fullscreen", None);
     word(s.fps_cap, "fps-cap", Some(s.fps_limit));
     word(s.background_fps_cap, "bg-fps-cap", Some(s.background_fps_limit));
@@ -985,7 +986,7 @@ mod tests {
             metalfx_reactive: true,
             allow_overlays: true,
             render_scale_auto: true,
-            vsync: true,
+            direct_present: true,
             window_fullscreen: true,
             fps_cap: true,
             fps_limit: 360,
@@ -1106,12 +1107,14 @@ mod tests {
                 },
                 false,
             ),
-            // TAA with the render scale chosen by hand
+            // TAA with the render scale chosen by hand, and vsync in
+            // direct presentation's place
             options(
                 &Settings {
                     antialiasing: 5,
                     dlss: false,
                     render_scale_auto: false,
+                    vsync: true,
                     ..every_option_on()
                 },
                 true,
@@ -1156,6 +1159,12 @@ mod tests {
         assert!(has(&longest, "water-ripples"), "{longest}");
         assert!(has(&longest, "cull-cpu"), "{longest}");
         assert!(!has(&variants[2], "cull-cpu"), "{}", variants[2]);
+        assert!(has(&longest, "direct-present") && !has(&longest, "vsync"), "{longest}");
+        assert!(
+            has(&variants[2], "vsync") && !has(&variants[2], "direct-present"),
+            "{}",
+            variants[2]
+        );
         // a switch off hides what sits under it
         let water_off = options(
             &Settings {

@@ -91,6 +91,7 @@ impl App {
         self.send_demo_pages(renderer, now);
         let lost_now = renderer.take_lost_textures();
         self.scene.textures.note_lost_local(&lost_now);
+        self.director_cards_not_written(&lost_now, renderer);
         let lost = &mut self.lost_textures.staging;
         lost.note(lost_now, now);
         let due = lost.take_due(now);

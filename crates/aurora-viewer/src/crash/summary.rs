@@ -31,7 +31,7 @@ pub fn build(record: &super::Record, dir: &Path) -> Summary {
 
 /// A session the watcher did not see end (it stopped with the viewer)
 /// followed this soon by a start of Windows went down with the system.
-const RESTART_WINDOW: u64 = 180;
+pub(super) const RESTART_WINDOW: u64 = 180;
 
 /// A freeze the window came out of this soon before the end (s) is named in
 /// the Window row; an older one is past history. The real reports that
@@ -125,7 +125,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let oom = out_of_memory(&text("oom.txt")).filter(|_| !window_refused && matches!(exit_code, None | Some(FAST_FAIL)));
     let (reason, title_reason) = if !panic.trim().is_empty() {
         ("Rust panic".to_owned(), "Rust panic".to_owned())
-    } else if let Some((size, _)) = &oom {
+    } else if let Some((size, ..)) = &oom {
         (format!("Out of memory ({size} bytes)"), "out of memory".to_owned())
     } else if let Some(code) = native_text
         .lines()
@@ -172,11 +172,31 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let version = token(&record.version, 40);
     let title = format!("Crash: {title_reason}{at} ({version})");
 
+    // `alive.txt` was last written up to 5 s before that request gave up, or
+    // after it when it was handled: the counts only grow, the highest are the
+    // last (a panic comes first: that request was then handled, long before
+    // maybe)
+    let count = |counts: &str| counts.split('/').map(|n| n.parse::<u64>().ok()).collect::<Option<Vec<_>>>();
+    let refused = oom
+        .as_ref()
+        .filter(|_| panic.trim().is_empty())
+        .and_then(|(_, waited, _)| waited.clone());
+    let value = |key: &str| {
+        refused
+            .as_ref()
+            .filter(|_| key == "memory_refused")
+            .map(|(_, counts)| counts.as_str())
+            .filter(|counts| count(counts) >= value(key).and_then(count))
+            .or_else(|| value(key))
+    };
     let mut rows = vec![("Version", version), ("Build", token(&record.profile, 16))];
     if !record.commit.is_empty() {
         rows.insert(1, ("Commit", token(&record.commit, 40)));
     }
     rows.push(("Crash", reason));
+    if let Some((ms, _)) = &refused {
+        rows.push(("Waited for that memory (ms)", ms.to_string()));
+    }
     if let Some(thread) = super::read_limited(&dir.join("thread.txt"), 64)
         .ok()
         .and_then(|name| super::threads::published_name(&name))
@@ -248,6 +268,10 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             rows.push(("Startup step", step));
         }
     }
+    // What Windows recorded of the end (crash/windows_end.rs): how a boot
+    // that ended under the session stopped, the fault of a fast fail no
+    // handler of the viewer saw, the hang Windows ended it for.
+    rows.extend(super::windows_end::rows(&text(super::windows_end::FILE)));
     if !record.os.is_empty() {
         rows.push(("System", label(&record.os, 120)));
     }
@@ -343,6 +367,8 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         let at = rows.iter().position(|(field, _)| *field == "Crash").map_or(rows.len(), |i| i + 1);
         rows.insert(at, ("Risk factors", risk));
     }
+    // the photo under way or just ended, at the loss or at the end
+    rows.extend(super::photo::rows(dir, ended_lost, end));
     if let Some(seconds) = stall_text.lines().next().and_then(|line| {
         line.strip_prefix("GPU stall: no frame for ")?
             .strip_suffix(" s")?
@@ -423,7 +449,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // start that never showed its window, else those of the freeze the
     // window came out of just before Windows ended it.
     let panic = (!panic.trim().is_empty()).then(|| Stack::parse(&panic));
-    let oom = oom.map(|(_, stack)| stack);
+    let oom = oom.map(|(_, _, stack)| stack);
     let fault_stack = panic.or(oom).or(native);
     // A walk cut short before its first frame has nothing to show, but
     // still says so when no thread's stack takes its place.
@@ -850,6 +876,10 @@ const STATE_ROWS: &[(&str, &str)] = &[
     ("ram_mb", "Memory (MB)"),
     ("private_mb", "Memory committed by the viewer (MB)"),
     ("allocator_mb", "Of it, by the viewer's own allocator (MB)"),
+    (
+        "memory_refused",
+        "Memory requests the system refused (count / given after a wait / longest wait in ms)",
+    ),
     ("meshes", "Mesh assets in memory (count / MB / MB nothing uses any more)"),
     ("pc_ram_mb", "PC memory available / total (MB)"),
     ("pc_commit_mb", "PC memory committed by all programs / limit (MB)"),
@@ -1307,13 +1337,22 @@ fn oom_kill_end(line: &str) -> Option<&'static str> {
 /// allocation among others.
 const FAST_FAIL: u32 = 0xC000_0409;
 
-/// The last failed allocation of `oom.txt` (crash/native.rs): its size and
-/// its stack, re-validated like the others.
-fn out_of_memory(text: &str) -> Option<(u64, Stack)> {
+/// How long a refused allocation waited (ms), and the refusals of the
+/// session by then (allocator/refused.rs `Counts`).
+type Waited = (u32, String);
+
+/// The last failed allocation of `oom.txt` (crash/native.rs): its size, its
+/// wait (None: a viewer from before there was one) and its stack,
+/// re-validated like the others.
+fn out_of_memory(text: &str) -> Option<(u64, Option<Waited>, Stack)> {
     let last = text.rsplit("Out of memory: ").next().filter(|_| text.contains("Out of memory: "))?;
     let (first, rest) = last.split_once('\n')?;
     let size = first.strip_suffix(" bytes")?.parse().ok()?;
-    Some((size, Stack::parse(rest)))
+    let waited = rest.lines().next().and_then(|line| {
+        let (ms, counts) = line.strip_prefix("Waited: ")?.split_once(" ms, refused ")?;
+        Some((ms.parse().ok()?, state_value(counts)?))
+    });
+    Some((size, waited, Stack::parse(rest)))
 }
 
 /// `Native signal 11 (SIGSEGV)`, the first line of a Linux `native.txt`
@@ -2003,6 +2042,32 @@ mod tests {
             assert!(body.contains("Display 4101 at 2026-11-04T10:00:00+00:00"), "{body}");
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn windows_end_records_are_published_as_fixed_rows() {
+        let (dir, record) = session();
+        std::fs::write(
+            dir.join(super::super::windows_end::FILE),
+            "restart 60 bugcheck 116\nfault c0000409 nvoglv64.dll 32.0.15.6094 1a2b3c -1\nfastfail 7\nJane Doe at C:\\Users\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        for expected in [
+            "| Windows restart | Windows started again 60 s after the last sign of life; its records give bugcheck 0x116 (VIDEO_TDR_FAILURE) |",
+            "| Windows error record | 0xC0000409 in nvoglv64.dll 32.0.15.6094 at +0x1a2b3c, fast fail code 7 (fatal application exit), recorded 1 s before the end |",
+        ] {
+            assert!(body.contains(expected), "missing {expected:?} in\n{body}");
+        }
+        assert!(!body.contains("Jane"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+        // none without the file
+        let (dir, record) = session();
+        let body = build_at(&record, &dir, None).body;
+        for row in ["| Windows restart |", "| Windows error record |", "| Windows hang record |"] {
+            assert!(!body.contains(row), "{body}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn session() -> (std::path::PathBuf, super::super::Record) {
@@ -3550,9 +3615,41 @@ mod tests {
             "{}",
             summary.body
         );
+        assert!(!summary.body.contains("Waited for that memory"), "{}", summary.body);
+        // with the wait: its own counts, newer than the sign of life's
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nmemory_refused=3/3/40\n").unwrap();
+        let waited = OOM.replace(" bytes\n", " bytes\nWaited: 2003 ms, refused 12/11/2003\n");
+        std::fs::write(dir.join("oom.txt"), waited).unwrap();
+        let summary = build_at(&record, &dir, None);
+        for line in [
+            "| Crash | Out of memory (70368744177664 bytes) |\n| Waited for that memory (ms) | 2003 |",
+            "| Memory requests the system refused (count / given after a wait / longest wait in ms) | 12/11/2003 |",
+            "00 aurora_viewer+0x1234\n01 aurora_viewer+0x5678\n",
+        ] {
+            assert!(summary.body.contains(line), "{line}: {}", summary.body);
+        }
+        // more refused since, that one handled: the sign of life's are newer
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nmemory_refused=15/13/2003\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("longest wait in ms) | 15/13/2003 |"), "{body}");
+        // as many refused, one given since
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nmemory_refused=12/12/2003\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("longest wait in ms) | 12/12/2003 |"), "{body}");
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nmemory_refused=3/3/40\n").unwrap();
+        // handled, and a panic ended the session later: nothing of it is told
+        std::fs::write(dir.join("panic.txt"), "Rust panic: panicked at src/a.rs:1:1:\nboom\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("Waited for that memory") && body.contains("| 3/3/40 |"), "{body}");
+        std::fs::remove_file(dir.join("panic.txt")).unwrap();
         // handled (the process went on and ended another way): not the cause
         std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
-        assert!(!build_at(&record, &dir, None).body.contains("Out of memory ("));
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            !body.contains("Out of memory (") && !body.contains("Waited for that memory"),
+            "{body}"
+        );
+        assert!(body.contains("longest wait in ms) | 3/3/40 |"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

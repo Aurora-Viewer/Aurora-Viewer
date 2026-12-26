@@ -1,25 +1,34 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llcommon/llassettype.cpp, llcommon/llassettype.h,
-//   newview/llavataractions.cpp, newview/llavataractions.h,
-//   newview/llfloaterimnearbychathandler.cpp,
-//   newview/llfloaterimnearbychathandler.h, newview/llimprocessing.cpp,
-//   newview/llimview.cpp, llmessage/llinstantmessage.h,
-//   llui/llnotificationsutil.cpp, llui/llnotificationsutil.h,
-//   newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
-//   newview/llscreenchannel.h, newview/llscriptfloater.cpp,
-//   newview/llscriptfloater.h, newview/llscriptruntimeperms.h,
-//   llui/lltextbase.cpp, llui/lltextbase.h, llui/lltexteditor.cpp,
-//   llui/lltexteditor.h, newview/lltoastgroupnotifypanel.cpp,
-//   newview/lltoastgroupnotifypanel.h, newview/lltoastscripttextbox.cpp,
-//   newview/lltoastscripttextbox.h, llui/llurlentry.cpp,
-//   newview/llviewermessage.cpp, llwindow/llwindowwin32.cpp,
-//   llwindow/llwindowwin32.h
+//   [Firestorm] llcommon/llassettype.cpp, llcommon/llassettype.h,
+//     newview/llnotificationalerthandler.cpp,
+//     newview/llnotificationofferhandler.cpp,
+//     newview/llavataractions.cpp, newview/llavataractions.h,
+//     newview/llfloaterimnearbychathandler.cpp,
+//     newview/llfloaterimnearbychathandler.h, newview/llimprocessing.cpp,
+//     newview/llimview.cpp, llmessage/llinstantmessage.h,
+//     llui/llnotificationsutil.cpp, llui/llnotificationsutil.h,
+//     newview/llnotificationtiphandler.cpp,
+//     newview/llscreenchannel.cpp, newview/llscreenchannel.h,
+//     newview/llscriptfloater.cpp, newview/llscriptfloater.h,
+//     newview/llscriptruntimeperms.h, newview/llsyswellwindow.cpp,
+//     llui/lltextbase.cpp, llui/lltextbase.h, llui/lltexteditor.cpp,
+//     llui/lltexteditor.h, newview/lltoastgroupnotifypanel.cpp,
+//     newview/lltoastgroupnotifypanel.h, newview/lltoastscripttextbox.cpp,
+//     newview/lltoastscripttextbox.h, llui/llurlentry.cpp,
+//     newview/llviewermessage.cpp, llwindow/llwindowwin32.cpp,
+//     llwindow/llwindowwin32.h
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kitty Barnett (RLVa:KB, @startim and @shownames checks)
-//   newview/skins/default/xui/en/notifications.xml,
-//   newview/skins/default/xui/en/panel_notify_textbox.xml
+//     with changes by Ansariel Hiller (FS:Ansariel, optional legacy
+//     notification well and its Close All)
+//   [Second Life viewer] llui/llnotifications.cpp,
+//     newview/llfloaternotificationstabbed.cpp
+//     Copyright (C) 2010-2015, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/notifications.xml,
+//     newview/skins/default/xui/en/panel_notify_textbox.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -560,6 +569,54 @@ impl Notification {
         )
     }
 
+    /// What "Clear all" leaves in "To do" (#6326): what the reference
+    /// viewers never put in their notification well, so that its "Close all"
+    /// never reaches it.
+    /// - An offer answered from the conversation with its sender:
+    ///   friendship, teleport offer and request, a resident's inventory
+    ///   offer, an RLVa @list query (OfferFriendship, TeleportOffered,
+    ///   TeleportRequest, UserGiveItem, RLVaListRequested carry log_to_im
+    ///   and a form in notifications.xml; LLOfferHandler::processNotification,
+    ///   Firestorm indra/newview/llnotificationofferhandler.cpp, gives their
+    ///   toast `can_be_stored = !add_notif_to_im`). It stays answerable.
+    /// - A scripted object's window, an incoming call and the live count of
+    ///   a region restart (the script floaters of LLScriptFloaterManager,
+    ///   LLIncomingCallDialog, the RegionRestart alert).
+    /// - What is an alert window there: a teleport stopped by the content
+    ///   rating (TeleportEntryAccessBlocked_ChangeAndReTeleport and the
+    ///   like, alertmodal) and a new version (PromptOptionalUpdate, alert).
+    ///   LLAlertHandler::processNotification (Firestorm,
+    ///   indra/newview/llnotificationalerthandler.cpp) gives them a dialog
+    ///   that never fades into the well. Neither is offered again by
+    ///   itself: the teleport would have to be started over, and the
+    ///   periodic check tells of a version once.
+    /// - The cost question of a group invitation whose Accept was pressed
+    ///   (JoinGroupCanAfford, alertmodal): the resident is in the middle of
+    ///   answering it, and the invitation it replaced would be lost. The
+    ///   invitation itself (JoinGroup, a stored notification) is cleared.
+    ///
+    /// One deliberate difference: a script's permission question
+    /// (ScriptQuestion) is a stored toast there, which "Close all" cancels;
+    /// Aurora keeps it, as it treats it as a scripted object's window
+    /// (`stays_until_answered`), so that a mass clear never leaves an
+    /// object waiting on a question the resident did not see.
+    pub fn kept_by_clear_all(&self) -> bool {
+        self.stays_until_answered()
+            || matches!(
+                self.data,
+                Data::Friend { .. }
+                    | Data::Lure { .. }
+                    | Data::TeleportRequest { .. }
+                    | Data::Inventory { .. }
+                    | Data::RlvaQuery { .. }
+                    | Data::Call { .. }
+                    | Data::RegionRestart
+                    | Data::MaturityChange { .. }
+                    | Data::Update { .. }
+                    | Data::Group { confirming: true, .. }
+            )
+    }
+
     /// Clicking the card itself acts (opens the conversation): a friend
     /// online opens an IM (LLAvatarActions::startIM, respond_on_mousedown),
     /// a message its conversation.
@@ -829,12 +886,24 @@ impl Notifications {
             maturity: 0,
         });
         if self.list.len() > MAX {
-            // drop the oldest that needs no answer
-            if let Some(i) = self.list.iter().position(|n| !n.interactive()) {
-                self.list.remove(i);
-            } else {
-                self.list.remove(0);
-            }
+            // the oldest that needs no answer goes, then the oldest question
+            // of a script: an offer, an alert are not lost to objects that
+            // ask without end. Nothing but offers left, news that need no
+            // answer (a friend online, a message, the complexity notice) and
+            // a script's question go themselves, and only another offer takes
+            // the oldest one's place. The first three go before a script's
+            // question too, which an alert does replace
+            let (older, new) = self.list.split_at(MAX);
+            let news = |n: &Notification| !n.interactive() || matches!(n.data, Data::Complexity { .. });
+            let script = |n: &Notification| matches!(n.data, Data::Dialog { .. } | Data::TextBox { .. } | Data::Url { .. });
+            let passing = |n: &Notification| matches!(n.data, Data::Presence { .. } | Data::Message { .. } | Data::Complexity { .. });
+            let i = older
+                .iter()
+                .position(news)
+                .or_else(|| new.iter().all(passing).then_some(MAX))
+                .or_else(|| older.iter().position(script))
+                .unwrap_or(if new.iter().all(|n| news(n) || script(n)) { MAX } else { 0 });
+            self.list.remove(i);
         }
         self.next
     }
@@ -1000,6 +1069,39 @@ impl Notifications {
         self.list.retain(|n| n.interactive());
     }
 
+    /// "Clear all" of the Notifications window's To do tab (#6326): every
+    /// notice the notification well would hold leaves for the history, the
+    /// ones that wait for an answer included (a group invitation, a group
+    /// notice's attachment, a calling card), with no answer sent. Port of
+    /// LLNotificationWellWindow::closeAll (Firestorm,
+    /// indra/newview/llsyswellwindow.cpp) and of the Second Life viewer's
+    /// LLFloaterNotificationsTabbed::closeAllOnCurrentTab
+    /// (indra/newview/llfloaternotificationstabbed.cpp): each item goes
+    /// through onItemClose, whose LLScreenChannel::killToastByNotificationID
+    /// cancels the notification (LLNotifications::cancel) without calling
+    /// its responder, so it is neither accepted nor declined, only left
+    /// unanswered (the history says "Ignored"). What `kept_by_clear_all`
+    /// names stays, and a toast-only question too.
+    pub fn clear_all(&mut self) {
+        // a notice that arrived in this frame is not in `seen` yet, and
+        // take_departures only collects what it has seen: snapshot it now
+        // so it still reaches the history
+        let fresh: Vec<_> = self
+            .listed()
+            .filter(|n| !n.kept_by_clear_all() && !script_prompt(&n.data))
+            .filter(|n| !self.seen.iter().any(|(seen, _)| *seen == n.id))
+            .map(|n| (n.id, self.departure_entry(n)))
+            .collect();
+        self.seen.extend(fresh);
+        self.list.retain(|n| n.kept_by_clear_all() || (n.transient && n.interactive()));
+    }
+
+    /// Something in "To do" that "Clear all" would remove (its button is
+    /// greyed out otherwise).
+    pub fn clearable(&self) -> bool {
+        self.listed().any(|n| !n.kept_by_clear_all())
+    }
+
     /// Record what became of `id` before it leaves the list some other way
     /// than `respond` (a card answered in a conversation, a block).
     pub fn note(&mut self, id: u64, outcome: Outcome) {
@@ -1075,18 +1177,23 @@ impl Notifications {
             // llDialog and llTextBox are temporary in-world prompts, not
             // notifications the resident needs to search after answering them
             .filter(|n| !script_prompt(&n.data))
-            .map(|n| {
-                let mut e = n.history_entry(if n.interactive() { Outcome::Ignored } else { Outcome::Read });
-                e.named = self.named.contains(&n.id);
-                if let Data::Inventory { object, .. } = n.data
-                    && !object.is_nil()
-                {
-                    e.follow = Follow::Inventory(object);
-                }
-                (n.id, e)
-            })
+            .map(|n| (n.id, self.departure_entry(n)))
             .collect();
         gone
+    }
+
+    /// The history entry of a listed notification, should it leave without
+    /// a recorded answer: information read, an offer left unanswered
+    /// ignored.
+    fn departure_entry(&self, n: &Notification) -> Entry {
+        let mut e = n.history_entry(if n.interactive() { Outcome::Ignored } else { Outcome::Read });
+        e.named = self.named.contains(&n.id);
+        if let Data::Inventory { object, .. } = n.data
+            && !object.is_nil()
+        {
+            e.follow = Follow::Inventory(object);
+        }
+        e
     }
 
     /// Apply an answer: returns the messages to send and an URL to open.
@@ -1244,7 +1351,7 @@ impl Notifications {
     /// Answer to a friendship offer (friendship_offer_callback): one made
     /// while we were offline goes through the region's capability, which
     /// needs who offered and our name instead of a transaction id.
-    fn friend_answer(&self, from: Uuid, tx: Uuid, offline: bool, accept: bool, calling_cards: Uuid) -> NetCommand {
+    pub(super) fn friend_answer(&self, from: Uuid, tx: Uuid, offline: bool, accept: bool, calling_cards: Uuid) -> NetCommand {
         if offline {
             NetCommand::AnswerOfflineFriendship {
                 from,
@@ -1415,6 +1522,69 @@ mod tests {
             matches!(&cmds[..], [NetCommand::ScriptDialogReply { channel: -42, index: 1, label, .. }] if label == aurora_i18n::tr!("common-no"))
         );
         assert!(n.list.is_empty());
+    }
+
+    /// Objects that ask without end take each other's place, not that of an
+    /// offer nor of the alert that just came.
+    #[test]
+    fn a_flood_of_script_menus_never_costs_an_offer_or_an_alert() {
+        let mut n = Notifications::default();
+        let offer = n.push(
+            Kind::Friendship,
+            "Jane Doe",
+            "",
+            Data::RlvaQuery {
+                from: Uuid::from_u128(1),
+                exceptions: false,
+            },
+        );
+        let menus: Vec<u64> = (0..MAX + 20)
+            .map(|i| n.push(Kind::Url, format!("Menu {i}"), "", Data::Url("https://example.com".into())))
+            .collect();
+        let alert = n.push(Kind::Alert, "Region restart", "", Data::None);
+        let held = |n: &Notifications, id: u64| n.list.iter().any(|e| e.id == id);
+        assert_eq!(n.list.len(), MAX);
+        assert!(held(&n, offer) && held(&n, alert));
+        assert!(!held(&n, menus[0]) && held(&n, menus[MAX + 19]), "the oldest menus went");
+        // a friend online, a message do not take the place of a question
+        let mut full = Notifications::default();
+        let menus: Vec<u64> = (0..MAX)
+            .map(|i| full.push(Kind::Url, format!("Menu {i}"), "", Data::Url("https://example.com".into())))
+            .collect();
+        let who = Uuid::from_u128(500);
+        full.push_presence(who, "Jane Doe is online", true);
+        full.push_message(who, who, "Jane Doe", "Hello", false);
+        full.replace_complexity(Some(("Complexity".into(), String::new())), 10);
+        assert!(menus.iter().all(|id| held(&full, *id)));
+        // the next one that needs no answer goes before any question
+        let menu = n.push(Kind::Url, "Menu", "", Data::Url("https://example.com".into()));
+        assert!(held(&n, offer) && held(&n, menu) && !held(&n, alert));
+    }
+
+    /// A list full of offers: news that need no answer and a script's menu
+    /// never take the place of one, only another offer does.
+    #[test]
+    fn news_never_cost_a_waiting_offer() {
+        let mut n = Notifications::default();
+        let offer = |n: &mut Notifications, i: u128| {
+            let from = Uuid::from_u128(i);
+            n.push(Kind::Friendship, "Jane Doe", "", Data::RlvaQuery { from, exceptions: false })
+        };
+        let first = offer(&mut n, 1);
+        for i in 2..=MAX as u128 {
+            offer(&mut n, i);
+        }
+        let who = Uuid::from_u128(500);
+        n.push_presence(who, "Jane Doe is online", true);
+        n.push_message(who, who, "Jane Doe", "Hello", false);
+        n.push(Kind::Url, "Menu", "", Data::Url("https://example.com".into()));
+        n.replace_complexity(Some(("Complexity".into(), String::new())), 10);
+        assert_eq!(n.list.len(), MAX);
+        assert_eq!(n.list[0].id, first);
+        assert!(n.list.iter().all(|e| matches!(e.data, Data::RlvaQuery { .. })));
+        let last = offer(&mut n, 200);
+        assert_eq!(n.list.len(), MAX);
+        assert!(n.list[0].id != first && n.list[MAX - 1].id == last);
     }
 
     #[test]
@@ -1624,6 +1794,171 @@ mod tests {
             let (cmds, _) = n.respond(id, Response::Accept, |_| Uuid::nil(), cards);
             assert!(matches!(&cmds[..], [NetCommand::SendImDialog { dialog: im::GROUP_INVITATION_ACCEPT, id, .. }] if *id == tx));
         }
+    }
+
+    /// "Clear all" (#6326) empties "To do" like the reference viewers'
+    /// "Close all": what the well holds leaves unanswered (nothing accepted
+    /// nor declined), while the offers answered from a conversation and the
+    /// windows the well never holds (a script's menu, a region restart, a
+    /// content rating prompt, a new version) stay.
+    #[test]
+    fn clear_all_leaves_well_notices_unanswered_and_keeps_conversation_offers() {
+        let mut n = Notifications::default();
+        let (from, tx, object) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let group = Uuid::from_u128(4);
+        n.push(Kind::Info, "Lune paid you L$50", "", Data::None);
+        n.push(
+            Kind::Group,
+            "Join Aurora Builders",
+            "",
+            Data::Group {
+                group,
+                tx,
+                offline: false,
+                fee: 0,
+                confirming: false,
+            },
+        );
+        n.push(
+            Kind::Group,
+            "Notice with a gift",
+            "",
+            Data::GroupNotice {
+                group,
+                attachment: Some(NoticeAttachment {
+                    from,
+                    tx,
+                    name: "Lantern".into(),
+                    asset_type: 6,
+                    saved: false,
+                }),
+            },
+        );
+        let friend = n.push(
+            Kind::Friendship,
+            "Orion offers friendship",
+            "",
+            Data::Friend { from, tx, offline: false },
+        );
+        let lure = n.push(
+            Kind::Teleport,
+            "Orion offers a teleport",
+            "",
+            Data::Lure {
+                from,
+                invite: 7,
+                change_rating: false,
+            },
+        );
+        let offer = n.push(
+            Kind::Inventory,
+            "Orion gives you a lantern",
+            "",
+            Data::Inventory {
+                from,
+                tx,
+                asset_type: 6,
+                object,
+                task: false,
+                task_offer: None,
+            },
+        );
+        let rlva = n.push(
+            Kind::Permissions,
+            "Orion asks for your restrictions",
+            "",
+            Data::RlvaQuery { from, exceptions: false },
+        );
+        let dialog = n.push(
+            Kind::Script,
+            "Menu",
+            "",
+            Data::Dialog {
+                sender: std::net::SocketAddr::from(([127, 0, 0, 1], 13000)),
+                object,
+                object_name: "Board".into(),
+                own_object: false,
+                channel: -5,
+                buttons: vec!["OK".into()],
+            },
+        );
+        let restart = n.push(Kind::Alert, "Region restart", "", Data::RegionRestart);
+        let rating = n.push(
+            Kind::Teleport,
+            "Teleport stopped by the content rating",
+            "",
+            Data::MaturityChange {
+                rating: 21,
+                prompt: super::super::teleport_access::Prompt::ChangeAndReteleport,
+            },
+        );
+        let update = n.push(
+            Kind::Info,
+            "New version",
+            "",
+            Data::Update {
+                ready: true,
+                blocked: false,
+            },
+        );
+        assert!(n.take_departures().is_empty());
+        assert!(n.clearable());
+        n.clear_all();
+        let left: Vec<u64> = n.list.iter().map(|x| x.id).collect();
+        assert_eq!(left, vec![friend, lure, offer, rlva, dialog, restart, rating, update]);
+        assert!(!n.clearable(), "nothing left that Clear all removes: the button greys out");
+        let gone = n.take_departures();
+        assert_eq!(gone.len(), 3);
+        let outcome = |title: &str| gone.iter().find(|e| e.title.starts_with(title)).map(|e| e.outcome);
+        assert_eq!(outcome("Lune"), Some(Outcome::Read));
+        assert_eq!(outcome("Join"), Some(Outcome::Ignored));
+        assert_eq!(outcome("Notice"), Some(Outcome::Ignored));
+    }
+
+    #[test]
+    fn clear_all_keeps_the_cost_question_of_a_group_being_joined() {
+        let mut n = Notifications::default();
+        let invitation = |group: u128, fee: i32| Data::Group {
+            group: Uuid::from_u128(group),
+            tx: Uuid::from_u128(2),
+            offline: false,
+            fee,
+            confirming: false,
+        };
+        let paid = n.push(Kind::Group, "Join Aurora Builders", "", invitation(4, 50));
+        n.push(Kind::Group, "Join Aurora Friends", "", invitation(5, 50));
+        // Accept was pressed on the first one only
+        let question = n.ask_group_fee(paid).expect("an invitation with a fee asks");
+        n.clear_all();
+        let left: Vec<u64> = n.list.iter().map(|x| x.id).collect();
+        assert_eq!(left, vec![question]);
+        assert!(!n.clearable());
+    }
+
+    #[test]
+    fn clear_all_keeps_the_history_of_a_notice_from_the_same_frame() {
+        // the invitation arrives in the frame of the click: take_departures
+        // has not seen it yet, and it must still reach the history
+        let mut n = Notifications::default();
+        n.push(
+            Kind::Group,
+            "Join Aurora Builders",
+            "",
+            Data::Group {
+                group: Uuid::from_u128(4),
+                tx: Uuid::from_u128(2),
+                offline: false,
+                fee: 0,
+                confirming: false,
+            },
+        );
+        n.push(Kind::Info, "Lune paid you L$50", "", Data::None);
+        n.clear_all();
+        assert!(n.list.is_empty());
+        let gone = n.take_departures();
+        let outcome = |title: &str| gone.iter().find(|e| e.title.starts_with(title)).map(|e| e.outcome);
+        assert_eq!(outcome("Join"), Some(Outcome::Ignored));
+        assert_eq!(outcome("Lune"), Some(Outcome::Read));
     }
 
     /// What leaves the list goes to the history with its outcome; a

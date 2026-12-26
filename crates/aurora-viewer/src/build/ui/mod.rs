@@ -165,6 +165,10 @@ pub struct FaceClip {
     /// and the paste keeps the target's own (NormMapNoCopy, SpecMapNoCopy).
     pub normal_kept: bool,
     pub specular_kept: bool,
+    /// The face's media, None inside when it has none
+    /// (TEXTURE_MEDIA_DATA_KEY). None while it is not known: the paste
+    /// keeps the target's own.
+    pub media: Option<Option<crate::media::entry::MediaEntry>>,
 }
 
 /// Object parameters copied with "Copy" of the Object tab (LLPanelObject::onCopyParams).
@@ -347,6 +351,8 @@ pub struct FloaterState {
     pub contents_delete: Option<contents_delete::ContentsDelete>,
     /// The list that asked it, to get the keyboard back once answered.
     pub contents_delete_refocus: Option<egui::Id>,
+    /// The selected objects the Delete key asks about before it deletes them.
+    pub object_delete: Option<crate::build::PendingDelete>,
     pub link_error: Option<String>,
     pub picker: TexturePicker,
     pub pick_target: Option<PickTarget>,
@@ -356,7 +362,12 @@ pub struct FloaterState {
     texture_edit: Option<texture_preview::Session>,
     /// ObjectMedia data fetched for the selection, and the objects asked.
     pub media_data: HashMap<Uuid, ObjectMediaData>,
-    pub media_asked: HashSet<Uuid>,
+    /// When the media of these objects were last asked for, or first seen
+    /// out of date (`BuildTool::ask_media`).
+    pub media_asked: HashMap<Uuid, std::time::Instant>,
+    /// Our media changes the simulator refused, with their version, for the
+    /// media manager (`MediaManager::change_refused`).
+    pub media_refused: Vec<(Uuid, u32)>,
     /// Blinn-Phong material just sent per (object, face), shown until the
     /// face's material id changes and its replacement loads (or is cleared):
     /// (material id when sent, material).
@@ -497,7 +508,7 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     // A question over the build window owns the keyboard: its Escape is
     // Cancel (drawn later in the frame, `contents_delete::show`), never
     // the build tools' Close, which would leave it over the world.
-    if tool.ui.link_error.is_some() || tool.ui.contents_delete.is_some() {
+    if tool.ui.link_error.is_some() || tool.ui.contents_delete.is_some() || tool.ui.object_delete.is_some() {
         return;
     }
     // Just answered: the list that asked gets the keyboard back only once
@@ -566,14 +577,19 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
             if command == Shortcut::Close && (tool.ui.color_picker.is_open() || crate::ui::texture_picker::pipette::armed(ctx)) {
                 continue;
             }
+            // Nor does Delete reach the world under another question, the
+            // menu's own Delete one first of all: the modal has the keys.
+            if command == Shortcut::Delete && ctx.memory(|m| m.top_modal_layer()).is_some() {
+                continue;
+            }
             if !repeat || matches!(command, Shortcut::History(_)) {
                 // The world menu leaves Delete to the build tools while it
                 // shows its pie over them (app.rs, `delete_key`). The Second
                 // Life viewer's, Firestorm's and Alchemy's handle_object_delete
                 // (indra/newview/llviewermenu.cpp) close the pie and context
-                // menus once the delete is sent; their Delete is greyed out
-                // when nothing can go (LLSelectMgr::canDoDelete), and then
-                // closes nothing.
+                // menus once the delete is sent or asked about; their Delete is
+                // greyed out when nothing can go (LLSelectMgr::canDoDelete),
+                // and then closes nothing.
                 let deletes = command == Shortcut::Delete && tool.can_delete(world);
                 tool_floaters::user_step(ctx, tool, |tool| command.run(tool, world, s));
                 if deletes {
@@ -584,6 +600,11 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
             ctx.input_mut(|i| {
                 i.consume_key(m, key);
             });
+            // Delete just asked: the keys after it in this frame are no more
+            // the build tools' than those of the next frames (above).
+            if tool.ui.object_delete.is_some() {
+                return;
+            }
         }
     }
 }
@@ -599,6 +620,7 @@ pub fn show(
     env: &mut Env,
 ) -> bool {
     floaters::link_error(ctx, p, tool);
+    floaters::object_delete(ctx, p, tool, world);
     contents_selection::finish_if_hidden_or_blurred(ctx, tool, world);
     tool.ui.legacy_window = s.legacy_window;
     if !tool.open {

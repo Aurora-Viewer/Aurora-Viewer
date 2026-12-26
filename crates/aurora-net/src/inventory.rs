@@ -177,8 +177,13 @@ pub fn folder_from_llsd(v: &Llsd) -> Option<InvFolder> {
     if id.is_nil() {
         return None;
     }
+    // LLInventoryCategory::fromLLSD (llinventory.cpp): `type_default`, else a
+    // numeric `type`. Older OpenSim (FetchInvDescHandler.cs) lists a folder
+    // with its type in `type` and a `preferred_type` of -1.
     let type_default = if v.has("type_default") {
         v["type_default"].as_i32()
+    } else if let Llsd::Integer(kind) = &v["type"] {
+        *kind
     } else if v.has("preferred_type") {
         int_or_name(&v["preferred_type"], asset_type_from_name)
     } else {
@@ -390,6 +395,26 @@ mod tests {
         }
         let doc = llsd_map! { "item_id" => Uuid::from_u128(1), "type" => 6, "inv_type" => 17 };
         assert_eq!(item_from_llsd(&doc).expect("attachment").inv_type, 17);
+    }
+
+    #[test]
+    fn a_folder_type_is_read_from_every_form_a_grid_lists_it_in() {
+        let id = Uuid::from_u128(1);
+        let kind = |doc: Llsd| folder_from_llsd(&doc).expect("folder").type_default;
+        // Second Life and current OpenSim
+        assert_eq!(kind(llsd_map! { "category_id" => id, "type_default" => 46 }), 46);
+        assert_eq!(kind(llsd_map! { "category_id" => id, "type_default" => -1, "type" => 14 }), -1);
+        // older OpenSim
+        assert_eq!(kind(llsd_map! { "folder_id" => id, "type" => 46, "preferred_type" => -1 }), 46);
+        assert_eq!(kind(llsd_map! { "folder_id" => id, "type" => -1, "preferred_type" => -1 }), -1);
+        // a numeric `type` goes before `preferred_type`, as in Firestorm
+        assert_eq!(kind(llsd_map! { "folder_id" => id, "type" => 14, "preferred_type" => 46 }), 14);
+        // a `type` by name is the asset type every folder has
+        assert_eq!(
+            kind(llsd_map! { "folder_id" => id, "type" => "category", "preferred_type" => 14 }),
+            14
+        );
+        assert_eq!(kind(llsd_map! { "folder_id" => id }), -1);
     }
 
     #[test]

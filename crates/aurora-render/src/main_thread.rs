@@ -109,6 +109,9 @@ pub struct GpuInfo {
     /// Whether Apple MetalFX can interpolate frames (Preferences ›
     /// Graphics › Image), on a Mac.
     pub metalfx_fg: crate::MetalFxSupport,
+    /// Whether direct presentation is offered on this card (Preferences ›
+    /// Graphics › Smoothness; `present::direct_offered`).
+    pub direct_present: bool,
 }
 
 impl GpuInfo {
@@ -370,7 +373,7 @@ pub struct Renderer {
     /// Their staged copies must leave this frame before reusing them.
     cancelled_meshes: Vec<MeshAlloc>,
     /// Copies of the streamed data staged by background jobs (upload.rs),
-    /// submitted first in the frame's submit.
+    /// submitted just before the frame.
     pub uploads: UploadQueue,
     pub records: RecordStore,
     pub textures: TextureTable,
@@ -436,7 +439,7 @@ pub struct Renderer {
     size: (u32, u32),
     /// The window is 0 x 0 (minimised): `size` keeps the last real size.
     minimised: bool,
-    vsync: bool,
+    presentation: crate::present::Presentation,
     /// `SurfaceState::fg_allowed`.
     fg_allowed: bool,
     settings: RenderSettings,
@@ -531,6 +534,9 @@ pub struct Renderer {
     pub capture_scene: bool,
     /// Last captured frame (width, height, RGBA8).
     pub captured: Option<(u32, u32, Vec<u8>)>,
+    /// `order_pending` of the frame `captured` shows: `last_stats` may be a
+    /// later frame's when the picture came late (`CAPTURE_WAIT`).
+    captured_order_pending: bool,
     /// A frame of a film for the next frame (film_readback.rs): not waited
     /// for, its pixels come in `films` with a later frame. A photo asked
     /// meanwhile goes first.
@@ -625,7 +631,7 @@ impl Renderer {
         window: Arc<W>,
         width: u32,
         height: u32,
-        vsync: bool,
+        presentation: crate::present::Presentation,
         gpu: &str,
         xr: bool,
         start: impl FnOnce(&GpuInfo) -> RenderSettings,
@@ -765,7 +771,7 @@ impl Renderer {
                 crate::vulkan_layers::physical_device_count_probe()
             );
             // The raw count above says whether the call failed or found none
-            return Err(RenderError::NoAdapter(no_adapter_listed().into()));
+            return Err(RenderError::no_card_listed());
         }
         // SAFETY: `window` goes to the host with the backend that owns the
         // surface and drops after it (`Host`'s field order and join), or
@@ -980,6 +986,7 @@ impl Renderer {
             dlss_folder: crate::dlss::folder_named(),
             metalfx: crate::metalfx::support_on(&device),
             metalfx_fg: crate::metalfx_fg::support_on(&device),
+            direct_present: crate::present::direct_offered(ainfo.vendor),
         };
 
         // ---- the scene's stores; what they write at creation is replayed
@@ -996,7 +1003,7 @@ impl Renderer {
             8,
             ainfo.device_type == wgpu::DeviceType::IntegratedGpu,
         );
-        let geometry = GeometryArena::new(&device, alim.max_buffer_size.min(1 << 31));
+        let geometry = GeometryArena::open(&device);
         let records = RecordStore::new(&device);
         let cull = CullTables::new(&device);
         let palette_buffer = Self::make_palette_buffer(&device, 64 * 160);
@@ -1068,7 +1075,7 @@ impl Renderer {
             adapter,
             width,
             height,
-            vsync,
+            presentation,
             timestamps,
             adapter_specific,
             gpu_cull,
@@ -1076,7 +1083,7 @@ impl Renderer {
             tex_layout_entries: textures.layout_entries.clone(),
             instance_flags: desc().flags,
             start: start(&info),
-            scene: scene_gpu(
+            scene: Some(scene_gpu(
                 &records,
                 &cull,
                 &textures,
@@ -1086,7 +1093,7 @@ impl Renderer {
                 &skin_bind_buffer,
                 true,
                 0,
-            ),
+            )),
             anim_clock,
             lost: lost.clone(),
         })?;
@@ -1155,7 +1162,7 @@ impl Renderer {
             gpu_cull,
             size: (width.max(1), height.max(1)),
             minimised: width == 0 || height == 0,
-            vsync,
+            presentation,
             fg_allowed: true,
             settings: RenderSettings::default(),
             msaa_supported,
@@ -1201,6 +1208,7 @@ impl Renderer {
             capture_request: false,
             capture_scene: false,
             captured: None,
+            captured_order_pending: false,
             film_request: None,
             films: Vec::new(),
             films_sent: 0,
@@ -1676,8 +1684,10 @@ impl Renderer {
         self.settings.rain_surfaces = on;
     }
 
-    pub fn set_vsync(&mut self, vsync: bool) {
-        self.vsync = vsync;
+    /// What the settings ask of the window's presentation, sent with the
+    /// next frame.
+    pub fn set_presentation(&mut self, presentation: crate::present::Presentation) {
+        self.presentation = presentation;
     }
 
     /// The windowing side of the window's present gate (present_gate.rs):
@@ -1699,11 +1709,16 @@ impl Renderer {
     }
 
     pub fn vsync(&self) -> bool {
-        self.vsync
+        self.presentation.vsync
     }
 
-    /// Presentation mode the swapchain is configured with, as the backend
-    /// reported it with the last frame it finished (None before the first).
+    pub fn presentation(&self) -> crate::present::Presentation {
+        self.presentation
+    }
+
+    /// Presentation mode of the swapchain the window is shown by, as the
+    /// backend reported it with the last frame it finished (None before the
+    /// first).
     pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
         self.last_stats.present_mode
     }
@@ -1737,6 +1752,20 @@ impl Renderer {
     /// or the photo window's, made before a mirror is in the view).
     pub fn photo_ready(&self) -> bool {
         self.last_stats.photo_settings == Some(self.settings)
+    }
+
+    /// The last frame the backend finished had the sorted order in place of
+    /// the stochastic one, whose pipelines are still to come. Apart from
+    /// [`Self::settings_applied`] and [`Self::photo_ready`]: a photo does not
+    /// wait for them.
+    pub fn order_pending(&self) -> bool {
+        self.last_stats.order_pending
+    }
+
+    /// [`Self::order_pending`] for the frame the last picture in `captured`
+    /// shows.
+    pub fn captured_order_pending(&self) -> bool {
+        self.captured_order_pending
     }
 
     /// Enhanced water's settings last applied (the scene's camera waterline,
@@ -1868,6 +1897,13 @@ impl Renderer {
         std::mem::take(&mut self.lost_textures)
     }
 
+    /// Whether the texels `create_texture` gave this slot may still be lost:
+    /// the frame that writes them is not answered yet, or its answer named
+    /// the slot and `take_lost_textures` was not asked since.
+    pub fn texture_pending(&self, slot: u32) -> bool {
+        self.textures.unanswered(slot) || self.lost_textures.contains(&slot)
+    }
+
     /// A lost slot of the renderer's own (`take_lost_textures`): white, the
     /// flat normal, the placeholders, the terrain ramp. They are written at
     /// start-up, before anything else is on the GPU, and sent again here.
@@ -1932,6 +1968,7 @@ impl Renderer {
             self.snapshot = Some(r.captured);
         } else if let Some(c) = r.captured {
             self.captured = Some(c);
+            self.captured_order_pending = r.stats.order_pending;
             self.capture_request = false;
             self.capture_scene = false;
         }
@@ -1944,6 +1981,7 @@ impl Renderer {
         if back > 0 {
             log::debug!("{back} textures whose texels were not written show the loading placeholder until sent again");
         }
+        self.textures.still_lost(&mut r.lost_textures);
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
         self.rt_made = r.rt;
@@ -2223,10 +2261,11 @@ impl Renderer {
         memory_work.staged_bytes = self.uploads.take_copied();
         memory_work.grown_bytes = self.geometry.take_grown() + self.records.grown;
         memory_work.ui_texture_bytes = ui.as_ref().map_or(0, |ui| ui_texture_bytes(&ui.textures_delta));
-        let uploads = self.uploads.take_frame();
+        let mut uploads = self.uploads.take_frame();
         for mesh in self.cancelled_meshes.drain(..) {
             self.geometry.free(mesh);
         }
+        self.geometry.end_frame(&mut uploads);
         let mut stats = RenderStats {
             memory_work,
             records_uploaded: self.records.uploaded,
@@ -2239,11 +2278,11 @@ impl Renderer {
             texture_pages: self.textures.pages(),
             texture_page_bytes: self.textures.page_bytes(),
             geometry_bytes: self.geometry.bytes(),
+            geometry_used: self.geometry.used_bytes(),
             records: self.records.live(),
             render_thread: self.host.threaded(),
             ..Default::default()
         };
-        (stats.vertex_used, stats.index_used) = self.geometry.used();
         if self.failed {
             // nobody replays any more
             self.writes.clear();
@@ -2291,6 +2330,7 @@ impl Renderer {
                         huds: film.huds,
                         photo: (width, height),
                         cube: None,
+                        id: 0,
                     });
                     Some(crate::packet::Capture::Film(film.tag, spec, film.shutter))
                 }
@@ -2367,7 +2407,7 @@ impl Renderer {
             surface: SurfaceState {
                 width: self.size.0,
                 height: self.size.1,
-                vsync: self.vsync,
+                presentation: self.presentation,
                 fg_allowed: self.fg_allowed,
                 minimised: self.minimised,
             },
@@ -2486,6 +2526,7 @@ impl Renderer {
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
                 gpu_photo_ms: self.last_stats.gpu_photo_ms,
+                gpu_snapshot: self.last_stats.gpu_snapshot,
                 gpu_elements: self.last_stats.gpu_elements,
                 shadow: ShadowStats {
                     gpu_ms: self.last_stats.shadow.gpu_ms,
@@ -2523,8 +2564,7 @@ impl Renderer {
         stats.texture_pages = main.texture_pages;
         stats.texture_page_bytes = main.texture_page_bytes;
         stats.geometry_bytes = main.geometry_bytes;
-        stats.vertex_used = main.vertex_used;
-        stats.index_used = main.index_used;
+        stats.geometry_used = main.geometry_used;
         stats.records = main.records;
         stats.render_thread = main.render_thread;
         let ms = |d: Duration| d.as_secs_f32() * 1000.0;
@@ -3076,22 +3116,23 @@ fn open_device(
     // frame_gen_present.rs; a driver that refuses it opens as usual, and
     // frame generation then presents on wgpu's queue)
     crate::frame_gen_present::device_opening();
+    crate::geometry_memory::device_opening();
     // The driver's own report of a loss, for the crash report
     // (gpu_diagnostics): asked for on each way the device opens, where the
     // driver offers it; a device that does not open with it opens without.
     let mut fault = crate::gpu_diagnostics::vulkan::Plan::query(adapter);
-    // refused with the fault report: without it first, the second queue and
-    // the features kept; a second queue refused without it too leaves it to
-    // the one queue, asked for again
+    // refused with the fault report (or the geometry's queue, which the same
+    // plan asks for): without it first, the second queue and the features
+    // kept; a second queue refused without it too leaves it to the one queue,
+    // asked for again
     let open = |features: wgpu::Features, fault: &mut crate::gpu_diagnostics::vulkan::Plan| {
         let descriptor = descriptor(features);
         let asked = *fault;
-        let two = match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault) {
-            Some(Err(e)) if fault.asks() => {
-                fault.refused(&e);
-                crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault)
+        let two = loop {
+            match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault) {
+                Some(Err(e)) if fault.asks() => fault.refused(&e),
+                two => break two,
             }
-            two => two,
         };
         match two {
             Some(Ok(opened)) => return Ok(opened),
@@ -3122,6 +3163,8 @@ fn open_device(
         // (with the DLSS extensions when DLSS is set up: xr_device.rs tells
         // dlss.rs, as request_device does below)
         // (refused with the fault report: without it before DLSS, xr_device.rs)
+        // (OpenXR makes the device: the geometry's memory grows by copies)
+        fault.without_geometry();
         let graphics = xr
             .open(adapter, &descriptor(asked), &mut fault)
             .map_err(|e| RenderError::Device(e.to_string()))?;
@@ -3153,7 +3196,7 @@ fn open_device(
 /// The start error when the graphics API lists no adapter at all: Metal on
 /// macOS, Vulkan elsewhere. It does not say the call failed: an empty list
 /// may also be a success with no driver installed.
-fn no_adapter_listed() -> &'static str {
+pub(crate) fn no_adapter_listed() -> &'static str {
     if cfg!(target_os = "macos") {
         "Metal lists no graphics card"
     } else {

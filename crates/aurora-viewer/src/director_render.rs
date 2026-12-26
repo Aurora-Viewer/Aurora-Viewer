@@ -338,6 +338,9 @@ pub struct RenderJob {
     writer: Writer,
     started: Instant,
     last_window: Instant,
+    /// The first frame waits for its titles, until then at the latest
+    /// (`wait_for_titles`).
+    titles_until: Option<Instant>,
     /// This frame's step (`plan`).
     pub step: Option<Step>,
     /// The track time of the last film frame asked.
@@ -372,11 +375,26 @@ impl RenderJob {
             writer,
             started: now,
             last_window: now,
+            titles_until: None,
             step: None,
             shown: 0.0,
             out,
             huds,
         }
+    }
+
+    /// The titles are still to be drawn at the film's size: no frame of the
+    /// film is asked before `titles_drawn`, the window's meanwhile, for `limit`
+    /// at the most.
+    pub fn wait_for_titles(&mut self, limit: Duration) {
+        self.titles_until = Some(self.started + limit);
+    }
+
+    /// The titles are drawn: the film begins. How long it waited for them,
+    /// `None` when it did not.
+    pub fn titles_drawn(&mut self) -> Option<Duration> {
+        self.titles_until.take()?;
+        self.step.map(|_| self.started.elapsed())
     }
 
     /// Each frame drawn as `count` sub-frames over the `open` seconds its
@@ -405,11 +423,17 @@ impl RenderJob {
     /// The frame `now` begins: the film's next frame when it can be asked
     /// (few enough in flight, the writer keeping up, the window drawn
     /// lately, and never ahead of the real clock: the world's events then
-    /// come in its past), else a frame of the window.
+    /// come in its past), else a frame of the window. Its first frame waits
+    /// for its titles (`wait_for_titles`).
     pub fn plan(&mut self, now: Instant) -> Step {
+        if self.titles_until.is_some_and(|until| now >= until) {
+            log::warn!("director: a title could not be drawn in time, the render goes on with those it has");
+            self.titles_until = None;
+        }
         let time = self.film_time(self.next, self.sub);
         let at = self.base.0 + Duration::from_secs_f32(time);
-        let film = self.next < self.schedule.count()
+        let film = self.titles_until.is_none()
+            && self.next < self.schedule.count()
             && self.asked.len() < IN_FLIGHT
             && self.backlog.is_empty()
             && now.saturating_duration_since(self.last_window) < WINDOW_EVERY
@@ -476,9 +500,16 @@ impl RenderJob {
     }
 
     /// A frame back from the renderer (a render's: `RENDER_TAG`): to the
-    /// writer, in order. An error when it could not be drawn.
+    /// writer, in order. An error when it could not be drawn, whichever of
+    /// the frames asked it is: a frame refused is answered at once, before
+    /// an older one still read back (`FilmReads::end_frame`), and would
+    /// otherwise be waited for without end.
     pub fn answer(&mut self, tag: u64, pixels: Option<(u32, u32, Vec<u8>)>) -> Result<(), Stopped> {
         let n = tag & !RENDER_TAG;
+        if pixels.is_none() && self.asked.contains(&n) {
+            self.asked.retain(|asked| *asked != n);
+            return Err(Stopped::Draw);
+        }
         if self.asked.front() != Some(&n) {
             // (an answer of another render, cancelled)
             return Ok(());
@@ -663,6 +694,23 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_refused_while_an_older_one_is_on_its_way_stops_the_render() {
+        let root = std::env::temp_dir().join(format!("aurora-render-refused-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        for n in 0..2 {
+            assert!(matches!(job.plan(job.started), Step::Film { .. }));
+            job.asked(n);
+        }
+        // (the renderer answers a frame it could not draw at once, before
+        // the older one is read back: `FilmReads::end_frame`)
+        assert_eq!(job.answer(RENDER_TAG | 1, None), Err(Stopped::Draw));
+        // its picture may still come after: the render's own, no error
+        assert_eq!(job.answer(RENDER_TAG, Some((2, 2, vec![1; 16]))), Ok(()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_shutter_draws_each_frame_as_sub_frames_over_its_open_time_and_waits_for_the_last() {
         let root = std::env::temp_dir().join(format!("aurora-render-shutter-{}", std::process::id()));
         let base = Instant::now() - Duration::from_secs(60);
@@ -700,6 +748,51 @@ mod tests {
         assert_eq!(plain.shutter, None);
         let plain = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(f32::NAN, 8);
         assert_eq!(plain.shutter, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_first_frame_waits_for_its_titles_but_not_for_good() {
+        let root = std::env::temp_dir().join(format!("aurora-render-titles-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        let limit = Duration::from_secs(5);
+        // no title: the film begins with the first frame
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        assert_eq!(job.titles_drawn(), None);
+        assert!(matches!(job.plan(job.started), Step::Film { n: 0, .. }));
+        // titles to draw: the window's frames, the world held at the start
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        job.wait_for_titles(limit);
+        let start = job.started;
+        for ms in [0, 10, 400, 4999] {
+            assert_eq!(job.plan(start + Duration::from_millis(ms)), Step::Window { time: 0.0 });
+            assert_eq!(job.dt(), 0.0);
+            let hold = job.hold();
+            assert!(hold.later && hold.at == base);
+        }
+        // drawn: the film's first frame is the next one
+        assert!(job.titles_drawn().is_some());
+        assert_eq!(
+            job.plan(start + Duration::from_secs(5)),
+            Step::Film {
+                n: 0,
+                time: 0.0,
+                shutter: None
+            }
+        );
+        // drawn before a frame was held back: no wait
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        job.wait_for_titles(limit);
+        assert_eq!(job.titles_drawn(), None);
+        assert!(matches!(job.plan(job.started), Step::Film { n: 0, .. }));
+        // never drawn: the film goes on without them
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        job.wait_for_titles(limit);
+        let start = job.started;
+        assert!(matches!(job.plan(start), Step::Window { .. }));
+        assert!(matches!(job.plan(start + limit), Step::Window { .. } | Step::Film { n: 0, .. }));
+        assert_eq!(job.titles_until, None);
+        assert!(matches!(job.plan(start + limit), Step::Film { n: 0, .. }));
         let _ = std::fs::remove_dir_all(&root);
     }
 

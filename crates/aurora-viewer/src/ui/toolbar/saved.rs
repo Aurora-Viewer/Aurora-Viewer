@@ -11,6 +11,7 @@
 //! the disk at that time, never written from this viewer's copy of the list,
 //! and the list is read again once the file changed.
 use super::profile;
+use crate::file_watch::FileWatch;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -111,8 +112,11 @@ fn write(path: &Path, document: &Document) -> Result<(), String> {
     crate::atomic_file::write(path, &bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// The file's date and size: what tells that another viewer wrote it.
-fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+/// The file's date and size, None without a file: what tells that another
+/// viewer wrote it.
+type Stamp = Option<(SystemTime, u64)>;
+
+fn stamp(path: &Path) -> Stamp {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
@@ -147,8 +151,11 @@ pub(crate) struct Library {
     /// None keeps the list in memory only (tests, demo scenarios).
     path: Option<PathBuf>,
     document: Document,
-    stamp: Option<(SystemTime, u64)>,
-    checked: Option<Instant>,
+    /// The file as it was last read; None since a change of ours.
+    stamp: Stamp,
+    /// Looks at the file for another viewer's change. None in memory, or
+    /// when the system refused its thread.
+    watch: Option<FileWatch<Stamp>>,
     /// The changes handed to the save thread and not written yet: the file
     /// is not read back before them, which would take them out of the list
     /// for a moment.
@@ -167,7 +174,7 @@ impl Library {
             path: None,
             document: Document::default(),
             stamp: None,
-            checked: None,
+            watch: None,
             pending: Default::default(),
         }
     }
@@ -176,6 +183,7 @@ impl Library {
     pub(crate) fn open(path: PathBuf) -> Self {
         let mut library = Self {
             path: Some(path),
+            watch: FileWatch::start("aurora-toolbars", REFRESH, stamp),
             ..Self::memory()
         };
         library.reload();
@@ -186,7 +194,6 @@ impl Library {
         let Some(path) = &self.path else { return false };
         crate::saves::wait_for(path, crate::saves::BEFORE_READ);
         self.stamp = stamp(path);
-        self.checked = Some(Instant::now());
         let document = match read(path) {
             Ok(document) => document.unwrap_or_default(),
             Err(e) => {
@@ -209,17 +216,19 @@ impl Library {
     }
 
     /// Reads the list again when another viewer changed the file. True when
-    /// the list changed.
+    /// the list changed. Called every frame: only a changed file is read
+    /// here, the watch looks at it on its own thread.
     pub(crate) fn refresh(&mut self) -> bool {
-        let Some(path) = &self.path else { return false };
-        if self.checked.is_some_and(|at| at.elapsed() < REFRESH) || self.pending.load(Ordering::Acquire) > 0 {
+        let (Some(path), Some(watch)) = (&self.path, &mut self.watch) else {
+            return false;
+        };
+        if self.pending.load(Ordering::Acquire) > 0 {
             return false;
         }
-        self.checked = Some(Instant::now());
-        if stamp(path) == self.stamp {
-            return false;
-        }
-        self.reload()
+        // (a look from before a save or a reading of ours is never taken for
+        // the file as it is: at most, the file is read once more)
+        let changed = watch.poll(path, Instant::now()).is_some_and(|seen| seen != self.stamp);
+        changed && self.reload()
     }
 
     fn commit(&mut self, change: Change) {
@@ -482,9 +491,12 @@ pub(crate) fn follow(settings: &mut crate::settings::Settings, renamed: &std::co
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{
-        skin::Layout,
-        toolbar::{presets::Preset, selection},
+    use crate::{
+        file_watch::testing::{PATIENCE, frames, held},
+        ui::{
+            skin::Layout,
+            toolbar::{presets::Preset, selection},
+        },
     };
 
     fn text(preset: Preset) -> String {
@@ -504,8 +516,19 @@ mod tests {
 
     /// A viewer that looks at the file now, whatever it read before.
     fn look(library: &mut Library) -> bool {
-        library.checked = None;
-        library.refresh()
+        library.watch.as_mut().expect("a watched file").due_now();
+        frames(|| {
+            let changed = library.refresh();
+            (changed || !looking(library)).then_some(changed)
+        })
+    }
+
+    fn looking(library: &Library) -> bool {
+        library.watch.as_ref().is_some_and(FileWatch::under_way)
+    }
+
+    fn names(library: &Library) -> Vec<&str> {
+        library.entries().iter().map(|entry| entry.name.as_str()).collect()
     }
 
     #[test]
@@ -526,8 +549,7 @@ mod tests {
         let (other, _) = stale.put(None, "Other", text(Preset::Light));
         flush();
         let restarted = Library::open(path.clone());
-        let names: Vec<_> = restarted.entries().iter().map(|entry| entry.name.as_str()).collect();
-        assert_eq!(names, ["Other", "Portrait", "Studio"]);
+        assert_eq!(names(&restarted), ["Other", "Portrait", "Studio"]);
         assert!(look(&mut first));
         assert!(first.get(portrait).is_some() && first.get(other).is_some());
         // each one may change or delete what another saved
@@ -540,6 +562,67 @@ mod tests {
         let (profile, entry) = restarted.profile(studio).expect("the saved interface reads");
         assert_eq!((entry.revision, profile.base), (1, profile::Base::Aurora));
         assert_eq!(entry.text, text(Preset::Legacy));
+        let _ = std::fs::remove_dir_all(path.parent().expect("scratch"));
+    }
+
+    #[test]
+    fn a_look_from_before_a_save_never_brings_the_old_list_back() {
+        let path = scratch();
+        let mut library = Library::open(path.clone());
+        library.put(None, "Studio", text(Preset::Photographer));
+        flush();
+        library.reread();
+        let before = library.stamp;
+        assert!(before.is_some());
+        // the disk is slow: a look is under way when the user saves another
+        // interface, and its write waits
+        let (watch, started, end) = held(REFRESH);
+        library.watch.insert(watch).due_now();
+        assert!(!library.refresh());
+        assert_eq!(started.recv_timeout(PATIENCE).expect("a look"), path);
+        let (write, held_write) = std::sync::mpsc::channel::<()>();
+        crate::saves::change(path.clone(), move || {
+            let _ = held_write.recv();
+        });
+        library.put(None, "Portrait", text(Preset::OldSchool));
+        end.send(before).expect("the look ends");
+        for _ in 0..20 {
+            assert!(!library.refresh());
+            assert_eq!(names(&library), ["Portrait", "Studio"]);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // once written, that look only makes the file be read as it is now
+        drop(write);
+        flush();
+        frames(|| {
+            library.refresh();
+            (!looking(&library)).then_some(())
+        });
+        assert_eq!(library.stamp, stamp(&path));
+        assert_eq!(names(&library), ["Portrait", "Studio"]);
+        let _ = std::fs::remove_dir_all(path.parent().expect("scratch"));
+    }
+
+    #[test]
+    fn a_look_from_before_a_login_does_not_undo_its_reading() {
+        let path = scratch();
+        let mut library = Library::open(path.clone());
+        let (watch, started, end) = held(REFRESH);
+        library.watch.insert(watch).due_now();
+        assert!(!library.refresh());
+        assert_eq!(started.recv_timeout(PATIENCE).expect("a look"), path);
+        // another viewer saves its first interface, then an account logs in
+        Library::open(path.clone()).put(None, "Studio", text(Preset::Photographer));
+        flush();
+        assert!(library.reread());
+        // that look saw no file yet
+        end.send(None).expect("the look ends");
+        frames(|| {
+            assert!(!library.refresh());
+            (!looking(&library)).then_some(())
+        });
+        assert_eq!(library.stamp, stamp(&path));
+        assert_eq!(names(&library), ["Studio"]);
         let _ = std::fs::remove_dir_all(path.parent().expect("scratch"));
     }
 

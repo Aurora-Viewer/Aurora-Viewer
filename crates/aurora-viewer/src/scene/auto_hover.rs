@@ -468,9 +468,11 @@ impl Scene {
         self.auto_hover.value()
     }
 
-    /// A logout: the next login's outfit restore is waited for again.
+    /// A logout: the next login's outfit restore is waited for again, and what
+    /// this one leaves on the card goes (rest.rs).
     pub fn forget_login(&mut self) {
         self.auto_hover.new_login();
+        self.begin_rest(Instant::now());
     }
 
     /// Called after the rest skeleton has been refreshed, before scene sync.
@@ -3310,6 +3312,7 @@ mod tests {
                     },
                     bytes: super::super::mesh_bytes::MeshBytes::whole(Arc::new(vec![0xff; 4])),
                     skin: None,
+                    skin_bad: false,
                 }),
                 rigid: Some(Mat4::IDENTITY),
                 hidden: 0,

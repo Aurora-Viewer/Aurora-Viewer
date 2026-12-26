@@ -36,7 +36,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 
 // Both the geometry workers and the renderer use this exact GPU representation.
-pub use aurora_mesh::vertex::{SkinVertex, Vertex, pack_skin_weight, pack_snorm, pack_tangent, unpack_tangent};
+pub use aurora_mesh::vertex::{SkinVertex, Vertex, own_normals, pack_skin_weight, pack_snorm, pack_tangent, unpack_tangent};
 
 /// Pack the four influences of a vertex in parallel. Keep the same
 /// half-step rule as [`pack_skin_weight`], including tiny weights.
@@ -144,7 +144,9 @@ pub mod flags {
     /// Procedural Aurora portal surface; uses the ordinary sorted blend/glow.
     pub const PORTAL_EFFECT: u32 = 32768;
     /// Bit of flags[3], above texture animation: world and worn object
-    /// geometry, excluding HUDs and the system avatar's masked body.
+    /// geometry, excluding HUDs and the system avatar's masked body. The
+    /// shadow maps also tell a rigged mesh from that body by it
+    /// (object.wgsl `blend_casts`).
     pub const OBJECT_MASK_PICK: u32 = 1 << 30;
     /// Bit of flags[3], above the texture animation's 24 packed bits.
     /// World faces whose material permits Blend texture alpha only.
@@ -322,7 +324,7 @@ pub struct DrawRecord {
     /// same on every launch; the stochastic masks are seeded by it and the
     /// triangle, oit_stochastic.rs). y: the prim's scene index plus one,
     /// shared by all its faces in the selection outline (zero is background).
-    /// z: [`DrawRecord::FOLIAGE`] and a rigged face's product range
+    /// z: [`DrawRecord::MARKS`] and a rigged face's product range
     /// (skin_products.rs). w: its part in a change of its
     /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
@@ -398,6 +400,14 @@ impl DrawRecord {
     /// (Aurora Weather's canopy map, object.wgsl `fs_canopy`; worn objects
     /// never count).
     pub const FOLIAGE: u32 = 1;
+    /// Bit of `identity[2]`: the vertices' normals are those of the face's
+    /// own triangles (`own_normals`), so they tell under which angle it is
+    /// seen (object.wgsl `sheet_lead`). Never on a rigged face, whose product
+    /// range is beside it (skin_products.rs).
+    pub const OWN_NORMALS: u32 = 1 << 19;
+    /// What the scene writes in `identity[2]`; the rest is the record
+    /// store's.
+    pub const MARKS: u32 = Self::FOLIAGE | Self::OWN_NORMALS;
 
     pub fn foliage(&self) -> bool {
         self.identity[2] & Self::FOLIAGE != 0
@@ -405,6 +415,10 @@ impl DrawRecord {
 
     pub fn set_foliage(&mut self, on: bool) {
         self.identity[2] = (self.identity[2] & !Self::FOLIAGE) | if on { Self::FOLIAGE } else { 0 };
+    }
+
+    pub fn set_own_normals(&mut self, on: bool) {
+        self.identity[2] = (self.identity[2] & !Self::OWN_NORMALS) | if on { Self::OWN_NORMALS } else { 0 };
     }
 
     /// [`lod_fade_value`] mode of the faces of an object's new level: shown
@@ -1397,6 +1411,18 @@ pub struct SnapshotSpec {
     /// the GPU and answers nothing; the main thread does not wait for it, and
     /// the faces share one set of render targets (equirect.rs).
     pub cube: Option<u8>,
+    /// The photo this frame is of, which its GPU time comes back with
+    /// ([`SnapshotTime`]); 0 where nobody asks.
+    pub id: u32,
+}
+
+/// The GPU time of a photo or capture frame (`RenderStats::gpu_snapshot`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnapshotTime {
+    /// `SnapshotSpec::id`.
+    pub id: u32,
+    pub size: (u32, u32),
+    pub ms: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2645,6 +2671,11 @@ pub struct FrameParams {
     /// the viewfinder's in a photo. The screen-space effects measured in
     /// pixels (the contact shadows) keep their size in the image with it.
     pub photo_scale: f32,
+    /// How many times its size the photo is drawn, to be reduced once
+    /// complete (the photo quality's supersampling); 1 otherwise. The
+    /// sharpening reads the neighbours of the reduced photo's pixels: one
+    /// pixel apart, the reduction averaged most of it away.
+    pub photo_reduced: u32,
     /// The whole photo's depth around the tiles (`PhotoContext`).
     pub photo_context: PhotoContext,
     /// A photo is being drawn in parts (the viewer's photo job, from its
@@ -2799,6 +2830,9 @@ pub struct FrameParams {
     pub fog: Option<FogLook>,
     /// Aurora Weather's debris (debris.rs); None: none, at no cost.
     pub debris: Option<DebrisLook>,
+    /// The light of gifts around who receives them (gift_light.rs), the
+    /// latest first; empty: none, at no cost.
+    pub gift_lights: Vec<crate::gift_light::GiftLight>,
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,
@@ -2848,6 +2882,11 @@ pub struct DepthOfField {
     /// Largest circle (pixels of the image; CameraMaxCoF at the window's
     /// height).
     pub max_coc: f32,
+    /// Pixels of the image for each of the window's its rows cover: 1 in
+    /// the window, more in a photo, never less. The circles too small to
+    /// be drawn are told in the window's pixels: told in the image's, a
+    /// photo blurred what its viewfinder had shown sharp.
+    pub pixel: f32,
     /// Samples of the blur's gather.
     pub samples: u32,
     /// Debug: near field red, far field blue, sharp grey.
@@ -3085,8 +3124,8 @@ pub struct RenderStats {
     /// The window's image is kept, not presented: the compositor has not
     /// shown the last frame it was given (present_gate.rs, Wayland).
     pub unshown: bool,
-    /// Presentation mode the swapchain is configured with (present.rs);
-    /// None until the backend has answered a frame.
+    /// Presentation mode of the swapchain the window is shown by (present.rs
+    /// `presented`); None until the backend has answered a frame.
     pub present_mode: Option<wgpu::PresentMode>,
     /// The settings the frame was drawn with: the MSAA samples and SSR of
     /// the previous ones while the pipelines for new ones compile (#1746).
@@ -3097,6 +3136,10 @@ pub struct RenderStats {
     /// the same with them (`ShaderPaths::photo_waits`): what a photo waits
     /// for.
     pub photo_settings: Option<RenderSettings>,
+    /// The frame wanted the stochastic order and drew the sorted one, its
+    /// pipelines being made or waiting for others to compile first. False
+    /// again once they are there, or cannot be made.
+    pub order_pending: bool,
     /// Pipelines are being made on a worker for a change of the settings
     /// (the scene's set, the ray tracer's), and whether the driver compiles
     /// them or loads them from the viewer's cache: the interface says so.
@@ -3119,9 +3162,9 @@ pub struct RenderStats {
     /// Texture pages (textures.rs) and their allocated memory.
     pub texture_pages: u32,
     pub texture_page_bytes: u64,
+    /// The geometry arena's memory, and what the meshes take of it.
     pub geometry_bytes: u64,
-    pub vertex_used: u64,
-    pub index_used: u64,
+    pub geometry_used: u64,
     pub records: u32,
     pub gpu_ms: Option<f32>,
     /// The world pixels of the frame `gpu_ms` measures (a photo frame's are
@@ -3131,6 +3174,9 @@ pub struct RenderStats {
     /// the rounds a photo's traced passes run that the view's frame does
     /// not (the ray-traced lamps' shadows and indirect light).
     pub gpu_photo_ms: Option<f32>,
+    /// The last photo or capture frame measured, the same until the next
+    /// one: the crash report's photo rows.
+    pub gpu_snapshot: Option<SnapshotTime>,
     /// Video memory the render targets that follow the image's size take
     /// for each of its pixels, with the MSAA samples, the effects and the
     /// TAA history of the current settings: measured with wgpu's counters
@@ -4140,6 +4186,21 @@ mod tests {
         // too: the prepass draws it with vs_depth)
         for src in [object, crate::env_wgsl()] {
             assert!(!src.contains("out.clip = frame.eye_view_proj * ep;"));
+        }
+    }
+
+    /// The two marks stand apart, and the shader reads the same bit.
+    #[test]
+    fn a_records_marks_are_kept_apart() {
+        let wgsl = crate::common_wgsl();
+        assert!(wgsl.contains(&format!("const OWN_NORMALS_MARK: u32 = {}u;", DrawRecord::OWN_NORMALS)));
+        let mut record = DrawRecord::default();
+        for (foliage, own) in [(true, false), (true, true), (false, true), (false, false)] {
+            record.set_foliage(foliage);
+            record.set_own_normals(own);
+            assert_eq!(record.foliage(), foliage);
+            assert_eq!(record.identity[2] & DrawRecord::OWN_NORMALS != 0, own);
+            assert_eq!(record.identity[2] & !DrawRecord::MARKS, 0);
         }
     }
 

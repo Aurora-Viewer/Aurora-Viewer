@@ -26,10 +26,13 @@
 //! kept image and read back, and its present keeps the image again.
 //!
 //! Only in the window's own Fifo presents: Mesa takes that path for
-//! `FIFO_KHR` alone, and offers no `FIFO_RELAXED_KHR` on Wayland. Frame
-//! generation's presenters and the VR mirror present without it; the window
-//! present after one of them is not waited for.
+//! `FIFO_KHR` alone, and offers no `FIFO_RELAXED_KHR` on Wayland. sl-ngx's
+//! presenter (DLSS frame generation) asks the same windowing side before
+//! each of its own presents, on its thread ([`Gate::share`]). The other
+//! ways frame generation presents, and the VR mirror, go without it; the
+//! window present after one of them is not waited for.
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The longest a window present waits for the compositor to show the last
@@ -38,7 +41,8 @@ use std::time::{Duration, Instant};
 pub const WAIT: Duration = Duration::from_millis(50);
 
 /// The windowing side: the frame callbacks of the window's surface. Called
-/// from the render thread.
+/// from the render thread, or from sl-ngx's presenter's, one at a time
+/// ([`Side`]).
 pub trait PresentGate: Send {
     /// Asks the compositor to say when the surface's next commit is shown:
     /// right before the present that commits it.
@@ -50,6 +54,15 @@ pub trait PresentGate: Send {
     /// Forgets the last tag: the swapchain is made again, or a present went
     /// to the window without one.
     fn forget(&mut self);
+}
+
+/// The windowing side, for the render thread and sl-ngx's presenter: one of
+/// them presents to the window at a time.
+pub(crate) type Side = Arc<Mutex<Box<dyn PresentGate>>>;
+
+/// `f` with the windowing side.
+pub(crate) fn with<T>(side: &Mutex<Box<dyn PresentGate>>, f: impl FnOnce(&mut dyn PresentGate) -> T) -> T {
+    f(side.lock().unwrap_or_else(PoisonError::into_inner).as_mut())
 }
 
 /// Whether a present waits for the compositor: on the window's own
@@ -111,7 +124,7 @@ pub(crate) fn held(read: bool, shown: impl FnOnce() -> bool, work_done: impl FnO
 /// The window backend's gate: its windowing side, whether the last present
 /// was tagged, and the image kept (`I`: the window's; the tests' own).
 pub(crate) struct Gate<I = wgpu::SurfaceTexture> {
-    side: Option<Box<dyn PresentGate>>,
+    side: Option<Side>,
     armed: bool,
     /// The image of a present the compositor had not shown the one before
     /// of: drawn, not presented, a later frame's target. Let go before the
@@ -137,19 +150,29 @@ impl<I> Gate<I> {
     /// The windowing side, from the next present on.
     pub(crate) fn install(&mut self, side: Box<dyn PresentGate>) {
         self.release();
-        self.side = Some(side);
+        self.side = Some(Arc::new(Mutex::new(side)));
         log::info!(
             "presentation: a Fifo present waits at most {} ms for the compositor to show the one before",
             WAIT.as_millis()
         );
     }
 
+    /// The windowing side, for sl-ngx's presenter; `None` where nothing is
+    /// waited for.
+    #[cfg_attr(
+        not(all(feature = "dlss", target_os = "linux")),
+        allow(dead_code, reason = "sl-ngx's presenter only")
+    )]
+    pub(crate) fn share(&self) -> Option<Side> {
+        self.side.clone()
+    }
+
     /// The window's image for a present: `Some` to present, `None` when
     /// kept.
     pub(crate) fn present(&mut self, mode: wgpu::PresentMode, image: I) -> Option<I> {
         let applies = applies(self.side.is_some(), mode);
-        let side = &mut self.side;
-        let step = at_present(applies, self.armed, || side.as_deref_mut().is_none_or(|s| s.shown(WAIT)));
+        let side = &self.side;
+        let step = at_present(applies, self.armed, || side.as_ref().is_none_or(|s| with(s, |s| s.shown(WAIT))));
         match step {
             AtPresent::Untagged => {
                 self.armed = false;
@@ -158,8 +181,8 @@ impl<I> Gate<I> {
             AtPresent::Tagged => {
                 // (a frame drawn for a capture, the window shown meanwhile)
                 self.shown_again();
-                if let Some(side) = self.side.as_deref_mut() {
-                    side.tag();
+                if let Some(side) = &self.side {
+                    with(side, |s| s.tag());
                 }
                 self.armed = true;
                 Some(image)
@@ -199,8 +222,8 @@ impl<I> Gate<I> {
     /// the compositor showed the last present; `None` after `work_done`
     /// waited for the card's earlier work: the frame is skipped.
     pub(crate) fn take_kept(&mut self, read: bool, work_done: impl FnOnce()) -> Option<I> {
-        let side = &mut self.side;
-        match held(read, || side.as_deref_mut().is_some_and(|s| s.shown(WAIT)), work_done) {
+        let side = &self.side;
+        match held(read, || side.as_ref().is_some_and(|s| with(s, |s| s.shown(WAIT))), work_done) {
             Held::Reuse => {
                 self.shown_again();
                 self.kept.take()
@@ -216,11 +239,13 @@ impl<I> Gate<I> {
     }
 
     /// A present to the window without the gate (frame generation, the VR
-    /// mirror): the next is not waited for.
+    /// mirror): the next is not waited for. Only a tag of the window's own
+    /// is forgotten: sl-ngx's presenter may be waiting for one of its own.
     pub(crate) fn untracked(&mut self) {
-        self.armed = false;
-        if let Some(side) = self.side.as_deref_mut() {
-            side.forget();
+        if std::mem::take(&mut self.armed)
+            && let Some(side) = &self.side
+        {
+            with(side, |s| s.forget());
         }
     }
 
@@ -243,7 +268,6 @@ impl<I> Gate<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use wgpu::PresentMode;
 
@@ -382,6 +406,22 @@ mod tests {
         // (one each above: the install's release came before the side)
         assert_eq!(fake.forgets.load(Ordering::Relaxed), 2);
         assert_eq!(fake.tags.load(Ordering::Relaxed), 0);
+    }
+
+    /// Frame generation presenting: the render thread's frames leave the
+    /// presenter's tag to it.
+    #[test]
+    fn a_tag_of_the_presenter_is_not_forgotten_by_the_window() {
+        let fake = Fake::default();
+        let mut gate = Gate::<u32>::default();
+        assert!(gate.share().is_none());
+        gate.install(Box::new(fake.clone()));
+        let side = gate.share().expect("a side");
+        with(&side, |s| s.tag());
+        gate.untracked();
+        gate.release();
+        assert_eq!(fake.forgets.load(Ordering::Relaxed), 0);
+        assert!(!with(&side, |s| s.shown(Duration::ZERO)));
     }
 
     /// The viewer closing on a hidden window: the frame that takes the

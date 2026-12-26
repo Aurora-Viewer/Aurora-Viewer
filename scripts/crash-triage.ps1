@@ -86,7 +86,7 @@ $duplicate = $null
 if (Test-SignatureUsable $signature) {
     $open = @(Invoke-Gh api "repos/$repo/issues?state=open&labels=$TriagedLabel&per_page=100" --paginate --jq '.[] | select(.pull_request == null) | {Number: .number, Body: .body, Labels: [.labels[].name]} | tojson' |
         ForEach-Object { $_ | ConvertFrom-Json })
-    $duplicate = Find-DuplicateIssue $open $signature.Id $Issue
+    $duplicate = Find-DuplicateIssue $open $signature.Id $Issue $report
 }
 
 # Every report gets its symbolized stack, the duplicates too.
