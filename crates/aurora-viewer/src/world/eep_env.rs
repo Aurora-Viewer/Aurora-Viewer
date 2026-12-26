@@ -1135,6 +1135,10 @@ impl EnvSelector {
             self.not_kept = !persist;
             self.local_dirty = true;
         }
+        if !persist {
+            // (nothing of it is written: no load to wait for)
+            return std::mem::take(&mut self.local_dirty);
+        }
         self.take_local_dirty()
     }
 
@@ -2712,6 +2716,13 @@ pub(super) mod tests {
         assert!(sel.take_to_save(true) && !sel.take_to_save(true));
         // off since before the login: a file left from earlier goes
         assert!(region_selector().take_to_save(false));
+        // a parcel's own is on over one that still loads: its file stands,
+        // but not once the option is off
+        let mut sel = region_selector();
+        sel.request_local(DAY, SettingsKind::Day);
+        sel.hold_parcel(None, 0);
+        assert!(!sel.take_to_save(true));
+        assert!(sel.take_to_save(false) && !sel.take_to_save(false));
     }
 
     #[test]
