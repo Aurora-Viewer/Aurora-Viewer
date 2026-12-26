@@ -469,13 +469,15 @@ impl RenderJob {
         step
     }
 
-    /// The film has a frame to draw at `now`: titles drawn, not at its end, and
-    /// not ahead of the real clock. Only then the user's frame rate limit
-    /// leaves the render alone (app.rs `render_cap`): the frames in between
-    /// are the window's.
+    /// The film has a frame to draw at `now`: titles drawn, not at its end, the
+    /// writer keeping up, and not ahead of the real clock. Only then the user's
+    /// frame rate limit leaves the render alone (app.rs `render_cap`): the
+    /// frames in between are the window's. With enough frames in flight it
+    /// still does: the window's frames are what brings those back.
     pub fn frame_due(&self, now: Instant) -> bool {
         self.titles_until.is_none()
             && self.next < self.schedule.count()
+            && self.backlog.is_empty()
             && self.base.0 + Duration::from_secs_f32(self.film_time(self.next, self.sub)) <= now
     }
 
@@ -763,6 +765,28 @@ mod tests {
         assert!(job.frame_due(at(120)));
         job.next = job.schedule.count();
         assert!(!job.frame_due(at(60_000)));
+        drop(job);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_render_whose_writer_is_behind_keeps_the_user_s_limit() {
+        let root = std::env::temp_dir().join(format!("aurora-render-behind-{}", std::process::id()));
+        let base = Instant::now();
+        let late = base + Duration::from_millis(500);
+        let mut job = png_job(&root, Schedule::new(1.0, 10), base);
+        // its frames in flight come back with the window's: no limit
+        job.asked(0);
+        job.asked(1);
+        assert!(job.frame_due(late));
+        // one came back that the writer has no room for: nothing to draw
+        job.asked.pop_front();
+        job.backlog.push_back((0, vec![0; 16]));
+        assert!(!job.frame_due(late));
+        assert!(matches!(job.plan(late), Step::Window { .. }));
+        // the writer took it
+        job.backlog.clear();
+        assert!(job.frame_due(late));
         drop(job);
         let _ = std::fs::remove_dir_all(&root);
     }
