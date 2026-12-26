@@ -14,7 +14,7 @@ fn file(folder: &Folder, name: &str) -> PathBuf {
 
 /// Gives a record that takes the place of this file.
 fn give(b: &Bench, t: &Texture, file: &Path) -> bool {
-    b.shared().put_instead_of(file.into(), &t.as_new(), t.bytes())
+    b.shared().put_instead_of(file.into(), SystemTime::now(), &t.as_new(), t.bytes())
 }
 
 /// Does all there is to do, a quiet moment being there.
@@ -117,6 +117,7 @@ fn files_go_one_at_a_time_when_there_is_nothing_better_to_do() {
         b.writer.act(&b.pack, step);
         assert_eq!((b.pack.stats().replaced, left()), (there, there));
     }
+    assert_eq!(b.pack.stats().freed, 3);
     assert!(matches!(b.step(later), Step::Wait(None | Some(_))));
 }
 
@@ -135,16 +136,42 @@ fn a_file_written_again_since_its_record_was_given_stays() {
     writes.set_modified(SystemTime::now()).unwrap();
     drop(writes);
     work(&mut b);
-    assert!(again.exists() && !other.exists() && b.pack.stats().replaced == 0);
-    // nobody can tell when the PC's clock was set back in between
-    let mut before = Replaced::new([0; 16], again.clone());
-    before.given += Duration::from_secs(3600);
-    Folders::default().remove(&before);
-    assert!(again.exists());
+    assert!(again.exists() && !other.exists());
+    // (one that stays gives nothing back)
+    assert_eq!((b.pack.stats().replaced, b.pack.stats().freed), (0, "other".len() as u64));
+    // (a date still to come, the PC's clock having been set back: nobody can tell)
+    let before = Replaced {
+        id: [0; 16],
+        file: again.clone(),
+        date: SystemTime::now() + Duration::from_secs(3600),
+    };
+    assert!(Folders::default().remove(&before).is_none() && again.exists());
     // it goes once the pack has that too
     assert!(give(&b, &Texture::new(1, 2, &[200]), &again));
     work(&mut b);
     assert!(!again.exists());
+}
+
+/// Another viewer has written in the file between the moment when its bytes were read
+/// and the one when they are given here.
+#[test]
+fn a_file_written_again_since_it_was_read_stays() {
+    let folder = Folder::new("written-since-read");
+    let mut b = Bench::open(folder.path(), &options());
+    let read = SystemTime::now() - Duration::from_secs(60);
+    let files = [("same", 0), ("changed", 1)].map(|(name, later)| {
+        let file = file(&folder, name);
+        let handle = std::fs::File::options().write(true).open(&file).unwrap();
+        handle.set_modified(read + Duration::from_secs(later)).unwrap();
+        file
+    });
+    for (n, file) in files.iter().enumerate() {
+        let t = Texture::new(n as u64, 1, &[100]);
+        assert!(b.shared().put_instead_of(file.clone(), read, &t.as_new(), t.bytes()));
+    }
+    work(&mut b);
+    assert_eq!(files.map(|file| file.exists()), [false, true]);
+    assert_eq!((b.pack.stats().replaced, b.pack.stats().freed), (0, "same".len() as u64));
 }
 
 /// Everything is removed from the pack: it has nothing more to put in their place.
@@ -163,7 +190,11 @@ fn files_stay_when_the_pack_is_cleared() {
     assert!(old.exists());
     // nor does it go if its record was being written just then, and is said to be on the
     // disk after that
-    let written = Replaced::new(Texture::new(1, 1, &[]).id, old.clone());
+    let written = Replaced {
+        id: Texture::new(1, 1, &[]).id,
+        file: old.clone(),
+        date: SystemTime::now(),
+    };
     b.pack.queue().replace(&b.pack, [written].into_iter());
     work(&mut b);
     assert!(old.exists() && b.pack.stats().replaced == 0);
