@@ -705,6 +705,24 @@ mod tests {
             self.texts.iter().any(|(shown, _)| shown == text)
         }
 
+        /// Where the first text is for which `is` holds.
+        fn text(&self, is: impl Fn(&str) -> bool) -> egui::Rect {
+            self.texts.iter().find(|(shown, _)| is(shown)).expect("drawn").1
+        }
+
+        /// How wide `text` is, at most, in any language: these tests have no
+        /// Japanese font, whose letters are as wide as they are high.
+        fn width_of(&self, text: &str, font: &egui::FontId) -> f32 {
+            let letter = |c: char| {
+                if c.is_ascii() {
+                    self.ctx.fonts_mut(|f| f.glyph_width(font, c))
+                } else {
+                    font.size
+                }
+            };
+            text.chars().map(letter).sum()
+        }
+
         /// The open light's choice of type named `text`: after its row's
         /// label, as a head may say the same before.
         fn type_at(&self, text: &str) -> egui::Rect {
@@ -799,11 +817,12 @@ mod tests {
         }
     }
 
-    /// Every light there can be, each type open in turn, with larger text.
+    /// Every light there can be, each type in turn, the last one open and the
+    /// others closed, with larger text.
     #[test]
     fn every_row_fits_in_the_panel() {
         for text in [1.0, 2.0] {
-            for kind in [Kind::Bulb, Kind::Spot] {
+            for kind in [Kind::Bulb, Kind::Spot, Kind::Softbox] {
                 let mut lights = PlacedLights::default();
                 for _ in 0..placed::MAX {
                     lights.add(VIEW.eye, VIEW.subject).expect("room");
@@ -818,6 +837,47 @@ mod tests {
                 page.frame(&VIEW, Vec::new());
                 assert!(page.width <= 360.5, "{kind:?}, text {text}: {}", page.width);
             }
+        }
+    }
+
+    /// The longest name of a type shows in a closed row, beside the longest
+    /// summary: a head without the room for it leaves the type out.
+    #[test]
+    fn a_closed_row_has_room_for_the_name_of_a_softbox() {
+        let (_, mut lights) = studio();
+        lights.remove(1);
+        lights.selected = None;
+        let light = &mut lights.lights[0];
+        (light.kind, light.brightness) = (Kind::Softbox, *placed::BRIGHTNESS.end());
+        let orbit = Orbit {
+            around: 40.0,
+            height: 25.0,
+            distance: *placed::DISTANCE.end(),
+        };
+        light.set_orbit(orbit, VIEW.eye);
+        let mut page = Page::new(lights, 1.0);
+        page.frame(&VIEW, Vec::new());
+        page.frame(&VIEW, Vec::new());
+        let number = page.text(|t| t == tr!("photo-placed-number", number = 1));
+        let kind = page.text(|t| t == tr!("photo-placed-softbox"));
+        let told = page.text(|t| t.contains('%'));
+        assert!(
+            number.right() < kind.left() && kind.right() < told.left(),
+            "{number:?}, {kind:?}, {told:?}"
+        );
+        // (the summary is the same in each, but for the decimal point)
+        for language in ["en", "fr", "ja"] {
+            let number_w = page.width_of(
+                &aurora_i18n::tr_in!(language, "photo-placed-number", number = 1),
+                &super::super::bold(&page.ctx, 13.0),
+            );
+            let kind_w = page.width_of(aurora_i18n::tr_in!(language, "photo-placed-softbox"), &super::super::regular(13.0));
+            let end = number.left() + number_w + 5.0 + kind_w;
+            assert!(
+                end + 8.0 <= told.left(),
+                "{language}: up to {end}, the summary from {}",
+                told.left()
+            );
         }
     }
 
@@ -949,7 +1009,26 @@ mod tests {
                 );
                 let said = page.has(tr!("photo-placed-no-shadows"));
                 assert_eq!(said, kind.beams() && !shadows, "{kind:?}, shadows {shadows}: the hint");
+                if said {
+                    let hint = page.type_at(tr!("photo-placed-no-shadows")).right();
+                    assert!(first > hint, "{kind:?}: the types from {first}, the hint up to {hint}");
+                }
             }
+        }
+        let start = page.type_at(tr!("photo-placed-type")).left();
+        let end = page.type_at(tr!("photo-placed-softbox")).right() + 8.0;
+        for language in ["en", "fr", "ja"] {
+            let types = [
+                aurora_i18n::tr_in!(language, "photo-placed-bulb"),
+                aurora_i18n::tr_in!(language, "photo-placed-spot"),
+                aurora_i18n::tr_in!(language, "photo-placed-softbox"),
+            ];
+            let font = super::super::regular(12.0);
+            let types_w = types.map(|label| page.width_of(label, &font) + 16.0).iter().sum::<f32>() + 2.0 * 4.0;
+            let body = egui::TextStyle::Body.resolve(&page.ctx.global_style());
+            let label_w = page.width_of(aurora_i18n::tr_in!(language, "photo-placed-type"), &body);
+            let (first, label) = (end - types_w, start + label_w);
+            assert!(first > label, "{language}: the types from {first}, their label up to {label}");
         }
     }
 }

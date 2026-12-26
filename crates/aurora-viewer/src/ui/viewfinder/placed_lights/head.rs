@@ -35,14 +35,16 @@ pub(super) fn head_id(slot: u8) -> Id {
 fn kind_icon(kind: Kind) -> &'static str {
     match kind {
         Kind::Bulb => "bulb-filled",
-        Kind::Spot | Kind::Softbox => "cone-2-filled",
+        Kind::Spot => "cone-2-filled",
+        Kind::Softbox => "rectangle-filled",
     }
 }
 
 fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Bulb => tr!("photo-placed-bulb"),
-        Kind::Spot | Kind::Softbox => tr!("photo-placed-spot"),
+        Kind::Spot => tr!("photo-placed-spot"),
+        Kind::Softbox => tr!("photo-placed-softbox"),
     }
 }
 
@@ -195,8 +197,9 @@ mod tests {
 
     #[test]
     fn every_type_has_its_icon() {
-        assert_eq!((kind_icon(Kind::Bulb), kind_icon(Kind::Spot)), ("bulb-filled", "cone-2-filled"));
-        for kind in [Kind::Bulb, Kind::Spot] {
+        let kinds = [Kind::Bulb, Kind::Spot, Kind::Softbox];
+        assert_eq!(kinds.map(kind_icon), ["bulb-filled", "cone-2-filled", "rectangle-filled"]);
+        for kind in kinds {
             assert!(crate::ui::icons::embedded(kind_icon(kind)), "{kind:?}");
         }
     }
