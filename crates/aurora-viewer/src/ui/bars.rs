@@ -195,6 +195,8 @@ pub enum BarAction {
     MoveLockOptions,
     MovementEnhancer,
     ToggleMouselook,
+    /// Preferences › Accessibility › Keyboard camera mode.
+    ToggleKeyboardCamera,
     SitGround,
     StandUp,
     ResetCamera,
@@ -410,6 +412,8 @@ pub struct StatusInfo<'a> {
     pub show_name_tags: bool,
     /// The fly override is on (Me › Fly override).
     pub fly_override: bool,
+    /// Preferences › Accessibility › Keyboard camera mode is on.
+    pub keyboard_camera: bool,
     /// Photos are taken without the shutter sound nor the snapshot
     /// animation (Advanced › Quiet photos).
     pub quiet_snapshots: bool,
@@ -1816,6 +1820,15 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         }
         if menu::command(ui, p, "common-mouselook-m").item("eye-filled", aurora_i18n::tr!("common-mouselook-m")) {
             *action = BarAction::ToggleMouselook;
+        }
+        if menu::command(ui, p, "keybinds-keyboard-camera").check_tip(
+            "camera-filled",
+            aurora_i18n::tr!("keybinds-keyboard-camera"),
+            st.keyboard_camera,
+            true,
+            aurora_i18n::tr!("keybinds-keyboard-camera-tip"),
+        ) {
+            *action = BarAction::ToggleKeyboardCamera;
         }
         if menu::command(ui, p, "ui-bars-reset-camera-esc").item("camera-filled", aurora_i18n::tr!("ui-bars-reset-camera-esc")) {
             *action = BarAction::ResetCamera;
