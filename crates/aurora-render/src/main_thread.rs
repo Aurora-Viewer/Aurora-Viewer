@@ -674,11 +674,21 @@ impl Renderer {
             }
         };
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let dlss_instance = if xr_graphics.is_none() {
+            crate::dlss::instance(&desc())
+        } else {
+            None
+        };
+        // Windows: made through Streamline's interposer, which opens no
+        // device on a card other than NVIDIA's (below, after the plan)
+        #[cfg(windows)]
+        let mut streamline = dlss_instance.is_some();
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         #[allow(unused_mut)] // reassigned only by the Windows enumeration retries below
-        let mut instance = xr_graphics.as_ref().map_or_else(
-            || crate::dlss::instance(&desc()).unwrap_or_else(|| wgpu::Instance::new(desc())),
-            |g| g.instance.clone(),
-        );
+        let mut instance = match &xr_graphics {
+            Some(g) => g.instance.clone(),
+            None => dlss_instance.unwrap_or_else(|| wgpu::Instance::new(desc())),
+        };
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let _ = xr; // no VR on the other systems
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
@@ -686,6 +696,7 @@ impl Renderer {
         let mut instance = wgpu::Instance::new(desc());
         // ---- the GPU: every adapter listed, then tried in our order
         // (adapter_choice.rs), the next one if one fails to open
+        #[allow(unused_mut)] // reassigned only by the Windows enumeration retries below
         let mut adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
         // Vulkan showed the cards only once Dozen was let back in: no driver
         // of the card's maker at this start (the start's message says so,
@@ -747,6 +758,7 @@ impl Renderer {
                 instance = wgpu::Instance::new(desc());
                 // a device from the plain instance has no DLSS extensions
                 crate::dlss::forget_instance();
+                streamline = false;
                 adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
                 if adapters.is_empty() {
                     log::warn!(
@@ -773,34 +785,61 @@ impl Renderer {
             // The raw count above says whether the call failed or found none
             return Err(RenderError::no_card_listed());
         }
+        #[allow(unused_mut)] // reassigned only on Windows, below
         // SAFETY: `window` goes to the host with the backend that owns the
         // surface and drops after it (`Host`'s field order and join), or
         // stays with a render thread left behind; an abandoned surface is
         // never used again once its device is lost.
-        let surface = unsafe {
-            let target =
-                wgpu::SurfaceTargetUnsafe::from_display_and_window(&*window, &*window).map_err(|e| RenderError::Surface(e.to_string()))?;
-            instance.create_surface_unsafe(target)
-        }
-        .map_err(|e| RenderError::Surface(e.to_string()))?;
-        let memories: Vec<(Option<u64>, Option<u64>)> = adapters
-            .iter()
-            .map(|adapter| crate::vram::heap_sizes_mb(adapter).unwrap_or((detect_vram_mb(adapter), None)))
-            .collect();
-        let candidates: Vec<crate::adapter_choice::Candidate> = adapters
-            .iter()
-            .map(|a| {
+        let mut listing = unsafe { Listing::of(&instance, adapters, &*window) }?;
+        let wanted = crate::adapter_choice::Wanted::parse(gpu);
+        #[allow(unused_mut)] // reassigned only on Windows, below
+        let mut plan = crate::adapter_choice::plan(&listing.candidates, &wanted);
+        // Streamline's interposer adds its plugins' NVIDIA-only extensions
+        // to every device made through it, and refuses the device when the
+        // card lacks one (sl.interposer's vkCreateDevice): on any other card
+        // the instance is made again the usual way (#6919)
+        #[cfg(windows)]
+        if streamline
+            && let Some(&first) = plan.order.iter().find(|&&i| needs_met(&listing.adapters[i]).is_ok())
+            && listing.adapters[first].get_info().vendor != NVIDIA_VENDOR
+        {
+            log::warn!(
+                "DLSS: NVIDIA's Streamline opens no device on {}: the Vulkan instance is made again without it, FSR draws",
+                listing.candidates[first].name
+            );
+            // the plan's cards, in its order, to be found again in the new
+            // list, whatever their numbers there
+            let identity = |a: &wgpu::Adapter| {
                 let info = a.get_info();
-                crate::adapter_choice::Candidate {
-                    name: info.name,
-                    kind: crate::adapter_choice::Kind::from_wgpu(info.device_type),
-                    // Keep adapter selection's existing device-local size
-                    // preference unchanged; shared RAM is reported separately.
-                    vram_mb: detect_vram_mb(a),
-                    surface: a.is_surface_supported(&surface),
-                }
-            })
-            .collect();
+                (info.vendor, info.device, info.device_pci_bus_id, info.name)
+            };
+            let planned: Vec<_> = plan.order.iter().map(|&i| identity(&listing.adapters[i])).collect();
+            let reason = plan.reason;
+            // (the surface and the adapters go before their instance)
+            drop(listing);
+            instance = wgpu::Instance::new(desc());
+            crate::dlss::forget_instance();
+            let adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
+            // SAFETY: as above
+            listing = unsafe { Listing::of(&instance, adapters, &*window) }?;
+            let listed: Vec<_> = listing.adapters.iter().map(identity).collect();
+            let presents: Vec<bool> = listing.candidates.iter().map(|c| c.surface).collect();
+            if let Some(order) = found_again(&planned, &listed, &presents) {
+                // the same cards in the same order, for the same reason: a card
+                // refused before the first that opens is still tried and
+                // counted as it was
+                plan = crate::adapter_choice::Plan { order, reason };
+            } else {
+                log::warn!("DLSS: the cards listed without Streamline are not the same: the adapter choice is made again");
+                plan = crate::adapter_choice::plan(&listing.candidates, &wanted);
+            }
+        }
+        let Listing {
+            mut adapters,
+            surface,
+            memories,
+            candidates,
+        } = listing;
         for (i, c) in candidates.iter().enumerate() {
             log::info!(
                 "GPU adapter {i}: {} ({}, {}, {})",
@@ -826,8 +865,6 @@ impl Renderer {
         if let Some(n) = notice {
             log::warn!("GPU: {}", n.log_line());
         }
-        let wanted = crate::adapter_choice::Wanted::parse(gpu);
-        let plan = crate::adapter_choice::plan(&candidates, &wanted);
         if let Some(w) = plan.reason.warning(gpu.trim()) {
             log::warn!("{w}");
         }
@@ -2961,24 +2998,91 @@ fn ray_tracing_support(card: bool, opened: bool, vr: bool) -> crate::RayTracingS
 /// no longer falls on the pages.
 const MEMORY_BLOCK: u64 = 16 << 20;
 
-/// Open `adapter` with the features the renderer needs and the optional
-/// ones it has; an error when it lacks a needed one or the device fails.
-fn open_device(
-    adapter: &wgpu::Adapter,
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] xr: Option<&crate::xr_device::Graphics>,
-) -> Result<OpenedDevice, RenderError> {
+/// NVIDIA's PCI vendor id, as Vulkan gives it.
+#[cfg(windows)]
+const NVIDIA_VENDOR: u32 = 0x10DE;
+
+/// Where each planned card sits in a new list, in the plan's order, or
+/// `None` when one is missing or cannot present there. Each card of the new
+/// list matches once: two of one model may give no bus id.
+#[cfg(any(windows, test))]
+fn found_again<T: PartialEq>(planned: &[T], listed: &[T], presents: &[bool]) -> Option<Vec<usize>> {
+    let mut taken = vec![false; listed.len()];
+    planned
+        .iter()
+        .map(|id| {
+            let i = (0..listed.len()).find(|&i| !taken[i] && listed[i] == *id)?;
+            taken[i] = true;
+            presents[i].then_some(i)
+        })
+        .collect()
+}
+
+/// The adapters an instance lists, with the window's surface on that
+/// instance and what the adapter choice reads of each.
+struct Listing {
+    adapters: Vec<wgpu::Adapter>,
+    surface: wgpu::Surface<'static>,
+    memories: Vec<(Option<u64>, Option<u64>)>,
+    candidates: Vec<crate::adapter_choice::Candidate>,
+}
+
+impl Listing {
+    /// # Safety
+    ///
+    /// `window` outlives the surface, as `wgpu::Instance::create_surface_unsafe`
+    /// requires.
+    unsafe fn of<W>(instance: &wgpu::Instance, adapters: Vec<wgpu::Adapter>, window: &W) -> Result<Self, RenderError>
+    where
+        W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle,
+    {
+        // SAFETY: the caller's
+        let surface = unsafe {
+            let target =
+                wgpu::SurfaceTargetUnsafe::from_display_and_window(window, window).map_err(|e| RenderError::Surface(e.to_string()))?;
+            instance.create_surface_unsafe(target)
+        }
+        .map_err(|e| RenderError::Surface(e.to_string()))?;
+        let memories = adapters
+            .iter()
+            .map(|adapter| crate::vram::heap_sizes_mb(adapter).unwrap_or((detect_vram_mb(adapter), None)))
+            .collect();
+        let candidates = adapters
+            .iter()
+            .map(|a| {
+                let info = a.get_info();
+                crate::adapter_choice::Candidate {
+                    name: info.name,
+                    kind: crate::adapter_choice::Kind::from_wgpu(info.device_type),
+                    // Keep adapter selection's existing device-local size
+                    // preference unchanged; shared RAM is reported separately.
+                    vram_mb: detect_vram_mb(a),
+                    surface: a.is_surface_supported(&surface),
+                }
+            })
+            .collect();
+        Ok(Self {
+            adapters,
+            surface,
+            memories,
+            candidates,
+        })
+    }
+}
+
+/// Descriptor indexing, as the texture pages use it.
+const BINDLESS: wgpu::Features =
+    wgpu::Features::TEXTURE_BINDING_ARRAY.union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
+
+/// What the renderer cannot draw without, read from the adapter before a
+/// device is opened: the error says which is missing.
+fn needs_met(adapter: &wgpu::Adapter) -> Result<(), RenderError> {
     let afeat = adapter.features();
     let alim = adapter.limits();
-    let bindless_feats =
-        wgpu::Features::TEXTURE_BINDING_ARRAY | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
-    let bindless = afeat.contains(bindless_feats) && alim.max_binding_array_elements_per_shader_stage >= 64;
-    if !bindless {
+    if !afeat.contains(BINDLESS) || alim.max_binding_array_elements_per_shader_stage < 64 {
         return Err(RenderError::Device(crate::adapter_choice::Lack::DescriptorIndexing.message()));
     }
-    let mut features = bindless_feats;
-    if afeat.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
-        features |= wgpu::Features::INDIRECT_FIRST_INSTANCE;
-    } else {
+    if !afeat.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
         return Err(RenderError::Device(crate::adapter_choice::Lack::FirstInstance.message()));
     }
     // The fragment stage of the world passes reads six storage buffers
@@ -2997,6 +3101,20 @@ fn open_device(
             .message(),
         ));
     }
+    Ok(())
+}
+
+/// Open `adapter` with the features the renderer needs and the optional
+/// ones it has; an error when it lacks a needed one or the device fails.
+fn open_device(
+    adapter: &wgpu::Adapter,
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] xr: Option<&crate::xr_device::Graphics>,
+) -> Result<OpenedDevice, RenderError> {
+    needs_met(adapter)?;
+    let afeat = adapter.features();
+    let alim = adapter.limits();
+    let bindless = true;
+    let mut features = BINDLESS | wgpu::Features::INDIRECT_FIRST_INSTANCE;
     // ray tracing (rt_shadows.rs), not with VR: its ray queries from the
     // start, so that turning it on needs no other device
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -3414,6 +3532,30 @@ mod tests {
         assert_eq!(follow_window(size, 0, 600), (size, true));
         assert_eq!(follow_window(size, 1920, 1009), (size, false));
         assert_eq!(follow_window(size, 1280, 720), ((1280, 720), false));
+    }
+
+    /// The plan's cards are found again in a new list by identity, in the
+    /// plan's order, each listed card used once.
+    #[test]
+    fn planned_cards_are_found_again() {
+        let presents = [true; 3];
+        assert_eq!(
+            found_again(&["intel", "nvidia"], &["nvidia", "intel"], &presents[..2]),
+            Some(vec![1, 0])
+        );
+        assert_eq!(
+            found_again(&["a", "a"], &["a", "b", "a"], &presents),
+            Some(vec![0, 2]),
+            "twins match once each"
+        );
+        assert_eq!(found_again(&["a", "a"], &["a", "b"], &presents[..2]), None, "one twin missing");
+        assert_eq!(found_again(&["intel"], &["nvidia"], &presents[..1]), None, "card gone");
+        assert_eq!(
+            found_again(&["intel", "nvidia"], &["intel", "nvidia"], &[false, true]),
+            None,
+            "cannot present"
+        );
+        assert_eq!(found_again::<&str>(&[], &["a"], &presents[..1]), Some(vec![]));
     }
 
     /// A wait is named when it is long, and long for this GPU.
