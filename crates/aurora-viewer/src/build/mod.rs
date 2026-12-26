@@ -1290,25 +1290,6 @@ pub(crate) fn rekeyed(key: ObjKey, pairs: &[(ObjKey, ObjKey)]) -> ObjKey {
     pairs.iter().fold(key, |k, &(old, new)| if k == old { new } else { k })
 }
 
-/// The local ids a map kept by local id moves from and to after the key
-/// changes `pairs`, for the objects now in `selected`: each chain is taken
-/// whole from its first key, as [`rekeyed`] does, so two crossings in one
-/// frame (A to B, then B to C) move A's entry to C, where pair by pair the
-/// first would be skipped (B is not selected) and the second find nothing
-/// under B.
-pub(crate) fn local_id_moves(pairs: &[(ObjKey, ObjKey)], selected: &HashSet<ObjKey>) -> Vec<(u32, u32)> {
-    pairs
-        .iter()
-        .enumerate()
-        // a chain starts at a key no earlier change led to
-        .filter(|&(i, &(old, _))| !pairs[..i].iter().any(|&(_, new)| new == old))
-        .filter_map(|(_, &(old, _))| {
-            let now = rekeyed(old, pairs);
-            (now.local_id != old.local_id && selected.contains(&now)).then_some((old.local_id, now.local_id))
-        })
-        .collect()
-}
-
 /// [`rekeyed`] on every key of a list.
 pub(crate) fn rekey_all(keys: &mut [ObjKey], pairs: &[(ObjKey, ObjKey)]) {
     for k in keys {
@@ -1382,11 +1363,12 @@ pub struct BuildTool {
     /// Objects used as the reference grid (LLSelectMgr::mGridObjects).
     pub grid_objects: Vec<ObjKey>,
     /// Physics shape and material values of selected prims
-    /// (ObjectPhysicsProperties / GetObjectPhysicsData).
-    pub physics: HashMap<u32, aurora_net::build::PhysicsParams>,
+    /// (ObjectPhysicsProperties / GetObjectPhysicsData), by object: a local
+    /// id names another prim in each region, and changes at a crossing.
+    pub physics: HashMap<Uuid, aurora_net::build::PhysicsParams>,
     /// Materials actually received from the server, rather than defaults
     /// accompanying a GetObjectPhysicsData reply containing only shape type.
-    pub physics_materials_known: HashSet<u32>,
+    pub physics_materials_known: HashSet<Uuid>,
     /// Whether a mesh has a physics shape of its own (the Features tab's
     /// Prim entry), and the collision blocks asked for to find out.
     pub mesh_physics: mesh_physics::MeshPhysics,
@@ -1593,6 +1575,50 @@ impl Default for BuildTool {
             status: String::new(),
             last_frame: None,
         }
+    }
+}
+
+impl BuildTool {
+    /// The session is over: nothing selected, typed, asked, copied or
+    /// awaited in it reaches the next one, which may be another account's,
+    /// in the same region with the same objects. A colour being tried is
+    /// dropped as it is: putting the old one back would send it to the next
+    /// session. The windows close, as `close` leaves them; a field added to
+    /// the struct is not carried over unless it is named below.
+    pub fn session_ended(&mut self) {
+        // what these already sent stays done: nobody is left to finish it
+        for (job, busy) in [
+            ("object replacement", self.replacement_busy()),
+            ("contents permissions", self.ui.bulk.job.is_some()),
+            ("deep permissions", self.ui.bulk.deep.is_some()),
+        ] {
+            if busy {
+                log::warn!("{job}: interrupted by the end of the session, the objects may be partly changed");
+            }
+        }
+        let mut old = std::mem::take(self);
+        old.ui.session_ended();
+        *self = BuildTool {
+            wireframe_supported: old.wireframe_supported,
+            tool: old.tool,
+            edit_mode: old.edit_mode,
+            // (the view's zoom on a HUD is put back once it is not selected)
+            hud_editing: old.hud_editing,
+            confirm_contents_delete: old.confirm_contents_delete,
+            // the choices, not the replacement prepared or under way
+            replacement: replace::Replacement {
+                options: old.replacement.options,
+                ..Default::default()
+            },
+            // an answer to the old session's requests finds none here
+            next_tag: old.next_tag,
+            // this viewer's own local textures, nothing sent
+            local_appearance_changes: old.local_appearance_changes,
+            cam: old.cam,
+            ui: old.ui,
+            tab: old.tab,
+            ..BuildTool::default()
+        };
     }
 }
 
@@ -2152,6 +2178,12 @@ impl BuildTool {
         {
             self.link_properties.remove(&id);
         }
+        // each comes in with all its faces, as in `add`
+        for (idx, _) in highlighted_of(world, &units, self.selection_linked) {
+            if let Some(o) = world.objects.get(idx) {
+                self.faces.remove(&o.key);
+            }
+        }
         // one ObjectSelect per region and 254 prims (sendListToRegions)
         for (handle, ids) in self.wire_ids(world, &units, self.selection_linked) {
             self.send(BuildCmd::Select { handle, local_ids: ids });
@@ -2470,27 +2502,6 @@ impl BuildTool {
         if let Some(pending) = &mut self.pending_unlink {
             rekey_all(&mut pending.prims, pairs);
             rekey_all(&mut pending.waiting, pairs);
-        }
-        // the physics panel's values of the selected prims, by local id
-        // (ObjectPhysicsProperties)
-        let selected: HashSet<ObjKey> = highlighted_of(world, &self.selection, self.selection_linked)
-            .into_iter()
-            .filter_map(|(i, _)| world.objects.get(i).map(|o| o.key))
-            .collect();
-        // every entry is taken out before any goes back in, so one move
-        // never lands on the local id another is about to leave
-        let moved: Vec<_> = local_id_moves(pairs, &selected)
-            .into_iter()
-            .filter_map(|(from, to)| {
-                let params = self.physics.remove(&from)?;
-                Some((to, params, self.physics_materials_known.remove(&from)))
-            })
-            .collect();
-        for (to, params, known) in moved {
-            self.physics.insert(to, params);
-            if known {
-                self.physics_materials_known.insert(to);
-            }
         }
         self.manip.follow_rekeyed(world, pairs);
         if let Some(g) = &mut self.grab.state {
@@ -3360,6 +3371,19 @@ impl BuildTool {
         }
     }
 
+    /// LLSelectMgr::processObjectPhysicsProperties
+    /// (indra/newview/llselectmgr.cpp): the values of the prims of the region
+    /// that answers; those of a prim gone meanwhile are dropped.
+    pub fn on_physics_properties(&mut self, world: &World, region: RegionHandle, prims: Vec<(u32, aurora_net::build::PhysicsParams)>) {
+        for (local_id, params) in prims {
+            let key = ObjKey { region, local_id };
+            if let Some(o) = world.objects.index_of(&key).and_then(|i| world.objects.get(i)) {
+                self.physics.insert(o.full_id, params);
+                self.physics_materials_known.insert(o.full_id);
+            }
+        }
+    }
+
     pub fn on_properties(&mut self, world: &World, props: Vec<ObjectProps>, take_ids: impl IntoIterator<Item = Uuid>) {
         // Retain the active selection, pending Take and this reply when trimming the cache.
         // Clearing everything used to lose the first property replies of a
@@ -3380,6 +3404,12 @@ impl BuildTool {
         if trim {
             self.props.retain(|id, _| keep.contains(id));
             self.link_properties.retain(|id| self.props.contains_key(id));
+            // (the physics of an object still there stay: a replacement under
+            // way reads those of objects out of the selection, and a shape
+            // chosen before a new answer would go with default materials)
+            let held = |id: &Uuid| keep.contains(id) || world.objects.index_of_uuid(id).is_some();
+            self.physics.retain(|id, _| held(id));
+            self.physics_materials_known.retain(held);
         }
     }
 
@@ -3395,6 +3425,7 @@ impl BuildTool {
             .clamp(0.001, 0.25);
         self.last_frame = Some(now);
         self.follow_frame(world.main_origin());
+        self.land.drop_unreachable(world);
         let rekeys = world.take_rekeyed();
         self.follow_rekeyed(world, &rekeys);
         self.update_replacement(world, now);
