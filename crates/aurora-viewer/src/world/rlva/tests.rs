@@ -5063,6 +5063,22 @@ fn rlva_user_lens_changes_replace_a_forced_fov_under_setcam_too() {
     assert_eq!(r.camera_value("setcam_fov"), None, "the zoom keys replace it as well");
 }
 
+#[test]
+fn camera_force_reports_repeated_and_reset_fov_but_not_refused_commands() {
+    let mut r = enabled();
+    let force = |text| Command::parse(text).expect("camera command");
+    let allowed = force("setcam_fov:0.8=force");
+    command(&mut r, A, "@setcam=n");
+    assert!(r.camera_force(A, &allowed));
+    assert!(r.camera_force(A, &allowed), "a repeated force also replaces a temporary zoom");
+    assert!(!r.camera_force(B, &force("setcam_fov:1.2=force")));
+    assert!(!r.camera_force(A, &force("setcam_fov:nan=force")));
+    assert!(!r.camera_force(A, &force("setcam_fov:0.8=n")));
+    assert_eq!(r.forced_camera_fov(), Some(0.8));
+    assert!(r.camera_force(A, &force("setcam_fov=force")));
+    assert_eq!(r.forced_camera_fov(), Some(crate::camera::DEFAULT_FOV));
+}
+
 /// LLAgentCamera::switchCameraPreset: picking a view leaves RLVa's, and the
 /// forced offsets go, unless a rule locks the preset.
 #[test]

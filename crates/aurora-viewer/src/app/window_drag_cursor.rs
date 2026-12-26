@@ -26,6 +26,9 @@ impl App {
 
     /// `on`: confined to the window; released otherwise (the focus lost).
     pub(super) fn confine_window_drag_cursor(&mut self, on: bool) {
+        // Free-pointer mouselook must allow reaching another window or
+        // monitor even while a floater's title bar is held.
+        let on = on && !self.free_mouselook_pointer();
         if on == self.window_drag_confined {
             return;
         }

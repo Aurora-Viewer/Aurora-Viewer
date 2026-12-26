@@ -66,10 +66,25 @@ pub struct MoveInput {
     /// positive turns left). Unlike the joystick it acts like the turn
     /// keys: grab-aware, and a strafe in mouselook.
     pub pad_yaw: f32,
+    /// First person with a free pointer (Preferences › Camera › Mouselook):
+    /// the turn keys turn the avatar, as outside mouselook, and never slide.
+    pub free_turn: bool,
     /// Native joystick angular rates (radians/second), already filtered.
     pub joystick_yaw: f32,
     pub joystick_pitch: f32,
     pub joystick_mouselook_yaw: bool,
+}
+
+/// Mouse steering maps turn keys to lateral movement in third person. In
+/// free-pointer mouselook those keys still turn the avatar, as the camera
+/// mode sets `free_turn` for the agent update.
+pub fn steer_turn_keys(input: &mut MoveInput) {
+    if !input.free_turn {
+        input.strafe_left |= input.turn_left;
+        input.strafe_right |= input.turn_right;
+        input.turn_left = false;
+        input.turn_right = false;
+    }
 }
 
 impl MoveInput {
@@ -692,8 +707,8 @@ impl AgentState {
         };
         // from the heading alone: a pitch about this axis leaves it whole
         let left = Vec3::new(-self.yaw.sin(), self.yaw.cos(), 0.0);
-        let strafe_left = input.strafe_left || (mouselook && (input.turn_left || input.pad_yaw > 0.0));
-        let strafe_right = input.strafe_right || (mouselook && (input.turn_right || input.pad_yaw < 0.0));
+        let strafe_left = input.strafe_left || (mouselook && !input.free_turn && (input.turn_left || input.pad_yaw > 0.0));
+        let strafe_right = input.strafe_right || (mouselook && !input.free_turn && (input.turn_right || input.pad_yaw < 0.0));
         // A key in its nudge phase next to a held one: the simulator keeps
         // playing the held key, as Aurora's prediction expects
         // (Intent::from_flags, #4012).
@@ -710,10 +725,10 @@ impl AgentState {
         if fb_on && input.back {
             dir -= fwd;
         }
-        if lr_on && strafe_left {
+        if lr_on && (strafe_left || (mouselook && !input.free_turn && input.turn_left)) {
             dir += left;
         }
-        if lr_on && strafe_right {
+        if lr_on && (strafe_right || (mouselook && !input.free_turn && input.turn_right)) {
             dir -= left;
         }
         let speed = if self.flying {
@@ -804,7 +819,7 @@ impl AgentState {
             self.yaw_by(stick);
         }
         self.pitch = clamp_pitch(self.pitch + input.joystick_pitch * dt.clamp(0.0, 0.2));
-        if !mouselook {
+        if !mouselook || input.free_turn {
             self.yaw_by(input.keyboard_yaw() * dt);
             self.yaw_by(input.pad_yaw * dt.clamp(0.0, 0.2));
         }
@@ -903,8 +918,8 @@ impl AgentState {
                 control::AT_NEG | control::FAST_AT
             };
         }
-        let strafe_l = input.strafe_left || (mouselook && (input.turn_left || input.pad_yaw > 0.0));
-        let strafe_r = input.strafe_right || (mouselook && (input.turn_right || input.pad_yaw < 0.0));
+        let strafe_l = input.strafe_left || (mouselook && !input.free_turn && (input.turn_left || input.pad_yaw > 0.0));
+        let strafe_r = input.strafe_right || (mouselook && !input.free_turn && (input.turn_right || input.pad_yaw < 0.0));
         if strafe_l {
             f |= if input.nudge_lr {
                 control::NUDGE_LEFT_POS
@@ -919,7 +934,7 @@ impl AgentState {
                 control::LEFT_NEG | control::FAST_LEFT
             };
         }
-        if !mouselook {
+        if !mouselook || input.free_turn {
             if input.turn_left || input.pad_yaw > 0.0 {
                 f |= control::YAW_POS;
             }
@@ -1029,6 +1044,56 @@ mod tests {
         keys.vr_lateral_keys(true);
         assert!(!keys.turn_left && keys.strafe_left && keys.up);
         assert_eq!(keys.keyboard_yaw(), 0.0);
+    }
+
+    /// First person with a free pointer (`free_turn`): the turn keys turn the
+    /// avatar and send the yaw flag, where mouselook alone slides.
+    #[test]
+    fn the_free_pointer_turn_keys_turn_the_avatar_in_mouselook() {
+        let input = MoveInput {
+            turn_left: true,
+            turn_held: 1.0,
+            ..MoveInput::default()
+        };
+        // mouselook as usual: the key slides, the heading stays
+        let mut agent = AgentState::default();
+        let before = agent.yaw;
+        agent.update(&input, true, 0.1, 5.0);
+        assert_eq!(agent.yaw, before);
+        let flags = agent.control_flags(&input, true);
+        assert_ne!(flags & control::LEFT_POS, 0, "the slide");
+        assert_eq!(flags & control::YAW_POS, 0);
+        // the free pointer: the key turns, and the yaw flag goes out
+        let mut agent = AgentState::default();
+        let mut input = input;
+        input.free_turn = true;
+        agent.update(&input, true, 0.1, 5.0);
+        assert!((agent.yaw - before - TURN_RATE * 0.1).abs() < 1e-5, "{}", agent.yaw);
+        let flags = agent.control_flags(&input, true);
+        assert_ne!(flags & control::YAW_POS, 0);
+        assert_eq!(flags & control::LEFT_POS, 0);
+    }
+
+    #[test]
+    fn mouse_steer_keeps_turn_keys_in_free_pointer_mouselook() {
+        let mut input = MoveInput {
+            free_turn: true,
+            turn_left: true,
+            turn_right: true,
+            ..MoveInput::default()
+        };
+        steer_turn_keys(&mut input);
+        assert!(input.turn_left && input.turn_right);
+        assert!(!input.strafe_left && !input.strafe_right);
+
+        let mut third_person = MoveInput {
+            turn_left: true,
+            turn_right: true,
+            ..MoveInput::default()
+        };
+        steer_turn_keys(&mut third_person);
+        assert!(!third_person.turn_left && !third_person.turn_right);
+        assert!(third_person.strafe_left && third_person.strafe_right);
     }
 
     /// A script that took yaw outright leaves the heading where it is, for

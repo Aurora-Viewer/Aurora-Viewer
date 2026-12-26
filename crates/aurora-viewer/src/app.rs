@@ -594,6 +594,9 @@ const FLY_TIME: f32 = 0.5;
 /// Radians: a change of the viewing angle below this is not sent in AgentFOV
 /// (an eased FOV zoom creeps toward its target for ever).
 const FOV_SEND_EPSILON: f32 = 1e-3;
+/// Radians per second of the Controls window's zoom buttons in mouselook
+/// with the free pointer (CameraSettings::mouselook_free_cursor).
+const FREE_MOUSELOOK_ZOOM_RATE: f32 = 0.8;
 /// RenderResolutionDivisor while the 3D drawing is paused behind (the 3D
 /// targets of a 3840 x 2054 window at 240 x 128; texture_budget::Background).
 const PAUSED_RESOLUTION_DIVISOR: u32 = 16;
@@ -856,6 +859,10 @@ pub struct App {
     left_down: bool,
     /// An unhandled world press may start steering when the right button joins.
     world_mouse_walk_pending: bool,
+    /// The same for the free pointer mode's first-person walk: armed by a
+    /// press the pie left for walking, it ends with mouselook (it never
+    /// becomes a third-person steering walk).
+    free_mouselook_walk_pending: bool,
     /// The steering (`MouseMode::Steer`) was started by the right button's
     /// drag (MMO-style mouse buttons): the left button walks and the right
     /// one's release ends it.
@@ -2336,6 +2343,15 @@ fn restore_suppressed_sounds(
     }
 }
 
+/// Whether a press on the world is the camera's Alt+click (LLToolCamera: lock
+/// the view on the clicked point): Alt, or the Controls window's "Object
+/// view", both outside mouselook. In first person the press is the pie's —
+/// and in the free pointer mode the camera must not take the cursor for a
+/// drag — so it never becomes the camera's there (#5764).
+fn camera_alt_press(alt: bool, object_view: bool, mouselook: bool) -> bool {
+    !mouselook && (alt || object_view)
+}
+
 impl App {
     // Growing editor state must not accumulate large return-value temporaries
     // on the Windows main stack while the avatar library is being loaded.
@@ -2623,6 +2639,7 @@ impl App {
             command_click: Default::default(),
             left_down: false,
             world_mouse_walk_pending: false,
+            free_mouselook_walk_pending: false,
             steer_by_right: false,
             clicks: Default::default(),
             hover_drawn: Default::default(),
@@ -6031,14 +6048,15 @@ impl App {
             return;
         }
         self.camera.toggle_mouselook(&mut self.world.agent, &self.settings.camera);
-        let ml = self.camera.mouselook();
-        self.set_mouselook_grab(ml);
+        self.sync_pointer_mode();
+        self.set_mouselook_grab(self.camera.mouselook());
     }
 
     /// Mouse motion: mouselook, camera drags (steering, Alt), right drag orbit.
     /// `absolute`: from a device that gives a position (raw_mouse.rs), in
     /// screen pixels, not counts (camera::drag_width).
     fn camera_mouse_delta(&mut self, dx: f32, dy: f32, absolute: bool) {
+        self.sync_pointer_mode();
         if self.studio_transition.busy() {
             return;
         }
@@ -6088,8 +6106,21 @@ impl App {
         }
         let s = self.settings.mouse_sensitivity;
         if self.camera.mouselook() {
-            // Alt held: the grab tool has the free cursor, the view stays
-            if !self.alt_cursor.free() {
+            // Alt held or the free pointer mode: the grab tool has the cursor,
+            // the view stays — except a right drag, which turns the view in
+            // the free pointer mode (the pointer has no capture). A right
+            // click, no drag, opens the menu.
+            if self.free_mouselook_pointer() || self.alt_cursor.free() {
+                if self.right_drag && self.settings.camera.mouselook_free_cursor {
+                    if self.right_gesture.motion(dx, dy, self.egui_ctx.pixels_per_point()) {
+                        self.camera.look(dx, dy, s, &mut self.world.agent);
+                    }
+                } else if self.right_drag {
+                    // Alt freed the cursor: a drag there is no orbit, only a
+                    // moved pointer, and no menu is opened on its release
+                    self.right_gesture.motion(dx, dy, self.egui_ctx.pixels_per_point());
+                }
+            } else {
                 self.camera.look(dx, dy, s, &mut self.world.agent);
             }
         } else if self.mouse_mode == MouseMode::Orbit {
@@ -6510,6 +6541,11 @@ impl App {
     /// right one by default, the left one when the right one steers
     /// (MMO-style mouse buttons).
     fn mouse_walks(&self) -> bool {
+        // in the free pointer mode walking needs its own preference: a click
+        // on our own avatar starts steering, not the two-button walk
+        if self.camera.mouselook() && !self.settings.world_mouse_walk {
+            return false;
+        }
         self.mouse_mode == MouseMode::Steer && if self.steer_by_right { self.left_down } else { self.right_drag }
     }
 
@@ -6580,24 +6616,51 @@ impl App {
     /// Unlike LLToolPie::startCameraSteering (indra/newview/lltoolpie.cpp), this
     /// Aurora option requires both buttons; a lone world press keeps its use.
     fn arm_world_mouse_walk(&mut self) {
-        self.world_mouse_walk_pending = self.settings.world_mouse_walk
-            && !self.alt
-            && !self.object_view
+        // In the free pointer mode a first-person press can walk too: it gets
+        // here only after HUD, media and object click actions had their say.
+        let walk = self.settings.world_mouse_walk
+            && !camera_alt_press(self.alt, self.object_view, self.camera.mouselook())
             && !self.ctrl
             && !self.shift
-            && !self.build.open
-            && !self.camera.mouselook();
+            && !self.build.open;
+        if self.camera.mouselook() {
+            // first person keeps its own approval: it must not become a
+            // third-person steering walk when mouselook ends
+            self.free_mouselook_walk_pending = walk && self.settings.camera.mouselook_free_cursor;
+        } else {
+            self.world_mouse_walk_pending = walk;
+            self.free_mouselook_walk_pending = false;
+        }
         self.start_world_mouse_walk();
     }
 
     fn start_world_mouse_walk(&mut self) {
-        if self.world_mouse_walk_pending && self.left_down && self.right_drag && self.mouse_mode == MouseMode::None {
+        // Either press can complete the chord, including a replayed pick.
+        // Consume the menu now even if both releases precede the next frame.
+        if self.free_mouse_walks() {
+            self.right_gesture.walked = true;
+            return;
+        }
+        if !self.camera.mouselook()
+            && self.world_mouse_walk_pending
+            && self.left_down
+            && self.right_drag
+            && self.mouse_mode == MouseMode::None
+        {
             let s = &self.settings.camera;
             if !s.click_avatar_keeps_camera {
                 self.camera.set_focus_on_avatar(true, true, true, &mut self.world.agent, s);
             }
             self.begin_mouse_steer();
         }
+    }
+
+    fn free_mouse_walks(&self) -> bool {
+        self.free_mouselook_zoom()
+            && self.settings.world_mouse_walk
+            && self.free_mouselook_walk_pending
+            && self.left_down
+            && self.right_drag
     }
 
     /// A walk input of `group` pressed or released: pressed twice quickly, it
@@ -7008,6 +7071,7 @@ impl App {
     fn world_press(&mut self) {
         self.left_down = true;
         self.world_mouse_walk_pending = false;
+        self.free_mouselook_walk_pending = false;
         self.own_plate_click = None;
         if self.hud_drag_requested()
             && self.huds_shown()
@@ -7077,7 +7141,7 @@ impl App {
         if self.plate_press(picked.tag) {
             return;
         }
-        let alt = self.alt || self.object_view;
+        let alt = camera_alt_press(self.alt, self.object_view, self.camera.mouselook());
         // (the modifiers of the press, which a click run again has restored)
         self.scene.rigged_clicks = self.rigged_clicks();
         // a rigged mesh the click has nothing to do with lets it through
@@ -7175,7 +7239,7 @@ impl App {
             && !self.ctrl
             && !self.shift
             && !self.build.open
-            && !self.camera.mouselook()
+            && (!self.camera.mouselook() || self.settings.camera.mouselook_free_cursor)
             && let Some(d) = shown
             && let Some(target) = crate::interaction::target(&self.world, d.idx, &self.interactions.props)
         {
@@ -7201,7 +7265,7 @@ impl App {
             && !self.ctrl
             && !self.shift
             && !self.build.open
-            && !self.camera.mouselook()
+            && (!self.camera.mouselook() || self.settings.camera.mouselook_free_cursor)
             && let Some(point) = hit
             && let Some(pick_ray) = ray
             && let Some(idx) = self.scene.left_interaction_at_ray(&self.world, point, pick_ray, true)
@@ -10501,18 +10565,35 @@ impl App {
 
     /// The right button in mouselook (LLToolCompGun::handleRightMouseDown /
     /// Up): held, it zooms; Alt + right click goes on to the context menu
-    /// only with FSEnableRightclickMenuInMouselook. True when it is handled.
+    /// only with FSEnableRightclickMenuInMouselook. With the free pointer
+    /// (Preferences › Camera › Mouselook) the button is the menu's, as
+    /// outside mouselook: the camera page's zoom takes the held one's place.
+    /// True when it is handled.
     fn mouselook_right_button(&mut self, pressed: bool, over_ui: bool) -> bool {
         if pressed {
             if !self.camera.mouselook() || over_ui || !self.in_world() {
                 return false;
             }
+            if self.settings.camera.mouselook_free_cursor {
+                // A click opens the menu; a drag turns without taking the cursor.
+                return false;
+            }
             if !self.alt {
                 let aspect = self.view_aspect();
-                self.camera.press_mouselook_zoom(&self.settings.camera, aspect);
+                let settings = self.world.rlva.camera_settings(&self.settings.camera, aspect);
+                self.camera.press_mouselook_zoom_with_limits(
+                    &settings,
+                    aspect,
+                    self.world.rlva.camera_fov_limits(aspect),
+                );
                 return true;
             }
             return !self.settings.camera.mouselook_alt_right_menu;
+        }
+        if self.settings.camera.mouselook_free_cursor {
+            // nothing is held in that mode: only a zoom left by the setting
+            // turning on while the button was down ends here
+            return self.end_mouselook_zoom();
         }
         let handled = self.end_mouselook_zoom() || (self.camera.mouselook() && !self.settings.camera.mouselook_alt_right_menu);
         if handled {
@@ -10545,13 +10626,14 @@ impl App {
             return;
         }
         let aspect = self.view_aspect();
-        if self.camera.scroll_mouselook_zoom(clicks, aspect) {
+        if self.camera.scroll_mouselook_zoom_with_limits(clicks, aspect, self.world.rlva.camera_fov_limits(aspect)) {
             return;
         }
         let was = self.camera.mouselook();
         self.camera
             .scroll(clicks, self.ctrl, self.shift, &mut self.world.agent, &mut self.settings.camera);
         if was != self.camera.mouselook() {
+            self.sync_pointer_mode();
             self.set_mouselook_grab(!was);
         }
     }
@@ -10563,6 +10645,13 @@ impl App {
             let (w, h) = g.renderer.size();
             w as f32 / h.max(1) as f32
         })
+    }
+
+    /// The free pointer mode's zoom in mouselook (Preferences › Camera ›
+    /// Mouselook): the Controls window's zoom then edits the viewing angle
+    /// instead of the camera distance.
+    pub(super) fn free_mouselook_zoom(&self) -> bool {
+        self.free_mouselook_pointer() && self.vr_camera.is_none()
     }
 
     fn build_mouse_mods(&self) -> crate::build::Mods {
@@ -10635,6 +10724,7 @@ impl App {
         self.script_click_up();
         self.left_down = false;
         self.world_mouse_walk_pending = false;
+        self.free_mouselook_walk_pending = false;
         self.finish_build_release(release);
         self.media.on_release(aurora_media::Modifiers {
             control: release.mods.ctrl,
@@ -11260,13 +11350,18 @@ impl App {
         }
     }
 
-    fn update_move_input(&mut self, typing: bool, dt: f32) {
+    fn update_move_input(&mut self, typing: bool, dt: f32, window_aspect: f32) {
+        // the free pointer's walk approval does not outlive mouselook or its setting
+        if !self.camera.mouselook() || !self.settings.world_mouse_walk {
+            self.free_mouselook_walk_pending = false;
+        }
         if (self.avatar_studio.active && !self.viewfinder_on()) || self.studio_transition.busy() {
             self.input = MoveInput::default();
             return;
         }
         self.poll_joystick(dt);
         self.game_control_frame(dt);
+        self.sync_pointer_mode();
         // (the photo reel's quick view holds the keys like a popup)
         let web_or_popup = self.media.focus.is_some()
             || self.web_has_focus()
@@ -11414,6 +11509,9 @@ impl App {
             i.up || joystick_up,
         );
         self.joystick_avatar(&mut i);
+        // The keyboard and the Controls pad must report the same turn to
+        // GameControlData that the avatar will make with this input.
+        i.free_turn = self.free_mouselook_zoom();
         self.game_control_keyboard(&i);
         self.game_control_avatar(&mut i);
         if self.avatar_studio.active && self.camera.free().is_none() {
@@ -11424,6 +11522,7 @@ impl App {
             // the photo's free camera takes the movement keys: the avatar
             // stays where it is (no walk, turn, jump or flight start)
             self.photo_free_move(&i, dt);
+            self.free_mouselook_walk_pending = false;
             self.input = MoveInput::default();
             self.fb_since = None;
             self.lr_since = None;
@@ -11448,10 +11547,7 @@ impl App {
             // their meaning and the turn keys slide instead (agent_turn_left /
             // agent_turn_right, indra/newview/llviewerinput.cpp). No turn
             // toward the keys: backing up must not spin the avatar (#1259).
-            i.strafe_left |= i.turn_left;
-            i.strafe_right |= i.turn_right;
-            i.turn_left = false;
-            i.turn_right = false;
+            crate::agent::steer_turn_keys(&mut i);
             // + right button = walk forward (LLToolCamera::handleRightMouseDown);
             // the left one when the right one steers (MMO-style buttons)
             i.forward |= self.mouse_walks();
@@ -11599,6 +11695,32 @@ impl App {
                 }
                 *r = r.max(p);
             }
+        }
+        // The free pointer in mouselook: the Controls window's orbit joystick
+        // turns the view and its zoom narrows the viewing angle (the camera
+        // keys do nothing there: Camera::apply_keys returns in mouselook).
+        // The lens lasts only while this mode is active.
+        if self.free_mouselook_zoom() {
+            let orbit_rate = std::f32::consts::FRAC_PI_2;
+            let yaw = (rate[0] - rate[1]) * orbit_rate * dt;
+            let pitch = (rate[2] - rate[3]) * orbit_rate * dt;
+            if yaw != 0.0 || pitch != 0.0 {
+                self.camera.turn_view_by(yaw, pitch, &mut self.world.agent);
+            }
+            let delta = (rate[5] - rate[4]) * FREE_MOUSELOOK_ZOOM_RATE * dt;
+            if delta.is_finite() && delta != 0.0 {
+                // Read the visible angle before relinquishing a one-shot force.
+                let normal = self.world.rlva.camera_settings(&self.settings.camera, window_aspect).fov;
+                let limits = self.world.rlva.camera_fov_limits(window_aspect);
+                self.camera.nudge_free_lens_with_limits(delta, normal, window_aspect, limits);
+                self.world.rlva.user_chose_fov();
+            }
+            if self.free_mouse_walks() {
+                self.input.forward = true;
+            }
+        } else {
+            self.camera.clear_free_lens();
+            self.free_mouselook_walk_pending = false;
         }
         let keys = crate::camera::CameraKeys {
             orbit_right: rate[0],
@@ -13490,7 +13612,7 @@ impl App {
         if self.vr_camera.is_some() && !self.world.agent.is_sitting() {
             self.world.agent.yaw = self.vr_rig_yaw;
         }
-        self.update_move_input(typing, dt);
+        self.update_move_input(typing, dt, window_aspect);
         self.game_control_cursor_visibility();
         self.hold_demo_sky_view();
         if self.vr_camera.is_some() {
@@ -13608,7 +13730,7 @@ impl App {
             let camera_settings = self.settings.camera.while_posing(self.ik_editor.posing());
             let frame = crate::camera::FrameInput {
                 dt,
-                aspect: self.camera_aspect(),
+                aspect: if self.free_mouselook_zoom() { window_aspect } else { self.camera_aspect() },
                 now: world_now(),
                 steering: self.mouse_mode == MouseMode::Steer,
                 build_mode: self.build.open,
@@ -16070,6 +16192,11 @@ impl App {
         // first key waits for the next pass
         crate::ui::inventory::keys_in_order(&ctx, Some(egui::ViewportId::ROOT), &mut self.inventory_keys_held, &mut raw.events);
         self.sound_cues.before(&ctx, &raw);
+        // A numeric scrub normally warps the system cursor back to the field.
+        // Free-pointer mouselook keeps egui's ordinary positional drag instead.
+        if self.free_mouselook_pointer() {
+            self.numeric_drag.cancel();
+        }
         self.options_ui
             .prepare_scale_input(&raw, ctx.pixels_per_point(), self.numeric_drag.active());
         self.numeric_drag.before(&mut raw, ctx.pixels_per_point());
@@ -16187,7 +16314,7 @@ impl App {
         if let Some(anchor) = self.numeric_drag.after(
             &ctx,
             &full.platform_output.events,
-            self.focused && !self.cursor_hold.held() && !self.exit_prompt.open,
+            self.focused && !self.cursor_hold.held() && !self.exit_prompt.open && !self.free_mouselook_pointer(),
         ) {
             let position = winit::dpi::PhysicalPosition::new(anchor.x * ctx.pixels_per_point(), anchor.y * ctx.pixels_per_point());
             if (self.cursor_pos.0 - position.x).abs() > 0.5 || (self.cursor_pos.1 - position.y).abs() > 0.5 {
@@ -16231,14 +16358,17 @@ impl App {
         }
         self.look_hover = None;
         self.hover_tips.avatar = None;
-        let tips_on = self.hover_tips_on();
+        // In free-pointer mouselook, preview the same actions a mouse click
+        // can perform, without turning a hover into a gaze target or a card.
+        let free_pointer = self.free_mouselook_pointer();
+        let tips_on = !free_pointer && self.hover_tips_on();
         if matches!(self.screen, Screen::World)
             && !self.build.open
             && !self.alt
             && !self.ctrl
             && !self.shift
             && self.mouse_mode == MouseMode::None
-            && !self.camera.mouselook()
+            && (!self.camera.mouselook() || (free_pointer && self.focused && !self.right_drag))
             && self.media_cursor.is_none()
             && !self.interface_under_cursor()
             && !ctx.egui_wants_pointer_input()
@@ -16247,6 +16377,7 @@ impl App {
             if hud.is_some() {
                 self.hover_drawn.cancel(&mut gfx.renderer);
             }
+            let mut hover_point = None;
             let hovered = hud.or_else(|| {
                 // Preserve the world hover cache (scene/hover.rs).
                 let ray = gfx.renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1);
@@ -16261,8 +16392,10 @@ impl App {
                     self.settings.draw_distance,
                     self.clicks.waiting(),
                 );
-                // the same pick gives the look-at its point
-                self.look_hover = point.map(|p| (idx, p));
+                hover_point = point;
+                if !free_pointer {
+                    self.look_hover = point.map(|p| (idx, p));
+                }
                 // the hover tips name the avatars the search leaves out,
                 // in front of what it found
                 if tips_on && let Some(ray) = ray {
@@ -16300,9 +16433,8 @@ impl App {
                     self.send(cmd);
                 }
                 // less what RLVa refuses, measured at the hovered point
-                let point = self.look_hover.map(|(_, p)| p);
                 let ray = gfx.renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1);
-                if let Some(action) = self.hover_cursor_action(idx, point, ray) {
+                if let Some(action) = self.hover_cursor_action(idx, hover_point, ray) {
                     if self.demo && self.frame_count == 722 && std::env::var_os("AURORA_DEMO_ACTIONS").is_some() {
                         log::info!("demo action hover: {action:?}, prim={}", target.clicked.local_id);
                     }
@@ -23401,8 +23533,10 @@ impl App {
                     let c = ctx.content_rect().center();
                     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("xhair")));
                     // LLToolGun::draw: in the middle of the world view; the
-                    // grab tool that Alt brings draws none
-                    if !self.alt_cursor.free() {
+                    // grab tool that Alt brings draws none, the free pointer
+                    // mode keeps it (the pointer aims, the crosshair shows
+                    // where the camera looks)
+                    if !self.alt_cursor.free() || self.settings.camera.mouselook_free_cursor {
                         let demo = ui::crosshair::demo(&self.settings.crosshair);
                         let crosshair = demo.as_ref().unwrap_or(&self.settings.crosshair);
                         let picture = ui::crosshair::picture(&ctx, crosshair);
@@ -30818,7 +30952,7 @@ mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
         frame_generation_allowed, fullscreen_shortcut, paced_by_vsync, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn,
-        shown_rate,
+        shown_rate, camera_alt_press,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -30980,6 +31114,18 @@ mod tests {
             0,
             "past the original deadline when the asset arrives: no late play"
         );
+    }
+
+    /// A press in first person is the pie's: Alt and "Object view" make the
+    /// camera's Alt+click only outside mouselook, so a click in first person
+    /// cannot enter the camera focus (and take the pointer) by accident.
+    #[test]
+    fn the_camera_alt_click_is_outside_mouselook_only() {
+        assert!(camera_alt_press(true, false, false));
+        assert!(camera_alt_press(false, true, false));
+        assert!(!camera_alt_press(true, true, true));
+        assert!(!camera_alt_press(false, false, true));
+        assert!(!camera_alt_press(false, false, false));
     }
 
     #[test]

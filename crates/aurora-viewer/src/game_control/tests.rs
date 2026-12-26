@@ -181,6 +181,40 @@ fn keyboard_movement_uses_the_avatar_frame_and_the_walk_or_run_deflection() {
 }
 
 #[test]
+fn mouselook_turns_from_keys_and_the_controls_pad_use_the_same_packet_axis() {
+    use crate::agent::{AgentState, MoveInput};
+
+    let agent = AgentState::default();
+    let settings = Settings::default();
+    let mut engine = Engine::default();
+    let now = Instant::now();
+    for (left, amount) in [(true, 16383), (false, -16383)] {
+        for mut input in [
+            MoveInput {
+                turn_left: left,
+                turn_right: !left,
+                ..Default::default()
+            },
+            MoveInput {
+                pad_yaw: if left { 1.0 } else { -1.0 },
+                ..Default::default()
+            },
+        ] {
+            for free_turn in [false, true] {
+                input.free_turn = free_turn;
+                let flags = agent.control_flags(&input, true);
+                engine.compute(&settings, &frame(now, Mode::Mouselook, flags));
+                let packet = engine.packet(now);
+                // A regular mouselook slide uses LEFTX; a free turn uses RIGHTX.
+                let expected = if free_turn { vec![0, 0, amount] } else { vec![amount] };
+                assert_eq!(packet.axes, expected);
+                assert_eq!(packet.mode_axes, expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn the_stick_and_the_keyboard_add_up_on_a_canonical_axis() {
     let s = Settings::default();
     let mut e = Engine::default();
