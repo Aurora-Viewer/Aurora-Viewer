@@ -3,50 +3,95 @@
 //! is out of sight. These lists open with it in view. (Firestorm's lists grow
 //! up to about the window's height instead: LLComboBox::showList.)
 
-use crate::ui::scroll_area::ScrollArea;
-use egui::{Align, Id, IntoAtoms, Key, PopupCloseBehavior, Rect, Response, Ui, style::ScrollAnimation};
+use crate::ui::{bar_scale, scroll_area::ScrollArea};
+use egui::{Align, Id, IntoAtoms, Key, LayerId, PopupCloseBehavior, Rect, Response, Ui, UiBuilder, style::ScrollAnimation};
 
 /// A drop-down list whose entries are drawn with `choice_value`,
 /// `choice_label` or `reveal_choice`.
 pub trait ChoiceList {
-    /// `ComboBox::show_ui`, in a scroll area of our own. egui lays an opening
-    /// list out once unseen; its own area takes a scroll asked for there as
-    /// an animation, one layout late: the first frame seen would show the
-    /// list where it was before. Without animation the list is in place when
-    /// that layout ends. (A height or a close behaviour given to the
-    /// `ComboBox` has no effect.)
+    /// `ComboBox::show_ui`, in a scroll area of our own when the entries do
+    /// not all fit. egui lays an opening list out once unseen; its own area
+    /// takes a scroll asked for there as an animation, one layout late: the
+    /// first frame seen would show the list where it was before. Without
+    /// animation the list is in place when that layout ends. (A height or a
+    /// close behaviour given to the `ComboBox` has no effect.)
     fn show_choices<R>(self, ui: &mut Ui, choices: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>>;
+}
+
+/// The open list, its last frame.
+#[derive(Clone, Copy)]
+struct Open {
+    list: LayerId,
+    /// Its entries all fitted, from its unseen layout on.
+    fits: bool,
+    /// Its scroll bar, if any, in the points of its layer (a list opened from
+    /// a bar has the bars' scale).
+    bar: Rect,
 }
 
 impl ChoiceList for egui::ComboBox<'_> {
     fn show_choices<R>(self, ui: &mut Ui, choices: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
         let height = ui.spacing().combo_height;
-        // the bar of the open list, its last frame: a click on it (its arrow
-        // buttons, its track) scrolls, only elsewhere does it close the list
-        let bar = Id::unique("the open choice list's bar");
-        let on_bar = ui
-            .data(|d| d.get_temp::<Rect>(bar))
-            .is_some_and(|bar| ui.input(|i| i.pointer.interact_pos().is_some_and(|at| bar.contains(at))));
+        let key = Id::unique("the open choice list");
+        let last = ui.data(|d| d.get_temp::<Open>(key));
+        // a click on the bar (its arrow buttons, its track) scrolls, only
+        // elsewhere does it close the list
+        let on_bar =
+            last.is_some_and(|o| o.bar.is_positive() && bar_scale::pointer_in(ui.ctx(), o.list).is_some_and(|at| o.bar.contains(at)));
         let close = if on_bar {
             PopupCloseBehavior::CloseOnClickOutside
         } else {
             PopupCloseBehavior::CloseOnClick
         };
         self.height(f32::INFINITY).close_behavior(close).show_ui(ui, |ui| {
+            let mut open = Open {
+                list: ui.layer_id(),
+                fits: false,
+                bar: Rect::NOTHING,
+            };
             // egui's area gives its room rounded to whole pixels: a list that
             // fits, a hair short of it, would show a bar
-            ui.set_max_height(ui.clip_rect().height());
-            let list = ScrollArea::vertical().animated(false).max_height(height).show(ui, choices);
-            let mut strip = Rect::NOTHING;
-            if list.content_size.y > list.inner_rect.height() {
-                strip = list.inner_rect;
-                strip.min.x = strip.max.x;
-                strip.max.x += ui.spacing().scroll.allocated_width();
-            }
-            ui.data_mut(|d| d.insert_temp(bar, strip));
-            list.inner
+            let room = ui.clip_rect().height();
+            let inner = if !ui.is_sizing_pass() && last.is_some_and(|o| o.list == open.list && o.fits) {
+                let (inner, fits) = all_in_view(ui, height.min(room), choices);
+                open.fits = fits;
+                inner
+            } else {
+                ui.set_max_height(room);
+                let list = ScrollArea::vertical().animated(false).max_height(height).show(ui, choices);
+                if list.content_size.y > list.inner_rect.height() {
+                    open.bar = list.inner_rect;
+                    open.bar.min.x = open.bar.max.x;
+                    open.bar.max.x += ui.spacing().scroll.allocated_width();
+                } else {
+                    // (only from here: a list that grew keeps its area, also
+                    // when it is short again, until it is closed)
+                    open.fits = ui.is_sizing_pass();
+                }
+                list.inner
+            };
+            ui.data_mut(|d| d.insert_temp(key, open));
+            inner
         })
     }
+}
+
+/// The entries of a list without a scroll area of ours, and whether they
+/// still fit in `room`; the frame in which they no longer do shows the first
+/// ones. They keep the ids they have in the area (its content is the first
+/// child too), and so the keyboard, when the list goes over to it.
+fn all_in_view<R>(ui: &mut Ui, room: f32, choices: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
+    let mut list = ui.new_child(UiBuilder::new());
+    let bottom = list.min_rect().top() + room;
+    let mut clip = list.clip_rect();
+    clip.max.y = clip.max.y.min(bottom);
+    list.set_clip_rect(clip);
+    let inner = choices(&mut list);
+    let mut entries = list.min_rect();
+    let fits = entries.height() <= room;
+    entries.max.y = entries.max.y.min(bottom);
+    ui.advance_cursor_after_rect(entries);
+    (inner, fits)
 }
 
 /// `Ui::selectable_value` for an entry of a drop-down list.

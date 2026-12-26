@@ -42,7 +42,12 @@ fn profile_row(ui: &mut egui::Ui, p: &Palette, name: &str, active: bool) -> egui
                 )
                 .on_hover_text(name);
             widgets::reveal_choice(ui, &load, active);
+            let bin = ui.next_auto_id();
             let delete = widgets::icon_button(ui, p, "trash-filled", tr!("common-delete"), true);
+            // (the arrows reach it as they do a name)
+            if let Some(bin) = ui.ctx().read_response(bin) {
+                widgets::reveal_choice(ui, &bin, false);
+            }
             (load.clicked(), delete)
         })
     })
@@ -402,6 +407,39 @@ mod tests {
         frames.run(vec![click(pos, true)], &mut body);
         frames.run(vec![click(pos, false)], &mut body);
         assert_eq!(actions, [(false, false), (false, true)], "the bin click never selects a profile");
+    }
+
+    #[test]
+    fn graphics_saved_the_arrows_keep_names_and_bins_in_view() {
+        let mut frames = Frames::new();
+        let mut s = Settings::default();
+        let preset = Saved::capture(&s);
+        for i in 0..20 {
+            s.graphics_saved.insert(format!("Preset {i:02}"), preset.clone());
+        }
+        let mut st = OptionsUi::default();
+        button(&mut frames, &mut s, &mut st, tr!("ui-options-preset-custom"));
+        let (mut names, mut bins) = (0, 0);
+        for key in [egui::Key::ArrowDown; 30].into_iter().chain([egui::Key::ArrowUp; 25]) {
+            for pressed in [true, false] {
+                let press = egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                };
+                frame(&mut frames, &mut s, &mut st, vec![press]);
+            }
+            for _ in 0..3 {
+                frame(&mut frames, &mut s, &mut st, vec![]);
+            }
+            let reached = frames.ctx.memory(|m| m.focused()).and_then(|id| frames.ctx.read_response(id));
+            let reached = reached.expect("the arrows reach an entry");
+            assert_eq!(reached.interact_rect, reached.rect, "{key:?}, after {names} names and {bins} bins");
+            *(if reached.rect.width() > 21.0 { &mut names } else { &mut bins }) += 1;
+        }
+        assert!(names > 5 && bins > 5, "{names} names, {bins} bins");
     }
 
     fn bin(frames: &mut Frames, s: &mut Settings, st: &mut OptionsUi, name: &str) {
