@@ -230,7 +230,8 @@ impl App {
     /// what they may take: ray tracing is tried as soon as there is room (a
     /// smaller world the renderer sees by itself).
     pub(super) fn ray_tracing_aside_frame(&mut self, held: u64) -> bool {
-        let aside = self.last_render.ray_tracing_aside;
+        // (with the shadows off nothing is traced, and nothing was lost)
+        let aside = self.last_render.ray_tracing_aside && self.settings.shadow_quality > 0;
         self.options_ui.ray_tracing_aside = aside;
         // (a world not drawn, or drawn small behind another window, says
         // nothing of the room at its own size)
