@@ -181,6 +181,21 @@ pub(crate) mod capture_lighting {
     }
 }
 
+/// What is left of the sky's ambient in the irradiance capture: the cloud
+/// cover's share. The Second Life viewer takes the sky's ambient colour out
+/// of that pass (LLSettingsVOSky::applySpecial, indra/newview/
+/// llsettingsvo.cpp), and calcAtmosphericVars (atmosphericsFuncs.glsl) still
+/// lightens an ambient of zero by half the cloud shadow, then takes its 0.9
+/// curve and 0.57. The value before `ambientLighting` and before it is made
+/// linear (common.wgsl `shade_pbr`). It is what keeps a closed room from
+/// going black there. 0 for a sky without clouds.
+pub(crate) fn cloud_ambient(cloud_shadow: f32) -> f32 {
+    if !cloud_shadow.is_finite() {
+        return 0.0;
+    }
+    (0.5 * cloud_shadow.clamp(0.0, 1.0)).powf(0.9) * 0.57
+}
+
 /// How a fragment walks the probes (AURORA_PROBE_WALK; the image is the
 /// same).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -976,6 +991,18 @@ mod tests {
         let up = shadow_matrix(origin, Vec3::Z);
         let edge = up.project_point3(origin + Vec3::X * (SHADOW_RANGE - 1.0));
         assert!(edge.x.abs() < 1.0 && edge.y.abs() < 1.0, "{edge}");
+    }
+
+    #[test]
+    fn the_irradiance_capture_keeps_the_clouds_share_of_the_ambient() {
+        // (atmosphericsFuncs.glsl, an ambient colour of zero)
+        assert_eq!(cloud_ambient(0.0), 0.0);
+        assert!((cloud_ambient(0.27) - 0.5f32.mul_add(0.27, 0.0).powf(0.9) * 0.57).abs() < 1e-6);
+        assert!(cloud_ambient(0.5) > cloud_ambient(0.27));
+        assert_eq!(cloud_ambient(3.0), cloud_ambient(1.0));
+        for odd in [f32::NAN, f32::INFINITY, -1.0] {
+            assert_eq!(cloud_ambient(odd), 0.0, "{odd}");
+        }
     }
 
     #[test]

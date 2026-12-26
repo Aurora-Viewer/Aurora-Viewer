@@ -16716,6 +16716,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PROBE_SPLIT=off` or `alt` | A reflection probe draws a face's radiance and irradiance in the same frame, as before, or one second in two |
 | `AURORA_PROBE_REFRESH=<n>` | Reflection probe refresh rate for this launch, in captures a second (1 to 240), instead of the probe_refresh setting |
 | `AURORA_PROBE_LEVEL=<0-3>` | Reflection probe level for this launch (0 sky only, 1 manual, 2 manual + terrain, 3 full scene), instead of the setting |
+| `AURORA_PROBE_CLOUD_AMBIENT=0` or `1` | Whether the reflection probes' captures keep the cloud cover's share of the sky's ambient for this launch, instead of the setting |
 | `AURORA_DEMO_PROBE_REFRESH=<n>` | Demo mode: every reflection probe capture drawn again `n` times (100 at most), 600 frames apart; not a number: none |
 | `AURORA_PROBE_MIN_INTERVAL=<seconds>` | Minimum interval between two captures of the same completed reflection probe for this launch (0 to 60, 2 by default; the default sky probe keeps its own 2 s) |
 | `AURORA_BLEND_EARLY_DISCARD=0` or `alt` | Invisible fragments of transparent faces lit before being discarded |

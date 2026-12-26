@@ -227,7 +227,7 @@ struct Frame {
     soft: vec4<f32>,            // x: 1 = the soft shadows' mask is read (main view), y: share of the light the sun's shadows let through (1 - intensity), z: projectors' light size in metres (0: the 5-tap filter), main view only; w: skip Ignore Object in the narrowed pick view
     snow_stamp_z: array<vec4<f32>, 4>, // the soles' heights of snow_stamps (m), four to a vec4
     snow_far: vec4<f32>,        // x how far the snow lying is drawn (m), whatever falls (while it snows and while it melts); y the rough snow texture's slot (0: none); zw the corner of deep snow's base map (snow_base)
-    curvature: vec4<f32>,       // planet curvature (apply_curvature): xy the main camera (region m), z 1 / 2R (0: flat), w unused
+    curvature: vec4<f32>,       // planet curvature (apply_curvature): xy the main camera (region m), z 1 / 2R (0: flat), w the clouds' share of the ambient (the probes' irradiance capture alone, probes.rs `cloud_ambient`; 0 elsewhere)
     // Aurora Weather's fog (fog.rs frame_terms; weather_fog): [0] x extinction
     // at the ground (1/m), y the height it thins over (m), z the ground level
     // away from the volume (m), w the share left high up; [1] rgb its colour
@@ -3443,6 +3443,12 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
             occl = spec_ao;
             env_of_sky = false;
         }
+    }
+    // The irradiance capture has no ambient but the clouds' share
+    // (calcAtmosphericVarsLinear with an ambient colour of zero:
+    // `ambientLighting`, made linear, grey).
+    if (frame.curvature.w > 0.0) {
+        amb = srgb_to_linear(vec3<f32>(frame.curvature.w * ll_ambient_lighting(n)));
     }
     if (lazy && !legacy && env_of_sky) {
         env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, env_rough);

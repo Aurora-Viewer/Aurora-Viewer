@@ -2348,6 +2348,10 @@ pub struct Settings {
     /// Reflection probes (RenderReflectionProbeLevel): 0 none (sky only),
     /// 1 manual, 2 manual + terrain, 3 full scene.
     pub reflection_probes: u8,
+    /// The probes' captures keep the cloud cover's share of the sky's
+    /// ambient, as the Second Life viewer's do (aurora-render
+    /// `RenderSettings::probe_cloud_ambient`).
+    pub probe_cloud_ambient: bool,
     /// Reflection probe cube slots (RenderReflectionProbeCount; 8..=256).
     pub probe_count: u32,
     /// How far automatic reflection probes are placed around the camera
@@ -3590,6 +3594,7 @@ impl Default for Settings {
             screen_indirect_intensity: SCREEN_INDIRECT_INTENSITY,
             water_reflections: 1,
             reflection_probes: 3,
+            probe_cloud_ambient: true,
             probe_count: 256,
             probe_range: 512.0,
             probe_refresh: PROBE_REFRESH_DEFAULT,
@@ -5348,6 +5353,7 @@ impl Settings {
             normal_precision: self.normal_precision(),
             ray_tracing: self.ray_tracing.render(),
             rt_tuning: self.rt_tuning(),
+            probe_cloud_ambient: aurora_render::probe_cloud_ambient_from_env().unwrap_or(self.probe_cloud_ambient),
             // set each frame by the app while it rains
             rain_surfaces: false,
             anisotropy: self.anisotropy,

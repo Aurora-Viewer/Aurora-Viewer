@@ -707,14 +707,17 @@ impl Smaa {
     }
 }
 
-/// The irradiance pass of LLReflectionMapManager: direct light only, without
-/// the sky ambient (LLSettingsVOSky::applySpecial) nor the hemisphere colours
-/// the surfaces of a sky with a probe ambiance take it from (shade_pbr); no
+/// The irradiance pass of LLReflectionMapManager: direct light, without the
+/// sky's ambient colour (LLSettingsVOSky::applySpecial) nor the hemisphere
+/// colours the surfaces of a sky with a probe ambiance take it from
+/// (shade_pbr), which keep the cloud cover's share of it alone
+/// (`cloud_ambient`, probes.rs; 0 leaves them none); no
 /// clouds (LLDrawPoolWLSky::renderDeferred); the sky's blue_horizon and
 /// blue_density at their HSL lightness (RenderDesaturateIrradiance,
 /// draw_color), so that the sky does not tint the world's ambient blue; the
 /// `lights` local lights times `light_scale` (mLightScale).
-fn irradiance_pass_uniforms(u: &mut FrameU, light_scale: f32, lights: usize) {
+fn irradiance_pass_uniforms(u: &mut FrameU, light_scale: f32, lights: usize, cloud_ambient: f32) {
+    u.curvature[3] = cloud_ambient;
     let lightness = |c: [f32; 4]| {
         let l = (c[0].max(c[1]).max(c[2]) + c[0].min(c[1]).min(c[2])) * 0.5;
         [l, l, l, c[3]]
@@ -17550,7 +17553,12 @@ impl Backend {
                 self.probe_irr_faces = 0;
             }
             if irr_capture && c.pass.irradiance() {
-                irradiance_pass_uniforms(&mut u, c.light_scale, f.lights.len().min(MAX_LIGHTS));
+                let cloud_ambient = if self.settings.probe_cloud_ambient {
+                    crate::probes::cloud_ambient(f.sky.cloud_shadow)
+                } else {
+                    0.0
+                };
+                irradiance_pass_uniforms(&mut u, c.light_scale, f.lights.len().min(MAX_LIGHTS), cloud_ambient);
                 u.light_sets.mode[2] |= irradiance_bits;
                 let r = crate::probes::IRR_CAPTURE_RES as f32;
                 u.screen = [r, r, 1.0 / r, 1.0 / r];
@@ -25765,7 +25773,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     #[test]
-    fn the_irradiance_pass_has_no_ambient_and_scales_the_local_lights() {
+    fn the_irradiance_pass_keeps_the_clouds_ambient_alone_and_scales_the_local_lights() {
         let mut u: Box<FrameU> = bytemuck::zeroed_box();
         u.sky_ambient = [0.5, 0.5, 0.5, 0.7];
         u.sky_zenith = [0.4, 0.4, 0.4, 1.0];
@@ -25776,7 +25784,8 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         u.sun_color = [3.0, 3.0, 3.0, 1.0];
         u.lights[0].color_falloff = [1.0, 0.5, 0.25, 0.75];
         u.lights[1].color_falloff = [1.0, 1.0, 1.0, 0.5];
-        irradiance_pass_uniforms(&mut u, 0.1, 1);
+        irradiance_pass_uniforms(&mut u, 0.1, 1, 0.25);
+        assert_eq!(u.curvature, [0.0, 0.0, 0.0, 0.25]);
         // no ambient, whichever way the shaders read it (w is not a light)
         assert_eq!(u.sky_ambient, [0.0, 0.0, 0.0, 0.7]);
         assert_eq!(u.sky_zenith, [0.0, 0.0, 0.0, 1.0]);

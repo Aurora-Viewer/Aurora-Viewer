@@ -1536,6 +1536,11 @@ fn reflections_and_water(cx: &mut Cx) {
                 .changed()
             },
         );
+        cx.toggle(
+            tr!("ui-options-probe-cloud-ambient"),
+            tr!("ui-options-probe-cloud-ambient-help"),
+            &field!(probe_cloud_ambient),
+        );
     });
     // Aurora's own water effects, experimental and off by default
     cx.group(tr!("ui-options-aurora-water"), |cx| {

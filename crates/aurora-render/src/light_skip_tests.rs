@@ -26,6 +26,7 @@ fn surroundings(common: &str) -> String {
     sky_horizon: vec4<f32>,
     sky_zenith: vec4<f32>,
     soft: vec4<f32>,
+    curvature: vec4<f32>,
     light_mode: vec4<u32>,
 }
 var<private> frame: Frame;

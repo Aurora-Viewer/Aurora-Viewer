@@ -1609,6 +1609,12 @@ impl RtTuning {
     }
 }
 
+/// `AURORA_PROBE_CLOUD_AMBIENT=0|1` (docs/TESTING.md):
+/// [`RenderSettings::probe_cloud_ambient`] for this launch.
+pub fn probe_cloud_ambient_from_env() -> Option<bool> {
+    switch_named(std::env::var("AURORA_PROBE_CLOUD_AMBIENT").ok()?.as_str())
+}
+
 fn switch_named(value: &str) -> Option<bool> {
     match value.trim() {
         "1" => Some(true),
@@ -1944,6 +1950,10 @@ pub struct RenderSettings {
     pub ray_tracing: RayTracing,
     /// The traced shadows' softness and lamps.
     pub rt_tuning: RtTuning,
+    /// The reflection probes' irradiance captures keep the cloud cover's
+    /// share of the sky's ambient (probes.rs `cloud_ambient`), as the Second
+    /// Life viewer's do. A change shows once they are drawn again.
+    pub probe_cloud_ambient: bool,
     /// Rain prototype: the G-buffer of the screen-space reflections is drawn
     /// while it rains, even with them off, for the wet surfaces' smooth
     /// facings and materials (the reflections themselves only with `ssr`).
@@ -2044,6 +2054,7 @@ impl Default for RenderSettings {
             normal_precision: NormalPrecision::default(),
             ray_tracing: RayTracing::default(),
             rt_tuning: RtTuning::default(),
+            probe_cloud_ambient: true,
             rain_surfaces: false,
             anisotropy: 8,
             probe_slots: 32,
