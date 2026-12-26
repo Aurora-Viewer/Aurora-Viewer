@@ -336,16 +336,24 @@ pub enum LandCommand {
         position: Vec3,
     },
     /// LLEnvironment::requestParcel: GET ExtEnvironment?parcelid=N (the
-    /// answer is only shown, not applied to the sky).
-    EnvironmentRequest { local_id: i32 },
+    /// answer is only shown, not applied to the sky). Like the changes below,
+    /// to the ExtEnvironment capability of the parcel's own region: a local id
+    /// names another parcel in each.
+    EnvironmentRequest { handle: RegionHandle, local_id: i32 },
     /// updateParcel with the day length / offset (seconds; 0 = unchanged).
-    EnvironmentUpdate { local_id: i32, day_length: i32, day_offset: i32 },
+    EnvironmentUpdate {
+        handle: RegionHandle,
+        local_id: i32,
+        day_length: i32,
+        day_offset: i32,
+    },
     /// resetParcel: back to the region environment.
-    EnvironmentReset { local_id: i32 },
+    EnvironmentReset { handle: RegionHandle, local_id: i32 },
     /// The region's sky altitudes (onAltSliderMouseUp, onBtnRstAltitudes):
     /// updateRegion with the day's length and offset as they are and the
     /// three altitudes of skies 2 to 4.
     EnvironmentAltitudes {
+        handle: RegionHandle,
         local_id: i32,
         day_length: i32,
         day_offset: i32,
@@ -355,6 +363,7 @@ pub enum LandCommand {
     /// settings asset of an inventory item, for the whole day (`track`
     /// None, with the day length / offset) or one track (`trackno`).
     EnvironmentApply {
+        handle: RegionHandle,
         local_id: i32,
         track: Option<i32>,
         asset: Uuid,
@@ -369,6 +378,7 @@ pub enum LandCommand {
     /// "Custom"): `day` is the settings map (LLSettingsDay::getSettings).
     /// `local_id` [`REGION_PARCEL_ID`] addresses the whole region.
     EnvironmentApplyDay {
+        handle: RegionHandle,
         local_id: i32,
         track: Option<i32>,
         day: Llsd,
@@ -402,14 +412,15 @@ pub enum LandEvent {
     },
     /// ParcelAccessListReply of the selected parcel (one AL_* kind).
     AccessList {
+        handle: RegionHandle,
         local_id: i32,
         flags: u32,
         entries: Vec<AccessEntry>,
     },
     /// ParcelDwellReply.
-    Dwell { local_id: i32, dwell: f32 },
+    Dwell { handle: RegionHandle, local_id: i32, dwell: f32 },
     /// ParcelObjectOwnersReply.
-    ObjectOwners(Vec<ObjectOwner>),
+    ObjectOwners { handle: RegionHandle, owners: Vec<ObjectOwner> },
     /// ForceObjectSelect: objects of a region to highlight (`reset`: drop
     /// the ones shown before).
     Highlight {
@@ -428,9 +439,17 @@ pub enum LandEvent {
     /// The covenant notecard text (None: it could not be loaded).
     CovenantText { covenant_id: Uuid, text: Option<String> },
     /// RemoteParcelRequest answer (None: the parcel id could not be resolved).
-    ParcelId { local_id: i32, id: Option<Uuid> },
+    ParcelId {
+        handle: RegionHandle,
+        local_id: i32,
+        id: Option<Uuid>,
+    },
     /// ExtEnvironment of a parcel (`environment` map), or why it failed.
-    Environment { local_id: i32, result: Result<Llsd, String> },
+    Environment {
+        handle: RegionHandle,
+        local_id: i32,
+        result: Result<Llsd, String>,
+    },
     /// GetExperienceInfo: (experience, name).
     ExperienceInfo(Vec<(Uuid, String)>),
     /// UUIDGroupNameReply: (group, name).
