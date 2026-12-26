@@ -179,10 +179,8 @@ fn the_exit_does_not_wait_for_a_disk_that_hangs() {
     assert!(pack.wait(LONG));
     pack.inner.queue().hurry = 1;
     assert!(Texture::new(1, 1, &[1000]).put(&pack.inner));
-    let begin = Instant::now();
-    while !pack.inner.queue().working && begin.elapsed() < LONG {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    let inner = pack.inner.clone();
+    assert!(until(&|| inner.queue().working));
     let (done, closed) = mpsc::channel();
     std::thread::scope(|scope| {
         scope.spawn(move || {
@@ -193,6 +191,8 @@ fn the_exit_does_not_wait_for_a_disk_that_hangs() {
         disk.goes_on();
         answer.expect("it waited for the disk");
     });
+    // (its thread goes on meanwhile: it would make the folder again)
+    assert!(until(&|| Arc::strong_count(&inner) == 1));
 }
 
 /// A thread is stopped with the queue or the table in hand: whoever gives a
