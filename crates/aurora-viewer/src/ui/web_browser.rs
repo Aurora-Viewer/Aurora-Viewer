@@ -198,6 +198,8 @@ impl WebBrowserUi {
         let default = Rect::from_min_size((work.center() - size * 0.5).round(), size);
         let title = match self.web.title.trim() {
             "" => aurora_i18n::tr!("web-browser-title").to_string(),
+            // a title that holds an address: the address field gives the page's
+            page if !super::chat::web_links(page).is_empty() => aurora_i18n::tr!("web-browser-title").to_string(),
             page => page.to_owned(),
         };
         let mut floater = Floater::new(WINDOW, title, default.min, default.size());
@@ -253,7 +255,7 @@ impl WebBrowserUi {
                 self.web.location.clone()
             };
             // the lock of an https page (media_secure_lock_flag)
-            let secure = is_secure(&shown);
+            let secure = self.web.has_page() && is_secure(&shown);
             let (lock, lock_resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
             let icon = if secure { "lock-filled" } else { "lock-open" };
             let tip = if secure {
