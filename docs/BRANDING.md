@@ -439,8 +439,9 @@ The icons of the parcel permissions (right end of the location field) are
 coloured green / red; a bar drawn by the code strikes through those that
 are forbidden. The icon in front of the web links of the chat and of the
 profiles is `circle-check-filled` in `success` (trusted site),
-`alert-triangle-filled` in `amber` (external link) or `circle-x-filled` in
-`danger` (dangerous link), also in their warnings.
+`alert-triangle-filled` in `amber` (external link, or a link whose text
+names another site) or `circle-x-filled` in `danger` (dangerous link), also
+in their warnings.
 
 ## Cursors
 

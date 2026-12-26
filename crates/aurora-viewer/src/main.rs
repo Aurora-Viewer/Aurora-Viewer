@@ -386,6 +386,8 @@ fn run_viewer() -> anyhow::Result<()> {
     // the frame's threads one step above normal (frame_priority.rs)
     use aurora_render::frame_priority::{PriorityMode, set_raised};
     set_raised(PriorityMode::from_env() != PriorityMode::Normal);
+    // and the voice's, which are to be on time while the workers fill the PC
+    aurora_voice::set_thread_start(aurora_render::frame_priority::apply);
     // the main and render threads on the cores kept for them on a hybrid
     // processor (sys_probe/cores.rs)
     aurora_render::frame_priority::set_frame_thread_turn(sys_probe::cores::frame_thread_turn);

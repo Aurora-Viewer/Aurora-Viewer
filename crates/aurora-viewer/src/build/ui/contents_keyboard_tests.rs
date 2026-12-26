@@ -110,6 +110,10 @@ fn renamed(inspector: &Inspector) -> Vec<&TaskItem> {
 
 fn assert_no_object_delete(inspector: &Inspector) {
     assert!(
+        inspector.tool.ui.object_delete.is_none(),
+        "Contents Delete asked about the world object"
+    );
+    assert!(
         !inspector
             .tool
             .out

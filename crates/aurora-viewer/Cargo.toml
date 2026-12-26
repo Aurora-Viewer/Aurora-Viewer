@@ -27,6 +27,8 @@ roxmltree = "0.21.1"
 iana-time-zone = "0.1.65"
 chrono-tz = "0.10.4"
 aurora-assets = { version = "0.1.0", path = "../aurora-assets" }
+# The disk cache's records in a few large files (src/cache_pack.rs).
+aurora-texture-pack = { path = "../aurora-texture-pack" }
 aurora-audio = { version = "0.1.0", path = "../aurora-audio" }
 aurora-editor-sync = { version = "0.1.0", path = "../aurora-editor-sync" }
 aurora-llsd = { version = "0.1.0", path = "../aurora-llsd" }
@@ -87,8 +89,11 @@ ttf-parser = "0.25.1"
 # brackets (RazrFalcon, of rustybuzz), MIT/Apache-2.0.
 unicode-bidi = "0.3.18"
 unicode-bidi-mirroring = "0.4.0"
-# UAX #29 grapheme clusters: the script and notecard editors move and delete
-# whole emoji (#5753). MIT OR Apache-2.0, already in the build through egui.
+# Grapheme clusters (UAX #29): the script and notecard editors move and delete
+# whole emoji (#5753), and ui/bidi.rs cuts a word too long for its row between
+# clusters, so a mark stays with its letter. The segmentation epaint shapes its
+# clusters with (unicode-rs, already in the build through egui and epaint),
+# MIT OR Apache-2.0.
 unicode-segmentation = "1.13.3"
 uuid = { version = "1.27.0", features = ["v4"] }
 winit = "0.30"

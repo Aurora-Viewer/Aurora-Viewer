@@ -76,6 +76,8 @@ pub struct SnapshotUi {
     /// The studio lights placed around the subject (never saved but in a
     /// camera preset; they last until the logout).
     pub placed: crate::snapshot::placed_lights::PlacedLights,
+    /// The choice of a studio spot's texture.
+    pub placed_texture: super::viewfinder::placed_lights::TexturePick,
     /// The free camera's switch and flight (never saved).
     pub free: crate::camera::free::FreeSettings,
     /// The looks editor's state (`ui::looks_editor`).
