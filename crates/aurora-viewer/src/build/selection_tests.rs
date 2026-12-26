@@ -2077,6 +2077,8 @@ fn group_owned_objects_leave_only_the_rectangle_and_the_menu_round_trips() {
     let old: BuildSettings = serde_json::from_str("{}").unwrap();
     assert!(!old.select_locked_only && !old.select_copyable_only && old.select_group_owned);
     assert!(old.occlude_selection && !old.show_light_radius);
+    // SelectInvisibleObjects: on by default in the three reference viewers (#6696)
+    assert!(old.select_invisible && BuildSettings::default().select_invisible);
 }
 
 #[test]
@@ -2112,11 +2114,12 @@ fn selection_filters_persist_and_use_the_current_settings_defaults() {
         existing
     );
     assert_eq!(
-        Layout::default().in_panel(Panel::Settings)[..7],
+        Layout::default().in_panel(Panel::Settings)[..8],
         [
             Item::OwnedOnly,
             Item::MovableOnly,
             Item::Surrounding,
+            Item::SelectInvisible,
             Item::ShowDetailedSelection,
             Item::OccludeSelection,
             Item::LandGroup,
@@ -2726,6 +2729,36 @@ fn select_by_surrounding_is_saved_and_on_when_a_profile_lacks_it() {
     text["options"].as_object_mut().unwrap().remove("surrounding");
     let profile = layout::Profile::read(&text.to_string()).unwrap();
     assert!(profile.options.surrounding, "a notecard from before the option keeps the default");
+}
+
+/// #6696: a layout profile carries Select invisible objects, like the
+/// selection style; a notecard from before the option leaves it as it is.
+#[test]
+fn select_invisible_travels_with_a_layout_profile() {
+    let (mut world, mut tool, _) = fixture();
+    let saved = BuildSettings {
+        select_invisible: false,
+        ..BuildSettings::default()
+    };
+    let mut text = serde_json::to_value(layout::Profile::capture(&tool, &saved)).unwrap();
+    assert_eq!(text["options"]["selectInvisible"], false);
+    let mut settings = BuildSettings {
+        select_invisible: true,
+        ..BuildSettings::default()
+    };
+    layout::Profile::read(&text.to_string())
+        .unwrap()
+        .apply(&mut tool, &mut world, &mut settings);
+    assert!(!settings.select_invisible);
+    text["options"].as_object_mut().unwrap().remove("selectInvisible");
+    let mut settings = BuildSettings {
+        select_invisible: true,
+        ..BuildSettings::default()
+    };
+    layout::Profile::read(&text.to_string())
+        .unwrap()
+        .apply(&mut tool, &mut world, &mut settings);
+    assert!(settings.select_invisible, "an older notecard keeps the current choice");
 }
 
 #[test]

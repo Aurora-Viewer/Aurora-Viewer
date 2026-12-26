@@ -97,6 +97,9 @@ pub enum Item {
     MovableOnly,
     #[serde(rename = "surrounding")]
     Surrounding,
+    /// Build › Options › Select invisible objects (#6696).
+    #[serde(rename = "selectInvisible")]
+    SelectInvisible,
     #[serde(rename = "showDetailedSelection")]
     ShowDetailedSelection,
     #[serde(rename = "occludeSelection")]
@@ -134,7 +137,7 @@ pub enum Item {
 
 pub const MANIPULATION_ITEMS: [Item; 4] = [Item::MoveMode, Item::RotateMode, Item::StretchMode, Item::AlignMode];
 
-pub const ITEMS: [Item; 31] = [
+pub const ITEMS: [Item; 32] = [
     Item::MoveMode,
     Item::ScaleBoth,
     Item::StretchTextures,
@@ -151,6 +154,7 @@ pub const ITEMS: [Item; 31] = [
     Item::OwnedOnly,
     Item::MovableOnly,
     Item::Surrounding,
+    Item::SelectInvisible,
     Item::ShowDetailedSelection,
     Item::OccludeSelection,
     Item::LandGroup,
@@ -239,6 +243,7 @@ impl Item {
             Self::OwnedOnly
                 | Self::MovableOnly
                 | Self::Surrounding
+                | Self::SelectInvisible
                 | Self::ShowDetailedSelection
                 | Self::OccludeSelection
                 | Self::LandGroup
@@ -585,6 +590,8 @@ pub struct Options {
     /// Older layout notecards leave the current selection style in place.
     pub show_detailed_selection: Option<bool>,
     pub occlude_selection: Option<bool>,
+    /// Older layout notecards leave Select invisible objects as it is.
+    pub select_invisible: Option<bool>,
     pub probes: bool,
     /// Absent from notecards exported before these options existed.
     #[serde(default)]
@@ -657,6 +664,7 @@ impl Profile {
                 highlight: s.show_highlight,
                 show_detailed_selection: Some(s.show_detailed_selection),
                 occlude_selection: Some(s.occlude_selection),
+                select_invisible: Some(s.select_invisible),
                 probes: s.select_probes,
                 owned_only: s.select_owned_only,
                 movable_only: s.select_movable_only,
@@ -741,6 +749,9 @@ impl Profile {
         if let Some(occluded) = self.options.occlude_selection {
             s.occlude_selection = occluded;
         }
+        if let Some(invisible) = self.options.select_invisible {
+            s.select_invisible = invisible;
+        }
         s.select_probes = self.options.probes;
         s.select_owned_only = self.options.owned_only;
         s.select_movable_only = self.options.movable_only;
@@ -802,6 +813,20 @@ mod tests {
             old.normalize();
             assert_eq!(old, expected);
         }
+    }
+
+    #[test]
+    fn select_invisible_joins_a_saved_layout_under_surrounding() {
+        // a layout saved before the option was in the Build window (#6696)
+        let mut old = Layout::default();
+        old.order.retain(|item| *item != Item::SelectInvisible);
+        old.locations.remove(&Item::SelectInvisible);
+        let mut saved: Layout = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        saved.normalize();
+        let settings = saved.in_panel(Panel::Settings);
+        let surrounding = settings.iter().position(|item| *item == Item::Surrounding).unwrap();
+        assert_eq!(settings.get(surrounding + 1), Some(&Item::SelectInvisible));
+        assert_eq!(saved, Layout::default());
     }
 
     #[test]
@@ -975,6 +1000,7 @@ mod tests {
                 Item::OwnedOnly,
                 Item::MovableOnly,
                 Item::Surrounding,
+                Item::SelectInvisible,
                 Item::ShowDetailedSelection,
                 Item::OccludeSelection,
                 Item::LandGroup,

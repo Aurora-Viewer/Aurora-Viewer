@@ -224,7 +224,7 @@ pub fn creation_hit(world: &World, scene: &Scene, s: &BuildSettings, ray: (Vec3,
             prim: None,
         };
     }
-    let face = target.and_then(|i| scene.left_touch_surface(world, i, ray));
+    let face = target.and_then(|i| scene.place_touch_surface(world, i, ray));
     let normal = face
         .map(|t| t.normal)
         .filter(|n| n.is_finite() && n.length_squared() > 1e-6)
@@ -246,6 +246,15 @@ pub fn creation_hit(world: &World, scene: &Scene, s: &BuildSettings, ray: (Vec3,
         .filter(|p| p.center.is_finite() && p.rotation.is_finite() && p.scale.is_finite())
     });
     CreationHit { point, normal, prim }
+}
+
+/// Whether the surface `target` belongs to something an avatar wears, where
+/// LLToolPlacer::addObject creates nothing ("Can't create objects on avatars
+/// or attachments").
+pub fn on_attachment(world: &World, target: Option<usize>) -> bool {
+    target
+        .and_then(|i| super::contents_drop::linkset(world, i))
+        .is_some_and(|(_, attached)| attached)
 }
 
 /// The ground's normal at `p`, from the height map around it.
@@ -346,7 +355,7 @@ impl BuildTool {
                 .filter(|i| !moving.contains(i) && world.objects.get(*i).is_some_and(|o| !o.is_avatar()))
                 .find_map(|i| {
                     let o = world.objects.get(i)?;
-                    let t = scene.left_touch_surface(world, i, ray)?;
+                    let t = scene.place_touch_surface(world, i, ray)?;
                     Some((t.position + world.region_offset(o.key.region)?, t.normal))
                 })
         });
