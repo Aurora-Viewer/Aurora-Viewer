@@ -97,6 +97,41 @@ end
 greet("Avatar")
 "#;
 
+fn personal_script(agent: Uuid, owner: Uuid, creator: Uuid) -> bool {
+    !agent.is_nil() && owner == agent && creator == agent
+}
+
+fn history_demo() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("AURORA_DEMO_SCRIPTS").is_ok_and(|mode| mode == "history"))
+}
+
+/// Whether a script may enter the local history: personally owned and
+/// authored (see [`ScriptInfo::history_owned`]), not hidden by RLVa, and
+/// saveable in its object.
+fn history_eligible(info: &ScriptInfo, view_blocked: bool, can_save: bool) -> bool {
+    info.history_owned && !view_blocked && can_save
+}
+
+/// The capture for an acknowledged save when recording applies: the scope
+/// to record under and the revision limit. The caller supplies the RLVa
+/// answers read from the world.
+fn history_capture(
+    recording: bool,
+    scope: Option<crate::ui::scripts::HistoryScope>,
+    info: Option<&ScriptInfo>,
+    view_blocked: bool,
+    can_save: bool,
+    limit: usize,
+) -> Option<(crate::ui::scripts::HistoryScope, usize)> {
+    if !recording {
+        return None;
+    }
+    let info = info?;
+    let scope = scope?;
+    history_eligible(info, view_blocked, can_save).then_some((scope, limit))
+}
+
 struct ScriptInfo {
     name: String,
     handle: u64,
@@ -104,6 +139,7 @@ struct ScriptInfo {
     asset: Uuid,
     can_read: bool,
     can_edit: bool,
+    history_owned: bool,
     /// The item's flags: its low byte is the script language.
     flags: u32,
 }
@@ -244,6 +280,37 @@ impl App {
 
     pub(super) fn demo_script_steps(&mut self) {
         let Ok(mode) = std::env::var("AURORA_DEMO_SCRIPTS") else { return };
+        if mode == "history" {
+            let target = ScriptTarget {
+                object: Uuid::nil(),
+                item: Uuid::from_u128(8102),
+            };
+            match self.frame_count {
+                320 => {
+                    if let Some(action) =
+                        self.script_editors
+                            .demo_edit(target, DEFAULT_SOURCE.replace("Hello, Avatar!", "First saved revision"), true)
+                    {
+                        self.apply_script_action(action);
+                    }
+                }
+                350 => {
+                    if let Some(action) = self.script_editors.demo_edit(
+                        target,
+                        DEFAULT_SOURCE.replace("llSay(0, \"Hello, Avatar!\");", "AURORA_DEMO_SYNTAX_ERROR"),
+                        true,
+                    ) {
+                        self.apply_script_action(action);
+                    }
+                }
+                390 => {
+                    self.script_editors
+                        .demo_edit(target, DEFAULT_SOURCE.replace("Hello, Avatar!", "The current edit"), false);
+                    self.apply_script_action(Action::LocalHistory(target));
+                }
+                _ => {}
+            }
+        }
         let syntax_demo = matches!(
             mode.as_str(),
             "syntax"
@@ -300,6 +367,11 @@ impl App {
             ) {
                 crate::world::inventory::demo::seed(&mut self.world.inventory, self.world.agent_id);
                 let item = Uuid::from_u128(8102);
+                if mode == "history"
+                    && let Some(it) = self.world.inventory.items.get_mut(&item)
+                {
+                    it.creator = self.world.agent_id;
+                }
                 if mode == "slua" {
                     // SST_LUA in the item's flags, on a region that runs SLua
                     if let Some(it) = self.world.inventory.items.get_mut(&item) {
@@ -544,40 +616,46 @@ impl App {
     }
 
     fn script_info(&self, target: ScriptTarget) -> Option<ScriptInfo> {
+        Self::script_info_in(&self.world, &self.build, target)
+    }
+
+    fn script_info_in(world: &crate::world::World, build: &crate::build::BuildTool, target: ScriptTarget) -> Option<ScriptInfo> {
         if target.object.is_nil() {
-            let inv = &self.world.inventory;
+            let inv = &world.inventory;
             let it = inv.items.get(&target.item).filter(|it| it.asset_type == 10)?;
             let library = !inv.lib_root.is_nil() && crate::world::inventory::actions::under(inv, it.id, inv.lib_root);
-            let (can_read, can_edit) = permissions(rules::held(inv, it), library, self.world.god_level);
+            let (can_read, can_edit) = permissions(rules::held(inv, it), library, world.god_level);
             Some(ScriptInfo {
                 name: it.name.clone(),
-                handle: self.world.main_region.unwrap_or_default(),
+                handle: world.main_region.unwrap_or_default(),
                 owner: it.owner,
                 asset: it.asset_id,
                 can_read,
                 can_edit,
+                history_owned: !it.group_owned
+                    && personal_script(world.agent_id, it.owner, it.creator)
+                    && permissions(rules::held(inv, it), library, 0).1,
                 flags: it.flags,
             })
         } else {
-            let idx = self.world.objects.index_of_uuid(&target.object)?;
-            let object = self.world.objects.get(idx)?;
-            let it = self
-                .build
+            let idx = world.objects.index_of_uuid(&target.object)?;
+            let object = world.objects.get(idx)?;
+            let it = build
                 .contents
                 .objects
                 .get(&target.object)?
                 .items
                 .iter()
                 .find(|it| it.item_id == target.item && it.asset_type == 10)?;
-            let group = self.world.groups.group(&it.group_id).filter(|_| !it.group_id.is_nil());
+            let group = world.groups.group(&it.group_id).filter(|_| !it.group_id.is_nil());
             let mask = rules::task_script_mask(
                 it,
-                self.world.agent_id,
+                world.agent_id,
                 group.is_some(),
                 group.is_some_and(|g| g.powers & GP_OBJECT_MANIPULATE != 0),
             );
-            let modify = !task_script_refused(&self.build, &self.world, target.object);
-            let (can_read, can_edit) = task_permissions(mask, self.world.god_level);
+            let modify = !task_script_refused(build, world, target.object);
+            let (can_read, can_edit) = task_permissions(mask, world.god_level);
             Some(ScriptInfo {
                 name: it.name.clone(),
                 handle: object.key.region,
@@ -585,6 +663,10 @@ impl App {
                 asset: it.asset_id,
                 can_read: can_read && modify,
                 can_edit: can_edit && modify,
+                history_owned: !it.group_owned
+                    && personal_script(world.agent_id, it.owner_id, it.creator_id)
+                    && modify
+                    && task_permissions(mask, 0).1,
                 flags: it.flags,
             })
         }
@@ -650,7 +732,30 @@ impl App {
         }
     }
 
+    pub(super) fn script_history_scope(&self) -> Option<crate::ui::scripts::HistoryScope> {
+        if !self.in_world() || self.world.agent_id.is_nil() || (self.demo && !history_demo()) {
+            return None;
+        }
+        let grid = if self.demo {
+            "demo".into()
+        } else {
+            crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri)
+        };
+        Some(crate::ui::scripts::HistoryScope::new(self.world.agent_id, grid, self.demo))
+    }
+
+    fn script_history_allowed(&self, target: ScriptTarget, info: &ScriptInfo) -> bool {
+        history_eligible(
+            info,
+            self.world.rlva.has("viewscript"),
+            self.world.rlva_can_save_script(target.object),
+        )
+    }
+
     pub(super) fn show_scripts(&mut self, ctx: &egui::Context, p: &Palette) {
+        let scope = self.script_history_scope();
+        let available = scope.is_some();
+        self.script_editors.set_history_scope(scope.clone());
         self.script_editors.agent = self.world.agent_id;
         self.script_editors.agent_name = self.world.social.name_of(&self.world.agent_id);
         // shortcut: the agent's region, not the object's (have_lua_enabled); fine
@@ -663,10 +768,12 @@ impl App {
             .map(|e| (e.target, self.script_info(e.target)))
             .collect();
         for (target, info) in rights {
+            let history = available && info.as_ref().is_some_and(|info| self.script_history_allowed(target, info));
             if let Some(e) = self.script_editors.documents.iter_mut().find(|e| e.target == target) {
                 e.can_read = info.as_ref().is_some_and(|i| i.can_read);
                 e.can_edit = info.as_ref().is_some_and(|i| i.can_edit);
                 e.can_reset = info.is_some() && !target.object.is_nil();
+                e.history_allowed = history && scope.as_ref().is_some_and(|s| e.history_baseline_is(s));
                 if let Some(info) = info {
                     e.name = info.name;
                 }
@@ -678,6 +785,15 @@ impl App {
         {
             self.apply_script_action(action);
         }
+        if self
+            .script_editors
+            .show_history(ctx, p, &self.settings.script_editor, self.demo && history_demo())
+        {
+            self.world.system_notice(
+                aurora_i18n::tr!("script-history-write-failed"),
+                crate::world::notice_topics::Topic::Warning,
+            );
+        }
         // the copies of the unsaved scripts (ui/scripts/backup.rs)
         self.sync_script_backup_dir();
         self.script_editors.back_up();
@@ -687,6 +803,17 @@ impl App {
     pub(super) fn apply_script_action(&mut self, action: Action) {
         match action {
             Action::Debug => self.script_editors.open_debug(),
+            Action::LocalHistory(target) => {
+                if self
+                    .script_info(target)
+                    .as_ref()
+                    .is_some_and(|info| self.script_history_allowed(target, info))
+                    && let Some(scope) = self.script_history_scope()
+                {
+                    self.script_editors.set_history_scope(Some(scope));
+                    self.script_editors.open_history(&self.egui_ctx, target);
+                }
+            }
             Action::Rename { target, name } => {
                 // Permissions are rechecked when the UI action is executed.
                 if self.script_info(target).is_some_and(|info| info.can_edit) {
@@ -986,7 +1113,22 @@ impl App {
     }
 
     pub(super) fn script_saved(&mut self, request: Uuid, target: ScriptTarget, result: Result<ScriptSaved, String>) {
-        if !self.script_editors.saved(request, target, &result) {
+        let recording = self.settings.script_editor.local_history || self.demo && history_demo();
+        let capture = if result.is_ok() && recording {
+            let info = self.script_info(target);
+            history_capture(
+                recording,
+                self.script_history_scope(),
+                info.as_ref(),
+                self.world.rlva.has("viewscript"),
+                self.world.rlva_can_save_script(target.object),
+                usize::from(self.settings.script_editor.local_history_limit),
+            )
+            .map(|(scope, limit)| (&self.egui_ctx, scope, limit))
+        } else {
+            None
+        };
+        if !self.script_editors.saved_with_history(request, target, &result, capture) {
             return;
         }
         if let Ok(saved) = result {
@@ -1102,6 +1244,188 @@ fn task_script_refused(build: &crate::build::BuildTool, world: &crate::world::Wo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_requires_both_personal_ownership_and_authorship() {
+        let agent = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        assert!(personal_script(agent, agent, agent));
+        assert!(!personal_script(agent, other, agent));
+        assert!(!personal_script(agent, agent, other));
+        assert!(!personal_script(Uuid::nil(), Uuid::nil(), Uuid::nil()));
+    }
+
+    fn history_info(history_owned: bool) -> ScriptInfo {
+        ScriptInfo {
+            name: "Test".into(),
+            handle: 0,
+            owner: Uuid::from_u128(1),
+            asset: Uuid::from_u128(2),
+            can_read: true,
+            can_edit: true,
+            history_owned,
+            flags: 0,
+        }
+    }
+
+    #[test]
+    fn history_capture_allows_eligible_inventory_and_prim_scripts() {
+        use crate::ui::scripts::HistoryScope;
+
+        let scope = HistoryScope::new(Uuid::from_u128(1), "demo".into(), true);
+        // Inventory and prim scripts decide on the same ScriptInfo fields:
+        // script_info derives history_owned for both shapes.
+        let info = history_info(true);
+        assert_eq!(
+            history_capture(true, Some(scope.clone()), Some(&info), false, true, 50),
+            Some((scope.clone(), 50))
+        );
+        assert!(history_eligible(&info, false, true));
+        assert_eq!(
+            history_capture(true, Some(scope), Some(&info), false, true, 7).map(|(_, limit)| limit),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn history_capture_refuses_recording_off_and_revoked_permission() {
+        use crate::ui::scripts::HistoryScope;
+
+        let scope = HistoryScope::new(Uuid::from_u128(1), "demo".into(), true);
+        let info = history_info(true);
+        assert!(
+            history_capture(false, Some(scope.clone()), Some(&info), false, true, 50).is_none(),
+            "recording off"
+        );
+        assert!(
+            history_capture(true, Some(scope.clone()), Some(&history_info(false)), false, true, 50).is_none(),
+            "not personally owned and authored"
+        );
+        assert!(
+            history_capture(true, Some(scope.clone()), Some(&info), true, true, 50).is_none(),
+            "viewscript blocked"
+        );
+        assert!(
+            history_capture(true, Some(scope.clone()), Some(&info), false, false, 50).is_none(),
+            "cannot save"
+        );
+        assert!(history_capture(true, None, Some(&info), false, true, 50).is_none(), "no scope");
+        assert!(
+            history_capture(true, Some(scope), None, false, true, 50).is_none(),
+            "no such script"
+        );
+    }
+
+    /// `history_owned` through the real derivation for inventory scripts:
+    /// only a personally owned and created script this account may modify
+    /// qualifies (the creators' permissions test shapes).
+    #[test]
+    fn history_owned_for_inventory_scripts() {
+        use aurora_net::inventory::InvItem;
+
+        let (me, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let full = perm::COPY | perm::MODIFY | perm::TRANSFER;
+        let item = |id: u128, parent: Uuid, owner: Uuid, creator: Uuid, owner_mask: u32, everyone_mask: u32, group_owned: bool| InvItem {
+            id: Uuid::from_u128(id),
+            parent,
+            name: "Test".into(),
+            asset_type: 10,
+            owner,
+            creator,
+            owner_mask,
+            everyone_mask,
+            group_owned,
+            ..Default::default()
+        };
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = me;
+        crate::world::inventory::demo::seed(&mut world.inventory, me);
+        world.inventory.owner = me;
+        let lib_folder = world.inventory.lib_root;
+        let mut add = |it: InvItem| {
+            world.inventory.items.insert(it.id, it);
+        };
+        add(item(91, Uuid::nil(), me, me, full, 0, false));
+        add(item(92, Uuid::nil(), me, me, full, 0, true));
+        add(item(93, Uuid::nil(), other, other, full, full, false));
+        add(item(94, lib_folder, me, me, full, 0, false));
+        add(item(95, Uuid::nil(), me, me, perm::COPY | perm::TRANSFER, 0, false));
+        let build = crate::build::BuildTool::default();
+        let owned = |id: u128| {
+            App::script_info_in(
+                &world,
+                &build,
+                ScriptTarget {
+                    object: Uuid::nil(),
+                    item: Uuid::from_u128(id),
+                },
+            )
+            .map(|info| info.history_owned)
+        };
+        assert_eq!(owned(91), Some(true), "own full-permission script");
+        assert_eq!(owned(92), Some(false), "group-owned");
+        assert_eq!(owned(93), Some(false), "someone else's, even if editable through everyone");
+        assert_eq!(owned(94), Some(false), "Library item");
+        assert_eq!(owned(95), Some(false), "no modify");
+    }
+
+    /// The same derivation for a script inside a prim, through
+    /// `script_info` itself.
+    #[test]
+    fn history_owned_for_prim_scripts() {
+        use aurora_net::build::TaskItem;
+
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(118)).unwrap();
+        let object_id = world.objects.get(idx).unwrap().full_id;
+        // Only the items' own rights should decide: make the root modifiable.
+        let root = crate::build::root_of(&world, idx);
+        world.objects.get_mut_untracked(root).unwrap().update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
+        let (me, other) = (Uuid::from_u128(7), Uuid::from_u128(8));
+        world.agent_id = me;
+        let full = perm::COPY | perm::MODIFY | perm::TRANSFER;
+        let task_item = |id: u128, creator: Uuid, owner_id: Uuid, group_owned: bool, mask: u32| TaskItem {
+            item_id: Uuid::from_u128(id),
+            creator_id: creator,
+            owner_id,
+            group_owned,
+            base_mask: mask,
+            owner_mask: mask,
+            group_mask: mask,
+            everyone_mask: mask,
+            next_owner_mask: mask,
+            asset_type: 10,
+            name: "Test".into(),
+            ..Default::default()
+        };
+        let mut build = crate::build::BuildTool::default();
+        let mut contents = crate::build::contents::TaskInventory::default();
+        contents.items = vec![
+            task_item(201, me, me, false, full),
+            task_item(202, me, me, true, full),
+            task_item(203, other, me, false, full),
+            task_item(204, me, me, false, perm::COPY | perm::TRANSFER),
+        ];
+        build.contents.objects.insert(object_id, contents);
+        let owned = |id: u128| {
+            App::script_info_in(
+                &world,
+                &build,
+                ScriptTarget {
+                    object: object_id,
+                    item: Uuid::from_u128(id),
+                },
+            )
+            .map(|info| info.history_owned)
+        };
+        assert_eq!(owned(201), Some(true), "own full-permission prim script");
+        assert_eq!(owned(202), Some(false), "group-owned");
+        assert_eq!(owned(203), Some(false), "created by someone else");
+        assert_eq!(owned(204), Some(false), "no modify");
+    }
 
     #[test]
     fn script_source_requires_copy_and_modify_except_read_only_library() {

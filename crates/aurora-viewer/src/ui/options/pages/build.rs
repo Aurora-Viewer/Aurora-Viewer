@@ -43,7 +43,7 @@
 //! and "Select reflection probes", which the Second Life viewer and
 //! Firestorm turn off at each start (SelectReflectionProbes, Persist=0).
 
-use super::super::cx::{Cx, field};
+use super::super::cx::{Cx, Nothing, field};
 use super::super::{Page, SLIDER_W};
 use crate::build::face_buttons::ModifierClick;
 use crate::build::{CtrlRightClick, DISTANCE_LIMIT_RANGE, GIZMO_SCALE_RANGE};
@@ -349,6 +349,46 @@ fn scripts(cx: &mut Cx) {
         );
         cx.toggle(tr!("script-preferences-owner-say"), "", &field!(script_editor.owner_say_debug));
         cx.toggle(tr!("script-preferences-recompile"), "", &field!(script_editor.recompile));
+    });
+    cx.group(tr!("script-history-title"), |cx| {
+        cx.toggle(
+            tr!("script-history-keep"),
+            tr!("script-history-keep-hint"),
+            &field!(script_editor.local_history),
+        );
+        let disabled = !cx.s.script_editor.local_history;
+        cx.subs(disabled, |cx| {
+            cx.row(
+                tr!("script-history-limit"),
+                tr!("script-history-limit-hint"),
+                &field!(script_editor.local_history_limit),
+                |ui, s| {
+                    ui.add(
+                        egui::DragValue::new(&mut s.script_editor.local_history_limit)
+                            .range(1..=crate::ui::scripts::settings::MAX_HISTORY_REVISIONS as u16),
+                    )
+                    .changed()
+                },
+            );
+        });
+        let p = cx.p;
+        cx.link_as("script_editor.clear_local_history")
+            .row_with(tr!("script-history-clear"), "", &Nothing, |ui, _, st, result| {
+                if widgets::action_button_if(
+                    ui,
+                    &p,
+                    "trash-filled",
+                    tr!("common-delete-2"),
+                    widgets::ActionKind::FlatDanger,
+                    egui::Vec2::ZERO,
+                    st.script_history_available,
+                )
+                .clicked()
+                {
+                    result.request_clear_script_history = true;
+                }
+                false
+            });
     });
     // Firestorm's LSL preprocessor (_NACL_LSLPreprocessor and its options)
     cx.group(tr!("ui-options-scripts-preprocessor"), |cx| {

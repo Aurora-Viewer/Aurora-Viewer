@@ -31,7 +31,9 @@ pub(crate) use files::live_folder;
 mod focus;
 mod folding;
 mod graphemes;
+mod history;
 mod indent;
+pub(crate) use history::{STORE_ENTRY as HISTORY_STORE_ENTRY, Scope as HistoryScope};
 mod preprocessor;
 pub mod recovery;
 mod reference;
@@ -45,6 +47,7 @@ pub(crate) use syntax::highlight as highlight_lsl;
 
 pub enum Action {
     Debug,
+    LocalHistory(ScriptTarget),
     /// Rename only the inventory/task item metadata, never the source text.
     Rename {
         target: ScriptTarget,
@@ -85,6 +88,11 @@ struct PendingSave {
     compile: CompileTarget,
     experience: Option<Uuid>,
     running: bool,
+    /// The clear epoch when the save was submitted, with the scope it was
+    /// read from: becomes the new baseline's epoch on acknowledgement
+    /// only when that scope is the acknowledgement's scope, so epochs
+    /// from different scopes are never compared by bare number.
+    clear_epoch: Option<(HistoryScope, u64)>,
 }
 
 pub struct Editor {
@@ -103,6 +111,16 @@ pub struct Editor {
     pub can_read: bool,
     pub can_edit: bool,
     pub can_reset: bool,
+    pub history_allowed: bool,
+    /// The scope the baseline text belongs to: loaded under it, or last
+    /// saved under it. Only a baseline from the current scope may seed
+    /// that scope's history.
+    baseline_scope: Option<HistoryScope>,
+    /// The scope's clear epoch when the baseline was set. A clear
+    /// elsewhere moves it on; a moved-on epoch means the baseline
+    /// predates that clear and must not seed the history. Ordinary
+    /// saves elsewhere do not move it.
+    baseline_clear_epoch: Option<u64>,
     pub compile: CompileTarget,
     baseline_compile: CompileTarget,
     experience: experiences::State,
@@ -136,6 +154,11 @@ impl Editor {
 
     fn dirty(&self) -> bool {
         self.loaded && (self.source != self.baseline || self.compile != self.baseline_compile || self.experience.dirty())
+    }
+
+    /// Whether the baseline text was loaded or last saved under `scope`.
+    pub(crate) fn history_baseline_is(&self, scope: &HistoryScope) -> bool {
+        self.baseline_scope.as_ref() == Some(scope)
     }
 
     fn can_save(&self) -> bool {
@@ -181,6 +204,10 @@ impl Editor {
             compile: self.compile,
             experience: self.experience.selected,
             running: self.running.unwrap_or(false),
+            clear_epoch: self
+                .baseline_scope
+                .as_ref()
+                .and_then(|scope| history::History::clear_epoch_of(scope).ok().map(|epoch| (scope.clone(), epoch))),
         });
         self.status = aurora_i18n::tr!("script-saving").into();
         self.errors.clear();
@@ -227,6 +254,7 @@ pub struct Editors {
     /// The saves of scripts sent to the external editor, for the editor
     /// sync (`crate::editor_sync`), taken once a frame.
     compiled: Vec<Compiled>,
+    history: history::History,
 }
 
 /// A script sent to the external editor (or on its way there), which the
@@ -317,6 +345,7 @@ impl Editors {
         self.back_up_now(true);
         self.backups.release();
         self.includes.clear();
+        self.history.set_scope(None);
         self.documents.retain(|e| e.dirty() || e.saving.is_some());
         for e in &mut self.documents {
             e.colors.cancel(&mut e.source);
@@ -329,6 +358,7 @@ impl Editors {
             e.can_read = false;
             e.can_edit = false;
             e.can_reset = false;
+            e.history_allowed = false;
             e.running = None;
             e.close_prompt = false;
             e.close_after_save = false;
@@ -597,6 +627,14 @@ impl Editors {
             return None;
         }
         let request = can_read.then(Uuid::new_v4);
+        // The baseline epoch is read as the load starts: a clear landing
+        // while the text loads then conservatively bars the seed, never
+        // the other way round.
+        let baseline_clear_epoch = self
+            .history
+            .current_scope()
+            .as_ref()
+            .and_then(|scope| history::History::clear_epoch_of(scope).ok());
         self.documents.push(Editor {
             target,
             inventory_owner: None,
@@ -611,6 +649,9 @@ impl Editors {
             saving: None,
             can_read,
             can_edit,
+            history_allowed: false,
+            baseline_scope: None,
+            baseline_clear_epoch,
             can_reset: !target.object.is_nil(),
             compile: CompileTarget::for_item(flags),
             baseline_compile: CompileTarget::for_item(flags),
@@ -658,6 +699,7 @@ impl Editors {
                 e.tools.has_processed = source != e.tools.processed_source;
                 e.tools.diagnostics_processed = false;
                 e.baseline.clone_from(&source);
+                e.baseline_scope = self.history.current_scope();
                 e.source = source;
                 e.loaded = true;
                 e.compile_failed = false;
@@ -690,6 +732,44 @@ impl Editors {
     }
 
     pub fn saved(&mut self, request: Uuid, target: ScriptTarget, result: &Result<ScriptSaved, String>) -> bool {
+        self.saved_with_history(request, target, result, None)
+    }
+
+    pub fn set_history_scope(&mut self, scope: Option<HistoryScope>) {
+        self.history.set_scope(scope);
+    }
+
+    /// Whether a history clear is queued or running: at exit it gets a
+    /// longer drain than ordinary appends, because the user explicitly
+    /// asked for those revisions to be gone.
+    pub fn history_clear_pending(&self) -> bool {
+        self.history.has_pending_clear()
+    }
+
+    /// Drain queued history writes at exit and collect their outcomes.
+    pub fn flush_history_before_exit(&mut self, ctx: &egui::Context, limit: std::time::Duration) -> bool {
+        self.history.finish_writes(ctx, limit)
+    }
+
+    pub fn request_clear_history(&mut self) {
+        self.history.request_clear();
+    }
+
+    pub fn open_history(&mut self, ctx: &egui::Context, target: ScriptTarget) {
+        self.history.open(ctx, target);
+    }
+
+    pub fn show_history(&mut self, ctx: &egui::Context, p: &Palette, settings: &settings::ScriptSettings, demo_capture: bool) -> bool {
+        self.history.show(ctx, p, &mut self.documents, settings, demo_capture)
+    }
+
+    pub fn saved_with_history(
+        &mut self,
+        request: Uuid,
+        target: ScriptTarget,
+        result: &Result<ScriptSaved, String>,
+        capture: Option<(&egui::Context, HistoryScope, usize)>,
+    ) -> bool {
         let Some(e) = self
             .documents
             .iter_mut()
@@ -721,7 +801,33 @@ impl Editors {
         }
         match result {
             Ok(saved) => {
+                // An authorised acknowledgement is archived for the scope it
+                // was saved under, whatever scope the baseline came from (a
+                // retained editor after a reconnect); the baseline seeds the
+                // history only when it belongs to that same scope.
+                let baseline_scope = match &capture {
+                    Some((_, scope, _)) => Some(scope.clone()),
+                    None => self.history.current_scope(),
+                };
+                if let Some((ctx, scope, limit)) = capture {
+                    // Seed only from this scope's own baseline when the
+                    // clear epoch has not moved on since it was set: the
+                    // epoch travels to the writer, which rechecks it under
+                    // the account lock, so a clear racing this append
+                    // still wins. Ordinary saves of other scripts do not
+                    // affect this baseline.
+                    let seed_epoch = (e.baseline_scope.as_ref() == Some(&scope))
+                        .then_some(e.baseline_clear_epoch)
+                        .flatten();
+                    self.history
+                        .record(history::Capture { ctx, scope, limit }, e, &pending, saved, seed_epoch);
+                }
                 e.baseline = pending.source;
+                e.baseline_clear_epoch = match &pending.clear_epoch {
+                    Some((epoch_scope, epoch)) if baseline_scope.as_ref() == Some(epoch_scope) => Some(*epoch),
+                    _ => None,
+                };
+                e.baseline_scope = baseline_scope;
                 e.baseline_compile = pending.compile;
                 e.experience.baseline = pending.experience;
                 e.compile_failed = !saved.compiled;

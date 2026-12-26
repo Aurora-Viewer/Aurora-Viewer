@@ -79,6 +79,7 @@ pub struct Login {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Secret {
     CacheKey,
+    ScriptHistoryKey,
     Password(Login),
     SecondFactor(Login),
     CrashReports,
@@ -90,6 +91,10 @@ impl Secret {
     /// (service, account) in the store.
     fn entry(&self) -> (&'static str, String) {
         match self {
+            Secret::ScriptHistoryKey => {
+                let (service, account) = crate::ui::scripts::HISTORY_STORE_ENTRY;
+                (service, account.to_owned())
+            }
             Secret::CacheKey => (crate::cache_key::STORE_ENTRY.0, crate::cache_key::STORE_ENTRY.1.to_owned()),
             Secret::CrashReports => (crate::crash::github::STORE_ENTRY.0, crate::crash::github::STORE_ENTRY.1.to_owned()),
             Secret::Proxy => {
@@ -164,6 +169,7 @@ pub fn plan(system: &dyn System, logins: &[Login]) -> Plan {
         parts.push(Part::NotificationId(key));
     }
     parts.push(Part::Secret(Secret::CacheKey));
+    parts.push(Part::Secret(Secret::ScriptHistoryKey));
     let mut seen = std::collections::HashSet::new();
     for login in logins {
         // the store's account name: one entry per grid and user, whatever
@@ -410,6 +416,7 @@ pub fn part_label(part: &Part) -> String {
     match part {
         Part::Links(_) => tr!("uninstall-links").to_owned(),
         Part::NotificationId(_) => tr!("uninstall-notification-id").to_owned(),
+        Part::Secret(Secret::ScriptHistoryKey) => tr!("uninstall-script-history-key").to_owned(),
         Part::Secret(Secret::CacheKey) => tr!("uninstall-cache-key").to_owned(),
         Part::Secret(Secret::CrashReports) => tr!("uninstall-crash-reports").to_owned(),
         Part::Secret(Secret::Proxy) => tr!("uninstall-proxy").to_owned(),
