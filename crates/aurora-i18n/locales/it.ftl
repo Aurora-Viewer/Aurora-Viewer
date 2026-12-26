@@ -3491,7 +3491,6 @@ ui-options-backup-restore-confirm = Ripristina
 ui-options-backup-restored = Impostazioni ripristinate dal backup.
 ui-options-backup-restore-failed = Non è stato possibile scrivere alcuni file del backup.
 ui-options-remove-aurora = Rimuovi Aurora da questo computer
-ui-options-remove-aurora-help = Rimuove ciò che Aurora ha registrato su questo computer fuori dalle proprie cartelle: il gestore dei link, le chiavi e le password salvate nell'archivio delle credenziali del sistema, il componente aggiuntivo di Blender. Poi elenca le cartelle rimaste, da eliminare insieme al viewer.
 ui-options-remove-aurora-button = Rimuovi…
 uninstall-title = Rimuovere Aurora da questo computer?
 uninstall-text = Aurora rimuove quanto segue, che ha registrato fuori dalle proprie cartelle. Continua a funzionare finché non viene chiuso, ma le password salvate vengono dimenticate e la cache viene scaricata di nuovo. Un gestore di link che apre un altro programma viene lasciato com'è.

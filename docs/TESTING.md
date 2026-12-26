@@ -8243,9 +8243,16 @@ action. `confirm` shows the confirmation and its list (the demo's made-up
 link classes, notification identity, two saved logins and one Blender);
 `running` the result window while the removal works; `result` the window
 once the dry run finished, with the folders that remain, read from the
-viewer's path helpers (shown from `%APPDATA%`, `%LOCALAPPDATA%` or `~`);
-`left` the same window scrolled down to those folders and their "Open
-folder" buttons.
+viewer's path helpers (shown from `%APPDATA%`, `%LOCALAPPDATA%` or `~`),
+then "Your own folders", those of the user's that hold chat history, photos
+or films;
+`left` the same window scrolled down to "Still on this computer" and the
+"Open folder" buttons. `AURORA_DEMO_UNINSTALL_CHAT=<folder>` (several separated
+as in `PATH`: `;` on Windows, `:` elsewhere) stands for the chat history
+folders chosen in the preferences, for that run only: the demo's settings
+are not changed. Only a folder that exists is shown, and one named like
+another viewer's (`.firestorm_x64`, `Firestorm_x64`) counts as shared with
+it.
 In demo mode, and with `AURORA_DEMO=1 aurora-viewer --uninstall`, nothing is
 read from or removed in the registry, the desktop files, the credential
 store or Blender: the log says what a real removal would do. Capture after

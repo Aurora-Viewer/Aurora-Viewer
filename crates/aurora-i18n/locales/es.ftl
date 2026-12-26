@@ -3503,7 +3503,6 @@ ui-options-backup-restore-confirm = Restaurar
 ui-options-backup-restored = Configuración restaurada desde la copia de seguridad.
 ui-options-backup-restore-failed = No se pudieron escribir algunos archivos de la copia de seguridad.
 ui-options-remove-aurora = Quitar Aurora de este equipo
-ui-options-remove-aurora-help = Quita lo que Aurora registró en este equipo fuera de sus propias carpetas: el controlador de enlaces, las claves y contraseñas guardadas del almacén de credenciales del sistema y el complemento de Blender. Después muestra las carpetas que quedan, para que usted las elimine junto con el visor.
 ui-options-remove-aurora-button = Quitar…
 uninstall-title = ¿Quitar Aurora de este equipo?
 uninstall-text = Aurora quita lo siguiente, que registró fuera de sus propias carpetas. Sigue funcionando hasta que lo cierre, pero las contraseñas guardadas se olvidan y la caché se vuelve a descargar. Un controlador de enlaces que abre otro programa se deja como está.

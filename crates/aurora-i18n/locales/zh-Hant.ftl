@@ -3480,7 +3480,6 @@ ui-options-backup-restore-confirm = 還原
 ui-options-backup-restored = 已從備份恢復設定。
 ui-options-backup-restore-failed = 備份中的部分檔案無法寫入。
 ui-options-remove-aurora = 從這臺電腦移除 Aurora
-ui-options-remove-aurora-help = 移除 Aurora 在其自身資料夾之外於本機登記的內容：連結處理程式、系統憑證儲存中的金鑰與已儲存密碼、Blender 外掛。隨後列出仍需您手動刪除的資料夾。
 ui-options-remove-aurora-button = 移除…
 uninstall-title = 從這臺電腦移除 Aurora？
 uninstall-text = Aurora 將移除它在自身資料夾之外登記的以下內容。移除後它仍可執行，直到您退出，但已儲存的密碼會被遺忘，快取需重新下載。若連結處理程式指向其他程式，則保持原樣。

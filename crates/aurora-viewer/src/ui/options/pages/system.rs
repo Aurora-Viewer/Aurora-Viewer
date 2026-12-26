@@ -275,7 +275,7 @@ pub fn page(cx: &mut Cx) {
         use crate::ui::widgets::{ActionKind, action_button};
         cx.link_as("system.remove_aurora").row_with(
             tr!("ui-options-remove-aurora"),
-            tr!("ui-options-remove-aurora-help"),
+            tr!("ui-options-remove-aurora-effect"),
             &Nothing,
             |ui, _, _, r| {
                 if action_button(

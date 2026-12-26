@@ -291,6 +291,7 @@ fn the_printed_report_names_every_part_and_place() {
             kinds: vec![Kind::Settings, Kind::Logs],
             path: PathBuf::from("support"),
         }],
+        kept: Vec::new(),
         dry_run: true,
     };
     let text = printed(&report);
@@ -412,7 +413,9 @@ fn tokens(source: &str) -> Vec<Token> {
 /// The folder names the viewer's code joins to its local data folder, or
 /// puts beside its logs or media plugins: `data_local_dir().join("…")`,
 /// `logs_dir().with_file_name("…")`, `media_plugins_dir().with_file_name("…")`,
-/// whatever the spaces, comments and form of the string literal.
+/// or `logs_dir().parent()….join("…")` (`joined_to_the_parent`), whatever the
+/// spaces, comments and form of the string literal. A path cut in two (a
+/// variable for the parent) is not read.
 fn data_folders_written(source: &str) -> std::collections::BTreeSet<String> {
     let tokens = tokens(source);
     let mut names = std::collections::BTreeSet::new();
@@ -444,7 +447,54 @@ fn data_folders_written(source: &str) -> std::collections::BTreeSet<String> {
             names.insert(name.clone());
         }
     }
+    names.extend((0..tokens.len()).filter_map(|at| joined_to_the_parent(&tokens[at..])));
     names
+}
+
+/// The folder a call chain puts beside the logs or the media plugins through
+/// their parent: `logs_dir().parent().unwrap_or(…).join("…")`, whatever
+/// stands between the two calls (a `?`, methods with their arguments).
+fn joined_to_the_parent(tokens: &[Token]) -> Option<String> {
+    let punct = |at: usize, c: char| tokens.get(at) == Some(&Token::Punct(c));
+    let ident = |at: usize| match tokens.get(at) {
+        Some(Token::Ident(name)) => Some(name.as_str()),
+        _ => None,
+    };
+    if !matches!(ident(0), Some("logs_dir" | "media_plugins_dir")) || !punct(1, '(') || !punct(2, ')') {
+        return None;
+    }
+    let mut at = 3;
+    let mut through_parent = false;
+    loop {
+        while punct(at, '?') {
+            at += 1;
+        }
+        if !punct(at, '.') || !punct(at + 2, '(') {
+            return None;
+        }
+        let method = ident(at + 1)?;
+        let arguments = at + 3;
+        // the parenthesis that closes the call
+        let mut depth = 1;
+        at = arguments;
+        while depth > 0 {
+            match tokens.get(at)? {
+                Token::Punct('(') => depth += 1,
+                Token::Punct(')') => depth -= 1,
+                _ => {}
+            }
+            at += 1;
+        }
+        match (method, &tokens[arguments..at - 1]) {
+            ("parent", []) if !through_parent => through_parent = true,
+            // a second parent, or a folder joined to the logs themselves
+            ("parent" | "join", _) if !through_parent => return None,
+            ("parent", _) => return None,
+            ("join", [Token::Str(name)] | [Token::Str(name), Token::Punct(',')]) => return Some(name.clone()),
+            ("join", _) => return None,
+            _ => {}
+        }
+    }
 }
 
 #[test]
@@ -498,6 +548,210 @@ fn the_source_scan_reads_split_calls_and_skips_comments_and_literals() {
             "trailing-comma",
         ]
     );
+}
+
+#[test]
+fn the_source_scan_reads_a_folder_joined_to_the_parent() {
+    let source = r####"
+        fn one() -> PathBuf {
+            crate::logging::logs_dir().parent().unwrap_or(Path::new(".")).join("behind-unwrap-or")
+        }
+        fn two() -> Option<PathBuf> {
+            Some(media_plugins_dir()
+                .parent()? // the data folder
+                .join( r"behind-a-question-mark", ))
+        }
+        fn three() -> Option<PathBuf> {
+            logs_dir().parent().map(|data| data.to_path_buf()).map(PathBuf::from)?.join("behind-two-maps")
+        }
+        // logs_dir().parent().unwrap().join("in-a-comment")
+        const TEXT: &str = "logs_dir().parent().unwrap().join(\"in-a-string\")";
+        fn four(name: &str) -> Option<PathBuf> {
+            // inside the logs, two folders up, a name of its own, another chain
+            logs_dir().join("inside").parent()?.join("back-inside");
+            logs_dir().parent()?.parent()?.join("above");
+            logs_dir().parent()?.join(name);
+            logs_dir().parent()?; other.join("elsewhere");
+            Some(logs_dir().parent()?.to_path_buf())
+        }
+    "####;
+    let names: Vec<String> = data_folders_written(source).into_iter().collect();
+    assert_eq!(names, ["behind-a-question-mark", "behind-two-maps", "behind-unwrap-or"]);
+}
+
+/// An empty folder of this test run.
+fn scratch(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("aurora-uninstall-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("scratch folder");
+    root
+}
+
+#[test]
+fn the_users_own_folders_are_printed_after_the_list_to_delete() {
+    let (own, users) = (PathBuf::from("support"), PathBuf::from("Documents"));
+    let mut report = Report {
+        steps: Vec::new(),
+        blender: Vec::new(),
+        remaining: vec![Remaining {
+            kinds: vec![Kind::Settings],
+            path: own.clone(),
+        }],
+        kept: vec![Kept {
+            kinds: vec![Kind::Transcripts],
+            path: users.clone(),
+            own: vec![users.join("id/chat_logs")],
+            shared: true,
+            inside: false,
+        }],
+        dry_run: true,
+    };
+    let row = |kind: Kind, path: &Path| format!("  {}: {}", kind_label(kind), path.display());
+    let text = printed(&report);
+    let (delete, yours) = text.split_once(aurora_i18n::tr!("uninstall-kept-text")).expect("the second list");
+    assert!(delete.contains(&row(Kind::Settings, &own)), "{delete}");
+    assert!(!delete.contains(&row(Kind::Transcripts, &users)), "{delete}");
+    assert!(yours.contains(&row(Kind::Transcripts, &users)), "{yours}");
+    assert!(yours.contains(aurora_i18n::tr!("uninstall-kept-shared")), "{yours}");
+    assert!(yours.contains(&users.join("id/chat_logs").display().to_string()), "{yours}");
+    // nothing of the user's: no second list
+    report.kept.clear();
+    assert!(!printed(&report).contains(aurora_i18n::tr!("uninstall-kept")));
+}
+
+#[test]
+fn a_chosen_chat_folder_is_never_offered_for_deletion_nor_hides_another_row() {
+    // the chat history in a folder that holds one of Aurora's own (the home
+    // folder, say): listed for deletion, it took that row's place
+    let root = scratch("settings");
+    let (photos, cache) = (root.join("photos"), root.join("big disk"));
+    let own_cache = cache.join(crate::cache_location::ROOT_NAME);
+    for dir in [&photos, &own_cache] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut settings = Settings {
+        chat_log_location: root.to_string_lossy().into_owned(),
+        log_legacy_layout: true,
+        cache_location: cache.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    settings.snapshot.folder = Some(photos.clone());
+    let (remaining, kept) = left(&settings, &[]);
+    let own = remaining.iter().find(|r| r.path == own_cache).expect("Aurora's cache has its row");
+    assert_eq!(own.kinds, [Kind::ChosenCache]);
+    for users in [&root, &photos, &cache] {
+        assert!(remaining.iter().all(|r| r.path != *users), "{} is not Aurora's", users.display());
+    }
+    let row = |path: &Path| kept.iter().find(|k| k.path == path).expect("a folder of the user's");
+    assert_eq!(
+        (row(&root).kinds.as_slice(), row(&root).shared),
+        ([Kind::Transcripts].as_slice(), true)
+    );
+    assert_eq!(
+        (row(&photos).kinds.as_slice(), row(&photos).shared),
+        ([Kind::Photos].as_slice(), false)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_folder_of_the_users_says_what_is_auroras_and_who_else_uses_it() {
+    let root = scratch("kept");
+    let id = "a2e76fcd-9360-4f6d-a924-000000000003";
+    let (documents, viewer, settings) = (root.join("Documents"), root.join(".firestorm_x64"), root.join("settings"));
+    let own = documents.join(id).join("chat_logs");
+    for dir in [
+        own.clone(),
+        // not Aurora's: no chat history in it, or not an account id as
+        // Aurora writes one
+        documents.join("a2e76fcd-9360-4f6d-a924-000000000004"),
+        documents.join("A2E76FCD-9360-4F6D-A924-000000000005/chat_logs"),
+        documents.join("jane_resident/chat_logs"),
+        viewer.join("jane_resident"),
+        settings.join("photos/Aurora Viewer"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut left = remaining(vec![(Kind::Settings, settings.clone())], Path::exists);
+    let kept = kept(
+        vec![
+            (Kind::Transcripts, documents.clone(), false),
+            (Kind::Transcripts, viewer.clone(), false),
+            (Kind::Transcripts, root.join("gone"), true),
+            (Kind::Photos, settings.join("photos/Aurora Viewer"), false),
+            // the same folder, spelled another way
+            (Kind::Films, documents.join("../Documents"), false),
+        ],
+        &mut left,
+    );
+    let told: Vec<_> = kept.iter().map(|k| (k.kinds.as_slice(), &k.path, k.shared, k.inside)).collect();
+    assert_eq!(
+        told,
+        [
+            ([Kind::Transcripts, Kind::Films].as_slice(), &documents, false, false),
+            // another viewer's folder by its name, whatever the settings say
+            ([Kind::Transcripts].as_slice(), &viewer, true, false),
+            // no pictures folder on this system: the photos are in the
+            // settings folder, which is to be deleted
+            ([Kind::Photos].as_slice(), &settings.join("photos/Aurora Viewer"), false, true),
+        ]
+    );
+    assert_eq!(kept[0].own, std::slice::from_ref(&own));
+    assert!(kept[1].own.is_empty());
+    let notes = |kept: &Kept| kept_notes(kept, |path| path.display().to_string());
+    assert_eq!(notes(&kept[0]).len(), 1);
+    assert!(notes(&kept[0])[0].contains(&own.display().to_string()));
+    assert_eq!(notes(&kept[1]), [aurora_i18n::tr!("uninstall-kept-shared")]);
+    assert_eq!(notes(&kept[2]), [aurora_i18n::tr!("uninstall-kept-inside")]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The user can choose one of Aurora's own places, a folder that a file has
+/// replaced since, and another viewer's folder through a link.
+#[test]
+fn a_chosen_folder_is_told_once_whatever_it_is() {
+    let root = scratch("kept-odd");
+    let (settings, logs, replaced) = (root.join("settings"), root.join("logs"), root.join("replaced"));
+    let (photos, viewer) = (logs.join("photos"), root.join(".firestorm_x64"));
+    let linked = root.join(".alchemy");
+    for dir in [&settings, &photos, &viewer, &linked] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(&replaced, b"not a folder").unwrap();
+    let mut left = remaining(vec![(Kind::Settings, settings.clone()), (Kind::Logs, logs.clone())], Path::exists);
+    let mut folders = vec![
+        (Kind::Transcripts, logs.clone(), false),
+        (Kind::Photos, photos.clone(), false),
+        (Kind::Films, replaced, false),
+    ];
+    #[cfg(unix)]
+    {
+        // a folder chosen through a link alone, and one chosen through a
+        // link, then by its own name: both are another viewer's
+        std::os::unix::fs::symlink(&linked, root.join("Old chat")).unwrap();
+        std::os::unix::fs::symlink(&viewer, root.join("Chat")).unwrap();
+        folders.push((Kind::Transcripts, root.join("Old chat"), false));
+        folders.push((Kind::Transcripts, root.join("Chat"), false));
+    }
+    folders.push((Kind::Transcripts, viewer.clone(), false));
+    let kept = kept(folders, &mut left);
+    // the logs are the user's choice now: no longer to delete, still named
+    // with what Aurora keeps there
+    assert_eq!(left.iter().map(|place| &place.path).collect::<Vec<_>>(), [&settings]);
+    let mut expected = vec![
+        (vec![Kind::Transcripts, Kind::Logs], logs, false, false),
+        (vec![Kind::Photos], photos, false, false),
+    ];
+    // each by the name it was first chosen by
+    if cfg!(unix) {
+        expected.push((vec![Kind::Transcripts], root.join("Old chat"), true, false));
+        expected.push((vec![Kind::Transcripts], root.join("Chat"), true, false));
+    } else {
+        expected.push((vec![Kind::Transcripts], viewer, true, false));
+    }
+    let told: Vec<_> = kept.into_iter().map(|k| (k.kinds, k.path, k.shared, k.inside)).collect();
+    assert_eq!(told, expected);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -571,24 +825,32 @@ fn every_folder_the_viewer_writes_in_its_data_folder_is_listed() {
     }
     let mut files = Vec::new();
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-    let this_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/uninstall/tests.rs");
+    // neither these tests nor the list itself: a folder is known by its writer
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let ours = [source.join("uninstall/tests.rs"), source.join("uninstall.rs")];
     let mut written = std::collections::BTreeSet::new();
-    for file in files.iter().filter(|f| **f != this_file) {
+    for file in files.iter().filter(|f| !ours.contains(f)) {
         written.extend(data_folders_written(&std::fs::read_to_string(file).expect("source")));
     }
-    let writers: [(&str, Kind, Option<PathBuf>); 5] = [
+    let writers: [(&str, Kind, Option<PathBuf>); 6] = [
         ("logs", Kind::Logs, Some(crate::logging::logs_dir())),
         ("instances", Kind::Instances, Some(crate::instances::folder())),
         ("media-plugins", Kind::MediaPlugins, Some(crate::settings::media_plugins_dir())),
         ("ffmpeg", Kind::FfmpegPack, Some(crate::director_ffmpeg::pack_root())),
         ("blender-live", Kind::BlenderLive, crate::blender_live::token_folder()),
+        // its writer, `bug_report::files`, is out of the build (main.rs)
+        (
+            "bug-reports",
+            Kind::BugReports,
+            Some(crate::logging::logs_dir().with_file_name("bug-reports")),
+        ),
     ];
     let named: std::collections::BTreeSet<String> = writers.iter().map(|(name, ..)| (*name).to_owned()).collect();
     assert_eq!(
         written, named,
         "a folder the viewer writes needs its row here and its place in folder_candidates"
     );
-    let listed = folder_candidates(&[], &[], &[]);
+    let listed = folder_candidates(&[], &[]);
     for (name, kind, path) in writers {
         let path = path.expect("the user's data folder");
         assert_eq!(path.file_name().and_then(|n| n.to_str()), Some(name));

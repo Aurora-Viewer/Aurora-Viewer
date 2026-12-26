@@ -124,6 +124,35 @@ pub fn chosen() -> Option<&'static Path> {
     CHOSEN.get().and_then(|c| c.as_deref())
 }
 
+/// The viewer's own folder in each folder chosen for the cache: this run's,
+/// the one `next` (the settings) names, and the last run's (the marker),
+/// which a change of folder leaves until the next start. Never a chosen
+/// folder itself, which is the user's.
+pub fn own_roots(next: &str) -> Vec<PathBuf> {
+    let last = std::fs::read_to_string(crate::settings::config_dir().join(MARKER)).ok();
+    own_roots_from(chosen(), next, last.as_deref())
+}
+
+fn own_roots_from(in_use: Option<&Path>, next: &str, last: Option<&str>) -> Vec<PathBuf> {
+    let last = last.map(|root| without_demo(Path::new(root.trim())).to_path_buf());
+    let mut out = Vec::new();
+    for root in in_use.map(Path::to_path_buf).into_iter().chain(root_for(next)).chain(last) {
+        if root.file_name().is_some_and(|name| name == ROOT_NAME) && !out.contains(&root) {
+            out.push(root);
+        }
+    }
+    out
+}
+
+/// A cache root without the demo's own subfolder.
+fn without_demo(root: &Path) -> &Path {
+    if root.file_name().is_some_and(|name| name == "demo") {
+        root.parent().unwrap_or(root)
+    } else {
+        root
+    }
+}
+
 /// The cache root a move waits for: the one `location` names (the default
 /// root for ""), when it is not the root in use. Firestorm's and Alchemy's
 /// NewCacheLocation that differs from CacheLocation, which initCache
@@ -200,11 +229,7 @@ pub fn init() {
 /// A cache root the viewer made: the default folder, or its own folder in a
 /// chosen one (with the demo's subfolder). Anything else is never removed.
 fn is_ours(root: &Path) -> bool {
-    let root = if root.file_name().is_some_and(|n| n == "demo") {
-        root.parent().unwrap_or(root)
-    } else {
-        root
-    };
+    let root = without_demo(root);
     root.file_name().is_some_and(|n| n == ROOT_NAME) || crate::settings::default_cache_dirs().iter().any(|d| d == root)
 }
 
@@ -217,6 +242,25 @@ mod tests {
         assert_eq!(root_for(""), None);
         assert_eq!(root_for("   "), None);
         assert_eq!(root_for("D:\\Games"), Some(Path::new("D:\\Games").join(ROOT_NAME)));
+    }
+
+    #[test]
+    fn the_removal_names_the_viewers_own_folder_in_every_folder_chosen() {
+        let (used, next, last) = (Path::new("used"), Path::new("next"), Path::new("last"));
+        let marker = last.join(ROOT_NAME).join("demo");
+        assert_eq!(
+            own_roots_from(Some(&used.join(ROOT_NAME)), "next", marker.to_str()),
+            [used.join(ROOT_NAME), next.join(ROOT_NAME), last.join(ROOT_NAME)]
+        );
+        // the command line knows no folder in use: a folder changed before
+        // the viewer was quit is in the marker alone
+        assert_eq!(own_roots_from(None, "", marker.to_str()), [last.join(ROOT_NAME)]);
+        // the same folder once
+        let same = used.join(ROOT_NAME);
+        assert_eq!(own_roots_from(Some(&same), "used", same.to_str()), std::slice::from_ref(&same));
+        // the default folder has its own row, and no other folder is ours
+        assert!(own_roots_from(None, " ", Some("some/default/cache")).is_empty());
+        assert!(own_roots_from(None, "", Some("")).is_empty());
     }
 
     #[test]
