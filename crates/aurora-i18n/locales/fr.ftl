@@ -6350,6 +6350,8 @@ ui-options-auto-media = Média auto.
 ui-land-mod-media = Médias
 ui-options-hud-media = Médias des HUD
 ui-options-media-on-other-people-s-attachments-mediashowonothers-disabled-by = Médias des objets portés par les autres (MediaShowOnOthers, désactivé par défaut)
+build-ui-texture-media-not-loaded = Les médias de cet objet sont encore en cours de chargement. Patientez quelques secondes et réessayez.
+build-ui-texture-media-copy-again = Les médias d’une face copiée étaient encore en cours de chargement et n’ont pas été collés. Copiez à nouveau la face, puis collez-la.
 build-ui-texture-multiple-media = Médias multiples
 ui-options-scripted-media = Médias par script
 ui-options-media-filter = Filtre média
@@ -8559,6 +8561,7 @@ ui-texture-picker-owner-only = Une texture sans transfert ne peut aller que sur 
 ui-texture-picker-preview = Aperçu
 ui-texture-picker-adjust-list-width = Ajuster la largeur de la liste
 ui-texture-picker-local-files = Fichiers locaux
+ui-texture-picker-copy-only = Seules les textures que vous pouvez copier sont autorisées.
 ui-texture-picker-local-add-tip = Choisir des fichiers sur cet ordinateur pour les essayer sans les importer. Vous seul les voyez.
 ui-texture-picker-local-upload-tip = Ouvrir ce fichier dans l’importeur pour l’importer.
 build-review-face-selection = Revoir la sélection
@@ -8956,7 +8959,7 @@ photo-placed-none = Vos propres lumières, pour la photo. Vous seul les voyez, e
 photo-placed-count = { $count } sur { $most }
 photo-placed-add = Ajouter une lumière
 photo-placed-add-tip = Ajoute une lumière à la place de la caméra, à 5 m du sujet au plus. Elle vise le sujet mis au point, ou votre avatar s'il n'y en a pas.
-photo-placed-full = Quatre lumières au maximum. Retirez-en une pour en ajouter une autre.
+photo-placed-most = { $most } lumières au maximum. Retirez-en une pour en ajouter une autre.
 photo-placed-number = Lumière { $number }
 photo-placed-on = Allumée
 photo-placed-type = Type
@@ -8973,6 +8976,12 @@ photo-placed-reach = Portée
 photo-placed-beam = Largeur du faisceau
 photo-placed-tilt = Angle, haut/bas
 photo-placed-turn = Angle, gauche/droite
+photo-placed-texture = Texture
+photo-placed-texture-none = Aucune : un faisceau rond
+photo-placed-texture-tip = Projette une image, des stores ou des feuilles par exemple : une texture ou une photo que vous pouvez copier, ou une image de votre ordinateur. Un preset de caméra ne garde pas une image de votre ordinateur.
+photo-placed-texture-title = Texture de la lumière { $number }
+photo-placed-roll = Rotation de la texture
+photo-placed-blur = Flou de la texture
 photo-placed-around = Autour
 photo-placed-height = Hauteur
 photo-placed-distance = Distance
@@ -16564,6 +16573,8 @@ object-export-gltf-png = Un fichier glTF contient ses textures, en PNG.
 object-export-object-info = Informations de l'objet
 object-export-prims = Prims exportables : { $count }/{ $total }
 object-export-textures = Textures exportables : { $count }/{ $total }
+object-export-materials = Matériaux PBR exportables : { $count }/{ $total }
+object-export-materials-gltf-only = Seul le format glTF enregistre les matériaux PBR ; les autres gardent la texture de chaque face, ou sa couleur quand la texture n'est pas enregistrée.
 object-export-waiting = Lecture des propriétés et des formes des objets…
 object-export-nothing = Aucune de ces prims ne peut être enregistrée : seules les prims qui vous appartiennent et que vous avez créées le peuvent (avec un mesh ou une sculpt map importés par vous).
 object-export-options = Options
@@ -16590,6 +16601,10 @@ object-export-shapes-missing = { $count ->
 object-export-textures-missing = { $count ->
     [one] { $count } texture n'a pas pu être enregistrée.
    *[other] { $count } textures n'ont pas pu être enregistrées.
+    }
+object-export-materials-missing = { $count ->
+    [one] { $count } matériau PBR n'a pas pu être lu.
+   *[other] { $count } matériaux PBR n'ont pas pu être lus.
     }
 particle-editor-title = Éditeur de particules
 particle-editor-menu-tip = Sélectionnez un objet qui vous appartient pour régler ses particules.

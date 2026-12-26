@@ -434,6 +434,9 @@ pub struct HistoryStorage {
     had_saved_history: bool,
     import_policy: Option<Arc<ImportPolicy>>,
     initial_import: Option<Receiver<Vec<HistoryItem>>>,
+    /// Goes up when an arrival moves the other entries: whoever keeps the
+    /// index of one no longer has the same place.
+    pub moved: u64,
 }
 
 impl HistoryStorage {
@@ -589,19 +592,30 @@ impl HistoryStorage {
             date,
             slurl,
         };
+        let mut replaced = None;
         if let Some(i) = self
             .items
             .iter()
             .position(|x| x.title == item.title && (x.global - item.global).length() < MAX_GLOBAL_POS_OFFSET)
         {
             item.global = self.items[i].global;
-            self.items.remove(i);
+            replaced = Some(i);
         }
-        self.items.push(item);
+        // each visit with the index it had, to tell whether one changed
         let n = self.items.len();
-        if n > 1 && self.items[n - 2].date > self.items[n - 1].date {
-            self.items.sort_by(|a, b| a.date.total_cmp(&b.date));
+        let mut rows: Vec<(usize, HistoryItem)> = std::mem::take(&mut self.items).into_iter().enumerate().collect();
+        if let Some(i) = replaced {
+            rows.remove(i);
         }
+        let late = rows.last().is_some_and(|(_, last)| last.date > item.date);
+        rows.push((replaced.unwrap_or(n), item));
+        if late {
+            rows.sort_by(|(_, a), (_, b)| a.date.total_cmp(&b.date));
+        }
+        if rows.iter().enumerate().any(|(now, (was, _))| now != *was) {
+            self.moved += 1;
+        }
+        self.items = rows.into_iter().map(|(_, item)| item).collect();
         self.save();
     }
 
@@ -1032,6 +1046,25 @@ mod tests {
             date,
             slurl: String::new(),
         }
+    }
+
+    #[test]
+    fn an_arrival_that_moves_the_other_visits_is_told() {
+        let mut s = HistoryStorage::in_memory(Vec::new());
+        let at = |x: f64| DVec3::new(x, 0.0, 0.0);
+        s.add("One", at(0.0), 1.0, String::new());
+        s.add("Two", at(100.0), 2.0, String::new());
+        // the last place again: every index names the same visit
+        s.add("Two", at(100.0), 3.0, String::new());
+        assert_eq!((s.items.len(), s.moved), (2, 0));
+        s.add("One", at(0.0), 4.0, String::new());
+        assert_eq!((s.items[0].title.as_str(), s.moved), ("Two", 1));
+        // sorted back where it was, before a visit dated later: nothing moved
+        s.add("Two", at(100.0), 3.5, String::new());
+        assert_eq!((s.items[0].title.as_str(), s.moved), ("Two", 1));
+        // a new place sorted before that one takes its index
+        s.add("Three", at(200.0), 3.7, String::new());
+        assert_eq!((s.items[1].title.as_str(), s.moved), ("Three", 2));
     }
 
     #[test]
