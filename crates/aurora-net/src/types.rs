@@ -1679,8 +1679,11 @@ pub enum NetEvent {
         compile: Option<crate::scripts::CompileTarget>,
     },
     /// ObjectPhysicsProperties (event queue): physics shape and material
-    /// values of selected prims.
-    PhysicsProperties(Vec<(u32, crate::build::PhysicsParams)>),
+    /// values of selected prims, by their local ids in region `handle`.
+    PhysicsProperties {
+        handle: RegionHandle,
+        prims: Vec<(u32, crate::build::PhysicsParams)>,
+    },
     /// ParcelProperties answering a ParcelPropertiesRequest of the build
     /// tools (sequence ≥ 1, LLViewerParcelMgr's selection), any region.
     SelectedParcel {

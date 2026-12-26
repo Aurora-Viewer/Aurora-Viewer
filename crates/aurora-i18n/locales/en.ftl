@@ -6341,6 +6341,8 @@ ui-options-auto-media = Auto media
 ui-land-mod-media = Media
 ui-options-hud-media = HUD media
 ui-options-media-on-other-people-s-attachments-mediashowonothers-disabled-by = Media on other people’s attachments (MediaShowOnOthers, off by default)
+build-ui-texture-media-not-loaded = The media of this object is still loading. Wait a few seconds and try again.
+build-ui-texture-media-copy-again = The media of a copied face was still loading, and was not pasted. Copy the face again, then paste it.
 build-ui-texture-multiple-media = Multiple media
 ui-options-scripted-media = Scripted media
 ui-options-media-filter = Media filter
@@ -8550,6 +8552,7 @@ ui-texture-picker-owner-only = A no-transfer texture can only go on an object yo
 ui-texture-picker-preview = Preview
 ui-texture-picker-adjust-list-width = Adjust list width
 ui-texture-picker-local-files = Local files
+ui-texture-picker-copy-only = Only textures you can copy are allowed.
 ui-texture-picker-local-add-tip = Choose files on this computer to try them without uploading them. Only you see them.
 ui-texture-picker-local-upload-tip = Open this file in the importer to upload it.
 build-review-face-selection = Show selection again
@@ -8964,6 +8967,12 @@ photo-placed-reach = Reach
 photo-placed-beam = Beam width
 photo-placed-tilt = Angle, up/down
 photo-placed-turn = Angle, left/right
+photo-placed-texture = Texture
+photo-placed-texture-none = None: a round beam
+photo-placed-texture-tip = Project a picture, such as blinds or leaves: a texture or snapshot you can copy, or an image from your computer. A camera preset does not keep an image from your computer.
+photo-placed-texture-title = Texture of light { $number }
+photo-placed-roll = Texture rotation
+photo-placed-blur = Texture blur
 photo-placed-around = Around
 photo-placed-height = Height
 photo-placed-distance = Distance
@@ -16552,6 +16561,8 @@ object-export-gltf-png = A glTF file holds its textures inside, as PNG.
 object-export-object-info = Object information
 object-export-prims = Exportable prims: { $count } / { $total }
 object-export-textures = Exportable textures: { $count } / { $total }
+object-export-materials = Exportable PBR materials: { $count }/{ $total }
+object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its color when the texture is not saved.
 object-export-waiting = Reading the objects’ properties and shapes…
 object-export-nothing = None of these prims can be saved: only the prims you own and created yourself can (a mesh or a sculpt map uploaded by you too).
 object-export-options = Options
@@ -16575,6 +16586,10 @@ object-export-shapes-missing = { $count ->
 object-export-textures-missing = { $count ->
     [one] { $count } texture could not be saved.
    *[other] { $count } textures could not be saved.
+    }
+object-export-materials-missing = { $count ->
+    [one] { $count } PBR material could not be read.
+   *[other] { $count } PBR materials could not be read.
     }
 particle-editor-title = Particle editor
 particle-editor-menu-tip = Select an object you own to tune its particles.

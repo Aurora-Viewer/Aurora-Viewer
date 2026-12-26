@@ -563,6 +563,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-bc7"
+version = "0.1.0"
+
+[[package]]
 name = "aurora-build-gate"
 version = "0.1.0"
 
@@ -725,6 +729,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-texture-pack"
+version = "0.1.0"
+
+[[package]]
 name = "aurora-updater"
 version = "0.1.0"
 dependencies = [
@@ -772,6 +780,7 @@ dependencies = [
  "aurora-prim",
  "aurora-proxy",
  "aurora-render",
+ "aurora-texture-pack",
  "aurora-updater",
  "aurora-version",
  "aurora-voice",
