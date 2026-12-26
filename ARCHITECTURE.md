@@ -720,6 +720,17 @@ and is refused, with a message, for a resident the asset blacklist holds as
 derendered (it could keep no kind of theirs). A gesture's emitter is the
 resident: `World::sound_blocked` reads the sounds part of their entry alone
 for it, where the reference viewers silence it for any part.
+`world/block_notes.rs` keeps Aurora's block notes (#6782, the `block_notes`
+setting, off by default): per block list entry, keyed by id or by name for a
+by-name block, the date it was blocked from Aurora (or first seen by Aurora)
+and an optional note (a reason from a short list, kept as a code, and a text), in the account's settings folder (`accounts/<agent>/block_notes.txt`, carried by the settings backup),
+published whole. Local only: nothing of it reaches the server or an entry's
+name. `World::block_with` dates a new entry and asks for its note; the
+omnifilter's automatic blocks (`block_unasked`) are dated without asking. The
+notes follow the server-loaded list (entries first seen dated, unblocked
+ones dropped). A write that fails is kept past the logout and tried again;
+turning the setting off writes what was noted, then nothing until it is on. `ui/block_note.rs` is the "Why?" / "Edit note…" dialog, shown
+by the app, and the date line of People › Blocked's rows (both styles).
 
 Nearby chat keeps its coordinate frame through the network event queue:
 `aurora-net::ChatMessage::region` is the sending simulator circuit's handle

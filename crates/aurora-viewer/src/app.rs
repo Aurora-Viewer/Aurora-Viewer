@@ -782,6 +782,11 @@ pub struct App {
     monitor_feed: monitor::MonitorFeed,
     /// The interface hidden (Alt+Shift+U) and the bars in mouselook.
     interface: ui::interface::Interface,
+    /// The block notes' "Why?" / "Edit note…" dialog (#6782).
+    block_note: Option<ui::block_note::Dialog>,
+    /// `AURORA_BLOCK_NOTES`: the block notes on or off for this launch, over
+    /// the `block_notes` setting, which it never changes (so it is not saved).
+    block_notes_launch: Option<bool>,
     /// AURORA_PROFILE: frame laps and the summary line in the log.
     frame_profile: FrameProfile,
     /// The parts of the time between two frames, for its lines.
@@ -2092,6 +2097,12 @@ fn test_variables_at_start(settings: &mut Settings) {
     }
 }
 
+/// `AURORA_BLOCK_NOTES=1`: the block notes on (any other value: off) for this
+/// launch; unset: the setting decides.
+fn block_notes_launch(var: Option<&str>) -> Option<bool> {
+    var.map(|v| v.trim() == "1")
+}
+
 /// Test overrides of the settings (used by automated captures): the
 /// graphics level first, so that the single settings after it still change
 /// it. Applied at start, and again after a new profile's level is chosen.
@@ -2587,6 +2598,8 @@ impl App {
             monitor: ui::monitor::Monitor::default(),
             monitor_feed: monitor::MonitorFeed::default(),
             interface: Default::default(),
+            block_note: None,
+            block_notes_launch: block_notes_launch(std::env::var("AURORA_BLOCK_NOTES").ok().as_deref()),
             frame_profile: FrameProfile::default(),
             between: Default::default(),
             net_profile: crate::net_profile::NetProfile::default(),
@@ -4525,6 +4538,7 @@ impl App {
         self.god_kick_ask = None;
         self.group_chat_confirm = None;
         self.unblock_link_ask = None;
+        self.block_note = None;
         self.page_chat_ask = None;
         self.page_chat_quiet = None;
         self.object_menu = Default::default();
@@ -8887,6 +8901,10 @@ impl App {
         // the recent people and the open tabs: written by their own thread,
         // which the wait below covers (social_history.rs)
         self.world.finish_social_history();
+        // a block note saved just before, which the social poll had not written yet
+        self.world
+            .block_notes
+            .finish(self.world.agent_id, self.world.block_notes_dir().as_deref());
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
         // and the files handed to the save threads theirs (the settings, the
@@ -8903,6 +8921,7 @@ impl App {
         crate::spelling::dictionaries::save_before_exit();
         crate::world::flying_at_exit::save_before_exit();
         crate::world::derender::save_before_exit();
+        self.world.block_notes.save_before_exit(self.world.block_notes_dir().as_deref());
         crate::world::region_tracker::save_before_exit();
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();
@@ -12936,6 +12955,11 @@ impl App {
         self.world.events_this_frame = 0;
         self.sync_script_debug();
         self.world.received_items.enabled = self.settings.sort_received_items;
+        // before the frame's events and the omnifilter: a block made right
+        // after the setting changes is dated and asked about (or not) by the
+        // new value
+        self.world
+            .set_block_notes(self.block_notes_launch.unwrap_or(self.settings.block_notes));
         // FSMarkObjects, before the frame's events: the first lines after
         // the login are marked too (AURORA_DEMO_OBJECT_CHAT=…:spoof: on for
         // the run)
@@ -21946,6 +21970,15 @@ impl App {
                     .set_levels(&voice_levels, audio.lip_sync && voice_counts, Instant::now());
                 // our voice's steps play the heads' /voicelevel gestures (#3476)
                 self.voice_gesticulate(voice_counts.then(|| voice_levels.get(&me).copied()).flatten());
+                // the block notes' dialog is about to open over the menu of
+                // the world: the menu closes and lets go of what it outlined
+                if self.block_note.is_none()
+                    && self.world.block_notes.prompt.is_some()
+                    && (self.context_menu.take().is_some() || self.build.menu_selection)
+                {
+                    self.build.release_menu_selection(&self.world);
+                    self.flush_build();
+                }
                 // Advanced › Rendering features › UI off (Ctrl+Alt+F1): the
                 // world alone, as the Legacy Viewer's render_ui skipping
                 // render_ui_3d, LLHUDObject::renderAll and render_ui_2d
@@ -23456,6 +23489,34 @@ impl App {
                     ui::interface::hint(&ctx, &p, binding.as_ref());
                     ctx.request_repaint_after_secs(left as f32);
                 }
+                // the block notes' dialog: asked after a block, or "Edit note…"
+                if self.block_note.is_none()
+                    && let Some(prompt) = self.world.block_notes.prompt.take()
+                {
+                    // the world menu's Block is a toggle that keeps the menu
+                    // open: close it, or the pie would cover the dialog (what
+                    // it outlined was let go at the start of the frame)
+                    self.context_menu = None;
+                    let note = self.world.block_notes.get(&prompt.key).cloned();
+                    self.block_note = Some(ui::block_note::Dialog::ask(prompt, note.as_ref()));
+                }
+                // (turned off meanwhile, by a Preferences window outside the main
+                // one: nothing is noted any more)
+                self.block_note.take_if(|_| !self.world.block_notes.enabled);
+                if let Some(dialog) = &mut self.block_note
+                    && let Some(outcome) = dialog.show(&ctx, &p)
+                {
+                    if let ui::block_note::Outcome::Save(key, reason, text) = outcome {
+                        self.world.block_notes.change_note(
+                            key,
+                            reason,
+                            text.as_deref(),
+                            &self.world.mutes,
+                            crate::world::block_notes::now(),
+                        );
+                    }
+                    self.block_note = None;
+                }
                 if self.interface.confirm {
                     let keys = self.interface_keys();
                     if let Some(hide) = ui::interface::confirm(&ctx, &p, &keys, &mut self.interface.confirm_again) {
@@ -24099,6 +24160,10 @@ impl App {
                             self.clear_local_blocks(id);
                         }
                         ui::people::PeopleAction::PartBlock { id, part, on } => self.set_partial_block(id, part, on),
+                        ui::people::PeopleAction::EditBlockNote { key, name, object } => {
+                            let note = self.world.block_notes.get(&key);
+                            self.block_note = Some(ui::block_note::Dialog::edit(key, name, object, note));
+                        }
                         ui::people::PeopleAction::BlockByName(name) => {
                             if let Err(e) = self.world.block(uuid::Uuid::nil(), &name, crate::world::mutes::MuteType::ByName) {
                                 self.world.system_message(e);

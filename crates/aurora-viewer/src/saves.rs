@@ -35,9 +35,10 @@
 //!   viewer from closing;
 //! - a file whose thread cannot start (the system refuses one: out of
 //!   memory or of threads) keeps its saves, in their order, and its thread
-//!   is tried again at the next save asked and while a wait runs: the
-//!   caller, often the frame thread, never writes them. Only the exit's
-//!   [`wait`], as a last resort, writes them itself, within its bound;
+//!   is tried again at the next save asked, while a wait runs and at
+//!   [`retry`]: the caller, often the frame thread, never writes them. Only
+//!   the exit's [`wait`], as a last resort, writes them itself, within its
+//!   bound;
 //! - [`ticket`]: a write made by a thread of its own (the social history's
 //!   worker) takes its place among the saves of its file, and the saves
 //!   asked after it wait until it is dropped. No thread waits for it: the
@@ -177,7 +178,8 @@ impl Drop for Ticket {
 }
 
 /// Try again to start the threads the system refused: for a thread that
-/// waits by its own means for a save to run (the social history's worker).
+/// waits by its own means for a save to run (the social history's worker),
+/// or a frame that comes back to a file [`waiting`]. Waits for nothing.
 pub fn retry() {
     let saves = saves();
     drop(saves.start(saves.lock(), true));
@@ -216,6 +218,12 @@ pub fn wait_for(path: &Path, timeout: Duration) -> bool {
         log::warn!("saves: {} read before its save was written", names(&left));
     }
     left.is_empty()
+}
+
+/// `path` has a save not written yet: for a read on the frame thread, which
+/// comes back later instead of waiting ([`wait_for`]).
+pub fn waiting(path: &Path) -> bool {
+    !Saves::left(&saves().lock(), Some(path)).is_empty()
 }
 
 fn names(paths: &[PathBuf]) -> String {
@@ -650,6 +658,24 @@ mod tests {
         });
         assert!(saves.wait(Some(&file("a")), LONG, false).is_empty());
         freed.join().expect("freed");
+        assert_eq!(numbers(&written), vec![1]);
+        assert!(!on_caller(&written, 1), "written on the caller");
+    }
+
+    /// A frame that comes back to a file still waiting ([`retry`]).
+    #[test]
+    fn a_refused_thread_starts_at_a_later_try_with_no_save_nor_wait() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        refuse(&saves, true);
+        queue(&saves, file("a"), Kind::Change, note_on(&written, 1));
+        refuse(&saves, false);
+        let until = std::time::Instant::now() + LONG;
+        while !Saves::left(&saves.lock(), None).is_empty() {
+            assert!(std::time::Instant::now() < until, "its thread never started");
+            drop(saves.start(saves.lock(), true));
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(numbers(&written), vec![1]);
         assert!(!on_caller(&written, 1), "written on the caller");
     }

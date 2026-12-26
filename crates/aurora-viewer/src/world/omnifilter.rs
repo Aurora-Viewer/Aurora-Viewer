@@ -342,7 +342,7 @@ impl World {
                 self.groups.out.push(cmd);
             }
             Reply::Block { object, name } => {
-                if let Err(error) = self.block(object, &name, super::mutes::MuteType::Object) {
+                if let Err(error) = self.block_unasked(object, &name, super::mutes::MuteType::Object) {
                     self.system_message(error);
                 }
             }

@@ -34,6 +34,19 @@ use aurora_net::{ChatMessage, ChatSourceType, InstantMessage, NetCommand};
 use uuid::Uuid;
 
 impl World {
+    /// The accounts' folder the block notes are kept under; none where the
+    /// world keeps no files (no cache folder: the tests).
+    pub fn block_notes_dir(&self) -> Option<std::path::PathBuf> {
+        self.cache_dir.as_ref().map(|_| crate::settings::accounts_dir())
+    }
+
+    /// Per frame: the `block_notes` setting.
+    pub fn set_block_notes(&mut self, on: bool) {
+        let kept = self.cache_dir.is_some();
+        self.block_notes
+            .set_enabled(on, self.agent_id, || kept.then(crate::settings::accounts_dir));
+    }
+
     /// Per frame: ask for the block list and our groups once in world, and
     /// fall back on the cached list when the server stays silent.
     pub fn tick_social(&mut self) {
@@ -50,6 +63,14 @@ impl World {
             self.groups.out.extend(told);
             self.restore_deferred_group_chats();
         }
+        // the accounts' folder only on the frames that read or write the file
+        let accounts = self
+            .block_notes
+            .wants_files(self.agent_id)
+            .then(|| self.block_notes_dir())
+            .flatten();
+        self.block_notes
+            .tick(&self.mutes, self.agent_id, accounts.as_deref(), super::block_notes::now());
         self.request_offline_messages_once();
     }
 
@@ -284,7 +305,20 @@ impl World {
 
     /// Block some properties only (`flags`: flag::TEXT_CHAT, VOICE_CHAT...).
     pub fn block_flags(&mut self, id: Uuid, name: &str, kind: MuteType, flags: u32) -> Result<(), String> {
+        self.block_with(id, name, kind, flags, true)
+    }
+
+    /// A block the viewer makes on its own (the omnifilter's rules): dated
+    /// in the block notes, without their "Why?" dialog.
+    pub fn block_unasked(&mut self, id: Uuid, name: &str, kind: MuteType) -> Result<(), String> {
+        self.block_with(id, name, kind, 0, false)
+    }
+
+    /// `ask`: a new entry opens the block notes' "Why?" dialog when they
+    /// are on (an Aurora addition, #6782).
+    fn block_with(&mut self, id: Uuid, name: &str, kind: MuteType, flags: u32, ask: bool) -> Result<(), String> {
         let name = clean_name(name);
+        let new_entry = kind == MuteType::ByName || self.mutes.get(&id).is_none();
         let cmd = self
             .mutes
             .add(
@@ -298,6 +332,17 @@ impl World {
             )
             .map_err(|e| e.message())?;
         self.groups.out.push(cmd);
+        // under RLVa's @shownames the dialog names no one
+        let shown_name = if kind == MuteType::Agent && !self.rlva_can_name(id) {
+            self.rlva_anonymous(id).display_name.clone()
+        } else {
+            name.clone()
+        };
+        if new_entry {
+            let key = super::block_notes::Key::of(&if kind == MuteType::ByName { Uuid::nil() } else { id }, &name);
+            let object = matches!(kind, MuteType::Object | MuteType::ByName);
+            self.block_notes.blocked(key, &shown_name, object, super::block_notes::now(), ask);
+        }
         if flags == 0 || flags & flag::TEXT_CHAT != 0 {
             // LLNotifications::cancelByOwner (agents), scripts of the object
             // and of the other prims of its linkset
@@ -315,11 +360,6 @@ impl World {
             self.close_orphan_inventory_offers();
         }
         if self.groups.report_blocks {
-            let shown_name = if kind == MuteType::Agent && !self.rlva_can_name(id) {
-                self.rlva_anonymous(id).display_name.clone()
-            } else {
-                name.clone()
-            };
             self.system_notice(
                 aurora_i18n::tr!("world-blocking-was-added-to-the-block-list", name = shown_name),
                 crate::world::notice_topics::Topic::People,
@@ -386,6 +426,11 @@ impl World {
     pub fn unblock(&mut self, id: Uuid, name: &str, flags: u32) {
         let shown = self.mutes.get(&id).map(|m| m.name.clone()).unwrap_or_else(|| name.to_owned());
         if let Some(cmd) = self.mutes.remove(&id, name, flags) {
+            // the whole entry went (its last restriction too): so does its
+            // note, before a new block of the same one can find it
+            if let NetCommand::RemoveMute { id, name } = &cmd {
+                self.block_notes.unblocked(super::block_notes::Key::of(id, name));
+            }
             self.groups.out.push(cmd);
             if self.groups.report_blocks && !self.mutes.is_muted(&id, name, 0) {
                 self.system_notice(
@@ -660,6 +705,56 @@ mod tests {
         assert!(!notice.contains("Demo Owner"));
         assert!(!notice.contains("A custom display name"));
         assert!(notice.contains(&w.rlva_anonymous(owner).display_name));
+    }
+
+    /// The block notes (#6782): a new entry blocked from Aurora is dated and
+    /// asks why; a change of what is blocked does not ask again; the
+    /// omnifilter's blocks are dated without asking; an unblocked entry
+    /// loses its note; with the setting off nothing is kept.
+    #[test]
+    fn block_notes_date_new_blocks_and_ask_why_only_when_on() {
+        use crate::world::block_notes::Key;
+        let mut w = World::new(Arc::new(AvatarLibrary::load()));
+        w.agent_id = Uuid::from_u128(99);
+        w.mutes.reset(w.agent_id);
+        let (jane, spam) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        w.block(jane, "Jane Doe", MuteType::Agent).expect("blocked");
+        assert!(w.block_notes.prompt.is_none() && w.block_notes.get(&Key::Id(jane)).is_none());
+        w.unblock(jane, "Jane Doe", 0);
+        w.block_notes.enabled = true;
+        w.block(jane, "Jane Doe", MuteType::Agent).expect("blocked");
+        let prompt = w.block_notes.prompt.take().expect("asks why");
+        assert_eq!(prompt.key, Key::Id(jane));
+        assert_eq!(w.block_notes.get(&Key::Id(jane)).map(|n| n.first_seen), Some(false));
+        w.unblock(jane, "Jane Doe", flag::VOICE_CHAT);
+        w.block_flags(jane, "Jane Doe", MuteType::Agent, flag::VOICE_CHAT).expect("blocked");
+        assert!(w.block_notes.prompt.is_none(), "a change of an entry does not ask");
+        w.block_unasked(spam, "Spam box", MuteType::Object).expect("blocked");
+        assert!(w.block_notes.prompt.is_none());
+        assert!(w.block_notes.get(&Key::Id(spam)).is_some_and(|n| !n.first_seen));
+        w.block_notes.set_note(Key::Id(jane), None, "rude", 0);
+        w.block_notes.tick(&w.mutes, w.agent_id, None, 0);
+        assert_eq!(w.block_notes.get(&Key::Id(jane)).map(|n| n.text.as_str()), Some("rude"));
+        w.unblock(jane, "Jane Doe", 0);
+        w.block_notes.tick(&w.mutes, w.agent_id, None, 0);
+        assert!(w.block_notes.get(&Key::Id(jane)).is_none(), "unblocked: the note goes");
+        // blocked again with no tick in between, the last restriction lifted
+        // alone, and with the setting off meanwhile: a new block, no old note
+        for (off, flags) in [(false, 0), (false, flag::ALL), (true, 0)] {
+            w.block(jane, "Jane Doe", MuteType::Agent).expect("blocked");
+            w.block_notes.set_note(Key::Id(jane), None, "old", 0);
+            w.block_notes.enabled = !off;
+            w.unblock(jane, "Jane Doe", flags);
+            w.block(jane, "Jane Doe", MuteType::Agent).expect("blocked again");
+            w.block_notes.enabled = true;
+            w.block_notes.tick(&w.mutes, w.agent_id, None, 0);
+            assert!(
+                w.block_notes.get(&Key::Id(jane)).is_none_or(|n| n.text.is_empty()),
+                "off {off}, flags {flags}"
+            );
+            w.unblock(jane, "Jane Doe", 0);
+        }
+        assert!(w.block_notes.get(&Key::Id(spam)).is_some());
     }
 
     #[test]

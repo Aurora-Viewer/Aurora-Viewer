@@ -158,6 +158,13 @@ pub enum PeopleAction {
         part: crate::world::partial_blocks::Part,
         on: bool,
     },
+    /// Open the block notes' editor on an entry (#6782).
+    EditBlockNote {
+        key: crate::world::block_notes::Key,
+        name: String,
+        /// An object's entry: its own list of reasons.
+        object: bool,
+    },
     /// Mute (true) / unmute one property of an entry (mutes::flag).
     BlockFlag {
         id: Uuid,
@@ -1319,6 +1326,16 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                         if m.kind != MuteType::ByName {
                             blocked::parts_menu(ui, p, world, actions, m);
                         }
+                        if blocked::note_editable(world, m) {
+                            menu::separator(ui, p);
+                            if menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("ui-block-note-edit")) {
+                                actions.push(PeopleAction::EditBlockNote {
+                                    key: crate::world::block_notes::Key::of_mute(m),
+                                    name: name.to_owned(),
+                                    object: matches!(m.kind, MuteType::Object | MuteType::ByName),
+                                });
+                            }
+                        }
                         menu::separator(ui, p);
                         if menu::item_if(
                             ui,
@@ -1341,6 +1358,25 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                         );
                     });
                 });
+                // the block notes (#6782): its date and note under the entry
+                if let Some(note) = blocked::note_of(world, m) {
+                    let mut line = crate::ui::block_note::date_line(note);
+                    let summary = crate::ui::block_note::summary(note);
+                    if !summary.is_empty() {
+                        line.push_str(" · ");
+                        line.push_str(&summary);
+                    }
+                    let tip = crate::ui::block_note::tooltip(note);
+                    // a note has its own tooltip below: no second copy from egui
+                    let r = ui.add(
+                        egui::Label::new(RichText::new(line).size(11.5).color(p.muted))
+                            .truncate()
+                            .show_tooltip_when_elided(tip.is_none()),
+                    );
+                    if let Some(tip) = tip {
+                        r.on_hover_text(tip);
+                    }
+                }
             }
         });
     widgets::remember_scroll_bar(ui, list, &out);

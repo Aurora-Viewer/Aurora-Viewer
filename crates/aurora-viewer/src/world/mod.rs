@@ -147,6 +147,7 @@ pub mod appearance_xml;
 pub mod attachment_inventory;
 pub mod attention;
 pub mod avatar_marks;
+pub mod block_notes;
 pub mod blocking;
 pub mod body;
 pub mod bubble_chat;
@@ -981,6 +982,8 @@ pub struct World {
     pub mutes: mutes::MuteList,
     /// The residents whose particles a local filter hides (`partial_blocks`).
     pub particle_owners: partial_blocks::ParticleOwners,
+    /// Local notes and dates of the block list (`block_notes` setting).
+    pub block_notes: block_notes::BlockNotes,
     pub poser_consent: poser_consent::State,
     pub portals: portals::State,
     /// Firestorm LSL bridge messages kept out of nearby chat.
@@ -1488,6 +1491,7 @@ impl World {
             aliases_synced: 0,
             mutes: mutes::MuteList::default(),
             particle_owners: Default::default(),
+            block_notes: block_notes::BlockNotes::default(),
             poser_consent: poser_consent::State::default(),
             portals: portals::State::default(),
             lsl_bridge: lslbridge::LslBridge::default(),
@@ -1607,6 +1611,9 @@ impl World {
     /// the transcripts close (only their writer and settings are kept).
     pub fn reset(&mut self) {
         self.finish_social_history();
+        // a block note not written yet goes to its account's file before the
+        // notes are forgotten with the rest
+        self.block_notes.finish(self.agent_id, self.block_notes_dir().as_deref());
         let lib = self.avatar_lib.clone();
         let cache_dir = self.cache_dir.take();
         // LLChatServiceHistory::stop; the manager stays, so that no ticket
@@ -1624,7 +1631,10 @@ impl World {
         let omnifilter = std::mem::take(&mut self.omnifilter);
         // the avatar cache's store, which the next login reads
         let avatar_cache = self.avatar_cache.next_login();
+        // a write of the notes that fails after the logout is not lost
+        let block_notes = self.block_notes.next_session();
         *self = World::new(lib);
+        self.block_notes = block_notes;
         self.omnifilter = omnifilter;
         self.avatar_cache = avatar_cache;
         self.chat_log = chat_log;

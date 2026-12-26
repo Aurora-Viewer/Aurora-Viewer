@@ -38,6 +38,7 @@ pub mod bar_scale;
 pub mod bars;
 pub mod bidi;
 pub mod blacklist;
+pub mod block_note;
 pub mod board;
 pub mod bumps;
 pub mod sound_explorer;
