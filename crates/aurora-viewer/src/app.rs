@@ -4749,6 +4749,7 @@ impl App {
         if let NetEvent::MoneyTransaction {
             success,
             kind,
+            source,
             dest,
             ref description,
             ..
@@ -4756,7 +4757,8 @@ impl App {
         {
             self.record_money(&ev);
             self.world.payment(&ev);
-            self.pay_ui.on_transaction(success, kind, dest, description);
+            self.pay_ui
+                .on_transaction(success, kind, source == self.world.agent_id, dest, description);
             return;
         }
         if let NetEvent::Balance(balance) = ev {
