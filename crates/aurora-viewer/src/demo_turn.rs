@@ -22,8 +22,8 @@ pub struct TurnDemo {
     armed: Option<Instant>,
     started: Option<Instant>,
     last: Option<Instant>,
-    /// Turns begun.
-    turns: u32,
+    /// The last turn that the log has said.
+    turn: u32,
 }
 
 /// `<degrees per second>[,<seconds turning>[,<seconds still>]]`: 180, 1 and
@@ -48,6 +48,11 @@ fn turned(rate: f32, on: f32, off: f32, from: f32, to: f32) -> f32 {
     rate * (turning(to.max(0.0)) - turning(from.max(0.0)))
 }
 
+/// The turn under way so many seconds after the start: 1 for the first.
+fn turn_at(on: f32, off: f32, secs: f32) -> u32 {
+    (secs / (on + off)) as u32 + 1
+}
+
 impl TurnDemo {
     pub fn from_env() -> Option<Self> {
         let (rate, on, off) = parse(&std::env::var("AURORA_DEMO_TURN").ok()?);
@@ -59,7 +64,7 @@ impl TurnDemo {
             armed: None,
             started: None,
             last: None,
-            turns: 0,
+            turn: 0,
         })
     }
 
@@ -73,9 +78,11 @@ impl TurnDemo {
         let started = *self.started.get_or_insert(now);
         let last = self.last.replace(now).unwrap_or(now);
         let secs = |t: Instant| (t - started).as_secs_f32();
-        if secs(now) >= self.turns as f32 * (self.on + self.off) {
-            self.turns += 1;
-            log::info!("demo turn: turn {} begins", self.turns);
+        // (a late frame may have missed some: only the one under way is said)
+        let turn = turn_at(self.on, self.off, secs(now));
+        if turn > self.turn {
+            self.turn = turn;
+            log::info!("demo turn: turn {turn} begins");
         }
         turned(self.rate, self.on, self.off, secs(last), secs(now))
     }
@@ -106,5 +113,11 @@ mod tests {
         assert!(close(turned(1.0, 1.0, 3.0, 0.0, 8.0), 2.0));
         // never still: a steady turn
         assert!(close(turned(2.0, 1.0, 0.0, 0.3, 5.3), 10.0));
+    }
+
+    #[test]
+    fn a_turn_has_its_number_even_after_a_late_frame() {
+        let turns = [0.0, 0.9, 3.9, 4.0, 13.0].map(|secs| turn_at(1.0, 3.0, secs));
+        assert_eq!(turns, [1, 1, 1, 2, 4]);
     }
 }

@@ -345,7 +345,8 @@ mod tests {
         let [mut large, mut small] = [0; 2].map(|_| connection(&url));
         asked(&mut large, 0, "0-");
         large.read_exact(&mut [0]).expect("its first byte");
-        let (_, length) = asked(&mut small, 1, "0-");
+        let (head, length) = asked(&mut small, 1, "0-");
+        assert!(head.starts_with("HTTP/1.1 206") && length == 3 * TURN, "{head}");
         small.read_exact(&mut vec![0; length]).expect("body");
         let sent = link.sent("texture");
         assert!((length as u64..4 << 20).contains(&sent), "{sent} bytes sent with the small one");
