@@ -611,6 +611,28 @@ pub(super) struct Snapshots {
 }
 
 impl Snapshots {
+    /// The session ends: a photo on its way to the inventory or the profile
+    /// has no answer to wait for, and one still encoding is not sent, nor
+    /// paid for, by the next account.
+    /// The same for one still being drawn, and for the last result said: its
+    /// item or its post is that account's.
+    pub(super) fn end_upload(&mut self) {
+        self.upload = None;
+        self.confirm = None;
+        self.short = None;
+        self.detail_wait = None;
+        if let Some(job) = self
+            .job
+            .take_if(|job| matches!(job.purpose, Purpose::Inventory(_) | Purpose::Profile | Purpose::Postcard))
+        {
+            crash_photo::ended(job.purpose.quiet(), DrawFailure::NoPicture.noted());
+        }
+        if self.message_item.take().is_some() | std::mem::take(&mut self.message_profile) {
+            self.empty_line();
+        }
+        self.covered = None;
+    }
+
     /// A photo is being drawn (the crash report's effects list).
     pub(super) fn drawing(&self) -> bool {
         self.job.is_some()
@@ -2494,6 +2516,7 @@ impl App {
                 self.photo_vf_error(&text);
                 self.snapshots.say(text, true);
                 self.snapshots.message_item = None;
+                self.snapshots.message_profile = false;
             }
         }
     }
@@ -4658,6 +4681,28 @@ fn raise_dialog(_title: &str) -> bool {
 mod tests {
     use super::*;
     use crate::settings::PhotoWindowStyle;
+
+    /// A photo sent as the session ends has no answer: the next session's
+    /// photos do not wait for it.
+    #[test]
+    fn an_upload_ends_with_its_session() {
+        let mut s = Snapshots {
+            upload: Some(Upload::Sent(Uuid::from_u128(1))),
+            confirm: Some(10),
+            short: Some(10),
+            detail_wait: Some(Instant::now()),
+            ..Default::default()
+        };
+        s.say("Saved to the inventory".to_owned(), false);
+        s.message_item = Some(Uuid::from_u128(2));
+        s.end_upload();
+        assert!(s.upload.is_none() && s.confirm.is_none() && s.short.is_none() && s.detail_wait.is_none());
+        assert!(s.message.is_none() && s.message_item.is_none(), "that item is the account's");
+        // a photo to the disk says where it is to anyone
+        s.say("Saved".to_owned(), false);
+        s.end_upload();
+        assert!(s.message.is_some());
+    }
 
     #[test]
     fn a_photo_is_told_with_what_draws_it_not_the_view() {

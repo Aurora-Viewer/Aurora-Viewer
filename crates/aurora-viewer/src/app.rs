@@ -4480,6 +4480,8 @@ impl App {
         self.record_inventory_logout();
         // the session's photo reel and its copies
         self.photo_reel_end();
+        self.snapshots.end_upload();
+        self.game_control.session_ended();
         // the photo mode's kept framing belongs to this session (#5098):
         // a relog used to open on that shot, or on the avatar once the
         // shot no longer matched the new region
@@ -6674,7 +6676,7 @@ impl App {
         if self.minimized_mute.active || self.speak_denied().is_some() {
             false
         } else if self.settings.audio.mic_hold {
-            self.mic_button_held || self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods())
+            self.mic_button_held || self.game_control.speaking || self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods())
         } else {
             self.mic_on
         }
@@ -9734,16 +9736,22 @@ impl App {
         }
         self.call_shown = call;
         // the microphone a call wants when it connects or ends (toggle mode)
-        if let Some(on) = self.world.calls.mic.take()
-            && !self.settings.audio.mic_hold
-        {
-            self.mic_on = on;
+        if let Some(on) = self.world.calls.mic.take() {
+            if !self.settings.audio.mic_hold {
+                self.mic_on = on;
+            } else if !on {
+                self.game_control.speaking = false;
+            }
         }
         // the land forbids voice: the microphone goes off, without the
         // toggle's sound (LLWebRTCVoiceClient::leaveChannel(true))
-        if self.mic_on && self.speak_denied().is_some() {
-            self.mic_on = false;
-            self.mic_was = false;
+        // (voice turned off too: LLVoiceChannel::deactivate)
+        if !self.settings.audio.voice_enabled || self.speak_denied().is_some() {
+            self.game_control.speaking = false;
+            if self.mic_on {
+                self.mic_on = false;
+                self.mic_was = false;
+            }
         }
         let world = &self.world;
         self.voice.apply_blocks(|id| world.voice_blocked(id));
@@ -11246,6 +11254,7 @@ impl App {
     fn update_move_input(&mut self, typing: bool, dt: f32) {
         if (self.avatar_studio.active && !self.viewfinder_on()) || self.studio_transition.busy() {
             self.input = MoveInput::default();
+            self.game_control_let_go();
             return;
         }
         self.poll_joystick(dt);
