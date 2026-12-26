@@ -224,11 +224,15 @@ pub(super) fn person_names(
     let staff = if staff > 0.0 && width - staff - 6.0 >= 40.0 { staff } else { 0.0 };
     let mut job = egui::text::LayoutJob::single_section(first.to_owned(), semibold(ui, 13.0, color));
     job.wrap = egui::text::TextWrapping::truncate_at_width(if staff > 0.0 { width - staff - 6.0 } else { width });
-    let name_g = ui.painter().layout_job(job);
+    // through the bidi layer like the other one-line names: a
+    // right-to-left or stray-marked name (#4156) keeps its reading
+    // order, where egui's own layout would take the script of the
+    // first marked character for the run
+    let name_g = crate::ui::bidi::galley(ui.ctx(), job, crate::ui::bidi::Base::Auto);
     let cut = name_g.elided;
     let mut job = egui::text::LayoutJob::single_section(second.to_owned(), egui::TextFormat::simple(FontId::proportional(11.5), p.muted));
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
-    let second_g = ui.painter().layout_job(job);
+    let second_g = crate::ui::bidi::galley(ui.ctx(), job, crate::ui::bidi::Base::Auto);
     let lines = if second.is_empty() { 0.0 } else { second_g.size().y - 2.0 };
     let top = rect.center().y - (name_g.size().y + lines) / 2.0;
     let (name_w, name_h) = (name_g.size().x, name_g.size().y);
