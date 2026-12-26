@@ -175,7 +175,10 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, data: &super::RadarData, st: &mut PeopleU
     let end = rows::end(rect, left, &widths, 8.0, false);
     match (&buttons, end.items.first()) {
         (Some(buttons), Some(slot)) => hover_actions(ui, c, st, id, *slot, buttons),
-        (None, Some(cell)) => super::radar::icon(ui, "heart-filled", *cell, 13.0, p.success),
+        (None, Some(cell)) => {
+            let color = crate::ui::colors::friend_heart(p, world.is_partner(&id));
+            super::radar::icon(ui, "heart-filled", *cell, 13.0, color);
+        }
         _ => {}
     }
     let cut = rows::person_names(

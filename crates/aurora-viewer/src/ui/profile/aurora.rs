@@ -1340,15 +1340,14 @@ fn badge_widget(ui: &mut egui::Ui, env: &Env, id: Uuid, b: &Badge, is_friend: bo
             if env.world.rlva_contact_appearance(&id).replace_friend {
                 return;
             }
-            pill(
-                ui,
-                Some(Lead::Icon("heart-filled")),
-                aurora_i18n::tr!("ui-profile-aurora-friend"),
-                None,
-                p.success,
-                soft(p.success),
-                Sense::hover(),
-            );
+            let partner = env.world.is_partner(&id);
+            let text = if partner {
+                aurora_i18n::tr!("ui-profile-aurora-partner")
+            } else {
+                aurora_i18n::tr!("ui-profile-aurora-friend")
+            };
+            let color = crate::ui::colors::friend_heart(p, partner);
+            pill(ui, Some(Lead::Icon("heart-filled")), text, None, color, soft(color), Sense::hover());
         }
         Badge::Common(n) => {
             let text = if compact {

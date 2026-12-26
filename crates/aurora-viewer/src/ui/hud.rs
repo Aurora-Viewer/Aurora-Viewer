@@ -454,6 +454,8 @@ fn plate_content(
         // 2026-10-19)
         typing: settings.typing_in_name_tags && if own { own_typing } else { world.is_typing_nearby(&id) },
         friend,
+        // only with the heart: what hides a friend hides a partner
+        partner: friend && world.is_partner(&id),
         too_complex: !own && too_complex,
         // LLVOAvatar::getVisualMuteSettings (indra/newview/llvoavatar.cpp)
         // distinguishes an explicit rendering choice from an automatic limit.

@@ -41,6 +41,13 @@ use aurora_net::ChatType;
 use egui::Color32;
 use uuid::Uuid;
 
+/// The colour of the friend's heart, wherever it shows: red for our Second
+/// Life partner (`World::is_partner`), green for every other friend. Which
+/// residents have a heart at all is each window's own friend rule.
+pub fn friend_heart(p: &crate::theme::Palette, partner: bool) -> Color32 {
+    if partner { p.danger } else { p.success }
+}
+
 static GLOBAL: std::sync::RwLock<Option<ColorSettings>> = std::sync::RwLock::new(None);
 
 /// Install the current colors (call when settings change).
@@ -437,6 +444,14 @@ pub fn map_color_by<S: AsRef<str>>(world: &World, id: &Uuid, name: impl FnOnce()
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn the_partners_heart_is_red_and_the_friends_stays_green() {
+        let p = crate::theme::Theme::default().palette();
+        assert_eq!(friend_heart(&p, true), p.danger);
+        assert_eq!(friend_heart(&p, false), p.success);
+        assert_ne!(p.danger, p.success);
+    }
     use crate::world::Origin;
 
     fn line(kind: ChatKind, beyond_range: bool) -> ChatLine {

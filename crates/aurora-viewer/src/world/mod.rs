@@ -3029,8 +3029,15 @@ impl World {
         self.profiles.want(id);
     }
 
+    /// `id` is our Second Life partner, as our own profile says (asked when
+    /// the region's capabilities arrive). False until it answers.
+    pub fn is_partner(&self, id: &Uuid) -> bool {
+        !id.is_nil() && self.profiles.get(&self.agent_id).is_some_and(|p| p.partner == *id)
+    }
+
     /// Profiles to request now.
     pub fn take_profile_requests(&mut self) -> Vec<Uuid> {
+        self.profiles.retry_unanswered(Instant::now());
         self.profiles.take_requests()
     }
 
@@ -3957,6 +3964,12 @@ impl World {
                 if Some(handle) == self.main_region {
                     self.inventory.retry_failed();
                     self.inventory_background.resume(&self.inventory);
+                    // our own profile names our partner (`is_partner`): the
+                    // friend's heart is red for them. Asked again when the
+                    // reply is overdue (`Profiles::retry_unanswered`).
+                    // Firestorm asks its own profile at login too
+                    // (LLAgentPicksInfo::requestNumberOfPicks).
+                    self.profiles.want_watched(self.agent_id, Instant::now());
                 }
                 None
             }
@@ -11669,6 +11682,40 @@ mod motion_tests {
         assert_eq!(r.lsl_syntax_id, None);
         assert_eq!(r.animated_object_max_tris, 0);
         assert!(r.voice_server.is_empty());
+    }
+
+    #[test]
+    fn the_partner_is_the_one_our_own_profile_names() {
+        let (mut world, here) = teleport_fixture();
+        let (me, partner, friend) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        world.agent_id = me;
+        world.apply(NetEvent::MainRegionChanged { handle: here });
+        // the capabilities ask for our own profile, once
+        let caps = Arc::new(HashMap::new());
+        world.apply(NetEvent::Capabilities {
+            handle: here,
+            caps: caps.clone(),
+        });
+        assert_eq!(world.take_profile_requests(), [me]);
+        world.apply(NetEvent::Capabilities { handle: here, caps });
+        assert!(world.take_profile_requests().is_empty());
+        // unknown until it answers
+        assert!(!world.is_partner(&partner));
+        let own = |partner| {
+            NetEvent::AvatarProfile(Box::new(aurora_net::AvatarProfile {
+                id: me,
+                partner,
+                ..Default::default()
+            }))
+        };
+        world.apply(own(partner));
+        assert!(world.is_partner(&partner));
+        assert!(!world.is_partner(&friend));
+        assert!(!world.is_partner(&me));
+        // no partner: nobody is, a nil id included
+        world.apply(own(Uuid::nil()));
+        assert!(!world.is_partner(&partner));
+        assert!(!world.is_partner(&Uuid::nil()));
     }
 
     #[test]
