@@ -63,6 +63,7 @@ pub(super) enum Sender {
 /// An ExtEnvironment update waiting for its answer.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Applying {
+    handle: aurora_net::RegionHandle,
     target: Target,
     sender: Sender,
 }
@@ -104,9 +105,12 @@ impl App {
             return;
         };
         let title = aurora_i18n::tr!("ui-env-editor-apply-parcel");
-        let Some(target) = self.apply_target(false, title) else { return };
+        let Some((handle, target)) = self.apply_target(false, title) else {
+            return;
+        };
         let mask = crate::world::inventory::actions::held(&self.world.inventory, &item);
         let command = LandCommand::EnvironmentApply {
+            handle,
             local_id: target.local_id(),
             track: None,
             asset: item.asset_id,
@@ -115,7 +119,7 @@ impl App {
             day_length: -1,
             day_offset: -1,
         };
-        self.send_env_apply(target, command, Sender::Commit);
+        self.send_env_apply(handle, target, command, Sender::Commit);
     }
     /// LLEnvironment::isExtendedEnvironmentEnabled: the agent's region has
     /// ExtEnvironment (always in the offline demo).
@@ -367,8 +371,7 @@ impl App {
     }
 
     /// The selected parcel is in another region than the agent's (left by
-    /// a crossing): the request goes to the agent's region with only the
-    /// parcel's local id, so it would change the parcel of that id there.
+    /// a crossing), where nothing is applied, like the reference viewers.
     /// Refused with the reason.
     fn parcel_elsewhere(&mut self, title: &str) -> bool {
         let elsewhere = self
@@ -384,17 +387,18 @@ impl App {
         elsewhere
     }
 
-    /// Where "Apply To Parcel / Region" goes; WLParcelApplyFail when no
-    /// parcel can be identified.
-    fn apply_target(&mut self, region: bool, title: &str) -> Option<Target> {
+    /// Where "Apply To Parcel / Region" goes, in the agent's region;
+    /// WLParcelApplyFail when no parcel can be identified.
+    fn apply_target(&mut self, region: bool, title: &str) -> Option<(aurora_net::RegionHandle, Target)> {
+        let handle = self.world.main_region?;
         if region {
-            return Some(Target::Region);
+            return Some((handle, Target::Region));
         }
         if self.parcel_elsewhere(title) {
             return None;
         }
         match self.agent_or_selected_parcel() {
-            Some(p) if p.local_id != aurora_net::land::REGION_PARCEL_ID => Some(Target::Parcel(p.local_id)),
+            Some(p) if p.local_id != aurora_net::land::REGION_PARCEL_ID => Some((handle, Target::Parcel(p.local_id))),
             _ => {
                 log::warn!("environment: cannot identify the parcel, not applying");
                 self.env_alert(title, aurora_i18n::tr!("ui-env-apply-parcel-fail"));
@@ -417,7 +421,7 @@ impl App {
     }
 
     /// Send an ExtEnvironment update and wait for its answer.
-    fn send_env_apply(&mut self, target: Target, cmd: LandCommand, sender: Sender) {
+    fn send_env_apply(&mut self, handle: aurora_net::RegionHandle, target: Target, cmd: LandCommand, sender: Sender) {
         log::info!("environment: applying to {target:?}");
         let text = match target {
             Target::Region => aurora_i18n::tr!("ui-env-apply-sent-region"),
@@ -431,11 +435,12 @@ impl App {
         // About Land shows its environment loading when it is that parcel's
         if let Target::Parcel(id) = target
             && let Some(sel) = self.world.land.sel.as_mut()
+            && sel.handle == handle
             && sel.local_id() == Some(id)
         {
             sel.env = EnvState::Loading;
         }
-        self.env_applying = Some(Applying { target, sender });
+        self.env_applying = Some(Applying { handle, target, sender });
         self.day_sent = None;
         self.send(NetCommand::Land(cmd));
     }
@@ -446,7 +451,9 @@ impl App {
     pub(super) fn env_editor_apply(&mut self, region: bool) {
         let Some(mut doc) = self.env_editor.doc.clone() else { return };
         let title = self.fixed_title();
-        let Some(target) = self.apply_target(region, title) else { return };
+        let Some((handle, target)) = self.apply_target(region, title) else {
+            return;
+        };
         let item = self.env_editor.item.and_then(|id| self.world.inventory.items.get(&id).cloned());
         let flags = env_apply::apply_flags(
             item.as_ref()
@@ -461,6 +468,7 @@ impl App {
                     return;
                 }
                 LandCommand::EnvironmentApply {
+                    handle,
                     local_id: target.local_id(),
                     track: None,
                     asset: it.asset_id,
@@ -480,7 +488,7 @@ impl App {
                     return;
                 };
                 LandCommand::EnvironmentApplyDay {
-                    region: self.world.main_region,
+                    handle,
                     local_id: target.local_id(),
                     track: None,
                     day: day.to_llsd(),
@@ -490,7 +498,7 @@ impl App {
                 }
             }
         };
-        self.send_env_apply(target, cmd, Sender::Fixed);
+        self.send_env_apply(handle, target, cmd, Sender::Fixed);
     }
 
     /// doApplyEnvironment of the day cycle editor (inventory context): the
@@ -500,7 +508,9 @@ impl App {
     pub(super) fn day_editor_apply(&mut self, region: bool) {
         let Some(mut doc) = self.day_editor.doc.clone() else { return };
         let title = aurora_i18n::tr!("ui-day-editor-title");
-        let Some(target) = self.apply_target(region, title) else { return };
+        let Some((handle, target)) = self.apply_target(region, title) else {
+            return;
+        };
         let item = self.day_editor.item.and_then(|id| self.world.inventory.items.get(&id).cloned());
         let flags = env_apply::apply_flags(
             item.as_ref()
@@ -515,6 +525,7 @@ impl App {
                     return;
                 }
                 LandCommand::EnvironmentApply {
+                    handle,
                     local_id: target.local_id(),
                     track: None,
                     asset: it.asset_id,
@@ -525,7 +536,7 @@ impl App {
                 }
             }
             None => LandCommand::EnvironmentApplyDay {
-                region: self.world.main_region,
+                handle,
                 local_id: target.local_id(),
                 track: None,
                 day: doc.to_llsd(),
@@ -534,7 +545,7 @@ impl App {
                 day_offset: -1,
             },
         };
-        self.send_env_apply(target, cmd, Sender::Day);
+        self.send_env_apply(handle, target, cmd, Sender::Day);
     }
 
     /// doApplyCommit then onEditCommitted: the editor closes and the edit
@@ -545,10 +556,11 @@ impl App {
         let Some(flags) = self.day_editor.doc.as_ref().map(DayDoc::flags) else {
             return;
         };
-        let (context, timing, region) = (self.day_editor.context, self.day_editor.timing, self.day_editor.parcel_region);
+        let (context, timing) = (self.day_editor.context, self.day_editor.timing);
         // refused before the editor closes, so the edit is not lost; the
         // region was kept with the editor (About Land may be closed)
-        if self.day_editor.land_elsewhere(self.world.main_region) {
+        let region = self.day_editor.region;
+        if self.day_editor.elsewhere(self.world.main_region) {
             log::warn!("environment: the edited day is another region's, not applying");
             self.env_alert(
                 aurora_i18n::tr!("ui-day-editor-title"),
@@ -564,12 +576,13 @@ impl App {
             DayContext::Region => Target::Region,
             DayContext::Inventory => return,
         };
+        let Some(handle) = region else { return };
         let Some(day) = day else {
             log::info!("environment: the day is unchanged, nothing to apply");
             return;
         };
         let cmd = LandCommand::EnvironmentApplyDay {
-            region,
+            handle,
             local_id: target.local_id(),
             track: None,
             flags,
@@ -577,15 +590,15 @@ impl App {
             day_length: timing.0,
             day_offset: timing.1,
         };
-        self.send_env_apply(target, cmd, Sender::Commit);
+        self.send_env_apply(handle, target, cmd, Sender::Commit);
         self.day_sent = Some(Box::new(sent));
     }
 
     /// The answers of the frame to an update an editor sent: "applied", or
     /// WLRegionApplyFail with the server's reason.
     pub(super) fn env_apply_answers(&mut self) {
-        for (local_id, result) in std::mem::take(&mut self.world.environment_answers) {
-            let Some(applying) = self.env_applying.filter(|a| a.target.local_id() == local_id) else {
+        for (handle, local_id, result) in std::mem::take(&mut self.world.environment_answers) {
+            let Some(applying) = self.env_applying.filter(|a| a.handle == handle && a.target.local_id() == local_id) else {
                 continue;
             };
             self.env_applying = None;
@@ -641,8 +654,9 @@ impl App {
         let extended = self.extended_environment();
         self.day_editor.open = true;
         self.day_editor.context = context;
-        self.day_editor.parcel_region = match context {
+        self.day_editor.region = match context {
             DayContext::Parcel(_) => self.world.land.sel.as_ref().map(|sel| sel.handle),
+            // (its day is the one of the agent's region)
             DayContext::Region => self.world.main_region,
             DayContext::Inventory => None,
         };
@@ -861,7 +875,8 @@ impl App {
                 let asset = crate::demo::env::library_day_asset();
                 self.world
                     .land
-                    .environment(self.world.main_region, |local_id| LandCommand::EnvironmentApply {
+                    .environment(self.world.main_region, |handle, local_id| LandCommand::EnvironmentApply {
+                        handle,
                         local_id,
                         track: None,
                         asset,

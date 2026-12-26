@@ -2215,8 +2215,10 @@ pub enum NetCommand {
         experience: Uuid,
         body: aurora_llsd::Llsd,
     },
-    /// Touch an object (ObjectGrab + ObjectDeGrab), like a left click in SL.
+    /// Touch an object of a region (ObjectGrab + ObjectDeGrab), like a left
+    /// click in SL.
     Touch {
+        handle: RegionHandle,
         local_id: u32,
     },
     ObjectGrab {
