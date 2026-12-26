@@ -8,12 +8,15 @@
 //! is looked up, put side by side or made narrower, is then true of each side.
 //!
 //! - `x86`: 16 bytes with SSE4.1, the same with the instructions of AVX, 32 bytes with AVX2.
+//! - `neon`: 16 bytes, on an ARM processor of 64 bits.
 //! - `pair`: two registers of 16 bytes as one of 32, for the eight tiles of a stripe.
 //! - `plain`, for the tests: the same operations written out. They say what each of them does, hold the others to it, and show that the
 //!   machine asks for nothing else.
 //!
 //! What another processor needs to have the lanes: a [`Register`], and a [`Kind`] whose way is `ByBytes`.
 
+#[cfg(any(target_arch = "aarch64", test))]
+pub mod neon;
 mod pair;
 #[cfg(test)]
 pub mod plain;

@@ -76,13 +76,20 @@ unsafe fn try_register<R: Register, const N: usize>(name: &str) {
             of_two! {
                 bitand bitor bitxor without
                 add_8 add_16 add_32 sub_8 sub_16 sub_32 add_capped_8 add_signed_capped_8 mean_8
-                mul_16 mul_top_16 mul_fraction_16 mul_32
+                mul_16 mul_top_16 mul_32
                 max_8 max_16 min_16 min_32
                 is_8 is_16 is_32 is_above_8
                 look_up zip_low_8 zip_high_8 zip_low_16 zip_high_16 zip_low_32 zip_high_32 zip_low_64 zip_high_64 first_then_second
                 pack_32 pack_16 pack_unsigned_32 pack_unsigned_16
                 after_word before_word first_pairs
             }
+            // (-32768 is not to come twice)
+            let odd = b | Plain::all_16(1);
+            same!(
+                mul_fraction_16,
+                register::<R, N>(a).mul_fraction_16(register(odd)),
+                a.mul_fraction_16(odd)
+            );
             shifts! {
                 up_32: 1 4 28 31;
                 up_64: 1 4 63;

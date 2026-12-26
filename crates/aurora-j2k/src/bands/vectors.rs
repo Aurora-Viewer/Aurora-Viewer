@@ -1,6 +1,6 @@
 //! Sixteen numbers at a time: the operations that the loops of `bands` are written with, once for every processor.
 //!
-//! A vector is two halves of eight numbers: one register with AVX2, two without. What moves numbers from one place to another does it
+//! A vector is two halves of eight numbers: one register with AVX2, two elsewhere. What moves numbers from one place to another does it
 //! within each half, since only that is one instruction everywhere: the loops put two rows side by side in a vector, or the two halves of
 //! one.
 //!
@@ -12,6 +12,8 @@
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+#[cfg(any(target_arch = "aarch64", test))]
+mod neon;
 mod portable;
 #[cfg(target_arch = "x86_64")]
 mod sse41;
@@ -20,17 +22,23 @@ mod tests;
 mod wide;
 #[cfg(target_arch = "x86_64")]
 mod wide_avx2;
+#[cfg(any(target_arch = "aarch64", test))]
+mod wide_neon;
 #[cfg(target_arch = "x86_64")]
 mod wide_sse41;
 
 #[cfg(target_arch = "x86_64")]
 pub use avx2::Avx2;
+#[cfg(any(target_arch = "aarch64", test))]
+pub use neon::Neon;
 pub use portable::Portable;
 #[cfg(target_arch = "x86_64")]
 pub use sse41::Sse41;
 pub use wide::Wide;
 #[cfg(target_arch = "x86_64")]
 pub use wide_avx2::WideAvx2;
+#[cfg(any(target_arch = "aarch64", test))]
+pub use wide_neon::WideNeon;
 #[cfg(target_arch = "x86_64")]
 pub use wide_sse41::WideSse41;
 
@@ -136,7 +144,7 @@ pub trait Pixels: Vector<Number = i16> {
 }
 
 /// The operations of a vector type, one a line: each of them is unsafe for the reasons that the traits give, and for no other.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! operations {
     ($(
         fn $name:ident $(<const $constant:ident: $kind:ty>)? ($($argument:tt)*) $(-> $result:ty)? { $($body:tt)* }
@@ -148,5 +156,5 @@ macro_rules! operations {
         }
     )*};
 }
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use operations;

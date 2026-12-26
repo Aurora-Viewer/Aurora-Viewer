@@ -10,6 +10,8 @@ use super::lifting::{Scale, Seen};
 use super::mips;
 #[cfg(target_arch = "x86_64")]
 use super::vectors::{Avx2, Sse41, WideAvx2, WideSse41};
+#[cfg(any(target_arch = "aarch64", test))]
+use super::vectors::{Neon, WideNeon};
 use super::vectors::{Portable, Wide};
 use crate::processor::Processor;
 
@@ -182,6 +184,8 @@ macro_rules! loops {
 }
 
 static PORTABLE: Loops = loops!(Portable, Wide);
+#[cfg(any(target_arch = "aarch64", test))]
+static NEON: Loops = loops!(Neon, WideNeon);
 #[cfg(target_arch = "x86_64")]
 static SSE41: Loops = loops!(Sse41, WideSse41, "sse4.1");
 #[cfg(target_arch = "x86_64")]
@@ -199,7 +203,9 @@ impl Loops {
             Processor::Avx => &AVX,
             #[cfg(target_arch = "x86_64")]
             Processor::Sse41 => &SSE41,
-            _ => &PORTABLE,
+            #[cfg(any(target_arch = "aarch64", test))]
+            Processor::Neon => &NEON,
+            Processor::Portable => &PORTABLE,
         }
     }
 

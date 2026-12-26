@@ -103,7 +103,8 @@ fn every_kind_of_vector_gives_the_same_numbers() {
         // SAFETY: plain Rust; and the others when the processor has what they are named after.
         unsafe {
             let (right, right_wide) = (made_by::<Portable>(&short), made_by::<Wide>(&wide));
-            let _ = (&right, &right_wide);
+            assert_eq!(made_by::<Neon>(&short), right);
+            assert_eq!(made_by::<WideNeon>(&wide), right_wide, "{:?}, {}", wide.scale, wide.factor);
             #[cfg(target_arch = "x86_64")]
             {
                 if is_x86_feature_detected!("sse4.1") {

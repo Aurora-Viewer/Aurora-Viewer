@@ -6,7 +6,9 @@ use crate::tests::{
     reference::{Texel, is_off, read},
 };
 /// (any set of instructions would do that every PC has: they all give the same bits)
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(target_arch = "aarch64")]
+use crate::wide::Neon as Usual;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 use crate::wide::Portable as Usual;
 #[cfg(target_arch = "x86_64")]
 use crate::wide::Sse2 as Usual;

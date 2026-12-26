@@ -11,6 +11,9 @@ use std::sync::OnceLock;
 pub enum Processor {
     /// Any one: plain Rust.
     Portable,
+    /// ARM of 64 bits: all of them have NEON. (In a test, any one: `neon`.)
+    #[cfg(any(target_arch = "aarch64", test))]
+    Neon,
     /// x86-64 with SSE4.1, SSSE3 and POPCNT: from 2008 on.
     Sse41,
     /// With AVX. The same operations, by instructions of three operands: 3 to 9 % less time where they are many (December 2026).
@@ -48,6 +51,9 @@ fn detect() -> Processor {
             Processor::Avx2Pext
         };
     }
+    #[cfg(target_arch = "aarch64")]
+    return Processor::Neon;
+    #[cfg(not(target_arch = "aarch64"))]
     Processor::Portable
 }
 
@@ -90,7 +96,10 @@ mod tests {
             use Processor::*;
             let before = MOST.replace(Avx2Pext);
             let best = Processor::best();
-            for kind in [Portable, Sse41, Avx, Avx2, Avx2Pext].into_iter().filter(|kind| *kind <= best) {
+            for kind in [Portable, Neon, Sse41, Avx, Avx2, Avx2Pext]
+                .into_iter()
+                .filter(|kind| *kind <= best)
+            {
                 MOST.set(kind);
                 test(kind);
             }
