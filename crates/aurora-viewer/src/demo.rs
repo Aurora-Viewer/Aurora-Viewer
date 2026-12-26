@@ -7737,7 +7737,7 @@ pub fn events() -> Vec<NetEvent> {
         for o in mirror::objects(id) {
             add(o);
         }
-        id += mirror::COUNT;
+        id += mirror::count();
     }
     if neon_room::enabled() {
         for o in neon_room::objects(id) {

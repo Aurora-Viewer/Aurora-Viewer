@@ -243,6 +243,7 @@ impl PreparedGeom {
                     f.vertices.iter().map(|v| v.uv).collect(),
                 )
             });
+            let own_normals = pick && f.skin.is_none() && aurora_render::own_normals(&f.vertices, &f.indices);
             let mut original = None;
             if mesh && let Some(skin) = &mut f.skin {
                 pack_skin_pairs(skin);
@@ -253,7 +254,10 @@ impl PreparedGeom {
             if let Some((positions, uvs)) = pick_vertices {
                 // In the usual case the picker can take the index vector
                 // after the GPU copy. Only a renumbered face has two lists.
-                pick_faces.push(Some(PickFace::new(positions, uvs, original.unwrap_or_default())));
+                pick_faces.push(Some(PickFace {
+                    own_normals,
+                    ..PickFace::new(positions, uvs, original.unwrap_or_default())
+                }));
             }
         }
         // Upload all material faces together when they fit. This does
@@ -2008,6 +2012,7 @@ mod tests {
         };
         assert_eq!(gpu.indices, [2, 0, 1]);
         assert_eq!(pick.indices, gpu.indices);
+        assert!(pick.own_normals, "a flat face");
         for &i in &pick.indices {
             let i = usize::from(i);
             assert_eq!(pick.positions[i], gpu.vertices[i].pos);
