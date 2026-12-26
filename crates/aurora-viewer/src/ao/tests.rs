@@ -1584,12 +1584,28 @@ fn swimming_requires_all_eight_resolved_lists_in_the_selected_aurora_set() {
         broken.states.get_mut(&state).expect("slot").steps[0].members[0].asset = Uuid::nil();
         assert_eq!(broken.core_swimming_slots(), State::CORE_SWIMMING.len() - 1);
     }
+    // an original not known yet: the set is not complete, but may be soon
+    let original = set.states[&State::CORE_SWIMMING[0]].steps[0].members[0].original;
+    inv.items.remove(&original);
+    let mut waiting = inventory::Catalog::default();
+    waiting.refresh(&mut inv);
+    assert!(!waiting.swimming_ready(set.id) && !waiting.settled(set.id));
+    // another set selected, with no swimming: nothing to wait for
+    let other = Set::new("Another".into());
+    waiting.sets.push(other.clone());
+    assert!(!waiting.swimming_ready(other.id) && waiting.settled(other.id));
+    // the server says it is gone: known, and not ready
+    inv.items_missing(vec![original]);
+    let mut gone = inventory::Catalog::default();
+    gone.refresh(&mut inv);
+    assert!(!gone.swimming_ready(set.id) && gone.settled(set.id));
     let empty = Set::new("No swimming".into());
     let id = empty.id;
     catalog.sets.push(empty);
     assert!(!catalog.swimming_ready(id), "another complete set cannot unlock this selection");
+    assert!(catalog.settled(id));
     catalog.loading = true;
-    assert!(!catalog.swimming_ready(set.id));
+    assert!(!catalog.swimming_ready(set.id) && !catalog.settled(set.id));
     catalog.loading = false;
     catalog.failed = true;
     assert!(!catalog.swimming_ready(set.id));
@@ -2025,7 +2041,7 @@ fn the_walk_stays_through_a_turn_signal_until_the_avatar_has_stopped() {
             let mut server = glam::Vec3::new(10.0, 10.0, 20.0);
             world
                 .agent
-                .on_server_update_at(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
+                .on_server_update_simulated(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
             let mut runtime = Runtime::default();
             let mut listed: Option<PlayingAnimation> = None;
             let mut sent = Vec::new();
@@ -2039,7 +2055,7 @@ fn the_walk_stays_through_a_turn_signal_until_the_avatar_has_stopped() {
                 server += velocity * dt;
                 world
                     .agent
-                    .on_server_update_at(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
+                    .on_server_update_simulated(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
                 world.agent.update(&Default::default(), false, dt, 5.0);
                 let state = if walking { State::Walking } else { State::TurningLeft };
                 if listed.is_none_or(|l| l.id != state.motion()) {
@@ -2388,7 +2404,7 @@ fn with_aurora_movement_the_walk_stays_until_the_avatar_has_stopped() {
             world.update_own_locomotion(None, 0.0, at(0), None);
             world
                 .agent
-                .on_server_update_at(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
+                .on_server_update_simulated(server, glam::Vec3::ZERO, glam::Vec3::ZERO, false, true, at(0));
             world.agent.set_predicting(true);
             let mut runtime = Runtime::default();
             let mut listed: Option<PlayingAnimation> = None;
@@ -2402,7 +2418,7 @@ fn with_aurora_movement_the_walk_stays_until_the_avatar_has_stopped() {
                 server += velocity * dt;
                 world
                     .agent
-                    .on_server_update_at(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
+                    .on_server_update_simulated(server, velocity, glam::Vec3::ZERO, false, true, at(ms));
                 let state = match walking {
                     true => State::Walking,
                     false if answered >= off => State::TurningLeft,

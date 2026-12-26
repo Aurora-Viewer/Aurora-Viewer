@@ -665,6 +665,11 @@ impl SearchUi {
         self.tab() == Tab::Web && self.web.focused && self.web.running()
     }
 
+    /// The window's page, for its volume (`App::sync_web_volume`).
+    pub fn web_pages(&mut self) -> impl Iterator<Item = &mut WebView> {
+        std::iter::once(&mut self.web)
+    }
+
     /// The web page that has the keyboard, if any.
     pub fn focused_web(&mut self) -> Option<&mut WebView> {
         (self.tab() == Tab::Web && self.web.focused && self.web.running()).then_some(&mut self.web)
