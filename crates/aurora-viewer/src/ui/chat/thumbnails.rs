@@ -102,6 +102,14 @@ struct Slot {
     layer: Option<egui::LayerId>,
     clip: Option<Rect>,
     vertical: bool,
+    /// The dock's layer, when the strip stands in a gap inside the dock
+    /// (#3552), and whether the dock stands over the strip for now. egui
+    /// raises an area pressed on, so the dock's background would otherwise
+    /// cover the gap after a press on the dock and take the thumbnails'
+    /// clicks; while a toolbar button is dragged, the dock stands over the
+    /// strip instead, so the gap is the dock's drop target even after a
+    /// press on the strip raised it.
+    over: Option<(egui::LayerId, bool)>,
 }
 
 impl Slot {
@@ -118,6 +126,19 @@ impl Slot {
             self.rect.height()
         };
         (height - self.size) / 2.0
+    }
+
+    /// What the squares, the "+N" and the arrows answer to: drags too, which
+    /// do nothing. The strip stands over the bar's widened block spacing
+    /// (#3552), which senses drags: a square that sensed clicks alone would
+    /// leave it the drag, and the hover with it. Not in a toolbar's own block
+    /// of thumbnails (`reserve_toolbar`): dragging it there moves the block.
+    fn sense(self) -> Sense {
+        if self.clip.is_some() {
+            Sense::click()
+        } else {
+            Sense::click_and_drag()
+        }
     }
 
     fn square(self, index: usize) -> Rect {
@@ -173,6 +194,27 @@ impl Thumbnails {
         }
     }
 
+    /// `count` conversations open beside the chat bar, for a test.
+    #[cfg(test)]
+    pub(crate) fn open_for_test(&mut self, count: u128, scroll: bool) {
+        self.place = ChatThumbnails::ChatBar;
+        self.plus_n = !scroll;
+        self.items = (1..=count).map(|id| (Uuid::from_u128(id), 0)).collect();
+    }
+
+    /// Where the last bar kept the strip, for a test.
+    #[cfg(test)]
+    pub(crate) fn reserved_for_test(&self) -> Option<Rect> {
+        self.slot.map(|slot| slot.rect)
+    }
+
+    /// Would the strip in `room` be a lone "+N" (one square for several
+    /// conversations, no arrows)? The rooms beside a chat block skip such a
+    /// room while another shows faces (`sizing::room_beside_chat`, #3552).
+    pub fn lone_plus_n(&self, size: f32, pad: f32, room: f32) -> bool {
+        self.bar_width(size, pad, room) > 0.0 && self.centred_gap_width(size, pad, room) == 0.0
+    }
+
     /// Is the option to scroll the thumbnails with arrows on (`prepare`)?
     pub fn scrolls(&self) -> bool {
         !self.plus_n
@@ -210,7 +252,18 @@ impl Thumbnails {
                 layer,
                 clip: None,
                 vertical: false,
+                over: None,
             });
+        }
+    }
+
+    /// Keeps the reserved strip right above `layer` (the dock's), for a
+    /// strip that stands inside the dock's rect (#3552); right under it
+    /// while a toolbar button is dragged (`yields`), so the drop target,
+    /// which picks the bar under the pointer by its layer, keeps the gap.
+    pub fn stand_over(&mut self, layer: egui::LayerId, yields: bool) {
+        if let Some(slot) = &mut self.slot {
+            slot.over = Some((layer, yields));
         }
     }
 
@@ -278,6 +331,7 @@ pub fn reserve_top(ctx: &egui::Context, rect: Rect, size: f32, island: bool, lay
                     layer,
                     clip: None,
                     vertical: false,
+                    over: None,
                 },
             ),
         )
@@ -298,6 +352,7 @@ pub fn reserve_toolbar(ctx: &egui::Context, rect: Rect, size: f32, layer: egui::
                     layer: Some(layer),
                     clip: Some(clip),
                     vertical,
+                    over: None,
                 },
             ),
         )
@@ -504,6 +559,8 @@ pub fn show(
     let ctx = ui.ctx().clone();
     let t = &st.thumbnails;
     let editing = crate::ui::toolbar::ToolbarUi::intercepting(&ctx);
+    // (the bars, drawn before, read where the strip stood last frame)
+    ctx.data_mut(|d| d.remove::<Rect>(strip_id()));
     if editing && top_slot(&ctx).is_none() {
         return;
     }
@@ -549,15 +606,24 @@ pub fn show(
                 layer: None,
                 clip: None,
                 vertical: false,
+                over: None,
             }
         }
     };
+    if slot.clip.is_none() {
+        ctx.data_mut(|d| d.insert_temp(strip_id(), slot.rect));
+    }
     let _context = crate::ui::toolbar::native_context::Scope::new(&ctx, "bar_conversations");
     let now = ctx.input(|i| i.time);
     st.thumbnails.flashes.begin(now);
     let mut moving = false;
     if slot.island {
         islands::area(&ctx, p, "conversation_thumbnails", slot.rect, |ui| {
+            match slot.over {
+                Some((dock, true)) => ui.ctx().set_sublayer(ui.layer_id(), dock),
+                Some((dock, false)) => ui.ctx().set_sublayer(dock, ui.layer_id()),
+                None => {}
+            }
             if editing {
                 crate::ui::toolbar::edit_mode::preview(ui);
             }
@@ -592,6 +658,13 @@ pub fn show(
     }
 }
 
+/// Where the strip of thumbnails stands (not a toolbar's own block of them),
+/// kept in egui's memory for the bars: a block spacing under it draws its
+/// glyph above (#3552).
+pub(crate) fn strip_id() -> egui::Id {
+    egui::Id::unique("conversation_thumbnails_strip_rect")
+}
+
 /// The row of thumbnails in `slot`; returns whether a flash moves.
 #[allow(clippy::too_many_arguments)]
 fn row(
@@ -623,6 +696,13 @@ fn row(
         .collect();
     let arrows = !slot.vertical && items.len() > plain && scrolled > 0;
     let mut moving = false;
+    // The whole strip takes the pointer, the room between two squares too, or
+    // the block spacing under it would show its tip and take a drag there
+    // (#3552). Before the squares, which stand over it. Drags alone: a click
+    // beside a square still goes to that square.
+    if slot.clip.is_none() {
+        ui.interact(slot.rect, egui::Id::unique("conversation_thumbnails_strip"), Sense::DRAG);
+    }
     if arrows {
         let (mut start, count) = window(items.len(), scrolled, st.thumbnails.scroll);
         if let Some(id) = st.thumbnails.scroll_into.take()
@@ -661,6 +741,7 @@ fn row(
             can_left,
             unread_left,
             aurora_i18n::tr!("common-previous"),
+            slot.sense(),
         );
         let steps_right = scroll_arrow(
             ui,
@@ -670,6 +751,7 @@ fn row(
             can_right,
             unread_right,
             aurora_i18n::tr!("common-next"),
+            slot.sense(),
         );
         // one notch per step over the whole strip (LLChicletPanel::handleScrollWheel;
         // wheel down / positive Legacy clicks → right). spin_wheel sees the
@@ -689,7 +771,7 @@ fn row(
             let (wash, flashing) = st.thumbnails.flashes.mark(id, unread, now, st.thumbnails.still);
             let wash = if st.thumbnails.flash { wash } else { 0.0 };
             moving |= flashing && st.thumbnails.flash;
-            let resp = thumbnail(ui, p, world, st, pics, images, id, unread, on_screen, wash, rect);
+            let resp = thumbnail(ui, p, world, st, pics, images, id, unread, on_screen, wash, rect, slot.sense());
             super::conv_menu::attach(&resp, p, world, &mut st.thumbnails.actions, Some(id));
             if resp.clicked() {
                 toggle(&ctx, world, st, panels, id, on_screen);
@@ -717,7 +799,7 @@ fn row(
             let (wash, flashing) = st.thumbnails.flashes.mark(id, unread, now, st.thumbnails.still);
             let wash = if st.thumbnails.flash { wash } else { 0.0 };
             moving |= flashing && st.thumbnails.flash;
-            let resp = thumbnail(ui, p, world, st, pics, images, id, unread, on_screen, wash, rect);
+            let resp = thumbnail(ui, p, world, st, pics, images, id, unread, on_screen, wash, rect, slot.sense());
             super::conv_menu::attach(&resp, p, world, &mut st.thumbnails.actions, Some(id));
             if resp.clicked() {
                 toggle(&ctx, world, st, panels, id, on_screen);
@@ -729,7 +811,7 @@ fn row(
         }
         if !rest.is_empty() {
             let rect = square(in_sight.len());
-            if let Some(id) = more(ui, p, world, &items, &rest, rect) {
+            if let Some(id) = more(ui, p, world, &items, &rest, rect, slot.sense()) {
                 toggle(&ctx, world, st, panels, id, false);
             }
         }
@@ -740,8 +822,18 @@ fn row(
 /// One scroll arrow of the chiclet strip (LLChicletPanel). Returns how many
 /// steps this frame (click, or hold after `held_down_delay` every 50 ms).
 /// `unread` is the sum of counters behind that arrow (shown as the bar count).
-fn scroll_arrow(ui: &mut egui::Ui, p: &Palette, rect: Rect, icon: &str, enabled: bool, unread: usize, tip: impl Into<String>) -> u32 {
-    let resp = ui.interact(rect, egui::Id::unique(("conversation_thumbnails_scroll", icon)), Sense::click());
+#[allow(clippy::too_many_arguments)]
+fn scroll_arrow(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    rect: Rect,
+    icon: &str,
+    enabled: bool,
+    unread: usize,
+    tip: impl Into<String>,
+    sense: Sense,
+) -> u32 {
+    let resp = ui.interact(rect, egui::Id::unique(("conversation_thumbnails_scroll", icon)), sense);
     let hold_id = resp.id.with("thumb_scroll_hold");
     islands::slot_face(ui, p, rect, resp.hovered() && enabled, false);
     if let Some(t) = crate::ui::icons::global(icon) {
@@ -796,8 +888,8 @@ fn scroll_arrow(ui: &mut egui::Ui, p: &Palette, rect: Rect, icon: &str, enabled:
 }
 
 /// The "+N" square and its menu of conversations left out of the row.
-fn more(ui: &mut egui::Ui, p: &Palette, world: &World, items: &[(Uuid, usize)], rest: &[usize], rect: Rect) -> Option<Uuid> {
-    let resp = ui.interact(rect, egui::Id::unique("conversation_thumbnails_more"), Sense::click());
+fn more(ui: &mut egui::Ui, p: &Palette, world: &World, items: &[(Uuid, usize)], rest: &[usize], rect: Rect, sense: Sense) -> Option<Uuid> {
+    let resp = ui.interact(rect, egui::Id::unique("conversation_thumbnails_more"), sense);
     islands::slot_face(ui, p, rect, resp.hovered(), false);
     let unread: usize = rest.iter().map(|&i| items[i].1).sum();
     let (at, align) = if unread > 0 {
@@ -860,8 +952,9 @@ fn thumbnail(
     on_screen: bool,
     wash: f32,
     rect: Rect,
+    sense: Sense,
 ) -> egui::Response {
-    let resp = ui.interact(rect, egui::Id::unique(("conversation_thumbnail", id)), Sense::click());
+    let resp = ui.interact(rect, egui::Id::unique(("conversation_thumbnail", id)), sense);
     islands::slot_face(ui, p, rect, resp.hovered(), on_screen);
     if wash > 0.0 {
         crate::ui::widgets::attention_mark(ui.painter(), p, rect, ui.visuals().window_corner_radius, wash);
@@ -925,6 +1018,7 @@ mod tests {
             layer: None,
             clip: None,
             vertical: true,
+            over: None,
         };
         let (shown, rest) = arrange(&items(&[0, 0, 0, 0, 3, 1]), fit(slot.rect.height(), slot.size, slot.padding()));
         assert_eq!(shown, [0, 4, 5]);
@@ -964,6 +1058,7 @@ mod tests {
                 layer: Some(egui::LayerId::background()),
                 clip: Some(rect),
                 vertical: false,
+                over: None,
             }
         };
         let (usual, raised) = (slot(islands::HEIGHT), slot(islands::HEIGHT + 26.0));
@@ -986,6 +1081,7 @@ mod tests {
             layer: Some(egui::LayerId::background()),
             clip: None,
             vertical: false,
+            over: None,
         };
         assert_eq!(legacy.padding(), 0.0);
         assert_eq!(legacy.square(0).top(), legacy.rect.top());
@@ -1135,5 +1231,160 @@ mod tests {
         assert_eq!(scroll, 3);
         scroll_to(&mut scroll, 1, 2);
         assert_eq!(scroll, 1);
+    }
+
+    /// One frame of a block spacing (or a toolbar's block) `under` with the
+    /// strip `slot` over it: is `under` hovered, is it dragged.
+    fn over_a_spacing(
+        ctx: &egui::Context,
+        world: &mut World,
+        st: &mut ChatUi,
+        panels: &mut Panels,
+        slot: Slot,
+        time: f64,
+        events: Vec<egui::Event>,
+        spacing_under: bool,
+    ) -> (bool, bool) {
+        let p = crate::theme::Theme::default().palette();
+        let mut under = (false, false);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                if spacing_under {
+                    let spacing = ui.interact(slot.rect.expand(12.0), egui::Id::unique("spacing"), Sense::click_and_drag());
+                    under = (spacing.hovered(), spacing.dragged());
+                }
+                st.thumbnails.slot = Some(Slot {
+                    layer: Some(ui.layer_id()),
+                    ..slot
+                });
+                let none = HashMap::new();
+                show(ui, &p, world, st, panels, &none, &none, ui.max_rect(), false);
+            },
+        );
+        crate::ui::login::test_output(output);
+        under
+    }
+
+    /// #3552: over the classic bar's widened block spacing, the squares, the
+    /// "+N" and the arrows keep their hover and take the drags, which move
+    /// nothing; a click still opens the conversation and a right click its
+    /// menu. In a toolbar's own block of thumbnails, a drag still moves the
+    /// block.
+    #[test]
+    fn thumbnails_over_a_block_spacing_keep_their_hover_and_drags() {
+        let button = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let (left, right) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
+        let library = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        // 8 conversations in a room of 4: three squares and "+N", or arrows
+        for (scroll, block) in [(false, false), (true, false), (false, true)] {
+            let slot = Slot {
+                rect: Rect::from_min_size(Pos2::new(300.0, 550.0), Vec2::new(row_width(4, 22.0, 0.0), 22.0)),
+                size: 22.0,
+                island: false,
+                layer: None,
+                clip: block.then_some(Rect::EVERYTHING),
+                vertical: false,
+                over: None,
+            };
+            // a square, then each end of the strip ("+N", the arrows); a
+            // toolbar's own block pads its squares, so only squares there
+            let probes = if block {
+                [1, 0, 2].map(|index| slot.square(index).center())
+            } else {
+                [
+                    slot.rect.center() + Vec2::new(6.0, 0.0),
+                    Pos2::new(slot.rect.left() + 3.0, slot.rect.center().y),
+                    Pos2::new(slot.rect.right() - 3.0, slot.rect.center().y),
+                ]
+            };
+            let bench = || {
+                let ctx = egui::Context::default();
+                crate::theme::Theme::default().apply(&ctx, 1.0);
+                let mut st = ChatUi::default();
+                st.thumbnails.place = ChatThumbnails::ChatBar;
+                st.thumbnails.plus_n = !scroll;
+                st.thumbnails.items = items(&[0; 8]);
+                let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+                panels.chat = false;
+                (ctx, World::new(library.clone()), st, panels)
+            };
+            for at in probes {
+                let (ctx, mut world, mut st, mut panels) = bench();
+                let mut time = 0.0;
+                let mut frame = |events| {
+                    time += 0.1;
+                    over_a_spacing(&ctx, &mut world, &mut st, &mut panels, slot, time, events, true)
+                };
+                frame(vec![]);
+                frame(vec![egui::Event::PointerMoved(at)]);
+                let (hovered, _) = frame(vec![]);
+                assert_eq!(hovered, block, "hover at {at:?}, arrows {scroll}, block {block}");
+                frame(vec![button(at, left, true)]);
+                let away = at + Vec2::new(0.0, -200.0);
+                frame(vec![egui::Event::PointerMoved(away)]);
+                let (_, dragged) = frame(vec![]);
+                assert_eq!(dragged, block, "drag at {at:?}, arrows {scroll}, block {block}");
+                frame(vec![button(away, left, false)]);
+                frame(vec![]);
+                assert!(!panels.chat, "a drag opens nothing");
+            }
+            // between two squares: the strip's, not the spacing's under it
+            if !block && !scroll {
+                let between = Pos2::new(slot.square(0).right() + 2.0, slot.rect.center().y);
+                let (ctx, mut world, mut st, mut panels) = bench();
+                for (i, events) in [vec![], vec![egui::Event::PointerMoved(between)], vec![]].into_iter().enumerate() {
+                    let (hovered, _) = over_a_spacing(&ctx, &mut world, &mut st, &mut panels, slot, 0.1 * (i + 1) as f64, events, true);
+                    assert!(i < 2 || !hovered, "the spacing answers between two squares");
+                }
+                assert_eq!(ctx.data(|d| d.get_temp::<Rect>(strip_id())), Some(slot.rect));
+                // with nothing under the strip, a click just beside a square
+                // still opens its conversation
+                let beside = Pos2::new(slot.square(0).right() + 1.0, slot.rect.center().y);
+                let (ctx, mut world, mut st, mut panels) = bench();
+                for (i, events) in [
+                    vec![],
+                    vec![egui::Event::PointerMoved(beside)],
+                    vec![button(beside, left, true)],
+                    vec![button(beside, left, false)],
+                    vec![],
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    over_a_spacing(&ctx, &mut world, &mut st, &mut panels, slot, 0.1 * (i + 1) as f64, events, false);
+                }
+                assert!(panels.chat, "a click between two squares opens the nearer conversation");
+            }
+            // a square: its click, then its right click
+            let at = slot.rect.center() + Vec2::new(-6.0, 0.0);
+            for press in [left, right] {
+                let (ctx, mut world, mut st, mut panels) = bench();
+                for (i, events) in [
+                    vec![],
+                    vec![egui::Event::PointerMoved(at)],
+                    vec![button(at, press, true)],
+                    vec![button(at, press, false)],
+                    vec![],
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    over_a_spacing(&ctx, &mut world, &mut st, &mut panels, slot, 0.1 * (i + 1) as f64, events, true);
+                }
+                assert_eq!(panels.chat, press == left, "a click opens the conversation");
+                assert_eq!(egui::Popup::is_any_open(&ctx), press == right, "a right click its menu");
+            }
+        }
     }
 }

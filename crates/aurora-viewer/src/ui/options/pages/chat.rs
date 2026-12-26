@@ -448,7 +448,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 cx.subs(off, |cx| {
                     cx.toggle(
                         tr!("ui-options-chat-thumbnails-scroll"),
-                        tr!("ui-options-chat-thumbnails-scroll-hint"),
+                        tr!("ui-options-chat-thumbnails-scroll-about"),
                         &field!(chat_thumbnails_scroll),
                     );
                 });
