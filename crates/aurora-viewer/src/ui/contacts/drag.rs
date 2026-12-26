@@ -19,8 +19,17 @@
 use super::*;
 use crate::ui::call_invite::PersonDrag;
 
+/// A resident's name dragged onto a contact set. A response that already
+/// takes drags is used as it is: `Response::interact` registers it again
+/// over its whole rect (egui 0.37), and the rect of a link that wraps covers
+/// the names and links before it on its first row (#6100).
 pub(crate) fn person_source(response: &egui::Response, id: Uuid) {
-    if !id.is_nil() {
+    if id.is_nil() {
+        return;
+    }
+    if response.sense.senses_drag() {
+        response.dnd_set_drag_payload(PersonDrag(id));
+    } else {
         response.interact(Sense::click_and_drag()).dnd_set_drag_payload(PersonDrag(id));
     }
 }

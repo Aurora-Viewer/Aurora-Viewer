@@ -138,6 +138,13 @@ pub(super) fn reserve_icon(job: &mut LayoutJob, size: f32, lead: f32) {
 
 /// One wrapping, clickable atom: marker and destination share interaction
 /// and cannot separate into unrelated controls. Selection copies `text`.
+///
+/// `drag`: the link is also dragged (a resident's name, dropped on a contact
+/// set). Its rows take the drag as they are allocated: `Response::interact`
+/// on the response of a link that wraps registers the box around all its
+/// rows, from the left edge of the next row up to the end of this one, over
+/// the names and links before it on its first row (#6100).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn link(
     ui: &mut Ui,
     action: Action,
@@ -146,6 +153,7 @@ pub(super) fn link(
     color: Color32,
     background: Option<Color32>,
     emphasis: crate::ui::fonts::TextEmphasis,
+    drag: bool,
 ) -> Response {
     let behind = super::select::atom_begin(ui);
     let mut job = LayoutJob::default();
@@ -159,7 +167,12 @@ pub(super) fn link(
             ..emphasis.format(ui.ctx(), size, color)
         },
     );
-    let (origin, galley, response) = super::select::wrapping_label(ui, job.into(), ui.wrap_mode(), egui::Sense::click());
+    let sense = if drag {
+        egui::Sense::click_and_drag()
+    } else {
+        egui::Sense::click()
+    };
+    let (origin, galley, response) = super::select::wrapping_label(ui, job.into(), ui.wrap_mode(), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, ui.is_enabled(), text));
     if ui.is_rect_visible(response.rect) {
         let underline = if response.hovered() || response.has_focus() {
@@ -179,4 +192,114 @@ pub(super) fn link(
     }
     super::select::atom_end_rows(ui, behind, text, super::select::row_rects(&galley, origin));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rows of the painted texts that hold `needle`, in screen space.
+    fn rows_of(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Vec<egui::Rect> {
+        fn walk(shape: &egui::Shape, needle: &str, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                    out.extend(
+                        t.galley
+                            .rows
+                            .iter()
+                            .filter(|r| !r.glyphs.is_empty())
+                            .map(|r| r.rect().translate(t.pos.to_vec2())),
+                    );
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, needle, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|s| walk(&s.shape, needle, &mut out));
+        out
+    }
+
+    /// Two mentions in one line, the second wrapped after its marker: a
+    /// click on any row of either name opens that name, and the text before
+    /// them takes no click of theirs (#6100).
+    #[test]
+    fn every_row_of_each_link_takes_its_click() {
+        let theme = crate::theme::Theme::default();
+        for width in (140..420).step_by(3) {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx, 1.0);
+            let mut clicked: Vec<&'static str> = Vec::new();
+            let frame = |events: Vec<egui::Event>, clicked: &mut Vec<&'static str>| {
+                crate::ui::login::test_output(ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.allocate_ui(egui::vec2(width as f32, 400.0), |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                // as a conversation's text rows (emoji::text_rows_in)
+                                ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
+                                ui.label("Demo Sender");
+                                for (name, after) in [
+                                    (" @Near Tester ", "first words"),
+                                    (" @Far Away Tester ", "and a few more words after it"),
+                                ] {
+                                    let r = link(
+                                        ui,
+                                        Action::Profile,
+                                        name,
+                                        14.0,
+                                        Color32::WHITE,
+                                        Some(Color32::DARK_GRAY),
+                                        false.into(),
+                                        true,
+                                    );
+                                    // as the chat's `name_menu`: a resident's
+                                    // link is a drag source too
+                                    crate::ui::contacts::drag::person_source(&r, uuid::Uuid::from_u128(name.len() as u128));
+                                    if r.clicked() {
+                                        clicked.push(name);
+                                    }
+                                    ui.label(after);
+                                }
+                            });
+                        });
+                    },
+                ))
+            };
+            let shapes = frame(Vec::new(), &mut clicked).shapes;
+            let click = |at: egui::Pos2, clicked: &mut Vec<&'static str>| {
+                clicked.clear();
+                let press = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                frame(vec![egui::Event::PointerMoved(at)], clicked);
+                frame(vec![press(true)], clicked);
+                frame(vec![press(false)], clicked);
+            };
+            // the sender's name, before both links, opens neither
+            let sender = rows_of(&shapes, "Demo Sender")[0];
+            click(sender.center(), &mut clicked);
+            assert!(
+                clicked.is_empty(),
+                "{clicked:?} took the click on the text before it at width {width}"
+            );
+            for name in [" @Near Tester ", " @Far Away Tester "] {
+                let rows = rows_of(&shapes, name.trim());
+                assert!(!rows.is_empty(), "{name} painted at width {width}");
+                for row in rows {
+                    // the marker's reserved "M" is the first row's first glyph
+                    let at = egui::pos2(row.right() - 6.0, row.center().y);
+                    click(at, &mut clicked);
+                    assert_eq!(clicked, vec![name], "click at {at:?} (row {row:?}) at width {width}");
+                }
+            }
+        }
+    }
 }
