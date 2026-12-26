@@ -636,6 +636,64 @@ mod tests {
     }
 
     #[test]
+    fn another_grid_s_shapes_go_and_the_viewer_s_own_stay() {
+        let dir = std::env::temp_dir().join(format!("aurora-scene-grid-{}", uuid::Uuid::new_v4()));
+        let mut scene = Scene::new(dir.clone(), Arc::new(AvatarLibrary::load()));
+        let (mesh, sculpt, prim) = (
+            GeomKey::Mesh {
+                id: uuid::Uuid::from_u128(1),
+                lod: 3,
+                alt: 0,
+            },
+            GeomKey::Sculpt { hash: 2, lod: 3 },
+            key(3),
+        );
+        for k in [mesh, sculpt, prim] {
+            scene.geom_insert(k, ready(64));
+        }
+        let material = uuid::Uuid::from_u128(5);
+        scene.legacy_mats.insert(material, Default::default());
+        let downloaded = uuid::Uuid::from_u128(4);
+        scene.anims.get(&downloaded);
+        let built_in = scene.anims.local_ids();
+        assert!(!built_in.is_empty());
+
+        assert!(!scene.change_store(&dir));
+        assert!(scene.geoms.contains_key(&mesh), "the same grid: a relog keeps everything");
+
+        // still held by the Build window's mesh details at the logout
+        scene.geom_ref(mesh);
+        scene.inspected_mesh = Some(uuid::Uuid::from_u128(1));
+        let next = dir.join("next");
+        assert!(scene.change_store(&next));
+        assert!(scene.inspected_mesh.is_none());
+        assert_eq!(scene.textures.cache_dir(), next);
+        assert!(!scene.geoms.contains_key(&mesh) && !scene.geoms.contains_key(&sculpt));
+        assert!(scene.geoms.contains_key(&prim), "a prim is the same everywhere");
+        assert_eq!(scene.left_faces.len(), 2, "their room goes back to the renderer");
+        assert!(scene.legacy_mats.peek(&material).is_none());
+        assert_eq!(scene.anims.local_ids(), built_in);
+        for folder in ["tex", "mesh", "mat", "anim", "settings"] {
+            assert!(next.join(folder).is_dir(), "{folder}");
+        }
+        for store in [&dir, &next] {
+            assert!(crate::cache::sound_store(store).join("sound").is_dir(), "never the root's own");
+        }
+        assert!(!next.join("sound").exists());
+
+        // a sculpt still being shaped from a map of the grid left
+        assert!(scene.sculpt_of_grid_left(&sculpt, 0));
+        assert!(!scene.sculpt_of_grid_left(&sculpt, scene.store_changes));
+        assert!(!scene.sculpt_of_grid_left(&prim, 0) && !scene.sculpt_of_grid_left(&mesh, 0));
+        scene.geom_insert(sculpt, GeomState::Pending);
+        scene.geometry_failed(sculpt, 0);
+        assert!(!scene.geom_failed(&sculpt), "the shape asked for here is still coming");
+        scene.geometry_failed(sculpt, scene.store_changes);
+        assert!(scene.geom_failed(&sculpt));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn only_a_single_sufficient_range_can_go_before_the_usual_eviction() {
         let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
         scene.idle_geometry.adaptive_reuse = true;

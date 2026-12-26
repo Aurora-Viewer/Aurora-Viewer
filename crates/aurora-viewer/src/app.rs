@@ -2462,7 +2462,14 @@ impl App {
         }
         let appearance_ui = ui::appearance::AppearanceUi::restored(settings.appearance_tab);
         let chat_ui = ChatUi::from_settings(&settings);
-        let mut scene = Scene::new(cache, lib.clone());
+        // the store of the grid chosen last, for the login screen's sounds; the
+        // login itself goes to the store of its own grid (`change_store`)
+        let store = if std::env::var_os("AURORA_DEMO").is_none() {
+            crate::cache::grid_store(&cache, &settings.grid, &settings.login_uri())
+        } else {
+            cache
+        };
+        let mut scene = Scene::new(store, lib.clone());
         scene.jobs.execute(|| {
             crate::movement::strokes::pack();
         });
@@ -4366,6 +4373,17 @@ impl App {
         self.settings.save();
         // the grid's clock of an earlier session no longer counts (#4233)
         ui::bars::clock::begin_login();
+        // before anything of the grid can be asked for (never in the demo,
+        // which returned above)
+        let store = crate::cache::grid_store(&crate::settings::asset_cache_dir(), &self.settings.grid, &req.login_uri);
+        if self.scene.change_store(&store) {
+            // (the windows' own copies too: a held one is never asked again)
+            let images = self.ui_image_cache.take_all();
+            self.drop_ui_images(images);
+            self.forget_inventory_hover_images();
+            // (it can outlive the picture it was made from)
+            self.land_ui.band = None;
+        }
         self.net.login(req);
     }
 
@@ -12001,6 +12019,11 @@ impl App {
             self.ui_image_cache.used(&own.sl_image, now);
         }
         let gone = self.ui_image_cache.evict(self.scene.textures.stats.pressure > 0, now);
+        self.drop_ui_images(gone);
+    }
+
+    /// The images the cache let go: whatever shows one again asks for it.
+    fn drop_ui_images(&mut self, gone: Vec<uuid::Uuid>) {
         if gone.is_empty() {
             return;
         }

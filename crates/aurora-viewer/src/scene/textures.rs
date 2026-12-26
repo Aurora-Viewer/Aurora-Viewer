@@ -597,6 +597,10 @@ struct Entry {
     /// "Refresh textures" asked: what is held of it is forgotten as soon as
     /// no read, decode or download is under way (`TextureStreamer::refresh`).
     refresh: bool,
+    /// The refresh asked for is a change of grid's (`change_grid`): the
+    /// texture is read again from the store of the new grid, and the files
+    /// of the grid left stay.
+    other_grid: bool,
     /// Bumped by each refresh: an upload decoded before it is dropped.
     epoch: u32,
 }
@@ -689,6 +693,7 @@ impl Entry {
             queued: false,
             counted: 0,
             refresh: false,
+            other_grid: false,
             epoch: 0,
         }
     }
@@ -1610,6 +1615,8 @@ trait SlotTable {
         self.placeholder()
     }
     fn free(&mut self, slot: u32);
+    /// The slot shows its placeholder again, whatever it showed.
+    fn show_loading(&mut self, slot: u32) -> bool;
     /// The slot, while it shows the placeholder, shows the missing grey.
     fn show_missing(&mut self, slot: u32) -> bool;
     /// A slot holding these texels, None when refused.
@@ -1644,6 +1651,10 @@ impl SlotTable for Renderer {
 
     fn free(&mut self, slot: u32) {
         self.free_texture(slot);
+    }
+
+    fn show_loading(&mut self, slot: u32) -> bool {
+        self.textures.show_loading(slot)
     }
 
     fn show_missing(&mut self, slot: u32) -> bool {
@@ -1896,6 +1907,10 @@ pub struct TextureStreamer {
     /// disk cache.
     forgotten: Vec<(Uuid, CacheChange)>,
     cache_writes: CacheWrites,
+    /// Those of the grids left this session, by their store
+    /// (`change_grid`): one folder has one queue, so that what a first visit
+    /// still saves never lands after a removal of the next one.
+    left_writes: HashMap<PathBuf, CacheWrites>,
     waiting_reads: Vec<WaitingReads>,
     /// What evicted textures leave to free (`evict`), handed to the trash
     /// thread by `maintain`.
@@ -1912,6 +1927,10 @@ pub struct TextureStreamer {
     /// stayed white for as long as it was used, until the next login
     /// (#2822).
     slotless_ids: Vec<Uuid>,
+    /// The textures whose slot still shows pixels of the grid left
+    /// (`change_grid`, without the renderer at hand), until
+    /// `clear_grid_left`.
+    grid_left: Vec<Uuid>,
     reslotted: Vec<Uuid>,
     last_reslot: Instant,
     /// Textures that just became unavailable (`is_unavailable`): `upload`
@@ -2391,6 +2410,7 @@ impl TextureStreamer {
             dirty: Vec::new(),
             forgotten: Vec::new(),
             cache_writes,
+            left_writes: HashMap::new(),
             waiting_reads: Vec::new(),
             evicted: Vec::new(),
             evicted_sizes: HashMap::new(),
@@ -2398,6 +2418,7 @@ impl TextureStreamer {
             slotless: 0,
             slotless_unreported: 0,
             slotless_ids: Vec::new(),
+            grid_left: Vec::new(),
             reslotted: Vec::new(),
             last_reslot: Instant::now(),
             unavailable: Vec::new(),
@@ -2855,6 +2876,11 @@ impl TextureStreamer {
         self.ui_ready.remove(id);
         match self.entries.get_mut(id) {
             Some(e) => {
+                if e.other_grid {
+                    // (forgotten already, but as the change of grid does it: the files
+                    // of this store go too)
+                    self.forgotten.push((*id, self.cache_writes.forget(*id, self.cache_writer.clone())));
+                }
                 e.refresh = true;
                 Self::settle(&mut self.todo, &mut self.counts, *id, e);
             }
@@ -2862,6 +2888,103 @@ impl TextureStreamer {
             None => self.forgotten.push((*id, self.cache_writes.forget(*id, self.cache_writer.clone()))),
         }
         true
+    }
+
+    /// Another grid's store (`Scene::change_store`): what is held came from
+    /// the grid left, and the same id can be another texture there. Each
+    /// texture is forgotten as `refresh` does, but its files stay in the
+    /// store of its grid, and it is read again from the new one, once
+    /// something uses it. Its slot does not keep its texels meanwhile, as a
+    /// refresh does: the new grid may never give any (`clear_grid_left`).
+    /// The derived normal maps are made again from their source.
+    pub fn change_grid(&mut self, cache_dir: PathBuf, jobs: &Jobs) {
+        let _ = std::fs::create_dir_all(cache_dir.join("tex"));
+        // the files still to remove are those of the grid left
+        let mut forgotten = std::mem::take(&mut self.forgotten);
+        for (id, _) in self.entries.iter().filter(|(_, e)| e.refresh && !e.other_grid) {
+            // (a refresh asked for there, still waiting for its turn)
+            forgotten.push((*id, self.cache_writes.forget(*id, self.cache_writer.clone())));
+        }
+        self.cache_writes.queue(jobs, &self.cache_dir, forgotten);
+        // (the writes under way keep their own folder, and their queue)
+        let left = std::mem::take(&mut self.cache_writes);
+        self.left_writes.insert(self.cache_dir.to_path_buf(), left);
+        self.cache_writes = self.left_writes.remove(&cache_dir).unwrap_or_else(|| {
+            let mut writes = CacheWrites::default();
+            writes.start_recovery(&cache_dir);
+            writes
+        });
+        self.cache_dir = Arc::new(cache_dir);
+        self.dirty.clear();
+        self.evicted_sizes.clear();
+        // (missing there, not here)
+        self.evicted_gone.clear();
+        // (its reads go on, but none of this grid's may join them: `advance`)
+        self.waiting_reads.clear();
+        // (judged from the other grid's pixels)
+        self.foliage_by_id.clear();
+        // (missing there, not here)
+        self.unavailable.clear();
+        self.reset_legacy_bumps();
+        for (id, e) in self.entries.iter_mut() {
+            self.grid_left.push(*id);
+            e.decoded = None;
+            e.gpu_size = (0, 0);
+            e.alpha = AlphaKind::Opaque;
+            if self.legacy_bump_entries.contains_key(id) {
+                // (one on its way was made from the grid left)
+                e.epoch = e.epoch.wrapping_add(1);
+                e.gone = false;
+                Self::settle(&mut self.todo, &mut self.counts, *id, e);
+                continue;
+            }
+            if e.fetching && e.fetch_key != 0 && !e.cancelled {
+                self.dropped.push(e.fetch_key);
+                e.cancelled = true;
+            }
+            e.refresh = true;
+            e.other_grid = true;
+            e.dirty_cache = false;
+            // (a refresh keeps it until the new one replaces it)
+            e.sculpt = None;
+            // (a bake names the appearance service of the grid left:
+            // `acquire` gives this grid's)
+            if matches!(e.source, TexSource::Bake { .. }) {
+                e.urgent &= !own_bake(&self.own_bakes, &e.source);
+                e.source = TexSource::Asset;
+            }
+            self.ui_previews.invalidate(id);
+            self.ui_ready.remove(id);
+            Self::settle(&mut self.todo, &mut self.counts, *id, e);
+        }
+    }
+
+    /// The slots of the textures held at a change of grid show their
+    /// placeholder until the new grid's texels come, however late, or for
+    /// good if it has none: never the pixels of the grid left. Before
+    /// anything of the frame is uploaded or drawn.
+    pub fn clear_grid_left(&mut self, renderer: &mut Renderer) {
+        self.clear_grid_left_in(renderer);
+    }
+
+    fn clear_grid_left_in(&mut self, table: &mut impl SlotTable) {
+        for id in std::mem::take(&mut self.grid_left) {
+            if let Some(mask) = self.pick_masks.remove(&id) {
+                self.trash.push(mask.bits);
+            }
+            // (evicted since, it gave its slot back)
+            let Some(slot) = self.entries.get(&id).map(|e| e.slot).filter(|s| *s != NO_SLOT) else {
+                continue;
+            };
+            table.show_loading(slot);
+            set_slot_alpha(
+                &mut self.alpha_by_slot,
+                &mut self.generation,
+                &mut self.alpha_changes,
+                slot,
+                AlphaKind::Opaque,
+            );
+        }
     }
 
     /// The GPU device is lost (app/gpu_recovery.rs): the slots of the old
@@ -2896,6 +3019,8 @@ impl TextureStreamer {
         self.slotless = 0;
         self.slotless_unreported = 0;
         self.slotless_ids.clear();
+        // (their new slots show the placeholder)
+        self.grid_left.clear();
         // (the scene builds everything again on the new renderer)
         self.reslotted.clear();
         // Old jobs still hold the previous device's staging pool. Never
@@ -4259,7 +4384,11 @@ impl TextureStreamer {
                     {
                         trash.push(old);
                     }
-                    forgotten.push((id, cache_writes.forget(id, cache_writer.clone())));
+                    if std::mem::take(&mut e.other_grid) {
+                        e.cache_state = 0;
+                    } else {
+                        forgotten.push((id, cache_writes.forget(id, cache_writer.clone())));
+                    }
                 }
                 if e.refs == 0 {
                     return;
@@ -4823,7 +4952,8 @@ impl TextureStreamer {
                     Self::settle(&mut self.todo, &mut self.counts, id, e);
                     return;
                 }
-                if sculpt.is_some() {
+                // (a map of the grid left would shape the sculpts of this one)
+                if sculpt.is_some() && !e.other_grid {
                     e.sculpt = sculpt;
                     self.generation += 1;
                 }
@@ -4858,8 +4988,9 @@ impl TextureStreamer {
                 self.decodes = self.decodes.saturating_sub(1);
                 if let Some(e) = self.entries.get_mut(&id) {
                     e.decoding = false;
-                    if e.decode_attempt == DecodeAttempt::Superseded {
-                        // The failed result belongs to an older prefix.
+                    if e.decode_attempt == DecodeAttempt::Superseded || e.other_grid {
+                        // The failed result belongs to an older prefix, or to
+                        // the file of the grid left (nothing to remove here).
                         // Do not make the new source wait for its retry.
                         e.decode_attempt = DecodeAttempt::First;
                         Self::settle(&mut self.todo, &mut self.counts, id, e);
@@ -5393,6 +5524,11 @@ impl TextureStreamer {
                 continue;
             };
             if !e.dirty_cache {
+                continue;
+            }
+            if e.other_grid {
+                // the last bytes of the grid left: not for this store
+                e.dirty_cache = false;
                 continue;
             }
             if e.fetching {
@@ -7400,6 +7536,7 @@ mod tests {
             queued: false,
             counted: 0,
             refresh: false,
+            other_grid: false,
             epoch: 0,
         }
     }
@@ -9302,6 +9439,7 @@ mod tests {
         left: Vec<u32>,
         freed: Vec<u32>,
         missing: Vec<u32>,
+        loading: Vec<u32>,
         /// `create` refuses every texture; this says whether video memory
         /// was short (else refused for good: size, table full).
         memory_short: bool,
@@ -9324,6 +9462,12 @@ mod tests {
         fn free(&mut self, slot: u32) {
             self.freed.push(slot);
             self.left.push(slot);
+        }
+
+        fn show_loading(&mut self, slot: u32) -> bool {
+            self.own_texels.retain(|s| *s != slot);
+            self.loading.push(slot);
+            true
         }
 
         fn show_missing(&mut self, slot: u32) -> bool {
@@ -11350,6 +11494,205 @@ mod tests {
         for file in b.files(id) {
             assert!(!file.exists(), "{} still there", file.display());
         }
+    }
+
+    /// The next grid reads its own store, and the files of the one left stay
+    /// in theirs (#7068).
+    #[test]
+    fn another_grid_forgets_the_texture_but_leaves_its_files() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e59);
+        b.loaded(id);
+        b.s.evicted_gone
+            .insert(Uuid::from_u128(1), Instant::now() + Duration::from_secs(600));
+        b.s.entries.get_mut(&id).expect("entry").source = TexSource::Bake {
+            url: "https://bakes.example/texture/a/head/b".into(),
+        };
+        let next = b.dir.join("grids").join("b");
+        b.s.change_grid(next.clone(), &b.jobs);
+        assert_eq!(b.s.entries[&id].source, TexSource::Asset, "never asked of the grid left");
+        assert_eq!(b.s.readable_epoch(&id), None, "nothing of it is given meanwhile");
+        b.update();
+        let e = &b.s.entries[&id];
+        assert!(e.data.is_empty() && !e.complete && !e.refresh && !e.other_grid);
+        // (read from the new store: `update` has just asked for it)
+        assert_eq!((e.decoded, e.cache_state, e.epoch), (None, 1, 1));
+        assert!(b.s.evicted_gone.is_empty(), "missing there, perhaps not here");
+        assert!(b.s.forgotten.is_empty());
+        assert!(b.files(id).iter().all(|f| f.exists()));
+        assert!(b.s.cache_dir().starts_with(&next));
+    }
+
+    /// To another grid and back while the first visit's save still waits:
+    /// what is removed since goes after it, on the same queue.
+    #[test]
+    fn the_writes_of_a_grid_stay_in_order_across_a_visit_elsewhere() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e62);
+        // (an even last byte: the first queue, however many workers)
+        let lane = |s: &TextureStreamer| s.cache_writes.lanes[0].clone();
+        // (a write under way, which never ends)
+        let first = lane(&b.s);
+        first.lock().unwrap().running = true;
+        let mut writes = Vec::new();
+        assert!(b.s.cache_writes.save_source(id, true, &Arc::new(vec![1; 100]), &mut writes));
+        b.s.cache_writes.queue(&b.jobs, &b.dir, writes);
+
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        assert!(!Arc::ptr_eq(&lane(&b.s), &first), "the other grid does not wait for it");
+        b.s.change_grid(b.dir.clone(), &b.jobs);
+        assert!(b.s.refresh(&id));
+        let forgotten = std::mem::take(&mut b.s.forgotten);
+        b.s.cache_writes.queue(&b.jobs, &b.dir, forgotten);
+        let waiting = first.lock().unwrap();
+        let order: Vec<_> = waiting.batches.iter().flatten().map(|(id, change)| (*id, change)).collect();
+        assert!(
+            matches!(order[..], [(a, CacheChange::Save(..)), (b, CacheChange::Forget(..))] if a == id && b == id),
+            "{} waiting",
+            order.len()
+        );
+    }
+
+    /// The slot is handed out again for the same id: it must not show the
+    /// other grid's pixels, whether or not this one ever gives any.
+    #[test]
+    fn another_grid_never_shows_the_pixels_of_the_one_left() {
+        let mut b = RefreshBench::new();
+        let mut table = Slots {
+            left: vec![42, 41, 40],
+            ..Default::default()
+        };
+        let ids = [0x7e60, 0x7e61].map(Uuid::from_u128);
+        let slots = ids.map(|id| b.s.acquire_in(&mut table, id, TexSource::Asset));
+        let normal = b.s.reserve_legacy_bump(&mut table, ids[0], 9).expect("normal");
+        let normal_slot = b.s.entries[&normal].slot;
+        for id in [ids[0], ids[1], normal] {
+            let e = b.s.entries.get_mut(&id).expect("entry");
+            (e.decoded, e.gpu_size, e.alpha) = (Some(0), (64, 64), AlphaKind::Blend);
+            table.own_texels.push(e.slot);
+        }
+        let epoch = b.s.entries[&normal].epoch;
+        // the first is let go by the logout, the second stays in use
+        b.s.release(&ids[0]);
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        assert_ne!(b.s.entries[&normal].epoch, epoch, "a normal on its way is of the grid left");
+        b.s.clear_grid_left_in(&mut table);
+        table.loading.sort_unstable();
+        let mut all = [slots[0], slots[1], normal_slot];
+        all.sort_unstable();
+        assert_eq!(table.loading, all);
+        assert!(table.own_texels.is_empty());
+        assert_eq!(
+            b.s.acquire_in(&mut table, ids[0], TexSource::Asset),
+            slots[0],
+            "the same slot, shown as loading"
+        );
+        for id in [ids[0], ids[1], normal] {
+            let e = &b.s.entries[&id];
+            assert_eq!((e.decoded, e.gpu_size, e.alpha), (None, (0, 0), AlphaKind::Opaque));
+        }
+        // once only: what this grid uploads stays
+        b.s.clear_grid_left_in(&mut table);
+        assert_eq!(table.loading.len(), 3);
+    }
+
+    #[test]
+    fn another_grid_never_takes_the_sculpt_map_of_the_one_left() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e5b);
+        b.loaded(id);
+        b.s.test_sculpt_map(id);
+        let map = b.s.sculpt_map(&id).expect("map");
+        // decoded for the grid left, done after the change
+        b.s.entries.get_mut(&id).expect("entry").decoding = true;
+        b.s.waiting_reads.push(WaitingReads {
+            queue: Default::default(),
+            age: 0,
+        });
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        assert!(b.s.sculpt_map(&id).is_none());
+        assert!(b.s.waiting_reads.is_empty(), "no read of this grid joins those of the other");
+        let pixels = vec![(1, 1, vec![255; 4])];
+        let late = texture_result(id, 0, pixels, (AlphaKind::Opaque, false), Some(map), None);
+        b.s.on_job(late);
+        assert!(b.s.sculpt_map(&id).is_none());
+        b.update();
+        let e = &b.s.entries[&id];
+        assert!(!e.other_grid && e.sculpt.is_none() && e.data.is_empty());
+    }
+
+    #[test]
+    fn a_file_rejected_for_the_grid_left_is_not_rejected_for_this_one() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e5c);
+        b.loaded(id);
+        let e = b.s.entries.get_mut(&id).expect("entry");
+        e.decoding = true;
+        e.failures = 0;
+        let record = CacheWrites::record_rejection(&b.dir, id, b"stale");
+        b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+        b.s.on_job(JobResult::TextureFailed {
+            id,
+            rejection: Some(record),
+        });
+        assert!(b.s.forgotten.is_empty() && !b.s.cache_writes.invalidating.contains_key(&id));
+        let e = &b.s.entries[&id];
+        assert!(!e.decoding && e.failures == 0 && e.retry_at.is_none());
+    }
+
+    /// "Refresh textures" around a change of grid still removes the files of
+    /// the grid it was asked on, and those only.
+    #[test]
+    fn a_refresh_asked_around_a_change_of_grid_keeps_its_store() {
+        for before in [true, false] {
+            let mut b = RefreshBench::new();
+            let id = Uuid::from_u128(0x7e5d);
+            b.loaded(id);
+            // under way: neither the refresh nor the change can end yet
+            b.s.entries.get_mut(&id).expect("entry").decoding = true;
+            if before {
+                assert!(b.s.refresh(&id));
+            }
+            b.s.change_grid(b.dir.join("grids").join("b"), &b.jobs);
+            if !before {
+                assert!(b.s.refresh(&id));
+            }
+            assert_eq!(b.s.forgotten.len(), usize::from(!before));
+            assert_eq!(b.s.cache_writes.invalidating.contains_key(&id), !before);
+            let until = Instant::now() + Duration::from_secs(10);
+            while b.jobs.pending() > 0 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(b.files(id).iter().all(|f| f.exists() != before));
+        }
+    }
+
+    #[test]
+    fn another_grid_never_stores_the_last_download_of_the_one_left() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::from_u128(0x7e5a);
+        b.loaded(id);
+        let e = b.s.entries.get_mut(&id).expect("entry");
+        e.fetching = true;
+        e.fetch_key = 78;
+        b.s.by_fetch_key.insert(78, id);
+        let next = b.dir.join("grids").join("b");
+        b.s.change_grid(next.clone(), &b.jobs);
+        assert_eq!(b.s.dropped, [78], "cancelled");
+        // sent already, it ends all the same
+        b.s.on_fetch(FetchResult {
+            key: 78,
+            status: 200,
+            complete: true,
+            offset: 0,
+            total: None,
+            data: Ok(vec![4, 5, 6, 7]),
+            cancelled: false,
+        });
+        b.update();
+        let e = &b.s.entries[&id];
+        assert!(e.data.is_empty() && !e.dirty_cache);
+        assert_eq!(std::fs::read_dir(next.join("tex")).expect("folder").count(), 0);
     }
 
     #[test]

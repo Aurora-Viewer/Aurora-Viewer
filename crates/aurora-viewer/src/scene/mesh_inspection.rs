@@ -137,11 +137,7 @@ impl Scene {
         if id == self.inspected_mesh {
             return;
         }
-        if let Some(old) = self.inspected_mesh.take() {
-            for lod in 0..4 {
-                self.geom_unref(GeomKey::Mesh { id: old, lod, alt: 0 });
-            }
-        }
+        self.release_inspected_mesh();
         self.inspected_mesh = id;
         if let (Some(id), Some(object)) = (id, object) {
             for lod in 0..4 {
@@ -152,6 +148,15 @@ impl Scene {
                     high: Default::default(),
                 });
                 self.geom_ref(key);
+            }
+        }
+    }
+
+    /// Let the inspected mesh's four levels go.
+    pub(super) fn release_inspected_mesh(&mut self) {
+        if let Some(old) = self.inspected_mesh.take() {
+            for lod in 0..4 {
+                self.geom_unref(GeomKey::Mesh { id: old, lod, alt: 0 });
             }
         }
     }

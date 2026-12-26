@@ -791,6 +791,9 @@ struct HeldPass {
 }
 
 pub struct MeshStreamer {
+    /// Times `change_grid` was called: a disk read asked for before is not
+    /// taken after.
+    grid: u32,
     entries: FastMap<Uuid, MeshEntry>,
     raw_saves: VecDeque<Uuid>,
     held_pass: HeldPass,
@@ -1024,6 +1027,7 @@ impl MeshStreamer {
             let _ = std::fs::create_dir_all(cache_dir.join("mesh"));
         }
         MeshStreamer {
+            grid: 0,
             entries: FastMap::default(),
             raw_saves: VecDeque::new(),
             held_pass: Default::default(),
@@ -1069,6 +1073,37 @@ impl MeshStreamer {
             budgets: [0.017, 0.0085, 0.0021, 0.00027, 0.00053, 0.0011],
             worn_budgets: [0.075, 0.037, 0.0094, 0.00064, 0.0017, 0.0039],
         }
+    }
+
+    /// Another grid's store (`Scene::change_store`): the meshes of the grid
+    /// left are forgotten, as the same id can be another mesh there. Those
+    /// made on this computer stay. What is still on its way for the others
+    /// is cancelled, or finds nothing waiting for it.
+    pub fn change_grid(&mut self, cache_dir: PathBuf, jobs: &Jobs) {
+        let _ = std::fs::create_dir_all(cache_dir.join("mesh"));
+        self.log_tangents();
+        self.tangents = Arc::new(tangent_cache::Store::new(cache_dir, self.pack.clone()));
+        self.logged_tangents = (0, 0, 0);
+        let left: Vec<Uuid> = self.entries.iter().filter(|(_, e)| !e.local).map(|(id, _)| *id).collect();
+        let mut old = Vec::with_capacity(left.len());
+        self.grid += 1;
+        for id in left {
+            let Some(e) = self.entries.remove(&id) else { continue };
+            self.forget_builds(&e);
+            self.changed_meta.insert(id);
+            old.push(e);
+        }
+        jobs.discard(old);
+        self.dropped.extend(self.by_key.drain().map(|(key, _)| key));
+        self.extra_keys.clear();
+        self.moved.clear();
+        self.raw_saves.clear();
+        self.pending_saves.clear();
+        let entries = &self.entries;
+        self.held.retain(|(id, _)| entries.contains_key(id));
+        (self.local_cursor, self.oldest_cursor) = (0, 0);
+        self.let_go.retain(|id| entries.contains_key(id));
+        self.todo.retain(|id| entries.get(id).is_some_and(|e| e.queued));
     }
 
     /// What the generated levels did since the start of the session.
@@ -1986,6 +2021,7 @@ impl MeshStreamer {
                             && e.inflight.is_empty()
                             && e.can_continue_high(jobs, self.parsing + self.builds))
                         .then(|| FirstUpload {
+                            grid: self.grid,
                             device_epoch: self.device_epoch,
                             rig: rig.clone(),
                             level: e.level(&id, 3, (&self.budgets, &self.worn_budgets), &self.tangents),
@@ -1999,6 +2035,7 @@ impl MeshStreamer {
                         e.stage = Stage::Reading;
                         self.parsing += 1;
                         let pack = self.pack.clone();
+                        let grid = self.grid;
                         // (a failed read is a cache miss: the mesh is downloaded)
                         jobs.spawn_or(
                             move || {
@@ -2009,10 +2046,10 @@ impl MeshStreamer {
                                 crate::deep_profile::mesh_parsed(timer.filter(|_| arrival.is_some()));
                                 match (first, arrival) {
                                     (Some(first), Some(a)) if a.bytes.is_whole() => first.continue_after_parse(id, a),
-                                    (_, arrival) => JobResult::MeshCache { id, arrival },
+                                    (_, arrival) => JobResult::MeshCache { id, grid, arrival },
                                 }
                             },
-                            move || JobResult::MeshCache { id, arrival: None },
+                            move || JobResult::MeshCache { id, grid, arrival: None },
                         );
                         break 'visit;
                     }
@@ -2285,6 +2322,7 @@ impl MeshStreamer {
                             && e.can_continue_high(jobs, self.parsing + self.builds)
                     })
                     .map(|rig| FirstUpload {
+                        grid: self.grid,
                         device_epoch: self.device_epoch,
                         rig: rig.clone(),
                         level: e.level(&id, 3, (&self.budgets, &self.worn_budgets), &self.tangents),
@@ -2494,8 +2532,11 @@ impl MeshStreamer {
 
     /// The disk cache file of a mesh, parsed by its job (None: not there,
     /// or damaged).
-    pub fn on_cache(&mut self, id: Uuid, a: Option<MeshArrival>) {
+    pub fn on_cache(&mut self, id: Uuid, grid: u32, a: Option<MeshArrival>) {
         self.parsing = self.parsing.saturating_sub(1);
+        if grid != self.grid {
+            return;
+        }
         let Some(e) = self.entries.get_mut(&id) else {
             return;
         };
@@ -3058,6 +3099,7 @@ struct FirstTicket {
 /// The scene needs the original high level of a complete asset. The
 /// worker may continue after sending the header, skin and raw bytes.
 struct FirstUpload {
+    grid: u32,
     device_epoch: u64,
     rig: Arc<super::anim::Rig>,
     level: Level,
@@ -3074,6 +3116,7 @@ impl FirstUpload {
             } else {
                 JobResult::MeshCache {
                     id,
+                    grid: self.grid,
                     arrival: Some(arrival),
                 }
             }
@@ -3476,6 +3519,9 @@ pub struct MaterialStreamer {
     /// Materials whose state changed with the generation, since the scene
     /// last took them (mat_changes.rs).
     changed: Vec<Uuid>,
+    /// Bumped by each [`MaterialStreamer::change_grid`]: what a job made for
+    /// the grid left is not taken (`on_job`).
+    grid: u32,
 }
 
 /// BLANK_MATERIAL_ASSET_ID has the default glTF appearance without a fetch.
@@ -3492,7 +3538,20 @@ impl MaterialStreamer {
             cache_dir,
             generation: 0,
             changed: Vec::new(),
+            grid: 0,
         }
+    }
+
+    /// Another grid's store (`Scene::change_store`): every material is
+    /// forgotten, as the same id can be another one there.
+    pub fn change_grid(&mut self, cache_dir: PathBuf) {
+        let _ = std::fs::create_dir_all(cache_dir.join("mat"));
+        self.cache_dir = cache_dir;
+        self.grid = self.grid.wrapping_add(1);
+        self.by_key.clear();
+        self.todo.clear();
+        self.generation += 1;
+        self.changed.extend(self.entries.drain().map(|(id, _)| id));
     }
 
     /// The materials changed since the last call (mat_changes.rs).
@@ -3607,6 +3666,7 @@ impl MaterialStreamer {
 
     pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>) {
         let now = Instant::now();
+        let grid = self.grid;
         let mut todo = std::mem::take(&mut self.todo);
         for id in todo.drain(..) {
             let Some(e) = self.entries.get_mut(&id) else {
@@ -3624,9 +3684,9 @@ impl MaterialStreamer {
                                 let material = crate::cache::read_touch(path)
                                     .ok()
                                     .and_then(|d| aurora_assets::parse_material_asset(&d).ok());
-                                JobResult::Material { id, material }
+                                JobResult::Material { id, grid, material }
                             },
-                            move || JobResult::Material { id, material: None },
+                            move || JobResult::Material { id, grid, material: None },
                         );
                     }
                     // (without the capability yet: asked again at the next frame)
@@ -3673,6 +3733,7 @@ impl MaterialStreamer {
             Ok(d) => {
                 let path = crate::cache::path(&self.cache_dir, "mat", &id, "mat");
                 let disk = jobs.raw_writer();
+                let grid = self.grid;
                 // (a failed parse is a material that does not parse)
                 jobs.kept().spawn_or(
                     move || {
@@ -3680,9 +3741,9 @@ impl MaterialStreamer {
                         if material.is_some() {
                             disk.keep(path, d);
                         }
-                        JobResult::Material { id, material }
+                        JobResult::Material { id, grid, material }
                     },
-                    move || JobResult::Material { id, material: None },
+                    move || JobResult::Material { id, grid, material: None },
                 );
                 e.state = MatState::Fetching;
             }
@@ -3703,6 +3764,14 @@ impl MaterialStreamer {
                     Self::attend(&mut self.todo, id, e);
                 }
             }
+        }
+    }
+
+    /// What a job of `update` or `on_fetch` read, unless the grid changed
+    /// since.
+    pub fn on_job(&mut self, id: Uuid, grid: u32, material: Option<PbrMaterial>) {
+        if grid == self.grid {
+            self.on_material(id, material);
         }
     }
 
@@ -3761,6 +3830,7 @@ mod tests {
             next_key: 1,
             cache_dir: PathBuf::new(),
             generation: 0,
+            grid: 0,
             changed: Vec::new(),
         }
     }
@@ -4040,6 +4110,77 @@ mod tests {
     }
 
     #[test]
+    fn another_grid_s_meshes_are_forgotten_and_their_late_replies_ignored() {
+        let lib = crate::scene::avatar::AvatarLibrary::load();
+        let asset = rigged_asset(&lib);
+        let dir = std::env::temp_dir().join(format!("aurora-mesh-grid-{}", Uuid::new_v4()));
+        let (jobs, rx) = Jobs::new();
+        let (_rt, fetcher) = idle_fetcher();
+        let mut s = MeshStreamer::new(dir.join("a"));
+        let [held, reading, fetching, local] = [1, 2, 3, 4].map(Uuid::from_u128);
+        for (id, stage) in [(held, Stage::Known), (reading, Stage::Reading), (local, Stage::Known)] {
+            s.entries.insert(
+                id,
+                MeshEntry {
+                    stage,
+                    local: id == local,
+                    bytes: MeshBytes::whole(Arc::new(asset.clone())),
+                    ..Default::default()
+                },
+            );
+        }
+        s.parsing = 1;
+        let key = mesh_fetching(&mut s, fetching);
+        s.change_grid(dir.join("b"), &jobs);
+        assert_eq!(s.tangents.dir, dir.join("b"));
+        assert!(!s.entries.contains_key(&held) && !s.entries.contains_key(&fetching));
+        assert!(s.entries[&local].bytes.is_whole(), "made on this computer");
+        assert_eq!(s.dropped, [key], "its download is cancelled");
+        assert!(s.todo.iter().all(|id| s.entries.contains_key(id)));
+        for id in [held, reading, fetching] {
+            assert!(s.changed_meta.contains(&id));
+        }
+        // the reply and the file of the grid left come after all
+        s.on_fetch(reply(key, &asset, 0), &jobs);
+        assert!(!s.entries.contains_key(&fetching));
+        // wanted again meanwhile, it is read from this grid's store, and the
+        // late read of the other one is not taken for it
+        s.want(reading, 3);
+        s.update(&jobs, &fetcher, CAP, &lib.rig);
+        assert_eq!((s.entries[&reading].stage, s.parsing), (Stage::Reading, 2));
+        s.on_cache(reading, 0, Some(arrival(MeshBytes::whole(Arc::new(asset)), None, false)));
+        assert_eq!((s.entries[&reading].stage, s.parsing), (Stage::Reading, 1));
+        assert!(!s.entries[&reading].bytes.is_whole() && s.entries[&reading].header.is_none());
+        // (not there: it is downloaded)
+        let JobResult::MeshCache { id, grid, arrival: None } = rx.recv_timeout(Duration::from_secs(10)).unwrap() else {
+            panic!("a miss in the new store");
+        };
+        s.on_cache(id, grid, None);
+        s.update(&jobs, &fetcher, CAP, &lib.rig);
+        assert_eq!(s.entries[&reading].stage, Stage::Fetching);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn another_grid_s_materials_are_forgotten_and_their_late_replies_ignored() {
+        let dir = std::env::temp_dir().join(format!("aurora-material-grid-{}", Uuid::new_v4()));
+        let mut s = MaterialStreamer::new(dir.join("a"));
+        let (held, reading) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        s.insert(held, PbrMaterial::default());
+        s.get(&reading);
+        let (before, generation) = (s.grid, s.generation);
+        s.change_grid(dir.join("b"));
+        assert!(!s.is_loaded(&held) && s.generation != generation);
+        assert!(s.todo.is_empty() && s.changed.contains(&held));
+        s.get(&reading);
+        s.on_job(reading, before, Some(PbrMaterial::default()));
+        assert!(!s.is_loaded(&reading), "read from the store of the grid left");
+        s.on_job(reading, s.grid, Some(PbrMaterial::default()));
+        assert!(s.is_loaded(&reading));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn original_cache_hit_can_continue_after_admission_but_never_skips_a_variant_or_rewrites_the_file() {
         let lib = crate::scene::avatar::AvatarLibrary::load();
         let asset = Arc::new(rigged_asset(&lib));
@@ -4074,7 +4215,7 @@ mod tests {
             if cancel {
                 s.unwant(&id);
             }
-            s.on_cache(id, Some(*a));
+            s.on_cache(id, 0, Some(*a));
             assert_eq!(s.parsing, 0);
             assert!(s.meta(&id).unwrap().skin.is_some() && s.raw_saves.is_empty());
             assert_eq!(s.builds, usize::from(direct && !cancel));
@@ -5726,7 +5867,7 @@ mod tests {
         // the disk cache read
         s.update(&jobs, &fetcher, None, &rig);
         assert!(s.loading());
-        s.on_cache(id, None);
+        s.on_cache(id, 0, None);
         // not in the cache, and no capability yet: nothing can come
         s.update(&jobs, &fetcher, None, &rig);
         assert!(s.by_key.is_empty() && !s.loading());
@@ -5748,7 +5889,7 @@ mod tests {
         let failing = Uuid::from_u128(2);
         s.want(failing, 1);
         s.update(&jobs, &fetcher, CAP, &rig);
-        s.on_cache(failing, None);
+        s.on_cache(failing, 0, None);
         s.fail(failing, Duration::from_secs(60), false);
         s.update(&jobs, &fetcher, CAP, &rig);
         assert!(!s.loading());
@@ -6095,7 +6236,7 @@ mod tests {
         let id = Uuid::from_u128(1);
         s.want(id, 1);
         s.update(&jobs, &fetcher, CAP, &rig);
-        s.on_cache(id, None);
+        s.on_cache(id, 0, None);
         s.update(&jobs, &fetcher, CAP, &rig);
         let (key, range) = s.entries[&id].inflight[0];
         assert_eq!(range, Some((0, 8 << 10)));
@@ -6121,7 +6262,7 @@ mod tests {
         let near = Uuid::from_u128(2);
         s.want(near, 3);
         s.update(&jobs, &fetcher, CAP, &rig);
-        s.on_cache(near, None);
+        s.on_cache(near, 0, None);
         s.update(&jobs, &fetcher, CAP, &rig);
         assert_eq!(s.entries[&near].inflight[0].1, None);
     }
@@ -6366,7 +6507,7 @@ mod tests {
         assert_eq!(s.entries[&id].stage, Stage::Reading);
         assert!(s.todo.is_empty());
         // not in the cache, and no capability yet: asked again at each frame
-        s.on_cache(id, None);
+        s.on_cache(id, 0, None);
         assert_eq!(s.todo, [id]);
         s.update(&jobs, &fetcher, None, &rig);
         assert_eq!(s.todo, [id]);

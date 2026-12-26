@@ -1555,6 +1555,14 @@ pub struct Scene {
     geom_waiting_spare: Vec<(GeomKey, jobs::PreparedGeom, f32)>,
     /// Geometry held back by `AURORA_DEBUG_GEOM_DELAY` until its time.
     geom_delayed: VecDeque<(Instant, GeomKey, jobs::PreparedGeom, f32)>,
+    /// Arena ranges of the shapes let go without the renderer at hand
+    /// (`change_store`: the frame holds it while the login button is
+    /// clicked), given back by the next `process_results`.
+    left_faces: Vec<MeshAlloc>,
+    /// Times the assets came from another store (`change_store`): the number
+    /// a sculpt's job carries as its build, so that a shape made from a map
+    /// of the grid left is not taken.
+    store_changes: u64,
     /// Streaming time of the frame by part (AURORA_PROFILE `s_*`), taken by
     /// the frame profile at the end of the frame.
     pub parts: crate::frame_profile::Parts,
@@ -2621,7 +2629,7 @@ impl Scene {
             arrivals: Default::default(),
             last_origin: None,
             blend_tmp: Vec::new(),
-            sounds: sounds::SoundManager::new(cache_dir_anim.clone()),
+            sounds: sounds::SoundManager::new(crate::cache::sound_store(&cache_dir_anim)),
             sound_occlusion: Default::default(),
             sound_reverb: Default::default(),
             settings: settings::SettingsStreamer::new(cache_dir_anim.clone()),
@@ -2645,6 +2653,8 @@ impl Scene {
             geom_waiting: Vec::new(),
             geom_waiting_spare: Vec::new(),
             geom_delayed: VecDeque::new(),
+            left_faces: Vec::new(),
+            store_changes: 0,
             parts: Default::default(),
             skeletons: Default::default(),
             skeleton_bindings: Vec::new(),
@@ -2677,9 +2687,17 @@ impl Scene {
         matches!(self.geoms.get(key).map(|e| &e.state), Some(GeomState::Failed))
     }
 
+    /// A sculpt's shape made from a map of the grid left (`change_store`).
+    fn sculpt_of_grid_left(&self, key: &GeomKey, build: u64) -> bool {
+        matches!(key, GeomKey::Sculpt { .. }) && build != self.store_changes
+    }
+
     /// A second job can fail after the first one was uploaded (geom_drawn).
     /// Keep its live arena ranges and the corresponding picking geometry.
     fn geometry_failed(&mut self, key: GeomKey, build: u64) {
+        if self.sculpt_of_grid_left(&key, build) {
+            return;
+        }
         if let GeomKey::Mesh { id, lod, alt } = key
             && !self.meshes.on_geometry_done(&id, lod, alt, build)
         {
@@ -2932,17 +2950,22 @@ impl Scene {
                     return false; // wait for the sculpt texture
                 };
                 let pool = self.staging.clone();
+                let build = self.store_changes;
                 self.jobs.spawn_or(
                     move || {
                         let mesh = aurora_prim::generate_sculpt(&params, detail, map.width, map.height, map.components, &map.pixels);
-                        JobResult::geometry(
+                        let mut result = JobResult::geometry(
                             key,
                             jobs::volume_to_faces(&mesh),
                             (mesh.surface_area, mesh.grid_area),
                             pool.as_deref(),
-                        )
+                        );
+                        if let JobResult::Geometry { geom, .. } = &mut result {
+                            geom.mesh_build = build;
+                        }
+                        result
                     },
-                    failed,
+                    move || JobResult::GeometryFailed { key, build },
                 );
             }
             GeomKey::SculptPlaceholder { lod, .. } => {
@@ -3163,6 +3186,10 @@ impl Scene {
         // the geometry here and the textures in `stream`)
         renderer.prepare_uploads();
         self.take_staging(renderer);
+        for face in self.left_faces.drain(..) {
+            renderer.free_mesh(face);
+        }
+        self.textures.clear_grid_left(renderer);
         // Three kinds of results share the budget, each with a part of it so
         // that none starves the others, and each at least one a frame:
         // geometry whose staging chunk became copyable (the first half),
@@ -3237,7 +3264,7 @@ impl Scene {
                     area,
                     grid_area,
                 } => {
-                    if grid_area > 0.0 {
+                    if grid_area > 0.0 && !self.sculpt_of_grid_left(&key, geom.mesh_build) {
                         self.grid_area.insert(key, grid_area);
                     }
                     self.finish_geometry(renderer, key, geom, area)
@@ -3245,9 +3272,9 @@ impl Scene {
                 JobResult::GeometryFailed { key, build } => self.geometry_failed(key, build),
                 JobResult::GeometrySame { key, build } => self.geometry_same(key, build),
                 JobResult::GeometryNotKept { key, build } => self.geometry_not_kept(key, build),
-                JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
+                JobResult::MeshCache { id, grid, arrival } => self.meshes.on_cache(id, grid, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),
-                JobResult::Material { id, material } => self.materials.on_material(id, material),
+                JobResult::Material { id, grid, material } => self.materials.on_job(id, grid, material),
                 bump @ JobResult::LegacyBump { .. } => {
                     self.textures.on_legacy_bump_job(bump);
                 }
@@ -3275,6 +3302,9 @@ impl Scene {
 
     /// Put a geometry whose staged data is copyable in the arena.
     fn place_geometry(&mut self, renderer: &mut Renderer, key: GeomKey, geom: jobs::PreparedGeom, area: f32) {
+        if self.sculpt_of_grid_left(&key, geom.mesh_build) {
+            return;
+        }
         let mut key = key;
         if let GeomKey::Mesh { id, lod, alt } = key {
             if geom.first_high != 0 {
@@ -3598,6 +3628,52 @@ impl Scene {
         self.live_morphs.uploaded = false;
     }
 
+    /// The assets come from another store from now on: a login on another grid
+    /// (`cache::grid_store`). An id names one asset on one grid only, so what
+    /// is held from the grid left goes, and what is on its way for it is not
+    /// taken. Asked before the login's request, once `clear` let every object
+    /// go; nothing on the same grid, whose assets stay for the relog. True
+    /// when the store changed.
+    pub fn change_store(&mut self, dir: &std::path::Path) -> bool {
+        if dir == self.textures.cache_dir() {
+            return false;
+        }
+        log::info!("cache: another grid, its assets have their own store");
+        self.store_changes += 1;
+        // (the Build window lets it go at its next frame only)
+        self.release_inspected_mesh();
+        // (a prim's shape comes from its parameters, on any grid)
+        let from_asset = |key: &GeomKey| {
+            matches!(
+                key,
+                GeomKey::Mesh { .. } | GeomKey::Sculpt { .. } | GeomKey::SculptPlaceholder { .. }
+            )
+        };
+        let theirs: Vec<GeomKey> = self
+            .geoms
+            .iter()
+            .filter(|(key, e)| e.refs == 0 && from_asset(key))
+            .map(|(key, _)| *key)
+            .collect();
+        let mut faces = std::mem::take(&mut self.left_faces);
+        for key in theirs {
+            self.remove_unused_geometry(key, |face| faces.push(face));
+        }
+        self.left_faces = faces;
+        self.geom_trash.empty(&self.jobs);
+        // (an answer still to come goes nowhere: its channel is dropped)
+        self.legacy_mats = Default::default();
+        self.sculpt_area.retain(|key, _| !from_asset(key));
+        self.grid_area.retain(|key, _| !from_asset(key));
+        self.textures.change_grid(dir.to_path_buf(), &self.jobs);
+        self.meshes.change_grid(dir.to_path_buf(), &self.jobs);
+        self.materials.change_grid(dir.to_path_buf());
+        self.anims.change_grid(dir.to_path_buf());
+        self.sounds.change_grid(crate::cache::sound_store(dir));
+        self.settings.change_grid(dir.to_path_buf());
+        true
+    }
+
     /// The GPU device is lost (app/gpu_recovery.rs): what the scene holds on
     /// `old` is released through `clear`'s bookkeeping (CPU only: nothing
     /// waits on the lost device), with what a logout keeps besides: the
@@ -3636,6 +3712,8 @@ impl Scene {
             std::mem::take(&mut self.geom_delayed),
         ));
         self.geom_trash.empty(&self.jobs);
+        // (ranges of the lost device's arena)
+        self.left_faces.clear();
         self.geom_zero.clear();
         self.idle_geometry = geometry_cache::IdleGeometry::new();
         self.geom_pending = 0;

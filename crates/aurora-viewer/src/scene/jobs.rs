@@ -397,6 +397,8 @@ pub enum JobResult {
     /// A mesh's disk cache file, parsed (None: not there, or damaged).
     MeshCache {
         id: Uuid,
+        /// `MeshStreamer::grid` when it was asked for.
+        grid: u32,
         arrival: Option<Box<super::meshes::MeshArrival>>,
     },
     /// Bytes of a mesh downloaded, parsed.
@@ -406,6 +408,8 @@ pub enum JobResult {
     },
     Material {
         id: Uuid,
+        /// `MaterialStreamer::grid` when it was asked for.
+        grid: u32,
         material: Option<aurora_assets::PbrMaterial>,
     },
     /// Work whose result was delivered through another channel.

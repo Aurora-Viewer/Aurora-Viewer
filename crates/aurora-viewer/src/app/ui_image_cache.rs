@@ -161,6 +161,14 @@ impl UiImageCache {
         }
     }
 
+    /// Every image, forgotten here: the next grid can show others under the
+    /// same ids. What cannot be read again is not among them and stays.
+    pub fn take_all(&mut self) -> Vec<Uuid> {
+        self.owners.clear();
+        self.bytes = 0;
+        self.held.drain().map(|(id, _)| id).collect()
+    }
+
     /// The images to drop to fit (under memory pressure, the lower limit),
     /// oldest first: forgotten here.
     pub fn evict(&mut self, pressed: bool, now: Instant) -> Vec<Uuid> {
@@ -272,6 +280,20 @@ mod tests {
         assert_eq!(cache.bytes, 2 * PICTURE, "the picture of the same asset stays");
         cache.forget(&id(1), TextureId::User(2));
         cache.forget(&id(1), TextureId::User(3));
+        assert!(cache.held.is_empty() && cache.owners.is_empty());
+        assert_eq!(cache.bytes, 0);
+    }
+
+    #[test]
+    fn another_grid_takes_every_image_that_can_be_read_again() {
+        let ctx = egui::Context::default();
+        let texture = |name: &str| ctx.load_texture(name, egui::ColorImage::filled([4, 4], egui::Color32::RED), Default::default());
+        let mut images = HashMap::new();
+        let mut cache = UiImageCache::default();
+        let (grid, offline) = (id(1), id(2));
+        cache.store_upload(&mut images, grid, texture("a"), true);
+        cache.store_upload(&mut images, offline, texture("b"), false);
+        assert_eq!(cache.take_all(), [grid], "however lately used, and not the only copy of an import");
         assert!(cache.held.is_empty() && cache.owners.is_empty());
         assert_eq!(cache.bytes, 0);
     }

@@ -366,7 +366,7 @@ mod tests {
             let JobResult::MeshCache { arrival, .. } = read else {
                 panic!("the file first");
             };
-            b.s.on_cache(id(1), arrival.map(|a| *a));
+            b.s.on_cache(id(1), 0, arrival.map(|a| *a));
             assert_eq!(b.held() == [1], on_disk);
             assert_eq!(b.of(1).stage, if on_disk { Stage::Known } else { Stage::ToFetch });
             assert_eq!(b.s.skin_revision(&id(1)), revision);
@@ -395,7 +395,7 @@ mod tests {
         b.s.update(&b.jobs, &fetcher, cap, &library.rig);
         let read = b.results.recv_timeout(Duration::from_secs(60)).expect("a result");
         assert!(matches!(read, JobResult::MeshCache { arrival: None, .. }));
-        b.s.on_cache(id(1), None);
+        b.s.on_cache(id(1), 0, None);
         for attempt in 1..=6 {
             b.s.update(&b.jobs, &fetcher, cap, &library.rig);
             assert_eq!(b.s.requests, attempt, "one request until the retry time");

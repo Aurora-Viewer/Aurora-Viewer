@@ -103,6 +103,17 @@ impl SettingsStreamer {
         }
     }
 
+    /// Another grid's store (`Scene::change_store`): every settings asset is
+    /// forgotten, as the same id can be another one there. Replies on their
+    /// way are lost with their channel.
+    pub fn change_grid(&mut self, cache_dir: PathBuf) {
+        let _ = std::fs::create_dir_all(cache_dir.join("settings"));
+        self.cache_dir = cache_dir;
+        (self.tx, self.rx) = crossbeam_channel::unbounded();
+        self.by_key.clear();
+        self.entries.clear();
+    }
+
     fn path(&self, id: &Uuid) -> PathBuf {
         crate::cache::path(&self.cache_dir, "settings", id, "settings")
     }

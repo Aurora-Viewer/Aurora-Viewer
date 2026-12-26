@@ -24,6 +24,10 @@
 //! (`level_cache.rs`), each under the name that its file would have: a new one
 //! takes the place of the one before it. The tangents (`tangent_cache.rs`), under a
 //! name of what they were made from: any other of the same name would be the same.
+//!
+//! The pack has the meshes of every grid. An id names one asset on one grid only
+//! (`cache::grid_store`), so those of another grid than Second Life have other
+//! keys, which the folder of their file says ([`in_pack`]).
 
 use super::mesh_bytes::{MeshBytes, Piece, one_writer};
 use aurora_texture_pack::{Found, Id, Lent, New, Pack};
@@ -68,6 +72,18 @@ pub(super) fn key(id: &Uuid, what: u32) -> Id {
     (id.as_u128() ^ SPREAD.wrapping_mul(what.into())).to_be_bytes()
 }
 
+/// The id under which the pack has the mesh `id`, whose file would be `file`: its
+/// own for Second Life's, another for each other grid's.
+fn in_pack(file: &Path, id: &Uuid) -> Uuid {
+    let Some(grid) = crate::cache::other_grid_of(file) else {
+        return *id;
+    };
+    let name = Sha256::new().chain_update(grid.as_encoded_bytes()).chain_update(id.as_bytes());
+    let name: [u8; 32] = name.finalize().into();
+    Uuid::from_bytes(std::array::from_fn(|i| name[i]))
+}
+
+/// `id`: [`in_pack`].
 fn key_of(id: &Uuid, place: usize) -> Id {
     key(id, ASSET << 8 | place as u32)
 }
@@ -78,6 +94,7 @@ pub(super) fn read(pack: Option<&Pack>, file: &Path, id: &Uuid) -> Option<MeshBy
     let Some(pack) = pack else {
         return crate::cache::read_touch(file).ok().and_then(MeshBytes::decode);
     };
+    let id = &in_pack(file, id);
     let mut read = Vec::new();
     for (place, record) in records(pack, id).into_iter().enumerate() {
         let Some(record) = record else { continue };
@@ -131,7 +148,7 @@ pub(super) fn read(pack: Option<&Pack>, file: &Path, id: &Uuid) -> Option<MeshBy
 pub(super) fn save(pack: Option<&Pack>, file: &Path, id: &Uuid, bytes: &MeshBytes) -> bool {
     match pack {
         // (it waits without the lock of `add`, which those who read this mesh take too)
-        Some(pack) if pack.wait_for_room(bytes.held() + LEFT, PATIENCE) && add(pack, file, id, bytes, None) => true,
+        Some(pack) if pack.wait_for_room(bytes.held() + LEFT, PATIENCE) && add(pack, file, &in_pack(file, id), bytes, None) => true,
         _ => bytes.save(file).is_ok(),
     }
 }
@@ -139,7 +156,7 @@ pub(super) fn save(pack: Option<&Pack>, file: &Path, id: &Uuid, bytes: &MeshByte
 /// Gives the pack what it does not have of these bytes. `moved`: they are what was in
 /// `file` when it had this date; it goes once all of them are on the disk, unless
 /// somebody has written there since. False: the pack has not taken them, as too much
-/// waits for it or this mesh has no place left there.
+/// waits for it or this mesh has no place left there. `id`: [`in_pack`].
 fn add(pack: &Pack, file: &Path, id: &Uuid, bytes: &MeshBytes, moved: Option<SystemTime>) -> bool {
     // (two threads would choose the same place)
     let _one = one_writer(file);
@@ -182,7 +199,7 @@ fn add(pack: &Pack, file: &Path, id: &Uuid, bytes: &MeshBytes, moved: Option<Sys
     crate::disk_io::given(crate::disk_io::Origin::Meshes, len, is_taken)
 }
 
-/// What the pack has of a mesh, by place: from memory alone.
+/// What the pack has of a mesh, by place: from memory alone. `id`: [`in_pack`].
 fn records(pack: &Pack, id: &Uuid) -> Vec<Option<Found>> {
     pack.find_all(&std::array::from_fn::<Id, PLACES, _>(|place| key_of(id, place)))
 }
@@ -200,7 +217,7 @@ fn ranges(record: &Found) -> Option<Vec<(usize, usize)>> {
 /// what it is.
 fn made_key(file: &Path) -> Option<Id> {
     let name: [u8; 32] = Sha256::digest(file.file_name()?.as_encoded_bytes()).into();
-    Some(key(&Uuid::from_bytes(*name.first_chunk()?), MADE << 8))
+    Some(key(&in_pack(file, &Uuid::from_bytes(*name.first_chunk()?)), MADE << 8))
 }
 
 /// What the viewer made for a mesh, whose file would be `file`, as `usable` takes
@@ -521,6 +538,31 @@ mod tests {
         }
         assert_eq!((store.has(&id).len(), store.files()), (5, 0));
         assert!(store.read(&Uuid::from_u128(2)).is_none(), "nobody saved that one");
+    }
+
+    /// The same id can be another mesh on another grid: what the pack has of one,
+    /// the asset and the levels made for it, is not read on the others.
+    #[test]
+    fn each_grid_has_its_own_meshes_in_the_pack() {
+        let store = Store::new(Bench::new());
+        let (pack, id) = (store.bench.pack(), Uuid::from_u128(9));
+        let grids = ["ab", "cd"].map(|grid| store.dir.join("grids").join(grid));
+        let stores = [&store.dir, &grids[0], &grids[1]];
+        let files = stores.map(|dir| crate::cache::path(dir, "mesh", &id, "mesh"));
+        let levels = stores.map(|dir| crate::cache::path(dir, "mesh", &id, "l1"));
+        let made = |file: &Path| made_in(Some(&pack), file, 1..=9, Some);
+        for n in 0..files.len() {
+            for (later, (file, level)) in files.iter().zip(&levels).enumerate().skip(n) {
+                assert!(read(Some(&pack), file, &id).is_none() && made(level).is_none(), "{n} {later}");
+            }
+            assert!(save(Some(&pack), &files[n], &id, &MeshBytes::whole(asset_of(1000 + n))));
+            assert!(keep_made_in(Some(&pack), &levels[n], vec![n as u8; 3]).is_none());
+        }
+        for n in 0..files.len() {
+            let back = read(Some(&pack), &files[n], &id).unwrap();
+            assert_eq!(back.first(), Some(&asset_of(1000 + n)[..]), "{n}");
+            assert_eq!(made(&levels[n]), Some(vec![n as u8; 3]), "{n}");
+        }
     }
 
     #[test]

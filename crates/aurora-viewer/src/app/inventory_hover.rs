@@ -34,6 +34,13 @@ impl Images {
         self.ready.remove(&id);
     }
 
+    /// Every picture goes, however recent; the ids whose streamer interest
+    /// ends with them.
+    fn take_all(&mut self) -> Vec<Uuid> {
+        self.ready.clear();
+        self.entries.drain().map(|(id, _)| id).collect()
+    }
+
     fn touch(&mut self, wanted: HashSet<Uuid>, now: Instant) -> Plan {
         // There is normally one pointer tooltip. Keep the hard bound even
         // for an oversized batch or several independent inventory windows.
@@ -98,6 +105,14 @@ impl Images {
 }
 
 impl App {
+    /// Another grid (`Scene::change_store`): the same id can be another
+    /// picture there, and a complete one is never asked for again.
+    pub(super) fn forget_inventory_hover_images(&mut self) {
+        for id in self.inventory_hover_images.take_all() {
+            self.scene.textures.release_transient_ui_image(&id);
+        }
+    }
+
     pub(super) fn update_inventory_hover_images(&mut self, renderer: &mut Renderer) {
         let wanted = std::mem::take(&mut self.inventory_ui.wanted_hover_images);
         let cache = &mut self.inventory_hover_images;
@@ -176,6 +191,31 @@ mod tests {
         assert!(cache.entries.is_empty() && cache.ready.is_empty());
         assert!(ctx.tex_manager().read().meta(last_handle).is_none());
         ctx.begin_pass(egui::RawInput::default());
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear();
+    }
+
+    /// The next grid can have another picture under the same id: what was
+    /// complete is asked for again, whatever its size there.
+    #[test]
+    fn inventory_hover_cache_holds_nothing_of_the_grid_left() {
+        let ctx = egui::Context::default();
+        let mut cache = Images::default();
+        let now = Instant::now();
+        ctx.begin_pass(egui::RawInput::default());
+        cache.touch(HashSet::from([id(1), id(2)]), now);
+        assert!(cache.store(&ctx, id(1), 64, 64, &[9; 64 * 64 * 4]));
+        cache.entries.get_mut(&id(1)).expect("entry").complete = true;
+        let mut released = cache.take_all();
+        released.sort_unstable();
+        assert_eq!(released, [id(1), id(2)], "loaded or still loading");
+        assert!(cache.ready.is_empty() && cache.entries.is_empty());
+        assert!(!cache.store(&ctx, id(1), 64, 64, &[9; 64 * 64 * 4]), "a late reply is not taken");
+        cache.touch(HashSet::from([id(1)]), now);
+        assert!(!cache.entries[&id(1)].complete);
+        assert!(cache.store(&ctx, id(1), 32, 32, &[7; 32 * 32 * 4]), "smaller there");
+        drop(cache);
+        // Headless: no renderer applies the texture updates.
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
     }
