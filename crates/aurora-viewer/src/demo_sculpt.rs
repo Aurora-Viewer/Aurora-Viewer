@@ -76,6 +76,9 @@ const LATE_FRAME: u64 = 900;
 /// `LATE_FRAME` (in the disk cache, read again as a retry would find it on
 /// the server) and the torus replaces the sphere.
 pub struct MissingMapDemo {
+    /// Takes out what an earlier run kept, which may wait for the decodes that
+    /// end: the objects wait for it.
+    cleared: Option<std::thread::JoinHandle<()>>,
     late: bool,
     sent: bool,
     found: bool,
@@ -85,6 +88,7 @@ impl MissingMapDemo {
     pub fn from_env() -> Option<Self> {
         let value = std::env::var("AURORA_DEMO_SCULPT_MISSING").ok()?;
         Some(MissingMapDemo {
+            cleared: None,
             late: value.trim() == "late",
             sent: false,
             found: false,
@@ -93,13 +97,18 @@ impl MissingMapDemo {
 
     pub fn tick(&mut self, frame: u64, world: &mut crate::world::World, textures: &mut crate::scene::textures::TextureStreamer) {
         if !self.sent && frame >= ARRIVE_FRAME {
+            let cleared = self
+                .cleared
+                .get_or_insert_with(|| std::thread::spawn(|| crate::cache::forget_texture(&MISSING_MAP)));
+            if !cleared.is_finished() {
+                return;
+            }
             self.sent = true;
             let tex = textures.cache_dir().join("tex");
             // (left by a previous `late` run)
             for ext in ["j2c", "part"] {
                 let _ = std::fs::remove_file(tex.join(format!("{MISSING_MAP}.{ext}")));
             }
-            crate::cache::forget_texture(&MISSING_MAP);
             let mut volume = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE, 175, 0, 0);
             volume.sculpt = Some(SculptParams {
                 texture: MISSING_MAP,

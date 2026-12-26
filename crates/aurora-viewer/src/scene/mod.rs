@@ -166,7 +166,7 @@ pub mod texture_loading;
 pub(crate) mod texture_pack;
 mod texture_places;
 mod texture_share;
-mod texture_trace;
+pub(crate) mod texture_trace;
 mod texture_turn;
 mod texture_ui;
 use terrain_surface::SurfaceGpu;

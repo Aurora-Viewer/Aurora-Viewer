@@ -615,6 +615,8 @@ struct Entry {
     gpu_format: TexelFormat,
     fetching: bool,
     decoding: bool,
+    /// The level that it makes: `want` may have changed since.
+    making: u8,
     /// That decode is of a part of a download on its way.
     growing: bool,
     /// Its number (`Shop::filed`), 0 for one filed by the frame.
@@ -761,6 +763,7 @@ impl Entry {
             gpu_format: TexelFormat::Rgba8,
             fetching: false,
             decoding: false,
+            making: 0,
             growing: false,
             filed: 0,
             decode_attempt: DecodeAttempt::First,
@@ -4587,14 +4590,21 @@ impl TextureStreamer {
         // (what the frame files has no number: its epoch tells one of before
         // a refresh)
         let last = |e: &Entry, w: &DecodeWork| e.decoding && (e.epoch, e.filed) == (w.epoch, w.number);
+        let mut coarser = Vec::new();
         let revisit = |w: &Filed<DecodeWork>| match entries.get(&w.id) {
             Some(e) if last(e, &w.work) && (e.refs == 0 || !e.needs_decode(w.level.max(e.want))) => Again::Withdraw,
-            Some(e) => Again::Keep {
-                first: e.decoded.is_none() && !uploads.hold(&w.id, e.epoch) && !e.only_held(),
-                pixels: e.priority_pixels(e.rank_px(), now),
+            Some(e) => {
                 // (a picture shown finer than that is made again as fine)
-                level: e.decoded.map_or(e.want, |shown| shown.min(e.want)),
-            },
+                let level = e.decoded.map_or(e.want, |shown| shown.min(e.want));
+                if last(e, &w.work) && level > w.level {
+                    coarser.push((w.id, level));
+                }
+                Again::Keep {
+                    first: e.decoded.is_none() && !uploads.hold(&w.id, e.epoch) && !e.only_held(),
+                    pixels: e.priority_pixels(e.rank_px(), now),
+                    level,
+                }
+            }
             None => Again::Keep {
                 first: false,
                 pixels: 0.0,
@@ -4608,6 +4618,11 @@ impl TextureStreamer {
         // (None: the next frame asks again)
         let Some(gone) = gone else { return };
         self.decodes_to_revisit = false;
+        for (id, level) in coarser {
+            if let Some(e) = self.entries.get_mut(&id) {
+                e.making = level;
+            }
+        }
         self.decodes = self.decodes.saturating_sub(gone.len());
         for Filed { id, work, .. } in gone {
             if let DecodeSource::File(data) = work.source
@@ -5245,7 +5260,7 @@ impl TextureStreamer {
                 if let Some(source) = demo_source.filter(|s| e.data.is_empty() && (s.has)(&id)) {
                     // (its first texels come from the scenario)
                     if wants_picture && e.decoded.is_some() && *decodes < *max_decodes {
-                        e.decoding = true;
+                        (e.decoding, e.making) = (true, e.want);
                         *decodes += 1;
                         let (want, pool) = (e.want, staging.clone());
                         jobs.spawn_texture_or(
@@ -5450,7 +5465,7 @@ impl TextureStreamer {
             if let Some(chain) = chain.filter(|&chain| e.takes_layer(chain)) {
                 *coming.entry(chain).or_default() += 1;
             }
-            e.decoding = true;
+            (e.decoding, e.making) = (true, discard);
             e.filed = 0;
             *decodes += 1;
             load.again += u64::from(e.decoded.is_some());
@@ -7325,20 +7340,12 @@ impl Invalidation {
         if self.refreshing() {
             return;
         }
-        let mut found = false;
-        // (rejected bytes in the pack give their place to the good ones:
-        // `texture_pack::keep_file`)
-        if let Some(pack) = &self.pack
-            && let Some((bytes, _)) = texture_pack::file(pack, id)
-        {
-            use sha2::{Digest, Sha256};
-            if self.recovered.contains(&Sha256::digest(&bytes).into()) {
-                texture_pack::forget_file(pack, id);
-            } else {
-                found = true;
-            }
-        }
-        let in_pack = found;
+        // (rejected bytes in the pack give their place to the good ones)
+        let in_pack = self
+            .pack
+            .as_ref()
+            .is_some_and(|pack| texture_pack::has_good_file(pack, id, &self.recovered));
+        let mut found = in_pack;
         for complete in [true, false] {
             let path = TextureStreamer::cache_path(dir, id, complete);
             let reader = match crate::cache::reader(&path) {
@@ -8790,6 +8797,7 @@ mod tests {
             gpu_format: TexelFormat::Rgba8,
             fetching: false,
             decoding: false,
+            making: 0,
             growing: false,
             filed: 0,
             decode_attempt: DecodeAttempt::First,

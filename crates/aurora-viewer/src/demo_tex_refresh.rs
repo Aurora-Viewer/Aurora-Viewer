@@ -33,6 +33,9 @@ const DELAY: Duration = Duration::from_millis(150);
 pub struct TexRefreshDemo {
     auto: bool,
     armed: bool,
+    /// Takes out what an earlier run kept, which may wait for the decodes that
+    /// end: the objects wait for it.
+    cleared: Option<std::thread::JoinHandle<()>>,
     sent: bool,
     refreshed: bool,
 }
@@ -43,6 +46,7 @@ impl TexRefreshDemo {
         Some(TexRefreshDemo {
             auto: value.trim() == "auto",
             armed: false,
+            cleared: None,
             sent: false,
             refreshed: false,
         })
@@ -55,6 +59,12 @@ impl TexRefreshDemo {
             self.arm(world, cache_dir);
         }
         if !self.sent && frame >= ARRIVE_FRAME {
+            let cleared = self
+                .cleared
+                .get_or_insert_with(|| std::thread::spawn(|| crate::cache::forget_texture(&TEXTURE)));
+            if !cleared.is_finished() {
+                return None;
+            }
             self.sent = true;
             world.apply(panel(world.agent.position));
             log::info!("demo texture refresh: the panel shows the stale picture from the disk cache");
@@ -77,7 +87,6 @@ impl TexRefreshDemo {
         let tex = cache_dir.join("tex");
         // (left by a previous run: the stale file must be the one read)
         let _ = std::fs::remove_file(tex.join(format!("{TEXTURE}.part")));
-        crate::cache::forget_texture(&TEXTURE);
         if let Err(e) = std::fs::create_dir_all(&tex).and_then(|()| crate::cache::write_plain(tex.join(format!("{TEXTURE}.j2c")), &stale)) {
             log::warn!("demo texture refresh: stale file not written ({e})");
         }

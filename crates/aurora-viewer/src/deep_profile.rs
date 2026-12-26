@@ -221,6 +221,20 @@ struct Before {
     given_to_arrivals: Duration,
 }
 
+impl Before {
+    /// For the first line, which has none before it: it tells nothing of the
+    /// totals that began before the frames, but all the time given to the
+    /// arrivals, which began with them.
+    fn first(s: &PeriodSample) -> Before {
+        Before {
+            texture_cache: s.texture_cache,
+            geometry_uploaded: s.geometry_uploaded,
+            page_faults: s.process.map_or(0, |p| p.page_faults),
+            given_to_arrivals: Duration::ZERO,
+        }
+    }
+}
+
 /// What the probes counted over a span: the network's messages and
 /// requests, the background jobs' durations.
 #[derive(Debug, Default, Clone)]
@@ -490,12 +504,7 @@ impl DeepProfile {
             mesh_parse: p.mesh_parse,
             mesh_cache: p.mesh_cache,
         };
-        let before = before.unwrap_or(Before {
-            texture_cache: sample.texture_cache,
-            geometry_uploaded: sample.geometry_uploaded,
-            page_faults: sample.process.map_or(0, |p| p.page_faults),
-            given_to_arrivals: sample.given_to_arrivals,
-        });
+        let before = before.unwrap_or_else(|| Before::first(&sample));
         log::info!("asset summary: {}", asset_line(&frames, &jobs, &sample, &before, secs));
         log::info!("object flow: {}", object_line(&sample, &before));
         let [four, scalar, ns, wide] = p.vertices;
@@ -778,6 +787,9 @@ mod tests {
             ..sample
         };
         assert!(object_line(&none_missing, &before).contains("missing_roots=0 "));
+        // the first line has none before it: all that was given is its own
+        let first = object_line(&sample, &Before::first(&sample));
+        assert!(first.ends_with(" given_ms=1250"), "{first}");
     }
 
     #[test]

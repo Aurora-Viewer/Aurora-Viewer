@@ -20087,8 +20087,9 @@ What the inventory must show with these scenarios:
   the log names the first time, `job kind`, with the microseconds that it
   took), and how long each mesh waited for its place in the staging memory
   (`MeshStaged`, level 1 if it got none). A texture is a number there, never
-  its id, nor a place its name. The file grows every 120 frames. The load of the
-  other programs (`Others`) is written on Windows only.
+  its id, nor a place its name. The file grows every 120 frames, and as the
+  viewer ends. The load of the other programs (`Others`) is written on Windows
+  only.
   `python scripts/texture-trace.py <file.csv>…` sums it up, several files
   side by side.
 - **`AURORA_STORMS=<seed>[,<many>[,<frames>]]`** (tests only):

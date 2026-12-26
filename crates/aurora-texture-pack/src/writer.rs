@@ -635,14 +635,17 @@ impl Writer {
     /// their next look.
     fn clear(&mut self, pack: &Inner) -> io::Result<()> {
         self.current = None;
+        let mut left = 0;
         for name in segment::names(&pack.folder)? {
             self.leave(pack, name);
             // (data that some program holds leave at the next start: they have no
             // index then)
             for kind in ["data", "index"] {
-                let _ = std::fs::remove_file(segment::file(&pack.folder, name, kind));
+                let removed = std::fs::remove_file(segment::file(&pack.folder, name, kind));
+                left += usize::from(removed.is_err_and(|e| e.kind() != io::ErrorKind::NotFound));
             }
         }
+        pack.counts.left.store(left, Relaxed);
         pack.count(self.known.values());
         Ok(())
     }

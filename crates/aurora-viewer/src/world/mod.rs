@@ -8520,7 +8520,8 @@ mod motion_tests {
         assert!(!world.arrival_overdue(start, 1));
         assert!(!world.arrival_overdue(start + Duration::from_secs(18), 1));
         assert!(world.arrival_overdue(start + Duration::from_secs(19), 1));
-        world.give_up_arrival();
+        let told = world.give_up_arrival();
+        assert!(matches!(told, Some(NetEvent::TeleportFailed { .. })), "{told:?}");
         assert!(!world.teleporting && world.tp_failed && world.movement_complete);
         assert!(!world.arrival_overdue(start + Duration::from_secs(20), 1), "the wait is over");
 
@@ -8540,7 +8541,7 @@ mod motion_tests {
         world.crossing = true;
         assert!(!world.arrival_overdue(start, 0));
         assert!(world.arrival_overdue(start + Duration::from_secs(16), 0));
-        world.give_up_arrival();
+        assert!(world.give_up_arrival().is_none());
         assert!(!world.crossing && world.movement_complete);
         assert!(!world.teleporting && !world.tp_failed, "a crossing is no failed teleport");
 
