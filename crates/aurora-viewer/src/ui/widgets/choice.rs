@@ -78,10 +78,10 @@ impl ChoiceList for egui::ComboBox<'_> {
 
 /// The entries of a list without a scroll area of ours, and whether they
 /// still fit in `room`; the frame in which they no longer do shows the first
-/// ones. They keep the ids they have in the area (its content is the first
-/// child too), and so the keyboard, when the list goes over to it.
+/// ones. They keep the ids they have in the area (egui puts its content in a
+/// child, in a frame), and so the keyboard, when the list goes over to it.
 fn all_in_view<R>(ui: &mut Ui, room: f32, choices: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
-    let mut list = ui.new_child(UiBuilder::new());
+    let mut list = ui.new_child(UiBuilder::new()).new_child(UiBuilder::new());
     let bottom = list.min_rect().top() + room;
     let mut clip = list.clip_rect();
     clip.max.y = clip.max.y.min(bottom);

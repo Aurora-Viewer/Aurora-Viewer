@@ -540,7 +540,11 @@ fn a_list_that_grows_while_open_gets_its_scroll_bar() {
         (bench.plain, bench.choices) = (plain, 4);
         bench.idle(1);
         bench.open_with_keyboard();
-        bench.press(Key::ArrowDown);
+        // to the second entry (in egui's list the first press goes to the first)
+        for _ in 0..if plain { 2 } else { 1 } {
+            bench.press(Key::ArrowDown);
+            bench.idle(2);
+        }
         bench.idle(20);
         bench
     };
