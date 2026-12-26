@@ -679,6 +679,16 @@ pub(crate) fn rights_for_selection(
         .collect()
 }
 
+/// What Yes sends for the right to modify our objects: that right alone, on
+/// the rights each friend has by then. The others may have changed while the
+/// question was open, and who is no longer a friend gets nothing.
+fn confirmed_rights(friends: &[crate::world::social::Friend], asked: &[(Uuid, i32)], grant: bool) -> Vec<(Uuid, i32)> {
+    asked
+        .iter()
+        .flat_map(|(id, _)| rights_for_selection(friends, &[], *id, rights::MODIFY_OBJECTS, grant))
+        .collect()
+}
+
 /// The rights we give after ticking a box (applyRightsToFriends): the map
 /// needs the online status, so they go on / off together.
 pub(crate) fn rights_after(current: i32, bit: i32, on: bool) -> i32 {
@@ -2555,9 +2565,9 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
                 actions.push(ContactsAction::Net(NetCommand::TerminateFriendship(id)));
             }
         }
-        Dialog::ModifyRights { changes, .. } => {
+        Dialog::ModifyRights { changes, grant } => {
             actions.extend(
-                changes
+                confirmed_rights(&world.social.friends, &changes, grant)
                     .into_iter()
                     .map(|(friend, rights)| ContactsAction::Net(NetCommand::GrantUserRights { friend, rights })),
             );
@@ -2700,6 +2710,30 @@ mod tests {
             rights_for_selection(&friends, &[id(1), id(9)], id(1), modify, true),
             vec![(id(1), online | modify)]
         );
+    }
+
+    /// Yes comes later than the question: the online status and map rights
+    /// given or taken back meanwhile stay as they are.
+    #[test]
+    fn yes_changes_only_the_right_that_was_asked() {
+        use crate::world::social::Friend;
+        let friend = |n, rights_given| Friend {
+            id: id(n),
+            online: true,
+            rights_given,
+            rights_has: 0,
+        };
+        let (online, map, modify) = (rights::ONLINE_STATUS, rights::MAP_LOCATION, rights::MODIFY_OBJECTS);
+        // asked when each had the online status alone
+        let asked: Vec<_> = (1..=5).map(|n| (id(n), online | modify)).collect();
+        // the first lost it since, the second got the map, the fourth has
+        // the right already, and the fifth is no longer a friend
+        let friends = [friend(1, 0), friend(2, online | map), friend(3, online), friend(4, online | modify)];
+        assert_eq!(
+            confirmed_rights(&friends, &asked, true),
+            [(id(1), modify), (id(2), online | map | modify), (id(3), online | modify)]
+        );
+        assert_eq!(confirmed_rights(&friends, &asked, false), [(id(4), online)]);
     }
 
     #[test]
