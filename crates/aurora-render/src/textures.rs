@@ -793,8 +793,9 @@ struct Fresh {
     /// left alone. Writes made into the layer since do not count: they may
     /// be lost as well, or cover part of it (a media frame's dirty rect).
     placed: u64,
-    /// The reserved slot it showed before (the loading placeholder, the
-    /// flat normal of a derived normal…), shown again if the write is lost.
+    /// The reserved slot it shows if the write is lost: the one it showed
+    /// before (the loading placeholder, the flat normal of a derived normal…),
+    /// or its [`Slot::origin`] if it showed none or is read as another map since.
     back: u32,
 }
 
@@ -1493,7 +1494,7 @@ impl PageStore {
 
     /// The answer of frame `index`, with the slots whose texels it could
     /// not write (`lost`): each of them given a layer of its own by that
-    /// frame shows what it showed before again ([`Fresh::back`]), not what
+    /// frame shows its reserved slot again ([`Fresh::back`]), not what
     /// an earlier texture left in the layer, and the layer is freed. The
     /// frames up to it are answered. Returns how many went back.
     fn lost_in_frame(&mut self, index: u64, lost: &[u32]) -> usize {
