@@ -391,6 +391,7 @@ impl App {
         self.director.d.stop();
         self.director.d.scrub(0.0);
         self.director.film = None;
+        self.director.out_of_memory = false;
         let mut job = RenderJob::new(writer, size, schedule, base, out, huds);
         // the titles are drawn for the window's height so far
         if self.director.d.finish.titles.iter().any(|t| !t.text.trim().is_empty()) {

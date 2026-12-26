@@ -8823,7 +8823,7 @@ impl App {
             self.net_profile.event_applied(sent, now);
             // (more per frame in gaming mode's slow loop, app/gaming_mode.rs;
             // less while everything around arrives, app/interest_list.rs)
-            let usual = gaming_mode::event_budget(self.gaming_mode.on, self.outside.focused());
+            let usual = gaming_mode::event_budget(self.gaming_mode_rests(), self.outside.focused());
             let lag = now.saturating_duration_since(sent);
             if now.duration_since(t_ev) > self.interest_list.event_budget(usual, lag, covered, now) {
                 break;
@@ -12639,7 +12639,7 @@ impl App {
         let minimized = self.gfx.as_ref().and_then(|g| g.window.is_minimized()).unwrap_or(false);
         let presenting = self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged());
         let (focused, minimized) = effective_window_state(self.in_front(), minimized, presenting);
-        self.scene.textures.set_window_state(focused, minimized, self.director_filming());
+        self.scene.textures.set_window_state(focused, minimized, self.director_film());
         // (gaming mode gives the textures back too, app/gaming_mode.rs)
         self.scene.textures.set_stepped_back(self.gaming_mode_pauses());
         // (a demo or a timed run neither publishes nor reads, instances.rs)
@@ -14507,7 +14507,7 @@ impl App {
                     channel_volume: self.media_volume(),
                     agent_speed: self.world.agent.velocity.length(),
                     window_focused: effective_window_state(self.in_front(), false, self.vr_camera.is_some()).0,
-                    gaming_mode: self.gaming_mode.on,
+                    gaming_mode: self.gaming_mode_rests(),
                     net: (!self.demo).then(|| (self.net.runtime(), self.net.caps_http())),
                     cache_dir: &cache_dir,
                     language: aurora_i18n::grid_language(),

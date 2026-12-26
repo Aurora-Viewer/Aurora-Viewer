@@ -1706,9 +1706,14 @@ when unfocused") is ignored during a screenshot.
   recording keep their speed and their picture: no background frame rate,
   no pause on a busy card (`AURORA_DEMO_BUSY_PAUSE=<frame>` pauses the
   window before and after them, not during them), and the textures stay
-  past the minute behind. Past the driver's memory budget they go all the same
-  (`freeing up video memory`, with `AURORA_VRAM_BUDGET_MB` below what the
-  viewer uses).
+  past the minute behind. Past the driver's memory budget
+  (`AURORA_VRAM_BUDGET_MB` below what the viewer uses) a render gives them back
+  all the same (`freeing up video memory`) and waits. A live recording goes
+  on, its textures lowered step by step (`texture memory: pressure`); short
+  behind for 10 seconds, it stops with a note over its film (`the video
+  memory stays past the driver's budget behind, the recording ends`), and the
+  textures go then. Gaming mode (`AURORA_DEMO_GAMING_MODE=<frame>`) waits for
+  the end of a live recording.
 - **`AURORA_DEMO_CROSSHAIR=dot|cross|circle|legacy|off|image:<file>`**: the crosshair of
   Preferences › Camera › Mouselook › Crosshair in that shape for the
   session, nothing saved (`cross` and `circle` with their centre dot; `off`:

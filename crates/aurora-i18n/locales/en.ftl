@@ -667,6 +667,7 @@ director-record-unavailable = Recording is unavailable without ffmpeg: see Recor
 director-record-recording = Recording { $time }…
 director-record-finishing = Finishing the file…
 director-record-saved = Film saved: { $name }
+director-record-out-of-memory = The recording stopped because video memory was full for too long. The film so far is kept.
 director-record-failed = Could not write the film: { $why }
 director-record-reveal = Show in its folder
 director-record-no-encoder = This version of ffmpeg does not support writing to that format. Choose another format.
