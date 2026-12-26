@@ -202,6 +202,7 @@ impl RegionObjectCache {
         let was_root = was.is_some_and(Known::is_root);
         if another {
             taken.gone.push(u.local_id);
+            self.ask_sent_parts(&[u.local_id].into(), taken);
         }
         // the overrides of another object are not this one's
         if self
@@ -222,6 +223,7 @@ impl RegionObjectCache {
             } else {
                 self.drop_children(elsewhere, taken);
                 self.drop_saved(elsewhere, taken);
+                self.ask_sent_parts(&[elsewhere].into(), taken);
             }
         }
         self.visit.note(u, stands, false);
@@ -285,10 +287,11 @@ impl RegionObjectCache {
     /// All that was shown from the file, and the parts that wait for their
     /// root.
     fn hide_file(&mut self, taken: &mut Taken) {
-        let shown: Vec<u32> = self.visit.known.iter().filter(|(_, k)| k.saved).map(|(&at, _)| at).collect();
-        for local_id in shown {
+        let shown: HashSet<u32> = self.visit.known.iter().filter(|(_, k)| k.saved).map(|(&at, _)| at).collect();
+        for &local_id in &shown {
             self.drop_saved(local_id, taken);
         }
+        self.ask_sent_parts(&shown, taken);
         let waiting = self.visit.orphans.drain().flat_map(|(_, (_, children))| children);
         taken.ask.extend(waiting.map(|c| c.local_id));
     }
@@ -308,6 +311,15 @@ impl RegionObjectCache {
         self.overrides.remove(&local_id);
         taken.gone.push(local_id);
         taken.ask.push(local_id);
+    }
+
+    /// What the region has sent under these saved objects leaves the scene
+    /// with them, or gets up: the region is asked for it again.
+    fn ask_sent_parts(&self, gone: &HashSet<u32>, taken: &mut Taken) {
+        let known = self.visit.known.iter();
+        taken
+            .ask
+            .extend(known.filter(|(_, k)| !k.saved && gone.contains(&k.parent)).map(|(&at, _)| at));
     }
 
     /// The parts shown from the file under a root that another object replaces
@@ -481,6 +493,30 @@ mod tests {
         assert!(c.is_empty() && c.is_sent(2));
         assert_eq!(said(c.overdue(Instant::now())), NOTHING);
         assert_eq!(send(&mut c, &prim(30, 30, 0)), NOTHING, "no part waits for it");
+    }
+
+    /// A part the region has sent leaves the scene with the saved root it is
+    /// under: it is asked for again, whatever made the root go.
+    #[test]
+    fn a_part_sent_under_a_root_that_goes_is_asked_for() {
+        let shown = || {
+            let mut c = file(&[prim(10, 10, 0), prim(11, 11, 10), prim(12, 12, 10)]);
+            assert_eq!(name(&mut c, &[10, 11, 12]).0, [10, 11, 12]);
+            assert_eq!(send(&mut c, &prim(12, 12, 10)), NOTHING);
+            c
+        };
+        // another CacheID
+        let mut c = shown();
+        assert!(c.keep_for(Uuid::from_u128(5)));
+        assert_eq!(said(c.overdue(Instant::now())), (vec![], vec![10, 11, 12], vec![10, 11]));
+        // another object at its local id
+        let mut other = prim(10, 99, 0);
+        other.crc = 8;
+        assert_eq!(send(&mut shown(), &other), (vec![], vec![11, 12], vec![10, 11]));
+        // the root itself at another local id
+        let mut moved = prim(20, 10, 0);
+        moved.crc = 8;
+        assert_eq!(send(&mut shown(), &moved), (vec![], vec![10, 11, 12], vec![10, 11]));
     }
 
     /// The page of a part the region has sent waits for its root too, whichever

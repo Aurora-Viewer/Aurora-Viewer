@@ -227,8 +227,8 @@ impl Interactions {
             handle: picked.region,
             local_ids: picked.prims.iter().map(|p| p.local_id).collect(),
         });
-        // (a tip is on what the pointer rests on in the world, and a refusal
-        // clears the selection of Area Search: this one is new)
+        // (a tip is on what the pointer rests on in the world, and a row of
+        // Area Search is newly selected: `refuse`)
         if matches!(holder, Holder::Tip | Holder::AreaSearch) {
             self.refused.retain(|id| !picked.names(*id));
         }
@@ -236,9 +236,13 @@ impl Interactions {
         ask
     }
 
-    /// These objects are not what the user picked.
+    /// These objects are not what the user picked. Area Search clears its
+    /// selection with them (`AreaSearchUi::drop_objects`): a row selected after
+    /// this is a new choice, be it the same one.
     pub fn refuse(&mut self, objects: &[Uuid]) {
         self.refused.extend(objects);
+        self.picks
+            .retain(|holder, picked| *holder != Holder::AreaSearch || !objects.iter().any(|&id| picked.is(id)));
     }
 
     /// The user points at this object in the world, as it is now.
@@ -581,8 +585,8 @@ mod tests {
         }
     }
 
-    /// A refusal lasts as long as the row of Area Search stays selected, and
-    /// not once the user has selected it again.
+    /// A refusal clears the selection of Area Search: the row can be paid
+    /// once the user has selected it again, however fast.
     #[test]
     fn a_row_selected_again_can_be_paid() {
         let w = world();
@@ -592,9 +596,7 @@ mod tests {
         let mut state = Interactions::default();
         state.hold(Holder::AreaSearch, Some(id), &w);
         state.refuse(&[id]);
-        state.hold(Holder::AreaSearch, Some(id), &w);
         assert!(state.open_checked(&w, target).is_err());
-        state.hold(Holder::AreaSearch, None, &w);
         state.hold(Holder::AreaSearch, Some(id), &w);
         assert!(state.open_checked(&w, target).is_ok());
     }
