@@ -32,7 +32,7 @@ impl Viewfinder {
         // it grows and shrinks from its bottom only (centred, it moved at
         // both ends with every change of height)
         let id = Id::unique("vf_looks");
-        let width = side_panel::WIDTH + 24.0;
+        let width = side_panel::OUTER;
         // (the first time, where the other panels open)
         let default = Pos2::new(dock_left(screen, self.columns) - width, screen.top() + side_panel::TOP);
         // kept on the screen by its width and its title, whatever its height

@@ -126,7 +126,7 @@ impl Viewfinder {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                         icon(ui.painter(), if row.avatar { "user" } else { "cube" }, r, p.muted);
                         let cross = 26.0;
-                        let room = ui.available_width() - cross;
+                        let room = ui.available_width() - cross - ui.spacing().item_spacing.x;
                         ui.allocate_ui_with_layout(Vec2::new(room, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.set_min_width(room);
                             ui.add(egui::Label::new(egui::RichText::new(&row.name).size(12.5).color(p.ink)).truncate());

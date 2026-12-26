@@ -8,6 +8,8 @@ use crate::theme::Palette;
 use egui::{Align2, Id, Order, Pos2, Rect};
 
 pub(in crate::ui) const WIDTH: f32 = 360.0;
+/// The width of the whole panel, with its margins and its edge.
+pub(super) const OUTER: f32 = WIDTH + 26.0;
 /// Where the panels start, under the screen's top: below the top bar and
 /// the message.
 pub(in crate::ui) const TOP: f32 = 128.0;
@@ -100,6 +102,7 @@ mod tests {
         for screen in screens() {
             let first = drawn(PANELS[0], screen, 80.0, 0.0);
             assert_eq!(first.right(), dock_left(screen, 1));
+            assert_eq!(first.width(), OUTER);
             for id in PANELS {
                 let short = drawn(id, screen, 80.0, 0.0);
                 assert_eq!(short, first, "{id}");

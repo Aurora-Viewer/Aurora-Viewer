@@ -494,6 +494,7 @@ impl SnapshotUi {
         if let Some(i) = super::viewfinder::segmented(ui, p, &items, Some(ui.available_width())) {
             self.tab = tabs[i].0;
         }
+        ui.add_space(4.0);
         let (tab, look) = (self.tab, Look::Drawer);
         let measured = egui::Id::unique("photo_drawer_under");
         let under = ui.data(|d| d.get_temp::<f32>(measured)).unwrap_or(0.0).max(DRAWER_UNDER);
@@ -752,8 +753,7 @@ impl SnapshotUi {
         // spell checked, as panel_postcard_message.xml
         crate::ui::spelling::field(ui, p, &mut message, &mut form.message, false);
         setting(ui, p, look, aurora_i18n::tr!("photo-jpeg-quality"), None, |ui| {
-            ui.spacing_mut().slider_width = 130.0;
-            ui.add(egui::Slider::new(&mut s.jpeg_quality, 1..=100));
+            percent_slider(ui, look, egui::Slider::new(&mut s.jpeg_quality, 1..=100));
         });
     }
 
@@ -958,8 +958,7 @@ impl SnapshotUi {
                 });
                 if s.format == FileFormat::Jpeg {
                     setting(ui, p, look, aurora_i18n::tr!("photo-jpeg-quality"), None, |ui| {
-                        ui.spacing_mut().slider_width = 130.0;
-                        ui.add(egui::Slider::new(&mut s.jpeg_quality, 1..=100));
+                        percent_slider(ui, look, egui::Slider::new(&mut s.jpeg_quality, 1..=100));
                     });
                 }
                 file_rows(ui, p, s, view, look, true, out);
@@ -1090,10 +1089,23 @@ impl SnapshotUi {
                 out.push(Action::Saved);
             }
         });
-        switch_setting(ui, p, look, aurora_i18n::tr!("photo-free-camera"), None, |ui| {
-            ui.add_enabled_ui(!view.free_refused, |ui| widgets::switch(ui, p, &mut self.free.on));
-        });
-        free_camera_hint(ui, p, view.back_key.as_ref(), look);
+        let mut free = |ui: &mut egui::Ui| {
+            switch_setting(ui, p, look, aurora_i18n::tr!("photo-free-camera"), None, |ui| {
+                ui.add_enabled_ui(!view.free_refused, |ui| widgets::switch(ui, p, &mut self.free.on));
+            });
+            free_camera_hint(ui, p, view.back_key.as_ref(), look);
+        };
+        match look {
+            Look::Window => free(ui),
+            // (its explanation right under it, as the other rows')
+            Look::Drawer => {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.spacing_mut().interact_size.y = widgets::keycap::HEIGHT;
+                    free(ui);
+                });
+            }
+        }
         if widgets::action_button(
             ui,
             p,
@@ -1144,8 +1156,7 @@ impl SnapshotUi {
                     long: aurora_i18n::tr!("photo-look-intensity-hint"),
                 }),
                 |ui| {
-                    ui.spacing_mut().slider_width = 130.0;
-                    ui.add(egui::Slider::new(&mut s.look_intensity, 0..=100).suffix(" %"));
+                    percent_slider(ui, look, egui::Slider::new(&mut s.look_intensity, 0..=100).suffix(" %"));
                 },
             );
         });
@@ -1169,7 +1180,10 @@ impl SnapshotUi {
 
     fn focus_rows(&mut self, ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View, look: Look) {
         let dof = ui.cursor();
-        section(ui, p, "focus-centered", aurora_i18n::tr!("photo-section-dof"));
+        // (the drawer's first row has this name)
+        if look == Look::Window {
+            section(ui, p, "focus-centered", aurora_i18n::tr!("photo-section-dof"));
+        }
         if self.pano && look == Look::Drawer {
             not_in_360(ui, p);
         }
@@ -2374,6 +2388,24 @@ fn setting(ui: &mut egui::Ui, p: &Palette, look: Look, label: &str, hint: Option
 /// of the drawer's row.
 fn switch_setting(ui: &mut egui::Ui, p: &Palette, look: Look, label: &str, hint: Option<Hint>, control: impl FnOnce(&mut egui::Ui)) {
     setting_dyn(ui, p, look, (label, LEVEL_SWITCH), hint, &mut widgets::dyn_once(control));
+}
+
+/// The slider of a `setting` out of a hundred. In the drawer its value comes
+/// after its rail, as on the lens' rows.
+fn percent_slider(ui: &mut egui::Ui, look: Look, slider: egui::Slider) {
+    match look {
+        Look::Window => {
+            ui.spacing_mut().slider_width = 130.0;
+            ui.add(slider);
+        }
+        Look::Drawer => {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().interact_size.x = 70.0;
+                ui.spacing_mut().slider_width = (ui.available_width() - 82.0).max(60.0);
+                ui.add(slider);
+            });
+        }
+    }
 }
 
 fn setting_dyn(
