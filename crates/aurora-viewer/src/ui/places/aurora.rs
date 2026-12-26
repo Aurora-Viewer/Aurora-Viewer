@@ -1108,6 +1108,7 @@ impl PlacesUi {
             self.confirm = Some(Confirm::Landmark {
                 asset: item.asset_id,
                 name: item.name.clone(),
+                from_search: false,
             });
         }
     }
