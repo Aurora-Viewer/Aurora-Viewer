@@ -651,6 +651,7 @@ impl Kept {
 }
 
 pub struct DiskCache {
+    root: PathBuf,
     limit: Arc<AtomicU64>,
     usage: Arc<AtomicU64>,
     /// Bytes of each folder of [`DIRS`] at the last walk.
@@ -857,6 +858,9 @@ impl DiskCache {
                             listed(&root);
                         }
                         Cmd::Clear => {
+                            // (a region's file being written is let finish,
+                            // so that it goes with the others)
+                            crate::far_terrain::kept_settled();
                             packs::clear();
                             let mut freed = 0u64;
                             for (path, len, _) in scan(&root).files {
@@ -909,6 +913,7 @@ impl DiskCache {
             });
         }
         let cache = DiskCache {
+            root,
             limit,
             usage,
             by_dir,
@@ -947,10 +952,17 @@ impl DiskCache {
         }
     }
 
-    /// Delete every cached file (in the background).
+    /// Delete every cached file (in the background). What the far terrain
+    /// and the maps' pictures had queued for writing is not written after
+    /// it; what they hold is let go by `App::far_cache_cleared`, until
+    /// `is_clearing` is over.
     pub fn clear(&self) {
+        crate::far_terrain::kept_cleared(&self.root);
         self.clearing.store(true, Ordering::Release);
-        let _ = self.tx.send(Cmd::Clear);
+        if self.tx.send(Cmd::Clear).is_err() {
+            // (no thread to clear it: nothing would ever end it)
+            self.clearing.store(false, Ordering::Release);
+        }
     }
 
     pub fn is_clearing(&self) -> bool {

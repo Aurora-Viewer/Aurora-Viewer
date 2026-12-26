@@ -5,7 +5,9 @@
 //! The ground first, then what stands on it cut at several heights: what
 //! hangs in the air (a sign, a skybox) only shows in the high cuts, with
 //! nothing under it in the low ones (the viewer's far_terrain/survey.rs
-//! decides). The pictures are read back without waiting for the GPU, as the
+//! decides). See-through faces (a lake's water, glass) are kept apart, the
+//! topmost over each pixel of a cut, to be laid over what is under them. The
+//! pictures are read back without waiting for the GPU, as the
 //! thumbnails are (thumbnail.rs), and sent to whoever asked.
 
 use crate::pipeline_cache::CachedPipelines;
@@ -16,8 +18,28 @@ use std::sync::mpsc::Sender;
 
 /// Pixels along a survey's side.
 pub const PIXELS: u32 = 128;
-/// How far over the ground each layer is cut (m).
-pub const CUTS: [f32; 4] = [12.0, 24.0, 48.0, 96.0];
+/// How far over the ground each layer is cut (m). Each about twice the one
+/// before, so that what stands is told from what hangs over it
+/// (`far_terrain/survey.rs`, `standing`); the last is how high the pictures
+/// go: a sky platform up to 450 m over the land shows, as on the grid's own
+/// map, what is higher does not (human choice, 2026-12-15).
+pub const CUTS: [f32; 6] = [12.0, 24.0, 48.0, 96.0, 192.0, 450.0];
+/// Every cut drawn (`Survey::cuts`).
+pub const ALL_CUTS: u8 = (1 << CUTS.len()) - 1;
+/// The lowest cut alone, always drawn: where `Survey::cuts` starts.
+pub const FIRST_CUT: u8 = 1;
+
+/// The cuts (a bit each, `Survey::cuts`) that something reaching from `low`
+/// to `high` (m) adds to: those it shows in more than in the cut below.
+/// `base`: the lowest and highest the ground (or the sea) may be under it.
+/// A cut nothing adds to is the one below it again, and is not drawn. The
+/// lowest cut is not told here: it is always drawn.
+pub fn cuts_reached(base: [f32; 2], low: f32, high: f32) -> u8 {
+    (1..CUTS.len())
+        .filter(|&k| high > base[0] + CUTS[k - 1] && low <= base[1] + CUTS[k])
+        .fold(0, |mask, k| mask | 1 << k)
+}
+
 /// The ground, then the cuts.
 const LAYERS: u32 = 1 + CUTS.len() as u32;
 /// What a pixel with nothing holds.
@@ -41,6 +63,11 @@ pub struct Survey {
     pub terrain: Vec<DrawCmd>,
     pub terrain_pbr: Vec<DrawCmd>,
     pub objects: Vec<DrawCmd>,
+    /// The blended faces of `objects` again, for their see-through parts.
+    pub see_through: Vec<DrawCmd>,
+    /// The cuts to draw, a bit each (`FIRST_CUT`, `cuts_reached`): one that
+    /// nothing adds to takes the picture of the cut below it.
+    pub cuts: u8,
     pub tag: u64,
     pub reply: Sender<Picture>,
 }
@@ -62,12 +89,37 @@ pub struct Picture {
     pub layers: Vec<Layer>,
 }
 
+#[derive(Clone)]
 pub struct Layer {
     /// sRGB colours; alpha 0 where nothing was drawn, or where the texture is
     /// still loading.
     pub rgba: Vec<u8>,
     /// Heights (m), far under everything where nothing was drawn.
     pub heights: Vec<f32>,
+    /// A cut's (none for the ground): the topmost see-through face over what
+    /// stands in it, sRGB; alpha its opacity (0 none, 254 at most), 255 where
+    /// its texture is still loading.
+    pub veil: Vec<u8>,
+}
+
+/// How long after a pipeline thread that failed the next one is started.
+const PIPELINES_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Where a thread making something stands, read from its channel.
+enum Built<T> {
+    Made(T),
+    Building,
+    /// It ended without sending anything.
+    Lost,
+}
+
+fn built<T>(rx: &std::sync::mpsc::Receiver<T>) -> Built<T> {
+    use std::sync::mpsc::TryRecvError;
+    match rx.try_recv() {
+        Ok(made) => Built::Made(made),
+        Err(TryRecvError::Empty) => Built::Building,
+        Err(TryRecvError::Disconnected) => Built::Lost,
+    }
 }
 
 const ENCODED: u8 = 0;
@@ -79,6 +131,7 @@ struct Flight {
     buffer: wgpu::Buffer,
     tag: u64,
     water: f32,
+    cuts: u8,
     reply: Sender<Picture>,
     state: Arc<AtomicU8>,
 }
@@ -87,22 +140,30 @@ struct Pipelines {
     terrain: wgpu::RenderPipeline,
     terrain_pbr: wgpu::RenderPipeline,
     objects: wgpu::RenderPipeline,
+    see_through: wgpu::RenderPipeline,
 }
 
 struct Targets {
     colors: wgpu::Texture,
     heights: wgpu::Texture,
+    veils: wgpu::Texture,
     depth: wgpu::TextureView,
     cut_groups: Vec<wgpu::BindGroup>,
+    /// A cut's, with its own heights to see over (`veil_layout`).
+    veil_groups: Vec<wgpu::BindGroup>,
     indirect: wgpu::Buffer,
 }
 
 pub(crate) struct Surveyor {
     cut_layout: wgpu::BindGroupLayout,
+    veil_layout: wgpu::BindGroupLayout,
     cuts: wgpu::Buffer,
     targets: Option<Targets>,
     pipelines: Option<Pipelines>,
     building: Option<std::sync::mpsc::Receiver<Pipelines>>,
+    /// When the pipelines' thread last failed (not started, or ended without
+    /// them): the next one waits `PIPELINES_AGAIN`.
+    failed: Option<std::time::Instant>,
     /// The last survey drawn: a frame drawn twice (a photo's tiles) surveys once.
     last: u64,
     flights: Vec<Flight>,
@@ -173,33 +234,39 @@ pub(crate) struct Scene<'a> {
 
 impl Surveyor {
     pub fn new(device: &wgpu::Device) -> Surveyor {
+        let uniform = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let heights = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let cut_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("far survey"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &[uniform, heights(1)],
+        });
+        // (the cut's own heights too: read by the see-through pass, written
+        // by the one before it)
+        let veil_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("far survey see-through"),
+            entries: &[uniform, heights(1), heights(2)],
         });
         Surveyor {
             cut_layout,
+            veil_layout,
             cuts: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("far survey cuts"),
                 size: 256 * CUTS.len() as u64,
@@ -209,6 +276,7 @@ impl Surveyor {
             targets: None,
             pipelines: None,
             building: None,
+            failed: None,
             last: 0,
             flights: Vec::new(),
         }
@@ -218,35 +286,50 @@ impl Surveyor {
         use wgpu::TextureUsages as U;
         let colors = picture(device, "far survey colours", COLOR, LAYERS, U::COPY_SRC);
         let heights = picture(device, "far survey heights", HEIGHT, LAYERS, U::COPY_SRC | U::TEXTURE_BINDING);
+        let veils = picture(device, "far survey see-through", COLOR, CUTS.len() as u32, U::COPY_SRC);
         let depth = picture(device, "far survey depth", crate::renderer::DEPTH_FORMAT, 1, U::empty());
         let ground = layer(&heights, 0);
-        let cut_groups = (0..CUTS.len() as u64)
-            .map(|k| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("far survey"),
-                    layout: &self.cut_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: &self.cuts,
-                                offset: 256 * k,
-                                size: std::num::NonZeroU64::new(16),
-                            }),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&ground),
-                        },
-                    ],
-                })
+        let group = |k: u64, layout: &wgpu::BindGroupLayout, own: Option<&wgpu::TextureView>| {
+            let cut = wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.cuts,
+                    offset: 256 * k,
+                    size: std::num::NonZeroU64::new(16),
+                }),
+            };
+            let ground = wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&ground),
+            };
+            let entries: Vec<wgpu::BindGroupEntry> = match own {
+                Some(own) => vec![
+                    cut,
+                    ground,
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(own),
+                    },
+                ],
+                None => vec![cut, ground],
+            };
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("far survey"),
+                layout,
+                entries: &entries,
             })
+        };
+        let cut_groups = (0..CUTS.len() as u64).map(|k| group(k, &self.cut_layout, None)).collect();
+        let veil_groups = (0..CUTS.len() as u64)
+            .map(|k| group(k, &self.veil_layout, Some(&layer(&heights, k as u32 + 1))))
             .collect();
         Targets {
             depth: depth.create_view(&Default::default()),
             colors,
             heights,
+            veils,
             cut_groups,
+            veil_groups,
             indirect: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("far survey draws"),
                 size: (draws.max(256).next_power_of_two() * std::mem::size_of::<DrawIndexedIndirect>()) as u64,
@@ -261,26 +344,44 @@ impl Surveyor {
         if self.pipelines.is_some() {
             return true;
         }
-        let Some(rx) = &self.building else {
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            let (device, cut) = (device.clone(), self.cut_layout.clone());
-            let [frame, records, textures] = layouts.map(Clone::clone);
-            let cache = crate::pipeline_cache::capture(&device);
-            let spawned = std::thread::Builder::new().name("aurora-far-survey".into()).spawn(move || {
-                let _cache = crate::pipeline_cache::enter(&cache);
-                let _ = tx.send(make_pipelines(&device, [&frame, &records, &textures, &cut]));
-            });
-            if let Err(e) = spawned {
-                log::error!("far survey: cannot start its pipeline thread: {e}");
+        match self.building.as_ref().map(built) {
+            Some(Built::Made(made)) => {
+                self.pipelines = Some(made);
+                self.building = None;
+                return true;
             }
-            self.building = Some(rx);
-            return false;
-        };
-        if let Ok(made) = rx.try_recv() {
-            self.pipelines = Some(made);
-            self.building = None;
+            // (one thread at a time: none started while one compiles)
+            Some(Built::Building) => return false,
+            // a thread that ended without its pipelines (it panicked): another
+            // is started, later, or no survey would ever be drawn again
+            Some(Built::Lost) => {
+                log::error!("far survey: its pipeline thread ended without its pipelines");
+                self.building = None;
+                self.failed = Some(std::time::Instant::now());
+                return false;
+            }
+            None => {}
         }
-        self.pipelines.is_some()
+        if self.failed.is_some_and(|t| t.elapsed() < PIPELINES_AGAIN) {
+            return false;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let (device, cut, veil) = (device.clone(), self.cut_layout.clone(), self.veil_layout.clone());
+        let [frame, records, textures] = layouts.map(Clone::clone);
+        let cache = crate::pipeline_cache::capture(&device);
+        let spawned = std::thread::Builder::new().name("aurora-far-survey".into()).spawn(move || {
+            let _cache = crate::pipeline_cache::enter(&cache);
+            let _ = tx.send(make_pipelines(&device, [&frame, &records, &textures, &cut, &veil]));
+        });
+        match spawned {
+            Ok(_) => self.building = Some(rx),
+            // (its receiver not kept: it would read as a thread still at work)
+            Err(e) => {
+                log::error!("far survey: cannot start its pipeline thread: {e}");
+                self.failed = Some(std::time::Instant::now());
+            }
+        }
+        false
     }
 
     /// Whether `survey` can be drawn this frame (the caller then writes its
@@ -304,6 +405,7 @@ impl Surveyor {
             .iter()
             .chain(&survey.terrain_pbr)
             .chain(&survey.objects)
+            .chain(&survey.see_through)
             .map(|c| {
                 let mut d = DrawIndexedIndirect::from(c);
                 crate::gpu_cull::bound_cpu_draw(&mut d, scene.index_limit, scene.record_slots);
@@ -322,7 +424,7 @@ impl Surveyor {
         }
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("far survey readback"),
-            size: crate::readback::readback_size(u64::from(ROW * PIXELS) * u64::from(LAYERS) * 2),
+            size: crate::readback::readback_size(u64::from(ROW * PIXELS) * u64::from(LAYERS * 2 + CUTS.len() as u32)),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -334,10 +436,20 @@ impl Surveyor {
             queue.write_buffer(&self.cuts, 256 * k as u64, bytemuck::bytes_of(&[*cut, survey.water, 0.0, 0.0]));
         }
         let ranges = {
-            let (a, b, c) = (survey.terrain.len(), survey.terrain_pbr.len(), survey.objects.len());
-            [(0, a), (a, b), (a + b, c)].map(|(first, n)| (first as u64 * stride, n as u32))
+            let (a, b, c, d) = (
+                survey.terrain.len(),
+                survey.terrain_pbr.len(),
+                survey.objects.len(),
+                survey.see_through.len(),
+            );
+            [(0, a), (a, b), (a + b, c), (a + b + c, d)].map(|(first, n)| (first as u64 * stride, n as u32))
         };
         for index in 0..LAYERS {
+            // (a cut nothing adds to: not drawn, `read` gives it the cut
+            // below)
+            if index > 0 && survey.cuts & 1 << (index - 1) == 0 {
+                continue;
+            }
             let (color, height) = (layer(&t.colors, index), layer(&t.heights, index));
             let clear = |value: wgpu::Color| wgpu::Operations {
                 load: wgpu::LoadOp::Clear(value),
@@ -394,8 +506,47 @@ impl Surveyor {
                     pass.multi_draw_indexed_indirect(&t.indirect, *offset, *count);
                 }
             }
+            drop(pass);
+            // the cut's see-through faces over what stands in it, the topmost
+            // one (its own depth)
+            if index == 0 {
+                continue;
+            }
+            let veil = layer(&t.veils, index - 1);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("far survey see-through"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &veil,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: clear(wgpu::Color::TRANSPARENT),
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let (offset, count) = ranges[3];
+            if count > 0 {
+                pass.set_bind_group(0, scene.frame, &[]);
+                pass.set_bind_group(1, scene.records, &[]);
+                pass.set_bind_group(2, scene.textures, &[]);
+                pass.set_bind_group(3, &t.veil_groups[index as usize - 1], &[]);
+                pass.set_vertex_buffer(0, scene.vertices.slice(..));
+                pass.set_vertex_buffer(1, scene.skin.slice(..));
+                pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint16);
+                pass.set_pipeline(&pipes.see_through);
+                pass.multi_draw_indexed_indirect(&t.indirect, offset, count);
+            }
         }
-        for (k, texture) in [&t.colors, &t.heights].into_iter().enumerate() {
+        for (k, texture) in [&t.colors, &t.heights, &t.veils].into_iter().enumerate() {
             encoder.copy_texture_to_buffer(
                 texture.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -413,6 +564,7 @@ impl Surveyor {
             buffer: readback,
             tag: survey.tag,
             water: survey.water,
+            cuts: survey.cuts | FIRST_CUT,
             reply: survey.reply.clone(),
             state: Arc::new(AtomicU8::new(ENCODED)),
         });
@@ -444,7 +596,7 @@ impl Surveyor {
                             .buffer
                             .get_mapped_range(..)
                             .ok()
-                            .and_then(|view| read(&view, flight.tag, flight.water));
+                            .and_then(|view| read(&view, flight.tag, flight.water, flight.cuts));
                         flight.buffer.unmap();
                         if let Some(picture) = picture {
                             let _ = flight.reply.send(picture);
@@ -463,13 +615,20 @@ impl Surveyor {
     }
 }
 
-/// The layers of a readback; None when it is too short.
-fn read(data: &[u8], tag: u64, water: f32) -> Option<Picture> {
+/// The layers of a readback; None when it is too short. A cut not drawn
+/// (`cuts`, a bit each) is the one below it.
+fn read(data: &[u8], tag: u64, water: f32, cuts: u8) -> Option<Picture> {
     let size = (ROW * PIXELS) as usize;
     let part = |k: usize| data.get(k * size..(k + 1) * size);
-    let layers = (0..LAYERS as usize)
-        .map(|k| {
-            Some(Layer {
+    let mut layers: Vec<Layer> = Vec::with_capacity(LAYERS as usize);
+    for k in 0..LAYERS as usize {
+        if k > 1 && cuts & 1 << (k - 1) == 0 {
+            let below = layers.last()?.clone();
+            layers.push(below);
+            continue;
+        }
+        layers.push({
+            Layer {
                 rgba: part(k)?.to_vec(),
                 heights: part(LAYERS as usize + k)?
                     .as_chunks::<4>()
@@ -477,18 +636,22 @@ fn read(data: &[u8], tag: u64, water: f32) -> Option<Picture> {
                     .iter()
                     .map(|b| f32::from_le_bytes(*b))
                     .collect(),
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
+                veil: match k {
+                    0 => Vec::new(),
+                    _ => part(2 * LAYERS as usize + k - 1)?.to_vec(),
+                },
+            }
+        });
+    }
     Some(Picture { tag, water, layers })
 }
 
-fn make_pipelines(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 4]) -> Pipelines {
+fn make_pipelines(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 5]) -> Pipelines {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("far survey"),
         source: wgpu::ShaderSource::Wgsl(shader_source(device.features()).into()),
     });
-    let [frame, records, textures, cut] = layouts;
+    let [frame, records, textures, cut, veil] = layouts;
     let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("far survey"),
@@ -498,6 +661,7 @@ fn make_pipelines(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 4]) -
     };
     let ground = layout(&[Some(frame), Some(records), Some(textures)]);
     let objects = layout(&[Some(frame), Some(records), Some(textures), Some(cut)]);
+    let see_through = layout(&[Some(frame), Some(records), Some(textures), Some(veil)]);
     let buffers = [Some(crate::renderer::vertex_layout()), Some(crate::renderer::skin_layout())];
     let target = |format| {
         Some(wgpu::ColorTargetState {
@@ -506,7 +670,7 @@ fn make_pipelines(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 4]) -
             write_mask: wgpu::ColorWrites::ALL,
         })
     };
-    let make = |label, layout: &wgpu::PipelineLayout, vs, fs| {
+    let make = |label, layout: &wgpu::PipelineLayout, vs, fs, targets: &[Option<wgpu::ColorTargetState>]| {
         device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -529,22 +693,43 @@ fn make_pipelines(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 4]) -
                 module: &module,
                 entry_point: Some(fs),
                 compilation_options: Default::default(),
-                targets: &[target(COLOR), target(HEIGHT)],
+                targets,
             }),
             multiview_mask: None,
             cache: None,
         })
     };
+    let both = [target(COLOR), target(HEIGHT)];
     Pipelines {
-        terrain: make("far survey terrain", &ground, "vs_terrain", "fs_survey_terrain"),
-        terrain_pbr: make("far survey terrain pbr", &ground, "vs_terrain_pbr", "fs_survey_terrain_pbr"),
-        objects: make("far survey objects", &objects, "vs_main", "fs_survey_object"),
+        terrain: make("far survey terrain", &ground, "vs_terrain", "fs_survey_terrain", &both),
+        terrain_pbr: make("far survey terrain pbr", &ground, "vs_terrain_pbr", "fs_survey_terrain_pbr", &both),
+        objects: make("far survey objects", &objects, "vs_main", "fs_survey_object", &both),
+        see_through: make(
+            "far survey see-through",
+            &see_through,
+            "vs_main",
+            "fs_survey_see_through",
+            &[target(COLOR)],
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pipeline_thread_gone_without_its_pipelines_is_told_from_one_at_work() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<u8>(1);
+        assert!(matches!(built(&rx), Built::Building), "nothing sent yet");
+        tx.send(7).expect("room for one");
+        drop(tx);
+        assert!(matches!(built(&rx), Built::Made(7)), "sent, then ended: still taken");
+        assert!(matches!(built(&rx), Built::Lost));
+        let (tx, rx) = std::sync::mpsc::sync_channel::<u8>(1);
+        drop(tx);
+        assert!(matches!(built(&rx), Built::Lost), "ended, or never started, with nothing sent");
+    }
 
     #[test]
     fn the_shader_validates() {
@@ -562,14 +747,38 @@ mod tests {
     #[test]
     fn a_readback_is_taken_apart_layer_by_layer() {
         let size = (ROW * PIXELS) as usize;
-        let mut data = vec![0u8; size * LAYERS as usize * 2];
+        let mut data = vec![0u8; size * (LAYERS as usize * 2 + CUTS.len())];
         data[size * 2] = 77;
         let at = size * (LAYERS as usize + 3) + 4;
         data[at..at + 4].copy_from_slice(&42.5f32.to_le_bytes());
-        let p = read(&data, 9, 20.0).expect("picture");
+        // the see-through faces of the second cut (layer 2)
+        data[size * (LAYERS as usize * 2 + 1) + 3] = 76;
+        let p = read(&data, 9, 20.0, ALL_CUTS).expect("picture");
         assert_eq!((p.tag, p.layers.len()), (9, LAYERS as usize));
         assert_eq!(p.layers[2].rgba[0], 77);
         assert_eq!(p.layers[3].heights[1], 42.5);
-        assert!(read(&data[..data.len() - 1], 9, 20.0).is_none());
+        assert!(p.layers[0].veil.is_empty(), "none for the ground");
+        assert_eq!((p.layers[2].veil[3], p.layers[1].veil[3]), (76, 0));
+        assert!(read(&data[..data.len() - 1], 9, 20.0, ALL_CUTS).is_none());
+        // a cut not drawn is the one below it, whatever was left there
+        data[size * 4] = 55;
+        let p = read(&data, 9, 20.0, ALL_CUTS & !(1 << 3)).expect("picture");
+        assert_eq!((p.layers[3].rgba[0], p.layers[4].rgba[0], p.layers[5].rgba[0]), (0, 0, 0));
+        assert_eq!((p.layers[4].heights[1], p.layers[4].veil.len()), (42.5, p.layers[3].veil.len()));
+    }
+
+    #[test]
+    fn a_cut_is_drawn_only_where_something_adds_to_it() {
+        // the ground between 20 and 30 m: a house up to 40 m adds to the
+        // 24 m cut at most (it may stand where the ground is at 20)
+        assert_eq!(cuts_reached([20.0, 30.0], 20.0, 40.0), 1 << 1);
+        // under the lowest cut everywhere: nothing more than it
+        assert_eq!(cuts_reached([20.0, 30.0], 20.0, 31.0), 0);
+        // a platform 300 m up: the last cut alone, not the 192 m one
+        assert_eq!(cuts_reached([20.0, 20.0], 319.0, 321.0), 1 << 5);
+        // a tower from the ground to 300 m: every cut
+        assert_eq!(cuts_reached([20.0, 20.0], 20.0, 320.0) | FIRST_CUT, ALL_CUTS);
+        // over the last cut: none
+        assert_eq!(cuts_reached([20.0, 20.0], 500.0, 520.0), 0);
     }
 }
