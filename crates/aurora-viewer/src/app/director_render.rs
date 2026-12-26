@@ -177,10 +177,17 @@ fn picture_in(frame: (f32, f32), aspect: Option<f32>) -> [f32; 4] {
     }
 }
 
+impl Films {
+    /// A render is under way.
+    pub(super) fn rendering(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
 impl App {
     /// A render is under way.
     pub(super) fn director_rendering(&self) -> bool {
-        self.director.films.job.is_some()
+        self.director.films.rendering()
     }
 
     /// The number of the render under way (`FrameParams::film_job`).
@@ -382,6 +389,16 @@ impl App {
             self.director.film = Some(Err(why));
         }
         self.director.d.stop();
+    }
+
+    /// The renderer is replaced (a lost graphics card): the frames asked of
+    /// it never come. A render still under way stops, where the loss came
+    /// after this frame's own look at it (`director_films_after`); a live
+    /// film asks the new renderer.
+    pub(super) fn director_films_lost(&mut self) {
+        self.director.films.live_asked = None;
+        self.director.record_pending = false;
+        self.director_render_stop(Some(aurora_i18n::tr!("director-render-draw-failed").to_owned()));
     }
 
     /// Escape, or Cancel: the render stops; true when there was one.

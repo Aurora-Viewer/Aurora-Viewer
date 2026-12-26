@@ -33,7 +33,7 @@ use crate::ui_frame::EguiFrame;
 use crate::upload::FrameUploads;
 use crate::writes::GpuWrites;
 use glam::Vec3;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Capture of the presented image asked with a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +48,26 @@ pub(crate) enum Capture {
     /// view of the window's frame, or (`Some`) the frame drawn offscreen at
     /// the film's size, as a photo is.
     Film(u64, Option<crate::SnapshotSpec>, Option<crate::Shutter>),
+}
+
+impl Capture {
+    /// Drawn offscreen when the window gives no image (minimised, or hidden
+    /// by the compositor), instead of skipped: a live film's frame, or the
+    /// film would repeat one picture until the window is back.
+    pub fn needs_no_window(&self) -> bool {
+        matches!(self, Capture::Film(_, None, _))
+    }
+}
+
+/// How long the image of a live film without the window is kept unused. The
+/// film asks for one 24 times a second or more, with frames between that
+/// draw nothing, so this long without one means the film is over.
+const FILM_IMAGE_KEPT: Duration = Duration::from_secs(2);
+
+/// Whether a live film's own image goes, at a frame that does not draw to
+/// it: the window gives images again, or no film frame came for a while.
+pub(crate) fn film_image_goes(window_is_back: bool, unused: Duration) -> bool {
+    window_is_back || unused > FILM_IMAGE_KEPT
 }
 
 /// Which capture a frame carries: the scene alone wins over the whole
@@ -228,6 +248,24 @@ pub(crate) struct FrameResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_film_goes_on_without_the_window() {
+        assert!(Capture::Film(1, None, None).needs_no_window());
+        // (the others wait for a frame of the window)
+        assert!(!Capture::Scene.needs_no_window() && !Capture::Full.needs_no_window());
+    }
+
+    #[test]
+    fn a_live_films_own_image_is_kept_until_it_is_over() {
+        // between two film frames, at 24 a second and in a slow scene
+        assert!(!film_image_goes(false, Duration::from_millis(42)));
+        assert!(!film_image_goes(false, Duration::from_secs(1)));
+        // the recording has ended, the window still minimised
+        assert!(film_image_goes(false, Duration::from_millis(2001)));
+        // the window is back
+        assert!(film_image_goes(true, Duration::ZERO));
+    }
 
     #[test]
     fn scene_capture_wins_and_needs_a_readable_surface() {

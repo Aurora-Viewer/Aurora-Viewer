@@ -148,6 +148,23 @@ pub(super) struct DirectorState {
 }
 
 impl DirectorState {
+    /// A film is being made: a live recording, or the offline render. Until
+    /// it ends, a window behind another or minimised keeps its frame rate
+    /// (`frame_cap`), its drawing (app/busy_pause.rs) and its textures
+    /// (`texture_budget::Background::filmed`).
+    fn filming(&self) -> bool {
+        self.recording.is_some() || self.films.rendering()
+    }
+
+    /// The film being recorded ends now: its encoder failed, the track it
+    /// films is over, or the window or the session closed (`open`).
+    fn recording_over(&self, open: bool) -> bool {
+        let playing = matches!(self.d.mode, Mode::Playing { hold: None, .. });
+        self.recording
+            .as_ref()
+            .is_some_and(|(recording, with_track)| recording.failed() || (*with_track && !playing) || !open)
+    }
+
     /// A teleport arrival levelled the camera (`Camera::on_teleport_arrival`):
     /// the roll the window gives back when it closes is level too, or
     /// closing it would tilt the arrived view again.
@@ -177,7 +194,7 @@ impl App {
     /// world are drawn into that view (to be hidden behind what is nearer)
     /// and would be filmed with it.
     pub(super) fn director_filming(&self) -> bool {
-        self.director.recording.is_some() || self.director_rendering()
+        self.director.filming()
     }
 
     /// The film being recorded keeps the transparency of the isolation's
@@ -514,7 +531,7 @@ impl App {
 
     /// Before the frame is drawn: Record pressed starts or stops the film;
     /// a film of the track ends with its playback (before the hold on the
-    /// last view), any film with the window; and when a frame of the film is
+    /// last view), any film with the window or the session; and when a frame of the film is
     /// due, this frame's view is asked of the renderer (unless something
     /// else captures it: that frame of the film is then the next one's).
     pub(super) fn director_record_frame(&mut self, renderer: &mut Renderer) {
@@ -530,14 +547,13 @@ impl App {
             // out before the recording began (its HUDs, its transparency)
             return;
         }
-        let Some((recording, with_track)) = &self.director.recording else {
-            return;
-        };
-        let playing = matches!(self.director.d.mode, Mode::Playing { hold: None, .. });
-        if recording.failed() || (*with_track && !playing) || !self.panels.director {
+        if self.director.recording_over(self.panels.director && self.in_world()) {
             self.director_record_stop();
             return;
         }
+        let Some((recording, _)) = &self.director.recording else {
+            return;
+        };
         let free = !renderer.capture_scene
             && !renderer.capture_request
             && !self.scene_capture_pending
@@ -1295,5 +1311,48 @@ mod tests {
         state.before = Some((1.0, 0.4));
         state.level_roll_on_close();
         assert_eq!(state.before, Some((1.0, 0.0)));
+    }
+
+    #[test]
+    fn a_live_film_keeps_full_speed_behind_until_it_stops_or_fails() {
+        let settings = |fps_cap| crate::settings::Settings {
+            fps_cap,
+            fps_limit: 60,
+            background_fps_cap: true,
+            background_fps_limit: 15,
+            ..Default::default()
+        };
+        // behind another window or minimised, in the world, not timed
+        let rate =
+            |state: &DirectorState, fps_cap| super::super::frame_cap(&settings(fps_cap), false, false, true, 144.0, state.filming(), None);
+        let root = std::env::temp_dir().join(format!("aurora-live-behind-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("folder");
+        let film = |sink| Some((Recording::start(sink, (2, 2), 30, root.join("film")), false));
+        let mut state = DirectorState::default();
+        assert_eq!(rate(&state, false), 15.0);
+        assert!(!state.recording_over(false), "no film to end");
+        state.recording = film(Sink::Raw(root.join("film")));
+        assert_eq!(rate(&state, false), 0.0, "no limit");
+        assert_eq!(rate(&state, true), 60.0, "the user's own limit holds");
+        assert!(!state.recording_over(true));
+        assert!(state.recording_over(false), "the window or the session closed");
+        // stopped
+        if let Some((recording, _)) = state.recording.take() {
+            recording.finish();
+        }
+        assert_eq!(rate(&state, false), 15.0);
+        // a film of the track ends with it
+        state.recording = film(Sink::Raw(root.join("track"))).map(|(r, _)| (r, true));
+        assert!(state.recording_over(true), "the track does not play");
+        // an encoder that is not there: over at the next frames, then stopped
+        state.recording = film(Sink::Ffmpeg(root.join("no-such-ffmpeg"), Vec::new()));
+        let deadline = Instant::now() + std::time::Duration::from_secs(20);
+        while !state.recording_over(true) && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(state.recording_over(true));
+        state.recording = None;
+        assert_eq!(rate(&state, false), 15.0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
