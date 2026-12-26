@@ -480,6 +480,21 @@ pub fn remove_unsealed(old_root: PathBuf) {
     });
 }
 
+/// Delete the region objects (`*.objc`) that earlier versions filed under the
+/// region id alone: nothing reads them now (aurora_net::objcache). The number
+/// deleted; they come back if such a version runs again, and go again at the
+/// next start.
+fn remove_old_region_objects(root: &Path) -> usize {
+    let removed = files(root, "objects", "objc")
+        .into_iter()
+        .filter(|(path, _)| std::fs::remove_file(path).is_ok())
+        .count();
+    if removed > 0 {
+        log::info!("cache: {removed} region object files of an earlier version removed");
+    }
+    removed
+}
+
 /// The files of a store named by their asset id (the earlier names), waiting
 /// to take their name of [`file_name`]: keyed name -> earlier name.
 struct Renames(parking_lot::Mutex<Option<std::collections::HashMap<PathBuf, PathBuf>>>);
@@ -555,10 +570,12 @@ impl Renames {
 /// before the names came from the installation key, or by an earlier
 /// version since) their keyed names, in the background: no file is fetched
 /// again. A rename takes about half a millisecond on Windows (25 s for
-/// 50,000 files); a file read before its turn is renamed on the spot. Not
-/// in the demo, which keeps the ids as names.
+/// 50,000 files); a file read before its turn is renamed on the spot. The
+/// region objects of the earlier versions go first. Not in the demo, which
+/// keeps the ids as names.
 pub fn rename_to_keyed_names(root: PathBuf) {
     let _ = std::thread::Builder::new().name("aurora-cache-names".into()).spawn(move || {
+        remove_old_region_objects(&root);
         let started = Instant::now();
         let found = RENAMES.scan(&root);
         if found.is_empty() {
@@ -984,6 +1001,36 @@ impl DiskCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The region objects of the versions that filed them by the region id
+    /// alone go, whatever their name; the present ones and the avatars' looks
+    /// in the same folder stay.
+    #[test]
+    fn region_objects_of_earlier_versions_are_deleted() {
+        let root = std::env::temp_dir().join(format!("aurora_cache_shared_{}", uuid::Uuid::new_v4()));
+        let dir = root.join("objects");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = uuid::Uuid::new_v4();
+        let name = keyed_name(&id);
+        for file in [
+            format!("{name}.objc"),
+            format!("{id}.objc"),
+            format!("{name}.objects"),
+            format!("{name}.look"),
+        ] {
+            std::fs::write(dir.join(file), b"x").unwrap();
+        }
+        assert_eq!(remove_old_region_objects(&root), 2);
+        assert_eq!(remove_old_region_objects(&root), 0, "once");
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        left.sort();
+        assert_eq!(left, [format!("{name}.look"), format!("{name}.objects")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_refresh_removes_even_the_last_queued_publication() {

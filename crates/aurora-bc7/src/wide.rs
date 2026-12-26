@@ -1,11 +1,12 @@
 //! 32 bytes worked on at once, seen as 32 u8, 16 i16, 8 i32 or 8 f32: AVX2, or
-//! two registers of SSE, or plain loops where the processor is not an x86-64.
+//! two registers of SSE or of NEON, or plain loops on the other processors.
 //!
 //! Every operation gives the same bits on all of them: that is why a texture has
-//! the same blocks on every PC. Hence no multiply-add and no approximate
+//! the same blocks on every computer. Hence no multiply-add and no approximate
 //! inverse, since IEEE 754 fixes the other operations to the last bit. What x86
 //! does at the edges (a number too large for an i32, a NaN in `minf`) is part of
-//! the contract, and the loops do it too.
+//! the contract, and the others do it too; but for two edges that the kernels
+//! never come to, and that ARM has otherwise ([`Wide::mul_q15`], [`Wide::pick`]).
 //!
 //! The kernels are generic over [`Wide`], and are inlined with every operation
 //! into one function for each set of instructions (`processor`). Never put a
@@ -15,16 +16,20 @@
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
-#[cfg(any(test, not(target_arch = "x86_64")))]
+#[cfg(any(target_arch = "aarch64", test))]
+mod neon;
+#[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 mod portable;
 #[cfg(target_arch = "x86_64")]
 mod sse;
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(test)]
 mod tests;
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) use avx2::Avx2;
-#[cfg(any(test, not(target_arch = "x86_64")))]
+#[cfg(any(target_arch = "aarch64", test))]
+pub(crate) use neon::Neon;
+#[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 pub(crate) use portable::Portable;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use sse::{Sse2, Sse41};
@@ -65,7 +70,7 @@ pub(crate) trait Wide: Copy {
     unsafe fn sub_u16_saturating(self, other: Self) -> Self;
     /// The low half of the product.
     unsafe fn mul16(self, other: Self) -> Self;
-    /// `(a * b + 2^14) >> 15`: a product by a fraction of 2^15, rounded.
+    /// `(a * b + 2^14) >> 15`: a product by a fraction of 2^15, rounded. Never -32768 times itself.
     unsafe fn mul_q15(self, other: Self) -> Self;
     unsafe fn min16(self, other: Self) -> Self;
     unsafe fn max16(self, other: Self) -> Self;
@@ -103,7 +108,7 @@ pub(crate) trait Wide: Copy {
     unsafe fn shr32<const N: i32>(self) -> Self;
     unsafe fn shr32_signed<const N: i32>(self) -> Self;
 
-    /// In each half, the bytes of `self` at the places that `places` says (their low four bits; 0 where the top bit is set).
+    /// In each half, the bytes of `self` at the places that `places` says: below 16, or 0 comes where the top bit is set.
     unsafe fn pick(self, places: Self) -> Self;
     /// In each half, the i32 of `self` then those of `other`, to i16, saturated.
     unsafe fn pack_i16(self, other: Self) -> Self;
