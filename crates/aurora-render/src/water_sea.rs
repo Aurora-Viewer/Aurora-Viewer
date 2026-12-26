@@ -14,7 +14,7 @@
 //! around the viewer instead of around the region's corner.
 
 use crate::water_effects::OPEN_DEPTH;
-use crate::water_fft::{OCEAN_TILES, Ocean, OceanMaps, Spectrum};
+use crate::water_fft::{OCEAN_TILES, Ocean, OceanMaps, OceanThreads, Spectrum};
 use glam::{DVec2, Vec2};
 use std::sync::Arc;
 
@@ -989,9 +989,10 @@ struct OceanTask {
 }
 
 impl OceanTask {
-    fn run(mut self) -> (Box<Ocean>, Arc<OceanMaps>) {
+    fn run(mut self, threads: &OceanThreads) -> (Box<Ocean>, Arc<OceanMaps>) {
         self.ocean.foam_from = self.foam_from;
-        let maps = self.ocean.update(
+        let maps = self.ocean.update_on(
+            threads,
             self.time,
             self.heading,
             self.speed,
@@ -1005,9 +1006,9 @@ impl OceanTask {
     }
 }
 
-/// The spectrum's FFTs, on a thread of their own for as long as the
-/// spectrum is drawn (a thread started every frame cost each frame that
-/// start); it ends when this is dropped.
+/// The spectrum's FFTs, on a thread of their own and its helpers
+/// (`OceanThreads`) for as long as the spectrum is drawn (a thread started
+/// every frame cost each frame that start); they end when this is dropped.
 #[derive(Debug)]
 struct OceanWorker {
     tasks: std::sync::mpsc::Sender<OceanTask>,
@@ -1021,8 +1022,11 @@ impl OceanWorker {
         let (tasks, inbox) = std::sync::mpsc::channel::<OceanTask>();
         let (outbox, done) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("sea spectrum".into()).spawn(move || {
+            let threads = OceanThreads::start();
             for task in inbox {
-                if outbox.send(task.run()).is_err() {
+                // (the next frame waits for it: frame_priority.rs)
+                crate::frame_priority::apply();
+                if outbox.send(task.run(&threads)).is_err() {
                     break;
                 }
             }
@@ -1353,7 +1357,7 @@ impl SeaDriver {
                         // here, and a new thread tried next time)
                         Err(task) => {
                             self.worker = None;
-                            let (ocean, maps) = task.run();
+                            let (ocean, maps) = task.run(&OceanThreads::start());
                             OceanJob::Ready(ocean, maps)
                         }
                     }

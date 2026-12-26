@@ -82,6 +82,14 @@ pub struct State {
     pub(super) title: MainTitle,
 }
 
+impl State {
+    /// A logout: a notification still in the system's list opens nothing in
+    /// the next account.
+    pub(super) fn session_ended(&mut self) {
+        self.opens.clear();
+    }
+}
+
 /// The titles told lately (GrowlManager::mTitleTimers).
 #[derive(Default)]
 struct Throttle {
