@@ -584,7 +584,7 @@ impl App {
     /// Those of these objects the build tools take now; None, with a notice,
     /// while their Replace holds the selection (the action would go to the
     /// object being replaced instead), or when "Select only my objects" and
-    /// the options beside it leave every one out (LLSelectMgr::
+    /// the options beside it, or RLVa, leave every one out (LLSelectMgr::
     /// canSelectObject, where the action then does nothing without a word).
     /// None too once they are all gone: what is selected then stays.
     fn selectable(&mut self, ids: &[Uuid]) -> Option<Vec<Uuid>> {
@@ -599,17 +599,25 @@ impl App {
             return None;
         }
         let idxs: Vec<usize> = present.iter().map(|(_, idx)| *idx).collect();
-        let together = crate::build::selected_together(&self.world, &self.settings.build, &idxs);
+        let together: HashSet<usize> = crate::build::selected_together(&self.world, &self.settings.build, &idxs)
+            .into_iter()
+            .collect();
         let taken: Vec<Uuid> = present
             .iter()
             .filter(|(_, idx)| together.contains(idx))
             .map(|(id, _)| *id)
             .collect();
         if taken.is_empty() {
+            // (what may not be selected at all is RLVa's: @edit, @fartouch…)
+            let text = if idxs.iter().any(|&idx| crate::build::selectable(&self.world, idx)) {
+                aurora_i18n::tr!("area-search-select-only-left-out")
+            } else {
+                aurora_i18n::tr!("rlva-blocked")
+            };
             self.world.notifications.push(
                 crate::world::notifications::Kind::Alert,
                 aurora_i18n::tr!("toolbar-command-area-search"),
-                aurora_i18n::tr!("area-search-select-only-left-out"),
+                text,
                 crate::world::notifications::Data::None,
             );
             return None;

@@ -1908,6 +1908,21 @@ fn select_many_takes_nothing_while_replace_holds_the_selection() {
     assert!(tool.select_many(&mut world, &settings, &[row]));
     assert_eq!(tool.selection, [key(&world, row)]);
     assert!(tool.faces.is_empty());
+    // none that can be taken: what was selected stays
+    world.rlva_configure(true);
+    assert!(world.rlva.receive(&aurora_net::ChatMessage {
+        from_name: "Controller".to_owned(),
+        source_id: Uuid::from_u128(1),
+        owner_id: world.agent_id,
+        source_type: aurora_net::ChatSourceType::Object,
+        chat_type: aurora_net::ChatType::OwnerSay,
+        region: None,
+        position: glam::Vec3::ZERO,
+        message: "@edit=n".to_owned(),
+    }));
+    assert!(!tool.select_many(&mut world, &settings, &[edited]));
+    assert!(!tool.select_many(&mut world, &settings, &[]));
+    assert_eq!(tool.selection, [key(&world, row)]);
 }
 
 #[test]

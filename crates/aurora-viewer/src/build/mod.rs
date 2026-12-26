@@ -718,11 +718,15 @@ pub fn passes_select_filters(world: &World, s: &BuildSettings, idx: usize) -> bo
         && !(s.select_copyable_only && flags & OBJECT_COPY == 0)
 }
 
-/// Those of `idxs` that one selection takes: what the filters let through,
-/// of the kind of the first of them (world, worn, HUD), as LLSelectMgr keeps
-/// the kinds in separate selections.
+/// Those of `idxs` that one selection takes: what can be selected and the
+/// filters let through, of the kind of the first of them (world, worn, HUD),
+/// as LLSelectMgr keeps the kinds in separate selections.
 pub fn selected_together(world: &World, s: &BuildSettings, idxs: &[usize]) -> Vec<usize> {
-    let mut taken: Vec<usize> = idxs.iter().copied().filter(|&i| passes_select_filters(world, s, i)).collect();
+    let mut taken: Vec<usize> = idxs
+        .iter()
+        .copied()
+        .filter(|&i| selectable(world, i) && passes_select_filters(world, s, i))
+        .collect();
     if let Some(kind) = taken.first().map(|&i| select_type(world, i)) {
         taken.retain(|&i| select_type(world, i) == kind);
     }
@@ -2168,22 +2172,26 @@ impl BuildTool {
     /// Area Search menu's selectObjectAndFamily on each row, the first one
     /// primary. Whole linksets, "Edit linked" on or not: the caller turns it
     /// off, as LLSelectMgr leaves the component mode. Only those that go
-    /// together (`selected_together`). False while Replace holds the
-    /// selection: it is still the object being replaced, and what was asked
-    /// for `idxs` must not be done to it.
+    /// together (`selected_together`). False, and nothing changes, when
+    /// none can be taken or while Replace holds the selection: it is still
+    /// the object being replaced, and what was asked for `idxs` must not be
+    /// done to it.
     #[must_use]
     pub fn select_many(&mut self, world: &mut World, s: &BuildSettings, idxs: &[usize]) -> bool {
         if self.replacement_active() {
             return false;
         }
-        self.deselect_all(world);
-        self.selection_linked = false;
         let mut seen = std::collections::HashSet::new();
         let units: Vec<ObjKey> = selected_together(world, s, idxs)
             .into_iter()
             .filter_map(|i| Self::unit_of(world, i, false))
             .filter(|u| seen.insert(*u))
             .collect();
+        if units.is_empty() {
+            return false;
+        }
+        self.deselect_all(world);
+        self.selection_linked = false;
         for id in units
             .iter()
             .filter_map(|key| world.objects.index_of(key))
