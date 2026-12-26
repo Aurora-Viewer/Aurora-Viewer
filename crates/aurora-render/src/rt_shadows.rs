@@ -14310,6 +14310,63 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(word(frames(0.0, 0.04, pixel)), None);
     }
 
+    /// How late the shadow of what walks may be under a softbox, in the
+    /// shader's own numbers, run on the GPU: as under a lamp of 20 cm of radius
+    /// at most (rt_lights.wgsl `lag_penumbra`). A lamp without a size, and a
+    /// softbox no larger than that, keep to the bit what `lamp_frames` gave
+    /// them.
+    #[test]
+    fn rt_shadows_a_softbox_lags_no_more_than_a_lamp_of_20_cm() {
+        let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+        let ray = include_str!("shaders/rt_sun_ray.wgsl").replace("\r\n", "\n");
+        // (each light's own radius goes to the rule, never the size its rays
+        // take from Preferences)
+        assert!(lights.contains("most = min(most, lamp_frames(shift, lag_penumbra(ray.w, lights[to].apex.w), across));"));
+        let function = crate::blend_tests::shader_function;
+        let shader = format!(
+            "{}{}{}",
+            function(&ray, "shadow_haste", &["HASTE_MOST"]),
+            function(&lights, "lamp_frames", &["LAMP_BEHIND"]),
+            function(&lights, "lag_penumbra", &["LAG_RADIUS"]),
+        );
+        // v: how far the shadow moved this frame, its penumbra, the light's own
+        // radius (m); a pixel is 4 mm wide
+        let frames = |penumbra: &str, inputs: &[[f32; 4]]| {
+            let rule = format!("{shader}fn rule(v: vec4<f32>) -> f32 {{ return lamp_frames(v.x, {penumbra}, 0.004); }}");
+            crate::blend_tests::evaluate(&rule, inputs)
+        };
+        // the penumbra of a light of `radius`, `ratio` as far behind what casts
+        // the shadow as that is from the light (`light_ray`)
+        let under = |radius: f32, own: f32| -> Vec<[f32; 4]> {
+            [0.0005, 0.01, 0.03, 0.084, 0.3f32]
+                .into_iter()
+                .flat_map(|shift| [0.1, 0.5714, 1.5f32].map(|ratio| [shift, 2.0 * radius * ratio, own, 0.0]))
+                .collect()
+        };
+        let capped = "lag_penumbra(v.y, v.z)";
+        let Some(least) = frames("v.y", &under(0.2, 0.0)) else {
+            return;
+        };
+        for radius in [0.25, 0.5, 1.0f32] {
+            let found = frames(capped, &under(radius, radius)).expect("a GPU, as above");
+            for ((found, due), v) in found.iter().zip(&least).zip(under(radius, radius)) {
+                assert!(
+                    (found - due).abs() < 1e-3 * due,
+                    "a softbox of {radius} m of radius, {v:?}: {found} frames, {due} under a lamp of 20 cm"
+                );
+            }
+        }
+        for (radius, own) in [(0.04, 0.0), (0.3, 0.0), (1.2, 0.0), (0.15, 0.15), (0.2, 0.2)] {
+            let given = under(radius, own);
+            let (found, before) = (frames(capped, &given), frames("v.y", &given));
+            assert_eq!(found, before, "a light of {radius} m, {own} of its own");
+        }
+        // an avatar that stands and breathes moves its shadow by half a
+        // millimetre a frame: still for the history, of 12 frames
+        let breathes = frames(capped, &[[0.0005, 1.0, 0.5, 0.0], [0.0005, 2.0, 1.0, 0.0]]).expect("a GPU, as above");
+        assert!(breathes.iter().all(|frames| *frames > 12.0), "{breathes:?}");
+    }
+
     /// The share's history keeps, with its frames, the frames left to the
     /// shadow of something that moves (rt_lights.wgsl `share_frames_kept`,
     /// `share_history`): both come back from a 16-bit float as they went

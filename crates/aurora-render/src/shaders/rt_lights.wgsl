@@ -988,6 +988,23 @@ fn lamp_frames(shift: f32, penumbra: f32, pixel: f32) -> f32 {
     return LAMP_BEHIND / max(shadow_haste(shift, penumbra, pixel), 1e-6);
 }
 
+// The radius (m) past which a light with a size of its own, a softbox, counts
+// no wider for how far its shadow may fall behind. Half of its own penumbra is
+// so much that the shadow of a walking avatar dragged: too pale, with a light
+// patch behind it. A choice, made with the pictures side by side (2026-12-26):
+// past this radius the history drags, and held this short it leaves single dark
+// dots on the rear edge of the shadow, more of them the shorter it is. What
+// stands and breathes is too slow to be held to it.
+const LAG_RADIUS: f32 = 0.2;
+// The penumbra `lamp_frames` takes, of a light whose own radius is `own` (m; 0
+// for a lamp without a size, which keeps its penumbra as it is).
+fn lag_penumbra(penumbra: f32, own: f32) -> f32 {
+    if (own <= LAG_RADIUS) {
+        return penumbra;
+    }
+    return penumbra * (LAG_RADIUS / own);
+}
+
 // The number that draws a pixel's light this frame: with rt_view.wgsl
 // `disc_point`'s two, a sequence that fills its range evenly from frame to
 // frame (R3, Roberts 2018, so the frames a light is drawn spread over its
@@ -1749,7 +1766,7 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
                 through[r] = ray.xyz;
             } else {
                 penumbra = ray.w;
-                most = min(most, lamp_frames(shift, ray.w, across));
+                most = min(most, lamp_frames(shift, lag_penumbra(ray.w, lights[to].apex.w), across));
             }
         }
         if (most < HISTORY) {
