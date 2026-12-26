@@ -141,7 +141,7 @@ mod elsewhere {
     pub struct Begun(std::convert::Infallible);
 
     impl Begun {
-        /// See the one of x86-64.
+        /// See the one of the processors that have lanes.
         pub fn open(self, _to: &mut OpenBlock) -> usize {
             match self.0 {}
         }

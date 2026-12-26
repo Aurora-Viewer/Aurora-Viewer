@@ -2613,8 +2613,16 @@ pnj2k (OpenJPEG for what pnj2k refuses), and makes its BC7 blocks with
 `aurora-j2k` decodes every file of Part 1 of the JPEG 2000 standard, and
 encodes textures. `aurora-bc7` makes the blocks that the graphics card reads
 as they are. Both choose their functions by what the
-processor has (`processor.rs`), up to AVX2, with plain Rust where there is
-nothing better, and give the same bytes with all of them.
+processor has (`processor.rs`): up to AVX2 on a PC, NEON on a Mac, with plain
+Rust where there is nothing better. They give the same bytes with all of
+them.
+
+The code for NEON calls its instructions by their real names, which come from
+one file for both crates (`aurora-bc7/src/neon.rs`). On a Mac they are those of
+the processor. In a test on any other computer they are plain Rust
+(`neon/simulated.rs`): the code for Macs then runs in every suite, as that of
+one more kind of processor. A test that exists on ARM alone holds each of them
+to the real one.
 
 The textures of the grid look alike: one tile, blocks of 64 x 64, five
 levels. They take the fast way. `codestream.rs` reads the headers of any file,
