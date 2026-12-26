@@ -186,6 +186,13 @@ pub fn wanted(var: Option<&str>) -> bool {
     )
 }
 
+/// What the main thread could do more, in ms, in frames that last `period`: M,
+/// R and G of the module comment, G for frames that wait for the GPU.
+pub fn spare(period: f32, main: f32, render: f32, gpu: Option<f32>) -> f32 {
+    let paced = gpu.map_or(f32::INFINITY, |gpu| 2.0 * period - main - render - gpu);
+    (period - main).min(paced).max(0.0)
+}
+
 /// AURORA_FRAME_PACING=always: the wait on every frame, whoever sets the
 /// pace (0.8.4, to compare with the [`Gate`]).
 pub fn always(var: Option<&str>) -> bool {
@@ -608,6 +615,32 @@ mod tests {
         g.unpaced_period(500.0);
         let cap = g.period_cap().map(ms);
         assert!(cap.is_some_and(|c| (c - 8.8 * 1.25).abs() < 0.01), "{cap:?}");
+    }
+
+    #[test]
+    fn the_spare_time_of_the_main_thread_costs_no_frame() {
+        // an old card, a new one, a balanced frame, the render thread and the
+        // main thread that set the pace
+        for (build, render, gpu) in [
+            (40.0, 15.0, 85.0),
+            (4.0, 3.0, 16.0),
+            (8.0, 6.0, 8.5),
+            (4.0, 12.0, 8.0),
+            (20.0, 3.0, 5.0),
+        ] {
+            let paced = gpu > build + render;
+            let lasts = |build| run(build, render, gpu, paced).1;
+            let period = lasts(build);
+            let more = spare(period, build, render, paced.then_some(gpu));
+            assert!((lasts(build + more) - period).abs() < 0.01, "{build} + {more}: {period}");
+            assert!(lasts(build + more + 2.0) > period + 0.9, "{build} + {more}: all of it");
+            // and as much as frames of a given length allow (they may last 5 ms
+            // less and 5 ms more by turns: over an odd number of them, the
+            // mean is a little off)
+            let more = spare(period + 5.0, build, render, paced.then_some(gpu));
+            assert!((lasts(build + more) - period - 5.0).abs() < 0.03, "{build} + {more}: {period} + 5");
+        }
+        assert_eq!(spare(8.0, 12.0, 3.0, None), 0.0);
     }
 
     #[test]

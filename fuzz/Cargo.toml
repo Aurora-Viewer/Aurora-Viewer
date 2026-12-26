@@ -59,6 +59,10 @@ overflow-checks = true
 debug-assertions = true
 overflow-checks = true
 
+[profile.release.package.aurora-mesh]
+debug-assertions = true
+overflow-checks = true
+
 [profile.release.package.aurora-audio]
 debug-assertions = true
 overflow-checks = true
@@ -92,14 +96,6 @@ doc = false
 [[bin]]
 name = "j2k"
 path = "fuzz_targets/j2k.rs"
-required-features = ["libfuzzer"]
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "openjpeg"
-path = "fuzz_targets/openjpeg.rs"
 required-features = ["libfuzzer"]
 test = false
 doc = false

@@ -14,7 +14,6 @@ zopfli = { version = "0.8.4", default-features = false, features = ["std", "zlib
 glam = "0.34.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "tga", "jpeg", "bmp"] }
 log = "0.4.34"
-openjpeg-sys = "1.0.12"
 rayon = "1.12.0"
 serde_json = "1.0.151"
 thiserror = "2.0.21"
@@ -26,11 +25,8 @@ parry3d = "0.31.1"
 # the tree through the voice stack (webrtc), ISC / MIT / Apache-2.0
 ring = "0.17.14"
 aurora-llsd = { path = "../aurora-llsd" }
-# The texture codec (JPEG 2000): pnj2k decodes the textures and encodes
-# the uploads (MIT or Apache-2.0, the codec of the Alchemy viewer; no
-# unsafe code of its own). openjpeg-sys decodes what it refuses, and every
-# texture under AURORA_J2K=openjpeg.
-pnj2k = "0.3.0"
+# The texture codec (JPEG 2000): our own, the decoder and the encoder.
+aurora-j2k = { path = "../aurora-j2k" }
 
 [build-dependencies]
 cc = "1.6.0"

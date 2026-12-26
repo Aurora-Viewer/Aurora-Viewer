@@ -24,16 +24,15 @@
 //!
 //! An upload is resized and encoded by what it holds
 //! ([`TextureContent`]), as the Alchemy viewer's
-//! `LLViewerTextureList::convertToUploadFile` has it: `scaleForEncode`
-//! resizes by pnj2k (colour averaged in linear light, a normal map's vectors
-//! renormalised, data averaged as it is), and the encoder codes it by the
-//! same content. Firestorm scales in sRGB (`LLImageRaw::scale`); averaging
+//! `LLViewerTextureList::convertToUploadFile` has it: colour is averaged in
+//! linear light, a normal map's vectors are renormalised, data are averaged as
+//! they are ([`crate::resize`]), and the encoder codes it by the same content. Firestorm scales in sRGB (`LLImageRaw::scale`); averaging
 //! colour in linear light keeps a resized texture's brightness, and a
 //! normal map's vectors unit length.
 
 use crate::j2k::TextureContent;
 use crate::{AssetError, DecodedImage};
-use image::{ImageReader, imageops::FilterType};
+use image::ImageReader;
 use std::io::Cursor;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,7 +257,14 @@ pub fn prepare(source: &DecodedImage, options: Options) -> Result<DecodedImage, 
     let data = if (width, height) == (source.width, source.height) {
         source.data.clone()
     } else {
-        resize(source, width, height, options.content)?
+        crate::resize::resize(
+            &source.data,
+            (source.width, source.height),
+            usize::from(source.components),
+            (width, height),
+            options.content,
+        )
+        .ok_or(AssetError::TooLarge("resized texture"))?
     };
     let data = if source.components == 4 && strip {
         data.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
@@ -272,28 +278,6 @@ pub fn prepare(source: &DecodedImage, options: Options) -> Result<DecodedImage, 
         data,
         discard: 0,
     })
-}
-
-/// RGB or RGBA pixels resized by what they hold, as the Alchemy viewer's
-/// `ALImageJ2CRS::resizeImpl` resizes an upload (`pnj2k_resize`,
-/// alimagej2crs.cpp). A size pnj2k does not take (it resizes to 2048 by
-/// 2048 at most) is resized as before, by a triangle filter in sRGB.
-fn resize(source: &DecodedImage, width: u32, height: u32, content: TextureContent) -> Result<Vec<u8>, AssetError> {
-    let k = source.components;
-    let image = pnj2k::ImageRef::new(&source.data, source.width, source.height, source.width as usize * usize::from(k), k);
-    match pnj2k::encode::resize(&image, width, height, content.pnj2k()) {
-        Ok(data) => return Ok(data),
-        Err(e) => log::debug!(target: "aurora_assets::import_texture", "pnj2k resize to {width}x{height}: {e}; resizing in sRGB"),
-    }
-    if k == 3 {
-        let pixels = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(source.width, source.height, source.data.as_slice())
-            .ok_or_else(|| AssetError::invalid("texture pixels"))?;
-        Ok(image::imageops::resize(&pixels, width, height, FilterType::Triangle).into_raw())
-    } else {
-        let pixels = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(source.width, source.height, source.data.as_slice())
-            .ok_or_else(|| AssetError::invalid("texture pixels"))?;
-        Ok(image::imageops::resize(&pixels, width, height, FilterType::Triangle).into_raw())
-    }
 }
 
 pub fn encode(pixels: &DecodedImage, options: Options) -> Result<Vec<u8>, AssetError> {
@@ -430,7 +414,9 @@ mod tests {
             assert_eq!((source.width, source.height), (u32::from(width), u32::from(height)));
             assert_eq!(source.components as usize, pixel.len());
             let original_len = source.data.len();
-            for maximum in [1024, 2048, 1024] {
+            // (once for the large one: ten seconds without optimisation)
+            let limits = if width == 16384 { &[1024, 2048, 1024][..] } else { &[1024][..] };
+            for &maximum in limits {
                 let options = Options {
                     max_width: maximum,
                     max_height: maximum,

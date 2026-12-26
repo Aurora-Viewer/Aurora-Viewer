@@ -153,6 +153,22 @@ fn a_record_read_often_is_copied_once() {
     assert_eq!(b.pack.stats().copied, 3);
 }
 
+/// Whoever waits for what was given to be written does not wait for the copies too:
+/// in a full pack there may be thousands of them.
+#[test]
+fn nobody_waits_for_copies() {
+    let folder = Folder::new("nobody-waits");
+    let mut b = Bench::open(folder.path(), &options());
+    let t = Texture::new(1, 1, &[62_000]);
+    assert!(t.put(&b.pack));
+    b.work();
+    let found = b.find(&t).unwrap();
+    assert!(b.pack.queue().renew(&found.sheet, found.at));
+    b.pack.rest();
+    assert!(matches!(b.step(Instant::now()), Step::Renew(..)));
+    assert!(b.shared().flush(Duration::ZERO));
+}
+
 /// Very small textures, or textures forgotten, fill the index of a segment long
 /// before its data.
 #[test]

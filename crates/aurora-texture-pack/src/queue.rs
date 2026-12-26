@@ -423,8 +423,8 @@ impl Queue {
     /// Decides what comes next.
     pub fn step(&mut self, pack: &Inner, now: Instant) -> Step {
         let step = self.next(pack, now);
-        // (nobody waits for a file to be removed)
-        self.working = !matches!(step, Step::Wait(_) | Step::Remove(_));
+        // (nobody waits for a file to be removed, nor for an old record to be copied)
+        self.working = !matches!(step, Step::Wait(_) | Step::Remove(_) | Step::Renew(..));
         step
     }
 

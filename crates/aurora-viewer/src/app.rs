@@ -3290,6 +3290,7 @@ impl App {
         ) {
             let show_progress = self.world.tp_show_progress;
             self.world.teleport_access.sent(&cmd, actor, self.tp_dest.clone(), show_progress);
+            self.scene.travels(crate::scene::Travel::Asked(self.world.teleport_region(&cmd)));
         }
         // AURORA_DEMO_EXPERIENCE: the simulator and the capabilities
         if self.demo
@@ -4616,6 +4617,7 @@ impl App {
         self.blender_live.stop();
         self.clear_blender_preview();
         self.blender_live.reset();
+        self.scene.leave_places();
         if let Some(g) = &mut self.gfx {
             self.scene.clear(&mut g.renderer);
         }
@@ -5449,6 +5451,9 @@ impl App {
                 self.parcel_music
                     .enter(!self.demo && self.settings.parcel_music_accounts.contains(&l.agent_id));
                 self.session_started(l.session_id);
+                let grid = crate::world::chat_log::grid_name(&self.settings.grid, &self.settings.custom_login_uri, self.demo);
+                self.scene.enter_grid(&grid, self.demo);
+                self.scene.travels(crate::scene::Travel::Asked(Some(l.region_handle())));
                 self.refresh_grid_helper();
                 self.world.grid_currency = buy_currency::grid_currency(&l.raw, self.settings.grid == crate::settings::GridChoice::Custom);
                 self.named_teleport = Default::default();
@@ -5695,7 +5700,9 @@ impl App {
             NetEvent::TeleportStarted { .. } => {
                 self.vr_rebase_after_travel();
             }
-            NetEvent::TeleportFinished { .. } => {
+            NetEvent::TeleportFailed { .. } => self.scene.travels(crate::scene::Travel::Refused),
+            NetEvent::TeleportFinished { handle, .. } => {
+                self.scene.travels(crate::scene::Travel::Granted(handle));
                 self.scene.textures.start_arrival();
                 self.vr_rebase_after_travel();
                 self.stop_local_typing();
@@ -5708,7 +5715,8 @@ impl App {
                     self.show_teleport_progress();
                 }
             }
-            NetEvent::AgentMovementComplete { .. } => {
+            NetEvent::AgentMovementComplete { handle, .. } => {
+                self.scene.travels(crate::scene::Travel::Arrived(handle));
                 let arrived_before = std::mem::replace(&mut self.first_arrival_done, true);
                 if arrived_before {
                     self.draw_stepping_arrived();
@@ -10755,6 +10763,7 @@ impl App {
         let Some(outcome) = self.world.cancel_teleport(self.settings.always_show_tp_cancel) else {
             return;
         };
+        self.scene.travels(crate::scene::Travel::Refused);
         if self.demo_tp_start.take().is_some() {
             // the offline demo has no simulator to tell
             self.demo_tp_dest = None;
@@ -13992,11 +14001,14 @@ impl App {
             // gave the next one three times the budget, making it long too.
             let frame_time = Duration::from_secs_f32(dt.min(self.prev_dt));
             self.prev_dt = dt;
-            let results_budget = crate::scene::textures::frame_share(frame_time, Duration::from_millis(1));
+            let usual = crate::scene::textures::frame_share(frame_time, Duration::from_millis(1));
             // the full syncs of arriving objects get the same share; more
-            // behind a loading or teleport screen, whose frames show nothing
+            // behind a loading or teleport screen, whose frames show nothing,
+            // and when very many wait (scene/arrival_share.rs)
             let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
-            self.scene.sync_budget = if covered { Duration::from_millis(8) } else { results_budget };
+            let vsync = presents_in_vsync(gfx.renderer.present_mode(), gfx.renderer.vsync());
+            self.scene
+                .share_frame(&gfx.renderer, usual, covered, vsync.then(|| self.screen_rate.hz()));
             let adaptive = crate::scene::texture_loading::enabled(
                 self.settings.adaptive_texture_loading,
                 self.modest_texture_hardware,
@@ -14012,7 +14024,7 @@ impl App {
                 focus,
             );
             self.grow_geometry_ahead(&mut gfx.renderer, covered);
-            self.scene.process_results(&mut gfx.renderer, &self.net, results_budget);
+            self.scene.process_results(&mut gfx.renderer, &self.net);
             self.frame_profile.lap(Lap::Results);
             if self.demo
                 && let Some(mode) = &self.ao_demo
@@ -19235,6 +19247,7 @@ impl App {
                 known: self.world.objects.len(),
                 missing_roots: self.worn_complete.missing_roots,
                 sync_wait: st.sync_backlog,
+                given_to_arrivals: scene.given_to_arrivals(),
                 visible: st.visible_objects,
                 mesh_files: scene.meshes.held_counted(),
                 gpu: crate::deep_profile::GpuMemory {
@@ -29406,6 +29419,7 @@ impl ApplicationHandler for App {
         crate::credentials::finish_for_exit(Duration::from_secs(2));
         #[cfg(windows)]
         crate::slurl_handoff::release();
+        self.scene.leave_places();
         // The background jobs end before the process does: a texture decode
         // still running holds the renderer's staging memory, and the last
         // reference dropped on its thread during `exit` crashed the viewer

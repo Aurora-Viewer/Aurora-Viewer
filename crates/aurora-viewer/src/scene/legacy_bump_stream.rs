@@ -10,6 +10,19 @@ pub(super) struct LegacyBumpState {
     prepared: Option<PreviewRevision>,
 }
 
+impl LegacyBumpState {
+    /// Its source has other pixels now (`seen`): its normals are made again, and
+    /// those of the former pixels that still wait for the card are dropped.
+    fn starts_over(&mut self, seen: (PreviewRevision, u32), id: &Uuid, e: &mut Entry, uploads: &mut PendingUploads) {
+        self.observed = Some(seen);
+        self.prepared = None;
+        e.epoch = e.epoch.wrapping_add(1);
+        e.retry_at = None;
+        e.failures = 0;
+        uploads.recount(id, Some(e));
+    }
+}
+
 impl TextureStreamer {
     /// Reserve one stable normal slot per source/mode. Faces acquire and release
     /// this ordinary entry just like their other maps, including while it loads.
@@ -24,7 +37,7 @@ impl TextureStreamer {
         if let Some(id) = self.legacy_bumps.get(&(source, mode)) {
             return Some(*id);
         }
-        let slot = self.free_slot(table, true)?;
+        let slot = self.free_slot(table, ReadAs::Relief)?;
         // A local identity cannot collide with a predictable hash of a grid UUID.
         let mut id = Uuid::new_v4();
         while self.entries.contains_key(&id) || self.local_slots.contains_key(&id) {
@@ -32,6 +45,7 @@ impl TextureStreamer {
         }
         let mut entry = Entry::new(slot, TexSource::Asset, self.max_resolution);
         entry.refs = 0; // Acquired by the face, after reserving its identity.
+        entry.read_as = ReadAs::Relief;
         entry.cache_state = 2;
         entry.complete = true;
         self.entries.insert(id, entry);
@@ -72,7 +86,10 @@ impl TextureStreamer {
     }
 
     fn note_bump_availability(&mut self, id: Uuid, source: Uuid) {
-        let unavailable = self.entries.get(&source).is_some_and(Entry::unavailable);
+        // (a blurred picture gives no bump, and one that nothing more comes
+        // for stays blurred)
+        let ended = |e: &Entry| e.finished_level().is_none() && (e.gone || e.failures > 3);
+        let unavailable = self.entries.get(&source).is_some_and(ended);
         if let Some(entry) = self.entries.get_mut(&id) {
             // A missing preset must not keep photo quality waiting forever.
             // Its reserved normal stays flat; a recovered source clears this.
@@ -91,10 +108,10 @@ impl TextureStreamer {
             .filter_map(|id| {
                 let e = self.entries.get(id)?;
                 (e.refs > 0).then_some((
-                    UploadPriority {
+                    Turn {
                         first: e.decoded.is_none(),
-                        pixels: e.px_now(),
-                        seq: 0,
+                        pixels: e.rank_px(),
+                        ..Default::default()
                     },
                     *id,
                 ))
@@ -117,11 +134,7 @@ impl TextureStreamer {
             let state = self.legacy_bump_entries.get_mut(&id).expect("derived entry");
             let e = self.entries.get_mut(&id).expect("derived texture");
             if state.observed != Some((revision, source_epoch)) {
-                state.observed = Some((revision, source_epoch));
-                state.prepared = None;
-                e.epoch = e.epoch.wrapping_add(1);
-                e.retry_at = None;
-                e.failures = 0;
+                state.starts_over((revision, source_epoch), &id, e, &mut self.uploads);
             }
             let size = source
                 .local
@@ -147,7 +160,7 @@ impl TextureStreamer {
                 || (state.prepared == Some(revision) && !e.needs_decode(discard))
                 || self.uploads.covers(&id, e.epoch, discard)
                 || queued >= 8
-                || self.decodes >= self.max_decodes
+                || self.decodes.saturating_sub(self.shop.as_ref().map_or(0, |s| s.queue.len())) >= self.max_decodes
             {
                 continue;
             }
@@ -169,7 +182,7 @@ impl TextureStreamer {
                     let size = size.or_else(|| image.as_ref().map(|i| (i.size[0], i.size[1])));
                     let normal = image.and_then(|image| {
                         // Local/procedural pixels have no decoder discard level.
-                        let target = size.map(|(w, h)| texture_cache::discard_size(w, h, discard));
+                        let target = size.map(|(w, h)| texture_level::discard_size(w, h, discard));
                         let image = match target.filter(|&(w, h)| image.size != [w, h]) {
                             Some((w, h)) => {
                                 let rgba = image::RgbaImage::from_raw(image.size[0], image.size[1], image.rgba.to_vec())?;
@@ -189,11 +202,12 @@ impl TextureStreamer {
                     if let Some(levels) = levels {
                         let slices: Vec<_> = levels.iter().map(|(w, h, data)| (*w, *h, data.as_slice())).collect();
                         staged = StagedTexture::new(&pool, &slices);
-                        // A 2K RGBA chain exceeds the integrated pool's 16 MiB
-                        // chunk. Only that case uses the existing budgeted upload
-                        // fallback; a temporarily full pool retries off-thread.
+                        // A 2K RGBA chain exceeds a 16 MiB chunk, on a card with
+                        // little memory (chunk_pool.rs). Only that case uses the
+                        // existing budgeted upload fallback; a temporarily full
+                        // pool retries off-thread.
                         let (_, bytes) = aurora_render::upload::level_layout(TexelFormat::Rgba8, levels.iter().map(|m| (m.0, m.1)));
-                        if staged.is_none() && bytes > pool.max_region_bytes() {
+                        if staged.is_none() && bytes > pool.largest_region_bytes() {
                             mips = levels;
                         }
                     }
@@ -287,6 +301,7 @@ impl TextureStreamer {
         self.on_job(JobResult::Texture {
             id,
             discard,
+            from: FINISHED,
             mips,
             staged,
             alpha: AlphaKind::Opaque,
@@ -316,13 +331,13 @@ mod tests {
         normal_calls: usize,
     }
     impl SlotTable for Slots {
-        fn placeholder(&mut self) -> Option<u32> {
-            self.free.pop()
-        }
-        fn normal_placeholder(&mut self) -> Option<u32> {
+        fn stand_in(&mut self, read_as: ReadAs) -> Option<u32> {
             let slot = self.free.pop()?;
-            self.normal_calls += 1;
+            self.normal_calls += usize::from(read_as == ReadAs::Relief);
             Some(slot)
+        }
+        fn show_stand_in(&mut self, slot: u32, read_as: ReadAs) {
+            panic!("slot {slot} read as {read_as:?}: a bump is read as a relief alone");
         }
         fn free(&mut self, slot: u32) {
             self.free.push(slot);
@@ -371,35 +386,53 @@ mod tests {
 
     #[test]
     fn bump_residency_uses_the_regular_memory_reduction_and_eviction_rules() {
-        let mut s = streamer();
-        let mut slots = Slots {
-            free: vec![11],
-            ..Default::default()
-        };
-        let normal = s.reserve_legacy_bump(&mut slots, Uuid::new_v4(), 9).unwrap();
-        let e = s.entries.get_mut(&normal).unwrap();
-        e.refs = 1;
-        e.info = Some(bump_info(2048, 2048));
-        e.decoded = Some(0);
-        e.gpu_size = (2048, 2048);
-        e.need_px = 32.0;
-        let now = Instant::now();
-        s.pressure.hold_max(now);
-        s.to_lower = u64::MAX;
-        s.recompute_wants();
-        assert!(s.reductions.iter().any(|r| r.id == normal && r.keep > 0));
-        assert!(s.entries[&normal].want > 0);
-        assert!(s.bytes_below < 2048 * 2048 * 4);
-        s.release(&normal);
-        let evict = eviction_round(
-            &mut s.unused,
-            now + Duration::from_secs(10),
-            texture_budget::PRESSURE_EVICT,
-            |id, since| evictable(&s.entries, id, since),
-        );
-        assert_eq!(evict, vec![normal]);
-        s.evict(&mut slots, evict);
-        assert!(s.entries.is_empty() && s.legacy_bumps.is_empty() && s.legacy_bump_entries.is_empty());
+        // (the share that users have, and `AURORA_TEXTURE_SHARE=steps`)
+        for share in [Some(Share::default()), None] {
+            let mut s = streamer();
+            let mut slots = Slots {
+                free: vec![11],
+                ..Default::default()
+            };
+            let normal = s.reserve_legacy_bump(&mut slots, Uuid::new_v4(), 9).unwrap();
+            let e = s.entries.get_mut(&normal).unwrap();
+            e.refs = 1;
+            e.info = Some(bump_info(2048, 2048));
+            e.decoded = Some(0);
+            e.gpu_size = (2048, 2048);
+            e.need_px = 32.0;
+            let now = Instant::now();
+            s.share = share;
+            if s.share.is_some() {
+                s.note_scenery_usage(&normal, 512.0);
+                let whole = 22 << 20;
+                let card = fit::Card {
+                    target: 8 << 20,
+                    pages: whole,
+                    live: whole,
+                    usage: 0,
+                    budget: 0,
+                    refused: 0,
+                };
+                assert!(s.press_share(now, card));
+            } else {
+                s.pressure.hold_max(now);
+                s.to_lower = u64::MAX;
+                s.recompute_wants();
+            }
+            assert!(s.reductions.iter().any(|r| r.id == normal && r.keep > 0));
+            assert!(s.entries[&normal].want > 0);
+            assert!(s.bytes_below < 2048 * 2048 * 4);
+            s.release(&normal);
+            let evict = eviction_round(
+                &mut s.unused,
+                now + Duration::from_secs(10),
+                texture_budget::PRESSURE_EVICT,
+                |id, since| evictable(&s.entries, id, since),
+            );
+            assert_eq!(evict, vec![normal]);
+            s.evict(&mut slots, evict);
+            assert!(s.entries.is_empty() && s.legacy_bumps.is_empty() && s.legacy_bump_entries.is_empty());
+        }
     }
 
     #[test]
@@ -432,6 +465,39 @@ mod tests {
         s.evict(&mut slots, vec![normal]);
         s.on_legacy_bump_job(job());
         assert!(s.entries.is_empty());
+    }
+
+    #[test]
+    fn bump_has_a_page_made_for_it_unless_its_source_changes_again() {
+        let mut s = streamer();
+        let mut slots = Slots {
+            free: vec![11],
+            ..Default::default()
+        };
+        let normal = s.reserve_legacy_bump(&mut slots, Uuid::new_v4(), 9).unwrap();
+        let e = s.entries.get_mut(&normal).unwrap();
+        e.refs = 1;
+        // (that of a larger source is shown: the next one goes without being
+        // finer, unlike the other textures)
+        (e.decoded, e.gpu_size) = (Some(0), (32, 32));
+        let revision = (0, Some(0), Some((16, 16)), false);
+        s.on_legacy_bump_job(JobResult::LegacyBump {
+            id: normal,
+            epoch: 0,
+            revision,
+            discard: 0,
+            size: Some((16, 16)),
+            staged: None,
+            mips: [16, 8, 4, 2, 1].map(|side: u32| (side, side, Vec::<u8>::new())).into(),
+        });
+        let size = (TexelFormat::Rgba8, 16, 16, 5);
+        assert_eq!(s.uploads.queued(size), 1);
+        // (what waits is dropped at its turn)
+        let state = s.legacy_bump_entries.get_mut(&normal).unwrap();
+        let e = s.entries.get_mut(&normal).unwrap();
+        state.starts_over((revision, 1), &normal, e, &mut s.uploads);
+        assert_eq!(s.uploads.queued(size), 0);
+        assert_eq!(s.uploads.len(), 1);
     }
 
     #[test]

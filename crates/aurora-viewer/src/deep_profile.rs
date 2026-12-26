@@ -31,10 +31,10 @@ const TOP_HOSTS: usize = 5;
 
 /// Durations of the background jobs, counted by the jobs themselves.
 struct AssetProbes {
-    /// A texture decode job, from its JPEG 2000 data to its staged chain.
+    /// A texture made, from its JPEG 2000 file or from its record to its staged
+    /// chain: from when its worker took it, or ended the one before it if that
+    /// is later.
     texture: Hist,
-    /// The BC7 encoding of the decodes that tried it (part of `texture`).
-    bc7: Hist,
     /// A mesh level of detail decoded and turned into GPU geometry.
     mesh_lod: Hist,
     /// The header and skin of downloaded or cached mesh bytes.
@@ -52,7 +52,6 @@ struct AssetProbes {
 
 static ASSETS: AssetProbes = AssetProbes {
     texture: Hist::new(),
-    bc7: Hist::new(),
     mesh_lod: Hist::new(),
     mesh_parse: Hist::new(),
     mesh_cache: [AtomicU64::new(0), AtomicU64::new(0)],
@@ -66,14 +65,10 @@ pub fn timer() -> Option<Instant> {
     probe::enabled().then(Instant::now)
 }
 
-/// A texture decode job that started at `start` ended; `bc7` is the time
-/// its BC7 encoding took when it tried one.
-pub fn texture_decoded(start: Option<Instant>, bc7: Option<Duration>) {
+/// A texture decode job that started at `start` ended.
+pub fn texture_decoded(start: Option<Instant>) {
     if let Some(start) = start {
         ASSETS.texture.add(start.elapsed());
-        if let Some(bc7) = bc7 {
-            ASSETS.bc7.add(bc7);
-        }
     }
 }
 
@@ -183,6 +178,8 @@ pub struct PeriodSample {
     pub known: usize,
     pub missing_roots: Option<usize>,
     pub sync_wait: usize,
+    /// Main-thread time given to them since the start (scene/arrival_share.rs).
+    pub given_to_arrivals: Duration,
     pub visible: usize,
     /// The mesh files in memory, and those of them that nothing uses, as
     /// they were last counted.
@@ -190,7 +187,7 @@ pub struct PeriodSample {
     pub gpu: GpuMemory,
     pub process: Option<ProcessMemory>,
     /// Texture disk cache since the start: JPEG 2000 reads found, missed,
-    /// and textures read back as BC7 without a decode.
+    /// and pictures made from a record of the pack.
     pub texture_cache: [u64; 3],
     /// Geometry bytes written to the GPU since the start.
     pub geometry_uploaded: u64,
@@ -221,6 +218,7 @@ struct Before {
     texture_cache: [u64; 3],
     geometry_uploaded: u64,
     page_faults: u32,
+    given_to_arrivals: Duration,
 }
 
 /// What the probes counted over a span: the network's messages and
@@ -231,7 +229,6 @@ pub struct ProbeTotals {
     pub objects: [u64; 8],
     pub http: HttpTotals,
     texture: Durations,
-    bc7: Durations,
     mesh_lod: Durations,
     mesh_parse: Durations,
     /// Mesh disk cache reads found, missed.
@@ -252,7 +249,6 @@ impl ProbeTotals {
             objects: probe::take_objects(),
             http: probe::take_http(),
             texture: ASSETS.texture.take(),
-            bc7: ASSETS.bc7.take(),
             mesh_lod: ASSETS.mesh_lod.take(),
             mesh_parse: ASSETS.mesh_parse.take(),
             mesh_cache: [ASSETS.mesh_cache[0].swap(0, Relaxed), ASSETS.mesh_cache[1].swap(0, Relaxed)],
@@ -271,7 +267,6 @@ impl ProbeTotals {
         }
         self.http.merge(&later.http);
         self.texture.merge(&later.texture);
-        self.bc7.merge(&later.bc7);
         self.mesh_lod.merge(&later.mesh_lod);
         self.mesh_parse.merge(&later.mesh_parse);
         self.mesh_cache[0] += later.mesh_cache[0];
@@ -480,6 +475,7 @@ impl DeepProfile {
             texture_cache: sample.texture_cache,
             geometry_uploaded: sample.geometry_uploaded,
             page_faults: sample.process.map_or(0, |p| p.page_faults),
+            given_to_arrivals: sample.given_to_arrivals,
         });
         // the part of a second not read yet belongs to this period
         let rest = ProbeTotals::take(self.second.map_or(0.0, |s| now.duration_since(s).as_secs_f32()));
@@ -490,7 +486,6 @@ impl DeepProfile {
         log::info!("http summary: {}", probe::http_line(&p.http, sample.http_queued, secs, TOP_HOSTS));
         let jobs = JobTimes {
             texture: p.texture,
-            bc7: p.bc7,
             mesh_lod: p.mesh_lod,
             mesh_parse: p.mesh_parse,
             mesh_cache: p.mesh_cache,
@@ -499,9 +494,10 @@ impl DeepProfile {
             texture_cache: sample.texture_cache,
             geometry_uploaded: sample.geometry_uploaded,
             page_faults: sample.process.map_or(0, |p| p.page_faults),
+            given_to_arrivals: sample.given_to_arrivals,
         });
         log::info!("asset summary: {}", asset_line(&frames, &jobs, &sample, &before, secs));
-        log::info!("object flow: {}", object_line(&sample));
+        log::info!("object flow: {}", object_line(&sample, &before));
         let [four, scalar, ns, wide] = p.vertices;
         let batched = four + wide;
         log::info!(
@@ -549,7 +545,6 @@ impl DeepProfile {
 /// The jobs' durations over a period.
 struct JobTimes {
     texture: Durations,
-    bc7: Durations,
     mesh_lod: Durations,
     mesh_parse: Durations,
     mesh_cache: [u64; 2],
@@ -567,11 +562,10 @@ fn asset_line(f: &Frames, j: &JobTimes, s: &PeriodSample, before: &Before, secs:
     let secs = secs.max(1e-3);
     let cache: [u64; 3] = std::array::from_fn(|i| s.texture_cache[i].saturating_sub(before.texture_cache[i]));
     format!(
-        "texture_decode {} | bc7 {} | decoding avg={:.1} max={} upload_wait avg={:.1} max={} | j2k_cache hit={} miss={} bc7_cache_hit={} \
+        "texture_decode {} | decoding avg={:.1} max={} upload_wait avg={:.1} max={} | j2k_cache hit={} miss={} record_hit={} \
          | mesh_decode {} | mesh_parse {} | mesh_cache hit={} miss={} meshes_fetching_max={} | jobs avg={:.1} max={} geom_pending_max={} \
          | gpu_upload textures={:.2} MB/s geometry={:.2} MB/s",
         j.texture.describe(),
-        j.bc7.describe(),
         avg(f.decoding, f.count),
         f.decoding.1,
         avg(f.pending_upload, f.count),
@@ -595,11 +589,12 @@ fn asset_line(f: &Frames, j: &JobTimes, s: &PeriodSample, before: &Before, secs:
 /// Additions count new slots during this period, even if an object left
 /// again. The rest are snapshots. A bound fallback can be both prepared
 /// and waiting, and a prepared object can be outside the camera.
-fn object_line(s: &PeriodSample) -> String {
+fn object_line(s: &PeriodSample, before: &Before) -> String {
     let [added, new_roots] = s.added;
+    let given = s.given_to_arrivals.saturating_sub(before.given_to_arrivals).as_secs_f32() * 1000.0;
     let missing = s.missing_roots.map_or_else(|| "-".to_owned(), |n| n.to_string());
     format!(
-        "added={added} new_roots={new_roots} known={} worn={} missing_roots={missing} sync_wait={} geometry_wait={} prepared={} visible={}",
+        "added={added} new_roots={new_roots} known={} worn={} missing_roots={missing} sync_wait={} geometry_wait={} prepared={} visible={} given_ms={given:.0}",
         s.known, s.avatars.attachments, s.sync_wait, s.avatars.geometry_wait, s.avatars.prepared, s.visible
     )
 }
@@ -766,20 +761,23 @@ mod tests {
             added: [20, 6],
             known: 100,
             sync_wait: 5,
+            given_to_arrivals: Duration::from_millis(1250),
             visible: 16,
             ..Default::default()
         };
+        let before = Before {
+            given_to_arrivals: Duration::from_millis(1000),
+            ..Default::default()
+        };
         assert_eq!(
-            object_line(&sample),
-            "added=20 new_roots=6 known=100 worn=48 missing_roots=- sync_wait=5 geometry_wait=21 prepared=78 visible=16"
+            object_line(&sample, &before),
+            "added=20 new_roots=6 known=100 worn=48 missing_roots=- sync_wait=5 geometry_wait=21 prepared=78 visible=16 given_ms=250"
         );
-        assert!(
-            object_line(&PeriodSample {
-                missing_roots: Some(0),
-                ..sample
-            })
-            .contains("missing_roots=0 ")
-        );
+        let none_missing = PeriodSample {
+            missing_roots: Some(0),
+            ..sample
+        };
+        assert!(object_line(&none_missing, &before).contains("missing_roots=0 "));
     }
 
     #[test]
@@ -813,7 +811,6 @@ mod tests {
         assert_eq!((f.count, f.decoding, f.skeletons_rebuilt, f.pictured), (2, (40, 30), (2, 2), 6));
         let jobs = JobTimes {
             texture: Durations::default(),
-            bc7: Durations::default(),
             mesh_lod: Durations::default(),
             mesh_parse: Durations::default(),
             mesh_cache: [4, 1],
@@ -826,14 +823,11 @@ mod tests {
         let before = Before {
             texture_cache: [10, 5, 2],
             geometry_uploaded: 10 << 20,
-            page_faults: 0,
+            ..Before::default()
         };
         let line = asset_line(&f, &jobs, &sample, &before, 10.0);
-        assert!(
-            line.starts_with("texture_decode n=0 | bc7 n=0 | decoding avg=20.0 max=30 "),
-            "{line}"
-        );
-        assert!(line.contains("| j2k_cache hit=5 miss=0 bc7_cache_hit=5 |"), "{line}");
+        assert!(line.starts_with("texture_decode n=0 | decoding avg=20.0 max=30 "), "{line}");
+        assert!(line.contains("| j2k_cache hit=5 miss=0 record_hit=5 |"), "{line}");
         assert!(line.contains("| mesh_cache hit=4 miss=1 "), "{line}");
         assert!(line.ends_with("| gpu_upload textures=0.20 MB/s geometry=2.00 MB/s"), "{line}");
         let line = avatar_line(&f, &AvatarSample::default(), 2.0);

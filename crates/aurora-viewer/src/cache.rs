@@ -18,7 +18,7 @@ mod names;
 #[path = "cache_pack.rs"]
 mod packs;
 use names::NAMES;
-pub use packs::{flush as flush_packs, meshes as mesh_pack};
+pub use packs::{flush as flush_packs, forget_texture, meshes as mesh_pack, textures as texture_pack};
 
 /// Sub-directories managed by the cache. Every folder written through
 /// [`write`] belongs here, or the walks never see it: never trimmed, never
@@ -83,22 +83,6 @@ pub(crate) fn write_queued(path: &Path, data: &[u8]) -> std::io::Result<()> {
     }
 }
 
-/// A separate thread for each queue of derived files. Producers never
-/// wait for disk space or I/O. If the queue is full the next visit will
-/// regenerate the file. The byte limit includes the file being written.
-#[derive(Clone)]
-pub(crate) struct Writer {
-    tx: crossbeam_channel::Sender<Publication>,
-    queued: Arc<AtomicU64>,
-    limit: u64,
-}
-
-enum Publication {
-    Save(PathBuf, Vec<u8>, Reservation),
-    Remove(PathBuf, crossbeam_channel::Sender<std::io::Result<()>>),
-    Fence(crossbeam_channel::Sender<()>),
-}
-
 /// A producer may reserve space before building a large file. The charge
 /// follows the file until the worker has finished with it, including on
 /// errors or when the producer abandons an incomplete result.
@@ -124,77 +108,6 @@ impl Reservation {
             queued: queued.clone(),
             size,
         })
-    }
-}
-
-impl Writer {
-    pub fn start(name: &'static str, limit: u64) -> Option<Self> {
-        // Bound path and channel storage even for tiny texture markers.
-        let (tx, rx) = crossbeam_channel::bounded::<Publication>(4096);
-        let queued = Arc::new(AtomicU64::new(0));
-        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
-            crate::scene::jobs::background_pool_thread();
-            for command in rx {
-                match command {
-                    Publication::Save(path, file, _charge) => {
-                        let _ = write_queued(&path, &file);
-                    }
-                    Publication::Remove(path, result) => {
-                        let _ = result.send(remove(path));
-                    }
-                    Publication::Fence(done) => {
-                        let _ = done.send(());
-                    }
-                }
-            }
-        });
-        match spawned {
-            Ok(_) => Some(Self { tx, queued, limit }),
-            Err(e) => {
-                log::warn!("{name}: cache writer thread: {e}");
-                None
-            }
-        }
-    }
-
-    pub fn reserve(&self, size: usize) -> Option<Reservation> {
-        Reservation::claim(&self.queued, size, self.limit)
-    }
-
-    pub fn write_reserved(&self, path: PathBuf, file: Vec<u8>, charge: Reservation) {
-        debug_assert!(Arc::ptr_eq(&charge.queued, &self.queued));
-        if file.capacity() <= charge.size {
-            let _ = self.tx.try_send(Publication::Save(path, file, charge));
-        }
-    }
-
-    /// Only a cache worker may wait. A guarded texture cannot queue
-    /// another derived file until the worker has checked the old one.
-    pub fn wait_for_writes(&self) -> std::io::Result<()> {
-        let (done, reply) = crossbeam_channel::bounded(1);
-        if self.tx.send(Publication::Fence(done)).is_ok() {
-            reply.recv().map_err(std::io::Error::other)?;
-        }
-        Ok(())
-    }
-
-    /// Only on a background worker during a refresh. A decode may have
-    /// finished while its publication is still sitting in this FIFO.
-    pub fn remove_after_writes(&self, path: &Path) -> std::io::Result<()> {
-        let (done, reply) = crossbeam_channel::bounded(1);
-        if self.tx.send(Publication::Remove(path.to_owned(), done)).is_ok()
-            && let Ok(result) = reply.recv()
-        {
-            return result;
-        }
-        // The writer is gone, so there is no publication left to race.
-        remove(path)
-    }
-
-    pub fn write(&self, path: PathBuf, file: Vec<u8>) {
-        if let Some(charge) = self.reserve(file.capacity()) {
-            self.write_reserved(path, file, charge);
-        }
     }
 }
 
@@ -297,6 +210,23 @@ fn look<T>(path: &Path, search: impl FnOnce() -> std::io::Result<T>) -> std::io:
         return Err(std::io::ErrorKind::NotFound.into());
     }
     search()
+}
+
+/// The store `dir` is known to hold none of the files of `id` in `folder`
+/// that end in one of `exts`. From memory: the frame may ask.
+pub fn lacks(dir: &Path, folder: &str, id: &uuid::Uuid, exts: &[&str]) -> bool {
+    #[cfg(test)]
+    if KNOWN_EMPTY.get() {
+        return true;
+    }
+    NAMES.lacks(dir, folder, &file_name(id), exts) && RENAMES.0.lock().is_none()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Said by a test: its store was listed, and nothing is there. ([`NAMES`]
+    /// follows one store, and each test has its own.)
+    pub static KNOWN_EMPTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A cache file's size on disk, without reading it.
@@ -753,6 +683,13 @@ fn since(total: u64, mut sizes: [u64; DIRS.len()], written: u64, moved: u64) -> 
     ((total + written).saturating_sub(moved), sizes)
 }
 
+/// Those that the packs share with, out of what [`since`] says.
+fn shared(total: u64, sizes: &[u64; DIRS.len()]) -> packs::Files {
+    let meshes = sizes[MESHES];
+    let others = total.saturating_sub(apart_bytes(sizes.iter().copied()) + meshes);
+    packs::Files { meshes, others }
+}
+
 /// Which of `files` (sorted least recently used first) a trim removes: the
 /// shared folders' down to 85 % of the room of all once they are over it, and
 /// each folder kept apart down to 85 % of its own limit (to avoid churn). Of the
@@ -792,6 +729,23 @@ fn evictions(root: &Path, files: &[(PathBuf, u64, SystemTime)], room: packs::Roo
         out.push(i);
     }
     out
+}
+
+/// Files (sorted like those of [`evictions`]) that held the textures ready to
+/// show, one each, before their pack (`cache_pack.rs`). An older Aurora may
+/// still be in use here: those that it read in the last two weeks stay. A walk
+/// takes some of them, for a Clear not to wait.
+fn outdated(files: &[(PathBuf, u64, SystemTime)], now: SystemTime) -> impl Iterator<Item = usize> {
+    const UNUSED: Duration = Duration::from_secs(14 * 24 * 3600);
+    const A_WALK: usize = 10_000;
+    let old = move |used: SystemTime| now.duration_since(used).is_ok_and(|since| since > UNUSED);
+    files
+        .iter()
+        .enumerate()
+        .take_while(move |(_, file)| old(file.2))
+        .filter(|(_, file)| file.0.extension().is_some_and(|ext| ext == "bc7"))
+        .map(|(i, _)| i)
+        .take(A_WALK)
 }
 
 /// The folder of [`DIRS`] a cache file is in.
@@ -839,9 +793,10 @@ impl DiskCache {
                             let (estimate, sizes) = since(usage.load(Ordering::Relaxed), sizes, written, moved);
                             usage.store(estimate, Ordering::Relaxed);
                             store_sizes(&by_dir, &sizes);
-                            packs::share_out(kept.limit);
+                            let files = shared(estimate, &sizes);
+                            packs::share_out(kept.limit, files);
                             // (the folders kept apart count apart)
-                            let room = packs::room(kept.limit).all + apart_bytes(sizes.iter().copied());
+                            let room = packs::room(kept.limit, files).all + apart_bytes(sizes.iter().copied());
                             let settling = kept.changed.is_some();
                             if settling || estimate <= room && last_walk.elapsed() < Duration::from_secs(1800) {
                                 continue;
@@ -882,7 +837,10 @@ impl DiskCache {
                             let mut total: u64 = files.iter().map(|f| f.1).sum();
                             // least recently used first
                             files.sort_by_key(|f| f.2);
-                            let gone = evictions(&root, &files, packs::room(kept.limit));
+                            let mut gone = evictions(&root, &files, packs::room(kept.limit, shared(total, &sizes)));
+                            gone.extend(outdated(&files, SystemTime::now()));
+                            gone.sort_unstable();
+                            gone.dedup();
                             if !gone.is_empty() {
                                 let before = total;
                                 let mut removed = 0usize;
@@ -899,7 +857,7 @@ impl DiskCache {
                                 log::info!("cache trimmed: {removed} files evicted, {} MB used", total / (1024 * 1024));
                                 *last_trim.lock() = Some((SystemTime::now(), removed, before - total));
                             }
-                            packs::share_out(kept.limit);
+                            packs::share_out(kept.limit, shared(total, &sizes));
                             usage.store(total, Ordering::Relaxed);
                             store_sizes(&by_dir, &sizes);
                             kept.done(Instant::now());
@@ -927,7 +885,8 @@ impl DiskCache {
         }
     }
 
-    /// Opens the pack of the store, that of its meshes (cache_pack.rs).
+    /// Opens the packs of the store, of its textures and of its meshes
+    /// (cache_pack.rs).
     pub fn open_packs(&self, root: &Path) {
         packs::open(root, self.limit());
     }
@@ -968,8 +927,8 @@ impl DiskCache {
     }
 
     /// Bytes of each folder of [`DIRS`] at the last walk (the files
-    /// written since are only in [`DiskCache::usage`]). That of the meshes has
-    /// their pack too.
+    /// written since are only in [`DiskCache::usage`]). Those of the textures
+    /// and of the meshes have their pack too.
     pub fn usage_by_dir(&self) -> [u64; DIRS.len()] {
         std::array::from_fn(|i| self.by_dir[i].load(Ordering::Relaxed) + packs::bytes_of(DIRS[i]))
     }
@@ -986,48 +945,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_refresh_removes_even_the_last_queued_publication() {
-        let writer = Writer::start("test-cache-refresh", 2 << 20).unwrap();
-        let path = std::env::temp_dir().join(format!("aurora-{}.bc7", uuid::Uuid::new_v4()));
-        writer.write(path.clone(), vec![3; 1 << 20]);
-        writer.write(path.clone(), vec![4; 4]);
-        writer.remove_after_writes(&path).unwrap();
-        assert!(!path.exists());
-        assert_eq!(writer.queued.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
-    fn cache_writers_share_one_byte_limit_and_refund_failed_sends() {
-        // Keep the receiver idle so no bytes can leave during the test.
-        let (tx, rx) = crossbeam_channel::bounded(3);
-        let writer = Writer {
-            tx,
-            queued: Arc::default(),
-            limit: 10,
-        };
-        // Spare capacity counts too, including a file supplied directly
-        // by another cache using this writer.
-        writer.write(PathBuf::new(), Vec::with_capacity(11));
-        assert!(rx.is_empty());
-        let charge = writer.reserve(9).unwrap();
-        assert!(writer.reserve(2).is_none());
+    fn reservations_share_one_byte_limit_and_give_their_bytes_back() {
+        let held = Arc::new(AtomicU64::new(0));
+        let claim = |size| Reservation::claim(&held, size, 10);
+        assert!(claim(11).is_none());
+        let charge = claim(9).unwrap();
+        assert!(claim(2).is_none() && claim(usize::MAX).is_none());
         drop(charge);
-        std::thread::scope(|scope| {
-            for _ in 0..8 {
-                let sender = writer.clone();
-                scope.spawn(move || sender.write(PathBuf::new(), vec![0; 3]));
-            }
+        let kept = std::thread::scope(|scope| {
+            let claims: Vec<_> = (0..8).map(|_| scope.spawn(|| claim(3))).collect();
+            claims.into_iter().filter_map(|c| c.join().unwrap()).collect::<Vec<_>>()
         });
-        assert_eq!(rx.len(), 3);
-        assert_eq!(writer.queued.load(Ordering::Relaxed), 9);
-        writer.write(PathBuf::new(), vec![0]);
-        assert_eq!(writer.queued.load(Ordering::Relaxed), 9);
-        for file in rx.try_iter() {
-            drop(file);
-        }
-        drop(rx);
-        writer.write(PathBuf::new(), vec![0]);
-        assert_eq!(writer.queued.load(Ordering::Relaxed), 0);
+        assert_eq!((kept.len(), held.load(Ordering::Relaxed)), (3, 9));
+        assert!(kept.iter().all(|charge| charge.size == 3));
+        drop(kept);
+        assert_eq!(held.load(Ordering::Relaxed), 0);
     }
 
     /// What a walk could not read may be there all the same.
@@ -1256,6 +1188,21 @@ mod tests {
         assert_eq!(rounds, [30, 60, 90]);
     }
 
+    #[test]
+    fn files_that_no_aurora_has_read_for_two_weeks_make_room_for_the_pack() {
+        let day = Duration::from_secs(24 * 3600);
+        let now = SystemTime::UNIX_EPOCH + day * 1000;
+        let file = |name: &str, days: u32| (PathBuf::from("/cache/tex").join(name), 10, now - day * days);
+        let files = [
+            file("a.bc7", 40),
+            file("a.j2c", 40),
+            file("b.bc7", 15),
+            file("c.bc7", 13),
+            file("d.bc7", 0),
+        ];
+        assert_eq!(outdated(&files, now).collect::<Vec<_>>(), [0, 2]);
+    }
+
     /// Files as a walk finds them, all of the same age: the first one is the first
     /// to go.
     fn found(files: &[(&str, u64)]) -> Vec<(PathBuf, u64, SystemTime)> {
@@ -1280,15 +1227,21 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_that_goes_to_the_pack_is_among_the_files_no_more() {
+    fn the_folders_that_a_pack_shares_with_are_the_meshes_and_the_others() {
         let mut sizes = [10; DIRS.len()];
         sizes[MESHES] = 500;
-        // (what was written since the walk is in no folder before the next one)
+        let files = |total: u64, sizes| {
+            let files = shared(total, &sizes);
+            (files.meshes, files.others)
+        };
+        // (the far terrain's regions apart)
+        assert_eq!(files(590, sizes), (500, 80));
+        // what was written since the walk is no mesh, and what moved is one no more
         let (total, sizes) = since(590, sizes, 70, 200);
-        assert_eq!((total, sizes[MESHES], sizes[0]), (460, 300, 10));
+        assert_eq!((total, files(total, sizes)), (460, (300, 150)));
         // (a file that came and went since)
         let (total, sizes) = since(20, sizes, 0, 400);
-        assert_eq!((total, sizes[MESHES], sizes[0]), (0, 0, 10));
+        assert_eq!((total, files(total, sizes)), (0, (0, 0)));
     }
 
     #[test]

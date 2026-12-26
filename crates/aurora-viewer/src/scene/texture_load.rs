@@ -1,12 +1,11 @@
 //! Measure of texture loading (the AV plan, leaving JPEG2000 after the
-//! download): what the decode jobs cost, stage by stage, and one log line
+//! download): what the decode jobs cost, and one log line
 //! per loading episode — from the first disk read, fetch or decode until
 //! nothing is left to do — with its duration, its decodes, the bytes
 //! downloaded and the disk cache hits. That line is the "time until
 //! everything is loaded" compared between builds, and with Firestorm at the
 //! same place.
 
-use aurora_assets::DecodeTimings;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -31,25 +30,28 @@ pub struct LoadTotals {
     pub again: u64,
     /// Pixels of the decoded levels (before the mips).
     pub pixels: u64,
-    pub codec_us: u64,
-    pub convert_us: u64,
-    /// Expansion to RGBA and alpha classification.
-    pub rgba_us: u64,
-    pub mips_us: u64,
-    /// BC7 encoding and its quality check.
-    pub bc7_us: u64,
+    /// From when a worker takes a texture (the read of its record included), or
+    /// ended the one before if that is later, to its pixels, their mips and
+    /// their BC7 blocks. A large one that several workers share counts once.
+    pub make_us: u64,
     /// Decodes whose texture went to the GPU as BC7 blocks.
     pub compressed: u64,
-    /// Pick mask, cache serialization and CPU-side staging, including
-    /// waits for a mapped region and its write lock. GPU copies run later.
+    /// Pick mask and CPU-side staging, including waits for a mapped region
+    /// and its write lock. GPU copies run later.
     pub stage_us: u64,
     pub fetched_bytes: u64,
     pub replies: u64,
     pub cache_hits: u64,
     pub cache_misses: u64,
-    /// Textures read back from the transcoded cache: sent to the GPU
-    /// without a decode.
-    pub transcoded: u64,
+    /// Decodes of a record of the disk cache, which take several times less
+    /// than those of the file.
+    pub kept: u64,
+    /// Decodes of a file that began with what its record had of the size under
+    /// the one wanted (`Shop::earlier`).
+    pub resumed: u64,
+    /// Decodes of a texture that showed nothing, made smaller than wanted to
+    /// begin with (texture_turn.rs). Another one of each follows.
+    pub small: u64,
     /// Downloaded textures that showed their first pixels, and the time
     /// each waited for them since its first request, in milliseconds.
     pub first_shown: u64,
@@ -61,6 +63,14 @@ pub struct LoadTotals {
     /// long a pixel of a new texture stays without its picture.
     pub first_area: u64,
     pub first_area_wait: u64,
+    /// First pictures that could be made of textures that nothing showed
+    /// (`TextureStreamer::unseen`); those made once something did, and the
+    /// time that each took from there, in milliseconds; those made because the
+    /// workers had nothing else to do.
+    pub first_waited: u64,
+    pub first_woken: u64,
+    pub first_woken_ms: u64,
+    pub first_let_out: u64,
 }
 
 impl LoadTotals {
@@ -77,24 +87,33 @@ impl LoadTotals {
             by_discard,
             again: self.again - start.again,
             pixels: self.pixels - start.pixels,
-            codec_us: self.codec_us - start.codec_us,
-            convert_us: self.convert_us - start.convert_us,
-            rgba_us: self.rgba_us - start.rgba_us,
-            mips_us: self.mips_us - start.mips_us,
-            bc7_us: self.bc7_us - start.bc7_us,
+            make_us: self.make_us - start.make_us,
             compressed: self.compressed - start.compressed,
             stage_us: self.stage_us - start.stage_us,
             fetched_bytes: self.fetched_bytes - start.fetched_bytes,
             replies: self.replies - start.replies,
             cache_hits: self.cache_hits - start.cache_hits,
             cache_misses: self.cache_misses - start.cache_misses,
-            transcoded: self.transcoded - start.transcoded,
+            kept: self.kept - start.kept,
+            resumed: self.resumed - start.resumed,
+            small: self.small - start.small,
             first_shown: self.first_shown - start.first_shown,
             first_wait_ms: self.first_wait_ms - start.first_wait_ms,
             first_blind: self.first_blind - start.first_blind,
             first_area: self.first_area - start.first_area,
             first_area_wait: self.first_area_wait - start.first_area_wait,
+            first_waited: self.first_waited - start.first_waited,
+            first_woken: self.first_woken - start.first_woken,
+            first_woken_ms: self.first_woken_ms - start.first_woken_ms,
+            first_let_out: self.first_let_out - start.first_let_out,
         }
+    }
+
+    /// A texture whose first picture waited shows it, `wait` after something
+    /// showed the texture.
+    pub fn woken(&mut self, wait: Duration) {
+        self.first_woken += 1;
+        self.first_woken_ms += wait.as_millis() as u64;
     }
 
     /// A downloaded texture covering `px` pixels on screen showed its first
@@ -112,36 +131,38 @@ impl LoadTotals {
     /// `took` and left `loaded` of `total` textures loaded.
     pub fn describe(&self, took: Duration, running: bool, (loaded, total): (usize, usize)) -> String {
         let s = |us: u64| us as f64 / 1e6;
-        let elapsed = self.codec_us + self.convert_us + self.rgba_us + self.mips_us + self.bc7_us + self.stage_us;
         format!(
-            "texture load{}: {:.1} s, {loaded}/{total} textures loaded; {} decodes ({} of a texture already shown, {} compressed to BC7; discard 0..5: {:?}), \
-             {:.1} Mpx; decode jobs {:.1} s (codec {:.1}, convert {:.1}, rgba {:.1}, mips {:.1}, bc7 {:.1}, staging {:.1}); \
-             downloaded {:.1} MB in {} replies; disk cache {} hits / {} misses, {} read as BC7 without a decode; \
+            "texture load{}: {:.1} s, {loaded}/{total} textures loaded; {} decodes ({} of a texture already shown, {} made small first, {} compressed to BC7; discard 0..5: {:?}), \
+             {:.1} Mpx; decode jobs {:.1} s (staging {:.1}); \
+             downloaded {:.1} MB in {} replies; disk cache {} hits / {} misses, {} made from their record, {} begun with that of a smaller size; \
              first pixels of {} downloaded textures {:.2} s after their request on average, {:.2} s weighted by their size on screen \
-             ({} asked before that size was known)",
+             ({} asked before that size was known); \
+             first pictures put off as nothing showed their texture: {}, of which {} made {:.2} s on average after something did, \
+             {} when the workers had nothing else to do",
             if running { " (running)" } else { "" },
             took.as_secs_f64(),
             self.decodes(),
             self.again,
+            self.small,
             self.compressed,
             self.by_discard,
             self.pixels as f64 / 1e6,
-            s(elapsed),
-            s(self.codec_us),
-            s(self.convert_us),
-            s(self.rgba_us),
-            s(self.mips_us),
-            s(self.bc7_us),
+            s(self.make_us + self.stage_us),
             s(self.stage_us),
             self.fetched_bytes as f64 / 1e6,
             self.replies,
             self.cache_hits,
             self.cache_misses,
-            self.transcoded,
+            self.kept,
+            self.resumed,
             self.first_shown,
             self.first_wait_ms as f64 / 1e3 / self.first_shown.max(1) as f64,
             self.first_area_wait as f64 / 1e3 / self.first_area.max(1) as f64,
             self.first_blind,
+            self.first_waited,
+            self.first_woken,
+            self.first_woken_ms as f64 / 1e3 / self.first_woken.max(1) as f64,
+            self.first_let_out,
         )
     }
 }
@@ -151,30 +172,39 @@ impl LoadTotals {
 pub struct DecodeMeter {
     by_discard: [AtomicU64; 6],
     pixels: AtomicU64,
-    codec_us: AtomicU64,
-    convert_us: AtomicU64,
-    rgba_us: AtomicU64,
-    mips_us: AtomicU64,
-    bc7_us: AtomicU64,
+    make_us: AtomicU64,
     compressed: AtomicU64,
     stage_us: AtomicU64,
+    kept: AtomicU64,
+    resumed: AtomicU64,
 }
 
 impl DecodeMeter {
-    /// One finished decode job: the level it decoded, the time of each
-    /// stage (`rgba`, `mips`, `bc7`, `stage` follow the two stages of the
-    /// decoder) and whether the texture leaves as BC7 blocks.
-    pub fn add(&self, discard: u8, pixels: u64, decode: DecodeTimings, [rgba, mips, bc7, stage]: [Duration; 4], compressed: bool) {
+    /// One finished decode job: the level it decoded, the time its picture
+    /// and then its staging took, and whether the texture leaves as BC7
+    /// blocks.
+    pub fn add(&self, discard: u8, pixels: u64, make: Duration, stage: Duration, compressed: bool) {
         let us = |d: Duration| d.as_micros() as u64;
         self.by_discard[usize::from(discard.min(5))].fetch_add(1, Ordering::Relaxed);
         self.pixels.fetch_add(pixels, Ordering::Relaxed);
-        self.codec_us.fetch_add(us(decode.codec), Ordering::Relaxed);
-        self.convert_us.fetch_add(us(decode.convert), Ordering::Relaxed);
-        self.rgba_us.fetch_add(us(rgba), Ordering::Relaxed);
-        self.mips_us.fetch_add(us(mips), Ordering::Relaxed);
-        self.bc7_us.fetch_add(us(bc7), Ordering::Relaxed);
+        self.make_us.fetch_add(us(make), Ordering::Relaxed);
         self.compressed.fetch_add(u64::from(compressed), Ordering::Relaxed);
         self.stage_us.fetch_add(us(stage), Ordering::Relaxed);
+    }
+
+    /// One of them was of a record of the disk cache.
+    pub fn of_a_record(&self) {
+        self.kept.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// One of them begins with a record ([`LoadTotals::resumed`]).
+    pub fn begins_with_a_record(&self) {
+        self.resumed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many were ([`LoadTotals::kept`]).
+    pub fn kept(&self) -> u64 {
+        self.kept.load(Ordering::Relaxed)
     }
 
     /// The jobs' part of `totals`.
@@ -183,13 +213,11 @@ impl DecodeMeter {
             *t = a.load(Ordering::Relaxed);
         }
         totals.pixels = self.pixels.load(Ordering::Relaxed);
-        totals.codec_us = self.codec_us.load(Ordering::Relaxed);
-        totals.convert_us = self.convert_us.load(Ordering::Relaxed);
-        totals.rgba_us = self.rgba_us.load(Ordering::Relaxed);
-        totals.mips_us = self.mips_us.load(Ordering::Relaxed);
-        totals.bc7_us = self.bc7_us.load(Ordering::Relaxed);
+        totals.make_us = self.make_us.load(Ordering::Relaxed);
         totals.compressed = self.compressed.load(Ordering::Relaxed);
         totals.stage_us = self.stage_us.load(Ordering::Relaxed);
+        totals.kept = self.kept();
+        totals.resumed = self.resumed.load(Ordering::Relaxed);
     }
 }
 
@@ -367,35 +395,41 @@ mod tests {
     #[test]
     fn meter_and_line() {
         let m = DecodeMeter::default();
-        let t = DecodeTimings {
-            codec: Duration::from_millis(40),
-            convert: Duration::from_millis(3),
-        };
         let ms = Duration::from_millis;
-        m.add(0, 1 << 20, t, [ms(2), ms(4), ms(30), ms(1)], true);
-        m.add(9, 1 << 10, t, [ms(2), ms(4), ms(0), ms(1)], false);
+        m.add(0, 1 << 20, ms(140), ms(30), true);
+        m.add(9, 1 << 10, ms(20), ms(10), false);
         let mut totals = LoadTotals {
             again: 1,
+            small: 4,
             fetched_bytes: 2_500_000,
             replies: 3,
             cache_hits: 1,
             cache_misses: 1,
-            transcoded: 7,
+            first_waited: 9,
+            first_let_out: 5,
             ..Default::default()
         };
+        for _ in 0..7 {
+            m.of_a_record();
+        }
+        m.begins_with_a_record();
         m.read_into(&mut totals);
+        totals.woken(ms(100));
+        totals.woken(ms(300));
         // a small texture shown at once, a large one after two round trips
         totals.first_pixels(Duration::from_millis(200), 100.0);
         totals.first_pixels(Duration::from_millis(600), 300.0);
         assert_eq!(totals.by_discard, [1, 0, 0, 0, 0, 1]);
-        assert_eq!(totals.codec_us, 80_000);
+        assert_eq!((totals.make_us, totals.stage_us), (160_000, 40_000));
         assert_eq!(
             totals.describe(Duration::from_millis(12_340), false, (2, 3)),
-            "texture load: 12.3 s, 2/3 textures loaded; 2 decodes (1 of a texture already shown, 1 compressed to BC7; discard 0..5: [1, 0, 0, 0, 0, 1]), \
-             1.0 Mpx; decode jobs 0.1 s (codec 0.1, convert 0.0, rgba 0.0, mips 0.0, bc7 0.0, staging 0.0); \
-             downloaded 2.5 MB in 3 replies; disk cache 1 hits / 1 misses, 7 read as BC7 without a decode; \
+            "texture load: 12.3 s, 2/3 textures loaded; 2 decodes (1 of a texture already shown, 4 made small first, 1 compressed to BC7; discard 0..5: [1, 0, 0, 0, 0, 1]), \
+             1.0 Mpx; decode jobs 0.2 s (staging 0.0); \
+             downloaded 2.5 MB in 3 replies; disk cache 1 hits / 1 misses, 7 made from their record, 1 begun with that of a smaller size; \
              first pixels of 2 downloaded textures 0.40 s after their request on average, 0.56 s weighted by their size on screen \
-             (0 asked before that size was known)"
+             (0 asked before that size was known); \
+             first pictures put off as nothing showed their texture: 9, of which 2 made 0.20 s on average after something did, \
+             5 when the workers had nothing else to do"
         );
         assert!(
             totals

@@ -511,6 +511,10 @@ pub struct Renderer {
     /// The last `wait_for_gpu`, between that input and the next, waited
     /// (the gate on).
     paced: bool,
+    /// The main and the render threads' times of the frame handed over last,
+    /// and the GPU's, then the same with the frame's length (ms): `spare_time`.
+    worked: Option<[Option<f32>; 3]>,
+    last_frame: Option<(f32, [Option<f32>; 3])>,
     spare: Vec<Spent>,
     failed: bool,
     /// The render thread has held a frame past [`STALL_AFTER`]: frames are
@@ -995,30 +999,29 @@ impl Renderer {
         // (as many textures as the table has slots; `max_textures` bounds
         // the pages they are grouped in)
         let slots = crate::textures::slot_capacity(std::env::var("AURORA_TEXTURE_SLOTS").ok().as_deref());
-        let textures = TextureTable::new_with_integrated(
-            &device,
-            &mut writes,
-            slots,
-            max_textures,
-            8,
-            ainfo.device_type == wgpu::DeviceType::IntegratedGpu,
-        );
+        let mut textures = TextureTable::new_with_integrated(&device, &mut writes, slots, max_textures, 8, info.integrated);
+        // (an integrated card takes its textures from the memory of the PC)
+        if !info.integrated && info.vram_mb.is_some_and(|mb| mb < crate::vram::SMALL_CARD_MB) {
+            textures.start_small();
+        }
         let geometry = GeometryArena::open(&device);
         let records = RecordStore::new(&device);
         let cull = CullTables::new(&device);
         let palette_buffer = Self::make_palette_buffer(&device, 64 * 160);
         let prev_palette_buffer = device.create_buffer(&Self::prev_palette_desc(64 * 160));
         let skin_bind_buffer = Self::make_skin_bind_buffer(&device, 256);
-        // staging memory of the streamed uploads, created once here: fewer
-        // chunks where the CPU can map little video memory (no Resizable
-        // BAR), which the large pool would fill alone (#2171)
+        // staging memory of the streamed uploads, created once here: in the
+        // memory of the PC, or in chunks, fewer of them where the CPU can map
+        // little video memory (no Resizable BAR), which the large pool would
+        // fill alone (#2171)
         let mappable_mb = crate::vram::mappable_mb(&adapter);
         let pool_size = crate::upload::PoolSize::choose(info.integrated, info.vram_mb, mappable_mb);
-        let uploads = UploadQueue::sized(&device, pool_size);
+        let uploads = UploadQueue::for_device(&device, pool_size);
         log::info!(
-            "staging pool: {} MB, largest chunk {} MB (mappable video memory: {})",
+            "staging pool: {} MB in {}, largest region {} MB (mappable video memory: {})",
             uploads.pool().bytes() >> 20,
-            uploads.pool().max_region_bytes() >> 20,
+            uploads.pool().place(),
+            uploads.pool().largest_region_bytes() >> 20,
             mappable_mb.map_or_else(|| "none".to_owned(), |mb| format!("{mb} MB"))
         );
         let gpu_cull = GpuCull::supported(&device);
@@ -1197,6 +1200,8 @@ impl Renderer {
             handed_input: None,
             pace_until: None,
             last_input: None,
+            worked: None,
+            last_frame: None,
             paced: false,
             spare: Vec::new(),
             failed: false,
@@ -1866,9 +1871,11 @@ impl Renderer {
     }
 
     /// Once a frame before the streamed copies: what the jobs staged so far
-    /// becomes copyable as soon as they are done writing.
-    pub fn prepare_uploads(&self) {
-        self.uploads.prepare();
+    /// becomes copyable as soon as they are done writing. `again`: later in
+    /// the same frame, for what they staged meanwhile. `starved`: textures,
+    /// or meshes, wait for that and none of them can be copied.
+    pub fn prepare_uploads(&self, again: bool, starved: bool) {
+        self.uploads.prepare_for(again, starved);
     }
 
     /// Replace a slot's texels with a mip chain staged by a background job
@@ -2394,6 +2401,9 @@ impl Renderer {
         let memory_free = (capture.is_some() || params.photo_job.is_some())
             .then(|| self.video_memory.free())
             .flatten();
+        if let Some(told) = crate::ON_HANDED.get() {
+            told(index);
+        }
         let packet = FramePacket {
             output,
             index,
@@ -2587,6 +2597,7 @@ impl Renderer {
             let main = ms(began.elapsed().saturating_sub(waited));
             let render = stats.thread_ms - stats.cpu_phases[0];
             on = Some(self.pace_gate.update(main, render, stats.gpu_ms, Instant::now()));
+            self.worked = Some([Some(main), Some(render), stats.gpu_ms]);
         }
         // the bound of the waits after the frame just handed over while a
         // queue drains (pacing.rs): its input and the frames' pace and a
@@ -2610,12 +2621,28 @@ impl Renderer {
         self.frame_began = Some(at);
         // the frames' pace while they do not wait for the GPU: the bound of
         // the waits once the gate turns on (pacing.rs)
-        if let Some(last) = self.last_input.replace(at)
+        let last = self.last_input.replace(at);
+        let period = last.map(|last| at.saturating_duration_since(last).as_secs_f32() * 1000.0);
+        self.last_frame = period.zip(self.worked.take());
+        if let Some(period) = period
             && !self.paced
         {
-            self.pace_gate
-                .unpaced_period(at.saturating_duration_since(last).as_secs_f32() * 1000.0);
+            self.pace_gate.unpaced_period(period);
         }
+    }
+
+    /// What the main thread could have done more in the last frame, had it
+    /// lasted `longest`, or as long as it did if that is more: the time that it
+    /// slept, less what the other stages need to follow it. `apart`: a part of
+    /// its work not to be counted. (Nothing when that frame was not built.)
+    pub fn spare_time(&self, longest: Duration, apart: Duration) -> Duration {
+        let Some((period, [Some(main), Some(render), gpu])) = self.last_frame else {
+            return Duration::ZERO;
+        };
+        let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+        let main = (main - ms(apart)).max(0.0);
+        let spare = crate::pacing::spare(period.max(ms(longest)), main, render, gpu.filter(|_| self.paced));
+        Duration::try_from_secs_f32(spare / 1000.0).unwrap_or_default()
     }
 
     /// Once a frame is handed over and the frame limiter has waited, last

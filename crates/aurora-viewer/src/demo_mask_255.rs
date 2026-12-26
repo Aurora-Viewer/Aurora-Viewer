@@ -57,8 +57,8 @@ fn parse(value: &str) -> u8 {
     value.trim().parse().ok().filter(|a| (250..=255).contains(a)).unwrap_or(250)
 }
 
-/// The texture's `.j2c` in the disk cache, without its `.bc7` of a previous
-/// run: that one would be read instead of the decode to test.
+/// The texture's `.j2c` in the disk cache, without what a previous run made
+/// of it: that would be read instead of the decode to test.
 fn write_texture(alpha: u8, cache_dir: &Path) {
     // (waves of colour: encoded without alpha they come out with about half
     // their texels at 255, like a real picture; a flat colour or a plain
@@ -87,7 +87,7 @@ fn write_texture(alpha: u8, cache_dir: &Path) {
         }
     };
     let tex = cache_dir.join("tex");
-    let _ = std::fs::remove_file(tex.join(format!("{TEXTURE}.bc7")));
+    crate::cache::forget_texture(&TEXTURE);
     if let Err(e) = std::fs::create_dir_all(&tex).and_then(|()| crate::cache::write_plain(tex.join(format!("{TEXTURE}.j2c")), &file)) {
         log::warn!("demo mask 255: file not written ({e})");
     }

@@ -128,7 +128,7 @@ impl Scene {
         let key = (id, te);
         let shown = self.shown_bakes.shown.get(&key).copied();
         let ready =
-            |s: &Scene, t: &Uuid| nothing_to_load(t) || s.textures.is_loaded(t) || s.textures.is_local(t) || s.textures.is_unavailable(t);
+            |s: &Scene, t: &Uuid| nothing_to_load(t) || s.textures.is_sharp(t) || s.textures.is_local(t) || s.textures.is_unavailable(t);
         let new_ready = ready(self, &new);
         let shown_ready = shown.is_some_and(|t| self.textures.is_loaded(&t) || self.textures.is_local(&t));
         let pick = pick(new, shown, new_ready, shown_ready);
@@ -165,7 +165,7 @@ impl Scene {
             } else {
                 // (loaded, not coming, or a demo bake made after its page
                 // was refused: the sync that builds the avatar swaps it in)
-                let ready = self.textures.is_loaded(id) || self.textures.is_local(id) || self.textures.is_unavailable(id);
+                let ready = self.textures.is_sharp(id) || self.textures.is_local(id) || self.textures.is_unavailable(id);
                 if ask_refresh(ready, asked) {
                     refresh.push(avatar);
                 }

@@ -46,6 +46,10 @@ const PARALLEL: usize = 3;
 /// The pixels asked of a texture: its full size (16384 is past the
 /// largest texture a grid serves).
 const FULL_SIZE_PX: f32 = 16384.0;
+/// Between two looks at one whose pixels were not to be had.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+/// What such a look says.
+const NOT_DECODED: &str = "not decoded";
 
 struct Job {
     id: Uuid,
@@ -53,6 +57,9 @@ struct Job {
     path: PathBuf,
     since: Instant,
     writing: Option<Receiver<Result<Option<Embedded>, String>>>,
+    /// One that the grid has is looked at more than once, not before this: the
+    /// disk may have lost what is shown of it, and its file then comes again.
+    again: Option<Instant>,
 }
 
 pub enum TexturePermit {
@@ -129,7 +136,9 @@ impl TextureSaver {
 
     /// One frame of work: start, watch and finish the textures.
     pub fn poll(&mut self, ctx: &egui::Context, scene: &mut Scene, now: Instant) {
-        while self.active.len() < PARALLEL
+        // (one whose file is to come again leaves its place to the others)
+        let at_work = |job: &&Job| job.writing.is_some() || job.again.is_none();
+        while self.active.iter().filter(at_work).count() < PARALLEL
             && let Some((id, path, permit)) = self.queue.pop_front()
         {
             self.active.push(Job {
@@ -138,6 +147,7 @@ impl TextureSaver {
                 path,
                 since: now,
                 writing: None,
+                again: None,
             });
         }
         let (format, embed) = (self.format, self.embed);
@@ -145,6 +155,7 @@ impl TextureSaver {
         for (n, job) in self.active.iter_mut().enumerate() {
             if let Some(rx) = &job.writing {
                 match rx.try_recv() {
+                    Ok(Err(reason)) if reason == NOT_DECODED && job.again.is_some() => job.writing = None,
                     Ok(result) => finished.push((n, result)),
                     Err(crossbeam_channel::TryRecvError::Disconnected) => finished.push((n, Err("texture worker stopped".into()))),
                     Err(crossbeam_channel::TryRecvError::Empty) => {}
@@ -153,7 +164,8 @@ impl TextureSaver {
             }
             if now.duration_since(job.since) > TIMEOUT {
                 log::warn!("object export: texture timed out");
-                finished.push((n, Err("timed out".into())));
+                let why = if job.again.is_some() { NOT_DECODED } else { "timed out" };
+                finished.push((n, Err(why.into())));
                 continue;
             }
             let source = if let TexturePermit::Upload(bytes) = &job.permit {
@@ -161,9 +173,21 @@ impl TextureSaver {
             } else {
                 self.wanted_images.insert(job.id);
                 scene.textures.note_usage_fixed(&job.id, FULL_SIZE_PX);
-                let source = scene.textures.preview_source(&job.id);
-                if source.local.is_none() && !source.procedural && source.decoded != Some(0) {
+                if job.again.is_some_and(|at| now < at) {
                     continue;
+                }
+                let source = scene.textures.preview_source(&job.id);
+                if source.local.is_none() && !source.procedural {
+                    // (the disk cache may have no more of it than what the
+                    // decoder read in its file)
+                    let original = format == ImageFormat::J2c;
+                    if original {
+                        scene.textures.want_original(&job.id);
+                    }
+                    if source.decoded != Some(0) || (original && !scene.textures.export_complete(&job.id)) {
+                        continue;
+                    }
+                    job.again = Some(now + LOOK_AGAIN);
                 }
                 Source::Inventory(source)
             };
@@ -226,7 +250,7 @@ fn encode(image: &aurora_render::preview::Image, kind: image::ImageFormat) -> Re
 fn embed_png(id: Uuid, source: Source) -> Result<Embedded, String> {
     let image = match source {
         Source::Upload(original) => original_pixels(&original.read().map_err(|e| e.to_string())?)?,
-        Source::Inventory(source) => source.inspector_image(id).ok_or("not decoded")?,
+        Source::Inventory(source) => source.inspector_image(id).ok_or(NOT_DECODED)?,
     };
     Ok(Embedded {
         png: encode(&image, image::ImageFormat::Png)?,
@@ -253,18 +277,13 @@ fn write(id: Uuid, source: Source, path: &Path, format: ImageFormat) -> Result<(
             image
         }
         Source::Inventory(source) if format == ImageFormat::J2c => {
-            if source.decoded != Some(0) {
+            if source.decoded != Some(0) || source.bytes.is_empty() {
                 return Err("no JPEG2000 data".into());
             }
-            let data = if source.bytes.is_empty() {
-                Arc::new(crate::cache::read(&source.jpeg).map_err(|e| e.to_string())?)
-            } else {
-                source.bytes
-            };
-            aurora_assets::j2k::decode_export_original(&data).map_err(|e| e.to_string())?;
-            return super::sidecar::write(path, &data).map_err(|e| e.to_string());
+            aurora_assets::j2k::decode_export_original(&source.bytes).map_err(|e| e.to_string())?;
+            return super::sidecar::write(path, &source.bytes).map_err(|e| e.to_string());
         }
-        Source::Inventory(source) => source.inspector_image(id).ok_or("not decoded")?,
+        Source::Inventory(source) => source.inspector_image(id).ok_or(NOT_DECODED)?,
     };
     let kind = if format == ImageFormat::Png {
         image::ImageFormat::Png
@@ -336,6 +355,57 @@ fn all_formats_save_the_checked_upload_even_when_the_resident_texture_changed() 
     assert_eq!(pixels, [42, 42, 42, 255].repeat(16 * 16));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), listed);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The disk lost what some textures were shown from: their files come again
+/// while the others are written, beside the model or in it. None of them is left
+/// out, nor keeps the others waiting.
+#[test]
+fn a_texture_whose_pixels_are_not_to_be_had_is_looked_at_again() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let ctx = egui::Context::default();
+    for embeds in [false, true] {
+        let comes = Uuid::new_v4();
+        let lost: [Uuid; PARALLEL] = std::array::from_fn(|_| Uuid::new_v4());
+        let dir = std::env::temp_dir().join(format!("aurora-export-again-{comes}"));
+        std::fs::create_dir(&dir).unwrap();
+        let mut scene = Scene::new(dir.clone(), Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        // (in the order of their names, the one that comes is the last)
+        let named = lost.iter().map(|id| (*id, "stone".to_owned())).chain([(comes, "wood".to_owned())]);
+        let files = TextureFiles::new(named, ImageFormat::Png);
+        let ids = lost.iter().chain([&comes]);
+        let permits = ids.clone().map(|id| (*id, TexturePermit::Inventory)).collect();
+        let mut saver = if embeds {
+            TextureSaver::embed(&files, permits)
+        } else {
+            TextureSaver::new(&files, &dir.join("model.obj"), ImageFormat::Png, permits)
+        };
+        for id in ids {
+            scene.textures.test_used(*id, 1, Some(0));
+        }
+
+        let start = Instant::now();
+        let looks = |saver: &mut TextureSaver, scene: &mut Scene, after| {
+            // (one starts what the next one hears of, then the last texture has
+            // its place)
+            for _ in 0..4 {
+                saver.poll(&ctx, scene, start + after);
+            }
+            (saver.left(), saver.written.contains(&comes))
+        };
+        assert_eq!(looks(&mut saver, &mut scene, Duration::ZERO), (4, false));
+        let file = aurora_assets::j2k::encode_texture_j2k(16, 16, 3, &[42; 16 * 16 * 3], true).unwrap();
+        scene.textures.demo_attach_data(&comes, file);
+        assert_eq!(looks(&mut saver, &mut scene, LOOK_AGAIN / 2), (4, false), "not at every frame");
+        assert_eq!(looks(&mut saver, &mut scene, LOOK_AGAIN), (3, true));
+        assert_eq!(dir.join("wood.png").exists(), !embeds);
+        assert_eq!(saver.embedded.contains_key(&comes), embeds);
+        // the others never come
+        assert_eq!(looks(&mut saver, &mut scene, TIMEOUT), (3, true));
+        assert_eq!(looks(&mut saver, &mut scene, TIMEOUT + LOOK_AGAIN), (0, true));
+        assert_eq!(saver.finish().written, HashSet::from([comes]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]

@@ -8,6 +8,7 @@
 //! cargo run --release --manifest-path fuzz/Cargo.toml --bin fuzz-local -- <target|all> [--seconds N] [--seed S]
 //! cargo run --release --manifest-path fuzz/Cargo.toml --bin fuzz-local -- --replay <target> <file>
 
+use aurora_fuzz::{heard, keep_panic};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -185,16 +186,6 @@ fn save(target: &str, kind: &str, data: &[u8], note: &str) -> PathBuf {
     path
 }
 
-fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
-    e.downcast_ref::<String>()
-        .cloned()
-        .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-        .unwrap_or_else(|| "panic".into())
-}
-
-/// The panic's location, kept by the hook: findings are grouped by it.
-static LOCATION: Mutex<String> = Mutex::new(String::new());
-
 fn fuzz(t: &'static aurora_fuzz::Target, seconds: u64, seed: u64, timeout: u64) -> usize {
     let mut corpus = (t.seeds)();
     corpus.extend(read_dir(&root().join("corpus").join(t.name)));
@@ -216,7 +207,9 @@ fn fuzz(t: &'static aurora_fuzz::Target, seconds: u64, seed: u64, timeout: u64) 
             while !stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(250));
                 let since = busy_since.load(Ordering::Relaxed);
-                if since != 0 && start.elapsed().as_millis() as u64 - since > timeout * 1000 {
+                // (a run that has just begun is a millisecond ahead of the clock)
+                let ran = (start.elapsed().as_millis() as u64).saturating_sub(since);
+                if since != 0 && ran > timeout * 1000 {
                     let data = CURRENT.lock().map(|d| d.clone()).unwrap_or_default();
                     let path = save(t.name, "timeout", &data, &format!("ran for more than {timeout} s"));
                     eprintln!("{}: TIMEOUT, input saved to {}", t.name, path.display());
@@ -237,17 +230,14 @@ fn fuzz(t: &'static aurora_fuzz::Target, seconds: u64, seed: u64, timeout: u64) 
         }
         OVERSIZED.store(0, Ordering::Relaxed);
         busy_since.store(start.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
-        let result = std::panic::catch_unwind(|| (t.run)(&input));
+        let panicked = heard(t, &input);
         busy_since.store(0, Ordering::Relaxed);
         runs += 1;
         let oversized = OVERSIZED.load(Ordering::Relaxed);
-        let failure = match result {
-            Err(e) => Some((
-                "crash",
-                format!("{} at {}", panic_text(&*e), LOCATION.lock().map(|l| l.clone()).unwrap_or_default()),
-            )),
-            Ok(()) if oversized > 0 => Some(("oom", format!("an allocation of {oversized} bytes was refused"))),
-            Ok(()) => None,
+        let failure = match panicked {
+            Some(note) => Some(("crash", note)),
+            None if oversized > 0 => Some(("oom", format!("an allocation of {oversized} bytes was refused"))),
+            None => None,
         };
         if let Some((kind, note)) = failure {
             let key = format!("{kind}:{}", note.rsplit(" at ").next().unwrap_or(&note));
@@ -278,11 +268,8 @@ fn main() {
             .unwrap_or(default)
     };
     MAX_ALLOC.store((value("--max-alloc-mb", 1024) as usize) << 20, Ordering::Relaxed);
-    std::panic::set_hook(Box::new(|info| {
-        if let (Ok(mut l), Some(loc)) = (LOCATION.lock(), info.location()) {
-            *l = format!("{}:{}", loc.file(), loc.line());
-        }
-    }));
+    let standard = std::panic::take_hook();
+    std::panic::set_hook(Box::new(keep_panic));
     // The seeds as files, for libFuzzer's corpus folders (the Fuzz workflow).
     if args.first().map(String::as_str) == Some("--write-seeds") {
         for t in aurora_fuzz::TARGETS {
@@ -310,8 +297,15 @@ fn main() {
             eprintln!("{file}: {e}");
             std::process::exit(66)
         });
-        let _ = std::panic::take_hook();
-        (t.run)(&data);
+        // (with the standard message, and its backtrace)
+        std::panic::set_hook(Box::new(move |info| {
+            keep_panic(info);
+            standard(info);
+        }));
+        if let Some(note) = heard(t, &data) {
+            eprintln!("{name}: crash: {note}");
+            std::process::exit(1);
+        }
         println!("{name}: no failure on {file}");
         return;
     }

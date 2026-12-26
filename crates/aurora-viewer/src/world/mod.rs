@@ -269,6 +269,7 @@ pub mod teleport_access;
 pub mod teleport_cancel;
 pub mod teleport_failure;
 pub mod teleport_invites;
+mod teleport_region;
 pub mod temp_attachments;
 pub mod terrain;
 pub mod tphistory;
