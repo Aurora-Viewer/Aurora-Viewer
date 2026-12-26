@@ -55,6 +55,10 @@ pub(super) struct Entry {
     pub label: String,
     pub enabled: bool,
     pub checked: Option<bool>,
+    /// For a sub-menu whose heading also opens a window when clicked in the
+    /// list menu (the pie's slice still opens its circle): what it does, and
+    /// what its tooltip says. Human request, 2026-12-25.
+    pub opens: Option<(CtxAction, &'static str)>,
     pub kind: Kind,
 }
 
@@ -90,6 +94,7 @@ impl Builder {
             label: label.into(),
             enabled,
             checked: None,
+            opens: None,
             kind: Kind::Action(action),
         });
     }
@@ -107,6 +112,7 @@ impl Builder {
             label: label.into(),
             enabled: false,
             checked: None,
+            opens: None,
             kind: Kind::Unavailable,
         });
     }
@@ -117,6 +123,7 @@ impl Builder {
             label: label.into(),
             enabled: false,
             checked: None,
+            opens: None,
             kind: Kind::Inactive,
         });
     }
@@ -127,6 +134,7 @@ impl Builder {
             label: String::new(),
             enabled: false,
             checked: None,
+            opens: None,
             kind: Kind::Separator,
         });
     }
@@ -137,6 +145,7 @@ impl Builder {
             label: label.into(),
             enabled: false,
             checked: None,
+            opens: None,
             kind: Kind::Info,
         });
     }
@@ -149,8 +158,26 @@ impl Builder {
             label: label.into(),
             enabled,
             checked: None,
+            opens: None,
             kind: Kind::Submenu(children.0),
         });
+    }
+
+    /// A click on the sub-menu just added opens a window too ([`Entry::opens`]).
+    fn heading_opens(&mut self, action: CtxAction, tip: &'static str) {
+        if let Some(entry) = self.0.last_mut() {
+            entry.opens = Some((action, tip));
+        }
+    }
+
+    /// Disturbance's heading, where the menu has a Block row: the block list
+    /// (People › Blocked). Our own attachments have none, so theirs opens
+    /// nothing.
+    fn opens_block_list(&mut self) {
+        self.heading_opens(
+            CtxAction::OpenPeople(crate::ui::people::TAB_BLOCKED),
+            aurora_i18n::tr!("ui-context-disturbance-tip"),
+        );
     }
 }
 
@@ -367,6 +394,7 @@ fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3,
         derender_items(ui, id, aurora_i18n::tr!("ui-context-derender"), true);
         particles_submenu(ui, f);
     });
+    ui.opens_block_list();
     ui.separator();
     ui.item(
         "refresh",
@@ -977,6 +1005,7 @@ fn avatar_groups(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Option<Uuid>
         sound_block_items(ui, f, id);
         particles_submenu(ui, f);
     });
+    ui.opens_block_list();
 }
 
 /// Admin, while the region keeps our god level: GodKickUser anywhere on the
@@ -1245,6 +1274,10 @@ fn appearance_submenu(ui: &mut Builder, f: &Facts) {
         // Firestorm's menu bar, next to the resets here (Ctrl+Alt+R)
         ui.item("reload", aurora_i18n::tr!("ui-context-rebake"), CtxAction::Rebake);
     });
+    // not while its outfit rows are greyed (seated, and RLVa forbids standing)
+    if customize {
+        ui.heading_opens(CtxAction::OpenAppearanceWindow, aurora_i18n::tr!("ui-context-appearance-tip"));
+    }
 }
 
 /// "Add to contact set" (Avatar.AddToContactSet): the sets of
@@ -1313,6 +1346,7 @@ fn community_submenu(ui: &mut Builder, me: Uuid) {
         ui.item("user-filled", aurora_i18n::tr!("common-profile"), CtxAction::Profile(me));
         ui.item("id-filled", aurora_i18n::tr!("ui-context-display-name"), CtxAction::DisplayName);
     });
+    ui.heading_opens(CtxAction::OpenPeopleWindow, aurora_i18n::tr!("ui-context-community-tip"));
 }
 
 /// menu_land.xml

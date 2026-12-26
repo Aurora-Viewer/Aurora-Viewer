@@ -15887,6 +15887,7 @@ impl App {
             self.suggest_demo_input(&mut raw);
             self.double_click_menu_demo_input(&mut raw);
             raw.events.extend(ui::menu::search_demo_events(&ctx, self.frame_count));
+            ui::menu::heading_demo_input(&ctx, self.frame_count, &mut raw);
             raw.events.extend(ui::texture_picker::demo_events(&ctx));
             raw.events.extend(ui::widgets::demo::events(&ctx, self.frame_count));
             raw.events.extend(ui::widgets::demo::worn_events(&ctx, self.frame_count));
@@ -19588,6 +19589,10 @@ impl App {
             BarAction::MessageOfTheDay => self.world.system_message(self.world.motd.clone()),
             BarAction::Import => {
                 self.imports.toggle_import(&self.egui_ctx, self.settings.imports.use_import_bar);
+                self.egui_ctx.request_repaint();
+            }
+            BarAction::ImportWindow => {
+                self.imports.open_import(&self.egui_ctx, self.settings.imports.use_import_bar);
                 self.egui_ctx.request_repaint();
             }
             BarAction::ImportType(choice) => {

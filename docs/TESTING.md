@@ -1511,6 +1511,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_PIE=1` | Right-click pie menu |
 | `AURORA_DEMO_TEXT_MENU=1` | Right-click menu of a text field (Cut, Copy, Paste…) |
 | `AURORA_DEMO_MENU_SEARCH=<query>` | Wolf menu filtered by its search field |
+| `AURORA_DEMO_MENU_HEADING=<heading>[,click]` | Pointer resting on (or clicking) a submenu heading that also opens a window |
 | `AURORA_DEMO_POINTER=<points>` | Moves, clicks or holds the pointer over the interface |
 | `AURORA_DEMO_HOVER=1` or `"x,y"` | Cursor swept, or resting on a pixel, on hover |
 | `AURORA_DEMO_CLICKS=<ms>` | Clicks on the world at a regular rate |
@@ -2319,6 +2320,16 @@ when unfocused") is ignored during a screenshot.
   menu state: a walked chord must never open a context menu, and an ordinary
   subsequent right click must still work. Interactive objects, HUDs, media,
   build tools, modified clicks and ground double-click actions retain priority.
+- **`AURORA_DEMO_MENU_HEADING=import|environment|appearance|community|disturbance[,click]`**:
+  the pointer rests on that heading from frame 620; `click` clicks it at
+  frames 700–701. `import` and `environment` open the wolf menu by
+  themselves (frame 540); the others need the right-click menu, for example
+  `AURORA_DEMO_RCLICK="x,y"` on our own name tag with `AURORA_DEMO_PIE=0`
+  (`disturbance`: on an object, or `AURORA_DEMO_RCLICK=tag` for another
+  avatar). Keep the bars at 100 %. With `AURORA_FPS_LIMIT=60`, capture frame 690: the submenu is open
+  and the tooltip says what a click opens. With `click`, capture frame 760:
+  the menu is closed and the window open (the import window, the environment
+  picker, Appearance, People, People on its Blocked tab).
 - **`AURORA_DEMO_MENU_SEARCH=<query>`**: the wolf menu is clicked at
   frames 540–541, wherever its button is (the islands or the Legacy bars),
   and `query` is typed into its search field at 560 (the field takes the

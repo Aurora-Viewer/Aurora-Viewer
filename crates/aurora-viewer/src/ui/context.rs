@@ -698,8 +698,12 @@ pub enum CtxAction {
         tab: usize,
         editing: bool,
     },
-    /// People floater on a tab (0 nearby, 1 friends, 2 groups).
+    /// The Appearance window as it was left.
+    OpenAppearanceWindow,
+    /// People floater on a tab (`people::TAB_NEARBY` and the next ones).
     OpenPeople(u8),
+    /// The People window on the tab it was left on.
+    OpenPeopleWindow,
     /// Camera on an avatar of a list, following it (Avatar.ZoomIn).
     ZoomAvatar(Uuid),
     /// Teleport to where an avatar is (FSRadar teleport_to).

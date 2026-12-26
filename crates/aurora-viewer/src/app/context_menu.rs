@@ -989,6 +989,9 @@ impl App {
                 self.world.map.show_location(x, y, z);
                 self.show_world_map();
             }
+            CtxAction::OpenAppearanceWindow => {
+                crate::ui::widgets::show_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
+            }
             CtxAction::OpenAppearance { tab, editing } => {
                 crate::ui::widgets::open_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
                 // "Change outfit" (tab 0) opens the outfit view in use,
@@ -1219,8 +1222,11 @@ impl App {
                     self.contacts_ui.ask_teleport_offer(vec![id], &self.world.rlva_lure_region());
                 }
             }
+            CtxAction::OpenPeopleWindow => {
+                crate::ui::widgets::show_floater(&self.egui_ctx, crate::ui::people::WINDOW, &mut self.panels.people);
+            }
             CtxAction::OpenPeople(tab) => {
-                crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::people::WINDOW, &mut self.panels.people);
+                crate::ui::widgets::show_floater(&self.egui_ctx, crate::ui::people::WINDOW, &mut self.panels.people);
                 self.panels.people_tab = tab;
             }
             CtxAction::ZoomAvatar(id) => {

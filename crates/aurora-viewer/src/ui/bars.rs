@@ -112,6 +112,9 @@ pub enum BarAction {
     MessageOfTheDay,
     /// Same import chooser toggle as the configurable Import shortcut.
     Import,
+    /// Build › Import's own row, clicked: the import window, never hidden by
+    /// it.
+    ImportWindow,
     ImportType(crate::imports::Choice),
     /// The toolbar's "Import bar": the quick import bar, shown or hidden,
     /// whatever the Import menu entry opens.
@@ -1653,10 +1656,11 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 *action = BarAction::HoverTips(tips);
             }
         });
-        menu::command(ui, p, "common-environment").submenu("sunset-2-filled", aurora_i18n::tr!("common-environment"), true, |ui| {
-            // menu_viewer.xml, RLV.EnableIfNot setenv: every entry here is
-            // greyed while RLVa holds the environment
-            let free = !ui.ctx().data(|d| d.get_temp::<bool>(rlva_env_locked_id())).unwrap_or(false);
+        // menu_viewer.xml, RLV.EnableIfNot setenv: every entry here is greyed
+        // while RLVa holds the environment, and a click on Environment itself
+        // (human request, 2026-12-25) opens nothing
+        let free = !ui.ctx().data(|d| d.get_temp::<bool>(rlva_env_locked_id())).unwrap_or(false);
+        let environment = |ui: &mut egui::Ui| {
             // back to the region / parcel EEP cycle, in real time
             let shared = !st.local_env;
             if menu::command(ui, p, "ui-bars-use-shared-environments").check_keys(
@@ -1725,7 +1729,16 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                     *action = BarAction::NewEnvironment(kind);
                 }
             }
-        });
+        };
+        if menu::command(ui, p, "common-environment").submenu_opening(
+            "sunset-2-filled",
+            aurora_i18n::tr!("common-environment"),
+            free,
+            aurora_i18n::tr!("ui-bars-environment-heading-tip"),
+            environment,
+        ) {
+            super::widgets::show_floater(ui.ctx(), "environment_selector", &mut panels.environment);
+        }
         // menu_viewer.xml: World › Asset Blacklist, after the explorers
         menu::identified(ui, "toolbar-command-sound-explorer", |ui| {
             flip_window(
@@ -2250,10 +2263,17 @@ fn build_menu(
     menu::separator(ui, p);
     // Build › Import: the quick import bar's imports in its order, then the
     // advanced import, the local files and the import options (human
-    // request, 2026-11-26)
-    menu::command(ui, p, "import-types").submenu("file-upload-filled", aurora_i18n::tr!("import-menu"), true, |ui| {
-        import_menu(ui, p, action);
-    });
+    // request, 2026-11-26). A click on Import itself opens the import window
+    // (human request, 2026-12-25).
+    if menu::command(ui, p, "import-types").submenu_opening(
+        "file-upload-filled",
+        aurora_i18n::tr!("import-menu"),
+        true,
+        aurora_i18n::tr!("import-menu-heading-tip"),
+        |ui| import_menu(ui, p, action),
+    ) {
+        *action = BarAction::ImportWindow;
+    }
     if menu::command(ui, p, "blender-live-title").toolbar_command("blender_live") {
         *action = BarAction::BlenderLive;
     }
@@ -2432,6 +2452,7 @@ pub(crate) fn collect_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, 
             enabled: command.ready,
             checked: None,
             keys: String::new(),
+            opens: None,
         }));
     super::toolbar::commands::publish(ui.ctx(), catalogue);
 }
