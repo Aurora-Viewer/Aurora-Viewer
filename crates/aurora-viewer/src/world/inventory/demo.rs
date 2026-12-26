@@ -340,6 +340,52 @@ pub fn seed(inv: &mut Inventory, agent: Uuid) {
     inv.sort_all();
 }
 
+/// The landmarks of `AURORA_DEMO_INVENTORY=[aurora-]landmark-drop…`, among
+/// those of the demo's Landmarks folder.
+pub mod drop_landmarks {
+    use super::*;
+    use crate::demo::place::landmark_ids;
+
+    /// Full permissions, not a favourite.
+    pub fn plain() -> Uuid {
+        landmark_ids(0).0
+    }
+    /// A copy of it is in Favorites already (the demo's lagoon).
+    pub fn known() -> Uuid {
+        landmark_ids(1).0
+    }
+    pub fn no_copy() -> Uuid {
+        landmark_ids(2).0
+    }
+
+    /// Landmarks and Favorites as the server would list them, the no-copy
+    /// landmark's rights, and a landmark of the Library.
+    pub fn seed(inv: &mut Inventory) {
+        for kind in [3, 23] {
+            let Some(id) = actions::system(inv, kind) else { continue };
+            if let Some(contents) = crate::demo::place::folder_contents(id, inv.owner) {
+                inv.created_folders(contents.folders);
+                inv.add_items(contents.items);
+            }
+            if let Some(folder) = inv.folders.get_mut(&id) {
+                folder.state = FetchState::Fetched;
+            }
+        }
+        if let Some(it) = inv.items.get_mut(&no_copy()) {
+            it.owner_mask &= !actions::COPY;
+        }
+        if let Some(mut library) = inv.items.get(&landmark_ids(3).0).cloned() {
+            library.id = Uuid::from_u128(8121);
+            library.parent = inv.lib_root;
+            library.owner = inv.lib_owner;
+            library.name = aurora_i18n::tr!("common-landmark").into();
+            library.asset_id = landmark_ids(4).1;
+            inv.add_items(vec![library]);
+        }
+        inv.generation += 1;
+    }
+}
+
 /// Enough top-level folders to scroll Aurora's expanded inventory sidebar.
 pub fn seed_sidebar(inv: &mut Inventory) {
     inv.created_folders(

@@ -750,6 +750,8 @@ blender-live-invalid-color = Empty surface or invalid material colour.
 
 inventory-menu-favorites = Favourites
 
+inventory-favorites-already = Already in Favourites.
+
 inventory-menu-organize = Organise
 
 inventory-menu-finish = Finish organising

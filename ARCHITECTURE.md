@@ -3367,7 +3367,10 @@ already visible rows; offscreen folders scroll only to the nearest edge,
 with the virtual row pitch matching the actual layout.
 
 `ui/inventory/drag.rs` snapshots the full Ctrl/Shift selection at drag start
-and moves it through `world/inventory/actions.rs::move_selection`. A separate
+and moves it through `world/inventory/actions.rs::move_selection`. The
+Favorites folder is the exception (`DropMode::Favorite`): landmarks are copied
+there and the originals stay, by the rule of
+`world/inventory/favorites_drop.rs`. A separate
 batch payload prevents single-item world, attachment and editor targets from
 silently taking only the first item; existing single-item/folder cargo stays
 compatible. Rows claim drops before the enclosing inventory surface, including

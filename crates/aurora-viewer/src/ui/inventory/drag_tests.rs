@@ -776,3 +776,80 @@ fn inventory_right_drag_starts_past_the_threshold() {
     f.settle();
     assert!(f.moved().is_empty(), "a right drop never moves on its own");
 }
+
+/// `Fixture` with a Favorites folder (30) and two landmarks, one of them
+/// no-copy (110, 111), beside the textures of folder 10.
+fn with_favorites() -> Fixture {
+    let mut f = Fixture::new();
+    f.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+        id: id(30),
+        parent: id(1),
+        name: "Favorites".into(),
+        type_default: 23,
+        ..Default::default()
+    }]);
+    f.inv.add_items(
+        [(110, rules::FULL), (111, rules::TRANSFER)]
+            .map(|(n, owner_mask)| aurora_net::inventory::InvItem {
+                id: id(n),
+                parent: id(10),
+                asset_type: 3,
+                asset_id: id(n + 1000),
+                name: format!("Landmark {n}"),
+                owner: id(2),
+                owner_mask,
+                ..Default::default()
+            })
+            .to_vec(),
+    );
+    f.inv.owner = id(2);
+    f.settle();
+    f
+}
+
+#[test]
+fn a_landmark_dropped_on_favorites_is_copied_and_stays() {
+    let mut f = with_favorites();
+    f.start(110);
+    let to = f.row(30);
+    assert_eq!(f.hover(to), egui::CursorIcon::Copy);
+    f.button(to, false, false);
+    let [InvAction::Drop(change)] = f.actions.as_slice() else {
+        panic!("one drop");
+    };
+    assert!(change.operations.is_empty(), "nothing moves");
+    let copies: Vec<_> = change.copies.iter().map(|c| (c.item, c.parent)).collect();
+    assert_eq!(copies, [(id(110), id(30))]);
+}
+
+#[test]
+fn a_landmark_dropped_on_another_folder_still_moves() {
+    let mut f = with_favorites();
+    f.start(110);
+    let to = f.row(20);
+    assert_eq!(f.hover(to), egui::CursorIcon::Move);
+    f.button(to, false, false);
+    assert_eq!(f.moved(), vec![(id(110), id(20))]);
+}
+
+#[test]
+fn favorites_refuse_a_no_copy_landmark_and_what_is_no_landmark() {
+    for n in [111, 100] {
+        let mut f = with_favorites();
+        f.start(n);
+        let to = f.row(30);
+        assert_eq!(f.hover(to), egui::CursorIcon::NotAllowed, "{n}");
+        f.button(to, false, false);
+        assert!(f.actions.is_empty(), "{n}");
+        assert!(!f.state.message.is_empty(), "{n}: the reason is said");
+    }
+}
+
+/// "Move here" of the right-button drop, and the menus.
+#[test]
+fn a_move_asked_for_still_moves_into_favorites() {
+    let mut f = with_favorites();
+    let mode = drag::DropMode::Move;
+    drag::drop_cargo(&f.inv, &[id(111)], id(30), mode, &mut f.state, &f.prefs, &f.facts, &mut f.actions);
+    assert_eq!(f.moved(), vec![(id(111), id(30))]);
+}

@@ -1,6 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterimsession.cpp, newview/llfloaterimsession.h,
+//   [Second Life viewer] newview/llinventorybridge.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llfloaterimsession.cpp, newview/llfloaterimsession.h,
 //   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
 //   llui/llfolderviewitem.h, newview/llgiveinventory.cpp,
 //   newview/llgiveinventory.h, llui/llui.h
@@ -17,6 +20,7 @@
 //! inventory IDs; use the existing move mutation and validate the whole batch.
 
 use super::*;
+use crate::world::inventory::favorites_drop;
 use std::sync::Arc;
 
 /// A batch is deliberately distinct from single-item world/attachment cargo:
@@ -269,7 +273,8 @@ struct Cached {
 struct Cache(Option<Cached>);
 
 /// What a drop does. A plain drag moves, as in the Legacy Viewer
-/// (LLFolderBridge::dragOrDrop); held keys copy or link as Windows
+/// (LLFolderBridge::dragOrDrop), except on the Favorites folder
+/// (`DropMode::Favorite`); held keys copy or link as Windows
 /// Explorer and Dolphin do: Ctrl copies, Alt or Ctrl+Shift makes links
 /// (on a Mac, Finder's Option copies and Cmd+Option makes links). Aurora
 /// difference. The Second Life rules still decide: a no-copy item is not
@@ -280,6 +285,10 @@ pub(crate) enum DropMode {
     Move,
     Copy,
     Link,
+    /// A plain drag let go on the Favorites folder: landmarks are copied
+    /// there and the originals stay (`favorites_drop`). "Move here", Cut and
+    /// the menus still move.
+    Favorite,
 }
 
 pub(crate) fn mode_for(m: egui::Modifiers, mac: bool) -> DropMode {
@@ -323,6 +332,7 @@ fn mutation(
             crate::world::outfit_paste::Paste::Wear(_) => Err(aurora_i18n::tr!("world-outfit-paste-cannot-be-used-in-outfits").to_string()),
         },
         DropMode::Link => rules::paste(inv, ids, to, false, true, &prefs.protected, &facts.worn),
+        DropMode::Favorite => favorites_drop::drop_on(inv, ids, to, &prefs.protected, &facts.worn),
     }
 }
 
@@ -612,8 +622,17 @@ pub(super) fn target(
     // Viewer does, a move with the left button
     let aurora = st.aurora.is_some();
     let right = aurora && right_drag(ui.ctx());
-    let mode = if aurora { current_mode(ui.ctx()) } else { DropMode::Move };
+    let mode = match if aurora { current_mode(ui.ctx()) } else { DropMode::Move } {
+        DropMode::Move if !right && favorites_drop::is_favorites(inv, to) => DropMode::Favorite,
+        mode => mode,
+    };
     let plan = plan(ui.ctx(), inv, cargo.ids(), to, mode, prefs, facts);
+    // what the drop shows it does
+    let shown = match (mode, plan.as_ref()) {
+        (DropMode::Favorite, Ok(change)) if !change.copies.is_empty() => DropMode::Copy,
+        (DropMode::Favorite, _) => DropMode::Move,
+        _ => mode,
+    };
     // a right-button drop asks first: a folder that takes any of the three
     let allowed = st.pending.is_none()
         && if right {
@@ -628,13 +647,13 @@ pub(super) fn target(
             feedback_id(),
             Feedback {
                 pass,
-                cursor: match (allowed, mode) {
+                cursor: match (allowed, shown) {
                     (false, _) => egui::CursorIcon::NotAllowed,
-                    (true, DropMode::Move) => egui::CursorIcon::Move,
+                    (true, DropMode::Move | DropMode::Favorite) => egui::CursorIcon::Move,
                     (true, DropMode::Copy) => egui::CursorIcon::Copy,
                     (true, DropMode::Link) => egui::CursorIcon::Alias,
                 },
-                folder: allowed.then_some(mode),
+                folder: allowed.then_some(shown),
             },
         );
     });
@@ -672,7 +691,7 @@ pub(super) fn target(
             st.message = aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish").into();
         } else {
             // Received Items explains a refused drop even for copy and links.
-            if allowed || mode == DropMode::Move || rules::in_type(inv, to, 50) && cargo.ids() != [to] {
+            if allowed || matches!(mode, DropMode::Move | DropMode::Favorite) || rules::in_type(inv, to, 50) && cargo.ids() != [to] {
                 drop_cargo(inv, cargo.ids(), to, mode, st, prefs, facts, actions);
             }
         }
@@ -693,8 +712,8 @@ pub(super) fn drop_cargo(
     actions: &mut Vec<InvAction>,
 ) {
     match mode {
-        DropMode::Move => match rules::move_selection(inv, ids, to, &prefs.protected, &facts.worn) {
-            Ok(change) if !change.operations.is_empty() => {
+        DropMode::Move | DropMode::Favorite => match mutation(inv, ids, to, mode, prefs, facts) {
+            Ok(change) if !change.operations.is_empty() || mode == DropMode::Favorite && changes(&change) => {
                 st.message.clear();
                 actions.push(InvAction::Drop(change));
             }
@@ -788,7 +807,7 @@ pub(crate) fn badge(ctx: &egui::Context, p: &Palette) {
         .unwrap_or(DropMode::Move);
     let label = match mode {
         DropMode::Move if count > 1 => aurora_i18n::tr!("inventory-move-selection-count", count = count),
-        DropMode::Move => return,
+        DropMode::Move | DropMode::Favorite => return,
         DropMode::Copy => aurora_i18n::tr!("inventory-copy-selection-count", count = count),
         DropMode::Link => aurora_i18n::tr!("inventory-link-selection-count", count = count),
     };

@@ -28,6 +28,7 @@ pub mod asset_ids;
 pub mod background;
 mod common_folders;
 pub mod demo;
+pub mod favorites_drop;
 pub mod items;
 mod lost;
 pub(crate) mod outgoing;
