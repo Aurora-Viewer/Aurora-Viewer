@@ -20,8 +20,8 @@
 
 use super::look::Look;
 use super::registers::{Kind, Register, inlined};
-use super::tables::{AROUND, COLUMN, CONTEXTS, CROSS, SIGN, START};
-use super::unit::{Unit, bytes_of, masks_of, words_of};
+use super::tables::{AROUND, COLUMN, CONTEXTS, CROSS, SIGN};
+use super::unit::{Unit, masks_of, words_of};
 use super::way::{Around, Way};
 
 /// What the next decision of a clean-up lane is about: a sample, or a column of four whose neighbours are all insignificant; the first bit
@@ -45,7 +45,7 @@ pub struct Step<K: Kind> {
     sign: K::Lanes,
     /// The lanes that are in each context.
     lanes_in: [K::Lanes; CONTEXTS],
-    /// The state, and what its tables have to say on the one that comes after each symbol (`tables::States`).
+    /// The state, and what its tables have to say on the one that comes after each symbol (`Way::change`).
     state: K::Lanes,
     likely: K::Lanes,
     unlikely: K::Lanes,
@@ -81,31 +81,9 @@ const _: () = assert!(CONTEXTS == 15);
 
 /// The four bits of a byte that a shuffle can look up, the low ones and the high ones.
 #[inline(always)]
-fn nibbles<K: Kind>(look: &Look<K>, bytes: K::Lanes) -> [K::Lanes; 2] {
+pub fn nibbles<K: Kind>(look: &Look<K>, bytes: K::Lanes) -> [K::Lanes; 2] {
     let four = look.byte::<15>();
     [bytes & four, bytes.down_16::<4>() & four]
-}
-
-/// The neighbours that `WORD` leaves of the windows of all lanes, a byte each. From bit 0 on: below, the corner above on the left, left,
-/// the corner below on the left; the corner above on the right, right, the corner below on the right, above. `HALF` is `WORD`.
-#[inline(always)]
-fn neighbours<K: Kind, const CLEANUP: bool, const WORD: u32, const HALF: u16>(look: &Look<K>, windows: &[K::Lanes; 4]) -> K::Lanes {
-    const { assert!(WORD == HALF as u32) }
-    // (the bits of the low byte, twice as heavy, fall between those of the high byte)
-    let weights = look.half::<0x0102>();
-    let two = inlined(
-        #[inline(always)]
-        |i: usize| {
-            let halves = if !CLEANUP && <K::Way>::FROM_BIT_16 {
-                windows[i].down_32::<16>().pack_unsigned_32(windows[i + 1].down_32::<16>()) & look.half::<HALF>()
-            } else {
-                let kept = look.word::<WORD>();
-                (windows[i] & kept).pack_unsigned_32(windows[i + 1] & kept)
-            };
-            halves.weigh(weights)
-        },
-    );
-    two(0).pack_unsigned_16(two(2))
 }
 
 impl<K: Kind> Step<K> {
@@ -122,8 +100,8 @@ impl<K: Kind> Step<K> {
             around: Around {
                 sample: [zero; 4],
                 place: <K::Way>::nowhere(zero),
-                window: [zero; 4],
-                negative: [zero; 4],
+                window: <K::Way>::no_windows(zero),
+                negative: <K::Way>::no_windows(zero),
             },
             context: zero,
             column: zero,
@@ -153,38 +131,26 @@ impl<K: Kind> Step<K> {
     /// The number of its context.
     #[inline(always)]
     pub fn context<const CLEANUP: bool, const SIGNS: bool>(&mut self, unit: &Unit<K>, look: &Look<K>) {
-        let [low, high] = nibbles(look, neighbours::<K, CLEANUP, AROUND, { AROUND as u16 }>(look, &self.around.window));
-        // the three kinds of band side by side (`Mix`)
-        let count = look.mix.count[0].look_up(low).add_8(look.mix.count[1].look_up(high));
-        let [of_most, of_hh] = [count ^ unit.class[0], count ^ unit.class[1]];
-        let sides = look.mix.sides[0].look_up(of_most) | look.mix.sides[1].look_up(of_hh);
-        let corners = look.mix.corners.look_up(nibbles(look, of_most)[1]);
-        let mut context = look.mix.context.look_up(sides.add_signed_capped_8(corners));
+        let neighbours = <K::Way>::neighbours::<CLEANUP, AROUND, { AROUND as u16 }>(&self.around.window, look);
+        let halves = nibbles(look, neighbours);
+        let mut context = <K::Way>::context(neighbours, halves, &unit.class, look);
         let mut sign = unit.sign_due_bytes;
         if CLEANUP {
             // SAFETY: the unit has registers.
             let zero = unsafe { <K::Lanes>::zero() };
-            let all = look.word::<0x3FFFF>();
-            let [a, b, c, d] = self.around.window;
-            let some = (a & all).pack_32(b & all).pack_unsigned_16((c & all).pack_32(d & all));
+            let some = <K::Way>::occupied(&self.around.window, look);
             let places = <K::Way>::places(&self.around.place);
             let not_first_row = places & look.byte::<3>();
             self.column = (some | not_first_row).is_8(zero);
-            // no context has bit 4 nor bit 6
-            let none = <K::Way>::without_sample(places, look) | look.away[usize::from(SIGNS)].look_up(unit.phase);
+            let none = <K::Way>::without_sample(places, look) | look.away[usize::from(SIGNS)].pick(unit.phase);
             context = context | none | self.column & look.byte::<{ COLUMN as u8 }>();
             if SIGNS {
                 sign = unit.phase.is_8(look.byte::<SIGN_DUE>());
             }
         }
         if SIGNS {
-            let negative = neighbours::<K, CLEANUP, CROSS, { CROSS as u16 }>(look, &self.around.negative);
-            let [negative_low, negative_high] = nibbles(look, negative);
-            let significant = look.crossed[0].look_up(low).add_8(look.crossed[1].look_up(high));
-            let negative = look.crossed[2].look_up(negative_low).add_8(look.crossed[3].look_up(negative_high));
-            let sum = significant.add_8(negative);
-            let beyond = sum.sub_8(look.byte::<{ START + 16 }>());
-            let of_sign = look.crossed[4].look_up(sum) ^ look.crossed[5].look_up(beyond);
+            let negative = <K::Way>::neighbours::<CLEANUP, CROSS, { CROSS as u16 }>(&self.around.negative, look);
+            let of_sign = <K::Way>::context_of_sign(halves, negative, look);
             // (the numbers of the signs are above all others)
             context = context.max_8(of_sign & sign);
             self.sign = sign;
@@ -201,15 +167,23 @@ impl<K: Kind> Step<K> {
     pub fn entry<const CLEANUP: bool, const SIGNS: bool>(&mut self, unit: &Unit<K>, look: &Look<K>) {
         // SAFETY: the unit has registers.
         let zero = unsafe { <K::Lanes>::zero() };
-        let context = if SIGNS { self.context & look.byte::<127>() } else { self.context };
-        // four sums side by side: a chain of fifteen `or` would take as many cycles
-        let uniform = if CLEANUP { look.uniform_state.look_up(unit.phase) } else { zero };
-        let mut sums = [uniform, zero, zero, zero];
-        for_contexts!(CLEANUP, SIGNS, N => {
-            self.lanes_in[N] = context.is_8(look.byte::<{ N as u8 }>());
-            sums[N % 4] = sums[N % 4] | self.lanes_in[N] & unit.states[N];
-        });
-        self.state = (sums[0] | sums[1]) | (sums[2] | sums[3]);
+        let context = self.context_alone::<SIGNS>(look);
+        let uniform = if CLEANUP { look.uniform_state.pick(unit.phase) } else { zero };
+        if <K::Way>::BY_BITS {
+            self.state = self.state_by_bits::<CLEANUP, SIGNS>(unit, look, uniform);
+        } else {
+            // four sums side by side: a chain of fifteen `or` would take as many cycles
+            let mut sums = [uniform, zero, zero, zero];
+            for_contexts!(CLEANUP, SIGNS, N => {
+                self.lanes_in[N] = context.is_8(look.byte::<{ N as u8 }>());
+                sums[N % 4] = sums[N % 4] | self.lanes_in[N] & unit.states[N];
+            });
+            self.state = (sums[0] | sums[1]) | (sums[2] | sums[3]);
+        }
+        if let Some(known) = <K::Way>::of_state(self.state, look) {
+            ([self.likely, self.unlikely], self.qe) = known;
+            return;
+        }
         let number = self.state & look.byte::<63>();
         // (bit 7 is set in the second one from 16 on, and in the third one below 32)
         let (below, above) = (number.add_8(look.byte::<112>()), number.sub_8(look.byte::<32>()));
@@ -232,6 +206,50 @@ impl<K: Kind> Step<K> {
         ];
     }
 
+    /// The numbers of the contexts, without what bit 7 tells of a sign.
+    #[inline(always)]
+    fn context_alone<const SIGNS: bool>(&self, look: &Look<K>) -> K::Lanes {
+        if SIGNS { self.context & look.byte::<127>() } else { self.context }
+    }
+
+    /// The state of the context of each lane, chosen among all of them by a bit of its number after the other ([`Way::BY_BITS`]). The number
+    /// 15 is for the lanes without a context: `uniform` has their state.
+    #[inline(always)]
+    fn state_by_bits<const CLEANUP: bool, const SIGNS: bool>(&self, unit: &Unit<K>, look: &Look<K>, uniform: K::Lanes) -> K::Lanes {
+        // (the state of the context 0 in a significance pass: its lanes have no sample)
+        // SAFETY: the unit has registers.
+        let zero = unsafe { <K::Lanes>::zero() };
+        // Nothing, for the numbers that no lane has
+        let state = inlined(
+            #[inline(always)]
+            |k: usize| match k {
+                0 if !CLEANUP => Some(zero),
+                15 => (CLEANUP || !SIGNS).then_some(uniform),
+                _ => meets(CLEANUP, SIGNS, k).then(|| unit.states[k]),
+            },
+        );
+        let choice = inlined(
+            #[inline(always)]
+            |bit: K::Lanes, without: Option<K::Lanes>, with: Option<K::Lanes>| match (without, with) {
+                (Some(without), Some(with)) => Some(without.or_where(self.context.has_8(bit), with)),
+                (one, other) => one.or(other),
+            },
+        );
+        let two = inlined(
+            #[inline(always)]
+            |k: usize| choice(look.byte::<1>(), state(2 * k), state(2 * k + 1)),
+        );
+        let four = inlined(
+            #[inline(always)]
+            |k: usize| choice(look.byte::<2>(), two(2 * k), two(2 * k + 1)),
+        );
+        let eight = inlined(
+            #[inline(always)]
+            |k: usize| choice(look.byte::<4>(), four(2 * k), four(2 * k + 1)),
+        );
+        choice(look.byte::<8>(), eight(0), eight(1)).unwrap_or(uniform)
+    }
+
     /// The decision itself: which part of the interval has the code.
     #[inline(always)]
     pub fn decide(&mut self, unit: &mut Unit<K>, look: &Look<K>) {
@@ -251,17 +269,21 @@ impl<K: Kind> Step<K> {
     /// All that the decision changes: the state of its context, the tile, what comes next. The caller then looks at [`Unit::short`].
     #[inline(always)]
     pub fn settle<const CLEANUP: bool, const SIGNS: bool>(&self, unit: &mut Unit<K>, look: &Look<K>) {
-        let is_unlikely = bytes_of(self.is_unlikely);
+        let is_unlikely = <K::Lanes>::tops_of_words(self.is_unlikely);
         let shift = <K::Lanes>::raised_by(self.raised, &look.own);
         unit.used = unit.used.add_8(shift);
-        // one less after the more likely symbol, two more after the other one, and what the tables have to say
-        let more = is_unlikely.is_above_8(look.byte::<255>());
-        let change = self.likely.add_8(more | look.byte::<2>()).add_8(self.unlikely.without(more));
         // no state changes without a shift
-        let change = change.where_some_8(shift);
-        for_contexts!(CLEANUP, SIGNS, N => {
-            unit.states[N] = unit.states[N].add_8(self.lanes_in[N] & change);
-        });
+        let change = <K::Way>::change([self.likely, self.unlikely], is_unlikely, look).where_some_8(shift);
+        if <K::Way>::BY_BITS {
+            let (context, after) = (self.context_alone::<SIGNS>(look), self.state.add_8(change));
+            for_contexts!(CLEANUP, SIGNS, N => {
+                unit.states[N] = unit.states[N].or_where(context.is_8(look.byte::<{ N as u8 }>()), after);
+            });
+        } else {
+            for_contexts!(CLEANUP, SIGNS, N => {
+                unit.states[N] = unit.states[N].add_8(self.lanes_in[N] & change);
+            });
+        }
         // the symbol, all ones for a 1
         let symbol = self.state ^ is_unlikely;
         let symbol = if SIGNS { symbol ^ self.context } else { symbol };
@@ -287,8 +309,8 @@ impl<K: Kind> Step<K> {
     fn next_phase<const SIGNS: bool>(&self, unit: &mut Unit<K>, look: &Look<K>, symbol: K::Lanes) {
         let index = unit.phase | symbol & look.byte::<4>() | self.column & look.byte::<8>();
         let next = &look.next[usize::from(SIGNS)];
-        unit.phase = next.phase.look_up(index);
-        let done = <K::Way>::from_sample(words_of(look, next.done.look_up(index)), &self.around);
+        unit.phase = next.phase.pick(index);
+        let done = <K::Way>::from_sample(words_of(look, next.done.pick(index)), &self.around);
         for g in 0..4 {
             unit.todo[g] = unit.todo[g].without(done[g]);
         }

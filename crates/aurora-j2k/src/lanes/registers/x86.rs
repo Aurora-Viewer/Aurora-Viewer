@@ -2,7 +2,7 @@
 //! bytes with AVX2 ([`X32`]).
 
 use super::pair::Pair;
-use super::{Kind, Register};
+use super::{ForWords, Kind, Register};
 use crate::lanes::way::ByBytes;
 use crate::processor::Processor;
 use std::arch::x86_64::*;
@@ -138,6 +138,8 @@ macro_rules! of_number {
 }
 
 mod by_shifts;
+#[cfg(test)]
+mod tests;
 mod x16;
 mod x32;
 

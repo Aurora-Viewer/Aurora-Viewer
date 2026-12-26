@@ -329,8 +329,7 @@ pub const GROUP: [Table; 4] = {
     all
 };
 
-/// The constants of the steps and of the fillings: a register full of each, as bytes, halves, words. The first ones are the numbers of the
-/// contexts.
+/// The bytes that the steps and the fillings want all over a register. The first ones are the numbers of the contexts.
 pub const BYTES: [u8; 25] = [
     0,
     1,
@@ -358,5 +357,3 @@ pub const BYTES: [u8; 25] = [
     240,
     255,
 ];
-pub const HALVES: [u16; 3] = [0x0102, AROUND as u16, CROSS as u16];
-pub const WORDS: [u32; 4] = [AROUND, CROSS, 0x3FFFF, 1 << 16];
