@@ -923,21 +923,26 @@ impl MediaPlugin {
         self.send(PluginMessage::new(CLASS_MEDIA_TIME, "set_loop").with("loop", looping));
     }
 
-    /// Volume 0..1 (sent only when it changes).
-    pub fn set_volume(&mut self, volume: f32) {
+    /// Volume 0..1 (sent only when it changes: true then).
+    pub fn set_volume(&mut self, volume: f32) -> bool {
         #[cfg(target_os = "linux")]
         if let Some(stream) = self.stream_volume.as_mut() {
             stream.set(volume);
         }
-        if volume_changed(self.requested_volume, volume) {
+        let changed = volume_changed(self.requested_volume, volume);
+        if changed {
             self.requested_volume = volume;
             self.send(PluginMessage::new(CLASS_MEDIA_TIME, "set_volume").with("volume", volume as f64));
         }
+        changed
     }
 
-    /// Apply a native-window audio override even without another media frame.
+    /// Apply a volume even without another media frame: a native-window
+    /// audio override, or a page that is not drawn.
     pub fn set_volume_immediate(&mut self, volume: f32) {
-        self.set_volume(volume);
+        if !self.set_volume(volume) {
+            return;
+        }
         self.idle();
         // idle drains our command queue into the process's socket buffer
         // after its transport tick. Flush that buffer without a frame delay.

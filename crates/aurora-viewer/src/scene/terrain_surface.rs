@@ -155,10 +155,11 @@ impl SurfaceGpu {
                     aurora_render::textures::WHITE,
                     aurora_render::textures::WHITE,
                 ];
+                let read_as = [ReadAs::Color, ReadAs::Relief, ReadAs::Surface, ReadAs::Glow];
                 let slots = std::array::from_fn(|map| match maps[map].filter(|id| !id.is_nil()) {
                     Some(id) => {
                         wanted.push(id);
-                        textures.acquire(renderer, id, TexSource::Asset)
+                        textures.acquire_map(renderer, id, TexSource::Asset, read_as[map])
                     }
                     None => defaults[map],
                 });
@@ -180,6 +181,12 @@ impl SurfaceGpu {
             textures.release(&id);
         }
         self.texture_ids = wanted;
+        // Not at the next 30th frame only (`Scene::build_lists`): what has no
+        // size on screen is decoded last, and the ground is there to be seen.
+        let px = DECODE_PIXELS.min(textures.max_resolution() as f32);
+        for id in &self.texture_ids {
+            textures.note_usage_fixed(id, px);
+        }
         self.input = Some(input);
         self.materials = loaded;
         true
