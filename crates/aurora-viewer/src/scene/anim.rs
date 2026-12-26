@@ -39,6 +39,7 @@ pub(crate) use ground_sit::lowest_contact;
 pub(super) mod grounding;
 mod legacy_grounding;
 mod pointing;
+mod seat_spine;
 
 use super::default_motions;
 use super::fetch_priority::urgent;
@@ -949,6 +950,8 @@ pub struct Controller {
     pub sitting: bool,
     /// An aiming animation is signalled: no body noise either.
     aiming: bool,
+    /// The bend a seat left on the Bento spine, until it is eased back.
+    seat_spine: seat_spine::SeatSpine,
     hands: default_motions::HandMotion,
     /// The live morph weights of the last frame (live_morphs.rs):
     /// expressions and hand poses.
@@ -1020,6 +1023,8 @@ pub(super) struct PoseJoints {
     look: LookJoints<usize>,
     pelvis: Option<usize>,
     legs: [[Option<usize>; 3]; 2],
+    /// `mSpine1` to `mSpine4`.
+    spine: [Option<usize>; 4],
     /// In shape::body_size order. This needs the named chest and pelvis,
     /// even if the look motion uses a different parent or fallback.
     pub(super) body: [Option<usize>; 10],
@@ -1036,6 +1041,7 @@ impl PoseJoints {
                 ["mHipLeft", "mKneeLeft", "mAnkleLeft"].map(joint),
                 ["mHipRight", "mKneeRight", "mAnkleRight"].map(joint),
             ],
+            spine: ["mSpine1", "mSpine2", "mSpine3", "mSpine4"].map(joint),
             body: [
                 "mHipLeft",
                 "mKneeLeft",
@@ -1428,6 +1434,7 @@ impl Controller {
     /// are dropped instead (restarted, they would never be stopped again).
     pub fn reset_pose(&mut self, animations: bool) {
         self.rot.clear();
+        self.seat_spine = Default::default();
         self.pos_delta.clear();
         self.tag_pos_delta.clear();
         self.pos_driven.clear();
@@ -1477,6 +1484,7 @@ impl Controller {
                         m.continuous_activation_real += real_duration;
                     }
                 }
+                self.seat_spine.resume(duration);
                 self.resume_procedural(real_duration);
             }
             _ => {}
@@ -2245,6 +2253,9 @@ impl Controller {
         // joints turned by an additive motion: the held pose stays without it
         let mut added_rot: Vec<(usize, Quat)> = Vec::new();
         let mut native_added_rot: Vec<(usize, Quat)> = Vec::new();
+        if !hold_pose && !self.control {
+            self.straighten_seat_spine(rig, animation_now, now);
+        }
         // A native correction may have ended since the previous frame.
         // Empty joints resume the held, uncorrected rotation unless paused.
         if blend_native && !hold_pose {

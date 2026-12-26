@@ -3161,6 +3161,11 @@ experimental fits (`Settings::ground_sit_experimental_limbs`), and every limb
 fit fades out unless the pose is upright or lying on its back.
 `demo_ground_sit.rs` (`AURORA_DEMO_GROUND_SIT`) stages such sits offline.
 
+`scene/anim/seat_spine.rs` eases the Bento spine a seat's motions bent back to
+rest once the avatar is off the seat and another loaded motion poses the body
+without turning it (#6796). The reference viewers leave it bent; every other joint,
+and any bend not made on a seat, stays held as they hold it.
+
 Object and attachment menus offer Object information immediately after Script
 information, without a preference. `world/bridge/services.rs` correlates these
 separate requests and formats the extended `llGetObjectDetails` report in nearby
