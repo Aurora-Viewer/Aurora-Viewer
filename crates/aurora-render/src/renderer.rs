@@ -2086,6 +2086,11 @@ struct GpuTimer {
     /// The world pixels of the frame `last_ms` measures (a photo frame's are
     /// the photo's): the cost of a pixel, which plans the photo's tiles.
     last_pixels: u64,
+    /// The frame `last_ms` measures is a photo's or a capture's.
+    last_is_photo: bool,
+    /// Which measure `last_ms` is, counted from 1: the next one may take
+    /// exactly as long.
+    reads: u64,
     /// The photo or capture frame last measured, and its `slot_sent`.
     last_snapshot: Option<(u64, crate::SnapshotTime)>,
     /// The order of each readback slot's frame among those timed (the slots
@@ -2601,6 +2606,8 @@ impl GpuTimer {
             period_ns: queue.get_timestamp_period(),
             last_ms: None,
             last_pixels: 0,
+            last_is_photo: false,
+            reads: 0,
             last_snapshot: None,
             slot_sent: [0; 3],
             sent: 0,
@@ -2669,8 +2676,11 @@ impl GpuTimer {
                     });
                     if ts[1] > ts[0] {
                         let all = ms(0, 1);
-                        self.last_ms = Some(all);
-                        self.last_pixels = self.slot_pixels[slot].get();
+                        let read = MeasuredFrame::of_slot(all, slot, &self.slot_pixels, &self.slot_snapshot);
+                        self.last_ms = Some(read.ms);
+                        self.last_pixels = read.pixels;
+                        self.last_is_photo = read.is_photo;
+                        self.reads += 1;
                         if let Some((id, size)) = self.slot_snapshot[slot].get() {
                             let time = crate::SnapshotTime { id, size, ms: all };
                             self.last_snapshot = newest_snapshot(self.last_snapshot, (self.slot_sent[slot], time));
@@ -2776,6 +2786,31 @@ impl GpuTimer {
     }
 }
 
+/// A frame's measure with what it measures, from the frame's own slot: the
+/// slots are read by their index, not in the order their frames were sent.
+#[derive(Debug, PartialEq)]
+struct MeasuredFrame {
+    ms: f32,
+    pixels: u64,
+    /// A photo's or a capture's.
+    is_photo: bool,
+}
+
+impl MeasuredFrame {
+    fn of_slot(
+        ms: f32,
+        slot: usize,
+        pixels: &[std::cell::Cell<u64>; 3],
+        snapshot: &[std::cell::Cell<Option<(u32, (u32, u32))>>; 3],
+    ) -> Self {
+        Self {
+            ms,
+            pixels: pixels[slot].get(),
+            is_photo: snapshot[slot].get().is_some(),
+        }
+    }
+}
+
 /// The photo frame to tell of, `read` coming after `last`, each with the order
 /// it was sent in: the last sent, whichever was read first. A film's frame
 /// (id 0) would hide the photo part's read with it.
@@ -2789,7 +2824,7 @@ fn newest_snapshot(last: Option<(u64, crate::SnapshotTime)>, read: (u64, crate::
 
 #[cfg(test)]
 mod snapshot_time_tests {
-    use super::newest_snapshot;
+    use super::{MeasuredFrame, newest_snapshot};
     use crate::SnapshotTime;
 
     #[test]
@@ -2801,6 +2836,31 @@ mod snapshot_time_tests {
         assert_eq!(newest_snapshot(Some(newer), older), Some(newer));
         assert_eq!(newest_snapshot(Some(newer), film), Some(newer));
         assert_eq!(newest_snapshot(None, film), None);
+    }
+
+    /// Slot 0 holds the newest frame (the view's, after a photo), slots 1 and
+    /// 2 the photo's older parts: read by index, a part comes last, and its
+    /// time is still told as a photo's. In every order, a time goes with its
+    /// own frame.
+    #[test]
+    fn a_time_keeps_its_own_frames_mark_whatever_the_order_read() {
+        use std::cell::Cell;
+        let snapshot = [Cell::new(None), Cell::new(Some((7, (64, 64)))), Cell::new(Some((7, (64, 32))))];
+        let pixels = [Cell::new(100), Cell::new(4096), Cell::new(2048)];
+        let times = [5.0, 40.0, 20.0];
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            for slot in order {
+                assert_eq!(
+                    MeasuredFrame::of_slot(times[slot], slot, &pixels, &snapshot),
+                    MeasuredFrame {
+                        ms: times[slot],
+                        pixels: pixels[slot].get(),
+                        is_photo: slot != 0,
+                    },
+                    "{order:?}"
+                );
+            }
+        }
     }
 }
 
@@ -23992,6 +24052,9 @@ impl Backend {
 
         stats.gpu_ms = self.timer.as_ref().and_then(|t| t.last_ms);
         stats.gpu_pixels = self.timer.as_ref().map_or(0, |t| t.last_pixels);
+        stats.gpu_is_photo = self.timer.as_ref().is_some_and(|t| t.last_is_photo);
+        stats.gpu_read = self.timer.as_ref().map_or(0, |t| t.reads);
+        stats.gpu_timed = self.timer.is_some();
         stats.gpu_snapshot = self.timer.as_ref().and_then(|t| t.last_snapshot).map(|(_, time)| time);
         stats.gpu_photo_ms = self.timer.as_ref().and_then(|t| t.last_photo_ms);
         stats.target_bytes_per_pixel = self

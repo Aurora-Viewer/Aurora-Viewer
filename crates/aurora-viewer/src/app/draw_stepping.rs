@@ -29,31 +29,37 @@ impl App {
     /// The login's first arrival, or a teleport to another region finished
     /// (LLStartUp STATE_STARTED, LLAgent::teleportCore).
     pub(super) fn start_draw_stepping(&mut self, why: &str) {
-        if !self.settings.draw_distance_stepping {
-            return;
+        self.draw_stepping_readback.arrived(self.last_render.gpu_read);
+        if let Some(steps) = draw_stepping::begin(&mut self.settings, Instant::now()) {
+            log::info!("draw distance stepping ({why}): {} m, up to {} m", steps.step, steps.user);
         }
-        let (steps, value) = draw_stepping::start(
-            self.settings.draw_stepping,
-            self.settings.draw_distance,
-            self.draw_stepping_interval(),
-            Instant::now(),
-        );
-        log::info!("draw distance stepping ({why}): {value} m, up to {} m", steps.user);
-        self.settings.draw_stepping = Some(steps);
-        self.settings.draw_distance = value;
     }
 
-    /// An arrival: the next step is a whole interval away
-    /// (gTeleportArrivalTimer.reset in process_agent_movement_complete).
+    /// An arrival, or a region's border crossed (`Stepping::arrived`).
     pub(super) fn draw_stepping_arrived(&mut self) {
-        let interval = self.draw_stepping_interval();
+        self.draw_stepping_readback.arrived(self.last_render.gpu_read);
         if let Some(steps) = &mut self.settings.draw_stepping {
-            steps.next = Instant::now() + interval;
+            steps.arrived(Instant::now());
+        }
+    }
+
+    /// A new window and renderer (gpu_recovery.rs `replace_renderer`). The
+    /// steps read the last frame's statistics before the new renderer draws
+    /// its first: they were the old one's. `timed`: the new card has timers.
+    pub(super) fn draw_stepping_renderer_replaced(&mut self, timed: bool) {
+        self.last_render.gpu_read = 0;
+        self.last_render.gpu_timed = false;
+        self.draw_stepping_readback.renderer_replaced(timed);
+        if let Some(steps) = &mut self.settings.draw_stepping {
+            steps.renderer_replaced();
         }
     }
 
     /// Each frame, before the draw distance is read.
     pub(super) fn step_draw_distance(&mut self) {
+        // (the readback is followed even without steps: the first frame of
+        // the steps must not take the last measure from before for a new one)
+        let load = self.draw_load();
         let Some(steps) = self.settings.draw_stepping else {
             return;
         };
@@ -62,14 +68,25 @@ impl App {
             self.settings.draw_distance,
             self.settings.draw_distance_stepping,
             self.world.teleporting,
+            load,
             self.draw_stepping_interval(),
             Instant::now(),
         ) {
             Tick::Wait => {}
+            Tick::Hold(next) => self.settings.draw_stepping = Some(next),
             Tick::Step(next, value) => {
-                log::info!("draw distance stepping: {value} m");
+                if value < steps.step {
+                    let wait = next.ceiling(steps.step).map_or(0, |c| c.hold.as_secs());
+                    log::info!(
+                        "draw distance stepping: back to {value} m, the frame is too heavy ({} m not tried for {wait} s)",
+                        steps.step
+                    );
+                } else {
+                    log::info!("draw distance stepping: {value} m");
+                }
                 self.settings.draw_stepping = Some(next);
                 self.settings.draw_distance = value;
+                self.draw_stepping_readback.stepped();
             }
             Tick::End(value) => {
                 log::info!("draw distance stepping: done at {value} m");
@@ -77,5 +94,35 @@ impl App {
                 self.settings.draw_distance = value;
             }
         }
+    }
+
+    /// The arrival queue and the last finished frame. Absent GPU times stay
+    /// absent: a device without timestamps does not pretend the frame was
+    /// slow. Only a new measure makes a heavy run, and not a photo's
+    /// (`draw_stepping::Readback`). The measure itself says whose it is: it
+    /// comes back from the GPU a few frames late, and a photo's job also
+    /// waits through frames that are the world's.
+    fn draw_load(&mut self) -> draw_stepping::Load {
+        let tex = &self.scene.textures.stats;
+        let waiting = tex
+            .fetching
+            .saturating_add(tex.decoding)
+            .saturating_add(tex.pending_upload)
+            .saturating_add(self.scene.stats.geom_pending);
+        let shadow_ms = self
+            .last_render
+            .gpu_elements
+            .map(|elements| elements[aurora_render::GpuElement::ShadowsDepth as usize]);
+        let waiting = waiting.min(u32::MAX as usize) as u32;
+        self.draw_stepping_readback.load(
+            waiting,
+            draw_stepping::Measure {
+                read: self.last_render.gpu_read,
+                timed: self.last_render.gpu_timed,
+                gpu_ms: self.last_render.gpu_ms,
+                shadow_ms,
+                photo: self.last_render.gpu_is_photo,
+            },
+        )
     }
 }

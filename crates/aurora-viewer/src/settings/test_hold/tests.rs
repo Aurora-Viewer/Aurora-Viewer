@@ -379,7 +379,7 @@ fn the_other_holds_give_back_the_users_values() {
         s.max_avatars = 12;
     });
     let mut stepped = s.clone();
-    let (steps, first) = super::super::draw_stepping::start(None, 128.0, std::time::Duration::from_secs(20), std::time::Instant::now());
+    let (steps, first) = super::super::draw_stepping::start(None, 128.0, std::time::Instant::now());
     stepped.draw_stepping = Some(steps);
     stepped.draw_distance = first;
     assert!(same(&next_launch(&stepped), &own), "draw distance steps");
