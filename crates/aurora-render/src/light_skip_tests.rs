@@ -191,7 +191,8 @@ fn rule(v: vec4<f32>) -> f32 {
     return f32(out);
 }";
     assert!(
-        object.contains("if (!(black || (plain && dot(m.n, frame.sun_dir.xyz) <= 0.0))) {"),
+        object.contains("let away = dot(m.n, frame.sun_dir.xyz) <= 0.0;")
+            && object.contains("if (!(black || (plain && away) || lean_away)) {"),
         "shade_material asks the question the rule above answers"
     );
     let faces = faces(&[0.0, 0.4, 1.0, 1.4]);
@@ -420,7 +421,7 @@ fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
         assert!(spec.find(lookup).expect(lookup) > leaves, "{lookup} comes after the return");
     }
     // and `plain` is those two conditions, on a legacy face that is lit
-    assert!(object.contains("let pbr_lit = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;"));
+    assert!(object.contains("let pbr_lit = rec_pbr(rec.flags.x) && rec.legacy.w >= 0.0;"));
     assert!(object.contains(
         "let plain = light_skip() && !pbr_lit && (rec.flags.x & FLAG_FULLBRIGHT) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;"
     ));

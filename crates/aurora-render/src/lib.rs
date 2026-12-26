@@ -47,6 +47,7 @@ mod compute_modules;
 mod contact_shadows;
 pub mod curvature;
 mod cutout;
+mod scene_variant;
 #[cfg(test)]
 mod shadow_plane_tests;
 // (Vulkan only: Metal textures stay with wgpu's allocator)
@@ -1609,7 +1610,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     /// times face alpha, the face alpha alone for an emissive mask), the
     /// same test against the cutoff, the same texture coordinates. If this
     /// fails, a change reached one side only: change `prepass_mask_alpha`
-    /// with `eval_material` (or `mask_color`), then update this test.
+    /// with `eval_material` (or `mask_coverage`), then update this test.
     #[test]
     fn prepass_keeps_the_masked_texels_the_scene_pass_draws() {
         let src = crate::object_wgsl();
@@ -1649,10 +1650,10 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         for entry in ["fs_mask", "fs_mask_g"] {
             let lines = fn_lines(src, entry);
             has_line(&lines, "let m = eval_material(in, front);", entry);
-            has_line(&lines, "let alpha = mask_color(rec, m.color).a;", entry);
+            has_line(&lines, "let alpha = mask_coverage(rec, m.color);", entry);
         }
-        let mask = fn_lines(src, "mask_color");
-        has_line(&mask, "let cutoff = mask_cutoff(rec);", "mask_color cutoff");
+        let mask = fn_lines(src, "mask_coverage");
+        has_line(&mask, "let cutoff = mask_cutoff(rec);", "mask_coverage cutoff");
         has_line(
             &fn_lines(src, "mask_cutoff"),
             "return select(0.0, rec.params.w, (rec.flags.x & FLAG_ALPHA_MASK) != 0u);",
@@ -1663,9 +1664,9 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         has_line(
             &mask,
             "if (cutoff <= 0.0 || lod_fade_opaque(rec)) {",
-            "mask_color cutoff 0 keeps the face",
+            "mask_coverage cutoff 0 keeps the face",
         );
-        has_line(&mask, "if (c.a < cutoff) {", "mask_color test");
+        has_line(&mask, "return select(1.0, 0.0, c.a < cutoff);", "mask_coverage test");
         // the prepass: the same alpha, the same test
         let alpha = fn_lines(src, "prepass_mask_alpha");
         has_line(

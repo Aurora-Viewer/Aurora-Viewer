@@ -517,6 +517,9 @@ struct Period {
     /// its elements (Apple GPUs: renderer.rs `GpuTimer::marks`).
     gpu_total: f32,
     gpu_total_frames: u32,
+    /// Frames drawn with a lean scene variant (`RenderStats::scene_variant`).
+    lean_frames: u32,
+    frames_seen: u32,
     /// Parts of the shadows and depth GPU time (`ShadowStats::gpu_ms`).
     gpu_shadow: [f32; 5],
     gpu_shadow_frames: u32,
@@ -882,6 +885,8 @@ impl FrameProfile {
             p.gpu_total += ms;
             p.gpu_total_frames += 1;
         }
+        p.frames_seen += 1;
+        p.lean_frames += u32::from(render.scene_variant != 0);
         if let Some(d) = render.gpu_depth {
             add(&mut p.gpu_depth, &d);
         }
@@ -1322,6 +1327,9 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         p.gpu_total / p.gpu_total_frames.max(1) as f32
     };
     let _ = write!(out, " | gpu={gpu:.2}");
+    if p.lean_frames > 0 {
+        let _ = write!(out, " scene_lean={:.0}%", 100.0 * p.lean_frames as f32 / p.frames_seen as f32);
+    }
     for (el, ms) in GpuElement::ALL.iter().zip(p.gpu) {
         let _ = write!(out, " g_{}={:.3}", el.key(), ms / gpu_n);
     }

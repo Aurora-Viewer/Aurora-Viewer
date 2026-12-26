@@ -11,11 +11,21 @@
 //! ([`Resolve`]). Every worker keeps the error scopes of the making thread's
 //! [`crate::gpu_alloc::scoped_apart`] (`gpu_alloc::on_worker`): a pipeline
 //! refused at the start still makes the renderer again.
+//!
+//! A batch run inside [`checked`] catches each pipeline's own errors and
+//! names the pipelines refused: the lean scene pipelines (Metal) are made
+//! that way, so that a shader the driver's compiler fails on leaves the full
+//! shader drawing instead of a black window. On M3 and later Apple GPUs a
+//! crash of the compiler (`MTLCompilerService`, #4945) fails every pipeline
+//! compiling beside it (`XPC_ERROR_CONNECTION_INTERRUPTED`), so a parallel
+//! run names the victims too: a `serial` one makes them one after another,
+//! and names the ones at fault. [`ResolveOr`] then takes another pipeline
+//! (the full shader's) in the place of each one refused.
 
 use super::{PipeDesc, make_pipeline_folded};
 use std::cell::RefCell;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 /// At most this many workers: drivers compile in parallel, but each
@@ -169,6 +179,54 @@ impl Job<'_> {
     }
 }
 
+impl Job<'_> {
+    /// [`Job::make`], and whether wgpu refused it (an internal error: the
+    /// driver's compiler failed; or a validation error): its label then
+    /// noted in `check`. `make_pipeline` catches the error in scopes of its
+    /// own and says it in the log; it counts it for this thread, read here
+    /// (the job is made on the thread that checks it).
+    fn make_checked(&self, device: &wgpu::Device, check: &Check) -> (wgpu::RenderPipeline, bool) {
+        let before = super::pipelines_failed_here();
+        let made = self.make(device);
+        let failed = super::pipelines_failed_here() != before;
+        let tested = crate::scene_variant::refused_for_test(&self.desc.label);
+        if tested {
+            log::error!("pipeline '{}' refused: AURORA_SCENE_VARIANT=refuse", self.desc.label);
+        }
+        let refused = failed || tested;
+        if refused && let Ok(mut labels) = check.refused.lock() {
+            labels.push(self.desc.label.clone());
+        }
+        (made, refused)
+    }
+}
+
+/// The batches run inside [`checked`] on this thread.
+struct Check {
+    serial: bool,
+    refused: Mutex<Vec<String>>,
+}
+
+thread_local! {
+    static CHECK: RefCell<Option<Arc<Check>>> = const { RefCell::new(None) };
+}
+
+/// Runs `make` and gives back the labels of the pipelines its batches made
+/// that wgpu refused, none when every one was made. `serial`: one after
+/// another on this thread, so that a compiler crash fails only the pipeline
+/// that caused it.
+pub(super) fn checked<T>(serial: bool, make: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let check = Arc::new(Check {
+        serial,
+        refused: Mutex::new(Vec::new()),
+    });
+    let outer = CHECK.with(|c| c.replace(Some(check.clone())));
+    let made = make();
+    CHECK.with(|c| *c.borrow_mut() = outer);
+    let refused = check.refused.lock().map(|r| r.clone()).unwrap_or_default();
+    (made, refused)
+}
+
 /// Pipelines to make together.
 #[derive(Default)]
 pub(super) struct Batch<'a> {
@@ -228,9 +286,19 @@ impl<'a> Batch<'a> {
         }
         let jobs = self.jobs.into_inner();
         let started = Instant::now();
-        let made: Vec<OnceLock<wgpu::RenderPipeline>> = jobs.iter().map(|_| OnceLock::new()).collect();
+        let made: Vec<OnceLock<(wgpu::RenderPipeline, bool)>> = jobs.iter().map(|_| OnceLock::new()).collect();
+        let check = CHECK.with(|c| c.borrow().clone());
+        let make = |job: &Job<'_>| match &check {
+            Some(check) => job.make_checked(device, check),
+            None => (job.make(device), false),
+        };
         let available = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
-        let workers = schedule.workers(available).min(jobs.len());
+        // (a serial check makes every one on this thread, below)
+        let workers = if check.as_ref().is_some_and(|c| c.serial) {
+            0
+        } else {
+            schedule.workers(available).min(jobs.len())
+        };
         let parent = crate::gpu_alloc::enclosing();
         // the workers take this thread's cache, its scope's on a renderer's
         // pipeline worker (pipeline_cache::enter)
@@ -240,7 +308,7 @@ impl<'a> Batch<'a> {
         let mut ran = 0;
         std::thread::scope(|s| {
             for n in 0..workers {
-                let (jobs, made, order, next, parent, cache) = (&jobs, &made, &order, &next, parent.as_deref(), &cache);
+                let (jobs, made, order, next, parent, make, cache) = (&jobs, &made, &order, &next, parent.as_deref(), &make, &cache);
                 let spawned = std::thread::Builder::new()
                     .name(format!("aurora-pipelines-{n}"))
                     .spawn_scoped(s, move || {
@@ -252,7 +320,7 @@ impl<'a> Batch<'a> {
                                     break;
                                 }
                                 let (job, slot) = (&jobs[i], &made[i]);
-                                let _ = slot.set(job.make(device));
+                                let _ = slot.set(make(job));
                             }
                         });
                     });
@@ -279,7 +347,7 @@ impl<'a> Batch<'a> {
                 if schedule.cancelled() {
                     return None;
                 }
-                let _ = slot.set(job.make(device));
+                let _ = slot.set(make(job));
             }
         }
         log::info!(
@@ -287,12 +355,20 @@ impl<'a> Batch<'a> {
             jobs.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
-        Some(Done(made.into_iter().map(OnceLock::into_inner).collect()))
+        let (made, refused) = made
+            .into_iter()
+            .map(|m| m.into_inner().map_or((None, false), |(p, r)| (Some(p), r)))
+            .unzip();
+        Some(Done { made, refused })
     }
 }
 
-/// What a batch made, each taken once by its slot.
-pub(super) struct Done(Vec<Option<wgpu::RenderPipeline>>);
+/// What a batch made, each taken once by its slot, and which of them wgpu
+/// refused (in a [`checked`] run).
+pub(super) struct Done {
+    made: Vec<Option<wgpu::RenderPipeline>>,
+    refused: Vec<bool>,
+}
 
 /// A slot, or a value holding slots, turned into what the batch made.
 pub(super) trait Resolve {
@@ -303,7 +379,7 @@ pub(super) trait Resolve {
 impl Resolve for Slot {
     type Out = wgpu::RenderPipeline;
     fn resolve(self, done: &mut Done) -> wgpu::RenderPipeline {
-        done.0[self.0].take().expect("a batch's slot is taken once, after its run")
+        done.made[self.0].take().expect("a batch's slot is taken once, after its run")
     }
 }
 
@@ -321,9 +397,36 @@ impl<T: Resolve> Resolve for Option<T> {
     }
 }
 
+/// [`Resolve`], with `instead` (of the same shape) taken in the place of
+/// each pipeline wgpu refused in a [`checked`] run: the lean scene
+/// pipelines a compiler fails on are drawn with the full shader's, which
+/// differ from them in their override constants only.
+pub(super) trait ResolveOr: Resolve {
+    fn resolve_or(self, done: &mut Done, instead: &Self::Out) -> Self::Out;
+}
+
+impl ResolveOr for Slot {
+    fn resolve_or(self, done: &mut Done, instead: &wgpu::RenderPipeline) -> wgpu::RenderPipeline {
+        let refused = done.refused.get(self.0).copied().unwrap_or(false);
+        let made = self.resolve(done);
+        if refused { instead.clone() } else { made }
+    }
+}
+
+impl<T: ResolveOr, const N: usize> ResolveOr for [T; N] {
+    fn resolve_or(self, done: &mut Done, instead: &[T::Out; N]) -> Self::Out {
+        let mut n = 0;
+        self.map(|t| {
+            let out = t.resolve_or(done, &instead[n]);
+            n += 1;
+            out
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::Vb;
+    use super::super::{Vb, make_pipeline};
     use super::*;
 
     #[test]
@@ -404,5 +507,92 @@ mod tests {
         // nothing left out, nothing moved without a reason
         assert_eq!(order(&[3, 1, 2]), [0, 1, 2]);
         assert!(order::<u8>(&[]).is_empty());
+    }
+
+    fn plain(label: &str, fs: &'static str) -> PipeDesc<'static> {
+        PipeDesc {
+            label: Box::leak(label.to_owned().into_boxed_str()),
+            vs: "vs",
+            fs: Some(fs),
+            vb: Vb::None,
+            cull: None,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Always,
+            a2c: false,
+            samples: 1,
+            format: Some(wgpu::TextureFormat::Rgba8Unorm),
+            gbuf: None,
+            albedo: false,
+            range: None,
+            depth_format: None,
+            depth_bias: Default::default(),
+            constants: &[],
+            polygon_line: false,
+            unclipped_depth: false,
+        }
+    }
+
+    #[test]
+    fn a_checked_batch_names_the_pipelines_refused_and_only_them() {
+        let _guard = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("batch check"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+                 @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"
+                    .into(),
+            ),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor::default());
+        for serial in [false, true] {
+            let (made, refused) = checked(serial, || {
+                let batch = Batch::default();
+                let slots = [
+                    batch.add(&module, &layout, plain("good 1", "fs")),
+                    // an entry point the module does not have: refused
+                    batch.add(&module, &layout, plain("bad", "fs_missing")),
+                    batch.add(&module, &layout, plain("good 2", "fs")),
+                ];
+                let mut done = batch.run(&device);
+                slots.resolve(&mut done)
+            });
+            assert_eq!(made.len(), 3);
+            assert_eq!(refused, vec!["bad".to_owned()], "serial: {serial}");
+        }
+        // made one at a time, a refused one takes the pipeline given at its
+        // own place, in nested arrays too (as the lean set's [variant][pipe]),
+        // and only it (`ResolveOr`)
+        let instead: [[wgpu::RenderPipeline; 2]; 2] =
+            [0, 1].map(|i| [0, 1].map(|j| make_pipeline(&device, &module, &layout, plain(&format!("instead {i}{j}"), "fs"))));
+        let (made, refused) = checked(true, || {
+            let batch = Batch::default();
+            let slots = [
+                [
+                    batch.add(&module, &layout, plain("good 00", "fs")),
+                    batch.add(&module, &layout, plain("bad 01", "fs_missing")),
+                ],
+                [
+                    batch.add(&module, &layout, plain("bad 10", "fs_missing")),
+                    batch.add(&module, &layout, plain("good 11", "fs")),
+                ],
+            ];
+            let mut done = batch.run(&device);
+            slots.resolve_or(&mut done, &instead)
+        });
+        assert_eq!(refused, vec!["bad 01".to_owned(), "bad 10".to_owned()]);
+        assert!(made[0][1] == instead[0][1] && made[1][0] == instead[1][0]);
+        let others = instead.iter().flatten().collect::<Vec<_>>();
+        assert!(!others.contains(&&made[0][0]) && !others.contains(&&made[1][1]));
+        // outside a check, a batch notes nothing (and leaves no check behind)
+        let (_, refused) = checked(false, || ());
+        assert!(refused.is_empty());
+        assert!(CHECK.with(|c| c.borrow().is_none()));
     }
 }

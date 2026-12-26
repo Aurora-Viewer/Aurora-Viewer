@@ -372,6 +372,11 @@ pub(super) struct Switches {
     /// The water's, in its sets: none in the scene's, which are never taken
     /// for one of them.
     water: Option<WaterSwitches>,
+    /// The scene shader's variant (`SCENE_VARIANT`, scene_variant.rs) the
+    /// set is compiled in, 0 for the full one: on Metal, what no face of
+    /// the frame can take leaves the set's shaders too, and the set has
+    /// pipelines of each material class ([`Set::classes`]).
+    variant: u32,
 }
 
 impl Switches {
@@ -414,7 +419,13 @@ impl Switches {
             extra,
             pruned: false,
             water: None,
+            variant: 0,
         })
+    }
+
+    /// These switches, for a set compiled in the scene shader's `variant`.
+    pub(super) fn with_variant(self, variant: u32) -> Self {
+        Self { variant, ..self }
     }
 
     /// These switches, for a set whose fragment stages have their own
@@ -430,6 +441,7 @@ impl Switches {
             // affects the water surface.
             blend: Blend::default(),
             dry_avatars: false,
+            variant: 0,
             water: Some(water),
             ..self
         }
@@ -454,6 +466,9 @@ impl Switches {
         );
         let water = self.water.unwrap_or_default();
         constants.extend(WATER.iter().map(|(name, on)| (*name, f64::from(u8::from(on(&water))))));
+        if self.variant != 0 {
+            constants.push(("SCENE_VARIANT", f64::from(self.variant)));
+        }
         constants
     }
 }
@@ -577,6 +592,8 @@ pub(super) struct Set {
     pub mask: wgpu::RenderPipeline,
     pub mask_2s: wgpu::RenderPipeline,
     pub blend: Blended,
+    /// A lean variant's pipelines of each material class.
+    pub classes: Option<Classes>,
 }
 
 /// Only substitute a pair for its own draw. A target allocation can
@@ -591,8 +608,45 @@ pub(super) enum Blended {
     Stochastic(u32, SidedPipelines),
 }
 
+/// A lean variant's pipelines again for each material class 1 to 3
+/// (`MATERIAL_CLASS`, `scene_variant::material_class`), by class - 1.
+pub(super) struct Classes {
+    /// `opaque`, `opaque_2s`, `mask` and `mask_2s`.
+    pub scene: [[wgpu::RenderPipeline; 4]; 3],
+    /// The sorted blended faces' colour pass ([`Blended::Sorted`]).
+    pub colour: Option<[SidedPipelines; 3]>,
+}
+
+/// The slots made again for each material class, in the order of a
+/// [`Classes`]' making.
+fn class_slots(blend: Blend) -> &'static [Slot] {
+    const SLOTS: [Slot; 6] = [Slot::Opaque, Slot::Opaque2s, Slot::Mask, Slot::Mask2s, Slot::Colour, Slot::Colour2s];
+    if blend == Blend::Sorted { &SLOTS } else { &SLOTS[..4] }
+}
+
+impl Classes {
+    fn new(made: &mut impl Iterator<Item = wgpu::RenderPipeline>, blend: Blend) -> Option<Self> {
+        let mut class = || {
+            let scene = [made.next()?, made.next()?, made.next()?, made.next()?];
+            let colour = if blend == Blend::Sorted {
+                Some([made.next()?, made.next()?])
+            } else {
+                None
+            };
+            Some((scene, colour))
+        };
+        let [(a, ca), (b, cb), (c, cc)] = [class()?, class()?, class()?];
+        Some(Self {
+            scene: [a, b, c],
+            colour: ca.zip(cb).zip(cc).map(|((a, b), c)| [a, b, c]),
+        })
+    }
+}
+
 impl Set {
-    fn new(made: Vec<wgpu::RenderPipeline>, blend: Blend) -> Option<Self> {
+    /// `lean`: the set is a lean variant's, its material classes' pipelines
+    /// after the others.
+    fn new(made: Vec<wgpu::RenderPipeline>, blend: Blend, lean: bool) -> Option<Self> {
         let mut made = made.into_iter();
         let set = Self {
             sky: made.next()?,
@@ -611,6 +665,7 @@ impl Set {
                 },
                 Blend::Stochastic(samples) => Blended::Stochastic(samples, [made.next()?, made.next()?]),
             },
+            classes: if lean { Some(Classes::new(&mut made, blend)?) } else { None },
         };
         made.next().is_none().then_some(set)
     }
@@ -835,6 +890,21 @@ fn compile(
         let fragment = read
             .filter(|_| switches.pruned)
             .and_then(|read| crate::shader_prune::folded_module(device, &format!("{what} folded"), read, &constants));
+        // a lean variant's pipelines of each material class, with their own
+        // fragment module
+        let class_constants = (switches.variant != 0).then(|| {
+            [1.0, 2.0, 3.0].map(|class| {
+                let mut c = constants.clone();
+                c.push(("MATERIAL_CLASS", class));
+                c
+            })
+        });
+        let class_fragments = class_constants.as_ref().map(|all| {
+            all.each_ref().map(|c| {
+                read.filter(|_| switches.pruned)
+                    .and_then(|read| crate::shader_prune::folded_module(device, "scene folded class", read, c))
+            })
+        });
         let batch = pipeline_batch::Batch::default();
         let slots: Vec<pipeline_batch::Slot> = sources
             .iter()
@@ -855,6 +925,17 @@ fn compile(
                 };
                 batch.add_folded(&s.module, fragment.as_ref(), &s.layout, desc, &constants)
             })
+            .collect();
+        // (the classes' after every slot of the set: `Set::new` takes them so)
+        let classes = class_constants.iter().flatten().zip(class_fragments.iter().flatten());
+        let slots: Vec<pipeline_batch::Slot> = slots
+            .into_iter()
+            .chain(classes.flat_map(|(constants, fragment)| {
+                class_slots(switches.blend).iter().map(|slot| {
+                    let s = &sources[*slot as usize];
+                    batch.add_folded(&s.module, fragment.as_ref(), &s.layout, &s.desc, constants)
+                })
+            }))
             .collect();
         let mut done = batch.run(device);
         slots.into_iter().map(|slot| slot.resolve(&mut done)).collect()
@@ -1014,13 +1095,14 @@ impl Folder {
         lost: &DeviceLost,
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
+        variant: u32,
         settled: bool,
     ) -> Option<Arc<Set>> {
         if SCENE_REFUSED.load(Ordering::Relaxed) {
             self.fold.refuse();
             return None;
         }
-        let drawn = self.frame_folding(device, lost, workers, words, settled);
+        let drawn = self.frame_folding(device, lost, workers, words, variant, settled);
         if self.fold.refused {
             refuse_scene_for_session("a set's worker failed");
             return None;
@@ -1034,11 +1116,12 @@ impl Folder {
         lost: &DeviceLost,
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
+        variant: u32,
         settled: bool,
     ) -> Option<Arc<Set>> {
         let sources = self.sources.as_ref()?;
         let clock = SystemTime::now();
-        let mut now = self.switches(words, clock);
+        let mut now = self.switches(words, clock).map(|s| s.with_variant(variant));
         // Off/alt retain every other folded switch for an A/B measurement.
         static DRY: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
         let mode = DRY.get_or_init(|| Mode::parse(std::env::var("AURORA_PIPELINE_FOLD_DRY").ok().as_deref()));
@@ -1056,7 +1139,7 @@ impl Folder {
                 broken: Break::from_env().scene().then_some(Slot::Opaque as usize),
             };
             let (done, worker) = start(device, lost, job, read.clone(), switches, move |made| {
-                Set::new(made, switches.blend)
+                Set::new(made, switches.blend, switches.variant != 0)
             })?;
             workers.retain(|w| !w.is_finished());
             workers.push(worker);

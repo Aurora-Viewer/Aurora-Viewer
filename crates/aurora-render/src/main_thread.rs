@@ -368,6 +368,10 @@ pub struct Renderer {
     _xr_graphics: Option<crate::xr_device::Graphics>,
     pub device: wgpu::Device,
     pub info: GpuInfo,
+    /// The scene pipelines are specialised to the faces' material classes
+    /// (Metal: `scene_variant::specialised`); elsewhere the classes are not
+    /// sorted out.
+    scene_specialised: bool,
     pub geometry: GeometryArena,
     /// Ranges written before another face of the same mesh was refused.
     /// Their staged copies must leave this frame before reusing them.
@@ -962,6 +966,7 @@ impl Renderer {
                 log::error!("GPU work at the loss: {work}");
             }
         });
+        let scene_specialised = crate::scene_variant::specialised(ainfo.backend);
         let info = GpuInfo {
             name: ainfo.name.clone(),
             backend: format!("{:?}", ainfo.backend),
@@ -1127,6 +1132,7 @@ impl Renderer {
             _xr_graphics: xr_graphics,
             device,
             info,
+            scene_specialised,
             geometry,
             cancelled_meshes: Vec::new(),
             uploads,
@@ -2296,6 +2302,22 @@ impl Renderer {
         std::mem::swap(&mut self.writes, &mut spent.writes);
         self.textures.writes_sent(self.frames);
         spent.lists.copy_from(lists);
+        if self.scene_specialised {
+            crate::scene_variant::material_classes(&spent.lists.blend, &self.records, &mut spent.lists.blend_material);
+            let l = &mut spent.lists;
+            let [opaque, opaque_2s, mask, mask_2s] = &mut l.scene_material;
+            for (list, out) in [
+                (&l.opaque, opaque),
+                (&l.opaque_two_sided, opaque_2s),
+                (&l.mask, mask),
+                (&l.mask_two_sided, mask_2s),
+            ] {
+                crate::scene_variant::material_classes(list, &self.records, out);
+            }
+        } else {
+            spent.lists.blend_material.clear();
+            spent.lists.scene_material.iter_mut().for_each(Vec::clear);
+        }
         // A late material edit may have changed a tint since sorting.
         // Use the records that went into this packet, not a scene hint.
         let rigged = &lists.blend[..lists.blend_depth.min(lists.blend.len())];
@@ -2426,6 +2448,9 @@ impl Renderer {
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),
+            rez_records: self.records.scene_needs()[0] > 0,
+            portal_records: self.records.scene_needs()[1] > 0,
+            textures_loading: self.textures.loading() > 0,
             rt: rt_gather.then(|| {
                 let mut faces = crate::rt_shadows::Faces::default();
                 let free = self.video_memory.read(&self.device);
