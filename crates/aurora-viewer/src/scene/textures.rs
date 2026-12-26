@@ -3456,13 +3456,14 @@ impl TextureStreamer {
     }
     pub fn register_local_image(&mut self, id: Uuid, slot: u32, alpha: AlphaKind, has_alpha: bool) {
         set_slot_alpha(&mut self.alpha_by_slot, &mut self.generation, &mut self.alpha_changes, slot, alpha);
-        if let Some(channel) = self.alpha_channel_by_slot.get_mut(slot as usize)
-            && *channel != has_alpha
-        {
-            *channel = has_alpha;
-            self.generation += 1;
-            self.alpha_changes.push(slot);
-        }
+        // (the list is empty at start-up and after a device loss, and grows here)
+        set_slot_alpha_channel(
+            &mut self.alpha_channel_by_slot,
+            &mut self.generation,
+            &mut self.alpha_changes,
+            slot,
+            has_alpha,
+        );
         self.set_local_slot(id, slot);
     }
 
@@ -8441,6 +8442,20 @@ mod tests {
         }
         s.unregister_local(&id);
         assert_eq!(s.picture_alpha(&id), None, "its file is gone again");
+    }
+
+    #[test]
+    fn the_alpha_of_a_local_picture_is_known_in_a_slot_past_the_end_of_the_list() {
+        for has_alpha in [true, false] {
+            let mut s = TextureStreamer::new(PathBuf::new());
+            assert!(s.alpha_channel_by_slot.is_empty());
+            let id = Uuid::from_u128(1);
+            s.register_local_image(id, 30, AlphaKind::Opaque, has_alpha);
+            let before = s.picture_alpha(&id);
+            // another upload, into a later slot, makes the list longer
+            set_slot_alpha_channel(&mut s.alpha_channel_by_slot, &mut s.generation, &mut s.alpha_changes, 5000, true);
+            assert_eq!((before, s.picture_alpha(&id)), (Some(has_alpha), Some(has_alpha)));
+        }
     }
 
     #[test]
