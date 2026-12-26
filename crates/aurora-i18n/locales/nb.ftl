@@ -3492,7 +3492,6 @@ ui-options-backup-restore-confirm = Gjenopprett
 ui-options-backup-restored = Innstillingene ble gjenopprettet fra sikkerhetskopien.
 ui-options-backup-restore-failed = Noen filer fra sikkerhetskopien kunne ikke skrives.
 ui-options-remove-aurora = Fjern Aurora fra denne datamaskinen
-ui-options-remove-aurora-help = Fjerner det Aurora har registrert på denne datamaskinen utenfor sine egne mapper: lenkebehandleren, nøklene og de lagrede passordene i systemets legitimasjonslager, Blender-tillegget. Viser deretter mappene som er igjen, slik at du kan slette dem sammen med vieweren.
 ui-options-remove-aurora-button = Fjern…
 uninstall-title = Vil du fjerne Aurora fra denne datamaskinen?
 uninstall-text = Aurora fjerner følgende, som den har registrert utenfor sine egne mapper. Den virker til du avslutter den, men lagrede passord glemmes, og hurtigbufferen lastes ned på nytt. En lenkebehandler som åpner et annet program, blir latt være som den er.

@@ -3492,7 +3492,6 @@ ui-options-backup-restore-confirm = Geri Yükle
 ui-options-backup-restored = Ayarlar yedekten geri yüklendi.
 ui-options-backup-restore-failed = Yedeğin bazı dosyaları yazılamadı.
 ui-options-remove-aurora = Aurora'yı bu bilgisayardan kaldır
-ui-options-remove-aurora-help = Aurora'nın bu bilgisayarda kendi klasörleri dışında kaydettiklerini kaldırır: bağlantı işleyicisi, sistemin kimlik bilgisi deposundaki anahtarlar ve kayıtlı parolalar, Blender eklentisi. Ardından, görüntüleyiciyle birlikte silmeniz için kalan klasörleri listeler.
 ui-options-remove-aurora-button = Kaldır…
 uninstall-title = Aurora bu bilgisayardan kaldırılsın mı?
 uninstall-text = Aurora, kendi klasörleri dışında kaydettiği aşağıdakileri kaldırır. Siz çıkana kadar çalışmaya devam eder, ancak kayıtlı parolalar unutulur ve önbellek yeniden indirilir. Başka bir programı açan bir bağlantı işleyicisi olduğu gibi bırakılır.
