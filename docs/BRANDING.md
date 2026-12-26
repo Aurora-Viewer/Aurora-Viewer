@@ -227,7 +227,8 @@ dragging a handle switch to `violet_light`, like any selection.
   circles are marks (status dots, notification dot).
 - **Collapsible sections.** `widgets::collapsing`: a full-width row with a
   Tabler chevron and the title of the section, lit as a pill on hover,
-  without a line; never `egui::CollapsingHeader`.
+  without a line; never `egui::CollapsingHeader`. In a narrow column,
+  `widgets::collapsing_flush` keeps the body at the full width, unindented.
 - **Colours.** A colour is chosen with `widgets::color_button`: the swatch
   opens a small glass panel (saturation / value field, hue bar, new colour
   above the old one, R G B and hexadecimal fields, eyedropper), never

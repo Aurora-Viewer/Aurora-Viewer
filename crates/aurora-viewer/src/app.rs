@@ -27260,6 +27260,12 @@ impl ApplicationHandler for App {
                         // the map keeps its place after a teleport
                         // (with AURORA_DEMO_TP), the setting untouched
                         self.worldmap_ui.demo_keep_place = true;
+                    } else if word == "grid-coords" {
+                        // the regions' grid coordinates, the setting untouched
+                        self.worldmap_ui.demo_grid_coords = true;
+                    } else if word == "legend-folded" {
+                        // the side panel's legend folded at first
+                        self.worldmap_ui.demo_legend_folded = true;
                     } else if word == "show-on-map" {
                         self.world.map.show_location(256000.0 + 128.0, 256256.0 + 128.0, 25.0);
                     } else if word == "minimized" {

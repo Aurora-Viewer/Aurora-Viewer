@@ -511,6 +511,32 @@ pub fn collapsing_forced<R>(
         title.into(),
         default_open,
         open,
+        true,
+        &mut super::dyn_body(body, &mut out),
+    );
+    Collapsing { header, body: out }
+}
+
+/// [`collapsing`] whose body keeps the header's whole width, without the
+/// indent: for a narrow column, where the indent would push the longer
+/// labels of some languages onto a second line.
+pub fn collapsing_flush<R>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id_salt: impl egui::AsIdSalt,
+    title: impl Into<egui::WidgetText>,
+    default_open: bool,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> Collapsing<R> {
+    let mut out = None;
+    let header = section_dyn(
+        ui,
+        p,
+        egui::IdSalt::new(id_salt),
+        title.into(),
+        default_open,
+        None,
+        false,
         &mut super::dyn_body(body, &mut out),
     );
     Collapsing { header, body: out }
@@ -518,6 +544,7 @@ pub fn collapsing_forced<R>(
 
 /// `collapsing_forced` for every section: one copy, not one per body
 /// (`widgets::dyn_body`). Its header row.
+#[allow(clippy::too_many_arguments)]
 fn section_dyn(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -525,13 +552,16 @@ fn section_dyn(
     title: egui::WidgetText,
     default_open: bool,
     open: Option<bool>,
+    indented: bool,
     body: &mut dyn FnMut(&mut egui::Ui),
 ) -> egui::Response {
     // One unit with the body under the header, like the stock header: a
     // section can sit in a grid, and its id is the one egui gave it there.
-    ui.vertical(|ui| section(ui, p, id_salt, title, default_open, open, body)).inner
+    ui.vertical(|ui| section(ui, p, id_salt, title, default_open, open, indented, body))
+        .inner
 }
 
+#[allow(clippy::too_many_arguments)]
 fn section(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -539,6 +569,7 @@ fn section(
     title: egui::WidgetText,
     default_open: bool,
     open: Option<bool>,
+    indented: bool,
     body: &mut dyn FnMut(&mut egui::Ui),
 ) -> egui::Response {
     const CARET: f32 = 12.0;
@@ -595,7 +626,11 @@ fn section(
         let text = super::row_text_origin(ui.painter(), &galley, rect.left() + indent, rect.center().y);
         ui.painter().galley(text, galley, p.ink);
     }
-    state.show_body_indented(&header, ui, body);
+    if indented {
+        state.show_body_indented(&header, ui, body);
+    } else {
+        state.show_body_unindented(ui, body);
+    }
     header
 }
 
