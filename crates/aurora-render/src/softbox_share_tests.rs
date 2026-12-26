@@ -323,10 +323,13 @@ fn a_surface_with_projector_shadows_has_the_softbox_filter_once() {
     use crate::shader_paths::ShaderPaths;
     use crate::shader_prune::{kept_of, prune};
     let calls = |source: &str, name: &str| source.matches(&format!("{name}(")).count() - source.matches(&format!("fn {name}(")).count();
-    let whole = format!("{}\n{}\n{}", common(), object(), crate::env_wgsl());
+    let ground = format!("{}\n{}", crate::env_wgsl(), include_str!("shaders/far_terrain.wgsl"));
+    let whole = format!("{}\n{}\n{ground}", common(), object());
     assert_eq!((calls(&whole, "softbox_light"), calls(&whole, "softbox_share")), (1, 1));
+    assert!(!ground.contains("SOFTBOX_PATH"), "shader_paths.rs does not go over these");
     for (paths, with) in [(ShaderPaths::ALL, true), (ShaderPaths::ALL.without(ShaderPaths::SOFTBOX), false)] {
-        let source = crate::renderer::scene_shader_source(wgpu::Features::empty(), paths);
+        // (the scene's shaders, and behind them the far ground's)
+        let source = crate::far_terrain::shader_source(wgpu::Features::empty(), paths);
         let mut module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         prune(&mut module);
         let mut shadowed = Vec::new();
@@ -340,7 +343,7 @@ fn a_surface_with_projector_shadows_has_the_softbox_filter_once() {
             assert_eq!(softbox, with && has("projector_shadow"), "{}", entry.name);
             assert_eq!(has("softbox_prepare"), softbox, "{}", entry.name);
         }
-        for entry in ["fs_opaque", "fs_blend", "fs_terrain", "fs_terrain_pbr"] {
+        for entry in ["fs_opaque", "fs_blend", "fs_terrain", "fs_terrain_pbr", "fs_far"] {
             assert!(shadowed.contains(&entry), "{entry} is not in {shadowed:?}");
         }
     }

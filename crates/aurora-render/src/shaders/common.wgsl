@@ -3950,6 +3950,13 @@ fn softbox_prepare(world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>, mirrored
     }
 }
 
+// Whether a softbox may cast a shadow in this frame, for the shaders that
+// shader_paths.rs does not go over (env.wgsl, far_terrain.wgsl): never in one
+// without the filter.
+fn softbox_on() -> bool {
+    return SOFTBOX_PATH && frame_params_z() > 0.5;
+}
+
 // Light left by the shadow map of projector `i` (1: lit, or no map), as
 // spotLightF.glsl with sampleSpotShadow / pcfSpotShadow (shadowUtil.glsl):
 // the configured budget extends the Legacy Viewer's two-map limit without
