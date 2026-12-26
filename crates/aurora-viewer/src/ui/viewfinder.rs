@@ -21,6 +21,7 @@ mod light;
 mod looks;
 pub mod placed_lights;
 mod presets;
+mod side_panel;
 pub use controls::{CamMode, Pad, roll_text};
 pub use isolate::{Isolate, IsolateRow};
 pub use presets::{Preset, PresetForm, anchor_icon};
@@ -1203,7 +1204,7 @@ impl Viewfinder {
         }
 
         // the histogram
-        let h = Rect::from_min_size(Pos2::new(screen.right() - GAP - 150.0, screen.top() + 52.0), Vec2::new(150.0, 62.0));
+        let h = histogram_place(screen, self.columns);
         back.rect_filled(h, ctx.global_style().visuals.window_corner_radius, p.navy.gamma_multiply(0.45));
         back.rect_stroke(
             h,
@@ -2321,33 +2322,16 @@ impl Viewfinder {
         view: &View,
         out: &mut Vec<Out>,
     ) {
-        egui::Area::new(Id::unique("vf_drawer"))
-            .order(Order::Foreground)
-            .fade_in(false)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(Pos2::new(dock_left(screen, self.columns), screen.top() + 128.0))
-            .show(ctx, |ui| {
-                widgets::overlay(ui, p, egui::Margin::same(12), |ui| {
-                    ui.set_width(316.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(aurora_i18n::tr!("photo-vf-drawer"))
-                                .font(bold(ctx, 14.0))
-                                .color(p.ink),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::icon_button(ui, p, "x", aurora_i18n::tr!("common-close"), true) {
-                                self.drawer = false;
-                            }
-                        });
-                    });
-                    let mut actions = Vec::new();
-                    // above the bottom bar, the shutter and the gallery under it
-                    let room = (screen.height() - 128.0 - 120.0 - 190.0).max(160.0);
-                    panel.drawer(ui, p, s, fov, default_fov, view, room, &mut actions);
-                    out.extend(actions.into_iter().map(Out::Panel));
-                });
-            });
+        side_panel::shell(ctx, p, "vf_drawer", screen, dock_left(screen, self.columns), &mut |ui| {
+            if side_panel::title(ui, p, aurora_i18n::tr!("photo-vf-drawer")) {
+                self.drawer = false;
+            }
+            let mut actions = Vec::new();
+            // above the bottom bar, the shutter and the gallery under it
+            let room = (screen.height() - side_panel::TOP - 120.0 - 190.0).max(160.0);
+            panel.drawer(ui, p, s, fov, default_fov, view, room, &mut actions);
+            out.extend(actions.into_iter().map(Out::Panel));
+        });
     }
 }
 
@@ -2522,6 +2506,12 @@ fn dock_left(screen: Rect, columns: usize) -> f32 {
         0.0
     };
     screen.right() - 84.0 - second
+}
+
+/// The histogram: beside the dock, above where the panels start.
+fn histogram_place(screen: Rect, columns: usize) -> Rect {
+    let size = Vec2::new(150.0, 62.0);
+    Rect::from_min_size(Pos2::new(dock_left(screen, columns) - size.x, screen.top() + 52.0), size)
 }
 
 /// The dock's columns on this `screen`: twelve buttons, and the inventory's.
@@ -2985,6 +2975,19 @@ mod dock_tests {
         };
         assert_eq!(clicked(true), 1);
         assert_eq!(clicked(false), 0);
+    }
+
+    #[test]
+    fn the_histogram_stands_clear_of_the_dock_and_the_panels() {
+        for (w, h) in [(1280.0, 640.0), (1600.0, 900.0), (1920.0, 1080.0)] {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            for columns in [1, 2] {
+                let place = histogram_place(screen, columns);
+                assert_eq!(place.right(), dock_left(screen, columns));
+                assert_eq!(place.size(), Vec2::new(150.0, 62.0));
+                assert!(place.bottom() < screen.top() + side_panel::TOP);
+            }
+        }
     }
 
     #[test]
