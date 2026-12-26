@@ -330,7 +330,7 @@ fn a_surface_with_projector_shadows_has_the_softbox_filter_once() {
         let mut module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         prune(&mut module);
         let mut shadowed = Vec::new();
-        for entry in module.entry_points.iter().filter(|e| e.stage == naga::ShaderStage::Fragment) {
+        for entry in &module.entry_points {
             let (functions, globals) = kept_of(&module, entry.stage, &entry.name, &[]);
             let has = |name: &str| functions.iter().chain(&globals).any(|n| n == name);
             if has("projector_shadow") {
