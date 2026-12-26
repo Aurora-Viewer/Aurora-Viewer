@@ -364,7 +364,7 @@ impl App {
             // the hidden cursor is the camera's: the crosshair, never a window (#1343)
             return false;
         }
-        if self.ik_editor.manipulator_owns_pointer() {
+        if self.ik_editor.manipulator_owns_pointer() || self.shape_ui.handles_pointer {
             return true;
         }
         ui::widgets::pointer_over_ui(&self.egui_ctx, self.cursor_points())
