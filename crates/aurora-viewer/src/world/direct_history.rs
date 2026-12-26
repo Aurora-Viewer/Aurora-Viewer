@@ -1112,6 +1112,9 @@ impl World {
                 self.direct_place(id);
             }
         }
+        // into the offers themselves as soon as it is known: the captures
+        // are bounded, so an old one can go at any time
+        self.keep_offer_times();
     }
 
     /// An incoming direct message entered its session (processNewMessage):

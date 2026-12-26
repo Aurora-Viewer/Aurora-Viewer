@@ -1116,6 +1116,19 @@ impl Notifications {
         self.outcomes.insert(id, outcome);
     }
 
+    /// [`Self::note`] for an entry about to be removed some other way: one
+    /// pushed this frame is not in `seen` yet, and `take_departures` only
+    /// collects what it has seen, so it is snapshot first.
+    pub fn note_departing(&mut self, id: u64, outcome: Outcome) {
+        if !self.seen.iter().any(|(seen, _)| *seen == id) {
+            let entry = self.listed().find(|n| n.id == id).map(|n| self.departure_entry(n));
+            if let Some(entry) = entry {
+                self.seen.push((id, entry));
+            }
+        }
+        self.note(id, outcome);
+    }
+
     /// Announce the Marketplace deliveries found in one pass (#752): one
     /// card with the delivery's name, or for several (an offline backlog at
     /// login) one card counting them, their names, and the inbox to show.

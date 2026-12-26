@@ -313,6 +313,22 @@ fn a_relog_reads_its_own_save_until_written_and_retries_a_failed_one() {
     assert!(!retry_due(Some(true), long));
 }
 
+/// Their offer and their acceptance of ours in one frame: the offer's entry
+/// is settled before the history has seen it, and still reaches it.
+#[test]
+fn an_offer_settled_as_it_arrives_reaches_the_history() {
+    let mut w = world();
+    offer(&mut w, 0x10);
+    friend_im(&mut w, im::FRIENDSHIP_ACCEPTED, 0x30, false, 0);
+    let gone = w.notifications.take_departures();
+    assert!(
+        gone.iter()
+            .any(|e| e.outcome == crate::world::notification_history::Outcome::Answered),
+        "{}",
+        gone.len()
+    );
+}
+
 /// Blocked after their offer came, before the save: not kept for the next
 /// login, and it does not hold the exit.
 #[test]

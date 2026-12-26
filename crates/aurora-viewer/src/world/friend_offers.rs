@@ -438,7 +438,8 @@ impl World {
         let theirs = |d: &Data| matches!(d, Data::Friend { from: f, .. } if *f == from);
         let entries: Vec<u64> = self.notifications.list.iter().filter(|n| theirs(&n.data)).map(|n| n.id).collect();
         for id in entries {
-            self.notifications.note(id, super::notification_history::Outcome::Answered);
+            self.notifications
+                .note_departing(id, super::notification_history::Outcome::Answered);
         }
         self.notifications.list.retain(|n| !theirs(&n.data));
         self.friend_offers.carried.retain(|k| k.from != from);
