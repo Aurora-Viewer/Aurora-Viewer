@@ -3763,6 +3763,10 @@ pub(crate) struct Backend {
     /// in its own `Taa` (`TargetSet`). A snapshot's left unused goes after
     /// `DLSS_ASIDE`, and any goes when the targets are refused.
     dlss_aside: Option<(crate::dlss::Dlss, Instant)>,
+    /// What a live film's frames are drawn to while the window gives no
+    /// image (`Capture::needs_no_window`), with when the last one was: kept
+    /// from one to the next (`film_image_goes`).
+    film_image: Option<(wgpu::Texture, Instant)>,
     /// DLSS frame generation's images while it runs (`fg_on`, dlss_fg.rs)
     fg: Option<crate::dlss_fg::FrameGen>,
     /// The size (and whether the presenter's ring) the video memory last
@@ -8333,6 +8337,7 @@ impl Backend {
             dlss_drew: None,
             dlss_aside: None,
             fg: None,
+            film_image: None,
             fg_refused: None,
             fg_gave_up: Default::default(),
             fg_gave_up_shown: None,
@@ -14901,6 +14906,18 @@ impl Backend {
         })
     }
 
+    /// The image of a live film's frame without the window: the last one's,
+    /// or a new one at the first and after a change of size.
+    fn film_image(&mut self, now: Instant) -> wgpu::Texture {
+        let (size, format) = ((self.config.width, self.config.height), self.config.format);
+        let image = match self.film_image.take() {
+            Some((image, _)) if (image.width(), image.height()) == size && image.format() == format => image,
+            _ => self.offscreen_image("film without a window"),
+        };
+        self.film_image = Some((image.clone(), now));
+        image
+    }
+
     /// Render one frame from its packet.
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     fn render_xr(&mut self, mut packet: FramePacket) -> Result<FrameResult, Box<FramePacket>> {
@@ -16170,9 +16187,17 @@ impl Backend {
         // read back all the same, and not presented)
         let surface_tex = match (surface_tex, &wanted) {
             (None, Some(film)) if film.needs_no_window() && window_frame && !self.lost.get() => {
-                Some(FrameTarget::Offscreen(self.offscreen_image("film without a window")))
+                Some(FrameTarget::Offscreen(self.film_image(t_acquire)))
             }
-            (image, _) => image,
+            (image, _) => {
+                if window_frame
+                    && let Some((_, last)) = &self.film_image
+                    && crate::packet::film_image_goes(image.is_some(), t_acquire.saturating_duration_since(*last))
+                {
+                    self.film_image = None;
+                }
+                image
+            }
         };
         // frame generation's feature, kept while it is only paused, goes
         // once it is off, its images were refused at the window's size (a
