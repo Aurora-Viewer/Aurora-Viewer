@@ -184,9 +184,10 @@ pub struct Updater {
     prepared: Option<Workspace>,
     /// The number of the last check started (`Event::Checked`).
     generation: u64,
-    /// The check a change of channel gave up for that one: a required update
-    /// it tells of a moment later counts as one read just before.
-    replaced: Option<u64>,
+    /// The checks changes of channel gave up for that one: a required update
+    /// they tell of a moment later counts as one read just before, until the
+    /// check of the channel followed has answered.
+    replaced: Vec<u64>,
     /// That check is a periodic one, still running.
     quiet_check: bool,
     /// The download running or prepared was started by a periodic check:
@@ -293,7 +294,7 @@ impl Updater {
             cancel: Cancel::default(),
             prepared: None,
             generation: 0,
-            replaced: None,
+            replaced: Vec::new(),
             quiet_check: false,
             quiet_download: false,
             last_check: None,
@@ -434,15 +435,23 @@ impl Updater {
     /// `Event::Required`. (A periodic check's answer is a notice in world:
     /// it waits for the end of the check.)
     fn require(&mut self, release: Release, generation: u64, settings: &mut Settings) {
-        let current = generation == self.generation || self.replaced == Some(generation);
-        // what the check under way finds stands: the one it replaced, told
+        let replaced = self.replaced.contains(&generation);
+        // what the check under way finds stands: one it replaced, told
         // later, cannot put its own release back
         if generation == self.generation {
-            self.replaced = None;
+            self.replaced.clear();
+        } else if !replaced {
+            return;
         }
-        if current && !self.quiet_check && matches!(self.state, State::Checking | State::Rollback) {
+        let asking = matches!(self.state, State::Checking | State::Rollback);
+        // the check under way failed before the one it replaced has told
+        let failed = replaced && matches!(self.state, State::Error(_) | State::Idle);
+        if !self.quiet_check && (asking || failed) {
             self.release = Some(release);
             self.follow_grace(settings);
+            if failed && self.offer_again() {
+                self.open |= self.on_login_screen;
+            }
         }
     }
 
@@ -464,7 +473,7 @@ impl Updater {
             let left = self.generation;
             self.state = State::Idle;
             self.check(runtime, manual);
-            self.replaced = Some(left);
+            self.replaced.push(left);
             self.open = open;
             self.closed = closed;
         }
@@ -581,7 +590,6 @@ impl Updater {
 
     fn spawn_check(&mut self, runtime: &tokio::runtime::Handle) {
         self.generation += 1;
-        self.replaced = None;
         let generation = self.generation;
         let source = self.source.clone();
         let channel = self.channel;
@@ -654,6 +662,9 @@ impl Updater {
             self.spawn_check(runtime);
         }
         while let Some(event) = self.unread.pop_front().or_else(|| self.rx.try_recv().ok()) {
+            if matches!(&event, Event::Checked { result: Ok(_), generation, .. } if *generation == self.generation) {
+                self.replaced.clear();
+            }
             match event {
                 Event::Checked { generation, .. } if generation != self.generation => {}
                 Event::Required { release, generation } => self.require(release, generation, settings),
@@ -1373,6 +1384,55 @@ mod tests {
                 checked(&updater, Err(Failure::Network));
                 updater.poll(&mut settings, &mut info, rt.handle());
                 assert!(updater.required() && updater.blocks_login());
+            }
+        }
+    }
+
+    /// The channel changed twice during the checks: the first check's
+    /// required update still counts, told before or after the last one fails,
+    /// but not once the last one has answered, a rolled back update's too.
+    #[test]
+    fn a_required_update_outlives_two_channel_changes() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for (answer, told_first, counts) in [
+            (Err(Failure::Network), true, true),
+            (Err(Failure::Network), false, true),
+            (Ok(None), true, false),
+            (Ok(None), false, false),
+        ] {
+            for rollback in [false, true] {
+                let mut updater = Updater::new(rt.handle(), Channel::Stable);
+                updater.enabled = true;
+                updater.on_login_screen = true;
+                updater.state = State::Idle;
+                updater.check(rt.handle(), false);
+                updater.rollback_notice = rollback;
+                let first = updater.generation;
+                let mut settings = Settings::default();
+                let mut info = LoginInfo::preview_release("0.2.0");
+                for channel in [Channel::Beta, Channel::Stable] {
+                    settings.update_channel = channel;
+                    updater.poll(&mut settings, &mut info, rt.handle());
+                }
+                assert_eq!(updater.generation, first + 2);
+                let release = release("v0.3.0", true);
+                let required = Event::Required {
+                    release,
+                    generation: first,
+                };
+                if told_first {
+                    updater.tx.send(required).expect("event");
+                    updater.poll(&mut settings, &mut info, rt.handle());
+                    assert!(updater.required());
+                    checked(&updater, answer.clone());
+                } else {
+                    checked(&updater, answer.clone());
+                    updater.poll(&mut settings, &mut info, rt.handle());
+                    updater.tx.send(required).expect("event");
+                }
+                updater.poll(&mut settings, &mut info, rt.handle());
+                assert_eq!(updater.required(), counts, "told first: {told_first}, rollback: {rollback}");
+                assert_eq!(updater.blocks_login(), counts);
             }
         }
     }
