@@ -1,3 +1,13 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] newview/lltexturefetch.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A texture goes from the network to the staging memory without waiting for
 //! a frame: its reply is handed to a worker as its last byte arrives, which
 //! joins it to what was held, reads its size, chooses the level that its size

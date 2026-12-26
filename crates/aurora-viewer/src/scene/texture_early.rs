@@ -1,3 +1,13 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] newview/lltexturefetch.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A texture is shown at the size that the screen asks from its first bytes
 //! on. The quality layers that begin a file describe every size at once: the
 //! same 16 KB of a 1024 x 1024 give 24 dB as the eighth of its size that they

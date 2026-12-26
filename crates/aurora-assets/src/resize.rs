@@ -1,8 +1,24 @@
-//! Pixels brought to another size by what they hold: colour is averaged in
-//! linear light, which keeps the brightness of a resized picture; the vectors
-//! of a normal map come out with the length of one; packed data are averaged
-//! as they are. Alpha is averaged as it is in all three, and weighs nothing in
-//! the others.
+// Original copyright notices of the code this file ports or follows, from the
+// Alchemy sources (indra/) and from the pnj2k crate, which they call:
+//   [Alchemy] llimagej2crs/alimagej2crs.cpp, llimagej2crs/alimagej2crs.h
+//     Copyright (C) 2026, Rye
+//     originally LGPL 2.1 only
+//   pnj2k 0.3.0 (https://github.com/AlchemyViewer/pnj2k), `encode::resize`
+//     Copyright (c) 2026 Rye
+//     MIT OR Apache-2.0, used here under Apache-2.0
+// Alchemy's changes to these sources: Copyright (C) Alchemy Viewer Project.
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! Pixels brought to another size by what they hold, as the Alchemy viewer
+//! resizes an upload (`ALImageJ2CRS::resizeImpl`,
+//! llimagej2crs/alimagej2crs.cpp, which hands it to pnj2k): colour is averaged
+//! in linear light, which keeps the brightness of a resized picture; the vectors
+//! of a normal map come out with the length of one; packed data are averaged as
+//! they are. Alpha is averaged as it is in all three, and weighs nothing in the
+//! others. What it gives was compared with what pnj2k gives.
 //!
 //! Along each side, a smaller picture takes the average of the pixels each of
 //! its own covers, the two at the ends for their share; a larger one goes in a

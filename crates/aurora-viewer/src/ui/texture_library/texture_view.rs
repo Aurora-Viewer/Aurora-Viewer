@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llpreviewtexture.cpp, newview/llpreviewtexture.h,
-//   newview/lltexturectrl.cpp
+//   newview/lltexturectrl.cpp, newview/llviewertexture.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, uploader and

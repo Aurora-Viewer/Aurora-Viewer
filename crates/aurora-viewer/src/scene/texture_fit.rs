@@ -1,3 +1,13 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] newview/llviewertexturelist.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Fits the textures to a card that has no room for all of them: what
 //! `texture_share.rs` finds from what each byte shows, plugged where the
 //! streamer chooses a level, makes a picture and lowers one.
@@ -304,8 +314,8 @@ impl TextureStreamer {
     /// What is near the camera and in the middle of the view is sized larger
     /// (`texture_importance::texture_pixels`). Under pressure too with the
     /// share, which compares the sizes: they must not move with what it finds.
-    /// Not under the steps, as the Legacy Viewer divides it out with its discard
-    /// bias (updateImageDecodePriority).
+    /// Not under the steps, as the Second Life viewer divides it out with its
+    /// discard bias (LLViewerTextureList::updateImageDecodePriority).
     pub fn boosts(&self) -> bool {
         self.share.is_some() || self.stats.pressure == 0
     }

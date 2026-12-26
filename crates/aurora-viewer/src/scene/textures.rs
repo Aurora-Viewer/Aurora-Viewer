@@ -1,6 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/app_settings/shaders/class1/deferred/bumpF.glsl,
+//   newview/lldrawpoolbump.cpp,
 //   newview/lldrawpoolwaterexclusion.cpp, newview/lldrawpoolwaterexclusion.h,
 //   llimage/llimage.h, llrender/llimagegl.cpp, llrender/llimagegl.h,
 //   newview/llpanelface.cpp, newview/llpanelface.h,
