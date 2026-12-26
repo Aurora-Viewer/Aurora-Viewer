@@ -2308,6 +2308,7 @@ impl Renderer {
                 wait_render_ms: t0.elapsed().as_secs_f32() * 1000.0,
                 blend_exact_refused: self.last_stats.blend_exact_refused,
                 ray_tracing_aside: self.last_stats.ray_tracing_aside,
+                traced: self.last_stats.traced,
                 ..Default::default()
             };
         }
@@ -2633,6 +2634,7 @@ impl Renderer {
                 video_memory_full: self.last_stats.video_memory_full,
                 blend_exact_refused: self.last_stats.blend_exact_refused,
                 ray_tracing_aside: self.last_stats.ray_tracing_aside,
+                traced: self.last_stats.traced,
                 window_refused: self.last_stats.window_refused,
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,

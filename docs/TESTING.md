@@ -7968,11 +7968,17 @@ both open states and the selection count. Capture at frame 620.
   (then twice as long each time, up to 5 minutes), once the video memory
   has room for that many MB and 256 more: targets made beside the world,
   which stays as it is when they are refused; with room, `ray tracing:
-  there is room in the video memory again, it comes back`. With
-  `AURORA_VRAM_BUDGET_MB` under what the viewer uses, it stays aside.
-  Turned off and on again in Preferences, it is tried at once; a smaller
-  world (3D render scale, the DLSS or FSR mode, the window) or less Texture
-  memory ends the wait, and it comes back at the next reading with room.
+  there is room in the video memory again, it comes back`. Traced again
+  for 10 s, a second notification says it is back, in the place of the
+  first; a pause after that one is said again, and the next "back" then
+  waits twice as long (up to 15 minutes; 10 s again once one has lasted
+  half an hour). None after ray tracing was turned off or other effects
+  chosen by hand; in mouselook, in the viewfinder and while a photo or a
+  film is drawn it waits for the end. With `AURORA_VRAM_BUDGET_MB` under
+  what the viewer uses, ray tracing stays aside. Turned off and on again
+  in Preferences, it is tried at once; a smaller world (3D render scale,
+  the DLSS or FSR mode, the window) or less Texture memory ends the wait,
+  and it comes back at the next reading with room.
   While the Render is paused behind another window (`AURORA_DEMO_BUSY_PAUSE`)
   it is not tried.
   The notification names the settings that can be lowered now, and its

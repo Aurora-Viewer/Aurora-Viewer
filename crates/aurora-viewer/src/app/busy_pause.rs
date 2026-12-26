@@ -78,10 +78,21 @@ impl BusyPause {
 /// (`RenderStats::ray_tracing_aside`): the first time, and again when the
 /// user chose other effects since, or after a while. The renderer tries again
 /// by itself: a place that stays short of memory would say it at each try.
+/// When ray tracing then comes back by itself and stays, that is said too
+/// ([`Self::back`]). The last of the two shown is always true: aside again
+/// after "back", it is said again.
 #[derive(Default)]
 pub(super) struct AsideNotice {
     aside: bool,
     said: Option<(crate::settings::RayTracingSettings, Instant)>,
+    /// "Back" is the last notice shown, and since when.
+    told_back: Option<Instant>,
+    /// Traced again since, after a pause that was said.
+    traced: Option<Instant>,
+    /// The notification of the two shown last.
+    shown: Option<u64>,
+    /// How many "back" in a row did not last ([`Self::hold`]).
+    short: u32,
     /// What the settings ask for, and since when.
     asked: Option<(crate::settings::RayTracingSettings, Instant)>,
     /// What the textures may take, in MB, at the last frame.
@@ -96,6 +107,11 @@ impl AsideNotice {
     /// Other effects chosen while it is aside are tried at once: said once
     /// they are refused too, and the last choice alone of several.
     const SETTLED: Duration = Duration::from_secs(1);
+    /// Traced for that long, it is said to be back; twice as long after each
+    /// "back" that did not last [`Self::AGAIN`], up to the longest: a place
+    /// that goes on filling the card has fewer and fewer of these pairs.
+    const HOLD: Duration = Duration::from_secs(10);
+    const LONGEST_HOLD: Duration = Duration::from_secs(15 * 60);
 
     /// Once per frame; true when it is to be shown.
     fn update(&mut self, aside: bool, asked: crate::settings::RayTracingSettings, now: Instant) -> bool {
@@ -105,18 +121,45 @@ impl AsideNotice {
         if !aside {
             // (turned off or changed by hand: turned on again, it is said)
             if self.said.is_some_and(|(said, _)| said != asked) {
-                self.said = None;
+                (self.said, self.told_back, self.short) = (None, None, 0);
             }
             return false;
         }
         let show = match self.said {
             Some((said, _)) if said != asked => !was || now.duration_since(since) >= Self::SETTLED,
-            said => !was && said.is_none_or(|(_, at)| now.duration_since(at) >= Self::AGAIN),
+            said => !was && (self.told_back.is_some() || said.is_none_or(|(_, at)| now.duration_since(at) >= Self::AGAIN)),
         };
         if show {
             self.said = Some((asked, now));
+            if let Some(back) = self.told_back.take() {
+                let lasted = now.duration_since(back) >= Self::AGAIN;
+                self.short = if lasted { 0 } else { self.short.saturating_add(1) };
+            }
         }
         show
+    }
+
+    /// How long ray tracing is to have held before it is said to be back.
+    fn hold(&self) -> Duration {
+        Self::HOLD.saturating_mul(2u32.saturating_pow(self.short)).min(Self::LONGEST_HOLD)
+    }
+
+    /// Once per frame, after [`Self::update`]: true when it is to be said that
+    /// ray tracing is back, once it has held. `traced`: the frames trace again.
+    /// Only after a pause that was said, and not once the user turned it off or
+    /// chose other effects. `hidden`: no notice would be seen, or it would be
+    /// in the way of a picture; it is said afterwards.
+    fn back(&mut self, traced: bool, hidden: bool, now: Instant) -> bool {
+        if !traced || self.aside || self.said.is_none() || self.told_back.is_some() {
+            self.traced = None;
+            return false;
+        }
+        let since = *self.traced.get_or_insert(now);
+        let say = !hidden && now.duration_since(since) >= self.hold();
+        if say {
+            self.told_back = Some(now);
+        }
+        say
     }
 
     /// Once per frame, after [`Self::update`]: true when the textures may take
@@ -182,18 +225,22 @@ impl App {
     }
 
     /// Every frame, after the render: ray tracing put aside is said, with
-    /// what makes room for it (room_setting.rs). Not in the Legacy Viewer,
-    /// which traces nothing. `held`: what the textures take, in bytes. True
-    /// when the user has just lowered what they may take: ray tracing is
-    /// tried as soon as there is room (a smaller world the renderer sees by
-    /// itself).
+    /// what makes room for it (room_setting.rs), and that it is back. Not in
+    /// the Legacy Viewer, which traces nothing. `held`: what the textures take,
+    /// in bytes. True when the user has just lowered what they may take: ray
+    /// tracing is tried as soon as there is room (a smaller world the renderer
+    /// sees by itself).
     pub(super) fn ray_tracing_aside_frame(&mut self, held: u64) -> bool {
         let aside = self.last_render.ray_tracing_aside;
         self.options_ui.ray_tracing_aside = aside;
+        // (a world not drawn, or drawn small behind another window, says
+        // nothing of the room at its own size)
+        let traced = self.last_render.traced && !aside && !self.last_render.video_memory_full && !self.drawing_paused();
+        let now = Instant::now();
         // (not while the world has no room even without it: that has a notice
         // of its own, and this one says the world is drawn)
         let aside = aside && !self.last_render.video_memory_full;
-        if self.ray_tracing_aside.update(aside, self.settings.ray_tracing, Instant::now()) {
+        if self.ray_tracing_aside.update(aside, self.settings.ray_tracing, now) {
             use crate::world::notifications::{Data, Kind};
             let dlss = self.options_ui.dlss_mode_shown(&self.settings);
             let (body, data) = match RoomSetting::hint(&self.settings, dlss, held) {
@@ -201,9 +248,16 @@ impl App {
                 None => (aurora_i18n::tr!("ray-tracing-aside").to_owned(), Data::None),
             };
             let title = aurora_i18n::tr!("ray-tracing-aside-title");
-            self.world.notifications.push(Kind::Alert, title, body, data);
+            self.say_ray_tracing(Kind::Alert, title, body, data);
         }
         let filming = self.director_filming();
+        let hidden =
+            filming || self.snapshots.drawing() || self.capture_360.capturing() || self.photo_full_frame() || self.camera.mouselook();
+        if self.ray_tracing_aside.back(traced, hidden, now) {
+            use crate::world::notifications::{Data, Kind};
+            let title = aurora_i18n::tr!("ray-tracing-back-title");
+            self.say_ray_tracing(Kind::Info, title, aurora_i18n::tr!("ray-tracing-back").to_owned(), Data::None);
+        }
         if self.ray_tracing_aside.film(filming) {
             self.say_without_ray_tracing(aurora_i18n::tr!("ray-tracing-aside-film"));
         }
@@ -211,6 +265,22 @@ impl App {
         let (dedicated, shared, integrated) = self.options_ui.vram;
         let budget = self.settings.texture_budget(dedicated, shared, integrated);
         self.ray_tracing_aside.textures_lowered(budget)
+    }
+
+    /// That ray tracing is paused, or back: in the place of the one before,
+    /// which is not true any more.
+    fn say_ray_tracing(
+        &mut self,
+        kind: crate::world::notifications::Kind,
+        title: &str,
+        body: String,
+        data: crate::world::notifications::Data,
+    ) {
+        let notices = &mut self.world.notifications;
+        let id = notices.push(kind, title, body, data);
+        if let Some(before) = self.ray_tracing_aside.shown.replace(id) {
+            notices.list.retain(|n| n.id != before);
+        }
     }
 
     /// A photo or a 360° picture is drawn (`batch`: an outfit batch's
@@ -341,8 +411,8 @@ mod tests {
         let t = Instant::now();
         let ms = Duration::from_millis;
         let (mut less, mut least) = (Rt::DELUXE, Rt::DELUXE);
-        less.reflections = false;
-        (least.reflections, least.indirect) = (false, false);
+        less.indirect = false;
+        (least.indirect, least.lights) = (false, false);
         let mut n = AsideNotice::default();
         assert!(n.update(true, Rt::DELUXE, t));
         // refused in the frame that tried it: aside all along
@@ -356,6 +426,166 @@ mod tests {
         assert!(!n.update(true, less, t + ms(9500)));
         assert!(!n.update(false, less, t + ms(9600)));
         assert!(!n.update(false, less, t + ms(20_000)));
+    }
+
+    /// One frame of the two: the pause said, "back" said.
+    fn aside_frame(n: &mut AsideNotice, aside: bool, now: Instant) -> (bool, bool) {
+        use crate::settings::RayTracingSettings as Rt;
+        (n.update(aside, Rt::DELUXE, now), n.back(!aside, false, now))
+    }
+
+    #[test]
+    fn ray_tracing_is_said_to_be_back_once_it_has_held() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut n = AsideNotice::default();
+        assert_eq!(aside_frame(&mut n, false, t), (false, false));
+        assert_eq!(aside_frame(&mut n, false, t + s(60)), (false, false), "never aside");
+        assert_eq!(aside_frame(&mut n, true, t + s(100)), (true, false));
+        assert_eq!(aside_frame(&mut n, false, t + s(110)), (false, false));
+        // refused again before it held: "paused" is still what was said last
+        assert_eq!(aside_frame(&mut n, false, t + s(119)), (false, false));
+        assert_eq!(aside_frame(&mut n, true, t + s(120)), (false, false));
+        // (counted from its last return)
+        assert_eq!(aside_frame(&mut n, false, t + s(140)), (false, false));
+        assert_eq!(aside_frame(&mut n, false, t + s(149)), (false, false));
+        assert_eq!(aside_frame(&mut n, false, t + s(150)), (false, true));
+        assert_eq!(aside_frame(&mut n, false, t + s(151)), (false, false), "once");
+        assert_eq!(aside_frame(&mut n, false, t + s(9000)), (false, false));
+    }
+
+    #[test]
+    fn a_pause_after_back_was_said_is_said_again() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut n = AsideNotice::default();
+        assert_eq!(aside_frame(&mut n, true, t), (true, false));
+        aside_frame(&mut n, false, t + s(10));
+        assert_eq!(aside_frame(&mut n, false, t + s(20)), (false, true));
+        // well before AGAIN
+        assert_eq!(aside_frame(&mut n, true, t + s(21)), (true, false));
+        // that "back" did not last: the next one has to hold for longer
+        aside_frame(&mut n, false, t + s(41));
+        assert_eq!(aside_frame(&mut n, false, t + s(60)), (false, false));
+        assert_eq!(aside_frame(&mut n, false, t + s(61)), (false, true));
+        // this one did
+        let later = t + s(61) + AsideNotice::AGAIN;
+        assert_eq!(aside_frame(&mut n, true, later), (true, false));
+        aside_frame(&mut n, false, later + s(10));
+        assert_eq!(aside_frame(&mut n, false, later + s(20)), (false, true));
+    }
+
+    #[test]
+    fn a_choice_by_hand_is_not_said_to_be_back() {
+        use crate::settings::RayTracingSettings as Rt;
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut less = Rt::DELUXE;
+        less.indirect = false;
+        // turned off while it was aside, then on again; or other effects, for
+        // which there is room; or either while it was coming back
+        for chosen in [Rt::OFF, less] {
+            for returned in [false, true] {
+                let mut n = AsideNotice::default();
+                assert!(n.update(true, Rt::DELUXE, t));
+                if returned {
+                    assert_eq!(aside_frame(&mut n, false, t + s(1)), (false, false));
+                }
+                let traced = chosen.enabled;
+                for (at, rt, traced) in [
+                    (2, chosen, traced),
+                    (90, chosen, traced),
+                    (91, Rt::DELUXE, true),
+                    (900, Rt::DELUXE, true),
+                ] {
+                    assert!(!n.update(false, rt, t + s(at)));
+                    assert!(!n.back(traced, false, t + s(at)), "{chosen:?} at {at} s");
+                }
+                // and what is refused after that is said as the first time
+                assert_eq!(aside_frame(&mut n, true, t + s(901)), (true, false));
+                aside_frame(&mut n, false, t + s(911));
+                assert_eq!(aside_frame(&mut n, false, t + s(921)), (false, true));
+            }
+        }
+    }
+
+    #[test]
+    fn back_waits_for_the_rays_and_for_a_view_that_shows_notices() {
+        use crate::settings::RayTracingSettings as Rt;
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut n = AsideNotice::default();
+        assert!(n.update(true, Rt::DELUXE, t));
+        // not aside, but nothing is traced: the ray tracer is being made, or
+        // the world has no room even without it
+        for at in [10, 30] {
+            assert!(!n.update(false, Rt::DELUXE, t + s(at)));
+            assert!(!n.back(false, false, t + s(at)));
+        }
+        // held long enough, in the viewfinder or in a film: said after it
+        for at in [31, 41, 100] {
+            assert!(!n.update(false, Rt::DELUXE, t + s(at)));
+            assert!(!n.back(true, true, t + s(at)), "at {at} s");
+        }
+        assert!(n.back(true, false, t + s(101)));
+        assert!(!n.back(true, false, t + s(102)), "once");
+    }
+
+    /// The worst a place can do, second by second: ray tracing comes back at
+    /// once, and is refused again as soon as "back" was said.
+    #[test]
+    fn a_card_that_fills_up_again_and_again_says_so_less_and_less() {
+        let t = Instant::now();
+        let mut n = AsideNotice::default();
+        let (mut aside, mut backs) = (true, Vec::new());
+        for at in 0..4 * 3600 {
+            let (paused, back) = aside_frame(&mut n, aside, t + Duration::from_secs(at));
+            assert_eq!(paused, aside, "each pause after a \"back\" is said: {at} s");
+            if back {
+                backs.push(at);
+            }
+            aside = back;
+        }
+        let in_hour = |hour: u64| backs.iter().filter(|&&at| at / 3600 == hour).count();
+        assert_eq!(backs.iter().filter(|&&at| at < 600).count(), 5, "{backs:?}");
+        assert_eq!([0, 1, 2, 3].map(in_hour), [9, 4, 4, 4], "{backs:?}");
+    }
+
+    /// Whatever comes, in any order: nobody is left with "back" on the screen
+    /// while the world is drawn without ray tracing.
+    #[test]
+    fn the_last_of_the_two_notices_is_true() {
+        use crate::settings::RayTracingSettings as Rt;
+        let mut less = Rt::DELUXE;
+        less.indirect = false;
+        for seed in 1..200u32 {
+            let mut n = AsideNotice::default();
+            let (mut x, mut now, mut last_is_back, mut backs) = (seed.wrapping_mul(2_654_435_769), Instant::now(), false, 0);
+            let (mut aside, mut full, mut hidden, mut rt) = (false, false, false, Rt::DELUXE);
+            for _ in 0..2000 {
+                // (xorshift)
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                match x % 64 {
+                    0..12 => aside = !aside && rt.enabled,
+                    12..15 => full = !full,
+                    15..20 => hidden = !hidden,
+                    20 => rt = [Rt::OFF, less, Rt::DELUXE][(x >> 8) as usize % 3],
+                    _ => {}
+                }
+                aside &= rt.enabled;
+                now += Duration::from_secs(u64::from(x >> 16) % 30);
+                let paused = n.update(aside && !full, rt, now);
+                let back = n.back(rt.enabled && !aside && !full, hidden, now);
+                assert!(!(paused && back));
+                last_is_back = back || (last_is_back && !paused);
+                backs += u32::from(back);
+                assert!(!(last_is_back && aside && !full), "seed {seed}");
+                assert!(!back || !hidden);
+            }
+            assert!(backs > 0, "seed {seed}: nothing was tried");
+        }
     }
 
     #[test]
