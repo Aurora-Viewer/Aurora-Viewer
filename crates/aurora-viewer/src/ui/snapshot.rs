@@ -3431,7 +3431,6 @@ mod tests {
                 ..Default::default()
             };
             let mut frames = Frames::new();
-            let mut arrow = Pos2::ZERO;
             let mut draw = |ui: &mut egui::Ui| {
                 ui.set_width(WIDTH - 36.0);
                 dof_rows(ui, &p, &mut d, base, look);
@@ -3439,13 +3438,13 @@ mod tests {
             frames.run(Vec::new(), &mut draw);
             let texts = frames.run(Vec::new(), &mut draw);
             let row = texts.iter().find(|t| t.source == label).expect("the row").rect.center().y;
-            for t in texts.iter().filter(|t| t.source == "restore") {
-                if (t.rect.center().y - row).abs() < 8.0 {
-                    arrow = t.rect.center();
-                }
+            // (the arrow is the last thing of the row: a tip there is its own)
+            let mut shown = Vec::new();
+            for x in ((WIDTH as i32 - 76)..(WIDTH as i32 - 28)).step_by(6) {
+                let texts = frames.hover(Pos2::new(x as f32, row), &mut draw);
+                shown.extend(texts.into_iter().map(|t| t.source));
             }
-            let shown = frames.hover(arrow, &mut draw);
-            shown.into_iter().map(|t| t.source).collect::<Vec<_>>()
+            shown
         };
         for (label, value) in [
             (
