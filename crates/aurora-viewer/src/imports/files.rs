@@ -2216,7 +2216,8 @@ mod tests {
         let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         saved_at(&old, hour_ago);
         let started = std::time::SystemTime::now();
-        saved_at(&fresh, started);
+        // shortly before the read: still inside the time a save needs to settle
+        saved_at(&fresh, started - std::time::Duration::from_secs(1));
         let stamps = local::stamp_since(&[old.clone(), fresh.clone()], started);
         assert!(stamps[0].1.is_some(), "saved before the read: the version read");
         assert_eq!(stamps[1].1, None, "saved just now: loaded again");
