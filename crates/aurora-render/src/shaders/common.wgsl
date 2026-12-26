@@ -3175,17 +3175,19 @@ fn traced_bounced() -> f32 {
     return select(w, 1.0, w >= 2.0);
 }
 
-// The larger of two lights by their luminance, `p` where they are close,
+// The larger of two lights by their luminance, `p`'s where they are close,
 // without a step as one passes the other: by luminance never under `p`,
 // never over the larger, at most a twentieth of `p` under it (gi/tests.rs
-// mirrors it). Its hue goes to the larger's, so a channel of `p` may drop.
+// mirrors it). Its hue is the sum's: the larger's own drew an edge on a wall
+// where a grey light met a coloured one. A channel of `p` may drop.
 fn larger_of(p: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
     let lp = grey_of(p);
-    let d = grey_of(t) - lp;
-    if (d <= 0.0) { return p; }
+    let lt = grey_of(t);
+    if (lt <= 0.0) { return p; }
+    let d = max(lt - lp, 0.0);
     let k = max(0.1 * lp, 1e-6);
     let f = select(d - 0.5 * k, d * d / (2.0 * k), d < k);
-    return p + (t - p) * (f / d);
+    return (p + t) * ((lp + f) / (lp + lt));
 }
 
 // A face's ambient `kept`, of which the reflection probes give `lit` from
