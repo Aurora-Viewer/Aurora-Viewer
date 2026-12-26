@@ -76,12 +76,14 @@
 //     with changes by Ansariel Hiller (FS:Ansariel, joined group
 //     invitations), Cinder Roxley (FS:CR, offline IM conversations, script
 //     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
-//     online and chat sounds, experience notice sound), Kadah Coba (FS:KC,
+//     online and chat sounds, experience notice sound; keyword alerts in
+//     nearby chat, object IMs and friends' online lines after a patch by
+//     Manami Hokkigai), Kadah Coba (FS:KC,
 //     static eyes, object IM flash), Tonya Souther (FS:TS, online notices in
 //     chat) after a patch by Peyton Menges, Kitty Barnett (SL:KB, Refresh
 //     Attachments), Arrehn Oberlander (FS:AO, always fly), Selo Jacobus
-//     (FIRE-2434, unnamed objects marked) and Oren Hurvitz (FS:Oren, var
-//     region SLURLs)
+//     (FIRE-2434, unnamed objects marked), Oren Hurvitz (FS:Oren, var
+//     region SLURLs) and Armin Weatherwax (AW, OpenSim limits)
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
@@ -120,6 +122,9 @@
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //   [Second Life viewer] newview/llvoavatarself.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llmessage/llregionflags.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/llviewerdisplayname.cpp
@@ -183,6 +188,7 @@ pub mod fit_poses;
 pub mod flying_at_exit;
 pub mod footprints;
 mod friend_join;
+mod friend_offers;
 pub mod friend_rights;
 pub mod friends_only;
 pub mod group_ban_all;
@@ -202,6 +208,7 @@ pub mod land_moderation;
 pub mod land_stage;
 pub mod landmarks;
 pub mod legacy_lists;
+mod link_offers;
 pub mod lookat;
 pub mod lsl_syntax;
 pub mod lslbridge;
@@ -227,6 +234,7 @@ pub mod outfit_paste;
 pub mod parcel_env;
 pub mod parcel_visibility;
 pub mod parked;
+pub mod partial_blocks;
 pub mod particle_filters;
 pub mod payments;
 pub mod place_details;
@@ -409,7 +417,8 @@ pub enum ChatKind {
     ObjectIm,
     /// Ours, with the volume of a nearby line (Normal elsewhere).
     Own(ChatType),
-    /// The card of a teleport offer or request (`teleport_invites.rs`),
+    /// The card of a teleport offer or request (`teleport_invites.rs`) or of
+    /// an offer of friendship (`friend_offers.rs`),
     /// by its invitation: never written to the transcript.
     Invite(u64),
     /// The card of a resident's inventory offer (`inventory_offers.rs`), by
@@ -740,6 +749,9 @@ pub struct World {
     /// Lines not sent by a person neither count as unread nor alert
     /// (Preferences › Chat, #741, off), given every frame by the app.
     pub quiet_automated_chat: bool,
+    /// With it, a keyword in those lines still alerts (Preferences › Chat,
+    /// #6291, off), given every frame by the app.
+    pub compact_keyword_alerts: bool,
     /// What becomes of a blocked resident's nearby chat (Preferences ›
     /// Chat, hidden by default), given every frame by the app.
     pub blocked_chat: crate::settings::BlockedChat,
@@ -967,6 +979,8 @@ pub struct World {
     aliases_synced: u64,
     /// Block list (LLMuteList).
     pub mutes: mutes::MuteList,
+    /// The residents whose particles a local filter hides (`partial_blocks`).
+    pub particle_owners: partial_blocks::ParticleOwners,
     pub poser_consent: poser_consent::State,
     pub portals: portals::State,
     /// Firestorm LSL bridge messages kept out of nearby chat.
@@ -1055,6 +1069,10 @@ pub struct World {
     /// Library container until the simulator applies its new look, and the
     /// HUD pass leaves it out (`concealed`, `Scene::build_huds`).
     pub concealed_attachment: Uuid,
+    /// The HUDs that stay on screen, by the id of their root, while the
+    /// others are hidden (Show HUDs off: the ones RLVa locks); None while
+    /// every HUD shows. Set at each frame, read through `hud_put_away`.
+    pub kept_huds: Option<Vec<Uuid>>,
     /// Local dressing-room visibility; independent of photo choices.
     pub avatar_studio: bool,
     /// Avatar Studio's display-only hover height (metres) that our avatar's
@@ -1082,6 +1100,9 @@ pub struct World {
     pub teleport_invites: teleport_invites::TeleportInvites,
     /// Residents' inventory offers, as cards in their conversations.
     pub inventory_offers: inventory_offers::InventoryOffers,
+    /// Scripts' link offers in the notification centre, whose owner's name
+    /// may still be on its way (`link_offers.rs`).
+    link_offers: Vec<link_offers::LinkOffer>,
     /// Residents' direct payments, as cards in their conversations.
     pub payments: payments::Payments,
     /// The content rating chosen during the session and its sync with the
@@ -1372,6 +1393,7 @@ impl World {
             last_speaker: None,
             chat_badge: 0,
             quiet_automated_chat: false,
+            compact_keyword_alerts: false,
             blocked_chat: crate::settings::BlockedChat::Hidden,
             announce_incoming_im: false,
             script_dialog_limit: None,
@@ -1465,6 +1487,7 @@ impl World {
             recent: Default::default(),
             aliases_synced: 0,
             mutes: mutes::MuteList::default(),
+            particle_owners: Default::default(),
             poser_consent: poser_consent::State::default(),
             portals: portals::State::default(),
             lsl_bridge: lslbridge::LslBridge::default(),
@@ -1508,6 +1531,7 @@ impl World {
             parcel_env: Default::default(),
             photo_isolation: Default::default(),
             concealed_attachment: Uuid::nil(),
+            kept_huds: None,
             avatar_studio: false,
             avatar_studio_lift: 0.0,
             couple_hover: 0.0,
@@ -1548,6 +1572,7 @@ impl World {
             notifications: notifications::Notifications::default(),
             teleport_invites: teleport_invites::TeleportInvites::default(),
             inventory_offers: inventory_offers::InventoryOffers::default(),
+            link_offers: Vec::new(),
             payments: payments::Payments::default(),
             maturity: maturity::MaturityPreference::default(),
             teleport_access: Default::default(),
@@ -1581,7 +1606,7 @@ impl World {
     /// stays for the next one: the conversations and the nearby chat go, and
     /// the transcripts close (only their writer and settings are kept).
     pub fn reset(&mut self) {
-        self.flush_social_history();
+        self.finish_social_history();
         let lib = self.avatar_lib.clone();
         let cache_dir = self.cache_dir.take();
         // LLChatServiceHistory::stop; the manager stays, so that no ticket
@@ -1592,6 +1617,7 @@ impl World {
         chat_log.logout();
         // a setting, not the session's: the arrival's lines follow it too
         let quiet = self.quiet_automated_chat;
+        let compact_keyword_alerts = self.compact_keyword_alerts;
         let blocked_chat = self.blocked_chat;
         let fly_override = self.fly_override;
         // the rules are the computer's, not the session's
@@ -1605,6 +1631,7 @@ impl World {
         self.chat_service = chat_service;
         self.cache_dir = cache_dir;
         self.quiet_automated_chat = quiet;
+        self.compact_keyword_alerts = compact_keyword_alerts;
         self.blocked_chat = blocked_chat;
         self.fly_override = fly_override;
     }
@@ -2180,6 +2207,47 @@ impl World {
 
     pub fn main(&self) -> Option<&Region> {
         self.main_region.and_then(|h| self.regions.get(&h))
+    }
+
+    /// LLViewerRegion::canManageEstate (Second Life viewer,
+    /// indra/newview/llviewerregion.cpp): a god, an estate manager of the
+    /// region or its owner.
+    pub fn can_manage_estate(&self, h: RegionHandle) -> bool {
+        self.god_level > 0
+            || self
+                .regions
+                .get(&h)
+                .and_then(|r| r.info.as_ref())
+                .is_some_and(|i| i.is_estate_manager || i.owner == self.agent_id)
+    }
+
+    /// Whether a teleport to coordinates in that region lands where asked:
+    /// its REGION_FLAGS_ALLOW_DIRECT_TELEPORT (Second Life viewer,
+    /// indra/llmessage/llregionflags.h), or an estate manager's override.
+    /// A region whose handshake has not come yet is left to the simulator.
+    ///
+    /// Only Second Life's flags are trusted: OpenSim's statistics message
+    /// rebuilds them without this one (`EstateManagementModule.
+    /// GetRegionFlags`), replacing the handshake's true value every few
+    /// seconds. Elsewhere the simulator decides, as the reference viewers
+    /// always let it.
+    pub fn allows_direct_teleport(&self, h: RegionHandle, second_life: bool) -> bool {
+        if !second_life {
+            return true;
+        }
+        let flags = self.regions.get(&h).and_then(|r| r.info.as_ref()).map(|i| i.region_flags);
+        Self::direct_teleport_allowed(flags, self.can_manage_estate(h))
+    }
+
+    fn direct_teleport_allowed(region_flags: Option<u32>, manages_estate: bool) -> bool {
+        manages_estate || region_flags.is_none_or(|f| f & aurora_net::region_flags::ALLOW_DIRECT_TELEPORT != 0)
+    }
+
+    /// The handle of the known region holding the global point under
+    /// `origin` plus `pos`, else `origin` itself: a large region's interior
+    /// 256 m tiles are not regions of their own.
+    pub fn containing_region(&self, origin: RegionHandle, pos: Vec3) -> RegionHandle {
+        self.region_at_offset(origin, pos).map_or(origin, |(r, _)| r.handle)
     }
 
     /// Cached inventory can precede arrival and the login seed's services.
@@ -2878,7 +2946,7 @@ impl World {
         let mut clipped = local - delta * factor;
         clipped.x = clipped.x.clamp(0.0, size.x - 1e-5);
         clipped.y = clipped.y.clamp(0.0, size.y - 1e-5);
-        clipped.z = clipped.z.clamp(0.0, 4096.0 - 1e-5);
+        clipped.z = clipped.z.clamp(0.0, self.max_object_height() - 1e-5);
         origin + clipped
     }
 
@@ -2935,6 +3003,13 @@ impl World {
         !(self.quiet_automated_chat && kind.is_automated())
     }
 
+    /// A keyword in a line of this kind alerts: as `alerts`, or whoever says
+    /// it while the second option asks for it (#6291), as in Firestorm, which
+    /// has no quiet option and alerts on every line.
+    pub(crate) fn keyword_alerts(&self, kind: ChatKind) -> bool {
+        self.compact_keyword_alerts || self.alerts(kind)
+    }
+
     /// The nearby chat is read.
     pub fn nearby_read(&mut self) -> usize {
         self.chat_badge = 0;
@@ -2987,6 +3062,7 @@ impl World {
         let aliases = self.contact_sets.pseudonyms().iter().map(|(id, a)| (*id, a.clone())).collect();
         self.social.avatar_names.set_aliases(aliases);
         self.refresh_all_inventory_offer_names();
+        self.refresh_link_offer_owners(None);
     }
 
     /// Save profile fields (the profile window): shown at once, sent with
@@ -4640,9 +4716,13 @@ impl World {
             // stricter. No other condition drops it (no click needed, object
             // out of view or unknown, another region, Do Not Disturb).
             NetEvent::ScriptQuestion { task_id, object_name, .. } if self.object_blocked(&task_id, &object_name) => None,
+            // process_load_url: isMuted(object_id, object_name), isMuted(owner_id)
             NetEvent::LoadUrl {
-                object_id, object_name, ..
-            } if self.object_blocked(&object_id, &object_name) => None,
+                object_id,
+                object_name,
+                owner_id,
+                ..
+            } if self.script_dialog_blocked(&object_id, &object_name, &owner_id) => None,
             NetEvent::ScriptDialog {
                 sender,
                 object_id,
@@ -4685,16 +4765,19 @@ impl World {
                         buttons,
                     }
                 };
-                // the menu keeps the name for blocking; the card shows it on one line
+                // the menu keeps the name for blocking; the card shows it on one
+                // line, and the owner's above the script's message
                 let (object_name, owner_name) = (dialog_names::shown(&object_name).into_owned(), self.dialog_owner(&owner_name));
-                let title = format!("{object_name} ({owner_name})");
                 // the older prompt this one replaces closes, with no reply
                 // (LLScriptFloaterManager::onAddNotification)
                 let rule =
                     script_dialog_limit::replaces(self.script_dialog_limit.unwrap_or_default(), self.script_dialog_source(&object_id));
                 self.notifications
                     .close_script_prompts(|old, old_channel| script_dialog_limit::replaced(rule, (old, old_channel), (object_id, channel)));
-                let id = self.notifications.push(notifications::Kind::Script, title, message, data);
+                let body = dialog_names::owned(&owner_name, &message);
+                let id = self
+                    .notifications
+                    .push(notifications::Kind::Script, object_name.clone(), body, data);
                 self.link_object_notification(id, object_id, &object_name, &owner_name);
                 // LLScriptFloater ("script_floater") opening
                 self.ui_sounds.push(UiSound::ScriptFloaterOpen);
@@ -4864,20 +4947,12 @@ impl World {
             NetEvent::LoadUrl {
                 object_name,
                 object_id,
+                owner_id,
+                owner_is_group,
                 message,
                 url,
-                ..
             } => {
-                let body = format!("{message}\n{url}");
-                let object_name = dialog_names::shown(&object_name).into_owned();
-                let id = self.notifications.push(
-                    notifications::Kind::Url,
-                    aurora_i18n::tr!("extra-offers-a-link", object_name = object_name.to_string()),
-                    body,
-                    notifications::Data::Url(url),
-                );
-                self.notifications
-                    .link_name(id, object_name, notifications::NameTarget::Object(object_id));
+                self.on_link_offer((object_id, &object_name), owner_id, owner_is_group, &message, url);
                 None
             }
             NetEvent::ScriptTeleportRequest {
@@ -4908,12 +4983,14 @@ impl World {
                     self.social.names.insert(id, social::format_name(&first, &last));
                 }
                 self.refresh_inventory_offer_names(&who);
+                self.refresh_link_offer_owners(Some(&who));
                 None
             }
             NetEvent::DisplayNames { names, bad_ids, max_age } => {
                 self.social.avatar_names.on_display_names(&names, &bad_ids, max_age);
                 let who: Vec<Uuid> = names.iter().map(|n| n.id).chain(bad_ids.iter().copied()).collect();
                 self.refresh_inventory_offer_names(&who);
+                self.refresh_link_offer_owners(Some(&who));
                 None
             }
             NetEvent::DisplayNamesFailed(ids) => {
@@ -4923,6 +5000,7 @@ impl World {
             NetEvent::DisplayNameUpdate { name, old_display_name } => {
                 let notice = self.social.avatar_names.on_update(&name, &old_display_name);
                 self.refresh_inventory_offer_names(&[name.id]);
+                self.refresh_link_offer_owners(Some(&[name.id]));
                 log::info!("display name update: {notice}");
                 if self.social.avatar_names.notify_changes {
                     self.system_message(notice);
@@ -5450,6 +5528,7 @@ impl World {
                 self.search.groups.insert(g.id, *g);
                 self.search.refresh_group_counts(&self.group_data);
                 self.refresh_inventory_offer_names(&[group]);
+                self.refresh_link_offer_owners(Some(&[group]));
                 None
             }
             NetEvent::ProductInfo(types) => {
@@ -5960,9 +6039,11 @@ impl World {
             self.ask_attention(attention::Cause::Mention, Some(notice));
         }
         // process_chat_from_simulator: every line but ours and the debug
-        // channel's (FSKeywords::chatContainsKeyword)
-        // (an object's line alerts no more while #741's option is on)
-        if !matches!(kind, ChatKind::Own(_) | ChatKind::Object(ChatType::Debug)) && self.alerts(kind) {
+        // channel's (FSKeywords::chatContainsKeyword). An object's line
+        // alerts no more while #741's option is on, unless its keyword option
+        // is on too (#6291); Alchemy's Chat Alerts fire on an object's line
+        // too (llchathistory.cpp, CAT_NEARBYCHAT)
+        if !matches!(kind, ChatKind::Own(_) | ChatKind::Object(ChatType::Debug)) && self.keyword_alerts(kind) {
             self.keyword_alert(c.source_id, &from, &c.message, true, attention::Open::NearbyChat);
         }
         // a resident's line, not ours nor an object's: the Conversations
@@ -6268,11 +6349,11 @@ impl World {
                 open: attention::Open::NearbyChat,
             };
             self.ask_attention(cause, Some(notice));
-            // an object's IM is checked as nearby chat (processNewMessage,
-            // IM_FROM_TASK)
-            if im.dialog == 19 {
-                self.keyword_alert(im.from_agent_id, &from, &text, true, attention::Open::NearbyChat);
-            }
+        }
+        // an object's IM is checked as nearby chat (processNewMessage,
+        // IM_FROM_TASK), as its line is (#741, #6291)
+        if im.dialog == 19 && self.keyword_alerts(kind) {
+            self.keyword_alert(im.from_agent_id, &from, &text, true, attention::Open::NearbyChat);
         }
         self.push_chat(ChatLine {
             time,
@@ -6306,19 +6387,7 @@ impl World {
             d::GODLIKE_LURE_USER => self.on_godlike_lure(im, &from),
             d::LURE_ACCEPTED => self.on_teleport_offer_answered(im, true),
             d::LURE_DECLINED => self.on_teleport_offer_answered(im, false),
-            d::FRIENDSHIP_OFFERED => {
-                self.ui_sounds.push(UiSound::FriendshipOffer);
-                n.push(
-                    Kind::Friendship,
-                    aurora_i18n::tr!("world-mod-offers-you-friendship", from = from.to_string()),
-                    im.message.clone(),
-                    Data::Friend {
-                        from: im.from_agent_id,
-                        tx: im.session_id,
-                        offline: im.offline,
-                    },
-                );
-            }
+            d::FRIENDSHIP_OFFERED => self.on_friendship_offer(im, &from),
             d::TASK_INVENTORY_OFFERED => {
                 if self.on_task_inventory_offer(im, &from) {
                     return true;
@@ -6435,6 +6504,10 @@ impl World {
                     String::new(),
                     Data::None,
                 );
+                // (not for one accepted while we were away)
+                if !im.offline {
+                    self.note_given(im.from_agent_id, true);
+                }
             }
             d::INVENTORY_ACCEPTED | d::INVENTORY_DECLINED => {
                 let verb = if im.dialog == d::INVENTORY_ACCEPTED {
@@ -6522,6 +6595,10 @@ impl World {
             if !linked {
                 self.notifications.link_name(last, im.from_name.clone(), target);
             }
+        }
+        // (not for one accepted while we were away)
+        if last != before && im.dialog == d::INVENTORY_ACCEPTED && !im.offline {
+            self.note_given(im.from_agent_id, true);
         }
         let notice = if told && last != before {
             self.notice_of(last, attention::Open::Notifications)
@@ -6945,8 +7022,7 @@ impl World {
             && let Some(notifications::Data::Friend { from, .. }) =
                 self.notifications.list.iter().find(|n| n.id == id).map(|n| n.data.clone())
         {
-            self.social.form_friendship(from);
-            self.status.hide_from_new_friend(&mut self.social, &mut self.groups.out, from);
+            self.befriend(from);
         }
         let inv = &self.inventory;
         let folder_of = |t: i32| {
@@ -6991,12 +7067,14 @@ impl World {
             .iter()
             .find(|n| n.id == id && matches!(n.data, notifications::Data::Inventory { task: false, .. }))
             .map(|n| notifications::outcome_of(n, &r));
+        let accept = matches!(r, notifications::Response::Accept);
         let mut out = self.notifications.respond(
             id,
             r,
             |t| folders.iter().find(|(ft, _)| *ft == t).map(|(_, f)| *f).unwrap_or(root),
             calling,
         );
+        self.friendship_answered(id, accept);
         self.rlva_shared_offer_answer(id, &mut out.0);
         self.received_items.answer(id, &mut out.0);
         if let Some((asset_type, object)) = discard {
@@ -7146,8 +7224,11 @@ impl World {
             // asked for: the toast already says it
             if in_chat {
                 // checked as nearby chat (LLAvatarTracker::processNotify),
-                // unless notices are kept quiet (#741)
-                if self.alerts(ChatKind::System) {
+                // unless notices are kept quiet (#741) without their keyword
+                // option (#6291). Firestorm's: Alchemy's Chat Alerts never
+                // fire on a system line (CAT_GENERAL, llchathistory.cpp), but
+                // keywords are Firestorm's feature here
+                if self.keyword_alerts(ChatKind::System) {
                     let from = self.social.name_in(names::NameScope::Roster, &id);
                     self.keyword_alert(id, &from, &n, true, attention::Open::NearbyChat);
                 }
@@ -7361,6 +7442,16 @@ impl World {
         self.main().and_then(|r| r.max_link_children).unwrap_or(default) as usize + 1
     }
 
+    /// LLWorld::getRegionMaxHeight: how high an object may go, by the grid
+    /// logged in to (refreshLimits, isInOpenSim).
+    pub fn max_object_height(&self) -> f32 {
+        if self.home_grid.is_some() {
+            crate::build::OPENSIM_MAX_OBJECT_Z
+        } else {
+            crate::build::MAX_OBJECT_Z
+        }
+    }
+
     pub fn prim_limits(&self) -> crate::build::PrimLimits {
         crate::build::PrimLimits::from_extras(self.opensim_extras())
     }
@@ -7452,6 +7543,10 @@ impl World {
         let aurora_net::NetCommand::OfferTeleport { to, message: body } = sent else {
             return offer;
         };
+        // (a light to the first ones only: they leave one after the other)
+        for id in to.iter().take(3) {
+            self.note_given(*id, false);
+        }
         for id in to {
             let context = self.direct_outgoing_context(id);
             self.teleport_offer_sent(id);
@@ -9705,6 +9800,19 @@ mod motion_tests {
         let neighbor = handle + (256_u64 << 32);
         world.ensure_region(neighbor, (256, 256));
         assert_eq!(world.clip_to_visible_regions(start, end), end);
+    }
+
+    /// Past the last region, the height stops at the grid's own limit.
+    #[test]
+    fn the_clip_at_the_last_region_keeps_the_height_the_grid_allows() {
+        let (mut world, _, _) = fixture();
+        let start = Vec3::new(255.0, 100.0, 6000.0);
+        let end = Vec3::new(258.0, 100.0, 6000.0);
+        assert!((world.clip_to_visible_regions(start, end).z - 4096.0).abs() < 0.01);
+        world.home_grid = Some("example.invalid:8002".into());
+        assert_eq!(world.clip_to_visible_regions(start, end).z, 6000.0);
+        let (from, above) = (Vec3::new(255.0, 100.0, 12_000.0), Vec3::new(258.0, 100.0, 12_000.0));
+        assert!((world.clip_to_visible_regions(from, above).z - 10_000.0).abs() < 0.01);
     }
 
     /// LLHUDEffectResetSkeleton::update: only an avatar resetting itself.
@@ -12269,5 +12377,70 @@ mod region_size_order_tests {
         assert_eq!(edges.east[256], Some(5.0));
         assert!(world.regions[&here].dirty_chunks.contains(&56));
         assert!(world.regions[&here].dirty_chunks.contains(&63));
+    }
+}
+
+#[cfg(test)]
+mod direct_teleport_tests {
+    use super::*;
+
+    /// REGION_FLAGS_ALLOW_DIRECT_TELEPORT of the destination, with the
+    /// estate manager's override of LLViewerRegion::canManageEstate.
+    #[test]
+    fn direct_teleport_needs_the_region_flag_unless_we_manage_its_estate() {
+        let allow = aurora_net::region_flags::ALLOW_DIRECT_TELEPORT;
+        assert!(World::direct_teleport_allowed(Some(allow), false));
+        assert!(!World::direct_teleport_allowed(Some(0), false));
+        assert!(World::direct_teleport_allowed(Some(0), true));
+        assert!(
+            World::direct_teleport_allowed(None, false),
+            "no handshake yet: the simulator decides"
+        );
+    }
+
+    #[test]
+    fn an_interior_slot_of_a_large_region_resolves_to_that_region() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let region = aurora_net::origin_to_handle(1000, 1000);
+        world.ensure_region(region, (512, 512));
+        let interior = aurora_net::origin_to_handle(1256, 1256);
+        assert_eq!(world.containing_region(interior, Vec3::new(10.0, 10.0, 20.0)), region);
+        let outside = aurora_net::origin_to_handle(2000, 2000);
+        assert_eq!(world.containing_region(outside, Vec3::new(10.0, 10.0, 20.0)), outside);
+    }
+
+    /// OpenSim's statistics message carries flags built by
+    /// EstateManagementModule.GetRegionFlags, which leaves
+    /// AllowDirectTeleport out: it replaces the handshake's true value, and
+    /// must not hold our recovery there.
+    #[test]
+    fn opensims_stats_flags_do_not_hold_direct_teleport() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut info = crate::demo::events()
+            .into_iter()
+            .find_map(|e| match e {
+                NetEvent::RegionHandshake(info) => Some((*info).clone()),
+                _ => None,
+            })
+            .expect("demo handshake");
+        let handle = info.handle;
+        info.region_flags |= aurora_net::region_flags::ALLOW_DIRECT_TELEPORT;
+        world.main_region = Some(handle);
+        world.ensure_region(handle, (256, 256));
+        world.apply(NetEvent::RegionHandshake(Arc::new(info)));
+        assert!(world.allows_direct_teleport(handle, true));
+        world.apply(NetEvent::RegionFlags {
+            handle,
+            flags: 0,
+            max_tasks: 15_000,
+        });
+        assert!(
+            !world.allows_direct_teleport(handle, true),
+            "Second Life reads the statistics flags"
+        );
+        assert!(
+            world.allows_direct_teleport(handle, false),
+            "OpenSim's statistics message leaves the flag out: the simulator decides"
+        );
     }
 }

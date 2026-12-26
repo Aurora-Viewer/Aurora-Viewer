@@ -1,0 +1,662 @@
+//! The photo mode's studio lights ("placed lights" in the code: "studio" is
+//! the Avatar Studio's): up to [`MAX`] lights the photographer puts around
+//! the subject from the viewfinder's Light panel, instead of leaving the
+//! photo mode to rez a prim. They exist in this viewer only: nothing of them
+//! is sent, and no one else sees them.
+//!
+//! This module is their data and their arithmetic. The app turns them into
+//! the frame's lights (`app::placed_lights`), the scene puts them before the
+//! world's (`scene::lights`), a camera preset keeps them
+//! (`camera::presets::Light`).
+//!
+//! Aurora's own: neither the Second Life viewer, Firestorm's Phototools nor
+//! Alchemy's Lightbox has a light to place. A light of brightness 1 with a
+//! white colour is the brightest prim light, and `reach` is a prim light's
+//! radius, so the values known from the Build window give the same light.
+
+use crate::camera::presets::from_global;
+use aurora_render::{PointLight, Projector};
+use glam::{DVec3, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
+
+/// The most lights at once.
+pub const MAX: usize = 4;
+/// 1: the brightest prim light (white, intensity 1).
+pub const BRIGHTNESS: RangeInclusive<f32> = 0.0..=4.0;
+/// Colour temperature (K).
+pub const KELVIN: RangeInclusive<f32> = 2000.0..=10000.0;
+/// A prim light's radius (m).
+pub const REACH: RangeInclusive<f32> = 1.0..=20.0;
+/// A spot's beam, edge to edge (degrees).
+pub const BEAM: RangeInclusive<f32> = 10.0..=120.0;
+/// A spot turned away from its subject, up or down and to either side
+/// (degrees).
+pub const ANGLE: RangeInclusive<f32> = -90.0..=90.0;
+/// From the subject to the light (m).
+pub const DISTANCE: RangeInclusive<f32> = 0.3..=20.0;
+/// Above or under the subject (degrees): short of straight up and down,
+/// where "around" would lose its direction.
+pub const HEIGHT: RangeInclusive<f32> = -89.0..=89.0;
+/// A light put at the camera stays this near the subject (m), for its
+/// reach to get there when the photo is taken from afar.
+const FROM_CAMERA: f64 = 5.0;
+/// The side of the face a spot leaves (m): a small one, its beam starts at
+/// the light.
+const SPOT_FACE: f32 = 0.1;
+/// A new prim light's falloff (LLLightParams: 0.75), halved like every
+/// local light's (`scene::lights`, DEFERRED_LIGHT_FALLOFF).
+const FALLOFF: f32 = 0.75 * 0.5;
+/// `PointLight::source_id` of the first placed light: past the ids the
+/// traced shadows compare with the faces' objects (rt_shadows.rs
+/// `emitter_key`), still followed from a frame to the next as it is moved.
+const SOURCE_ID: u32 = 1 << 24;
+
+/// What a light shines like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Kind {
+    /// All round.
+    #[default]
+    Bulb,
+    /// A round beam, which casts shadows.
+    Spot,
+}
+
+/// A light's colour.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Tint {
+    /// From warm to cool, by temperature.
+    Kelvin(f32),
+    /// Any colour (sRGB).
+    Rgb([u8; 3]),
+}
+
+/// A new light's temperature (K): a photographer's daylight.
+pub const DAYLIGHT: f32 = 5500.0;
+
+impl Default for Tint {
+    fn default() -> Self {
+        Tint::Kelvin(DAYLIGHT)
+    }
+}
+
+/// One studio light. The positions are global metres (the region's corner
+/// plus the position in it), as a camera preset's; in a preset, metres in
+/// the frame of what holds its camera.
+///
+/// Read from a file, a light without a place (a damaged settings file) is
+/// nowhere, and `sanitize` drops it: at the zero of its frame it would shine
+/// on the avatar's feet.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlacedLight {
+    /// Its number less one (0 to 3), kept while the others come and go.
+    pub slot: u8,
+    pub on: bool,
+    pub kind: Kind,
+    pub brightness: f32,
+    pub tint: Tint,
+    pub reach: f32,
+    pub beam: f32,
+    /// How far a spot points above its subject (degrees), and to the right
+    /// of it seen from the light; 0 and 0, straight at it.
+    pub tilt: f32,
+    pub turn: f32,
+    #[serde(default = "nowhere")]
+    pub position: [f64; 3],
+    /// What it is aimed at, and what it turns around.
+    #[serde(default = "nowhere")]
+    pub target: [f64; 3],
+}
+
+fn nowhere() -> [f64; 3] {
+    [f64::NAN; 3]
+}
+
+impl Default for PlacedLight {
+    fn default() -> Self {
+        Self {
+            slot: 0,
+            on: true,
+            kind: Kind::Bulb,
+            // (half a prim's most: a face at two or three metres is not
+            // burnt out by the first light)
+            brightness: 0.5,
+            tint: Tint::default(),
+            reach: 10.0,
+            beam: 45.0,
+            tilt: 0.0,
+            turn: 0.0,
+            position: [0.0; 3],
+            target: [0.0; 3],
+        }
+    }
+}
+
+/// Where a light is, seen from its subject.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Orbit {
+    /// Degrees around the subject: 0 on the camera's side, positive to the
+    /// camera's right, 180 behind the subject.
+    pub around: f32,
+    /// Degrees above the subject's level.
+    pub height: f32,
+    /// Metres from the subject.
+    pub distance: f32,
+}
+
+/// `degrees` within -180 (left out) to 180.
+fn wrapped(degrees: f64) -> f64 {
+    let turned = degrees.rem_euclid(360.0);
+    if turned > 180.0 { turned - 360.0 } else { turned }
+}
+
+/// The compass direction of `v`, in degrees; 0 for one straight up or down.
+fn azimuth(v: DVec3) -> f64 {
+    v.y.atan2(v.x).to_degrees()
+}
+
+impl PlacedLight {
+    /// From the subject to the light; the camera's side of nowhere when the
+    /// light is on it.
+    fn offset(&self) -> DVec3 {
+        DVec3::from(self.position) - DVec3::from(self.target)
+    }
+
+    /// At `distance` from the subject along `direction`; the light keeps the
+    /// side it is on when `direction` has no length.
+    fn place(&mut self, direction: DVec3, distance: f64) {
+        let side = self.offset().try_normalize().unwrap_or(DVec3::X);
+        let direction = direction.try_normalize().unwrap_or(side);
+        let distance = distance.clamp(f64::from(*DISTANCE.start()), f64::from(*DISTANCE.end()));
+        self.position = (DVec3::from(self.target) + direction * distance).to_array();
+    }
+
+    /// Where it is around its subject, the camera at `eye`.
+    pub fn orbit(&self, eye: [f64; 3]) -> Orbit {
+        let offset = self.offset();
+        let distance = offset.length();
+        if distance < 1e-6 {
+            return Orbit {
+                around: 0.0,
+                height: 0.0,
+                distance: 0.0,
+            };
+        }
+        let camera = DVec3::from(eye) - DVec3::from(self.target);
+        Orbit {
+            around: wrapped(azimuth(offset) - azimuth(camera)) as f32,
+            height: (offset.z / distance).clamp(-1.0, 1.0).asin().to_degrees() as f32,
+            distance: distance as f32,
+        }
+    }
+
+    /// Move it to `o` around its subject, the camera at `eye`.
+    pub fn set_orbit(&mut self, o: Orbit, eye: [f64; 3]) {
+        let camera = DVec3::from(eye) - DVec3::from(self.target);
+        let around = (azimuth(camera) + f64::from(o.around)).to_radians();
+        let height = f64::from(o.height.clamp(*HEIGHT.start(), *HEIGHT.end())).to_radians();
+        let direction = DVec3::new(height.cos() * around.cos(), height.cos() * around.sin(), height.sin());
+        self.place(direction, f64::from(o.distance));
+    }
+
+    /// Put it at the camera (`eye`), or on the way to it when the camera is
+    /// far from the subject ([`FROM_CAMERA`]).
+    pub fn move_to_camera(&mut self, eye: [f64; 3]) {
+        let camera = DVec3::from(eye) - DVec3::from(self.target);
+        self.place(camera, camera.length().min(FROM_CAMERA));
+    }
+
+    /// Move it to `position` (its handles), kept within [`DISTANCE`] of its
+    /// subject.
+    pub fn move_to(&mut self, position: [f64; 3]) {
+        let offset = DVec3::from(position) - DVec3::from(self.target);
+        self.place(offset, offset.length());
+    }
+
+    /// Point it straight at `subject`, from where it is.
+    pub fn aim_at(&mut self, subject: [f64; 3]) {
+        self.target = subject;
+        (self.tilt, self.turn) = (0.0, 0.0);
+    }
+
+    /// Where a spot points: its subject, then `turn` to the side and
+    /// `tilt` up from there.
+    fn aim(&self) -> Vec3 {
+        let ahead = (-self.offset()).as_vec3().try_normalize().unwrap_or(Vec3::NEG_Z);
+        // (straight up or down there is no side: any will do)
+        let right = ahead.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
+        let up = right.cross(ahead);
+        let (tilt, turn) = (self.tilt.to_radians(), self.turn.to_radians());
+        (ahead * turn.cos() + right * turn.sin()) * tilt.cos() + up * tilt.sin()
+    }
+
+    /// The frame's light, the main region's corner at `origin` and the
+    /// spots' round beam in texture slot `beam`; None for one that is off or
+    /// gives no light. The arithmetic of a prim's light
+    /// (`Scene::light_candidates`): 1.5 times its radius, 3.25 for the PBR
+    /// intensity.
+    pub fn point_light(&self, origin: (u32, u32), beam: u32) -> Option<PointLight> {
+        let color = tint_linear(self.tint) * self.brightness;
+        if !self.on || color.max_element() < 0.001 {
+            return None;
+        }
+        let position = from_global(origin, self.position);
+        let radius = self.reach * 1.5;
+        let projector = (self.kind == Kind::Spot).then(|| {
+            // sharp all along: the image has its own soft edge, and a blurred
+            // one would show the square of the frustum
+            let params = Vec3::new(self.beam.to_radians(), radius * 2.0, 0.0);
+            let rotation = Quat::from_rotation_arc(Vec3::NEG_Z, self.aim().normalize());
+            Projector::new(position, rotation, Vec3::splat(SPOT_FACE), radius, params, beam)
+        });
+        Some(PointLight {
+            position,
+            radius,
+            color: color * 3.25,
+            falloff: FALLOFF,
+            projector,
+            source_radius: 0.0,
+            source_id: SOURCE_ID + u32::from(self.slot),
+        })
+    }
+}
+
+/// Whether a frame's light is a studio light's.
+pub fn is_placed(light: &PointLight) -> bool {
+    light.source_id >= SOURCE_ID
+}
+
+/// The photo mode's studio lights and the one its panel shows.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PlacedLights {
+    pub lights: Vec<PlacedLight>,
+    /// The slot of the light the panel's rows and the handles move.
+    pub selected: Option<u8>,
+}
+
+impl PlacedLights {
+    /// A new light at the camera (`eye`) aimed at `subject`, selected; None
+    /// when there are [`MAX`] already.
+    pub fn add(&mut self, eye: [f64; 3], subject: [f64; 3]) -> Option<u8> {
+        let slot = (0..MAX as u8).find(|s| self.lights.iter().all(|l| l.slot != *s))?;
+        let mut light = PlacedLight {
+            slot,
+            position: subject,
+            target: subject,
+            ..Default::default()
+        };
+        light.move_to_camera(eye);
+        self.lights.push(light);
+        self.lights.sort_by_key(|l| l.slot);
+        self.selected = Some(slot);
+        Some(slot)
+    }
+
+    /// Take a light away; the panel shows the one before it, else the first.
+    pub fn remove(&mut self, slot: u8) {
+        self.lights.retain(|l| l.slot != slot);
+        if self.selected == Some(slot) {
+            let before = self.lights.iter().rev().find(|l| l.slot < slot);
+            self.selected = before.or(self.lights.first()).map(|l| l.slot);
+        }
+    }
+
+    /// The light the panel shows.
+    pub fn current(&mut self) -> Option<&mut PlacedLight> {
+        let slot = self.selected?;
+        self.lights.iter_mut().find(|l| l.slot == slot)
+    }
+
+    /// Other lights in their place (a camera preset's), the first one shown.
+    pub fn replace(&mut self, lights: Vec<PlacedLight>) {
+        self.selected = lights.first().map(|l| l.slot);
+        self.lights = lights;
+    }
+
+    /// The frame's lights (`PlacedLight::point_light`): those that shine and
+    /// whose sphere starts within `range` of the camera, at `eye` in the main
+    /// region, as the world's lights (`Scene::light_candidates`).
+    pub fn point_lights(&self, origin: (u32, u32), beam: u32, eye: Vec3, range: f32) -> Vec<PointLight> {
+        let lights = self.lights.iter().filter_map(|l| l.point_light(origin, beam));
+        lights.filter(|l| l.position.distance(eye) - l.radius < range).collect()
+    }
+}
+
+/// Lights read from a file: the values in their ranges, those without a
+/// place dropped, [`MAX`] at most, each with a slot of its own.
+pub fn sanitize(lights: &mut Vec<PlacedLight>) {
+    let within = |v: f32, range: RangeInclusive<f32>, or: f32| {
+        if v.is_finite() { v.clamp(*range.start(), *range.end()) } else { or }
+    };
+    lights.retain(|l| l.position.iter().chain(&l.target).all(|v| v.is_finite()));
+    lights.truncate(MAX);
+    let fresh = PlacedLight::default();
+    for (slot, l) in lights.iter_mut().enumerate() {
+        l.slot = slot as u8;
+        l.brightness = within(l.brightness, BRIGHTNESS, fresh.brightness);
+        l.reach = within(l.reach, REACH, fresh.reach);
+        l.beam = within(l.beam, BEAM, fresh.beam);
+        l.tilt = within(l.tilt, ANGLE, fresh.tilt);
+        l.turn = within(l.turn, ANGLE, fresh.turn);
+        if let Tint::Kelvin(k) = &mut l.tint {
+            *k = within(*k, KELVIN, DAYLIGHT);
+        }
+    }
+}
+
+/// A light's colour in linear light. A temperature has its largest channel
+/// at 1: the brightness alone says how much light there is. A colour of one's
+/// own is taken as it is, like a prim light's: a dark one gives less light.
+pub fn tint_linear(tint: Tint) -> Vec3 {
+    match tint {
+        Tint::Kelvin(k) => kelvin_linear(k),
+        Tint::Rgb(c) => Vec3::from(c.map(egui::ecolor::linear_f32_from_gamma_u8)),
+    }
+}
+
+/// The sRGB swatch of a colour ([`tint_linear`]).
+pub fn tint_srgb(tint: Tint) -> [u8; 3] {
+    match tint {
+        Tint::Rgb(c) => c,
+        Tint::Kelvin(k) => kelvin_linear(k).to_array().map(egui::ecolor::gamma_u8_from_linear_f32),
+    }
+}
+
+/// The colour of a black body at `kelvin`, in linear sRGB: the cubic
+/// approximation of the Planckian locus of Kim et al. (2002), good from
+/// 1,667 to 25,000 K, then CIE xyY to sRGB (IEC 61966-2-1).
+fn kelvin_linear(kelvin: f32) -> Vec3 {
+    let t = f64::from(kelvin.clamp(*KELVIN.start(), *KELVIN.end()));
+    let (i, i2, i3) = (1e3 / t, 1e6 / (t * t), 1e9 / (t * t * t));
+    let x = if t <= 4000.0 {
+        -0.266_123_9 * i3 - 0.234_358_9 * i2 + 0.877_695_6 * i + 0.179_910
+    } else {
+        -3.025_846_9 * i3 + 2.107_037_9 * i2 + 0.222_634_7 * i + 0.240_390
+    };
+    let y = if t <= 2222.0 {
+        ((-1.106_381_4 * x - 1.348_110_2) * x + 2.185_558_32) * x - 0.202_196_83
+    } else if t <= 4000.0 {
+        ((-0.954_947_6 * x - 1.374_185_93) * x + 2.091_370_15) * x - 0.167_488_67
+    } else {
+        ((3.081_758 * x - 5.873_386_7) * x + 3.751_129_97) * x - 0.370_014_83
+    };
+    let (cx, cz) = (x / y, (1.0 - x - y) / y);
+    let rgb = DVec3::new(
+        3.240_6 * cx - 1.537_2 - 0.498_6 * cz,
+        -0.968_9 * cx + 1.875_8 + 0.041_5 * cz,
+        0.055_7 * cx - 0.204_0 + 1.057_0 * cz,
+    )
+    .max(DVec3::ZERO);
+    (rgb / rgb.max_element()).as_vec3()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A subject at the middle of a region far from the grid's corner, and a
+    /// camera 4 m west of it: it looks east, its right is south.
+    const SUBJECT: [f64; 3] = [256_128.0, 256_128.0, 25.0];
+    const EYE: [f64; 3] = [256_124.0, 256_128.0, 25.0];
+    const ORIGIN: (u32, u32) = (256_000, 256_000);
+
+    fn one() -> PlacedLight {
+        let mut lights = PlacedLights::default();
+        lights.add(EYE, SUBJECT).expect("room for one");
+        lights.lights[0]
+    }
+
+    fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+        DVec3::from(a).distance(DVec3::from(b)) < 1e-3
+    }
+
+    #[test]
+    fn a_new_light_is_at_the_camera_and_never_far_from_the_subject() {
+        assert!(near(one().position, EYE));
+        assert_eq!(one().target, SUBJECT);
+        // a photo taken from 40 m: 5 m from the subject, on the camera's side
+        let mut lights = PlacedLights::default();
+        lights.add([256_088.0, 256_128.0, 25.0], SUBJECT);
+        assert!(near(lights.lights[0].position, [256_123.0, 256_128.0, 25.0]));
+        // the camera on the subject: somewhere, at the least distance
+        lights.add(SUBJECT, SUBJECT);
+        let o = lights.lights[1].orbit(EYE);
+        assert!((o.distance - 0.3).abs() < 1e-4, "{o:?}");
+    }
+
+    #[test]
+    fn around_counts_from_the_camera_towards_its_right() {
+        let mut l = one();
+        let at = |around: f32, height: f32, distance: f32| Orbit { around, height, distance };
+        l.set_orbit(at(90.0, 0.0, 2.0), EYE);
+        assert!(near(l.position, [256_128.0, 256_126.0, 25.0]), "south: {:?}", l.position);
+        l.set_orbit(at(180.0, 0.0, 2.0), EYE);
+        assert!(near(l.position, [256_130.0, 256_128.0, 25.0]), "behind: {:?}", l.position);
+        l.set_orbit(at(0.0, 30.0, 2.0), EYE);
+        assert!((l.position[2] - 26.0).abs() < 1e-3, "above: {:?}", l.position);
+    }
+
+    #[test]
+    fn the_sliders_read_back_what_they_set() {
+        let mut l = one();
+        for around in [-179.0, -120.0, -45.0, 0.0, 15.0, 90.0, 135.0, 180.0] {
+            for (height, distance) in [(-60.0, 0.5), (0.0, 2.5), (45.0, 7.0), (89.0, 20.0)] {
+                let asked = Orbit { around, height, distance };
+                l.set_orbit(asked, EYE);
+                let o = l.orbit(EYE);
+                let turned = wrapped(f64::from(o.around - around)).abs();
+                assert!(turned < 0.05, "{asked:?} read {o:?}");
+                assert!((o.height - height).abs() < 0.01, "{asked:?} read {o:?}");
+                assert!((o.distance - distance).abs() < 0.01, "{asked:?} read {o:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_camera_above_or_on_the_subject_still_gives_a_place() {
+        for eye in [[SUBJECT[0], SUBJECT[1], 45.0], SUBJECT] {
+            let mut l = one();
+            let asked = Orbit {
+                around: 30.0,
+                height: 20.0,
+                distance: 3.0,
+            };
+            l.set_orbit(asked, eye);
+            let o = l.orbit(eye);
+            assert!((o.around - 30.0).abs() < 0.05 && (o.height - 20.0).abs() < 0.05, "{o:?}");
+        }
+    }
+
+    #[test]
+    fn a_light_dragged_onto_its_subject_keeps_its_side() {
+        let mut l = one();
+        l.kind = Kind::Spot;
+        l.move_to(SUBJECT);
+        assert!(near(l.position, [256_127.7, 256_128.0, 25.0]), "{:?}", l.position);
+        l.move_to([256_028.0, 256_128.0, 25.0]);
+        assert!(near(l.position, [256_108.0, 256_128.0, 25.0]), "20 m at most: {:?}", l.position);
+        // on it all the same (a file): it still has a direction
+        l.position = l.target;
+        assert_eq!(l.orbit(EYE).distance, 0.0);
+        let p = l.point_light(ORIGIN, 7).unwrap().projector.unwrap();
+        assert!(p.direction.is_finite() && p.matrix.is_finite());
+    }
+
+    #[test]
+    fn slots_are_kept_and_a_fifth_light_is_refused() {
+        let mut lights = PlacedLights::default();
+        for slot in 0..4 {
+            assert_eq!(lights.add(EYE, SUBJECT), Some(slot));
+        }
+        assert_eq!(lights.add(EYE, SUBJECT), None);
+        lights.selected = Some(1);
+        lights.remove(1);
+        assert_eq!(lights.lights.iter().map(|l| l.slot).collect::<Vec<_>>(), [0, 2, 3]);
+        assert_eq!(lights.selected, Some(0));
+        assert_eq!(lights.add(EYE, SUBJECT), Some(1), "the free number is taken again");
+        assert_eq!(lights.lights.iter().map(|l| l.slot).collect::<Vec<_>>(), [0, 1, 2, 3]);
+        for slot in 0..4 {
+            lights.remove(slot);
+        }
+        assert_eq!((lights.lights.len(), lights.selected), (0, None));
+        assert!(lights.current().is_none());
+    }
+
+    /// What the frame draws, and what asks for a shadow map: not the lights
+    /// that are off or dark, nor those left in another place.
+    #[test]
+    fn only_the_lights_that_shine_here_are_in_the_frame() {
+        let mut lights = PlacedLights::default();
+        for _ in 0..4 {
+            lights.add(EYE, SUBJECT);
+        }
+        lights.lights.iter_mut().for_each(|l| l.kind = Kind::Spot);
+        let eye = from_global(ORIGIN, EYE);
+        let slots = |lights: &PlacedLights, eye: Vec3| {
+            let drawn = lights.point_lights(ORIGIN, 7, eye, 128.0);
+            drawn.iter().map(|l| l.source_id - SOURCE_ID).collect::<Vec<_>>()
+        };
+        assert_eq!(slots(&lights, eye), [0, 1, 2, 3]);
+        lights.lights[0].on = false;
+        lights.lights[1].brightness = 0.0;
+        assert_eq!(slots(&lights, eye), [2, 3]);
+        // 142 m away their 15 m still reach the range, not from 144 m
+        assert_eq!(slots(&lights, eye + Vec3::X * 142.0), [2, 3]);
+        assert_eq!(slots(&lights, eye + Vec3::X * 144.0), [0; 0]);
+        // seen from the region to the east, 256 m away
+        assert!(lights.point_lights((256_256, 256_000), 7, eye, 128.0).is_empty());
+    }
+
+    /// A light left somewhere else is brought here: at the camera, on the
+    /// subject of now, whatever it was aimed at.
+    #[test]
+    fn moved_to_the_camera_a_light_comes_from_anywhere() {
+        let mut l = one();
+        (l.tilt, l.turn) = (20.0, 30.0);
+        let (subject, eye) = ([500_000.0, 300_000.0, 30.0], [500_003.0, 300_000.0, 30.0]);
+        l.aim_at(subject);
+        l.move_to_camera(eye);
+        assert!(near(l.position, eye), "{:?}", l.position);
+        assert_eq!((l.target, l.tilt, l.turn), (subject, 0.0, 0.0));
+    }
+
+    #[test]
+    fn the_frame_gets_a_prim_like_light_in_the_regions_metres() {
+        let mut l = one();
+        (l.tint, l.brightness) = (Tint::Rgb([255; 3]), 1.0);
+        let p = l.point_light(ORIGIN, 7).expect("on");
+        assert_eq!(p.position, Vec3::new(124.0, 128.0, 25.0));
+        assert_eq!((p.radius, p.falloff), (15.0, 0.375));
+        assert!((p.color - Vec3::splat(3.25)).length() < 1e-3, "{}", p.color);
+        assert!(p.projector.is_none() && is_placed(&p));
+        l.on = false;
+        assert!(l.point_light(ORIGIN, 7).is_none());
+        (l.on, l.brightness) = (true, 0.0);
+        assert!(l.point_light(ORIGIN, 7).is_none(), "black takes no place in the list");
+    }
+
+    #[test]
+    fn a_spot_points_at_its_subject_from_every_side() {
+        let mut l = one();
+        l.kind = Kind::Spot;
+        let subject = from_global(ORIGIN, SUBJECT);
+        for offset in [DVec3::X, DVec3::NEG_Y, DVec3::Z, DVec3::NEG_Z, DVec3::new(1.0, 2.0, -0.5)] {
+            l.position = (DVec3::from(SUBJECT) + offset * 2.0).to_array();
+            let p = l.point_light(ORIGIN, 7).unwrap().projector.expect("a beam");
+            assert_eq!((p.texture, p.ambiance), (7, 0.0));
+            let c = p.matrix * subject.extend(1.0);
+            let uv = c.truncate() / c.w;
+            assert!((uv.x - 0.5).abs() < 1e-3 && (uv.y - 0.5).abs() < 1e-3, "{offset}: {uv}");
+        }
+    }
+
+    #[test]
+    fn a_spot_points_off_its_subject_by_its_angles() {
+        // at the camera, west of the subject: ahead is east, right is south
+        let mut l = one();
+        l.kind = Kind::Spot;
+        let points = |l: &PlacedLight| l.point_light(ORIGIN, 7).unwrap().projector.unwrap().direction;
+        let (s, c) = 30f32.to_radians().sin_cos();
+        for (tilt, turn, expected) in [
+            (0.0, 0.0, Vec3::X),
+            (30.0, 0.0, Vec3::new(c, 0.0, s)),
+            (-90.0, 0.0, Vec3::NEG_Z),
+            (0.0, 30.0, Vec3::new(c, -s, 0.0)),
+            (0.0, -90.0, Vec3::Y),
+            (30.0, 30.0, Vec3::new(c * c, -s * c, s)),
+        ] {
+            (l.tilt, l.turn) = (tilt, turn);
+            assert!(points(&l).distance(expected) < 1e-4, "{tilt} {turn}: {}", points(&l));
+        }
+        // moved around, it keeps its angles; aimed at a subject, it drops them
+        l.set_orbit(
+            Orbit {
+                around: 90.0,
+                height: 0.0,
+                distance: 2.0,
+            },
+            EYE,
+        );
+        assert_eq!((l.tilt, l.turn), (30.0, 30.0));
+        let place = l.position;
+        l.aim_at(EYE);
+        assert_eq!((l.tilt, l.turn, l.position, l.target), (0.0, 0.0, place, EYE));
+        // over its subject, whatever the side: a direction still
+        l.position = [SUBJECT[0], SUBJECT[1], SUBJECT[2] + 2.0];
+        l.target = SUBJECT;
+        (l.tilt, l.turn) = (40.0, -70.0);
+        assert!((points(&l).length() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn warm_is_red_and_cool_is_blue() {
+        let [warm, white, cool] = [2000.0, 6500.0, 10000.0].map(|k| tint_linear(Tint::Kelvin(k)));
+        assert!(warm.x == 1.0 && warm.x > warm.y && warm.y > warm.z, "{warm}");
+        assert!(cool.z == 1.0 && cool.x < 0.8, "{cool}");
+        assert!(white.min_element() > 0.9, "{white}");
+        // no step where the approximation changes formula
+        for k in [2222.0, 4000.0] {
+            let (a, b) = (tint_linear(Tint::Kelvin(k - 1.0)), tint_linear(Tint::Kelvin(k + 1.0)));
+            assert!(a.distance(b) < 0.02, "{k}: {a} {b}");
+        }
+        assert_eq!(tint_srgb(Tint::Rgb([1, 2, 3])), [1, 2, 3]);
+        assert_eq!(tint_srgb(Tint::Kelvin(2000.0))[0], 255);
+    }
+
+    #[test]
+    fn lights_from_a_damaged_file_are_repaired() {
+        let bad = PlacedLight {
+            slot: 9,
+            brightness: f32::NAN,
+            tint: Tint::Kelvin(f32::INFINITY),
+            reach: 5000.0,
+            beam: -3.0,
+            tilt: f32::NAN,
+            turn: 400.0,
+            ..one()
+        };
+        let nowhere = PlacedLight {
+            position: [f64::NAN, 0.0, 0.0],
+            ..one()
+        };
+        let mut lights = vec![nowhere];
+        lights.extend([bad; 50]);
+        sanitize(&mut lights);
+        assert_eq!(lights.iter().map(|l| l.slot).collect::<Vec<_>>(), [0, 1, 2, 3]);
+        let l = lights[0];
+        assert_eq!((l.brightness, l.tint, l.reach, l.beam), (0.5, Tint::Kelvin(DAYLIGHT), 20.0, 10.0));
+        assert_eq!((l.tilt, l.turn), (0.0, 90.0));
+        // a file has no NaN: a place that is missing, whole or in part, is
+        // what is left of a damaged one
+        for text in [r#"{"slot":1,"target":[1.0,2.0,3.0]}"#, r#"{"slot":1,"position":[1.0,2.0,3.0]}"#] {
+            let mut lights = vec![serde_json::from_str::<PlacedLight>(text).unwrap()];
+            sanitize(&mut lights);
+            assert!(lights.is_empty(), "{text}");
+        }
+        // a sound light is left as it is
+        let mut lights = vec![one()];
+        sanitize(&mut lights);
+        assert_eq!(lights, [one()]);
+    }
+}

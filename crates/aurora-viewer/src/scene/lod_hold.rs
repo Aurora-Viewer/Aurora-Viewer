@@ -2,11 +2,11 @@
 //!
 //! With mesh optimization and the default order, a viewer can draw a
 //! mesh as uploaded as soon as its level arrives. Lighter high versions
-//! use source blocks already held. On pools of two or more workers,
-//! `load` samples the whole machine in the background. Spare capacity
-//! and steady frames allow small batches even during network activity.
-//! Leave a worker for ordinary streaming. When short jobs use the pool
-//! every frame but drain before the next, one high can follow them.
+//! use source blocks already held. `load` samples the whole machine in
+//! the background. On pools of two or more workers, spare capacity and
+//! steady frames allow small batches even during network activity.
+//! They leave a worker for ordinary streaming. When short jobs use the
+//! pool every frame but drain before the next, one high can follow them.
 //!
 //! Lower-level repairs may need another download. Keep their usual
 //! release after `QUIET` without initial mesh work and with at most
@@ -17,8 +17,11 @@
 //!
 //! A busy region may never settle. After `LONGEST` each request can
 //! leave the hold independently. On the paced path even overdue high
-//! variants are limited to one at a time when normal admission is
-//! blocked. This always requires spare capacity and steady frames.
+//! variants, and those of a calm scene, are limited to one at a time when
+//! normal admission is blocked, the one that waited the longest first:
+//! every `BACKSTOP` with spare capacity and steady frames, every `FLOOR`
+//! without them or with a single worker, every `QUEUED` when no worker is
+//! ever free.
 //!
 //! Cached repairs can supply the first geometry of a lower level.
 //! Lighter high versions are probed on disk before joining the hold.
@@ -209,7 +212,7 @@ impl Scene {
         let textures = self.textures.stats.fetching + self.textures.stats.decoding;
         let busy = self.meshes.loading() || textures > TEXTURES_QUIET;
         let calm = self.lod_hold.step(now, busy);
-        if self.lod_lighten && self.meshes.after_load && !self.lod_hold.longest.is_zero() && self.jobs.workers() >= 2 {
+        if self.lod_lighten && self.meshes.after_load && !self.lod_hold.longest.is_zero() {
             self.pace_high_levels(now, calm, spare_before, pipelines_ready);
             return;
         }
@@ -270,14 +273,17 @@ impl Scene {
         };
         let pace = Pace {
             calm,
-            // A continuous stream of arrivals may never empty all queues.
-            // Still require spare workers and a steady frame for this path.
+            // A continuous stream of arrivals may never empty all queues,
+            // and a busy computer may never have room to spare.
             overdue,
             limit: self.lod_hold.limit(now),
         };
+        // (the repairs under way take their part of the room: the version
+        // that starts all the same is a single overdue one)
+        let single = room <= self.meshes.generated_builds();
         let levels = self.meshes.dispatch_local(&self.jobs, &self.avatar_lib.rig, room, Some(pace));
         if levels > 0 {
-            if room == 0 {
+            if single {
                 self.lod_hold.load.started_overdue(now);
             }
             if crate::frame_profile::collecting() {
@@ -507,6 +513,72 @@ mod tests {
         scene.geom_insert(key(1, 1), GeomState::Refused);
         assert_eq!(scene.stand_in(key(1, 1), Some(key(0, 0))), Some(key(1, 0)));
         assert_eq!(scene.stand_in(key(1, 1), Some(key(1, 0))), Some(key(1, 0)));
+    }
+
+    /// A calm scene whose computer has no room for a batch, over the frames
+    /// of 17 ms of a clock of its own: the lighter versions start one after
+    /// the other, the oldest request first, and never all at once. A single
+    /// worker takes one every two seconds, and a repair under way that takes
+    /// the only place does not change the pace.
+    #[test]
+    fn the_lighter_versions_of_a_calm_scene_start_one_by_one() {
+        let (asset, _) = crate::demo::lod_repair::asset(true).unwrap();
+        let header = aurora_assets::parse_mesh_header(&asset).unwrap();
+        let asset = Arc::new(asset);
+        for (threads, repair, every) in [(3, false, 2.), (4, false, 0.5), (4, true, 0.5)] {
+            let mut scene = scene();
+            (scene.jobs, scene.job_rx) = super::super::jobs::Jobs::with_parallelism(threads);
+            assert_eq!(scene.jobs.workers(), threads - 2);
+            scene.lod_hold.load = load::Load::without_readings();
+            if repair {
+                scene.lod_hold.load = load::Load::with_one_place();
+                scene.meshes.test_generated_build();
+            }
+            scene.lod_lighten = true;
+            // (errors large enough for this mesh to lose triangles)
+            scene.meshes.budgets = [0.02, 0.01, 0.002, 0.0005, 0.001, 0.002];
+            let first = Instant::now();
+            scene.meshes.set_hold(true, first);
+            let ids = [21, 22, 23].map(Uuid::from_u128);
+            for id in ids {
+                scene.meshes.insert_local(id, asset.clone(), header.clone(), None);
+                scene.meshes.repair_local(&id);
+                scene.meshes.test_uploaded_level(id, 3);
+                scene.meshes.want_variant(id, 3, 1);
+            }
+            assert_eq!(scene.meshes.held(), 3);
+            let (mut now, mut starts) = (first, Vec::new());
+            while starts.len() < ids.len() {
+                assert!(now < first + secs(20.), "{starts:?}");
+                let held = scene.meshes.held();
+                scene.hold_generated_levels(now, false, || true);
+                if scene.meshes.held() < held {
+                    assert_eq!(scene.meshes.held(), held - 1, "one at a time");
+                    let (key, build) = loop {
+                        match scene.job_rx.recv_timeout(secs(10.)).expect("its geometry") {
+                            super::super::jobs::JobResult::Geometry { key, geom, .. } => break (key, geom.mesh_build),
+                            super::super::jobs::JobResult::Done => continue,
+                            _ => panic!("not a lighter version"),
+                        }
+                    };
+                    let GeomKey::Mesh { id, .. } = key else {
+                        panic!("not a mesh");
+                    };
+                    assert!(scene.meshes.on_geometry_done(&id, 3, 1, build));
+                    // (the job counts until it returns, just after its result)
+                    while scene.jobs.idle_workers() == 0 {
+                        std::thread::yield_now();
+                    }
+                    starts.push((id, now.duration_since(first).as_secs_f32()));
+                }
+                now += Duration::from_millis(17);
+            }
+            assert_eq!(starts.iter().map(|s| s.0).collect::<Vec<_>>(), ids);
+            for (i, &(_, at)) in starts.iter().enumerate() {
+                let expected = QUIET.as_secs_f32() + i as f32 * every;
+                assert!((expected..expected + 0.1).contains(&at), "{threads} threads, {repair}: {starts:?}");
+            }
+        }
     }
 
     /// What an object draws while the generated level it wants is not made.

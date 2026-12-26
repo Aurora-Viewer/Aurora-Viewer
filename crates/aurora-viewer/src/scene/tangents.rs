@@ -98,7 +98,8 @@ fn mesh_layout(f: &aurora_assets::MeshFace, vertices: &mut [Vertex], bind: Optio
             pack_volume_tangents(vertices, &f.indices);
             Some(Layout::Original)
         }
-        // Running out of work space must never lose a mirrored UV seam.
+        // Past the fast solver's limits a mirrored UV seam is still kept:
+        // the general one goes on, with a much larger limit of its own.
         Err(Limit::Work) => frames::build(f, vertices, bind),
     }
 }

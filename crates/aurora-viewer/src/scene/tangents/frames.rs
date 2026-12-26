@@ -15,6 +15,31 @@ use glam::{Mat4, Vec3};
 const UNSET: i8 = i8::MIN;
 const NONE: u32 = u32::MAX;
 
+/// Comparisons of two corners allowed to a face, on top of a few for each of
+/// its corners: some 50 ms of them. Their number grows with the square of
+/// the corners that meet at a point with different directions, so a face
+/// without a limit could hold its worker for minutes. A single point of
+/// 8,000 such corners stays below it, where the most that one of 25,797
+/// faces met on the grid asks for is 9,750 comparisons. Past it the face has
+/// the tangents of its vertices, like one whose seams do not fit.
+const MOST_PAIRS: u64 = 1 << 26;
+const EACH_CORNER: u64 = 64;
+
+/// What is left of these comparisons.
+struct Work(u64);
+
+impl Work {
+    fn of(corners: usize) -> Self {
+        Self(MOST_PAIRS + EACH_CORNER * corners as u64)
+    }
+
+    /// None once there is not enough left for `steps`.
+    fn take(&mut self, steps: usize) -> Option<()> {
+        self.0 = self.0.checked_sub(steps as u64)?;
+        Some(())
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Point {
     xyz: Vec3,
@@ -237,7 +262,8 @@ impl Mesh<'_> {
         pack_tangent(self.base[source].normal, t.to_array(), hand as f32)
     }
 
-    fn shade(&self, members: &mut [Sample], flip: i8, codes: &mut [i8]) {
+    /// None when comparing its corners two by two is too much `work`.
+    fn shade(&self, members: &mut [Sample], flip: i8, codes: &mut [i8], work: &mut Work) -> Option<()> {
         members.sort_unstable_by_key(|s| s.id);
         let mut sum = Vec3::ZERO;
         let mut shared = true;
@@ -261,21 +287,22 @@ impl Mesh<'_> {
             for m in members {
                 codes[m.id as usize] = self.pack(m.id as usize, t, flip);
             }
-            return;
+            return Some(());
         }
         if shared && single_normal {
             for m in members {
                 codes[m.id as usize] = code;
             }
-            return;
+            return Some(());
         }
+        work.take(members.len().saturating_mul(members.len()))?;
         if members.len() >= 96
             && members
                 .iter()
                 .all(|q| !q.active || (q.along.length_squared() <= 1.00001 && q.across.length_squared() <= 1.00001))
         {
             self.large_fan(members, flip, t, codes);
-            return;
+            return Some(());
         }
         for item in &*members {
             if single_normal && members.iter().all(|q| item.includes(q)) {
@@ -290,6 +317,7 @@ impl Mesh<'_> {
                 codes[item.id as usize] = self.pack(item.id as usize, unit(part), flip);
             }
         }
+        Some(())
     }
 
     /// A collapsed corner inherits the first live tangent at its point.
@@ -318,17 +346,19 @@ impl Mesh<'_> {
         (live, directions)
     }
 
-    fn generate(&self, patches: Option<&[grid::Patch]>) -> Vec<i8> {
+    /// None past the `Work` allowed to the face.
+    fn generate(&self, patches: Option<&[grid::Patch]>) -> Option<Vec<i8>> {
+        let mut work = Work::of(self.corners.len());
         let (mut triangles, records) = self.accumulate();
         let mut mates = patches
             .and_then(|p| grid::alternate_partners(p, self.corners, &triangles))
             .unwrap_or_else(|| partners(self.corners, &triangles, self.points.len()));
-        tail_edges(self, &triangles, &mut mates);
+        tail_edges(self, &triangles, &mut mates, &mut work)?;
         let simple = self.simple_codes(&records, &mates);
         drop(records);
         let mut codes: Vec<_> = self.corners.iter().map(|&v| simple[v as usize]).collect();
         if !simple.contains(&UNSET) {
-            return codes;
+            return Some(codes);
         }
         let (live, mut directions) = self.collapsed_sources(&triangles);
         // Walk unresolved fans iteratively. A corner belongs to a single
@@ -368,7 +398,7 @@ impl Mesh<'_> {
                         to_visit.push(left as usize);
                     }
                 }
-                self.shade(&mut batch, basis.flip, &mut codes);
+                self.shade(&mut batch, basis.flip, &mut codes, &mut work)?;
                 // Mixed normals always take this path. shade sorted the
                 // fan in corner order, so only its lead can be a source.
                 if !directions.is_empty()
@@ -392,7 +422,7 @@ impl Mesh<'_> {
                     }
                 }
             }
-            return codes;
+            return Some(codes);
         }
         for (c, code) in codes.iter_mut().enumerate() {
             if *code == UNSET && !triangles[c / 3].flat {
@@ -411,7 +441,7 @@ impl Mesh<'_> {
                 };
             }
         }
-        codes
+        Some(codes)
     }
 }
 
@@ -474,7 +504,7 @@ pub(super) fn build(face: &MeshFace, base: &mut [Vertex], bind: Option<Mat4>) ->
         bind,
     };
     let bytes = mesh.generate(layout.as_deref());
-    Some(if let Some(welded) = emit(base, ix, bytes.into_iter()) {
+    Some(if let Some(welded) = bytes.and_then(|bytes| emit(base, ix, bytes.into_iter())) {
         Layout::Indexed(welded)
     } else {
         pack_volume_tangents(base, ix);

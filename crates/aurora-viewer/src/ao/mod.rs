@@ -24,6 +24,8 @@ pub mod bootstrap;
 mod completion;
 pub mod demo;
 pub mod inventory;
+#[cfg(test)]
+mod loading_tests;
 pub mod migration;
 pub mod runtime;
 #[cfg(test)]

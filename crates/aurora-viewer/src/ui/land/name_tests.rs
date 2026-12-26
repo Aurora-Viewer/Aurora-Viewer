@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::world::land::powers;
-use aurora_net::land::{LandCommand, OS_LEASE_PENDING};
+use aurora_net::land::{AL_ACCESS, AL_BAN, LandCommand, OS_LEASE_PENDING};
 
 const ORIGINAL: &str = "Original parcel";
 const RENAMED: &str = "New parcel";
@@ -637,4 +637,242 @@ fn a_stream_staged_after_save_does_not_reject_the_saved_one() {
     harness.frame(vec![]);
     assert!(harness.land.last_music_url.is_none(), "answered");
     assert_eq!(harness.streams, vec![a.to_owned()]);
+}
+
+/// A friend: id, display name and account name.
+type NamedFriend = (u128, &'static str, &'static str);
+const VESPER: NamedFriend = (5, "Vesper", "Quill");
+const ORION: NamedFriend = (6, "Orion", "Basalt");
+
+impl Harness {
+    /// People with these friends, in a wide or a compact window.
+    fn on_people(compact: bool, friends: &[NamedFriend]) -> Self {
+        let mut harness = Self::new(false);
+        for &(id, name, account) in friends {
+            let id = Uuid::from_u128(id);
+            harness.world.social.friends.push(crate::world::social::Friend {
+                id,
+                online: false,
+                rights_given: 0,
+                rights_has: 0,
+            });
+            let name = aurora_net::AvatarNameData {
+                id,
+                username: format!("{}.account", account.to_lowercase()),
+                display_name: name.into(),
+                legacy_first: account.into(),
+                legacy_last: "Account".into(),
+                ..Default::default()
+            };
+            harness.world.social.avatar_names.on_display_names(&[name], &[], None);
+        }
+        if compact {
+            widgets::place_floater(&harness.ctx, window_id(false), egui::pos2(100.0, 80.0), aurora::MIN_SIZE);
+        }
+        harness.land.page = Page::People;
+        for _ in 0..3 {
+            harness.frame(vec![]);
+        }
+        harness.world.land.take_commands();
+        harness
+    }
+
+    /// How many times that text is drawn.
+    fn drawn(&mut self, label: &str) -> usize {
+        fn count(shape: &egui::Shape, label: &str) -> usize {
+            match shape {
+                egui::Shape::Text(t) => usize::from(t.galley.text() == label),
+                egui::Shape::Vec(shapes) => shapes.iter().map(|s| count(s, label)).sum(),
+                _ => 0,
+            }
+        }
+        self.frame(vec![]).shapes.iter().map(|s| count(&s.shape, label)).sum()
+    }
+
+    /// The banned and the allowed: (id, expiry).
+    fn lists(&self) -> [Vec<(u128, i32)>; 2] {
+        let sel = self.world.land.sel.as_ref().expect("selection");
+        [&sel.bans, &sel.access].map(|l| l.iter().map(|e| (e.id.as_u128(), e.time)).collect())
+    }
+
+    /// The lists sent (`AL_*`), sorted.
+    fn lists_sent(&mut self) -> Vec<u32> {
+        let mut sent: Vec<u32> = self
+            .world
+            .land
+            .take_commands()
+            .iter()
+            .filter_map(|c| match c {
+                aurora_net::NetCommand::Land(LandCommand::AccessListUpdate { flags, .. }) => Some(*flags),
+                _ => None,
+            })
+            .collect();
+        sent.sort_unstable();
+        sent
+    }
+
+    /// The resident picker chose these for a list of the parcel shown.
+    fn pick(&mut self, kind: u32, ids: &[Uuid]) {
+        people::picked(&mut self.land, &mut self.world, kind, Some((10, 7)), ids, 1000, self.time);
+    }
+}
+
+/// A resident is chosen without a name typed, as from the Add buttons of
+/// LLPanelLandAccess: "Choose" opens the resident picker, and who its
+/// Friends tab gives joins the list, with the page's Undo.
+#[test]
+fn a_friend_is_chosen_for_the_allowed_list() {
+    for compact in [false, true] {
+        let mut harness = Harness::on_people(compact, &[VESPER]);
+        harness.land.people_list = AL_ACCESS;
+        harness.frame(vec![]);
+        assert!(
+            harness.drawn(aurora_i18n::tr!("common-choose")) > 0,
+            "no button (compact: {compact})"
+        );
+        harness.click(aurora_i18n::tr!("common-choose"));
+        assert!(harness.land.picker.open, "compact: {compact}");
+        harness.click(aurora_i18n::tr!("common-friends"));
+        harness.click("Vesper (Quill Account)");
+        harness.click(aurora_i18n::tr!("ui-avatar-picker-select"));
+        assert!(!harness.land.picker.open);
+        assert_eq!(harness.lists(), [vec![], vec![(5, 0)]]);
+        assert_eq!(harness.lists_sent(), [AL_ACCESS]);
+        harness.click(aurora_i18n::tr!("ui-land-m-undo"));
+        assert_eq!(harness.lists(), [vec![], vec![]], "taken back");
+    }
+}
+
+/// Both lists have the button, whichever a compact window shows.
+#[test]
+fn both_lists_offer_the_resident_picker() {
+    let choose = aurora_i18n::tr!("common-choose");
+    assert_eq!(Harness::on_people(false, &[]).drawn(choose), 2);
+    for list in [AL_BAN, AL_ACCESS] {
+        let mut harness = Harness::on_people(true, &[]);
+        harness.land.people_list = list;
+        harness.frame(vec![]);
+        assert_eq!(harness.drawn(choose), 1, "{list}");
+    }
+}
+
+/// Several residents chosen for the bans take the duration picked on the
+/// page (no question after) and one Undo; who was allowed leaves that list.
+#[test]
+fn residents_chosen_for_the_bans_take_the_duration_of_the_page() {
+    let mut harness = Harness::on_people(false, &[]);
+    harness.land.ban_pick = 1;
+    harness.world.land.sel.as_mut().expect("selection").access = [6, 8]
+        .map(|n| aurora_net::land::AccessEntry {
+            id: Uuid::from_u128(n),
+            time: 0,
+            flags: 0,
+        })
+        .to_vec();
+    harness.pick(AL_BAN, &[5, 6].map(Uuid::from_u128));
+    assert_eq!(harness.lists(), [vec![(5, 4600), (6, 4600)], vec![(8, 0)]]);
+    assert!(harness.land.dialog.is_none(), "the duration is on the page");
+    let mut both = [AL_ACCESS, AL_BAN];
+    both.sort_unstable();
+    assert_eq!(harness.lists_sent(), both);
+    harness.click(aurora_i18n::tr!("ui-land-m-undo"));
+    assert_eq!(harness.lists(), [vec![], vec![(8, 0), (6, 0)]]);
+}
+
+/// The picker stays open while another parcel is selected: what it chooses
+/// never goes to that one.
+#[test]
+fn a_resident_chosen_for_another_parcel_is_dropped() {
+    let mut harness = Harness::on_people(false, &[]);
+    people::open_picker(&mut harness.land, &harness.world, AL_ACCESS);
+    let Some(PickFor::People { kind, parcel }) = harness.land.pick_for else {
+        panic!("the picker is not for a list of People");
+    };
+    assert_eq!((kind, parcel), (AL_ACCESS, Some((10, 7))));
+    harness.parcel().local_id = 8;
+    let id = [Uuid::from_u128(5)];
+    people::picked(&mut harness.land, &mut harness.world, kind, parcel, &id, 1000, harness.time);
+    assert_eq!(harness.lists(), [vec![], vec![]]);
+    assert!(harness.lists_sent().is_empty());
+    assert!(harness.land.list_undo.is_none());
+}
+
+/// The parcel's owner is never on a list (LLParcel::addToAccessList): the
+/// bottom bar does not say they are, alone or among others.
+#[test]
+fn the_owner_chosen_is_neither_added_nor_announced() {
+    let mut harness = Harness::on_people(false, &[VESPER]);
+    let owner = harness.world.agent_id;
+    for kind in [AL_BAN, AL_ACCESS] {
+        harness.pick(kind, &[owner]);
+        assert!(harness.land.list_undo.is_none(), "{kind}");
+        assert!(harness.lists_sent().is_empty(), "{kind}");
+    }
+    harness.pick(AL_BAN, &[owner, Uuid::from_u128(5)]);
+    let undo = harness.land.list_undo.as_ref().expect("undo");
+    assert_eq!(undo.words, aurora_i18n::tr!("ui-land-p-did-ban", name = "Vesper"));
+    assert_eq!(harness.lists(), [vec![(5, 0)], vec![]]);
+}
+
+/// A friend is suggested by a part of their name or user name as soon as
+/// it is typed, wherever they are; a friend named otherwise is not.
+#[test]
+fn a_friend_is_suggested_as_the_name_is_typed() {
+    for (typed, vesper) in [("vesp", 1), ("QUI", 1), ("zz", 0)] {
+        let mut harness = Harness::on_people(false, &[VESPER, ORION]);
+        harness.land.allow_query = typed.into();
+        harness.frame(vec![]);
+        assert_eq!(harness.drawn("Vesper"), vesper, "{typed}");
+        assert_eq!(harness.drawn("Orion"), 0, "{typed}");
+    }
+}
+
+/// The field and the picker share one name search: a name left in the field
+/// does not replace what the picker looks for, and the field searches again
+/// once the picker is closed.
+#[test]
+fn a_name_left_in_the_field_leaves_the_picker_its_search() {
+    let mut harness = Harness::on_people(false, &[]);
+    let searched = |h: &Harness| h.world.land.avatar_search.as_ref().map(|(q, _)| q.clone());
+    harness.land.allow_query = "vesper".into();
+    harness.land.people_typed = (AL_ACCESS, harness.time);
+    for _ in 0..8 {
+        harness.frame(vec![]);
+    }
+    assert_eq!(searched(&harness).as_deref(), Some("vesper"), "the field's search");
+    people::open_picker(&mut harness.land, &harness.world, AL_ACCESS);
+    harness.world.land.search_avatars("orion");
+    for _ in 0..8 {
+        harness.frame(vec![]);
+    }
+    assert_eq!(searched(&harness).as_deref(), Some("orion"), "the picker's");
+    assert_eq!(
+        harness.drawn(aurora_i18n::tr!("ui-land-p-searching")),
+        0,
+        "the field is not searching"
+    );
+    harness.land.picker.open = false;
+    harness.frame(vec![]);
+    assert_eq!(searched(&harness).as_deref(), Some("vesper"), "the field's again");
+}
+
+/// A friend is found by the display name and the user name even when the
+/// names shown leave one out (Preferences), as the grid's name search finds
+/// both: the row shows what the setting says.
+#[test]
+fn a_friend_is_suggested_by_a_name_not_shown() {
+    for typed in ["quill acc", "quill.a", "vesp"] {
+        let mut harness = Harness::on_people(false, &[VESPER, ORION]);
+        harness.world.social.avatar_names.options.show_usernames = false;
+        harness.land.allow_query = typed.into();
+        harness.frame(vec![]);
+        assert_eq!(harness.drawn("Vesper"), 1, "{typed}");
+        assert_eq!(harness.drawn("Quill Account"), 0, "{typed}");
+        assert_eq!(harness.drawn("Orion"), 0, "{typed}");
+    }
+    let mut harness = Harness::on_people(false, &[VESPER, ORION]);
+    harness.world.social.avatar_names.options.use_display_names = false;
+    harness.land.allow_query = "vesp".into();
+    harness.frame(vec![]);
+    assert_eq!((harness.drawn("Quill Account"), harness.drawn("Vesper")), (1, 0));
 }

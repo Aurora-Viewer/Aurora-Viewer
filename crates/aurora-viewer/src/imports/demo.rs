@@ -295,7 +295,9 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                         ("animation-demo.bvh", Choice::Bulk),
                         ("material-demo.gltf", Choice::Bulk),
                     ],
-                    Choice::Bulk if mode == "bulk-mesh-denied" => &[("mesh-demo.dae", Choice::Bulk), ("texture-demo.png", Choice::Bulk)],
+                    Choice::Bulk if matches!(mode.as_str(), "bulk-mesh-denied" | "bulk-mesh-refused") => {
+                        &[("mesh-demo.dae", Choice::Bulk), ("texture-demo.png", Choice::Bulk)]
+                    }
                     Choice::Local if local_mesh => &[("mesh-demo.dae", Choice::Local)],
                     Choice::Local if mode.starts_with("local-material") => &[("material-demo.gltf", Choice::Local)],
                     Choice::Local if mode.starts_with("local-texture") => &[("texture-demo.png", Choice::Local)],

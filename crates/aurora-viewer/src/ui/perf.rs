@@ -438,8 +438,10 @@ pub(crate) fn forget_monitor_rect(ctx: &egui::Context) {
 /// click): the full view 8 px under the island, its right edge on the
 /// island's, for as long as it stays open (moved, it stays where it was
 /// put); the compact view keeps its own size and place. An open window
-/// stays where it is.
+/// stays where it is. The island is in the points the caller lays out in
+/// (the bars', at their scale), the window on the screen.
 pub fn place_under(ctx: &egui::Context, island: Rect) {
+    let island = crate::ui::bar_scale::to_screen(ctx, island);
     if !ctx.data(|d| d.get_temp::<bool>(shown_id())).unwrap_or(false) {
         ctx.data_mut(|d| d.insert_temp(place_id(), island));
     }
@@ -920,6 +922,24 @@ impl PerfData {
 mod tests {
     use super::*;
 
+    /// Performance opens under the system island where the bars' scale shows
+    /// it.
+    #[test]
+    fn the_island_performance_opens_under_is_placed_on_the_screen() {
+        use crate::ui::bar_scale;
+        let island = Rect::from_min_size(egui::pos2(900.0, 8.0), egui::vec2(300.0, 40.0));
+        for ratio in [0.8, 1.0, 1.01, 1.25] {
+            let ctx = egui::Context::default();
+            bar_scale::set_ratio(&ctx, ratio);
+            let _ = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                bar_scale::scope(ui.ctx(), || place_under(ui.ctx(), island));
+                bar_scale::end_frame(ui.ctx());
+            }));
+            let placed = ctx.data(|d| d.get_temp::<Rect>(place_id())).expect("asked");
+            assert_eq!(placed, bar_scale::scaled(island, ratio), "at {ratio}");
+        }
+    }
+
     /// A GPU that times the frame but not its elements (Apple GPUs) still
     /// has its GPU time shown; with the elements, the total is their sum.
     #[test]
@@ -976,6 +996,7 @@ mod tests {
             dlss_folder: None,
             metalfx: Default::default(),
             metalfx_fg: Default::default(),
+            direct_present: false,
         };
         let data = PerfData::default();
         for tab in super::super::monitor::Tab::ALL {

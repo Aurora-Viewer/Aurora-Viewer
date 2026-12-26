@@ -71,47 +71,98 @@ fn depth_at(pixel: vec2<i32>) -> f32 {
 // grid report). (The test of atyuwen's "Accurate normal reconstruction
 // from depth buffer", 2021.) The places are taken from the eye
 // (`from_eye`).
+//
+// A pixel of the ground seen between the leaves of a tree close to the eye
+// can have no such side on an axis, nor lie on the line between its two
+// neighbours: they are leaves, metres nearer. The step to one of them is
+// no step along the ground, and the normal it gave could face away from it:
+// the pixel's rays then started under the ground, where every one is
+// stopped, and once the tree was past, the ground kept a dark dot in the
+// place of each gap for as long as its history lasts (2026-12-21, grid).
+// Such an axis is left out (`axis_step`): the normal faces the eye as far
+// as the other axis' step lets it, and that is on the eye's side of the
+// surface whatever its true normal. `AURORA_RT_AB`'s `gap` takes it back.
 fn normal_at(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
     let here = from_eye(pixel, depth);
-    let dl = depth_at(pixel - vec2<i32>(1, 0));
-    let dr = depth_at(pixel + vec2<i32>(1, 0));
-    let du = depth_at(pixel - vec2<i32>(0, 1));
-    let dd = depth_at(pixel + vec2<i32>(0, 1));
-    let dl2 = depth_at(pixel - vec2<i32>(2, 0));
-    let dr2 = depth_at(pixel + vec2<i32>(2, 0));
-    let du2 = depth_at(pixel - vec2<i32>(0, 2));
-    let dd2 = depth_at(pixel + vec2<i32>(0, 2));
-    // A neighbour in the sky (reversed depth: 0) is infinitely far, its
-    // place a division by zero: the other side is taken, and a pixel with
-    // the sky on both sides (a strand of hair, the tip of a leaf one pixel
-    // wide against the sky) faces the eye. A NaN normal there reaches the
-    // denoiser's guide, the suspect for the black blocks on an RX 9070 XT
-    // (#5173).
-    var dx: vec3<f32>;
-    if (dl <= 0.0 || (dr > 0.0 && abs(2.0 * dr - dr2 - depth) < abs(2.0 * dl - dl2 - depth))) {
-        dx = from_eye(pixel + vec2<i32>(1, 0), dr) - here;
-    } else {
-        dx = here - from_eye(pixel - vec2<i32>(1, 0), dl);
-    }
-    var dy: vec3<f32>;
-    if (du <= 0.0 || (dd > 0.0 && abs(2.0 * dd - dd2 - depth) < abs(2.0 * du - du2 - depth))) {
-        dy = from_eye(pixel + vec2<i32>(0, 1), dd) - here;
-    } else {
-        dy = here - from_eye(pixel - vec2<i32>(0, 1), du);
-    }
-    let c = cross(dy, dx);
-    // The sky on both sides of an axis leaves no surface to follow: the
-    // pixel faces the eye. Decided on the depths, not by testing the
-    // normal for a NaN, which a driver may fold away (object.wgsl
-    // `blend_nan`).
-    var n = -normalize(here);
-    if ((dl > 0.0 || dr > 0.0) && (du > 0.0 || dd > 0.0) && dot(c, c) > 0.0) {
-        n = normalize(c);
+    let eye = -normalize(here);
+    let bend = STEP_BEND * depth * distance(from_eye(pixel + vec2<i32>(1, 0), depth), here) / length(here);
+    let x = axis_step(pixel, depth, here, vec2<i32>(1, 0), bend);
+    let y = axis_step(pixel, depth, here, vec2<i32>(0, 1), bend);
+    // A pixel with the sky on both sides of both axes (the tip of a leaf
+    // one pixel wide against the sky) faces the eye. Decided on the depths,
+    // not by testing the normal for a NaN, which a driver may fold away
+    // (object.wgsl `blend_nan`): a NaN normal here reaches the denoiser's
+    // guide, the suspect for the black blocks on an RX 9070 XT (#5173).
+    var n = eye;
+    if (x.w > 0.5 && y.w > 0.5) {
+        let c = cross(y.xyz, x.xyz);
+        if (dot(c, c) > 0.0) {
+            n = normalize(c);
+        }
+    } else if (x.w + y.w > 0.5 && !gaps_as_before()) {
+        let along = select(y.xyz, x.xyz, x.w > 0.5);
+        let across = eye - along * (dot(eye, along) / dot(along, along));
+        if (dot(across, across) > 1e-8) {
+            n = normalize(across);
+        }
     }
     if (dot(n, here) > 0.0) {
         n = -n;
     }
     return n;
+}
+
+// (in the word of the eye's place that every pass has: rt_shadows.rs
+// `view_word`)
+fn gaps_as_before() -> bool {
+    return fract(params.camera.w * 8.0) > 0.25;
+}
+
+// How far the place of a pixel's neighbour may lie off the line of the
+// surface for a step to it to be one along the surface, in pixels' widths
+// of depth: the outline of a round thing turns from the eye by some of
+// them from one pixel to the next.
+const STEP_BEND: f32 = 4.0;
+
+// `normal_at`'s step on the surface from `pixel` (at `here` from the eye)
+// to the next one `way`, and 1 where the depths tell one: the side whose
+// two neighbours lie on the pixel's plane, or both sides' together where
+// the pixel lies on the line between them. `bend`: `STEP_BEND` as a
+// difference of depths. A curved mesh seen at a grazing angle strays
+// further than that, by a small part of its slope: the pixel after those
+// two is asked too then, as two leaves line up with the ground behind them
+// by chance now and then, and three hardly ever. A neighbour in the sky
+// (reversed depth: 0) is infinitely far, its place a division by zero: it
+// tells nothing.
+fn axis_step(pixel: vec2<i32>, depth: f32, here: vec3<f32>, way: vec2<i32>, bend: f32) -> vec4<f32> {
+    let da = depth_at(pixel - way);
+    let db = depth_at(pixel + way);
+    let da2 = depth_at(pixel - 2 * way);
+    let db2 = depth_at(pixel + 2 * way);
+    let off_a = abs(2.0 * da - da2 - depth);
+    let off_b = abs(2.0 * db - db2 - depth);
+    let after = da <= 0.0 || (db > 0.0 && off_b < off_a);
+    let side = select(da, db, after);
+    if (side <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let off = select(off_a, off_b, after);
+    let stray = 0.05 * abs(side - depth);
+    var on = off <= bend || gaps_as_before();
+    if (!on && off <= stray) {
+        let next = select(da2, db2, after);
+        on = abs(2.0 * next - depth_at(pixel + select(-3, 3, after) * way) - side) <= stray + bend;
+    }
+    if (on) {
+        if (after) {
+            return vec4<f32>(from_eye(pixel + way, db) - here, 1.0);
+        }
+        return vec4<f32>(here - from_eye(pixel - way, da), 1.0);
+    }
+    if (da > 0.0 && db > 0.0 && abs(da + db - 2.0 * depth) <= bend) {
+        return vec4<f32>(0.5 * (from_eye(pixel + way, db) - from_eye(pixel - way, da)), 1.0);
+    }
+    return vec4<f32>(0.0);
 }
 
 // A pixel's footprint: the part of its surface it shows, half a pixel each
@@ -232,10 +283,9 @@ fn ray_lift(dist: f32) -> f32 {
 //   shadow (2026-11-22, grid report of beta6). Its shadow on the surface
 //   under it is left with it: the Legacy Viewer shadows no point light.
 // - The sun's (rt_shadows.wgsl, `lies_on`): a layer lying on the surface
-//   casts nothing on it, as in the shadow maps, whose biases leave out
-//   what lies that near a surface (common.wgsl `cascade_shadow`: the
-//   normal offset, two texels along the light, the slope bias of the
-//   shadow pipelines; the Legacy Viewer's RenderShadowOffset and
+//   casts nothing on it, as in the shadow maps, which draw the faces with
+//   alpha as far behind their place as what lies that near a surface
+//   (object.wgsl `layer_push`; the Legacy Viewer's RenderShadowOffset and
 //   RenderShadowBias, shadowUtil.glsl `sampleDirectionalShadow` and
 //   `pcfShadow`). The stacked layers of a sea's waves cast brown patches
 //   on the sand where the maps show none (2026-11-22, grid report of

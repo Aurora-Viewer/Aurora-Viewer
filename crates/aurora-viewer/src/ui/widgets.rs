@@ -1290,6 +1290,12 @@ impl<'a> Floater<'a> {
         // ones (`window_hidden`, above): brought back inside meanwhile, it
         // is hidden with them and comes back with the interface.
         let outside = self.goes_outside() && crate::outside::wanted(ctx, window_id);
+        // A window of a group closed before it took its own reset opens as
+        // a new one, after the others and at the rect its group remembers:
+        // the reset was the closed window's
+        if self.cascade.is_some() && *open && !cascade::known(ctx, window_id) {
+            super::layout::drop_stale_reset(ctx, window_id);
+        }
         let stays_outside = *open && outside && !super::layout::reset_pending(ctx, window_id);
         if hidden && !stays_outside {
             // its toolbar button still closes it with the interface hidden,
@@ -1298,7 +1304,12 @@ impl<'a> Floater<'a> {
                 *open = false;
             }
             if self.cascade.is_some() {
-                cascade::hidden(ctx, egui::Id::unique(self.id));
+                if *open {
+                    floater_held(ctx, self.id);
+                } else {
+                    cascade::closed(ctx, window_id);
+                    super::layout::drop_reset(ctx, window_id);
+                }
             }
             // still open: no close sound, nor an open one when it comes back
             if !self.silent {
@@ -1309,7 +1320,8 @@ impl<'a> Floater<'a> {
         if !*open {
             crate::outside::clear_start_drag(ctx, window_id);
             if self.cascade.is_some() {
-                cascade::hidden(ctx, egui::Id::unique(self.id));
+                cascade::closed(ctx, window_id);
+                super::layout::drop_reset(ctx, window_id);
             }
             return;
         }
@@ -1323,8 +1335,19 @@ impl<'a> Floater<'a> {
             ctx.data_mut(|d| d.remove::<Vec2>(window_id.with(OUTSIDE_SIZE)));
         }
         let min_id = egui::Id::unique((self.id, "minimized"));
+        // `place_floater` asked a position and a size: they beat the rect a
+        // cascade group remembers, as its position already does
+        // (`cascade::placed`), or a demo shows the size another run left. A
+        // window held off screen meanwhile may take a reset with them: they
+        // stand whole there too, not the position alone
+        let placed = self.cascade.is_some()
+            && ctx.data(|d| {
+                d.get_temp::<bool>(window_id.with("restore_size")).unwrap_or(false)
+                    && d.get_temp::<egui::Pos2>(window_id.with(PLACE_POS)).is_some()
+            });
         // "Reset window positions and sizes" (`reset_windows`): back to its
         // default place and size, expanded, at this frame
+        let own_reset = super::layout::own_reset_pending(ctx, window_id);
         let reset = super::layout::take_reset(ctx, window_id);
         let return_pos = ctx.data_mut(|d| {
             let id = window_id.with(TEAROFF_RETURN_POS);
@@ -1335,12 +1358,13 @@ impl<'a> Floater<'a> {
         if reset {
             ctx.data_mut(|d| {
                 d.remove::<bool>(min_id);
-                d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
+                if !placed {
+                    d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
+                }
             });
-            if let Some(group) = self.cascade {
-                // it opens again as the first of its group, at its default
-                // place and size, not the rect its group remembers
-                cascade::forget_reset(ctx, egui::Id::unique(self.id), group);
+            if self.cascade.is_some() {
+                // it opens again, placed as `cascade::Reset` says
+                cascade::forget(ctx, window_id);
             }
         }
         // persisted with the UI layout (ui_layout.ron)
@@ -1467,7 +1491,11 @@ impl<'a> Floater<'a> {
                     egui::Rect::from_min_size(self.default_pos, expanded),
                     work,
                     self.min_size,
-                    reset,
+                    match (reset, own_reset) {
+                        (false, _) => cascade::Reset::No,
+                        (true, true) => cascade::Reset::Own,
+                        (true, false) => cascade::Reset::All,
+                    },
                 )
             })
             .filter(|_| return_pos.is_none());
@@ -1539,6 +1567,18 @@ impl<'a> Floater<'a> {
                 w = w.max_width(self.default_size.x);
             }
         }
+        // a stacked window made smaller to keep its step
+        // (`cascade::Group::keeps_step`) stops at its least size. A fixed
+        // window takes only the position of its group's saved rect, never
+        // its size: LLFloater::applyRectControl reshapes from the saved rect
+        // only `if (mResizable)` (indra/llui/llfloater.cpp). Else one wide
+        // animation preview (a long name) made every later one as wide,
+        // across restarts too (#6179).
+        let group_size = opening
+            .as_ref()
+            .and_then(|o| o.size)
+            .filter(|_| !self.auto_height && self.resizable && !placed)
+            .map(|size| size.max(self.min_size));
         // LLFloater::setMinimized keeps the expanded geometry. egui's Resize
         // otherwise retains the old height when the body disappears, and then
         // forgets it when clamped to the header. Restore that size once.
@@ -1550,20 +1590,8 @@ impl<'a> Floater<'a> {
                 minimized_width(expanded.x),
                 if self.framed_header.is_some() { 40.0 } else { 38.0 },
             ));
-        } else if let Some(size) = opening
-            .as_ref()
-            .and_then(|o| o.size)
-            .filter(|_| !self.auto_height && self.resizable)
-        {
-            // a stacked window made smaller to keep its step
-            // (`cascade::Group::keeps_step`) stops at its least size. A
-            // fixed window takes only the position of its group's saved
-            // rect, never its size: LLFloater::applyRectControl reshapes
-            // from the saved rect only `if (mResizable)`
-            // (indra/llui/llfloater.cpp). Else one wide animation preview
-            // (a long name) made every later one as wide, across restarts
-            // too (#6179).
-            w = w.fixed_size(size.max(self.min_size));
+        } else if let Some(size) = group_size {
+            w = w.fixed_size(size);
         } else if restore && !self.auto_height {
             w = w.fixed_size(expanded.min(work.size()));
         } else if let Some(size) = shrink {
@@ -1606,7 +1634,9 @@ impl<'a> Floater<'a> {
         // a window left larger than its default was pushed off its default
         // place by that excess, a second reset needed to bring it there.
         let reset_size = reset.then(|| {
-            if restore && !self.auto_height {
+            if let Some(size) = group_size {
+                size
+            } else if restore && !self.auto_height {
                 expanded.min(work.size())
             } else {
                 self.default_size
@@ -2042,7 +2072,7 @@ impl<'a> Floater<'a> {
                 close = true;
             }
             if self.cascade.is_some() {
-                cascade::shown(ctx, window_id, response.response.rect, minimized);
+                cascade::shown(ctx, window_id, response.response.rect, minimized, close);
             }
             if let Some((painter, slot)) = glass_slot {
                 let radius = f32::from(ctx.global_style().visuals.window_corner_radius.nw);
@@ -2973,14 +3003,22 @@ pub(crate) fn bare_window(
         .resizable(false)
         .constrain(true);
     let slot = super::layout::slot(ctx, window_id);
-    if super::layout::take_reset(ctx, window_id) {
-        // "Reset window positions and sizes": back to its default rect
+    let reset = super::layout::take_reset(ctx, window_id);
+    if reset {
+        // "Reset window positions and sizes": back to its default rect, its
+        // size and its place in one go. Not kept in reach this frame: egui
+        // does it with the last frame's size, and a window left larger than
+        // its default was pushed off its default place by that excess, a
+        // second reset needed (as `Floater::show`'s reset_size). Only while
+        // the default rect lies within the viewer's window, as it does but
+        // in a very small one: there the bound stays, the frame included.
         super::layout::reanchor(ctx, window_id);
-        w = w.current_pos(default.min).fixed_size(default.size());
+        let fits = ctx.content_rect().contains_rect(default);
+        w = w.current_pos(default.min).fixed_size(default.size()).constrain(!fits);
     } else if let Some(pos) = slot.pos {
         w = w.current_pos(pos);
     }
-    if let Some(limits) = slot.limits {
+    if let Some(limits) = slot.limits.filter(|_| !reset) {
         w = w.constrain_to(limits);
     }
     let resized = drag.map(|drag| {
@@ -3143,7 +3181,10 @@ fn window_hidden(ctx: &egui::Context, id: egui::Id, open: bool, role: HideKeep) 
 
 /// Movable toolbar without a common face. The body supplies its individual
 /// button surfaces and close action. Its default point is positioned after
-/// measurement; subsequent placement and movement remain shared.
+/// measurement; subsequent placement and movement remain shared. `pos`, the
+/// room and the layout's places are on the screen; the toolbar itself, and
+/// what [`move_floater`] asks for it, are in the points the caller lays out
+/// in (a floating block's are the bars': `bar_scale`).
 pub(crate) fn toolstrip<R>(
     ctx: &egui::Context,
     id: &str,
@@ -3153,21 +3194,25 @@ pub(crate) fn toolstrip<R>(
 ) -> R {
     let window_id = egui::Id::unique(id);
     super::sound_cues::floater_shown(ctx, window_id);
+    super::layout::block_on_screen(ctx, window_id);
     let slot = super::layout::slot(ctx, window_id).default_anchor(ctx, point, pos);
     let mut area = egui::Area::new(window_id)
         .order(egui::Order::Middle)
         .fade_in(false)
         .movable(true)
-        .default_pos(pos)
-        .constrain_to(slot.limits.unwrap_or_else(|| super::layout::move_area(ctx)));
+        .default_pos(super::bar_scale::local_pos(ctx, pos))
+        .constrain_to(super::bar_scale::to_local(
+            ctx,
+            slot.limits.unwrap_or_else(|| super::layout::move_area(ctx)),
+        ));
     let asked = ctx
         .data_mut(|data| data.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS)))
-        .or(slot.pos);
+        .or(slot.pos.map(|pos| super::bar_scale::local_pos(ctx, pos)));
     if let Some(pos) = asked {
         area = area.current_pos(pos);
     }
     let shown = area.show(ctx, body);
-    slot.shown(ctx, shown.response.rect, false);
+    slot.shown(ctx, super::bar_scale::to_screen(ctx, shown.response.rect), false);
     shown.inner
 }
 
@@ -3516,6 +3561,26 @@ fn apply_floater_front(ctx: &egui::Context, layer: egui::LayerId) {
         // override a subsequent mouse click with a retry on a later frame.
         clear_front_activation(ctx, layer.id);
     }
+}
+
+/// The open floater `id` is not drawn this frame: the interface is hidden,
+/// or for a reason of its own (an RLVa restriction hides it). Its cascade
+/// group keeps its place, so it comes back where it was rather than one step
+/// past its group's last window; and its own reset waits for it, which the
+/// group may not tell: it does not know a window outside the viewer's since
+/// the session started.
+pub fn floater_held(ctx: &egui::Context, id: &str) {
+    let window_id = egui::Id::unique(id);
+    cascade::hidden(ctx, window_id);
+    super::layout::hold_reset(ctx, window_id);
+}
+
+/// The code of the interface's windows does not run this frame ("UI off",
+/// the Director's playback, the full-frame photo view), so that none can say
+/// it is held (`floater_held`): the cascade groups keep the place of those
+/// open, as `crate::outside::keep` keeps the windows outside the viewer's.
+pub fn floaters_held(ctx: &egui::Context) {
+    cascade::hold_all(ctx);
 }
 
 /// Is the floater `id` reduced to its title bar?
@@ -5077,30 +5142,41 @@ pub fn height_slider(
 /// Progress bar of the interface: a flat track filled with the brand
 /// gradient (or `tint`), which glides to its value instead of jumping.
 /// `text` is written under it; `{}` in it is replaced by the percentage
-/// shown, so the figures glide with the bar.
+/// shown, so the figures glide with the bar. Without a text the bar is placed
+/// by the row it is in: on its middle line, and at the right in a row laid
+/// from the right.
 pub fn progress(ui: &mut egui::Ui, p: &Palette, id: &str, fraction: f32, width: f32, text: &str, tint: Option<Color32>) {
     let shown = ui
         .ctx()
         .animate_value_with_time(ui.scope_id().with(id), fraction.clamp(0.0, 1.0), 0.45);
+    if text.is_empty() {
+        // (a column of its own starts at the top left of the room the row
+        // has left, away from the text and the button beside it)
+        progress_track(ui, p, shown, width, tint);
+        return;
+    }
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
-        // the track of the sliders: it shows on a window as on a group
-        ui.painter().rect_filled(rect, TRACK_RADIUS, p.raised);
-        let fill = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * shown, rect.height()));
-        if fill.width() >= 1.0 {
-            match tint {
-                Some(color) => {
-                    ui.painter().rect_filled(fill, TRACK_RADIUS, color);
-                }
-                None => super::loading::gradient_rect(ui.painter(), fill, p.violet, p.teal, true),
-            }
-        }
-        if !text.is_empty() {
-            let percent = aurora_i18n::number_text(&format!("{:.0} %", shown * 100.0));
-            ui.label(RichText::new(text.replace("{}", &percent)).size(11.5).color(p.muted));
-        }
+        progress_track(ui, p, shown, width, tint);
+        let percent = aurora_i18n::number_text(&format!("{:.0} %", shown * 100.0));
+        ui.label(RichText::new(text.replace("{}", &percent)).size(11.5).color(p.muted));
     });
+}
+
+/// The bar of `progress`, filled up to `shown`.
+fn progress_track(ui: &mut egui::Ui, p: &Palette, shown: f32, width: f32, tint: Option<Color32>) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
+    // the track of the sliders: it shows on a window as on a group
+    ui.painter().rect_filled(rect, TRACK_RADIUS, p.raised);
+    let fill = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * shown, rect.height()));
+    if fill.width() >= 1.0 {
+        match tint {
+            Some(color) => {
+                ui.painter().rect_filled(fill, TRACK_RADIUS, color);
+            }
+            None => super::loading::gradient_rect(ui.painter(), fill, p.violet, p.teal, true),
+        }
+    }
 }
 
 /// Level meter (microphone): the track of `progress` with a plain fill that

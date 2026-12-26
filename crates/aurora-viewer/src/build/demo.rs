@@ -138,6 +138,12 @@ pub enum Step {
     MeshLod(Option<u8>),
     Physics(bool, u8),
     Wheel(f32),
+    /// Pause pick build admission (the select-traces benchmark's
+    /// saturated round: picks stay linear and submit nothing).
+    HoldSlots,
+    /// Ask for the admission pause to end when the next build release
+    /// completes (the press behind it may still be waiting for depth).
+    RestoreSlots,
     ReplaceBegin(bool),
     ReplacePick(usize),
     ReplaceApply,
@@ -447,6 +453,152 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
     let parts: Vec<&str> = spec.split(',').map(|x| x.trim()).collect();
     let num = |i: usize| parts.get(i).and_then(|v| v.parse::<f32>().ok());
     let object = target_index(spec, world);
+    if parts[0] == "select-traces" {
+        // AURORA_DEMO_BUILD=select-traces with AURORA_DEMO_SELECT_TRACES=1
+        // (demo.rs): real Edit presses over the front torus of the stack
+        // (98500), each followed by a cursor move that starts the drag
+        // and a release. Rounds: a saturated cold press (no build slot
+        // free, so nothing is submitted and every face stays linear),
+        // a cold press with free slots (submits the builds), then warm
+        // presses once they have published. app.rs logs each press run
+        // and each release with its elapsed time and its linear
+        // triangle / hierarchy counters; here the selection and the
+        // drag are logged at each release, so a press that missed (or
+        // never started a drag) shows in the log instead of passing
+        // for a measurement.
+        let base: u64 = std::env::var("AURORA_DEMO_BUILD_FRAME")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(600);
+        let Some(frame) = (frame + 215).checked_sub(base) else {
+            return Vec::new();
+        };
+        let front = world.objects.iter().find_map(|(idx, o)| (o.key.local_id == 98500).then_some(idx));
+        // (on the front torus's tube, sideways from its centre: through
+        // the centre the view goes through the hole, past the avatar
+        // standing at the start position)
+        let cursor = front.and_then(|idx| {
+            let (p, _, _) = crate::scene::Scene::object_transform(world, idx, Instant::now(), 0)?;
+            let to = p - tool.cam.eye;
+            let flat = glam::Vec2::new(to.x, to.y).normalize_or(glam::Vec2::X);
+            let side = glam::Vec2::new(-flat.y, flat.x);
+            let target = p + glam::Vec3::new(side.x, side.y, 0.0) * 1.7 + glam::Vec3::Z * 0.4;
+            tool.cam.project_px(target)
+        });
+        let at_front = || cursor.map(|(x, y)| vec![Step::Cursor(x, y)]).unwrap_or_default();
+        // One round: an Edit press over the tube (in Edit mode a press
+        // off a handle starts a selection rectangle; the selection
+        // lands on the release), then a press on the selection's X
+        // arrow handle, which starts the manip drag, a move, and the
+        // release. The state is logged a frame or two after each
+        // stage, so a press that missed, a release that selected
+        // nothing, or a handle press that started no drag shows in
+        // the log instead of passing for a measurement.
+        let round = |at: &str, tool: &BuildTool| {
+            log::info!(
+                "demo select-traces: {at} selection={:?} drag={}",
+                tool.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
+                tool.manip.drag.is_some()
+            );
+        };
+        let handle = || handle_px(tool, world, s, Part::Arrow(0));
+        return match frame {
+            215 => vec![Step::Open(Tool::Edit, EditMode::Move, 6)],
+            220 => at_front(),
+            222 => vec![Step::Focus(false)],
+            // saturated cold round: admission paused from the press
+            // until the drag release completes, so neither press can
+            // submit a build (RestoreSlots only takes effect there)
+            230 => vec![Step::HoldSlots, Step::Press],
+            237 => vec![Step::Release],
+            239 => {
+                round("saturated edit press, released", tool);
+                Vec::new()
+            }
+            241 => handle().map(|(x, y)| vec![Step::Cursor(x, y), Step::Press]).unwrap_or_default(),
+            247 => handle().map(|(x, y)| vec![Step::Cursor(x + 60.0, y + 20.0)]).unwrap_or_default(),
+            249 => {
+                round("saturated drag started", tool);
+                Vec::new()
+            }
+            251 => vec![Step::RestoreSlots, Step::Release],
+            // cold round with free slots: submits the builds
+            320 => at_front(),
+            325 => vec![Step::Press],
+            332 => vec![Step::Release],
+            334 => {
+                round("cold edit press, released", tool);
+                Vec::new()
+            }
+            336 => handle().map(|(x, y)| vec![Step::Cursor(x, y), Step::Press]).unwrap_or_default(),
+            342 => handle().map(|(x, y)| vec![Step::Cursor(x + 60.0, y + 20.0)]).unwrap_or_default(),
+            344 => {
+                round("cold drag started", tool);
+                Vec::new()
+            }
+            346 => vec![Step::Release],
+            // warm rounds, seconds apart: each press submits the next
+            // build slots' worth while the built faces answer through
+            // their hierarchies
+            460 => at_front(),
+            465 => vec![Step::Press],
+            472 => vec![Step::Release],
+            474 => {
+                round("warm edit press 1, released", tool);
+                Vec::new()
+            }
+            476 => handle().map(|(x, y)| vec![Step::Cursor(x, y), Step::Press]).unwrap_or_default(),
+            482 => handle().map(|(x, y)| vec![Step::Cursor(x + 60.0, y + 20.0)]).unwrap_or_default(),
+            484 => {
+                round("warm drag 1 started", tool);
+                Vec::new()
+            }
+            486 => vec![Step::Release],
+            620 => at_front(),
+            625 => vec![Step::Press],
+            632 => vec![Step::Release],
+            634 => {
+                round("warm edit press 2, released", tool);
+                Vec::new()
+            }
+            636 => handle().map(|(x, y)| vec![Step::Cursor(x, y), Step::Press]).unwrap_or_default(),
+            642 => handle().map(|(x, y)| vec![Step::Cursor(x + 60.0, y + 20.0)]).unwrap_or_default(),
+            644 => {
+                round("warm drag 2 started", tool);
+                Vec::new()
+            }
+            646 => vec![Step::Release],
+            800 => at_front(),
+            805 => vec![Step::Press],
+            812 => vec![Step::Release],
+            814 => {
+                round("warm edit press 3, released", tool);
+                Vec::new()
+            }
+            816 => handle().map(|(x, y)| vec![Step::Cursor(x, y), Step::Press]).unwrap_or_default(),
+            822 => handle().map(|(x, y)| vec![Step::Cursor(x + 60.0, y + 20.0)]).unwrap_or_default(),
+            824 => {
+                round("warm drag 3 started", tool);
+                Vec::new()
+            }
+            826 => vec![Step::Release],
+            1000 => at_front(),
+            1005 => vec![Step::Press],
+            1012 => vec![Step::Release],
+            1014 => {
+                round("warm edit press 4, released", tool);
+                Vec::new()
+            }
+            1016 => handle().map(|(x, y)| vec![Step::Cursor(x, y), Step::Press]).unwrap_or_default(),
+            1022 => handle().map(|(x, y)| vec![Step::Cursor(x + 60.0, y + 20.0)]).unwrap_or_default(),
+            1024 => {
+                round("warm drag 4 started", tool);
+                Vec::new()
+            }
+            1026 => vec![Step::Release],
+            _ => Vec::new(),
+        };
+    }
     let (x, y) = match (object, num(1), num(2)) {
         (Some(_), _, _) => (0.0, 0.0),
         (_, Some(x), Some(y)) => (x, y),
@@ -891,6 +1043,12 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             .unwrap_or_default(),
         260 | 270 if cycle => vec![Step::Wheel(-1.0)],
         280 if cycle => vec![Step::Wheel(1.0)],
+        // a second round seconds later, so the perf summary's per-second
+        // laps separate the cold traces (first round) from the warm ones;
+        // only the select-traces fixture asks for it, so the other cycle
+        // demos keep their three-step sequence
+        900 | 920 if cycle && std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some() => vec![Step::Wheel(-1.0)],
+        940 if cycle && std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some() => vec![Step::Wheel(1.0)],
         235 if matches!(parts[0], "select" | "select-join") => vec![Step::Cursor(x + dx, y + dy)],
         235 if parts[0].starts_with("invisible-") => vec![Step::CloseView],
         240 if matches!(parts[0], "select" | "select-join") => vec![Step::Release],

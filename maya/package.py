@@ -22,5 +22,8 @@ with zipfile.ZipFile(args.output, "w", zipfile.ZIP_DEFLATED) as archive:
     archive.write(root.parent / "crates/aurora-viewer/assets/character/avatar_skeleton.xml",
                   "aurora_live_maya/avatar_skeleton.xml")
     archive.write(root.parent / "blender/aurora_live/SKELETON-NOTICE.txt", "aurora_live_maya/SKELETON-NOTICE.txt")
+    # The ported files' copyright blocks end with "See NOTICE.md": it sits next
+    # to them, so the installer (which copies aurora_live_maya/) keeps it.
+    archive.write(root.parent / "NOTICE.md", "aurora_live_maya/NOTICE.md")
     archive.write(root.parent / "LICENSE", "LICENSE")
 print(args.output.resolve())

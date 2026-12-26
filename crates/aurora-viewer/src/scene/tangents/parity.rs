@@ -1,22 +1,33 @@
 //! Compare everything the GPU and skinning jobs see, including
 //! first occurrence order and the mapping back to the original weights.
 
-use super::{Vertex, generate, reference::reference};
+use super::{Layout, Vertex, frames, generate, reference::reference};
 use aurora_assets::MeshFace;
 use glam::{Mat4, Vec3};
 
+/// Both solvers against the library, on every face: the fast one, which
+/// most faces never leave, and the general one that takes the others.
 fn check(f: &MeshFace, bind: Option<Mat4>) {
     let scale = Vec3::from_array(f.normalized_scale.unwrap_or([1.; 3]));
-    let mut expected: Vec<_> = f
+    let base: Vec<_> = f
         .positions
         .iter()
         .zip(&f.normals)
         .zip(&f.uvs)
         .map(|((&p, &n), &uv)| Vertex::new(p, n, uv))
         .collect();
-    let mut actual = expected.clone();
+    let mut expected = base.clone();
     let gold = reference(f, &mut expected, bind, scale);
-    let result = generate(f, &mut actual, bind);
+    let general = |v: &mut [Vertex]| frames::build(f, v, bind).and_then(Layout::welded);
+    let solvers: [&dyn Fn(&mut [Vertex]) -> Option<super::Welded>; 2] = [&|v| generate(f, v, bind), &general];
+    for solve in solvers {
+        let mut actual = base.clone();
+        let result = solve(&mut actual);
+        same(result.as_ref(), &actual, gold.as_ref(), &expected);
+    }
+}
+
+fn same(result: Option<&super::Welded>, actual: &[Vertex], gold: Option<&super::Welded>, expected: &[Vertex]) {
     let compare = |a: &[Vertex], b: &[Vertex]| {
         assert_eq!(a.len(), b.len());
         for (i, (a, b)) in a.iter().zip(b).enumerate() {
@@ -25,7 +36,7 @@ fn check(f: &MeshFace, bind: Option<Mat4>) {
             assert_eq!(a.uv.map(f32::to_bits), b.uv.map(f32::to_bits), "UV {i}");
         }
     };
-    compare(&actual, &expected);
+    compare(actual, expected);
     assert_eq!(result.is_some(), gold.is_some());
     if let (Some(a), Some(b)) = (result, gold) {
         assert_eq!(a.sources, b.sources);
@@ -281,17 +292,54 @@ fn the_fast_fan_budget_never_changes_the_drawn_seams() {
         f.indices.extend([0, i + 1, (i + 1) % count + 1]);
     }
     f.normals.resize(f.positions.len(), [0., 0., 1.]);
-    let mut base: Vec<_> = (0..f.positions.len())
+    let base: Vec<_> = (0..f.positions.len())
         .map(|i| Vertex::new(f.positions[i], f.normals[i], f.uvs[i]))
         .collect();
     assert!(matches!(prepare(&f, &base, None, &mut Scratch::default()), Err(Limit::Work)));
-    let gold = super::frames::build(&f, &mut base.clone(), None)
-        .and_then(super::Layout::welded)
-        .unwrap();
-    let actual = generate(&f, &mut base, None).unwrap();
-    assert_eq!(gold.sources, actual.sources);
-    assert_eq!(gold.indices, actual.indices);
-    assert!(gold.vertices.iter().map(|v| v.normal).eq(actual.vertices.iter().map(|v| v.normal)));
+    assert!(generate(&f, &mut base.clone(), None).is_some(), "split by its seams all the same");
+    check(&f, None);
+}
+
+/// The directions of the texture go around twice at the centre of the fan:
+/// each of its corners has to be compared with all the others, whose number
+/// is the only thing that grows here. The face keeps its vertices as they
+/// are, each with a tangent of its own.
+#[test]
+fn a_fan_past_the_general_limit_has_the_tangents_of_its_vertices() {
+    let fan = |count: u16| {
+        let mut f = MeshFace::default();
+        f.positions.push([0.0; 3]);
+        f.uvs.push([0.0; 2]);
+        for i in 0..count {
+            let turn = f32::from(i) / f32::from(count) * std::f32::consts::TAU;
+            f.positions.push([turn.cos(), turn.sin(), 0.3]);
+            f.uvs.push([(2. * turn).cos(), (2. * turn).sin()]);
+            f.indices.extend([0, i + 1, (i + 1) % count + 1]);
+        }
+        f.normals.resize(f.positions.len(), [0., 0., 1.]);
+        let vertices: Vec<_> = (0..f.positions.len())
+            .map(|i| Vertex::new(f.positions[i], f.normals[i], f.uvs[i]))
+            .collect();
+        (f, vertices)
+    };
+    let (f, base) = fan(60_000);
+    let mut expected = base.clone();
+    super::pack_volume_tangents(&mut expected, &f.indices);
+    for direct in [false, true] {
+        let mut vertices = base.clone();
+        let layout = if direct {
+            frames::build(&f, &mut vertices, None)
+        } else {
+            super::calculate(&f, &mut vertices, None)
+        };
+        assert!(matches!(layout, Some(Layout::Original)));
+        assert!(vertices.iter().zip(&expected).all(|(a, b)| a.normal == b.normal));
+        assert!(vertices.iter().all(|v| v.normal[3] != 0));
+    }
+    // Below the limit, the same fan is split like the library does (which
+    // calls itself once for each corner: no larger, for its stack).
+    let (f, _) = fan(1000);
+    check(&f, None);
 }
 
 #[test]

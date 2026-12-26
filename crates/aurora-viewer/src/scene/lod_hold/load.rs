@@ -11,6 +11,12 @@ const STALE: Duration = Duration::from_secs(1);
 const CPU_LIMIT: f32 = 70.0;
 const RECOVER: Duration = Duration::from_millis(250);
 const BACKSTOP: Duration = Duration::from_millis(500);
+/// However busy the machine or uneven the frames, a level that waited long
+/// enough still starts this often while a worker is free.
+const FLOOR: Duration = Duration::from_secs(2);
+/// And this often when none ever is: textures can fill the pool again at
+/// every frame. The job takes its turn behind them.
+const QUEUED: Duration = Duration::from_secs(10);
 
 type Sample = (Instant, Option<(u64, u64)>);
 
@@ -23,7 +29,7 @@ pub(super) struct Load {
     last_frame: Option<Instant>,
     frame_ms: f32,
     recover_until: Option<Instant>,
-    next_overdue: Option<Instant>,
+    overdue_at: Option<Instant>,
 }
 
 fn usage((idle, total): (u64, u64), (next_idle, next_total): (u64, u64)) -> Option<f32> {
@@ -42,8 +48,9 @@ fn slots(workers: usize, busy: f32) -> usize {
     unused.min(workers / 2).min(super::LOCAL_BATCH)
 }
 
-/// Even the single overdue job must leave some time for the rest
-/// of the system. The pool excludes two processors on this path.
+/// Whether a single overdue job leaves some time for the rest of the
+/// system: it then starts every `BACKSTOP`, and seldom otherwise. The pool
+/// excludes two processors on this path.
 fn spare_core(workers: usize, busy: f32) -> bool {
     (100. - busy) * (workers + 2) as f32 > 100.
 }
@@ -114,23 +121,57 @@ impl Load {
         } else if self.demanded.is_none_or(|at| now.saturating_duration_since(at) >= STALE) {
             return (0, false);
         }
-        let spare = jobs.spare_workers().saturating_sub(1);
+        let (workers, free) = (jobs.workers(), jobs.spare_workers());
         let busy = self.sample(now, jobs);
-        if !demand || !steady {
+        if !demand {
             return (0, false);
         }
-        let fallback = calm && self.last.is_some_and(|(_, v)| v.is_none());
-        let limit = batch(jobs.workers(), busy, spare, spare_before, fallback);
-        let late = self.overdue(now, spare) && busy.is_none_or(|pct| spare_core(jobs.workers(), pct));
-        (limit, late)
+        let limit = if steady {
+            let fallback = calm && self.last.is_some_and(|(_, v)| v.is_none());
+            batch(workers, busy, free.saturating_sub(1), spare_before, fallback)
+        } else {
+            0
+        };
+        let room = steady && free > 1 && busy.is_none_or(|pct| spare_core(workers, pct));
+        (limit, self.overdue(now, room, free > 0 || spare_before))
     }
 
-    fn overdue(&self, now: Instant, spare: usize) -> bool {
-        spare > 0 && self.next_overdue.is_none_or(|due| now >= due)
+    /// Whether a single level that waited long enough may start: soon after
+    /// the last one while the machine has room for it, slowly otherwise, and
+    /// slower still without a `free` worker. A computer that stays busy, or a
+    /// frame rate that never settles, makes these levels late but never keeps
+    /// them away.
+    fn overdue(&self, now: Instant, room: bool, free: bool) -> bool {
+        let every = match (room, free) {
+            (true, _) => BACKSTOP,
+            (false, true) => FLOOR,
+            (false, false) => QUEUED,
+        };
+        self.overdue_at.is_none_or(|at| now.saturating_duration_since(at) >= every)
     }
 
     pub(super) fn started_overdue(&mut self, now: Instant) {
-        self.next_overdue = Some(now + BACKSTOP);
+        self.overdue_at = Some(now);
+    }
+
+    /// For the tests that step their own clock: no reading of the processor
+    /// is taken, none ever comes.
+    #[cfg(test)]
+    pub(super) fn without_readings() -> Self {
+        Load {
+            pending: Some(Arc::default()),
+            ..Load::default()
+        }
+    }
+
+    /// The same on a system that gives no reading: there is one place once
+    /// the scene is calm.
+    #[cfg(test)]
+    pub(super) fn with_one_place() -> Self {
+        Load {
+            last: Some((Instant::now(), None)),
+            ..Load::without_readings()
+        }
     }
 }
 
@@ -189,16 +230,58 @@ mod tests {
     }
 
     #[test]
-    fn long_waits_never_take_the_last_worker_or_start_a_burst() {
+    fn long_waits_start_one_at_a_time_as_often_as_the_machine_allows() {
         let mut load = Load::default();
         let now = Instant::now();
-        assert!(!load.overdue(now, 0));
-        assert!(load.overdue(now, 1));
+        for (room, free) in [(true, true), (false, true), (false, false)] {
+            assert!(load.overdue(now, room, free));
+        }
         load.started_overdue(now);
-        assert!(!load.overdue(now, 8));
-        assert!(!load.overdue(now + BACKSTOP / 2, 1));
-        assert!(load.overdue(now + BACKSTOP, 1));
-        assert!(!load.overdue(now + 2 * BACKSTOP, 0));
+        for (room, free, every) in [(true, true, BACKSTOP), (false, true, FLOOR), (false, false, QUEUED)] {
+            assert!(!load.overdue(now, room, free));
+            assert!(!load.overdue(now + every - Duration::from_millis(1), room, free));
+            assert!(load.overdue(now + every, room, free));
+        }
+    }
+
+    /// One minute on two workers of a frame missed every 200 ms, of a
+    /// computer whose other programs leave 10 % of it, or of a pool that
+    /// other jobs keep full: normal admission is closed all along, and a
+    /// level that waited long enough starts every two seconds, every ten
+    /// without a worker.
+    #[test]
+    fn a_busy_computer_slows_long_waits_without_ending_them() {
+        for (missed, percent, taken, expected) in [(true, 20., 0, 28..=32), (false, 90., 0, 28..=32), (false, 20., 2, 6..=7)] {
+            let (jobs, _rx) = Jobs::with_parallelism(4);
+            let (release, wait) = crossbeam_channel::bounded::<()>(0);
+            for _ in 0..taken {
+                let wait = wait.clone();
+                jobs.run_skipped_at_quit(move || {
+                    let _ = wait.recv();
+                });
+            }
+            assert_eq!((jobs.workers(), jobs.spare_workers()), (2, 2 - taken));
+            let mut load = Load::without_readings();
+            let first = Instant::now();
+            let (mut now, mut frame, mut started) = (first, 0, 0);
+            while now < first + Duration::from_secs(60) {
+                frame += 1;
+                now += Duration::from_millis(if missed && frame % 10 == 0 { 50 } else { 17 });
+                load.last = Some((now, Some((0, 0))));
+                load.busy = Some(percent);
+                let (limit, overdue) = load.capacity(now, &jobs, true, false, false);
+                assert!(frame < 11 || limit == 0, "frame {frame}");
+                if overdue {
+                    load.started_overdue(now);
+                    started += 1;
+                }
+            }
+            drop(release);
+            assert!(
+                expected.contains(&started),
+                "{started} started, frames missed: {missed}, jobs: {taken}"
+            );
+        }
     }
 
     #[test]

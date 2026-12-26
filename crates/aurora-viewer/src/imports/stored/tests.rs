@@ -987,6 +987,62 @@ fn a_file_held_at_its_own_step_stops_the_upload_and_fails_no_row() {
     }
 }
 
+/// A row leaves the queue once it is in: the footer read "1 of 3", then
+/// "1 of 2", with its bar at the start.
+#[test]
+fn the_upload_counts_up_while_its_rows_leave_the_queue() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut imports = Imports {
+        entries: load(folder.images(4), false, KEPT_BYTES),
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    // left out of the upload, it counts for nothing
+    imports.entries[3].selected = false;
+    let mut sent = first_upload(&mut imports, &jobs);
+    let world = upload_world(&mut imports);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut seen = Vec::new();
+    while imports.busy() {
+        assert!(std::time::Instant::now() < deadline, "the upload ends");
+        if let Some(aurora_net::NetCommand::UploadAsset { request, upload }) = sent.take() {
+            seen.push(imports.upload_progress());
+            let item = aurora_net::inventory::InvItem {
+                id: Uuid::new_v4(),
+                asset_id: Uuid::new_v4(),
+                ..Default::default()
+            };
+            let cost = upload.expected_cost;
+            imports.uploaded(request, Ok(Receipt { item, cost }));
+        }
+        sent = imports.poll(&egui::Context::default(), &jobs, &world, &Default::default()).pop();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(seen, [(0, 3), (1, 3), (2, 3)], "{}", imports.message);
+    // the next upload counts from its own start
+    imports.entries[0].selected = true;
+    assert!(first_upload(&mut imports, &jobs).is_some(), "{}", imports.message);
+    assert_eq!(imports.upload_progress(), (0, 1));
+}
+
+#[test]
+fn the_rows_cancelled_leave_the_upload_s_count() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut imports = Imports {
+        entries: load(folder.images(3), false, KEPT_BYTES),
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    assert!(first_upload(&mut imports, &jobs).is_some(), "{}", imports.message);
+    assert_eq!(imports.upload_progress(), (0, 3));
+    // the one already sent is still waited for
+    imports.cancel_remaining();
+    assert!(imports.busy());
+    assert_eq!(imports.upload_progress(), (0, 1));
+}
+
 #[test]
 fn cancel_takes_back_a_step_that_is_not_sent_yet() {
     let folder = Folder::new();

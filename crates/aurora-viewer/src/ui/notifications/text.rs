@@ -118,6 +118,39 @@ fn emoji_body(
     hovered
 }
 
+/// `show` for a piece of a text that has links between its pieces
+/// (`text_with_links`): its words and its names are placed one by one, so that
+/// what comes next goes on after its last row. `show` hands egui a paragraph
+/// already laid out, which is one block whatever its rows
+/// (`Label::layout_in_ui`): the link's mark would stand beside that block.
+pub(crate) fn show_piece(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    text: &str,
+    links: &[NameLink],
+    size: f32,
+    color: Color32,
+    scope: crate::world::names::NameScope,
+) {
+    let words = |ui: &mut egui::Ui, t: &str| {
+        if !t.is_empty() {
+            super::super::chat::select::label(ui, RichText::new(t).size(size).color(color));
+        }
+    };
+    let mut at = 0;
+    for (range, target) in spans(text, links) {
+        words(ui, &text[at..range.start]);
+        let name = &text[range.clone()];
+        let link = NameLink {
+            name: name.to_owned(),
+            target,
+        };
+        show(ui, p, name, &[link], size, color, false, true, scope);
+        at = range.end;
+    }
+    words(ui, &text[at..]);
+}
+
 /// Return the name under the pointer, also usable by cards whose overall
 /// click response owns the hit. Text outside those exact spans stays plain.
 #[allow(clippy::too_many_arguments)]

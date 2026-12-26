@@ -290,7 +290,8 @@ impl Store {
                 return layout.welded();
             }
         }
-        let size = HEADER + n;
+        // (a code for each corner, or for each vertex of the original order)
+        let size = HEADER + n.max(vertices.len());
         let Some((writer, charge)) = WRITER.as_ref().and_then(|w| w.reserve(size).map(|charge| (w, charge))) else {
             return compute(vertices).and_then(Layout::welded).map(ordered);
         };
@@ -312,14 +313,14 @@ impl Store {
             layout.welded()
         };
         let path = file_path(&self.dir, &key);
-        if let Some(record) = read(&path, &key, n) {
+        if let Some(record) = read(&path, &key, n, vertices.len()) {
             let codes = &record[HEADER..];
             // Migrate on the first hit when we can save room and future
             // sorts. The existing corner codes replace tangent generation.
-            if codes.len() == n && n <= prepared::MAX_CORNERS && super::jobs::legacy_triangle_order() {
+            if record.starts_with(FORMAT) && n <= prepared::MAX_CORNERS && super::jobs::legacy_triangle_order() {
                 if let Some(mut welded) = tangents::weld_packed(vertices, &face.indices, codes) {
                     let bytes = capture(face, &key, &mut welded);
-                    if bytes.len() < size {
+                    if bytes.len() < HEADER + n {
                         writer.write_reserved(path, bytes, charge);
                     }
                     self.disk_hits.fetch_add(1, Relaxed);
@@ -455,7 +456,9 @@ fn file_path(dir: &Path, key: &Key) -> PathBuf {
 }
 
 /// Capture against the original triangle order, then leave the result
-/// sorted for this draw. Baseline and adaptive sorting give the same order.
+/// sorted for this draw. Baseline and adaptive sorting give the same order,
+/// or the adaptive one leaves the face as it is: a record that the other
+/// made then replays the sorted order.
 /// The optional asset-order comparison can ignore a saved permutation.
 fn capture(face: &MeshFace, key: &Key, welded: &mut Welded) -> Vec<u8> {
     let corners = face.indices.len();
@@ -500,10 +503,11 @@ fn restore(face: &MeshFace, vertices: &mut [Vertex], record: &[u8]) -> Option<La
     Some(Layout::Indexed(welded))
 }
 
-fn read(path: &Path, key: &Key, count: usize) -> Option<Vec<u8>> {
+/// The record of a face of `count` corners and `vertices` vertices.
+fn read(path: &Path, key: &Key, count: usize, vertices: usize) -> Option<Vec<u8>> {
     let mut reader = cache::reader(path).ok()?;
     let len = usize::try_from(reader.len()).ok()?.checked_sub(HEADER)?;
-    if len == 0 || len > count {
+    if len == 0 || len > count.max(vertices) {
         return None;
     }
     let mut header = [0; HEADER];
@@ -515,11 +519,11 @@ fn read(path: &Path, key: &Key, count: usize) -> Option<Vec<u8>> {
     // The tags keep truncated records from masquerading as other layouts.
     let original = header.starts_with(ORIGINAL);
     let valid = if original {
-        count > MAX_VERTICES && len <= MAX_VERTICES
+        len == vertices
     } else if len == count {
         header.starts_with(FORMAT)
     } else {
-        header.starts_with(prepared::TAG)
+        len < count && header.starts_with(prepared::TAG)
     };
     if !valid {
         return None;
@@ -888,6 +892,65 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The faces that stay in their original order without having too many
+    /// vertices: their corners were too many to compare with one another. As
+    /// many vertices as corners, fewer or more, their record is read back.
+    #[test]
+    fn a_face_given_up_by_the_solvers_is_replayed_from_disk() {
+        const COUNT: u16 = 20_000;
+        let dir = std::env::temp_dir().join(format!("aurora-given-up-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("mesh")).unwrap();
+        let point = |i: u16| {
+            let (y, x) = (f32::from(i % COUNT) / f32::from(COUNT) * std::f32::consts::TAU).sin_cos();
+            // (the texture turns twice)
+            ([x, y, 0.3], [x * x - y * y, 2. * x * y])
+        };
+        let mut shared = MeshFace::default();
+        let push = |face: &mut MeshFace, (position, uv)| {
+            face.positions.push(position);
+            face.uvs.push(uv);
+            face.normals.push([0., 0., 1.]);
+        };
+        push(&mut shared, ([0.; 3], [0.; 2]));
+        for i in 0..COUNT {
+            push(&mut shared, point(i));
+            shared.indices.extend([0, i + 1, (i + 1) % COUNT + 1]);
+        }
+        let mut spare = shared.clone();
+        for _ in 0..45_000 {
+            push(&mut spare, ([2.; 3], [0.; 2]));
+        }
+        // its vertices not in the order of its corners
+        let mut separate = MeshFace::default();
+        for i in 0..COUNT {
+            push(&mut separate, point(i + 1));
+            push(&mut separate, ([0.; 3], [0.; 2]));
+            push(&mut separate, point(i));
+            separate.indices.extend([3 * i + 1, 3 * i + 2, 3 * i]);
+        }
+        let store = Store::disk(dir.clone());
+        for (name, face) in [("shared", shared), ("spare", spare), ("separate", separate)] {
+            let vertices: Vec<_> = (0..face.positions.len())
+                .map(|i| Vertex::new(face.positions[i], face.normals[i], face.uvs[i]))
+                .collect();
+            let get = |store: &Store| {
+                let mut out = vertices.clone();
+                assert!(store.weld(&face, &mut out, None).is_none(), "{name}");
+                out.into_iter().map(|v| v.normal[3]).collect::<Vec<_>>()
+            };
+            let expected = get(&store);
+            flush();
+            let path = file_path(&dir, &fingerprint(&face, None));
+            let record = cache::read(&path).unwrap();
+            assert!(record.starts_with(ORIGINAL), "{name}");
+            assert_eq!(record.len(), HEADER + vertices.len(), "{name}");
+            let reopened = Store::disk(dir.clone());
+            assert_eq!(get(&reopened), expected, "{name}");
+            assert_eq!(reopened.stats(), (0, 0, 1), "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn disk_replays_only_complete_matching_faces() {
         let dir = std::env::temp_dir().join(format!("aurora-tangents-{}", uuid::Uuid::new_v4()));
@@ -909,7 +972,7 @@ mod tests {
         previous.extend_from_slice(&key);
         previous.resize(HEADER + f.indices.len(), 1);
         cache::write(&path, &previous).unwrap();
-        assert!(read(&path, &key, f.indices.len()).is_none());
+        assert!(read(&path, &key, f.indices.len(), f.positions.len()).is_none());
         for i in [0, FORMAT.len(), HEADER, valid.len()] {
             let mut broken = valid.clone();
             if i == valid.len() {
