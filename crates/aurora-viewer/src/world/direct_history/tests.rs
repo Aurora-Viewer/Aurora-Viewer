@@ -838,7 +838,7 @@ fn recent_participants_merge_without_opening_chats_and_obey_revoked_gates() {
     w.poll_chat_service();
     w.chat_log.cfg.log_im = true;
     w.mutes.state = LoadState::Requested(Instant::now() - Duration::from_secs(31));
-    assert!(w.mutes.check_timeout(None));
+    assert!(w.mutes.check_timeout(None).is_some());
     w.poll_chat_service();
     w.on_recent_conversations(vec![pending.clone()]);
     assert_eq!(w.recent.len(), 1, "a fallback mute cache is insufficient");

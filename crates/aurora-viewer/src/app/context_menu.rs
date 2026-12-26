@@ -313,6 +313,7 @@ impl App {
                         if let Some(bounds) = self.build.bounds(&self.world, Instant::now()) {
                             self.turn_to_selection(idx, bounds.center);
                         }
+                        self.interactions.pick_again(&self.world, idx);
                         Target::Object { key, full_id, offset }
                     }
                 }
@@ -712,7 +713,7 @@ impl App {
         }
     }
 
-    fn release_object_profile_selection(&mut self, id: Uuid) {
+    pub(super) fn release_object_profile_selection(&mut self, id: Uuid) {
         if let Some(index) = self.world.objects.index_of_uuid(&id)
             && let Some(object) = self.world.objects.get(index)
             && !object.is_client_preview()
@@ -886,8 +887,8 @@ impl App {
                 if let Some(o) = self.world.worn_attachment(&item).and_then(|i| self.world.objects.get(i))
                     && o.update_flags & ui::context::flags::HANDLE_TOUCH != 0
                 {
-                    let local_id = o.key.local_id;
-                    self.send(NetCommand::Touch { local_id });
+                    let crate::world::objects::ObjKey { region: handle, local_id } = o.key;
+                    self.send(NetCommand::Touch { handle, local_id });
                 }
             }
             CtxAction::AttachmentInventory(item) => self.apply_appearance_action(crate::world::appearance::Action::ShowOriginal(item)),
@@ -938,7 +939,7 @@ impl App {
                     }
                 }
             }
-            CtxAction::Touch(local_id) => self.menu_touch(local_id),
+            CtxAction::Touch(key) => self.menu_touch(key),
             CtxAction::Sit { target, offset } => {
                 if let Some(idx) = self.world.objects.index_of_uuid(&target)
                     && let Some(object) = self.world.objects.get(idx)

@@ -23994,7 +23994,7 @@ impl Backend {
         stats.gpu_pixels = self.timer.as_ref().map_or(0, |t| t.last_pixels);
         stats.gpu_snapshot = self.timer.as_ref().and_then(|t| t.last_snapshot).map(|(_, time)| time);
         stats.gpu_photo_ms = self.timer.as_ref().and_then(|t| t.last_photo_ms);
-        stats.target_bytes_per_pixel = self
+        stats.target_memory = self
             .target_bytes
             .filter(|&(bytes, pixels)| bytes > 0 && pixels > 0)
             .map(|(bytes, pixels)| {
@@ -24002,8 +24002,20 @@ impl Backend {
                 let water_copy = self.targets.water_copy.as_ref().map_or(0, |(t, _)| {
                     u64::from(t.width()) * u64::from(t.height()) * u64::from(HDR_FORMAT.block_copy_size(None).unwrap_or(8))
                 });
-                (bytes + self.taa_bytes + water_copy) as f32 / pixels as f32
+                let (w, h) = self.taa_display();
+                crate::TargetMemory {
+                    world: bytes + water_copy,
+                    world_pixels: pixels,
+                    taa: self.taa_bytes,
+                    taa_pixels: u64::from(w) * u64::from(h),
+                    blend_lists: if exact_mode {
+                        crate::blend_exact::unbound_bytes(pixels, self.device.features())
+                    } else {
+                        0
+                    },
+                }
             });
+        stats.target_bytes_per_pixel = stats.target_memory.map(|m| (m.world + m.taa) as f32 / m.world_pixels as f32);
         stats.gpu_elements = self.timer.as_ref().and_then(|t| t.last_elements);
         stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
         stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
