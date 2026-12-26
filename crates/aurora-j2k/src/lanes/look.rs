@@ -55,7 +55,7 @@ impl<K: Kind> Look<K> {
                     phase: all(phase),
                     done: all(done),
                 }),
-                away: tables::AWAY.map(all),
+                away: <K::Way>::AWAY.map(all),
                 uniform_state: all(tables::UNIFORM_STATE),
                 after: all(tables::AFTER),
                 of_group: tables::OF_GROUP.map(|tables| tables.map(all)),

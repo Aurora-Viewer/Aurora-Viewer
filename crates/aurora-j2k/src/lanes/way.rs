@@ -12,7 +12,7 @@ mod by_bytes;
 use super::look::Look;
 use super::registers::{Kind, Register, inlined};
 use super::step::nibbles;
-use super::tables::{self, START};
+use super::tables::{self, START, Table};
 use super::unit::Unit;
 pub use by_bytes::ByBytes;
 
@@ -46,14 +46,10 @@ pub trait Way<K: Kind>: 'static {
     /// The place of each sample in the word of its tile, a byte a lane, whose two lowest bits are its row. The row is not 0 without a
     /// sample.
     fn places(place: &Self::Place) -> K::Lanes;
-    /// Bit 6, for the lanes that have no sample, from what `places` gives.
+    /// What puts the number of a context out of reach ([`Way::AWAY`]), for the lanes that have no sample, from what `places` gives: bit 6.
     fn without_sample(places: K::Lanes, look: &Look<K>) -> K::Lanes;
-    /// Clean-up: bits that no number of a context has, 4 or 6, for the lanes whose decision is not about a sample or a column. (Not bit 7:
-    /// it tells something of a sign.)
-    #[inline(always)]
-    fn without_context<const SIGNS: bool>(places: K::Lanes, phase: K::Lanes, look: &Look<K>) -> K::Lanes {
-        Self::without_sample(places, look) | look.away[usize::from(SIGNS)].pick(phase)
-    }
+    /// The same by the phase of a lane, in a light step and in a full one: bit 4.
+    const AWAY: &'static [Table; 2] = &tables::AWAY;
     /// In each lane, some bits moved up from the lowest place of a word to that of the sample. (Nothing is left without a sample.)
     fn from_sample(bits: [K::Lanes; 4], around: &Around<K>) -> [K::Lanes; 4];
 
@@ -66,7 +62,7 @@ pub trait Way<K: Kind>: 'static {
 
     /// Whether a register is chosen out of two by a mask in an operation. The state of a lane is then found by the bits of the number of its
     /// context. Elsewhere this number is compared with all of them: the masks pick the state, and serve again to put it back. With this,
-    /// the lanes without a context have the number 15 (`without_context`).
+    /// a number out of reach is 15.
     const BY_BITS: bool = false;
 
     /// By kind of band, the two bytes of [`Unit::class`].

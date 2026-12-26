@@ -142,7 +142,7 @@ impl<K: Kind> Step<K> {
             let places = <K::Way>::places(&self.around.place);
             let not_first_row = places & look.byte::<3>();
             self.column = (some | not_first_row).is_8(zero);
-            let none = <K::Way>::without_context::<SIGNS>(places, unit.phase, look);
+            let none = <K::Way>::without_sample(places, look) | look.away[usize::from(SIGNS)].pick(unit.phase);
             context = context | none | self.column & look.byte::<{ COLUMN as u8 }>();
             if SIGNS {
                 sign = unit.phase.is_8(look.byte::<SIGN_DUE>());
@@ -167,11 +167,11 @@ impl<K: Kind> Step<K> {
     pub fn entry<const CLEANUP: bool, const SIGNS: bool>(&mut self, unit: &Unit<K>, look: &Look<K>) {
         // SAFETY: the unit has registers.
         let zero = unsafe { <K::Lanes>::zero() };
+        let context = self.context_alone::<SIGNS>(look);
         let uniform = if CLEANUP { look.uniform_state.pick(unit.phase) } else { zero };
         if <K::Way>::BY_BITS {
             self.state = self.state_by_bits::<CLEANUP, SIGNS>(unit, look, uniform);
         } else {
-            let context = self.context_alone::<SIGNS>(look);
             // four sums side by side: a chain of fifteen `or` would take as many cycles
             let mut sums = [uniform, zero, zero, zero];
             for_contexts!(CLEANUP, SIGNS, N => {

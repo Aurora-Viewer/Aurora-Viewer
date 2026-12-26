@@ -116,6 +116,8 @@ instructions! {
     vbicq_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t { each(|i| a[i] & !b[i]) }
     vbslq_u8(a: uint8x16_t, b: uint8x16_t, c: uint8x16_t) -> uint8x16_t { each(|i| a[i] & b[i] | !a[i] & c[i]) }
     vtstq_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t { each(|i| if a[i] & b[i] != 0 { !0 } else { 0 }) }
+    vcnt_u8(a: uint8x8_t) -> uint8x8_t { each(|i| a[i].count_ones() as u8) }
+    vcreate_u8(a: u64) -> uint8x8_t { each(|i| a.to_le_bytes()[i]) }
     vclzq_u32(a: uint32x4_t) -> uint32x4_t { each(|i| a[i].leading_zeros()) }
     vclsq_s32(a: int32x4_t) -> int32x4_t { each(|i| (a[i] ^ a[i] >> 31).leading_zeros() as i32 - 1) }
 

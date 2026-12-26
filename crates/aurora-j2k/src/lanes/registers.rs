@@ -59,6 +59,23 @@ pub trait Kind: Sized + 'static {
         unreachable!("not without PEXT")
     }
 
+    /// Whether [`Kind::ones`] and [`Kind::nth`] take less than to take the ones off a word one after the other. If not, nothing asks for
+    /// them.
+    const COUNTS: bool = false;
+    /// By byte of a word: how many ones there are in it and in those below it.
+    ///
+    /// # Safety
+    /// This processor is one of them. That holds for the next one as well.
+    #[inline(always)]
+    unsafe fn ones(_word: u64) -> u64 {
+        unreachable!("not without COUNTS")
+    }
+    /// The one of `word` that has `n` others below it, or zero. `ones` are those of the word.
+    #[inline(always)]
+    unsafe fn nth(_word: u64, _ones: u64, _n: u32) -> u64 {
+        unreachable!("not without COUNTS")
+    }
+
     /// Whether this processor is one of them.
     fn is_here() -> bool;
     /// Does `work`, compiled for them. That holds for what is compiled into `work` as well (`#[inline(always)]`), but not for the functions

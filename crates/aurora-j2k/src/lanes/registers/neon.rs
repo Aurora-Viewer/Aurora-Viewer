@@ -17,6 +17,29 @@ impl Kind for Neon {
     type Stripe = Pair<N16>;
     type Words = N16;
     type Way = ByTables;
+    const COUNTS: bool = true;
+    #[inline(always)]
+    unsafe fn ones(word: u64) -> u64 {
+        // SAFETY: asked of the caller; eight bytes in both.
+        let each: u64 = unsafe { std::mem::transmute(vcnt_u8(vcreate_u8(word))) };
+        each.wrapping_mul(EACH_BYTE)
+    }
+    #[inline(always)]
+    unsafe fn nth(word: u64, ones: u64, n: u32) -> u64 {
+        const TOPS: u64 = EACH_BYTE << 7;
+        // (64 of them at most in a byte, and 64 at most before)
+        let past = (ones | TOPS) - (u64::from(n) + 1) * EACH_BYTE & TOPS;
+        if past == 0 {
+            return 0;
+        }
+        // the first byte that has more than `n` up to its end
+        let at = past.trailing_zeros() & 56;
+        let before = (ones << 8 >> at) as u8;
+        let byte = (word >> at) as u8;
+        // SAFETY: a byte, and what is left of `n` is below the ones that it has.
+        let bit = unsafe { *NTH.get_unchecked(usize::from(byte)).get_unchecked((n - u32::from(before)) as usize) };
+        1 << (at + u32::from(bit))
+    }
     fn is_here() -> bool {
         Processor::best() >= Processor::Neon
     }
@@ -26,6 +49,25 @@ impl Kind for Neon {
         work()
     }
 }
+
+/// 1 in every byte.
+const EACH_BYTE: u64 = u64::MAX / 255;
+/// The place in a byte of the one that has so many others below it.
+static NTH: [[u8; 8]; 256] = {
+    let (mut all, mut byte) = ([[0; 8]; 256], 0);
+    while byte < 256 {
+        let (mut n, mut bit) = (0, 0);
+        while bit < 8 {
+            if byte >> bit & 1 == 1 {
+                all[byte][n] = bit;
+                n += 1;
+            }
+            bit += 1;
+        }
+        byte += 1;
+    }
+    all
+};
 
 #[derive(Clone, Copy)]
 #[repr(transparent)]
