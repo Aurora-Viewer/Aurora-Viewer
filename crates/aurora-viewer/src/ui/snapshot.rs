@@ -56,6 +56,8 @@ const FOCAL_PRESETS: [f32; 5] = [24.0, 35.0, 50.0, 85.0, 135.0];
 pub struct SnapshotUi {
     /// The settings scroll to the depth of field once (the demo's).
     pub reveal_dof: bool,
+    /// The open tab of the viewfinder's drawer, kept until the viewer closes.
+    pub tab: Tab,
     /// The full-frame view instead of the interface.
     pub full_frame: bool,
     /// The photo is taken and shown still until saved or released.
@@ -97,6 +99,20 @@ pub struct SnapshotUi {
     pano_view: Option<super::panorama::PanoView>,
     pano_serial: u64,
 }
+
+/// The tabs of the viewfinder's drawer.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tab {
+    /// What the photo is and where it goes.
+    #[default]
+    Photo,
+    Camera,
+    Focus,
+}
+
+/// Kept under the drawer's settings for its shutter, the progress or the
+/// outcome and the latest photos: the shutter stays in place when they come.
+const DRAWER_UNDER: f32 = 124.0;
 
 /// Where the settings show: the photo window (the Panel and Legacy looks), or
 /// the viewfinder's drawer, whose rows have a line of explanation at most.
@@ -443,9 +459,10 @@ impl SnapshotUi {
         changed(s, &before, out);
     }
 
-    /// The viewfinder's drawer: every setting of the panel, its shutter,
-    /// progress, last outcome and latest photos, without the preview (the
-    /// viewfinder is one); the settings scroll in `room` points.
+    /// The viewfinder's drawer: the settings of the panel in three tabs, and
+    /// under them its shutter, progress, last outcome and latest photos,
+    /// without the preview (the viewfinder is one). The filters have their own
+    /// panel there. The settings scroll down to the bottom of the `screen`.
     #[allow(clippy::too_many_arguments)]
     pub fn drawer(
         &mut self,
@@ -455,7 +472,7 @@ impl SnapshotUi {
         fov: &mut f32,
         default_fov: f32,
         view: &View,
-        room: f32,
+        screen: Rect,
         out: &mut Vec<Action>,
     ) {
         ui.spacing_mut().item_spacing.y = 6.0;
@@ -465,11 +482,45 @@ impl SnapshotUi {
         if self.pano {
             self.pano_preview(ui, p, view);
         }
-        crate::ui::scroll_area::ScrollArea::vertical()
-            .id_salt("photo_drawer")
-            .max_height(room)
-            .show(ui, |ui| self.settings(ui, p, s, fov, default_fov, view, out));
-        self.actions(ui, p, view, out);
+        if self.reveal_dof {
+            self.tab = Tab::Focus;
+        }
+        let tabs = [
+            (Tab::Photo, aurora_i18n::tr!("photo-title")),
+            (Tab::Camera, aurora_i18n::tr!("photo-section-camera")),
+            (Tab::Focus, aurora_i18n::tr!("photo-dof-focus")),
+        ];
+        let items = tabs.map(|(tab, name)| (name, self.tab == tab, ""));
+        if let Some(i) = super::viewfinder::segmented(ui, p, &items, Some(ui.available_width())) {
+            self.tab = tabs[i].0;
+        }
+        let (tab, look) = (self.tab, Look::Drawer);
+        let measured = egui::Id::unique("photo_drawer_under");
+        let under = ui.data(|d| d.get_temp::<f32>(measured)).unwrap_or(0.0).max(DRAWER_UNDER);
+        let salt = match tab {
+            Tab::Photo => "photo",
+            Tab::Camera => "camera",
+            Tab::Focus => "focus",
+        };
+        super::viewfinder::side_panel::page(ui, screen, salt, under, &mut |ui| match tab {
+            Tab::Photo => {
+                self.format_rows(ui, p, s, view, out);
+                self.size_rows(ui, p, s, view);
+                self.destination_rows(ui, p, s, view, look, out);
+                self.image_rows(ui, p, s, view, look, out);
+            }
+            Tab::Camera => self.camera_rows(ui, p, s, fov, default_fov, view, look, out),
+            Tab::Focus => self.focus_rows(ui, p, s, view, look),
+        });
+        let top = ui.cursor().top();
+        ui.scope(|ui| {
+            // (the gap the shutter leaves for the button beside it: a wider
+            // one pushes the drawer's edge)
+            ui.spacing_mut().item_spacing.x = 4.0;
+            self.actions(ui, p, view, out);
+        });
+        let height = ui.min_rect().bottom() - top;
+        ui.data_mut(|d| d.insert_temp(measured, height));
         changed(s, &before, out);
         if self.freeze != freeze && !out.contains(&Action::Changed) {
             out.push(Action::Changed);
@@ -923,7 +974,7 @@ impl SnapshotUi {
             switch_setting(ui, p, look, aurora_i18n::tr!("capture-360-hide-avatars"), None, |ui| {
                 widgets::switch(ui, p, &mut s.capture_360.hide_avatars);
             });
-            ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-not-in-360")).size(11.0).color(p.muted)).wrap());
+            not_in_360(ui, p);
         }
         ui.add_enabled_ui(!pano, |ui| {
             let interface_possible = crate::snapshot::same_proportions(view.photo, view.window) && !view.viewfinder;
@@ -1030,6 +1081,9 @@ impl SnapshotUi {
         if look == Look::Window {
             section(ui, p, "camera-filled", aurora_i18n::tr!("photo-section-camera"));
         }
+        if self.pano && look == Look::Drawer {
+            not_in_360(ui, p);
+        }
         // (a 360° picture is six faces of 90°)
         ui.add_enabled_ui(!self.pano, |ui| {
             if focal(ui, p, fov, default_fov) {
@@ -1116,6 +1170,9 @@ impl SnapshotUi {
     fn focus_rows(&mut self, ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View, look: Look) {
         let dof = ui.cursor();
         section(ui, p, "focus-centered", aurora_i18n::tr!("photo-section-dof"));
+        if self.pano && look == Look::Drawer {
+            not_in_360(ui, p);
+        }
         ui.add_enabled_ui(!self.pano, |ui| dof_rows(ui, p, &mut s.dof, view.lens, look));
         if std::mem::take(&mut self.reveal_dof) {
             ui.scroll_to_rect(dof.with_max_y(ui.cursor().top()), Some(egui::Align::Center));
@@ -1333,6 +1390,11 @@ impl SnapshotUi {
         }
         out
     }
+}
+
+/// Why the rows that follow are greyed in a 360° picture.
+fn not_in_360(ui: &mut egui::Ui, p: &Palette) {
+    ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-not-in-360")).size(11.0).color(p.muted)).wrap());
 }
 
 /// The 360° panorama's qualities: the side of the six faces, and the
@@ -2576,7 +2638,7 @@ mod tests {
     fn the_viewfinder_drawer_in_360_keeps_its_size() {
         widgets::steady_tests::assert_window_steady(
             "drawer-360-test",
-            &[Vec2::new(340.0, 640.0)],
+            &[Vec2::new(384.0, 640.0)],
             aurora_i18n::tr!("photo-take"),
             || {
                 let mut ui = SnapshotUi::default();
@@ -2587,14 +2649,14 @@ mod tests {
                 let catalog = crate::world::env_select::SettingsCatalog::default();
                 let view = test_view(&catalog);
                 let mut open = true;
-                Floater::new("drawer-360-test", "Drawer", Pos2::new(40.0, 40.0), Vec2::new(340.0, 640.0))
+                Floater::new("drawer-360-test", "Drawer", Pos2::new(40.0, 40.0), Vec2::new(384.0, 640.0))
                     .fixed()
                     .auto_height()
                     .show(ctx, p, &mut open, |ui| {
-                        // (the viewfinder's drawer is 316 points wide)
-                        ui.set_width(316.0);
+                        ui.set_width(super::super::viewfinder::side_panel::WIDTH);
+                        let screen = ui.ctx().content_rect();
                         let mut out = Vec::new();
-                        panel.drawer(ui, p, settings, fov, crate::camera::DEFAULT_FOV, &view, 300.0, &mut out);
+                        panel.drawer(ui, p, settings, fov, crate::camera::DEFAULT_FOV, &view, screen, &mut out);
                     });
             },
         );
@@ -3394,5 +3456,266 @@ mod tests {
             let texts = frames.hover(at, &mut draw);
             assert!(texts.iter().any(|t| t.source == "The long text"), "enabled: {enabled}");
         }
+    }
+
+    use super::super::viewfinder::side_panel;
+
+    const TABS: [Tab; 3] = [Tab::Photo, Tab::Camera, Tab::Focus];
+
+    /// The drawer's texts on `tab`.
+    fn tab_texts(tab: Tab, destination: Destination, pano: bool) -> Vec<String> {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let view = View {
+            viewfinder: true,
+            folder: FOLDER,
+            ..with_destination(test_view(&catalog), destination)
+        };
+        let mut panel = SnapshotUi {
+            destination,
+            pano,
+            tab,
+            ..Default::default()
+        };
+        let (mut s, mut fov) = (Settings::default(), crate::camera::DEFAULT_FOV);
+        row_texts(|ui, p| {
+            let screen = ui.ctx().content_rect();
+            let default_fov = crate::camera::DEFAULT_FOV;
+            panel.drawer(ui, p, &mut s, &mut fov, default_fov, &view, screen, &mut Vec::new());
+        })
+    }
+
+    /// Every setting of the window is in one of the drawer's tabs, and in one
+    /// only, but the filters (their own panel) and the preview's refresh.
+    #[test]
+    fn every_setting_has_its_tab() {
+        use aurora_i18n::tr;
+        for (destination, pano) in DESTINATIONS {
+            let tabs = TABS.map(|tab| tab_texts(tab, destination, pano));
+            for (explains, text) in window_rows(destination, pano) {
+                if explains || text == tr!("photo-looks") || text == tr!("photo-auto-refresh") {
+                    continue;
+                }
+                assert!(tabs.iter().any(|t| t.contains(&text)), "{destination:?}, 360: {pano}: {text}");
+            }
+            let everywhere = [
+                tr!("photo-title"),
+                tr!("photo-section-camera"),
+                tr!("photo-dof-focus"),
+                tr!("photo-not-in-360"),
+                tr!("photo-360-placeholder"),
+                tr!("photo-take"),
+                tr!("photo-email-send"),
+                tr!("photo-profile-post"),
+                tr!("photo-save-inventory"),
+                tr!("photo-open-folder"),
+            ];
+            for (i, texts) in tabs.iter().enumerate() {
+                assert!(texts.iter().any(|t| t == tr!("photo-open-folder")), "{texts:?}");
+                assert!(!texts.iter().any(|t| t == tr!("photo-looks") || t == tr!("photo-auto-refresh")));
+                for text in texts.iter().filter(|t| !everywhere.contains(&t.as_str())) {
+                    let others = tabs.iter().enumerate().filter(|(j, _)| *j != i);
+                    assert!(others.into_iter().all(|(_, t)| !t.contains(text)), "{text} in two tabs");
+                }
+            }
+            if destination == Destination::Disk {
+                assert!(tabs.iter().all(|t| t.iter().any(|t| t == tr!("photo-take"))));
+            }
+        }
+    }
+
+    #[test]
+    fn every_360_tab_says_why_it_is_greyed() {
+        for tab in TABS {
+            let said = |pano: bool| {
+                let texts = tab_texts(tab, Destination::Disk, pano);
+                texts.iter().filter(|t| *t == aurora_i18n::tr!("photo-not-in-360")).count()
+            };
+            assert_eq!((said(true), said(false)), (1, 0), "{tab:?}");
+        }
+    }
+
+    /// Showing a tab writes nothing, whatever the values.
+    #[test]
+    fn showing_a_tab_changes_nothing() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        for (destination, pano) in DESTINATIONS {
+            for tab in TABS {
+                let view = View {
+                    viewfinder: true,
+                    ..with_destination(test_view(&catalog), destination)
+                };
+                let mut panel = SnapshotUi {
+                    destination,
+                    pano,
+                    tab,
+                    ..Default::default()
+                };
+                let mut s = Settings {
+                    look_at_camera: true,
+                    dof: crate::dof::PhotoDof {
+                        enabled: true,
+                        f_number: 0.5637,
+                        distance: 3.3333,
+                        focus: crate::dof::PhotoFocus::Manual,
+                        max_coc: Some(33.337),
+                        quality: Some(0.3333),
+                    },
+                    ..Default::default()
+                };
+                let mut fov = 1.2345;
+                let (settings, light) = (s.clone(), panel.light);
+                let mut out = Vec::new();
+                let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+                let p = crate::theme::Theme::default().palette();
+                for _ in 0..3 {
+                    frames.run(Vec::new(), |ui| {
+                        ui.set_width(side_panel::WIDTH);
+                        let screen = ui.ctx().content_rect();
+                        let default_fov = crate::camera::DEFAULT_FOV;
+                        panel.drawer(ui, &p, &mut s, &mut fov, default_fov, &view, screen, &mut out);
+                    });
+                }
+                assert_eq!(s, settings, "{tab:?}");
+                assert_eq!((fov, panel.tab, panel.destination), (1.2345, tab, destination));
+                assert!(panel.light == light && !panel.freeze && !panel.freeze_world && !panel.free.on);
+                assert!(out.is_empty(), "{tab:?}: {out:?}");
+            }
+        }
+    }
+
+    /// A click on a tab opens it and gives the keyboard back: Enter is the
+    /// shutter.
+    #[test]
+    fn a_tab_leaves_the_keyboard_to_the_viewfinder() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let view = View {
+            viewfinder: true,
+            ..test_view(&catalog)
+        };
+        let p = crate::theme::Theme::default().palette();
+        let mut panel = SnapshotUi::default();
+        let (mut s, mut fov) = (Settings::default(), crate::camera::DEFAULT_FOV);
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        for (tab, name) in [
+            (Tab::Camera, aurora_i18n::tr!("photo-section-camera")),
+            (Tab::Focus, aurora_i18n::tr!("photo-dof-focus")),
+            (Tab::Photo, aurora_i18n::tr!("photo-title")),
+        ] {
+            let mut draw = |ui: &mut egui::Ui| {
+                ui.set_width(side_panel::WIDTH);
+                let screen = ui.ctx().content_rect();
+                let default_fov = crate::camera::DEFAULT_FOV;
+                panel.drawer(ui, &p, &mut s, &mut fov, default_fov, &view, screen, &mut Vec::new());
+            };
+            frames.run(Vec::new(), &mut draw);
+            let texts = frames.run(Vec::new(), &mut draw);
+            let at = texts.iter().find(|t| t.source == name).expect("the tab").rect.center();
+            frames.click(at, &mut draw);
+            assert_eq!(panel.tab, tab);
+            assert_eq!(frames.ctx.memory(|m| m.focused()), None, "{tab:?}");
+        }
+    }
+
+    /// The drawer as the viewfinder shows it: its place, and that of the
+    /// shutter's text.
+    fn drawer_place(screen: Rect, text: f32, tab: Tab, pano: bool, view: &View) -> (Rect, Rect) {
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        frames.screen_size = screen.size();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, text);
+        crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+        let p = theme.palette();
+        let mut panel = SnapshotUi {
+            pano,
+            tab,
+            ..Default::default()
+        };
+        let (mut s, mut fov) = (Settings::default(), crate::camera::DEFAULT_FOV);
+        let mut take = None;
+        for _ in 0..6 {
+            let texts = frames.run(Vec::new(), |ui| {
+                side_panel::shell(ui.ctx(), &p, "vf_drawer", screen, screen.right() - 84.0, &mut |ui| {
+                    side_panel::title(ui, &p, aurora_i18n::tr!("photo-vf-drawer"));
+                    let default_fov = crate::camera::DEFAULT_FOV;
+                    panel.drawer(ui, &p, &mut s, &mut fov, default_fov, view, screen, &mut Vec::new());
+                });
+            });
+            take = texts.iter().find(|t| t.source == aurora_i18n::tr!("photo-take")).map(|t| t.rect);
+        }
+        let place = frames.ctx.memory(|m| m.area_rect(egui::Id::unique("vf_drawer")));
+        (place.expect("the drawer"), take.expect("the shutter"))
+    }
+
+    /// Whatever it shows, the drawer keeps its width (at the normal text size)
+    /// and stays on the screen,
+    /// in English and in French. The language is the process's: run alone.
+    #[test]
+    fn the_drawer_stays_on_the_screen() {
+        const ALONE: &str = "AURORA_TEST_PHOTO_DRAWER_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let path = concat!(module_path!(), "::the_drawer_stays_on_the_screen");
+            let (_, name) = path.split_once("::").expect("test module path");
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([name, "--exact", "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .expect("the test binary starts");
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "the run in each language failed:\n{stdout}\n{stderr}");
+            assert!(stdout.contains("1 passed"), "the run in each language ran this test:\n{stdout}");
+            return;
+        }
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let error = ("The photo could not be saved: the disk is full. ".repeat(5), true);
+        let mut wrong = Vec::new();
+        for language in ["en", "fr"] {
+            aurora_i18n::select(language, None);
+            for size in [Vec2::new(1280.0, 640.0), Vec2::new(1600.0, 900.0)] {
+                let screen = Rect::from_min_size(Pos2::ZERO, size);
+                for (text, tab, pano) in [1.0, 2.0]
+                    .into_iter()
+                    .flat_map(|text| TABS.map(|tab| (text, tab)))
+                    .flat_map(|(text, tab)| [false, true].map(|pano| (text, tab, pano)))
+                {
+                    for state in ["idle", "busy", "error"] {
+                        let view = View {
+                            viewfinder: true,
+                            folder: r"C:\Users\Somebody\OneDrive\Pictures\Aurora Viewer\Photos of the winter",
+                            busy: (state == "busy").then(|| (0.5, "Saving".to_owned())),
+                            message: (state == "error").then_some(&error),
+                            ..test_view(&catalog)
+                        };
+                        let (place, take) = drawer_place(screen, text, tab, pano, &view);
+                        // (its margins and its edge)
+                        let width = place.width() - side_panel::WIDTH - 26.0;
+                        // (letters twice as large widen it, to its left, rather than be cut)
+                        let more = if text > 1.0 { 80.0 } else { 0.0 };
+                        if place.bottom() > screen.bottom() || !(-1.0..=more + 1.0).contains(&width) || !place.contains_rect(take) {
+                            wrong.push(format!(
+                                "{language}, {size:?}, text {text}, {tab:?}, 360 {pano}, {state}: {place:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// The shutter stays under the pointer when the progress comes.
+    #[test]
+    fn the_drawers_shutter_stays_in_place_when_the_progress_comes() {
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
+        let at = |busy: bool| {
+            let view = View {
+                viewfinder: true,
+                busy: busy.then(|| (0.5, "Saving".to_owned())),
+                ..test_view(&catalog)
+            };
+            drawer_place(screen, 1.0, Tab::Photo, false, &view).1
+        };
+        assert_eq!(at(false), at(true));
     }
 }

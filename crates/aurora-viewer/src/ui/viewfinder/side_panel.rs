@@ -7,16 +7,16 @@ use super::{bold, widgets};
 use crate::theme::Palette;
 use egui::{Align2, Id, Order, Pos2, Rect};
 
-pub(super) const WIDTH: f32 = 360.0;
+pub(in crate::ui) const WIDTH: f32 = 360.0;
 /// Where the panels start, under the screen's top: below the top bar and
 /// the message.
-pub(super) const TOP: f32 = 128.0;
+pub(in crate::ui) const TOP: f32 = 128.0;
 /// Kept clear under a page: the panel's margin, and the screen's.
 const BOTTOM: f32 = 24.0;
 
 /// A panel's surface, hung by its top: what opens in it makes it longer, and
 /// what is above must stay under the pointer. `right`: the dock's left.
-pub(super) fn shell(ctx: &egui::Context, p: &Palette, id: &str, screen: Rect, right: f32, body: &mut dyn FnMut(&mut egui::Ui)) {
+pub(in crate::ui) fn shell(ctx: &egui::Context, p: &Palette, id: &str, screen: Rect, right: f32, body: &mut dyn FnMut(&mut egui::Ui)) {
     egui::Area::new(Id::unique(id))
         .order(Order::Foreground)
         .fade_in(false)
@@ -31,7 +31,7 @@ pub(super) fn shell(ctx: &egui::Context, p: &Palette, id: &str, screen: Rect, ri
 }
 
 /// A panel's title and its cross; true when it is closed.
-pub(super) fn title(ui: &mut egui::Ui, p: &Palette, text: &str) -> bool {
+pub(in crate::ui) fn title(ui: &mut egui::Ui, p: &Palette, text: &str) -> bool {
     let mut closed = false;
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(text).font(bold(ui.ctx(), 14.0)).color(p.ink));
@@ -44,7 +44,7 @@ pub(super) fn title(ui: &mut egui::Ui, p: &Palette, text: &str) -> bool {
 
 /// The page shown, which scrolls in what is left down to the screen's
 /// bottom, `under` points kept for what follows it.
-pub(super) fn page(ui: &mut egui::Ui, screen: Rect, salt: &str, under: f32, body: &mut dyn FnMut(&mut egui::Ui)) {
+pub(in crate::ui) fn page(ui: &mut egui::Ui, screen: Rect, salt: &str, under: f32, body: &mut dyn FnMut(&mut egui::Ui)) {
     let under = if under > 0.0 { under + ui.spacing().item_spacing.y } else { 0.0 };
     let room = (screen.bottom() - BOTTOM - under - ui.cursor().top()).max(80.0);
     crate::ui::scroll_area::ScrollArea::vertical()

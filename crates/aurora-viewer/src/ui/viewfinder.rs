@@ -21,7 +21,8 @@ mod light;
 mod looks;
 pub mod placed_lights;
 mod presets;
-mod side_panel;
+pub(super) mod side_panel;
+pub(super) use controls::segmented;
 pub use controls::{CamMode, Pad, roll_text};
 pub use isolate::{Isolate, IsolateRow};
 pub use presets::{Preset, PresetForm, anchor_icon};
@@ -2327,9 +2328,7 @@ impl Viewfinder {
                 self.drawer = false;
             }
             let mut actions = Vec::new();
-            // above the bottom bar, the shutter and the gallery under it
-            let room = (screen.height() - side_panel::TOP - 120.0 - 190.0).max(160.0);
-            panel.drawer(ui, p, s, fov, default_fov, view, room, &mut actions);
+            panel.drawer(ui, p, s, fov, default_fov, view, screen, &mut actions);
             out.extend(actions.into_iter().map(Out::Panel));
         });
     }
