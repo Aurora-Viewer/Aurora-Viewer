@@ -2168,18 +2168,41 @@ mod tests {
         desc.backends = wgpu::Backends::VULKAN;
         let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("Vulkan adapter");
+        let told = |device: &wgpu::Device, mut arena: GeometryArena| {
+            let mut writes = GpuWrites::default();
+            let mut uploads = UploadQueue::new(device, false);
+            let first = arena.reserve(device, &mut writes, &mut uploads, 3, false, 6).unwrap();
+            let place = first.index_offset..first.index_offset + 6;
+            assert_eq!(arena.take_refilled(), (vec![place.clone()], false));
+            arena.free(first);
+            assert_eq!(arena.take_refilled(), (Vec::new(), false));
+            // the same place, some frames later
+            assert_eq!(arena.reserve(device, &mut writes, &mut uploads, 3, false, 6), Some(first));
+            assert_eq!(arena.take_refilled(), (vec![place], false));
+        };
+        // the arena that grows by copies
         let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
-        let mut arena = GeometryArena::new(&device, device.limits().max_buffer_size);
-        let mut writes = GpuWrites::default();
-        let mut uploads = UploadQueue::new(&device, false);
-        let first = arena.reserve(&device, &mut writes, &mut uploads, 3, false, 6).unwrap();
-        let place = first.index_offset..first.index_offset + 6;
-        assert_eq!(arena.take_refilled(), (vec![place.clone()], false));
-        arena.free(first);
-        assert_eq!(arena.take_refilled(), (Vec::new(), false));
-        // the same place, some frames later
-        assert_eq!(arena.reserve(&device, &mut writes, &mut uploads, 3, false, 6), Some(first));
-        assert_eq!(arena.take_refilled(), (vec![place], false));
+        told(&device, GeometryArena::new(&device, device.limits().max_buffer_size));
+        // and the one in place, where the card does it
+        #[cfg(not(target_os = "macos"))]
+        {
+            let Some(binding) = crate::geometry_memory::Binding::of_this_card(&adapter, false) else {
+                eprintln!("{}: no buffer gets its memory by parts: skipped", adapter.get_info().name);
+                return;
+            };
+            let descriptor = wgpu::DeviceDescriptor {
+                required_limits: adapter.limits(),
+                ..Default::default()
+            };
+            let plan = crate::gpu_diagnostics::vulkan::Plan {
+                geometry: Some(binding),
+                ..Default::default()
+            };
+            let (device, _queue) = crate::gpu_diagnostics::vulkan::open(&adapter, &descriptor, &plan).expect("GPU device");
+            let arena = GeometryArena::open(&device);
+            assert!(arena.in_place.is_some(), "opened for it");
+            told(&device, arena);
+        }
     }
 
     /// The budget must cover the rounded allocation and the old buffers

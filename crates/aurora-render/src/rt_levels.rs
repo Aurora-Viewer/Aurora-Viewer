@@ -17,10 +17,11 @@
 //! - after a refusal nothing new is made until a wait is over (2 s, then
 //!   longer while the memory stays full, [`crate::gpu_alloc::Backoff`]):
 //!   a try per frame would cost a refused allocation per frame;
-//! - a frame wgpu rejects for a level that was never built or is invalid,
-//!   whatever left it so (a build whose scratch memory was refused, a frame
-//!   the queue rejected for another reason), starts the levels afresh
-//!   ([`note_gpu_error`], [`Making::reset_due`]).
+//! - a frame that built none of what was booked as built starts the levels
+//!   afresh ([`Making::reset_due`]): one wgpu rejects for a level never
+//!   built or invalid, whatever left it so (a build whose scratch memory was
+//!   refused, say; [`note_gpu_error`]), and one the renderer saw rejected
+//!   for another reason, or never submitted ([`Making::frame_lost`]).
 //!
 //! Aurora's own: the Legacy Viewer has no ray tracing.
 
@@ -103,6 +104,8 @@ pub(crate) struct Making {
     log: LogThrottle,
     /// [`REJECTED`] when last looked at.
     rejected: u64,
+    /// A frame was rejected or never submitted since ([`Making::frame_lost`]).
+    frame_lost: bool,
 }
 
 impl Making {
@@ -111,17 +114,24 @@ impl Making {
             wait: Backoff::default(),
             log: LogThrottle::new(Duration::from_secs(10)),
             rejected: REJECTED.load(Ordering::Relaxed),
+            frame_lost: false,
         }
     }
 
-    /// Whether a submit was rejected for a level never built since the last
-    /// frame: the levels are then all made again, the faces traced as they
-    /// come back.
+    /// The frame last encoded was rejected, for whatever reason, or never
+    /// submitted: what it booked as built is not.
+    pub(crate) fn frame_lost(&mut self) {
+        self.frame_lost = true;
+    }
+
+    /// Whether a frame was rejected since the last one, for a level never
+    /// built or as [`Self::frame_lost`] tells: the levels are then all made
+    /// again, the faces traced as they come back.
     pub(crate) fn reset_due(&mut self) -> bool {
         let due = self.rejected_since(REJECTED.load(Ordering::Relaxed));
         if due
             && let Some(line) = self.log.note(
-                "ray tracing: a frame was rejected for a level never built, the levels are made again",
+                "ray tracing: a frame was rejected or not submitted, the levels are made again",
                 Instant::now(),
             )
         {
@@ -130,8 +140,11 @@ impl Making {
         due
     }
 
+    /// [`Self::reset_due`] with [`REJECTED`] at `count`. Both causes are
+    /// taken at once: one frame's two give one fresh start.
     fn rejected_since(&mut self, count: u64) -> bool {
-        std::mem::replace(&mut self.rejected, count) != count
+        let lost = std::mem::take(&mut self.frame_lost);
+        std::mem::replace(&mut self.rejected, count) != count || lost
     }
 
     /// A bottom level, unless the memory refuses it or a refusal is being
@@ -356,6 +369,19 @@ mod tests {
         assert!(m.rejected_since(seen + 1));
         assert!(!m.rejected_since(seen + 1), "once per rejection");
         assert!(m.rejected_since(seen + 3));
+    }
+
+    #[test]
+    fn a_lost_frame_starts_the_levels_afresh_once() {
+        let mut m = Making::new();
+        let seen = m.rejected;
+        m.frame_lost();
+        assert!(m.rejected_since(seen));
+        assert!(!m.rejected_since(seen), "once per lost frame");
+        // lost and counted for a level: still once
+        m.frame_lost();
+        assert!(m.rejected_since(seen + 1));
+        assert!(!m.rejected_since(seen + 1));
     }
 
     /// The texts of wgpu-core 30's `ValidateAsActionsError`, as the device's

@@ -23735,6 +23735,9 @@ impl Backend {
             }
             _ => {
                 log::error!("render: a command encoder thread panicked");
+                if let Some(rt) = &mut self.rt {
+                    rt.frame_lost();
+                }
                 let spent = Spent { writes, lists: draw_lists };
                 return self.skip(index, stats, upload_cmds, frame_uploads, spent);
             }
@@ -23765,6 +23768,10 @@ impl Backend {
         );
         // (a rejected submit ran none of the frame's passes, its copy included)
         let rejected = crate::device_lost::gpu_errors() != errors;
+        // (nor its acceleration structures: rt_shadows.rs)
+        if rejected && let Some(rt) = &mut self.rt {
+            rt.frame_lost();
+        }
         if self.shutter_now.is_some() {
             self.sub_frames.submitted(submission.clone());
         }

@@ -6639,9 +6639,9 @@ impl RtShadows {
                 g.probes.rebase();
             }
         }
-        // the last frame's refusals, and a frame wgpu rejected for a level
-        // never built, which every frame after it would be too
-        // (rt_levels.rs)
+        // the last frame's refusals, and a frame that was rejected or not
+        // submitted: what it booked as built is not, and one rejected for a
+        // level never built would be followed by more (rt_levels.rs)
         self.making.settle();
         if self.making.reset_due() {
             self.start_afresh();
@@ -7128,6 +7128,17 @@ impl RtShadows {
         self.levels.refill(&faces.refilled, faces.refilled_all, frame);
     }
 
+    /// The frame last encoded was rejected or never submitted: the levels it
+    /// booked as built are not, and its top level on the card still names
+    /// the old ones, which would be released [`RETIRE_FRAMES`] later and
+    /// freed at the next build, under the frames that trace them. wgpu may
+    /// not say so itself (it marks levels built as it validates, before a
+    /// later command buffer of the submit is refused). The next traced frame
+    /// makes them all again ([`Self::start_afresh`]).
+    pub(crate) fn frame_lost(&mut self) {
+        self.making.frame_lost();
+    }
+
     /// The bottom levels retired a while ago ([`RETIRE_FRAMES`]), the
     /// skeletons' with the placed faces', released within the frame's time
     /// for it ([`RELEASE_TIME`]). First thing in a frame: one that stops
@@ -7142,8 +7153,8 @@ impl RtShadows {
     }
 
     /// Every level let go of, for the frames to make them again as the
-    /// budgets allow, as for a region that comes: a submit was rejected
-    /// for one never built, which the top levels would go on placing.
+    /// budgets allow, as for a region that comes: a frame was rejected or
+    /// not submitted, and the top levels would place levels never built.
     fn start_afresh(&mut self) {
         let frame = self.frame;
         self.levels.retired.leave(self.merged.drain().map(|(_, m)| m.blas));
@@ -11995,8 +12006,9 @@ fn rule(v: vec4<f32>) -> f32 {{
     /// The order of what may touch a placed face's level: a place
     /// refilled, a new still set, an arena that grows, a moving face in that
     /// place, a frame with no time to make a level, a top level refused, a
-    /// frame skipped, from a scene that has a top level and from one whose
-    /// first was refused. Two frames take every mix of them, three every mix
+    /// frame skipped, a frame rejected (encoded, but nothing built on the
+    /// card), from a scene that has a top level and from one whose first was
+    /// refused. Two frames take every mix of them, three every mix
     /// with one event at most beside the set's, next to each other or nine
     /// frames apart, then quiet ones follow. The levels are numbers and the
     /// calls those of [`RtShadows::encode`], in its order. The merged cells
@@ -12036,6 +12048,14 @@ fn rule(v: vec4<f32>) -> f32 {{
             /// looked up later: they take the mesh there then, until the
             /// next set (the one case where they do).
             lost: bool,
+            /// The last frame was rejected: the next one encoded starts
+            /// afresh.
+            rejected: bool,
+            /// The levels made since the last fresh start begin here: those
+            /// before are gone, and may be built again.
+            since: usize,
+            /// Levels made in a rejected frame, never built.
+            unbuilt: Vec<usize>,
         }
 
         impl Scene {
@@ -12064,6 +12084,31 @@ fn rule(v: vec4<f32>) -> f32 {{
                 self.frame += 1;
                 let frame = self.frame;
                 while levels.retired.due(frame).is_some() {}
+                // ([`RtShadows::start_afresh`]; the top level is dropped, and
+                // the set's refilled face, which was kept, is looked up again)
+                if std::mem::take(&mut self.rejected) {
+                    levels.start_afresh(frame);
+                    (self.taken, self.top) = (None, false);
+                    self.since = self.built_of.len();
+                    self.lost |= !self.current;
+                    // (not traced since the rejected frame, the one before)
+                    self.named
+                        .extend(std::mem::take(&mut self.names).into_iter().map(|n| (n, frame - 1)));
+                }
+                // what the card holds, which a rejected frame leaves as it is
+                let card = (set == 5).then(|| (self.names.clone(), self.named.clone(), self.top));
+                let first = self.built_of.len();
+                self.encode(levels, frame, (moving, no_time, refused), set == 3);
+                if let Some((names, named, top)) = card {
+                    (self.names, self.named, self.top) = (names, named, top);
+                    self.unbuilt.extend(first..self.built_of.len());
+                    self.rejected = true;
+                }
+                self.check(levels);
+            }
+
+            /// The rest of the render thread's frame.
+            fn encode(&mut self, levels: &mut StillLevels<usize>, frame: u64, (moving, no_time, refused): (bool, bool, bool), grew: bool) {
                 let new_set = self.taken != Some(self.set.0);
                 if new_set {
                     self.taken = Some(self.set.0);
@@ -12077,7 +12122,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                     return;
                 }
                 // (the arena grew: looked up again with no new set)
-                let fresh = new_set || set == 3 || !self.top;
+                let fresh = new_set || grew || !self.top;
                 let still: &[Key] = if self.set.1.is_some() { &PLACES } else { &PLACES[1..] };
                 if fresh {
                     levels.look_up(still.iter().copied(), |_| true);
@@ -12100,7 +12145,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 let first = self.built_of.len();
                 for (key, _) in &new {
                     let made = (*key, if *key == PLACES[0] { self.mesh } else { 0 });
-                    assert!(!self.built_of.contains(&made), "built twice: {made:?}");
+                    assert!(!self.built_of[self.since..].contains(&made), "built twice: {made:?}");
                     self.built_of.push(made);
                 }
                 let created: Vec<usize> = (first..self.built_of.len()).collect();
@@ -12147,7 +12192,6 @@ fn rule(v: vec4<f32>) -> f32 {{
                 if moving && let Some(level) = levels.made.get(&PLACES[0]) {
                     assert_eq!(self.built_of[level.blas].1, self.mesh);
                 }
-                self.check(levels);
             }
 
             /// What the top level names is held, and what it named, as long
@@ -12160,6 +12204,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                         || levels.retired.gone.iter().any(|&(_, blas)| blas == n)
                 };
                 for &n in &self.names {
+                    assert!(!self.unbuilt.contains(&n), "level {n} named, never built");
                     assert!(held(n), "level {n} let go of while the scene names it");
                 }
                 for &(n, since) in &self.named {
@@ -12169,7 +12214,8 @@ fn rule(v: vec4<f32>) -> f32 {{
         }
 
         // (a skipped frame is one event whatever else would be drawn)
-        let events: Vec<u32> = (0..66).collect();
+        // (5: rejected, with and without the refill)
+        let events: Vec<u32> = (0..66).chain([80, 81]).collect();
         let single = |event: u32| (event & 15).count_ones() < 2;
         let mut orders = 0u32;
         for &a in &events {
@@ -12212,7 +12258,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 }
             }
         }
-        assert_eq!(orders, (22 * 22 * 21 + 66 * 66) * 8);
+        assert_eq!(orders, (24 * 24 * 23 + 68 * 68) * 8);
     }
 
     /// The levels whose place another mesh was given go, those of the still
