@@ -53,7 +53,7 @@ fn summary(light: &PlacedLight, distance: f32) -> String {
         return tr!("photo-vf-off").to_owned();
     }
     let percent = number(f64::from(light.brightness * 100.0), 0);
-    format!("{percent} % · {} m", number(f64::from(distance), 1))
+    format!("{percent}% · {} m", number(f64::from(distance), 1))
 }
 
 /// Whether a dark icon reads better than a light one on `rgb`: past a
@@ -146,7 +146,7 @@ mod tests {
             brightness: 0.8,
             ..Default::default()
         };
-        assert_eq!(summary(&l, 2.04), "80 % · 2.0 m");
+        assert_eq!(summary(&l, 2.04), "80% · 2.0 m");
         l.on = false;
         assert_eq!(summary(&l, 2.04), tr!("photo-vf-off"));
     }
