@@ -169,8 +169,10 @@ impl Writer {
                 // (everything may have been removed since, or its segment has left; and
                 // another viewer may have done it, which only the disk tells)
                 let name = pack.table().get(&file.id).and_then(|(sheet, _)| Some(sheet.segment()?.name));
-                if name.is_some_and(|name| segment::file(&pack.folder, name, "index").exists()) {
-                    self.folders.remove(&file);
+                if name.is_some_and(|name| segment::file(&pack.folder, name, "index").exists())
+                    && let Some(len) = self.folders.remove(&file)
+                {
+                    pack.counts.freed.fetch_add(len, Relaxed);
                 }
                 pack.counts.replaced.fetch_sub(1, Relaxed);
             }
