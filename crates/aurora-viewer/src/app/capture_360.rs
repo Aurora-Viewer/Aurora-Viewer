@@ -537,6 +537,8 @@ impl App {
             started: Instant::now(),
             faces_ms,
         });
+        // (now, as the faces were drawn: the panorama comes back frames later)
+        self.ray_tracing_aside_picture(false);
     }
 
     /// The panorama the renderer made, if it came back.

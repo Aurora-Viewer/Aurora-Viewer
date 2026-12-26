@@ -12,6 +12,7 @@
 //! and darkened; a notice over it and the window title say so. Not in the Legacy Viewer.
 
 use super::*;
+use crate::room_setting::RoomSetting;
 
 /// A GPU frame at least this long is slow: ten times the background cap's
 /// 66 ms would allow the card to keep, and well under the 2 s of the
@@ -73,6 +74,75 @@ impl BusyPause {
     }
 }
 
+/// When the notification that ray tracing is aside is shown
+/// (`RenderStats::ray_tracing_aside`): the first time, and again when the
+/// user chose other effects since, or after a while. The renderer tries again
+/// by itself: a place that stays short of memory would say it at each try.
+#[derive(Default)]
+pub(super) struct AsideNotice {
+    aside: bool,
+    said: Option<(crate::settings::RayTracingSettings, Instant)>,
+    /// What the settings ask for, and since when.
+    asked: Option<(crate::settings::RayTracingSettings, Instant)>,
+    /// What the textures may take, in MB, at the last frame.
+    textures: u64,
+    /// Said for the outfit batch, and for the film, under way.
+    batch_said: bool,
+    film_said: bool,
+}
+
+impl AsideNotice {
+    const AGAIN: Duration = Duration::from_secs(30 * 60);
+    /// Other effects chosen while it is aside are tried at once: said once
+    /// they are refused too, and the last choice alone of several.
+    const SETTLED: Duration = Duration::from_secs(1);
+
+    /// Once per frame; true when it is to be shown.
+    fn update(&mut self, aside: bool, asked: crate::settings::RayTracingSettings, now: Instant) -> bool {
+        let was = std::mem::replace(&mut self.aside, aside);
+        let since = self.asked.filter(|(before, _)| *before == asked).map_or(now, |(_, since)| since);
+        self.asked = Some((asked, since));
+        if !aside {
+            // (turned off or changed by hand: turned on again, it is said)
+            if self.said.is_some_and(|(said, _)| said != asked) {
+                self.said = None;
+            }
+            return false;
+        }
+        let show = match self.said {
+            Some((said, _)) if said != asked => !was || now.duration_since(since) >= Self::SETTLED,
+            said => !was && said.is_none_or(|(_, at)| now.duration_since(at) >= Self::AGAIN),
+        };
+        if show {
+            self.said = Some((asked, now));
+        }
+        show
+    }
+
+    /// Once per frame, after [`Self::update`]: true when the textures may take
+    /// less than the frame before while ray tracing is aside.
+    fn textures_lowered(&mut self, mb: u64) -> bool {
+        std::mem::replace(&mut self.textures, mb) > mb && self.aside
+    }
+
+    /// True when a picture just taken is to be said: each one while ray
+    /// tracing is aside, the first alone of an outfit batch (`batch`).
+    fn picture(&mut self, batch: bool) -> bool {
+        let say = self.aside && !(batch && self.batch_said);
+        self.batch_said |= say && batch;
+        say
+    }
+
+    /// Once per frame, after [`Self::update`]; true when the film under way
+    /// (`filming`) is to be said: once, at its start or when ray tracing
+    /// leaves a live recording (it does not come back before the film's end).
+    fn film(&mut self, filming: bool) -> bool {
+        let say = filming && self.aside && !self.film_said;
+        self.film_said = filming && (self.film_said || say);
+        say
+    }
+}
+
 /// `AURORA_DEMO_BUSY_PAUSE=<frame>`: from that frame on, the window counts
 /// as behind with slow GPU frames, until it gets the focus (a click), to
 /// see the pause, its notice and its title without a second program.
@@ -109,6 +179,74 @@ impl App {
                 log::info!("render resumed");
             }
         }
+    }
+
+    /// Every frame, after the render: ray tracing put aside is said, with
+    /// what makes room for it (room_setting.rs). Not in the Legacy Viewer,
+    /// which traces nothing. `held`: what the textures take, in bytes. True
+    /// when the user has just lowered what they may take: ray tracing is
+    /// tried as soon as there is room (a smaller world the renderer sees by
+    /// itself).
+    pub(super) fn ray_tracing_aside_frame(&mut self, held: u64) -> bool {
+        let aside = self.last_render.ray_tracing_aside;
+        self.options_ui.ray_tracing_aside = aside;
+        // (not while the world has no room even without it: that has a notice
+        // of its own, and this one says the world is drawn)
+        let aside = aside && !self.last_render.video_memory_full;
+        if self.ray_tracing_aside.update(aside, self.settings.ray_tracing, Instant::now()) {
+            use crate::world::notifications::{Data, Kind};
+            let dlss = self.options_ui.dlss_mode_shown(&self.settings);
+            let (body, data) = match RoomSetting::hint(&self.settings, dlss, held) {
+                Some((hint, first)) => (aurora_i18n::tr!("ray-tracing-aside-hint", hint = hint), Data::GraphicsRoom(first)),
+                None => (aurora_i18n::tr!("ray-tracing-aside").to_owned(), Data::None),
+            };
+            let title = aurora_i18n::tr!("ray-tracing-aside-title");
+            self.world.notifications.push(Kind::Alert, title, body, data);
+        }
+        let filming = self.director_filming();
+        if self.ray_tracing_aside.film(filming) {
+            self.say_without_ray_tracing(aurora_i18n::tr!("ray-tracing-aside-film"));
+        }
+        self.ray_tracing_aside.batch_said &= self.outfit_batch.is_some();
+        let (dedicated, shared, integrated) = self.options_ui.vram;
+        let budget = self.settings.texture_budget(dedicated, shared, integrated);
+        self.ray_tracing_aside.textures_lowered(budget)
+    }
+
+    /// A photo or a 360° picture is drawn (`batch`: an outfit batch's
+    /// picture): said when that is without the ray tracing the settings ask
+    /// for.
+    pub(super) fn ray_tracing_aside_picture(&mut self, batch: bool) {
+        if self.ray_tracing_aside.picture(batch) {
+            self.say_without_ray_tracing(aurora_i18n::tr!("ray-tracing-aside-photo"));
+        }
+    }
+
+    /// In the viewfinder on its own line, where a photo that failed is said:
+    /// the notices' cards stay out of its view.
+    fn say_without_ray_tracing(&mut self, body: &str) {
+        use crate::world::notifications::{Data, Kind};
+        if self.viewfinder_on() {
+            let now = self.egui_ctx.input(|i| i.time);
+            self.snapshots.vf.say_lacking(body, now, 5.0);
+            return;
+        }
+        let title = aurora_i18n::tr!("ray-tracing-aside-title");
+        self.world.notifications.push(Kind::Alert, title, body, Data::None);
+    }
+
+    /// The button of ray tracing's notice `id`: Preferences, on the first
+    /// setting it names. False for another notice.
+    pub(super) fn open_room_setting(&mut self, id: u64) -> bool {
+        let setting = self.world.notifications.list.iter().find_map(|n| match n.data {
+            crate::world::notifications::Data::GraphicsRoom(setting) if n.id == id => Some(setting),
+            _ => None,
+        });
+        if let Some(setting) = setting {
+            crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
+            self.options_ui.open_room_setting(setting);
+        }
+        setting.is_some()
     }
 
     /// The notice over the paused world.
@@ -175,6 +313,99 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ray_tracing_aside_is_said_once_and_after_a_change_by_hand() {
+        use crate::settings::RayTracingSettings as Rt;
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut n = AsideNotice::default();
+        assert!(!n.update(false, Rt::DELUXE, t));
+        assert!(n.update(true, Rt::DELUXE, t));
+        assert!(!n.update(true, Rt::DELUXE, t + s(1)), "once, not at each frame");
+        // back, then aside again: the same squeeze
+        assert!(!n.update(false, Rt::DELUXE, t + s(20)));
+        assert!(!n.update(true, Rt::DELUXE, t + s(22)));
+        // off and on again by hand
+        assert!(!n.update(false, Rt::OFF, t + s(30)));
+        assert!(!n.update(false, Rt::DELUXE, t + s(31)));
+        assert!(n.update(true, Rt::DELUXE, t + s(32)));
+        // long after
+        assert!(!n.update(false, Rt::DELUXE, t + s(60)));
+        assert!(n.update(true, Rt::DELUXE, t + s(32) + AsideNotice::AGAIN));
+    }
+
+    #[test]
+    fn another_choice_refused_at_once_is_said_too() {
+        use crate::settings::RayTracingSettings as Rt;
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let (mut less, mut least) = (Rt::DELUXE, Rt::DELUXE);
+        less.reflections = false;
+        (least.reflections, least.indirect) = (false, false);
+        let mut n = AsideNotice::default();
+        assert!(n.update(true, Rt::DELUXE, t));
+        // refused in the frame that tried it: aside all along
+        assert!(!n.update(true, less, t + ms(5000)));
+        assert!(!n.update(true, less, t + ms(5500)));
+        assert!(!n.update(true, least, t + ms(5800)), "still choosing");
+        assert!(!n.update(true, least, t + ms(6700)));
+        assert!(n.update(true, least, t + ms(6800)));
+        assert!(!n.update(true, least, t + ms(9000)), "once");
+        // chosen, and there is room: nothing to say
+        assert!(!n.update(true, less, t + ms(9500)));
+        assert!(!n.update(false, less, t + ms(9600)));
+        assert!(!n.update(false, less, t + ms(20_000)));
+    }
+
+    #[test]
+    fn less_memory_for_the_textures_brings_ray_tracing_back_sooner() {
+        use crate::settings::RayTracingSettings as Rt;
+        let mut n = AsideNotice::default();
+        n.update(false, Rt::DELUXE, Instant::now());
+        assert!(!n.textures_lowered(4096) && !n.textures_lowered(2048), "nothing is aside");
+        n.update(true, Rt::DELUXE, Instant::now());
+        assert!(!n.textures_lowered(2048));
+        assert!(n.textures_lowered(1024));
+        assert!(!n.textures_lowered(1024), "once");
+        assert!(!n.textures_lowered(4096), "raised");
+    }
+
+    #[test]
+    fn each_picture_without_ray_tracing_is_said() {
+        use crate::settings::RayTracingSettings as Rt;
+        let t = Instant::now();
+        let mut n = AsideNotice::default();
+        n.update(false, Rt::DELUXE, t);
+        assert!(!n.picture(false) && !n.picture(true), "nothing is aside");
+        n.update(true, Rt::DELUXE, t);
+        assert!(n.picture(false) && n.picture(false), "each time");
+        // an outfit batch: its first picture alone, a photo meanwhile all the same
+        assert!(n.picture(true) && !n.picture(true));
+        assert!(n.picture(false) && !n.picture(true));
+        // the next batch
+        n.batch_said = false;
+        assert!(n.picture(true));
+        n.update(false, Rt::DELUXE, t);
+        assert!(!n.picture(false), "back");
+    }
+
+    #[test]
+    fn a_film_without_ray_tracing_is_said_once() {
+        use crate::settings::RayTracingSettings as Rt;
+        let t = Instant::now();
+        let mut n = AsideNotice::default();
+        n.update(true, Rt::DELUXE, t);
+        assert!(!n.film(false), "no film");
+        assert!(n.film(true) && !n.film(true), "at its start, once");
+        // the next film
+        assert!(!n.film(false) && n.film(true));
+        // a live recording ray tracing leaves in the middle
+        n.update(false, Rt::DELUXE, t);
+        assert!(!n.film(false) && !n.film(true));
+        n.update(true, Rt::DELUXE, t);
+        assert!(n.film(true) && !n.film(true));
+    }
 
     #[test]
     fn two_slow_frames_behind_pause_until_the_focus_comes_back() {

@@ -7121,6 +7121,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GPU_OOM_FIRST_USE=<seconds>` | Video memory full for the targets made on first use (selection outline, depth of field, photo look, RLVa, TAA history), that long |
 | `AURORA_GPU_OOM_STILL=1` | Video memory full for the constants of a photo's later traced rounds |
 | `AURORA_GPU_OOM_BLAS=<seconds>[,<after>]` | Video memory full for the ray tracer's acceleration structures, that long, from the first one or `after` seconds |
+| `AURORA_GPU_OOM_RT=<seconds>[,<after>]` | Video memory full for the ray tracing's render targets, that long, from the first ones or `after` seconds |
 | `AURORA_DEMO_TURN=<degrees per second>[,<s turning>[,<s still>]]` | Fast camera turns, again and again |
 
 ### Details
@@ -7953,6 +7954,36 @@ both open states and the selection count. Capture at frame 620.
   `photo round: constants not updated, buffer refused (AURORA_GPU_OOM_STILL)`
   once, then a count every 10 s, and no crash window follows. Before,
   wgpu's `create_buffer_init` panicked on the refused buffer.
+- **`AURORA_GPU_OOM_RT=<seconds>[,<after>]`** (demo or grid, with ray
+  tracing on in Preferences, by `AURORA_DEMO_RT_SWITCH`, or by
+  `AURORA_RT_SHADOWS=1`, which leaves the setting off: the line under the
+  switch does not show then, and the switch changes nothing): for that long
+  after ray tracing's render targets are first made, or from `after`
+  seconds, they come back invalid, as on a card with room for the world but
+  not for them (#7166).
+  The world is drawn without ray tracing, a notification says it is
+  paused, and Preferences › Graphics › Ray tracing says it under the
+  switch. The log says `ray tracing: out of video memory for its targets
+  (<MB> MB), put aside until there is room`. It is tried again after 10 s
+  (then twice as long each time, up to 5 minutes), once the video memory
+  has room for that many MB and 256 more: targets made beside the world,
+  which stays as it is when they are refused; with room, `ray tracing:
+  there is room in the video memory again, it comes back`. With
+  `AURORA_VRAM_BUDGET_MB` under what the viewer uses, it stays aside.
+  Turned off and on again in Preferences, it is tried at once; a smaller
+  world (3D render scale, the DLSS or FSR mode, the window) or less Texture
+  memory ends the wait, and it comes back at the next reading with room.
+  While the Render is paused behind another window (`AURORA_DEMO_BUSY_PAUSE`)
+  it is not tried.
+  The notification names the settings that can be lowered now, and its
+  button opens Preferences › Graphics on the first of them. A photo, a
+  360° picture or a film of the Director started meanwhile is taken at once,
+  and a notification says it was taken without ray tracing: at each picture
+  once it is drawn, once for an outfit batch, once for a film, at its start
+  or when ray tracing leaves a live recording. In the
+  viewfinder (`AURORA_DEMO_SNAPSHOT=viewfinder-shoot`) the line at the top
+  says it instead, for five seconds. Before, the
+  window showed the interface alone for as long as the card was full.
 - **`AURORA_GPU_OOM_BLAS=<seconds>[,<after>]`** (demo or grid, with ray
   tracing on, `AURORA_RT_SHADOWS=1`): for that long after the first
   acceleration structure is made, or from `after` seconds, every new one

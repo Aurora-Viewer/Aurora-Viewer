@@ -415,6 +415,11 @@ pub struct Renderer {
     motion_cut: bool,
     /// `FrameParams::exposure_cut` of a frame not sent, kept for the next.
     exposure_cut: bool,
+    /// Sent with the next frame ([`Self::ray_tracing_sooner`]).
+    rt_sooner: bool,
+    /// A film of the live view is being recorded: ray tracing put aside for
+    /// want of video memory does not come back in the middle of it.
+    pub ray_tracing_held: bool,
     /// `shift_world`'s moves not yet sent with a frame.
     world_shift: [f32; 2],
     /// `rebase_world` was called since the last frame.
@@ -1160,6 +1165,8 @@ impl Renderer {
             prev_palette_buffer,
             motion_cut: false,
             exposure_cut: false,
+            rt_sooner: false,
+            ray_tracing_held: false,
             world_shift: [0.0; 2],
             rt_rebased: false,
             rt_gathered: false,
@@ -1797,6 +1804,13 @@ impl Renderer {
         self.probe_set_seen
     }
 
+    /// The user made room in the video memory: ray tracing put aside for
+    /// want of it ([`RenderStats::ray_tracing_aside`]) comes back as soon as a
+    /// reading of the memory has its room, with no more wait (rt_aside.rs).
+    pub fn ray_tracing_sooner(&mut self) {
+        self.rt_sooner = true;
+    }
+
     /// The last frame the backend finished was drawn with the settings last
     /// applied: false while the pipelines for new MSAA samples, SSR,
     /// another G-buffer format or a shader path turned on (the soft or sun
@@ -2293,6 +2307,7 @@ impl Renderer {
                 render_thread: true,
                 wait_render_ms: t0.elapsed().as_secs_f32() * 1000.0,
                 blend_exact_refused: self.last_stats.blend_exact_refused,
+                ray_tracing_aside: self.last_stats.ray_tracing_aside,
                 ..Default::default()
             };
         }
@@ -2420,7 +2435,8 @@ impl Renderer {
         // worker makes it (renderer.rs `RtBuild`). The levels a frame's
         // faces ask for are built by the one that draws it, and are not
         // asked for again while they stand.
-        let rt_on = crate::rt_shadows::traced(&self.device, false, self.settings.ray_tracing).shadows && self.rt_made != 0;
+        let rt_asked = crate::rt_shadows::traced(&self.device, false, &self.settings).shadows;
+        let rt_on = rt_asked && self.rt_made != 0;
         // and on the frames that draw the sun shadows: not those of the
         // loading screen, nor while Shadows is off, which the render thread
         // would not trace. What changes meanwhile is still followed, and
@@ -2468,8 +2484,10 @@ impl Renderer {
         if let Some(told) = crate::ON_HANDED.get() {
             told(index);
         }
-        // (the last sample, no driver call)
-        let memory_free = (capture.is_some() || params.photo_job.is_some())
+        // (the last sample, no driver call; with ray tracing asked, for it to
+        // come back once there is room, rt_aside.rs: at each frame, as none
+        // there means that the memory cannot be read)
+        let memory_free = (capture.is_some() || params.photo_job.is_some() || rt_asked)
             .then(|| self.video_memory.free())
             .flatten();
         params.exposure_cut = cut_for(&mut self.exposure_cut, params.scene_paused);
@@ -2501,6 +2519,8 @@ impl Renderer {
             capture_under_way,
             film_begins,
             memory_free,
+            rt_sooner: std::mem::take(&mut self.rt_sooner),
+            rt_held: self.ray_tracing_held,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),
@@ -2612,6 +2632,7 @@ impl Renderer {
             stats = RenderStats {
                 video_memory_full: self.last_stats.video_memory_full,
                 blend_exact_refused: self.last_stats.blend_exact_refused,
+                ray_tracing_aside: self.last_stats.ray_tracing_aside,
                 window_refused: self.last_stats.window_refused,
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,

@@ -1,0 +1,148 @@
+//! The settings that make room in the video memory for ray tracing, named in
+//! the notice that it is paused (`RenderStats::ray_tracing_aside`, #7166).
+//!
+//! Ray tracing's targets, and the world's, have the size the world is drawn
+//! at; the textures hold what is left. Turning a traced effect off frees less
+//! and takes away what the user wants to keep.
+
+use crate::settings::Settings;
+use aurora_i18n::tr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomSetting {
+    /// 3D render scale.
+    RenderScale,
+    /// The mode of FSR's setting, under the name Preferences gives it.
+    DlssMode,
+    FsrMode,
+    TextureMemory,
+}
+
+/// The least the textures' slider goes down to, in MB.
+pub const TEXTURES_LEAST_MB: u32 = 256;
+
+impl RoomSetting {
+    /// Its row in Preferences › Graphics.
+    pub fn name(self) -> &'static str {
+        match self {
+            RoomSetting::RenderScale => tr!("ui-options-render-scale"),
+            RoomSetting::DlssMode => tr!("ui-options-dlss-quality"),
+            RoomSetting::FsrMode => tr!("ui-options-fsr-quality"),
+            RoomSetting::TextureMemory => tr!("ui-options-texture-memory"),
+        }
+    }
+
+    /// The one that sizes the world, if the user can move it now and it can
+    /// go lower. `dlss`: Preferences names FSR's mode as DLSS's.
+    fn world_size(s: &Settings, dlss: bool) -> Option<Self> {
+        if s.antialiasing == 7 {
+            (s.fsr_quality < 4).then_some(if dlss { RoomSetting::DlssMode } else { RoomSetting::FsrMode })
+        } else {
+            (!s.render_scale_auto && s.render_scale_percent > 50).then_some(RoomSetting::RenderScale)
+        }
+    }
+
+    /// Whether lowering the textures' memory frees any: its slider shows,
+    /// can go lower, and they hold more than its least (`held`, in bytes).
+    fn textures(s: &Settings, held: u64) -> bool {
+        !s.texture_budget_auto && s.texture_budget_mb > TEXTURES_LEAST_MB && held > u64::from(TEXTURES_LEAST_MB) << 20
+    }
+
+    /// What the notice says to lower, and the first setting it names, which
+    /// its button opens. None when there is nothing to lower.
+    pub fn hint(s: &Settings, dlss: bool, held: u64) -> Option<(String, Self)> {
+        let textures = RoomSetting::TextureMemory;
+        let other = Self::textures(s, held).then(|| textures.name());
+        let Some(first) = Self::world_size(s, dlss) else {
+            return other.map(|name| (tr!("ray-tracing-aside-lower", setting = name), textures));
+        };
+        let name = first.name();
+        let text = match (first, other) {
+            (RoomSetting::RenderScale | RoomSetting::TextureMemory, None) => tr!("ray-tracing-aside-lower", setting = name),
+            (RoomSetting::RenderScale | RoomSetting::TextureMemory, Some(other)) => {
+                tr!("ray-tracing-aside-lower-either", setting = name, other = other)
+            }
+            (RoomSetting::DlssMode | RoomSetting::FsrMode, None) => tr!("ray-tracing-aside-mode", mode = name),
+            (RoomSetting::DlssMode | RoomSetting::FsrMode, Some(other)) => {
+                tr!("ray-tracing-aside-mode-or", mode = name, other = other)
+            }
+        };
+        Some((text, first))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HELD: u64 = 2 << 30;
+
+    fn hint(s: &Settings, dlss: bool, held: u64) -> Option<(String, RoomSetting)> {
+        RoomSetting::hint(s, dlss, held)
+    }
+
+    fn settings(antialiasing: u8, textures: bool) -> Settings {
+        Settings {
+            antialiasing,
+            render_scale_auto: false,
+            render_scale_percent: 100,
+            fsr_quality: 1,
+            texture_budget_auto: !textures,
+            texture_budget_mb: 4096,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_notice_names_only_what_can_be_lowered_now() {
+        use RoomSetting::*;
+        let first = |s: &Settings, dlss| hint(s, dlss, HELD).map(|(_, first)| first);
+        for textures in [false, true] {
+            let rest = textures.then_some(TextureMemory);
+            let mut s = settings(1, textures);
+            assert_eq!(first(&s, false), Some(RenderScale));
+            s.render_scale_percent = 50;
+            assert_eq!(first(&s, false), rest, "at its lowest");
+            s.render_scale_percent = 100;
+            s.render_scale_auto = true;
+            assert_eq!(first(&s, false), rest, "greyed by Match the display");
+            let mut s = settings(7, textures);
+            // (the scale is greyed then, whatever it says)
+            s.render_scale_percent = 100;
+            assert_eq!((first(&s, true), first(&s, false)), (Some(DlssMode), Some(FsrMode)));
+            s.fsr_quality = 4;
+            assert_eq!((first(&s, true), first(&s, false)), (rest, rest), "Ultra performance");
+        }
+    }
+
+    #[test]
+    fn the_textures_are_named_only_where_their_slider_frees_some() {
+        let named = |s: &Settings, held| hint(s, false, held).is_some_and(|(text, _)| text.contains(RoomSetting::TextureMemory.name()));
+        let mut s = settings(1, true);
+        assert!(named(&s, HELD));
+        assert!(!named(&s, 200 << 20), "they hold less than its least");
+        s.texture_budget_mb = TEXTURES_LEAST_MB;
+        assert!(!named(&s, HELD), "at its lowest");
+        assert!(!named(&settings(1, false), HELD), "automatic: no slider");
+    }
+
+    #[test]
+    fn every_hint_names_its_settings_in_every_complete_language() {
+        // (each message with what it names, the notice's own around it)
+        for language in ["en", "fr", "ja"] {
+            use aurora_i18n::tr_in;
+            let lower = tr_in!(language, "ray-tracing-aside-lower", setting = "AAA");
+            let either = tr_in!(language, "ray-tracing-aside-lower-either", setting = "AAA", other = "BBB");
+            let mode = tr_in!(language, "ray-tracing-aside-mode", mode = "AAA");
+            let or = tr_in!(language, "ray-tracing-aside-mode-or", mode = "AAA", other = "BBB");
+            for text in [&lower, &either, &mode, &or] {
+                assert!(text.contains("AAA"), "{language}: {text}");
+                assert!(
+                    tr_in!(language, "ray-tracing-aside-hint", hint = text.as_str()).contains(text.as_str()),
+                    "{language}"
+                );
+            }
+            assert!(either.contains("BBB") && or.contains("BBB"), "{language}");
+        }
+    }
+}

@@ -886,6 +886,10 @@ pub struct Refusals {
     /// once a frame goes through ([`Self::settle`]), not when the render
     /// targets are remade, since a required target can refuse right after.
     said: bool,
+    /// What stopped the world last is a required target made on first use, in
+    /// a frame whose render targets were there: what they hold may be what
+    /// left it no room (`Backend::rebuild_targets`).
+    pub first_use_refused: bool,
     extras: Backoff,
     /// The water's scene copy (`Targets::water_copy`), an extra with a wait
     /// of its own: a full-size texture, tried before the others in a
@@ -959,6 +963,7 @@ impl Refusals {
         let first = !self.said;
         self.said = true;
         self.targets = true;
+        self.first_use_refused = true;
         self.targets_backoff.failed_try(now);
         first
     }

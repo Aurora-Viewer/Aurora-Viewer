@@ -251,6 +251,10 @@ pub(crate) struct FramePacket {
     /// Reconstruction refused for one is tried again by (dlss.rs
     /// `snapshot_begins`).
     pub memory_free: Option<(i64, std::time::Instant)>,
+    /// The user made room for ray tracing (`Renderer::ray_tracing_sooner`).
+    pub rt_sooner: bool,
+    /// Ray tracing put aside stays so (`Renderer::ray_tracing_held`).
+    pub rt_held: bool,
     /// The panorama to project from the cube of the six faces, before the
     /// frame is drawn (equirect.rs); answered by a later result.
     pub equirect: Option<Box<crate::EquirectJob>>,

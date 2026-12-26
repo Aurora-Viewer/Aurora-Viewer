@@ -1496,6 +1496,9 @@ impl App {
         };
         crash_photo::ended(job.purpose.quiet(), crash_photo::End::Drawn);
         self.picture_order_drawn(job.purpose.quiet(), job.purpose.outfit() && self.outfit_batch.is_some());
+        if !job.purpose.quiet() {
+            self.ray_tracing_aside_picture(job.purpose.outfit() && self.outfit_batch.is_some());
+        }
         let render_ms = job.started.elapsed().as_millis();
         if !job.purpose.quiet() {
             log::info!(

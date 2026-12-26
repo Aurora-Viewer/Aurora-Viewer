@@ -361,6 +361,9 @@ pub enum Data {
         ready: bool,
         blocked: bool,
     },
+    /// Ray tracing is paused for want of video memory (app/busy_pause.rs):
+    /// its button opens Preferences on the first setting its text names.
+    GraphicsRoom(crate::room_setting::RoomSetting),
     /// Our avatar complexity, and how many people around may not see us
     /// fully (AgentComplexity / AgentComplexityWithVisibility, notifytips
     /// with no log): a toast only, for ShowMyComplexityChanges seconds
@@ -513,7 +516,7 @@ impl Notification {
     /// it was about can be opened).
     pub fn history_entry(&self, outcome: Outcome) -> Entry {
         let follow = match &self.data {
-            Data::None | Data::GroupNotice { .. } | Data::RegionMessage { .. } => Follow::Restore,
+            Data::None | Data::GroupNotice { .. } | Data::RegionMessage { .. } | Data::GraphicsRoom(_) => Follow::Restore,
             Data::Message { session, .. } => Follow::Conversation(*session),
             Data::Lure { from, .. } => place_link(&self.body).map_or(Follow::Conversation(*from), Follow::Place),
             Data::TeleportRequest { from, .. } | Data::Friend { from, .. } | Data::CallingCard { from, .. } => Follow::Conversation(*from),
@@ -539,7 +542,12 @@ impl Notification {
     /// Needs an answer (stays until answered).
     pub fn interactive(&self) -> bool {
         match &self.data {
-            Data::None | Data::Presence { .. } | Data::Message { .. } | Data::Delivery { .. } | Data::RegionMessage { .. } => false,
+            Data::None
+            | Data::Presence { .. }
+            | Data::Message { .. }
+            | Data::Delivery { .. }
+            | Data::GraphicsRoom(_)
+            | Data::RegionMessage { .. } => false,
             Data::GroupNotice { .. } => self.offered_attachment().is_some(),
             _ => true,
         }
@@ -637,6 +645,7 @@ impl Notification {
             | Data::RegionMessage { .. }
             | Data::CallingCard { .. }
             | Data::Permissions { .. }
+            | Data::GraphicsRoom(_)
             | Data::Delivery { .. } => false,
             Data::Inventory { object, .. } => object.is_nil(),
             // closing the notice's toast declines its attachment

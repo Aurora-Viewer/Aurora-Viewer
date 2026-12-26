@@ -1453,6 +1453,7 @@ pub struct App {
     busy_pause: busy_pause::BusyPause,
     /// Photos and films in the Standard order (app/picture_order.rs).
     picture_order: picture_order::PictureOrder,
+    ray_tracing_aside: busy_pause::AsideNotice,
     /// The viewer stepped back for a game (app/gaming_mode.rs).
     gaming_mode: gaming_mode::GamingMode,
     /// The frame rate held in Low Power Mode or on a hot computer
@@ -2986,6 +2987,7 @@ impl App {
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
             picture_order: Default::default(),
+            ray_tracing_aside: Default::default(),
             gaming_mode: Default::default(),
             power_saving: Default::default(),
             instances: crate::instances::Instances::new(),
@@ -4752,6 +4754,7 @@ impl App {
         self.scene.forget_login();
         self.world.reset();
         self.notif_ui.session_ended();
+        self.ray_tracing_aside = Default::default();
         self.friend_moment.session_ended();
         self.gift_moment.session_ended();
         self.previews.clear();
@@ -17119,6 +17122,10 @@ impl App {
         self.photo_drawn(&mut gfx.renderer);
         self.last_render = stats;
         self.busy_pause_frame(gfx.renderer.vr_engaged());
+        gfx.renderer.ray_tracing_held = self.director.recording.is_some();
+        if self.ray_tracing_aside_frame(gfx.renderer.textures.page_bytes()) {
+            gfx.renderer.ray_tracing_sooner();
+        }
         self.gaming_mode_frame(gfx.renderer.vr_engaged());
         if stats.presented && !gfx.shown && !self.exit_windows_hidden {
             gfx.shown = true;
@@ -25004,6 +25011,10 @@ impl App {
                         })
                     {
                         self.show_delivery(id, object);
+                        continue;
+                    }
+                    if matches!(r, crate::world::notifications::Response::Open) && self.open_room_setting(id) {
+                        let _ = self.world.respond_notification(id, r);
                         continue;
                     }
                     if matches!(r, crate::world::notifications::Response::Open) {

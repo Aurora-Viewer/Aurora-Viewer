@@ -46,15 +46,20 @@ fn percent(ui: &mut egui::Ui, share: &mut f32) -> bool {
     changed
 }
 
+/// The tabs opened from elsewhere (`OptionsUi::open_room_setting`).
+pub const QUALITY_TAB: usize = 0;
+pub const IMAGE_TAB: usize = 4;
+pub const SMOOTHNESS_TAB: usize = 5;
+
 pub fn page(cx: &mut Cx, tab: usize) {
     match tab {
-        0 => quality(cx),
+        QUALITY_TAB => quality(cx),
         1 => light(cx),
         // the weather's settings are all in the Aurora Weather window
         2 => environment(cx),
         3 => reflections_and_water(cx),
-        4 => image(cx),
-        5 => {
+        IMAGE_TAB => image(cx),
+        SMOOTHNESS_TAB => {
             frames_per_second(cx);
             graphics_card(cx);
             overlays(cx);
@@ -322,6 +327,9 @@ fn ray_tracing(cx: &mut Cx) {
                 r.inner
             },
         );
+        if cx.st.ray_tracing_aside && cx.s.ray_tracing.enabled {
+            cx.note(tr!("ui-options-ray-tracing-aside"));
+        }
         let off = blocked.is_some() || !cx.s.ray_tracing.enabled;
         cx.subs(off, |cx| {
             use crate::settings::{RT_QUALITY_HIGH, RT_SHADOW_LAMPS_MAX, RT_SOFTNESS_MAX, Settings};
@@ -494,7 +502,16 @@ fn anti_aliasing_metalfx(cx: &mut Cx, label: &str, hint: &str, base: &[(u8, &str
 /// library refused it, it stays chosen while FSR draws, the note says why,
 /// and the button under the note tries again (`anti_aliasing`).
 fn dlss_choosable(cx: &Cx) -> bool {
-    matches!(cx.st.dlss, aurora_render::DlssSupport::Ready | aurora_render::DlssSupport::Failed)
+    choosable(cx.st.dlss)
+}
+
+fn choosable(dlss: aurora_render::DlssSupport) -> bool {
+    matches!(dlss, aurora_render::DlssSupport::Ready | aurora_render::DlssSupport::Failed)
+}
+
+/// Whether FSR's group is DLSS's ([`image`]), with `dlss` as the card has it.
+pub fn dlss_mode_shown(dlss: aurora_render::DlssSupport, s: &crate::settings::Settings) -> bool {
+    s.antialiasing == 7 && aurora_render::dlss_wanted(s.dlss) && choosable(dlss)
 }
 
 /// The anti-aliasing list. NVIDIA DLSS, where the build has it, is its own
@@ -1013,7 +1030,7 @@ fn quality(cx: &mut Cx) {
                     &field!(texture_budget_mb),
                     |ui, s| {
                         ui.add(
-                            egui::Slider::new(&mut s.texture_budget_mb, 256..=32768)
+                            egui::Slider::new(&mut s.texture_budget_mb, crate::room_setting::TEXTURES_LEAST_MB..=32768)
                                 .custom_parser(aurora_i18n::parse_number)
                                 .logarithmic(true)
                                 .suffix(tr!("memory-mb-suffix"))
@@ -1654,7 +1671,7 @@ fn image(cx: &mut Cx) {
     // (chosen and choosable: also while NVIDIA's library refuses it, so
     // that its model can still be picked and the retry finds it; only the
     // CAS below asks whether DLSS really draws)
-    let dlss = cx.s.antialiasing == 7 && aurora_render::dlss_wanted(cx.s.dlss) && dlss_choosable(cx);
+    let dlss = dlss_mode_shown(cx.st.dlss, cx.s);
     let dlss_draws = dlss && matches!(dlss_blocked(cx), Some(None));
     let metalfx_drawing = metalfx_draws(cx);
     let title = if dlss { tr!("ui-options-dlss") } else { tr!("ui-options-fsr") };
@@ -1747,7 +1764,11 @@ fn image(cx: &mut Cx) {
                 // guides compiling, a snapshot, a DLSS failure); before a
                 // refusal for the captures, whose note says the view draws
                 // it, which it does not then
-                cx.note(tr!("ui-options-dlss-rr-idle"));
+                cx.note(if cx.st.ray_tracing_aside {
+                    tr!("ui-options-ray-tracing-aside")
+                } else {
+                    tr!("ui-options-dlss-rr-idle")
+                });
             } else if on && capture_refused {
                 if aurora_render::dlss_rr_snapshot_waits() {
                     cx.note(tr!("ui-options-dlss-rr-snapshot-waits"));

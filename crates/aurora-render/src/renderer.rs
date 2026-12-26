@@ -164,7 +164,7 @@ pub(crate) fn gbuf_format(high: bool, wide: bool) -> wgpu::TextureFormat {
 /// (`Backend::gbuf_wide`). The reflections count as traced with the sun's
 /// shadows on only: nothing is traced without them (`rt_now`).
 fn gbuf_wanted(device: &wgpu::Device, external: bool, wide: &[u32], s: &RenderSettings, samples: u32) -> Option<wgpu::TextureFormat> {
-    let traced = s.shadow_resolution > 0 && crate::rt_shadows::traced(device, external, s.ray_tracing).reflections;
+    let traced = s.shadow_resolution > 0 && crate::rt_shadows::traced(device, external, s).reflections;
     s.gbuffer()
         .then(|| gbuf_format(s.normal_precision.high(s.ssr, traced), wide.contains(&samples)))
 }
@@ -3566,6 +3566,9 @@ pub(crate) struct Backend {
     /// The worker making it stopped (a panic) or could not start: nothing is
     /// made again until ray tracing is turned off and on.
     rt_failed: bool,
+    /// Ray tracing put aside while the video memory is full, and when it may
+    /// come back (rt_aside.rs).
+    rt_aside: crate::rt_aside::RtAside,
     rt_now: bool,
     /// Aurora Weather's fog (fog.rs), made while it is on.
     fog: Option<crate::fog::Fog>,
@@ -4767,7 +4770,7 @@ fn soft_path(s: &RenderSettings) -> bool {
 /// this device (`dlss::rr_probe`): a device without it never compiles
 /// the guides' pipelines.
 fn rr_wanted(device: &wgpu::Device, lost: &crate::device_lost::DeviceLost, external: bool, s: &RenderSettings) -> bool {
-    let traced = crate::rt_shadows::traced(device, external, s.ray_tracing);
+    let traced = crate::rt_shadows::traced(device, external, s);
     let untraced = !(traced.shadows && s.shadow_resolution > 0);
     // (the window's: an external renderer traces nothing)
     if !external {
@@ -6236,6 +6239,10 @@ fn blend_calls(from: u32, to: u32, turned: bool, glows: impl Fn(u32) -> bool, mu
     }
     draw(start, to - start, false);
 }
+
+/// The longest a refused set of targets waits for the frames sent to give the
+/// memory of the one before it back (`Backend::let_targets_go`).
+const ROOM_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// How long `Targets::water_copy` is kept unused before it is let go: a
 /// shower that stops and starts again does not make it anew each time. Also
@@ -8171,11 +8178,7 @@ impl Backend {
         // took (46 s before the first window of a new build instead of
         // 13, #6165)
         let msaa_samples = scene_samples(&msaa_supported, start.aa);
-        let mut shader_paths = ShaderPaths::at_start(start_paths(
-            crate::rt_shadows::traced(&device, external, start.ray_tracing),
-            &start,
-            external,
-        ));
+        let mut shader_paths = ShaderPaths::at_start(start_paths(crate::rt_shadows::traced(&device, external, &start), &start, external));
         let gbuf_wide: Vec<u32> = if device.features().contains(GBUF_WIDE) {
             let wide = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Unorm).flags;
             [1u32, 2, 4, 8].into_iter().filter(|n| wide.sample_count_supported(*n)).collect()
@@ -8489,6 +8492,7 @@ impl Backend {
             rt_retired: Default::default(),
             rt_build: None,
             rt_failed: false,
+            rt_aside: crate::rt_aside::RtAside::default(),
             rt_now: false,
             fog: None,
             debris: None,
@@ -11187,13 +11191,7 @@ impl Backend {
         };
         let ao_override = crate::gtao::Override::from_env();
         let (legacy_ao, gtao_ao) = ao_override.needed(s.ao_method);
-        let rt = crate::rt_shadows::Targets::new(
-            device,
-            w,
-            h,
-            crate::rt_shadows::traced(device, external, s.ray_tracing),
-            s.rt_tuning.gi_step,
-        );
+        let rt = crate::rt_shadows::Targets::new(device, w, h, crate::rt_shadows::traced(device, external, s), s.rt_tuning.gi_step);
         // The sun, local lights and GI need the visible receiver even with
         // AO and contact shadows off (#5004). FSR reads its depth and motion too
         // (`fsr_blend_normal`), to keep their own history.
@@ -12460,7 +12458,21 @@ impl Backend {
         }
         let device = self.device.clone();
         let refuse = crate::gpu_alloc::targets_refused();
-        if self.oom.targets {
+        // (not between the parts of a photo, the faces of a 360° picture or
+        // the frames of a film: they would not match. The window is seen to
+        // once they are drawn)
+        let window = self.snapshot_window.is_none() && !self.external && !self.capturing;
+        // a target the frame cannot go without found no room beside this set:
+        // made again as it was, it would leave it none at every try
+        let beside = std::mem::take(&mut self.oom.first_use_refused) && window && !refuse;
+        if beside {
+            self.put_rt_aside();
+        }
+        if self.oom.targets && beside {
+            // (tried at once with ray tracing gone, `rt_leaves_room`: the
+            // frames sent have to give the set's room back first)
+            self.let_targets_go();
+        } else if self.oom.targets {
             // what a first use left refused (installed for the frame that
             // found it) is made again on its next use
             self.drop_first_use_targets();
@@ -12485,15 +12497,19 @@ impl Backend {
             self.snapshot_without_rr();
             return;
         }
+        let (mut rr_refused, mut refused) = (self.memory_refused(rr_refused), self.memory_refused(refused || rr_refused));
+        if refused && window && !refuse {
+            (rr_refused, refused) = self.make_room(rr_refused);
+        }
         // Ray Reconstruction's own targets refused: refused like Streamline
         // refusing it, so the pipelines are built again without its guides
         // and the next try makes the set without them (`make_targets`); a
         // snapshot's is remembered for the captures alone
         // (`make_targets_now`)
-        if self.memory_refused(rr_refused) && self.snapshot_window.is_none() {
+        if rr_refused && self.snapshot_window.is_none() {
             crate::dlss::rr_targets_refused(!self.external);
         }
-        if self.memory_refused(refused || rr_refused) || refuse {
+        if refused || refuse {
             // (the DLSS set aside goes first: its textures and the targets
             // it read are room for the next try)
             self.dlss_aside = None;
@@ -12505,6 +12521,128 @@ impl Backend {
             // (`Refusals::settle`): a required target may refuse first
             self.oom.targets_made();
         }
+    }
+
+    /// The window's set was refused: the world without what it can go without,
+    /// rather than the interface alone. First the same set again, once the
+    /// one before it has given its room back: a card with room for one but
+    /// not two takes it. Then without ray tracing, whose targets are the
+    /// largest of the set (rt_aside.rs, #7166). `rr_refused`: the refused set
+    /// was short of room for Ray Reconstruction's own. Returns whether Ray
+    /// Reconstruction is to be given up, and whether the set is still refused.
+    fn make_room(&mut self, mut rr_refused: bool) -> (bool, bool) {
+        self.dlss_aside = None;
+        // (not when the set before was refused too: it was let go before this
+        // one was asked for, `rebuild_targets`, and the same one again would
+        // find no more room)
+        if !self.oom.targets {
+            self.let_targets_go();
+            let refused;
+            (rr_refused, refused) = self.make_targets_alone();
+            if !refused {
+                log::info!("render targets: made once those before them were let go");
+                return (false, false);
+            }
+        }
+        let Some(again) = self.put_rt_aside() else {
+            return (rr_refused, true);
+        };
+        self.let_targets_go();
+        let (_, refused) = self.make_targets_alone();
+        // (Ray Reconstruction goes and comes back with ray tracing. Refused
+        // once more soon after they came back, it is what has no room: ray
+        // tracing comes back without it next)
+        (rr_refused && again, refused)
+    }
+
+    /// The window's targets give their memory back: 1x1 ones in their place,
+    /// and the GPU done with the few frames sent, which hold it until then.
+    /// Waited for here, for [`ROOM_WAIT`] at most: without it the next set
+    /// finds no room, and the world is gone until the next try, 2 s later.
+    fn let_targets_go(&mut self) {
+        let device = self.device.clone();
+        self.drop_first_use_targets();
+        let _ = crate::gpu_alloc::scoped(&device, || self.make_targets_now(false, Some((1, 1))));
+        let wait = wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(ROOM_WAIT),
+        };
+        let _ = self.lost.poll_with(&device, wait);
+    }
+
+    /// The window's set, once those before it are gone
+    /// ([`Self::let_targets_go`]). Returns whether the memory refused Ray
+    /// Reconstruction's targets, and any.
+    fn make_targets_alone(&mut self) -> (bool, bool) {
+        let device = self.device.clone();
+        let (rr_refused, refused) = crate::gpu_alloc::scoped(&device, || self.make_targets_now(false, None));
+        (self.memory_refused(rr_refused), self.memory_refused(refused || rr_refused))
+    }
+
+    /// Ray tracing goes aside, as when it is turned off in Preferences: its
+    /// targets are left out of the next set, and the ray tracer goes with the
+    /// levels it built. `None` when nothing is traced; else whether it had
+    /// come back a short while ago only.
+    fn put_rt_aside(&mut self) -> Option<bool> {
+        let targets = self.targets.rt.as_ref()?;
+        let (bytes, pixels) = (targets.bytes(), targets.pixels());
+        let asked = (
+            crate::rt_shadows::traced(&self.device, self.external, &self.settings),
+            self.settings.rt_tuning.gi_step,
+        );
+        let again = self.rt_aside.put(asked, bytes, pixels, Instant::now());
+        log::warn!(
+            "ray tracing: out of video memory for its targets ({} MB), put aside until there is room: the world is drawn without it",
+            bytes >> 20
+        );
+        self.settings.ray_tracing_aside = true;
+        self.follow_ray_tracing();
+        Some(again)
+    }
+
+    /// A target a frame cannot go without found no room beside a set with ray
+    /// tracing's targets: the set is made again at once without them
+    /// (`rebuild_targets`), not after the wait of a refused set, for which
+    /// only the interface shows.
+    fn rt_leaves_room(&self) -> bool {
+        self.oom.first_use_refused && self.targets.rt.is_some() && self.snapshot_window.is_none() && !self.external && !self.capturing
+    }
+
+    /// The settings a frame asks for, with ray tracing aside or not
+    /// (rt_aside.rs). It comes back once the memory `free` (read by the main
+    /// thread) has room for its targets and they were made beside the world,
+    /// to be sure of it: refused here, the world is drawn on as it was. Not
+    /// while `held`, a photo or a film being drawn, whose frames would not
+    /// match; nor while the world is drawn at a fraction of its size (3D
+    /// drawing paused behind another window, RLVa's reduced resolution), which
+    /// says nothing of the room it needs at its own.
+    fn with_rt_aside(&mut self, mut s: RenderSettings, free: Option<(i64, Instant)>, held: bool) -> RenderSettings {
+        if !self.rt_aside.on() {
+            return s;
+        }
+        let asked = crate::rt_shadows::traced(&self.device, self.external, &s);
+        self.rt_aside.asks((asked, s.rt_tuning.gi_step));
+        let now = Instant::now();
+        let (w, h) = self.scene_size();
+        let waits = held || self.oom.targets || self.targets_shrunk || self.pipeline_build.is_some() || self.rlva_resolution_divisor > 1;
+        let pixels = u64::from(w) * u64::from(h);
+        if !waits {
+            self.rt_aside.sized(pixels, now);
+        }
+        if !waits && self.rt_aside.due(pixels, free, now) {
+            let device = self.device.clone();
+            let (_, refused) = crate::gpu_alloc::scoped(&device, || {
+                crate::rt_shadows::Targets::new(&device, w, h, asked, s.rt_tuning.gi_step)
+            });
+            if self.memory_refused(refused) {
+                self.rt_aside.refused(now);
+            } else {
+                log::info!("ray tracing: there is room in the video memory again, it comes back");
+                self.rt_aside.back(now);
+            }
+        }
+        s.ray_tracing_aside = self.rt_aside.on();
+        s
     }
 
     /// The normals and motion target for traced lighting or motion blur when neither
@@ -12849,7 +12987,7 @@ impl Backend {
                         s.normal_precision,
                         s.shadow_resolution,
                         s.ray_tracing,
-                        crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing)
+                        crate::rt_shadows::traced(&self.device, self.external, &s)
                     );
                 }
             }
@@ -12944,13 +13082,13 @@ impl Backend {
     /// photo window ([`paths_kept`]). Every path once a set failed
     /// (`PathUse::keep_all`).
     fn paths_wanted(&self, s: &RenderSettings) -> ShaderPaths {
-        let traced = crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing);
+        let traced = crate::rt_shadows::traced(&self.device, self.external, s);
         paths_kept(self.path_use.wanted(Instant::now()), traced, s, self.external)
     }
 
     /// [`Self::paths_wanted`] without those only kept for the photo window.
     fn paths_needed(&self, s: &RenderSettings) -> ShaderPaths {
-        let traced = crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing);
+        let traced = crate::rt_shadows::traced(&self.device, self.external, s);
         self.path_use.wanted(Instant::now()) | paths_of(traced, s)
     }
 
@@ -13333,8 +13471,8 @@ impl Backend {
             || s.ao_method != self.settings.ao_method
             || s.screen_indirect != self.settings.screen_indirect
             || s.contact_shadows != self.settings.contact_shadows
-            || crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing)
-                != crate::rt_shadows::traced(&self.device, self.external, self.settings.ray_tracing)
+            || crate::rt_shadows::traced(&self.device, self.external, &s)
+                != crate::rt_shadows::traced(&self.device, self.external, &self.settings)
             || s.soft_shadows != self.settings.soft_shadows
             // (the traced indirect light's textures are of its grid)
             || s.rt_tuning.gi_step != self.settings.rt_tuning.gi_step
@@ -13529,7 +13667,7 @@ impl Backend {
     /// the frames on the shadow maps: made again on the render thread, it
     /// would hold the picture and likely stop there too.
     fn follow_ray_tracing(&mut self) {
-        let options = crate::rt_shadows::traced(&self.device, self.external, self.settings.ray_tracing);
+        let options = crate::rt_shadows::traced(&self.device, self.external, &self.settings);
         if !options.shadows {
             // (one still being made is dropped as its worker ends)
             self.rt_build = None;
@@ -15383,6 +15521,9 @@ impl Backend {
         self.config.width = w;
         self.config.height = h;
         self.gtao.photo = None;
+        // (what found no room beside the photo's targets says nothing of the
+        // window's)
+        self.oom.first_use_refused = false;
         if !self.install_window_targets(drawn) {
             self.rebuild_targets();
         }
@@ -15629,6 +15770,8 @@ impl Backend {
             capture_under_way: packet.capture_under_way,
             film_begins: false,
             memory_free: None,
+            rt_sooner: false,
+            rt_held: false,
             equirect: None,
             histogram: None,
             thumbnail: None,
@@ -16130,6 +16273,9 @@ impl Backend {
                 // (what was refused before stays remembered: the water's
                 // copy still waits on it, `Refusals::required_quiet`)
                 fresh.oom.keep_required(&self.oom);
+                if !fresh.rt_aside.on() {
+                    fresh.rt_aside = std::mem::take(&mut self.rt_aside);
+                }
                 fresh.present_gate = std::mem::take(&mut self.present_gate);
                 // Same device, same queue. Its new renderer continues
                 // releasing the old one's levels within the frame budget.
@@ -16208,7 +16354,11 @@ impl Backend {
         // included: while frames already run slow it waits, as the second
         // camera's first one does, #6856)
         if self.remake && self.oom.targets_due(Instant::now()) && !self.frame_slow() {
-            self.remake_refused(&packet.scene, packet.settings);
+            let settings = RenderSettings {
+                ray_tracing_aside: self.rt_aside.on(),
+                ..packet.settings
+            };
+            self.remake_refused(&packet.scene, settings);
         }
         // (this frame's own: `capturing` is still the last frame's here)
         let capturing = packet.capture_under_way || self.snapshot_window.is_some();
@@ -16266,6 +16416,8 @@ impl Backend {
             capture_under_way: _,
             film_begins,
             memory_free,
+            rt_sooner,
+            rt_held,
             // (taken by `render` before the frame)
             equirect: _,
             histogram,
@@ -16395,6 +16547,10 @@ impl Backend {
             }
         }
         self.rr_latched = (was_held && held && self.rr_latched) || crate::dlss::snapshot_rr_refused();
+        if rt_sooner {
+            self.rt_aside.sooner(Instant::now());
+        }
+        let settings = self.with_rt_aside(settings, memory_free, held || rt_held || params.film_job.is_some());
         // (and when a shader path is needed again or has gone unused,
         // `paths_wanted`)
         // (a test remake is due though no setting changed)
@@ -16421,9 +16577,14 @@ impl Backend {
             self.seed = None;
         }
         // (none while their pipelines compile: `Renderer::settings_applied`)
-        stats.settings = self.pipeline_build.is_none().then_some(self.settings);
+        // (as the user asked them: ray tracing put aside is the renderer's own)
+        let asked = RenderSettings {
+            ray_tracing_aside: false,
+            ..self.settings
+        };
+        stats.settings = self.pipeline_build.is_none().then_some(asked);
         // (`Renderer::photo_ready`)
-        stats.photo_settings = (!self.photo_waits()).then_some(self.settings);
+        stats.photo_settings = (!self.photo_waits()).then_some(asked);
         // (a development build's shader reload compiles what was just edited)
         stats.shader_work = ShaderWork::of(
             (self.pipeline_build.as_ref().filter(|b| b.noticed).map(|b| b.cached).into_iter())
@@ -16447,7 +16608,7 @@ impl Backend {
         if params.photo_context == crate::types::PhotoContext::None && self.gtao.drop_context() {
             self.rebuild_targets();
         }
-        if self.oom.targets_due(Instant::now()) {
+        if self.oom.targets_due(Instant::now()) || self.rt_leaves_room() {
             self.rebuild_targets();
         }
         let snapshot = match wanted {
@@ -16859,6 +17020,7 @@ impl Backend {
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
         stats.blend_exact_refused = self.oom.exact_refused;
+        stats.ray_tracing_aside = self.rt_aside.on();
         stats.window_refused = self.first_configuration.given_up();
         // (nor the Weather window's buttons, sent with this frame alone: the
         // window may be outside, in use, while the viewer's takes no frames)

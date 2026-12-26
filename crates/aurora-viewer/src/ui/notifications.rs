@@ -852,6 +852,9 @@ pub(super) fn card(
                 Data::Delivery { .. } => {
                     buttons.push((aurora_i18n::tr!("ui-notifications-show-in-inventory").into(), Response::Open, true));
                 }
+                Data::GraphicsRoom(_) => {
+                    buttons.push((aurora_i18n::tr!("ray-tracing-aside-open").into(), Response::Open, true));
+                }
                 // Update downloads it in the update window; once downloaded,
                 // Install opens that window, which says what installing does
                 Data::Update { ready, blocked } => {
