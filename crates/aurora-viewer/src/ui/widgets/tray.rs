@@ -274,6 +274,7 @@ pub fn closed(ctx: &Context, id: &str) {
     if ctx.viewport_id() != ViewportId::ROOT {
         return;
     }
+    forget_place(ctx, id);
     let layer = Id::unique(id);
     let snap_id = Id::unique("window_tray_snapshot");
     let seen = ctx.data(|d| {
@@ -295,7 +296,6 @@ pub fn closed(ctx: &Context, id: &str) {
         Arc::make_mut(&mut snap.previous).retain(|e| Id::unique(e.id.as_str()) != layer);
         d.insert_temp(snap_id, snap);
     });
-    forget_place(ctx, id);
 }
 
 /// A window's open instance, while its lifetime is still live.
@@ -731,6 +731,7 @@ pub const DISPATCHED: &[(&str, &[&str], &[&str])] = &[
     ("import_advanced", &["asset_imports_v8"], &[]),
     ("import_settings", &["asset_imports_v8"], &[]),
     ("movement_enhancer", &["ao"], &[]),
+    ("ik_edit", &["ik-edit", "animation-editor"], &[]),
     ("profile", &[], &["profile-"]),
     ("picks", &[], &["profile-"]),
 ];
@@ -835,7 +836,23 @@ pub fn reorder(ctx: &Context, entries: &[&Entry], id: &str, to: usize) {
     }
     let moved = order.remove(from);
     order.insert(to, moved);
-    save_order(ctx, order);
+    // windows absent from the tray (a compact-minimized one, a torn-off
+    // window) keep their saved place: merge the reordered entries into the
+    // saved slots they hold, leaving the other slots where they stand
+    let present: HashSet<&str> = order.iter().map(String::as_str).collect();
+    let mut next = order.iter();
+    let mut merged: Vec<String> = Vec::with_capacity(order.len().max(saved_order(ctx).len()));
+    for saved in saved_order(ctx) {
+        if present.contains(saved.as_str()) {
+            if let Some(id) = next.next() {
+                merged.push(id.clone());
+            }
+        } else {
+            merged.push(saved);
+        }
+    }
+    merged.extend(next.cloned());
+    save_order(ctx, merged);
 }
 
 /// Forget `id`'s saved place when its window closes, so the same window
@@ -1010,6 +1027,12 @@ mod tests {
             ["c", "a", "b"],
             "the dragged window takes the first slot"
         );
+        // an absent window keeps its saved slot while other entries move
+        save_order(&ctx, vec!["a".into(), "absent".into(), "b".into(), "c".into()]);
+        reorder(&ctx, &open(), "c", 0);
+        assert_eq!(saved_order(&ctx), ["c", "absent", "a", "b"]);
+        // put the plain order back for the checks below
+        save_order(&ctx, vec!["c".into(), "a".into(), "b".into()]);
         // a new window, never placed, follows the placed ones
         let mut d = entry("d");
         d.instance = 4;
@@ -1110,6 +1133,20 @@ mod tests {
     /// layouts), or a configured button would duplicate its window on
     /// the tray.
     #[test]
+    fn closing_a_torn_off_window_forgets_its_place_even_after_its_lifetime_expired() {
+        let ctx = egui::Context::default();
+        save_order(&ctx, vec!["torn".into(), "other".into()]);
+        run_frame(&ctx);
+        // time passes with other windows recording: "torn" never recorded
+        for _ in 0..3 {
+            record(&ctx, entry("other"));
+            run_frame(&ctx);
+        }
+        closed(&ctx, "torn");
+        assert_eq!(saved_order(&ctx), ["other"]);
+    }
+
+    #[test]
     fn dispatched_windows_are_claimed_by_their_commands() {
         for (command, id) in [
             ("poser", "poser"),
@@ -1119,6 +1156,8 @@ mod tests {
             ("import_advanced", "asset_imports_v8"),
             ("import_settings", "asset_imports_v8"),
             ("movement_enhancer", "ao"),
+            ("ik_edit", "ik-edit"),
+            ("ik_edit", "animation-editor"),
         ] {
             assert!(commands_for(id).contains(&command), "{id} should be claimed by {command}");
             let named: HashSet<&str> = [command].into_iter().collect();

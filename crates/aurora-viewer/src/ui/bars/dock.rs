@@ -871,7 +871,7 @@ pub(super) fn tray_island(
         }
         // the tray's own menu on its free face: right click anywhere on
         // the island that is not a chicklet or the overflow slot
-        if let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+        if let Some(pos) = crate::ui::bar_scale::pointer(&ctx)
             && geo.tray.contains(pos)
             && !slot_rects.iter().any(|(_, rect)| rect.contains(pos))
             && more_rect.is_none_or(|rect| !rect.contains(pos))
@@ -883,7 +883,10 @@ pub(super) fn tray_island(
         }
         // while a chicklet is dragged, the slot it would land in is lit
         if let Some(_id) = &dragging
-            && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+            && let Some(pos) = ui
+                .ctx()
+                .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+                .map(|pos| crate::ui::bar_scale::local_pos(ui.ctx(), pos))
         {
             let target = tray_slot_at(pos.x, inner.left(), slot, entries.len().min(fits));
             let at = Rect::from_min_size(
@@ -988,7 +991,7 @@ pub(super) fn tray_island(
     // it, so its close cross and its click can be reached.
     if previews {
         let now = ctx.input(|i| i.time);
-        let pointer = ctx.pointer_hover_pos();
+        let pointer = ctx.pointer_hover_pos().map(|pos| crate::ui::bar_scale::local_pos(&ctx, pos));
         let hold_id = Id::unique("window_tray_preview_hold");
         let hold = ctx.data(|d| d.get_temp::<PreviewHold>(hold_id));
         let hovered_id = hovered.as_ref().map(|(id, _)| Id::unique(("window_tray", id.as_str())));
