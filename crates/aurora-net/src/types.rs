@@ -61,6 +61,8 @@
 //   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
+//     with changes by Ansariel Hiller (OpenSim service addresses), Beq Janus
+//     (hypergrid address) and Christopher Colosi (COLOSI, OpenSim currency)
 //   [Firestorm] newview/llfloaterscriptrecover.cpp,
 //   newview/llfloaterscriptrecover.h
 //     Copyright (c) 2011-2012, Kitty Barnett
@@ -337,6 +339,7 @@ pub mod region_flags {
     pub const BLOCK_LAND_RESELL: u32 = 1 << 7;
     pub const SKIP_SCRIPTS: u32 = 1 << 13;
     pub const BLOCK_FLY: u32 = 1 << 19;
+    pub const ALLOW_DIRECT_TELEPORT: u32 = 1 << 20;
     pub const ESTATE_SKIP_SCRIPTS: u32 = 1 << 21;
     pub const RESTRICT_PUSHOBJECT: u32 = 1 << 22;
     pub const ALLOW_PARCEL_CHANGES: u32 = 1 << 26;
@@ -687,6 +690,9 @@ pub enum NetEvent {
         next_server: Option<String>,
         unencrypted_server: Option<String>,
     },
+    /// The login was cancelled by hand before the login server answered
+    /// (`NetClient::cancel_login`): nothing was sent, the session is over.
+    LoginCanceled,
     LoggedIn(Arc<LoginResponse>),
     /// A simulator circuit was established (main or neighbor).
     RegionHandshake(Arc<RegionInfo>),
@@ -782,6 +788,12 @@ pub enum NetEvent {
         handle: RegionHandle,
         visibility: crate::render_info::Visibility,
     },
+    /// The SimulatorFeatures World holds for a region came from a circuit
+    /// that is gone, and the one still holding the handle cannot ask its
+    /// own yet: they go back to a region's before any answer.
+    SimulatorFeaturesUnknown {
+        handle: RegionHandle,
+    },
     /// SimulatorFeatures of a region (voice server type: "webrtc" / "vivox",
     /// RenderMaterials limits read by LLViewerRegion::resetMaterialsCapThrottle
     /// and getMaxMaterialsPerTransaction; `None` = not given by the region).
@@ -840,6 +852,19 @@ pub enum NetEvent {
     },
     ObjectUpdates {
         handle: RegionHandle,
+        objects: Vec<ObjectUpdate>,
+    },
+    /// Objects the region has only named by local id and CRC, read from the
+    /// object cache: `ObjectUpdates` follows for one the region sends itself.
+    SavedObjects {
+        handle: RegionHandle,
+        objects: Vec<ObjectUpdate>,
+    },
+    /// What the region has at local ids of the `NetCommand::CheckObjects` of
+    /// this number, just before the `ObjectUpdates` of the same message.
+    ObjectsAnswered {
+        handle: RegionHandle,
+        check: u64,
         objects: Vec<ObjectUpdate>,
     },
     TerseUpdates {
@@ -1440,6 +1465,14 @@ pub enum NetEvent {
         id: Uuid,
         parent: Uuid,
         folder: bool,
+        /// The name the server's MoveInventoryItem gives it, if any.
+        name: Option<String>,
+    },
+    /// The simulator took these out of the inventory (RemoveInventoryItem,
+    /// RemoveInventoryFolder, RemoveInventoryObjects).
+    InventoryRemoved {
+        folders: Vec<Uuid>,
+        items: Vec<Uuid>,
     },
     InventoryProgress {
         request: Uuid,
@@ -1600,6 +1633,11 @@ pub enum NetEvent {
         attachment: bool,
         coalesced: bool,
     },
+    /// The main circuit, including changes that reuse a region handle.
+    BakeDestination {
+        destination: crate::local_bakes::Destination,
+        caps: Arc<HashMap<String, String>>,
+    },
     /// Answer to `UploadBake`: the new texture.
     BakeUploaded {
         request: Uuid,
@@ -1613,7 +1651,10 @@ pub enum NetEvent {
     },
     /// The simulator lacks one of our bakes (RebakeAvatarTextures): the
     /// texture it named, or all of them when it named none.
-    RebakeRequested(Uuid),
+    RebakeRequested {
+        source: crate::local_bakes::Destination,
+        texture: Uuid,
+    },
     /// Answer to a server appearance (bake) request: success, or the COF
     /// version the server expected.
     AppearanceRequestResult {
@@ -1659,8 +1700,11 @@ pub enum NetEvent {
         compile: Option<crate::scripts::CompileTarget>,
     },
     /// ObjectPhysicsProperties (event queue): physics shape and material
-    /// values of selected prims.
-    PhysicsProperties(Vec<(u32, crate::build::PhysicsParams)>),
+    /// values of selected prims, by their local ids in region `handle`.
+    PhysicsProperties {
+        handle: RegionHandle,
+        prims: Vec<(u32, crate::build::PhysicsParams)>,
+    },
     /// ParcelProperties answering a ParcelPropertiesRequest of the build
     /// tools (sequence ≥ 1, LLViewerParcelMgr's selection), any region.
     SelectedParcel {
@@ -1946,6 +1990,15 @@ pub enum NetCommand {
         handle: RegionHandle,
         local_ids: Vec<u32>,
     },
+    /// Which objects the region has at these local ids, asked before one is
+    /// paid or bought (RequestMultipleObjects). `NetEvent::ObjectsAnswered`
+    /// has what the region sends for them. The last question alone waits for
+    /// an answer, by its number (`check`), and each local id is answered once.
+    CheckObjects {
+        handle: RegionHandle,
+        check: u64,
+        local_ids: Vec<u32>,
+    },
     TeleportHome,
     /// The teleport screen's Cancel (LLAgent::teleportCancel): TeleportCancel
     /// to the region we are leaving. The simulator may ignore it or get it
@@ -2162,8 +2215,10 @@ pub enum NetCommand {
         experience: Uuid,
         body: aurora_llsd::Llsd,
     },
-    /// Touch an object (ObjectGrab + ObjectDeGrab), like a left click in SL.
+    /// Touch an object of a region (ObjectGrab + ObjectDeGrab), like a left
+    /// click in SL.
     Touch {
+        handle: RegionHandle,
         local_id: u32,
     },
     ObjectGrab {
@@ -2600,7 +2655,8 @@ pub enum NetCommand {
         request: Uuid,
         token: Uuid,
     },
-    /// Release a fee offer after its draft changes or is removed.
+    /// Release a fee offer, or the fee request of that id still waiting for
+    /// its turn, after its draft changes or is removed.
     DiscardMeshQuote(Uuid),
     RequestBalance,
     /// Estimate for buying `amount` L$ (XML-RPC getCurrencyQuote on the
@@ -2737,14 +2793,21 @@ pub enum NetCommand {
     /// Upload one of our own bakes, on a grid that does not bake
     /// (`UploadBakedTexture`): answered by `BakeUploaded`.
     UploadBake {
+        permit: Arc<crate::local_bakes::Permit>,
         request: Uuid,
         j2c: Vec<u8>,
     },
-    /// Send our appearance with our own bakes (AgentSetAppearance).
-    SetAppearance(Box<crate::local_bakes::Appearance>),
+    /// Send our appearance with our own bakes (AgentSetAppearance). Report
+    /// the first successful socket write or the reason it never went out.
+    SetAppearance {
+        permit: Arc<crate::local_bakes::Permit>,
+        appearance: Box<crate::local_bakes::Appearance>,
+        dispatched: crossbeam_channel::Sender<crate::local_bakes::Dispatch>,
+    },
     /// Ask the region for the bakes it keeps, by (cache key, face):
     /// answered by `CachedBakes`.
     QueryCachedBakes {
+        permit: Arc<crate::local_bakes::Permit>,
         serial: i32,
         keys: Vec<(Uuid, u8)>,
     },

@@ -940,11 +940,14 @@ impl ContactShadows {
                 // z: what `AURORA_RT_AB` takes out, 1 for the surfaces turned
                 // from the light shadowed as they were (`turned`), 2 for
                 // the faces of a pixel's own rounding casting on it
-                // (`beside`)
+                // (`beside`), 4 for a caster told lit from the march's own
+                // samples (`march`)
                 wave_offset: [
                     d.wave_offset[0],
                     d.wave_offset[1],
-                    i32::from(crate::rt_shadows::ab_turned_off()) | i32::from(crate::rt_shadows::ab_beside_off()) << 1,
+                    i32::from(crate::rt_shadows::ab_turned_off())
+                        | i32::from(crate::rt_shadows::ab_beside_off()) << 1
+                        | i32::from(crate::rt_shadows::ab_march_off()) << 2,
                     0,
                 ],
                 tuning: [SURFACE_THICKNESS, BILINEAR_THRESHOLD, SHADOW_CONTRAST, occluder],
@@ -1770,6 +1773,124 @@ mod tests {
                 let wrong = raw.iter().filter(|&&v| v != 0).count();
                 let rows = raw.chunks(w as usize).filter(|r| r.iter().any(|&v| v != 0)).count();
                 assert_eq!(wrong, 0, "{variant:?}, w {light_w}: {wrong} pixels in {rows} rows are not lit");
+            }
+        }
+    }
+    /// The wall of a sculpted sky dome seen from its platform, 500 m away,
+    /// as a megaprim's sculpt map makes it: 32 facets round, their corners
+    /// on the map's 8 bits, 4 to 15 degrees from one to the next, and each
+    /// sloping across the image as well as along it. Under a sun that skims
+    /// the wall, a facet it still reaches takes no shadow from the next ones
+    /// round, which are turned from it (`on_rounding`). The march used to
+    /// tell such a caster lit from three of its own samples and skip the
+    /// rule (`march_side`): the samples sit on pixel centres, off the
+    /// march's line, so their slope was the facet's along the image's major
+    /// axis alone, wrong by half or more where the facet slopes across it.
+    /// Each such facet edge kept a hatched dark band, 20 to 60 pixels wide:
+    /// 2.4 % of the pixels the sun reaches (2026-12-13, grid report: dark
+    /// bars, an L and a hatched strip on a weather dome's wall). A valley
+    /// that slopes along the march alone, as the test above draws, never
+    /// showed it. What is left, under one pixel in 2500, lies beside the
+    /// corners where several facets meet and no plane is the sample's own.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_facet_takes_no_shadow_of_the_next_one_round_whatever_way_it_slopes() {
+        let _gpu = crate::test_gpu::lock();
+        let (w, h) = (1024u32, 1536u32);
+        let (radius, side) = (500.0f32, 32i32);
+        let corner = |i: i32, j: i32| -> Vec3 {
+            let theta = j as f32 / (side - 1) as f32 * std::f32::consts::PI;
+            let phi = i.rem_euclid(side) as f32 / side as f32 * std::f32::consts::TAU;
+            let p = Vec3::new(theta.sin() * phi.cos(), theta.sin() * phi.sin(), theta.cos());
+            (((p * 0.5 + Vec3::splat(0.5)) * 255.0).round() / 255.0 - Vec3::splat(0.5)) * 2.0 * radius
+        };
+        // the part of the wall the view takes in, two triangles a quad
+        let mut facets: Vec<[Vec3; 3]> = Vec::new();
+        for i in -7..7 {
+            for j in 3..25 {
+                let (a, b, c, d) = (corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1));
+                facets.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        // the eye off the dome's centre, looking at the wall 25 degrees up
+        let eye = Vec3::new(-100.0, 40.0, -60.0);
+        let forward = Vec3::new(25f32.to_radians().cos(), 0.0, 25f32.to_radians().sin());
+        let right = forward.cross(Vec3::Z).normalize();
+        let up = right.cross(forward);
+        let aspect = w as f32 / h as f32;
+        let v3 = |v: Vec3| format!("vec3<f32>({:?}, {:?}, {:?})", v.x, v.y, v.z);
+        let corners: Vec<String> = facets.iter().flatten().map(|&p| v3(p - eye)).collect();
+        // each pixel's ray against every facet (Moller and Trumbore's
+        // test, the eye at the origin), the nearest one's distance drawn
+        let depth = format!(
+            "var facet = array<vec3<f32>, {n}>({corners});
+            let dir = {right} * ((pos.x / {w}.0 * 2.0 - 1.0) * {aspect:?}) + {up} * (1.0 - pos.y / {h}.0 * 2.0) + {forward};
+            var away = 1e30;
+            for (var k = 0; k < {count}; k++) {{
+                let a = facet[3 * k];
+                let e1 = facet[3 * k + 1] - a;
+                let e2 = facet[3 * k + 2] - a;
+                let p = cross(dir, e2);
+                let det = dot(e1, p);
+                let q = cross(-a, e1);
+                let u = dot(-a, p) / det;
+                let v = dot(dir, q) / det;
+                let t = dot(e2, q) / det;
+                if (abs(det) > 1e-9 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && t < away) {{ away = t; }}
+            }}
+            return select(0.1 / away, 0.0, away > 1e29);",
+            n = facets.len() * 3,
+            corners = corners.join(", "),
+            count = facets.len(),
+            right = v3(right),
+            up = v3(up),
+            forward = v3(forward),
+        );
+        let Some(rig) = Rig::new(w, h, &depth) else {
+            return;
+        };
+        // the same ray here, for the normal of the facet under each pixel
+        // (towards the inside of the dome), four pixels clear of the
+        // image's edges, where no plane can be read
+        let mut normals: Vec<Option<Vec3>> = vec![None; (w * h) as usize];
+        for y in 4..h - 4 {
+            for x in 4..w - 4 {
+                let dir =
+                    right * (((x as f32 + 0.5) / w as f32 * 2.0 - 1.0) * aspect) + up * (1.0 - (y as f32 + 0.5) / h as f32 * 2.0) + forward;
+                let mut best = (f32::MAX, None);
+                for t in &facets {
+                    let (e1, e2, s) = (t[1] - t[0], t[2] - t[0], eye - t[0]);
+                    let p = dir.cross(e2);
+                    let det = e1.dot(p);
+                    let q = s.cross(e1);
+                    let (u, v, away) = (s.dot(p) / det, dir.dot(q) / det, e2.dot(q) / det);
+                    if det.abs() > 1e-9 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && away > 0.0 && away < best.0 {
+                        let n = e1.cross(e2).normalize();
+                        best = (away, Some(if n.dot(t[0]) < 0.0 { n } else { -n }));
+                    }
+                }
+                normals[(y * w + x) as usize] = best.1;
+            }
+        }
+        // the sun `over` degrees above the plane of the wall ahead (under
+        // it: negative), `round` degrees round in that plane from level
+        for (round, over) in [(45f32, 2f32), (90.0, -4.0), (135.0, 2.0), (45.0, 15.0)] {
+            let (g, a) = (over.to_radians(), round.to_radians());
+            let sun = Vec3::new(-g.sin(), g.cos() * a.cos(), g.cos() * a.sin());
+            let light = (rig_proj(w, h) * Vec3::new(sun.dot(right), sun.dot(up), -sun.dot(forward)).extend(0.0)).to_array();
+            for variant in [Variant::Bend, Variant::NoShared] {
+                let (raw, _) = rig.run(variant, 1.0, light, 0);
+                // the facets the sun reaches by a degree or more
+                let reached = || normals.iter().zip(&raw).filter(|(n, _)| n.is_some_and(|n| n.dot(sun) >= 0.0175));
+                let (lit, dark) = (reached().count(), reached().filter(|(_, v)| **v != 0).count());
+                assert!(
+                    lit > 300_000,
+                    "{variant:?}, sun {round} round, {over} over: {lit} pixels of the wall face it"
+                );
+                assert!(
+                    dark * 2500 <= lit,
+                    "{variant:?}, sun {round} round, {over} over: {dark} of {lit} pixels the sun reaches are in the contact shadow of the next facets round"
+                );
             }
         }
     }

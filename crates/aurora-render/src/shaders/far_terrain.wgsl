@@ -19,7 +19,7 @@ struct FarNode {
 struct FarParams {
     planes: array<vec4<f32>, 5>,
     eye: vec4<f32>,         // xyz the camera (region m), w pixels per radian
-    reach: vec4<f32>,       // x where it starts (the real terrain's end, m), y the crossfade's width, z how far it goes, w the last part it fades over
+    reach: vec4<f32>,       // x and y unused, z how far it goes, w the last part it fades over
     sea: vec4<f32>,         // x the water's height (m), y under it nothing is drawn, z patches, w the curvature's 1 / 2R
     jitter: vec4<f32>,      // x the frame's dither offset, y where the blocks start (m), z their crossfade's width
 };
@@ -40,10 +40,6 @@ const FAR_SIDE: u32 = 33u;
 const FAR_GRID: u32 = FAR_SIDE * FAR_SIDE;
 // the heights kept: one more on either side, for the light
 const FAR_KEPT: u32 = FAR_SIDE + 2u;
-// The real terrain goes on a little past where this starts (its chunks are
-// kept whole): this is drawn that much nearer there, so that it wins over it.
-const FAR_PULL: f32 = 0.01;
-const FAR_PULL_LENGTH: f32 = 96.0;
 
 struct FarOut {
     @builtin(position) clip: vec4<f32>,
@@ -90,11 +86,6 @@ fn vs_far(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
     var out: FarOut;
     out.world_pos = vec3<f32>(node.origin + share * node.size, h - drop);
     out.clip = world_clip(out.world_pos);
-    if (node.real != 0u) {
-        let d = distance(out.world_pos, far.eye.xyz);
-        let pull = FAR_PULL * (1.0 - smoothstep(far.reach.x, far.reach.x + FAR_PULL_LENGTH, d));
-        out.clip.z *= 1.0 + pull;
-    }
     out.normal = normalize(vec3<f32>(-slope, 1.0));
     // the picture's first row is its north edge
     out.uv = vec2<f32>(share.x, 1.0 - share.y);
@@ -112,16 +103,13 @@ fn far_real_chunk(in: FarOut) -> bool {
     return (select(in.mask.x, in.mask.y, bit >= 32u) & (1u << (bit % 32u))) != 0u;
 }
 
-// Whether this pixel is the far terrain's: dithered in where the real
-// terrain ends, out where this does, nothing deep under the sea.
+// Whether this pixel is the far terrain's: not where the real terrain is (it
+// is drawn whole, however far), dithered out where this ends, nothing deep
+// under the sea.
 fn far_kept(in: FarOut) -> bool {
-    if (in.world_pos.z < far.sea.y) { return false; }
-    var keep = 1.0;
+    if (in.world_pos.z < far.sea.y || far_real_chunk(in)) { return false; }
     let d = distance(in.world_pos, far.eye.xyz);
-    if (far_real_chunk(in)) {
-        keep = clamp((d - (far.reach.x - far.reach.y)) / max(far.reach.y, 1e-3), 0.0, 1.0);
-    }
-    keep = min(keep, clamp((far.reach.z - d) / max(far.reach.w, 1e-3), 0.0, 1.0));
+    let keep = clamp((far.reach.z - d) / max(far.reach.w, 1e-3), 0.0, 1.0);
     return keep > 0.0 && fract(fog_ign(in.clip.xy) + far.jitter.x) < keep;
 }
 
@@ -230,8 +218,8 @@ fn vs_far_block(@builtin(vertex_index) vertex: u32, @builtin(instance_index) ins
     return out;
 }
 
-// The objects themselves are drawn up to the draw distance, nearer than the
-// real land's end.
+// The objects themselves are drawn up to the draw distance, where the real
+// land goes on.
 fn far_block_kept(in: FarOut) -> bool {
     var keep = 1.0;
     let d = distance(in.world_pos, far.eye.xyz);

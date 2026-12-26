@@ -164,16 +164,14 @@ pub fn page(cx: &mut Cx) {
                     if st.rlva_restrictions.is_empty() {
                         ui.label(tr!("rlva-none"));
                     } else {
-                        egui::ScrollArea::vertical().id_salt("rlva-active").max_height(140.0).show_rows(
-                            ui,
-                            ui.spacing().interact_size.y,
-                            st.rlva_restrictions.len(),
-                            |ui, rows| {
+                        crate::ui::scroll_area::ScrollArea::vertical()
+                            .id_salt("rlva-active")
+                            .max_height(140.0)
+                            .show_rows(ui, ui.spacing().interact_size.y, st.rlva_restrictions.len(), |ui, rows| {
                                 for (source, command) in &st.rlva_restrictions[rows] {
                                     ui.label(format!("@{command}")).on_hover_text(source.to_string());
                                 }
-                            },
-                        );
+                            });
                     }
                 });
                 false

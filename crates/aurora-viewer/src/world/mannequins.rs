@@ -148,6 +148,15 @@ impl Motion {
         }
     }
 
+    /// The label of its segment in the Fit lab's switch: a range of motion
+    /// shorter, so that five fit a compact window.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Motion::Range(_) => aurora_i18n::tr!("fit-lab-motion-range-short"),
+            motion => motion.label(),
+        }
+    }
+
     /// The stock animation it plays; `None`: ours.
     fn animation(self) -> Option<Uuid> {
         match self {

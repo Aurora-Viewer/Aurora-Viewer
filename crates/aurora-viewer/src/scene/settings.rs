@@ -231,13 +231,14 @@ impl SettingsStreamer {
         match r.data {
             Ok(d) => {
                 let path = self.path(&id);
-                let tx = self.tx.clone();
+                let (tx, disk) = (self.tx.clone(), jobs.raw_writer());
                 jobs.kept().spawn(move || {
                     let s = parse(&d);
-                    if s.is_some() {
-                        let _ = crate::cache::write(path, &d);
-                    }
+                    let good = s.is_some();
                     let _ = tx.send((id, s, false));
+                    if good {
+                        disk.keep(path, d);
+                    }
                     JobResult::Done
                 });
             }

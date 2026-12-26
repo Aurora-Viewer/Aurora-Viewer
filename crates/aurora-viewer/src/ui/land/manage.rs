@@ -475,6 +475,12 @@ impl Rows<'_> {
     /// changed and its risk under them; the control at the right, under
     /// the words only when the row leaves them less than `TEXT_MIN`.
     pub(super) fn row(&mut self, e: &Env, line: Line, control: impl FnOnce(&mut egui::Ui)) {
+        self.row_dyn(e, line, &mut crate::ui::widgets::dyn_once(control));
+    }
+
+    /// `row` for every setting: one copy, not one per control
+    /// (`widgets::dyn_body`).
+    fn row_dyn(&mut self, e: &Env, line: Line, control: &mut dyn FnMut(&mut egui::Ui)) {
         let p = e.p;
         self.divider(p);
         let ui = &mut *self.ui;
@@ -917,7 +923,7 @@ pub(super) fn show(
     );
     child.set_clip_rect(pane.expand2(vec2(0.0, 2.0)).intersect(ui.clip_rect()));
     let mut streams_changed = false;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("about_land_manage", s.manage_sec))
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
@@ -1270,7 +1276,7 @@ fn review(ctx: &egui::Context, e: &Env, s: &mut LandUi, stage: &Stage) {
             p.ink,
         ));
         ui.add_space(10.0);
-        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+        crate::ui::scroll_area::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
             for (i, set) in list.iter().enumerate() {
                 if i > 0 {
                     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());

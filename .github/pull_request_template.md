@@ -47,4 +47,4 @@ Closes #
 
 ## Limits and follow-up
 
-<!-- What is not done; ⬜ lines added to TASKS.md. -->
+<!-- What is not done, one line each, grid checks included. With access to the team's plan: the task's AV issue (AV-n) and the AV issues added for what is left, or `No AV issue`. Without it: leave the lines, the maintainer who merges files them. -->

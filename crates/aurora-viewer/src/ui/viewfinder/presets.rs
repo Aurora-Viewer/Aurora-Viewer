@@ -118,7 +118,7 @@ impl Viewfinder {
             );
             return;
         }
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("vf_presets_list")
             .max_height(6.0 * (ROW_H + 2.0))
             .auto_shrink([false, true])
@@ -245,7 +245,7 @@ impl Viewfinder {
         widgets::checkbox(ui, p, &mut form.include.looks, aurora_i18n::tr!("camera-preset-looks"))
             .on_hover_text(aurora_i18n::tr!("camera-preset-looks-tip"));
         widgets::checkbox(ui, p, &mut form.include.light, aurora_i18n::tr!("camera-preset-light"))
-            .on_hover_text(aurora_i18n::tr!("camera-preset-light-tip"));
+            .on_hover_text(aurora_i18n::tr!("camera-preset-light-kept-tip"));
         ui.add_space(8.0);
 
         let name = form.name.trim().to_owned();

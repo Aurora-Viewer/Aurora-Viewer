@@ -10,8 +10,10 @@ use super::snapshot::PhotoFrame;
 use crate::director::{self, Mode};
 use crate::director_render::{self, Finishing, PngWriter, RENDER_TAG, RenderJob, Schedule, Step, Stopped, Writer};
 use crate::director_titles::{self, Place, Tint};
+use crate::film_memory::{self, Fit, Need, Room, Watch};
 use crate::film_sound::{self, SoundWriter};
 use crate::recorder::{self, Pace, Recording, Sink, Tool};
+use crate::snapshot::PausedPart;
 use aurora_render::{FilmRequest, OverlayEffect, Renderer, SnapshotSpec};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -31,16 +33,81 @@ struct CardKey {
 struct Card {
     key: Option<CardKey>,
     drawing: Option<Receiver<Option<director_titles::Card>>>,
-    /// Its texture's slot and size.
-    texture: Option<(u32, u32, u32)>,
-    /// Drawn, its texture refused (video memory full): its texels, tried
-    /// again from that time on.
-    unplaced: Option<(director_titles::Card, Instant)>,
+    texture: Option<CardTexture>,
+    /// Drawn for a picture of that height, its texture refused (video memory
+    /// full): its texels, tried again from that time on.
+    unplaced: Option<(director_titles::Card, u32, Instant)>,
+}
+
+/// The texture a card shows: while the card is drawn again for another
+/// height, still the one drawn for the last.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CardTexture {
+    slot: u32,
+    size: (u32, u32),
+    /// The height of the picture it was drawn for.
+    height: u32,
+    texels: Texels,
+}
+
+/// Whether a card's texels are in its texture: the frame after the one that
+/// writes them knows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Texels {
+    /// On their way: there for the frame that draws the card first, unless
+    /// video memory refuses their staging.
+    Sent,
+    Written,
+    /// Refused: the slot shows the loading placeholder.
+    Lost,
+}
+
+impl Card {
+    /// The texture it shows and the part of a frame of `frame` it covers
+    /// (`director_titles::card_rect`): placed by the height that texture was
+    /// drawn for, not by the one asked since. Nothing while its texels are
+    /// lost.
+    fn placed(&self, place: Place, picture: [f32; 4], frame: (f32, f32)) -> Option<(u32, [f32; 2], [f32; 2])> {
+        let CardTexture { slot, size, height, .. } = self.texture.filter(|t| t.texels != Texels::Lost)?;
+        let (min, max) = director_titles::card_rect(place, size, height, picture, frame);
+        Some((slot, min, max))
+    }
+
+    /// Nothing more comes of its last drawing: its texels are in its
+    /// texture, or it draws nothing.
+    fn settled(&self) -> bool {
+        self.key.is_some() && self.drawing.is_none() && self.unplaced.is_none() && self.texture.is_none_or(|t| t.texels == Texels::Written)
+    }
+
+    /// The renderer's word on its texture: `pending` while its texels may
+    /// still be lost (`Renderer::texture_pending`).
+    fn answered(&mut self, pending: bool) {
+        if let Some(t) = &mut self.texture
+            && t.texels == Texels::Sent
+            && !pending
+        {
+            t.texels = Texels::Written;
+        }
+    }
+
+    /// The renderer could not write the texels of `slot`: not shown until it
+    /// is drawn again. `pending`: this card's are still on their way, those
+    /// lost were an earlier texture's of the same slot.
+    fn not_written(&mut self, slot: u32, pending: bool) {
+        if let Some(t) = self.texture.as_mut().filter(|t| t.slot == slot && !pending) {
+            t.texels = Texels::Lost;
+        }
+    }
 }
 
 /// How long a card whose texture video memory refused waits before it is
 /// tried again (as the textures whose staging it refused, `LostTextures`).
 const CARD_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long a render's first frame waits for its titles at most: past it the
+/// render goes on with the titles it has (a card's texture refused at each
+/// `CARD_RETRY`, or a drawing that does not end).
+const CARDS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The live film's sound, once its recording ends: what gives it to the
 /// picture when the encoder has finished.
@@ -58,6 +125,19 @@ pub(super) struct Films {
     /// size known).
     render_request: bool,
     job: Option<RenderJob>,
+    /// The video memory watched during it.
+    memory: Option<Watch>,
+    /// It waits for the window to be in front: behind past the driver's
+    /// memory budget, or in gaming mode, every texture is at its last level.
+    behind: crate::snapshot::PausedWait,
+    /// The window's size, and whether a render of the size chosen fits in
+    /// the video memory, as of the last frame: the renderer is not there
+    /// while the interface is drawn.
+    window: Option<(u32, u32)>,
+    fit: Fit,
+    /// The renders started so far: the number of the one under way
+    /// (`FrameParams::film_job`).
+    jobs: u64,
     /// The render whose files are being finished.
     finishing: Option<Finishing>,
     /// The live film's frame asked of the renderer, and when.
@@ -70,6 +150,18 @@ pub(super) struct Films {
     /// The thread that puts the picture and its sound in one file.
     muxing: Option<Receiver<film_sound::Muxed>>,
     cards: Vec<Card>,
+    /// The titles' fonts were asked for (`Films::fonts_due`).
+    fonts_asked: bool,
+}
+
+impl Films {
+    /// Whether the titles' fonts are to be loaded now: once, when the
+    /// Director first opens. Thousands of system fonts take a second or
+    /// more to read, and a render started with the first title would wait
+    /// for them.
+    fn fonts_due(&mut self, open: bool) -> bool {
+        open && !std::mem::replace(&mut self.fonts_asked, true)
+    }
 }
 
 /// The audio encoder a live film of `options` gets its sound with: `None`
@@ -101,6 +193,11 @@ impl App {
     /// A render is under way.
     pub(super) fn director_rendering(&self) -> bool {
         self.director.films.job.is_some()
+    }
+
+    /// The number of the render under way (`FrameParams::film_job`).
+    pub(super) fn director_film_job(&self) -> Option<u64> {
+        self.director_rendering().then_some(self.director.films.jobs)
     }
 
     /// A film's files are being finished (the render's, the sound added).
@@ -179,12 +276,14 @@ impl App {
             huds: job.huds,
             photo: job.size,
             cube: None,
+            id: 0,
         });
         Some(PhotoFrame {
             aspect: width as f32 / height.max(1) as f32,
             tile: glam::Mat4::IDENTITY,
             height,
             scale: crate::snapshot::viewfinder_scale(job.size, renderer.size(), self.settings.render_scale_percent),
+            reduced: 1,
             // the Filters tab's looks, on the whole frame
             look: self.director_render_look(size),
             context: aurora_render::PhotoContext::None,
@@ -199,8 +298,10 @@ impl App {
 
     /// Start the render asked: the track from its start, at the size and
     /// in the format chosen, into a new file (or folder of images) of the
-    /// films' folder.
-    fn director_render_start(&mut self, window: (u32, u32)) {
+    /// films' folder. Not when the video memory has no room for it: the
+    /// message says so, and the size stays the user's.
+    fn director_render_start(&mut self, renderer: &Renderer) {
+        let window = renderer.size();
         let d = &self.director.d;
         if !d.can_play() || self.director_restricted() || self.director.recording.is_some() || self.director_films_finishing() {
             return;
@@ -209,6 +310,21 @@ impl App {
         let fps = options.rate();
         let size = director_render::render_size(options.resolution, window, d.format.aspect(), options.format);
         let schedule = Schedule::new(d.track.duration(), fps);
+        let need = self.director_render_need(renderer, size);
+        let free = self.director_memory_free(renderer);
+        let fits = need.fits(free);
+        log::info!(
+            "director: a render of {}x{} takes {} MB of video memory, {} free: {}",
+            size.0,
+            size.1,
+            need.bytes() >> 20,
+            free.map_or("an unknown amount".to_owned(), |free| format!("{} MB", free >> 20)),
+            if fits { "it fits" } else { "not started" }
+        );
+        if !fits {
+            // (the Output section says why, `Films::fit`)
+            return;
+        }
         let folder = recorder::default_folder();
         if let Err(e) = std::fs::create_dir_all(&folder) {
             self.director.film = Some(Err(format!("{}: {e}", folder.display())));
@@ -263,11 +379,92 @@ impl App {
         self.director.d.stop();
         self.director.d.scrub(0.0);
         self.director.film = None;
-        let job = RenderJob::new(writer, size, schedule, base, out, huds);
+        let mut job = RenderJob::new(writer, size, schedule, base, out, huds);
+        // the titles are drawn for the window's height so far
+        if self.director.d.finish.titles.iter().any(|t| !t.text.trim().is_empty()) {
+            job.wait_for_titles(CARDS_WAIT);
+        }
+        self.director.films.jobs += 1;
         self.director.films.job = Some(match shutter {
             Some((open, count)) => job.with_shutter(open, count),
             None => job,
         });
+        self.director.films.memory = Some(Watch::default());
+        self.director.films.behind = Default::default();
+    }
+
+    /// The video memory a render of `size` takes beside what the viewer
+    /// holds.
+    fn director_render_need(&self, renderer: &Renderer, size: (u32, u32)) -> Need {
+        let shutter = self.director.d.motion_blur.is_some();
+        let lists_fit = renderer.blend_lists_fit(u64::from(size.0) * u64::from(size.1));
+        let targets = film_memory::film_targets(self.photo_target_memory(), lists_fit);
+        let per_pixel = film_memory::film_pixel(targets, self.photo_pixel_cost(renderer).0);
+        Need::new(size, per_pixel, shutter)
+    }
+
+    /// The video memory free, as last read: no driver call.
+    fn director_memory_free(&self, renderer: &Renderer) -> Option<u64> {
+        let budget = renderer.video_memory.free_lasting();
+        film_memory::free(self.scene.textures.card_memory(), budget)
+    }
+
+    /// Whether a render of `size` fits in the memory `free`, and which of
+    /// the sizes offered does.
+    fn director_render_fit(&self, renderer: &Renderer, size: (u32, u32), free: Option<u64>) -> Fit {
+        let options = &self.settings.director_record;
+        let aspect = self.director.d.format.aspect();
+        let others = director_render::Resolution::ALL.map(|resolution| {
+            let size = director_render::render_size(resolution, renderer.size(), aspect, options.format);
+            ((resolution, size), self.director_render_need(renderer, size))
+        });
+        let need = self.director_render_need(renderer, size);
+        Fit::of(free, need, &others)
+    }
+
+    /// Each frame of a render: it waits while the video memory is short,
+    /// then stops. Behind past the driver's budget it waits without end, as
+    /// a photo does (`snapshot::PausedWait`), until the window is in front
+    /// and its textures in view have loaded again.
+    fn director_render_room(&mut self, renderer: &Renderer) {
+        // (what is free now: the lowest budget of the last minute would keep
+        // it waiting long after the room is back)
+        let free = film_memory::free(self.scene.textures.card_memory(), renderer.video_memory.free_now());
+        let textures = &self.scene.textures;
+        let paused = textures.drawing_paused() || textures.wants_dropped();
+        let (pending, passes) = (textures.pending_in_view(), textures.wants_passes());
+        let films = &mut self.director.films;
+        let (Some(job), Some(memory)) = (films.job.as_mut(), films.memory.as_mut()) else {
+            return;
+        };
+        let now = Instant::now();
+        let behind = films.behind.next(now, paused, pending, passes);
+        let room = if behind == PausedPart::Draw {
+            memory.update(free, now)
+        } else {
+            // (the time behind does not count towards the stop)
+            *memory = Watch::default();
+            Room::Enough
+        };
+        if behind == PausedPart::StartOver {
+            job.draw_again();
+        }
+        let free_mb = free.unwrap_or(0) >> 20;
+        let waits = room != Room::Enough || behind != PausedPart::Draw;
+        if waits != job.waits {
+            if !waits {
+                log::info!("director: {free_mb} MB of video memory free, the render goes on");
+            } else if behind != PausedPart::Draw {
+                log::warn!("director: the 3D view is paused (behind with the video memory short, or gaming mode), the render waits for it");
+            } else {
+                log::warn!("director: {free_mb} MB of video memory free, the render waits for room");
+            }
+            job.waits = waits;
+        }
+        if room == Room::Stop {
+            log::warn!("director: {free_mb} MB of video memory free, the room did not come back");
+            self.director_render_stop(Some(aurora_i18n::tr!("director-render-ran-short").to_owned()));
+        }
     }
 
     /// End the render: its writer finishes what it has (the frames written
@@ -276,6 +473,7 @@ impl App {
         let Some(job) = self.director.films.job.take() else {
             return;
         };
+        self.director.films.memory = None;
         let (done, count) = job.progress();
         match &why {
             None => log::info!("director: render of {count} frames drawn, finishing its files"),
@@ -304,8 +502,21 @@ impl App {
     /// Before the frame is sent: Render pressed starts one.
     pub(super) fn director_render_frame(&mut self, renderer: &Renderer) {
         if std::mem::take(&mut self.director.films.render_request) && !self.director_rendering() {
-            self.director_render_start(renderer.size());
+            self.director_render_start(renderer);
         }
+        self.director.films.window = Some(renderer.size());
+        self.director.films.fit = self.director_render_fit_now(renderer);
+    }
+
+    /// Whether a render of the size chosen fits, while the Director's
+    /// window can say so.
+    fn director_render_fit_now(&self, renderer: &Renderer) -> Fit {
+        let options = &self.settings.director_record;
+        if !self.panels.director || !options.render || self.director_rendering() {
+            return Fit::Whole;
+        }
+        let size = director_render::render_size(options.resolution, renderer.size(), self.director.d.format.aspect(), options.format);
+        self.director_render_fit(renderer, size, self.director_memory_free(renderer))
     }
 
     /// A frame of the live film is due: this frame's 3D view is asked of the
@@ -440,6 +651,7 @@ impl App {
                 self.director_render_stop(None);
             }
         }
+        self.director_render_room(renderer);
         if let Some(done) = self.director.films.finishing.as_mut().and_then(Finishing::done) {
             self.director.films.finishing = None;
             match &done {
@@ -482,12 +694,23 @@ impl App {
     /// its texture freed when it goes.
     fn director_cards(&mut self, renderer: &mut Renderer) {
         let open = self.panels.director && self.in_world();
+        if self.director.films.fonts_due(open) {
+            // (a title drawn meanwhile, on its own thread, waits for this one)
+            std::thread::spawn(|| {
+                let start = Instant::now();
+                director_titles::fonts();
+                log::info!(
+                    "director: the titles' fonts are loaded ({:.0} ms)",
+                    start.elapsed().as_secs_f32() * 1000.0
+                );
+            });
+        }
         let wanted = if open { self.director.d.finish.titles.len() } else { 0 };
         let height = self.director_card_height(renderer.size()).max(2);
         let cards = &mut self.director.films.cards;
         while cards.len() > wanted {
-            if let Some((slot, ..)) = cards.pop().and_then(|card| card.texture) {
-                renderer.free_texture(slot);
+            if let Some(texture) = cards.pop().and_then(|card| card.texture) {
+                renderer.free_texture(texture.slot);
             }
         }
         cards.resize_with(wanted, Card::default);
@@ -515,21 +738,21 @@ impl App {
                     Err(TryRecvError::Disconnected) => None,
                 };
                 card.drawing = None;
-                if let Some((slot, ..)) = card.texture.take() {
-                    renderer.free_texture(slot);
+                if let Some(texture) = card.texture.take() {
+                    renderer.free_texture(texture.slot);
                 }
-                card.unplaced = drawn.map(|d| (d, Instant::now()));
+                card.unplaced = drawn.map(|d| (d, height, Instant::now()));
             }
             // its texture refused, the card keeps its texels and is tried
             // again, not drawn again
-            let Some(((w, h, rgba), at)) = &card.unplaced else {
+            let Some(((w, h, rgba), drawn_for, at)) = &card.unplaced else {
                 continue;
             };
             let now = Instant::now();
             if now < *at {
                 continue;
             }
-            let (w, h) = (*w, *h);
+            let (w, h, drawn_for) = (*w, *h, *drawn_for);
             let mip = aurora_render::textures::MipLevel {
                 width: w,
                 height: h,
@@ -537,15 +760,36 @@ impl App {
             };
             match renderer.create_texture(&[mip]) {
                 Some(slot) => {
-                    card.texture = Some((slot, w, h));
+                    card.texture = Some(CardTexture {
+                        slot,
+                        size: (w, h),
+                        height: drawn_for,
+                        texels: Texels::Sent,
+                    });
                     card.unplaced = None;
                 }
                 None => {
-                    if let Some((_, at)) = &mut card.unplaced {
+                    if let Some((.., at)) = &mut card.unplaced {
                         *at = now + CARD_RETRY;
                     }
                 }
             }
+        }
+        // (a texture made here has its texels before the next frame draws,
+        // unless video memory refuses their staging: a render waits for the
+        // answer)
+        for card in &mut self.director.films.cards {
+            if let Some(slot) = card.texture.map(|t| t.slot) {
+                card.answered(renderer.texture_pending(slot));
+            }
+        }
+        if self.director.films.cards.iter().all(Card::settled)
+            && let Some(waited) = self.director.films.job.as_mut().and_then(RenderJob::titles_drawn)
+        {
+            log::info!(
+                "director: the first frame waited {:.1} ms for its titles",
+                waited.as_secs_f32() * 1000.0
+            );
         }
     }
 
@@ -558,15 +802,27 @@ impl App {
         self.director.films.cards.clear();
     }
 
-    /// The renderer could not stage this slot's texels: the title card
-    /// holding it is drawn again (`director_cards`).
+    /// The slots whose texels the renderer could not stage, as soon as it
+    /// says so: a title card holding one is not shown, and a render that has
+    /// not begun waits, until it is drawn again (`director_card_lost`).
+    pub(super) fn director_cards_not_written(&mut self, lost: &[u32], renderer: &Renderer) {
+        for &slot in lost {
+            for card in &mut self.director.films.cards {
+                card.not_written(slot, renderer.texture_pending(slot));
+            }
+        }
+    }
+
+    /// The renderer could not stage this slot's texels, and the wait after
+    /// that is over: the title card holding it is drawn again
+    /// (`director_cards`).
     pub(super) fn director_card_lost(&mut self, slot: u32) -> bool {
         let Some(card) = self
             .director
             .films
             .cards
             .iter_mut()
-            .find(|c| c.texture.is_some_and(|t| t.0 == slot))
+            .find(|c| c.texture.is_some_and(|t| t.slot == slot))
         else {
             return false;
         };
@@ -605,13 +861,12 @@ impl App {
         let mut effects: Vec<OverlayEffect> = Tint::black(d.finish.black(time, duration)).effect().into_iter().collect();
         for (title, card) in d.finish.titles.iter().zip(&self.director.films.cards) {
             let opacity = title.opacity(time, duration);
-            let (Some((slot, w, h)), Some(key)) = (card.texture, &card.key) else {
-                continue;
-            };
             if opacity <= 1e-3 {
                 continue;
             }
-            let (min, max) = director_titles::card_rect(title.place, (w, h), key.height, picture, frame);
+            let Some((slot, min, max)) = card.placed(title.place, picture, frame) else {
+                continue;
+            };
             let [x, y, z] = aurora_render::overlay_rect(min, max);
             let [r, g, b] = director::linear(title.color);
             effects.push(OverlayEffect {
@@ -625,21 +880,30 @@ impl App {
     /// What the Output section shows of a render.
     pub(super) fn director_render_state(&self) -> crate::ui::director_output::RenderState {
         let options = &self.settings.director_record;
-        let window = self.gfx.as_ref().map_or((1920, 1080), |g| g.renderer.size());
+        let window = self.director.films.window.unwrap_or((1920, 1080));
         let job = self.director.films.job.as_ref();
         let sound = match &self.director.ffmpeg {
             super::director::Ffmpeg::Ready(tool) => tool.audio_encoder(options.format),
             _ => None,
+        };
+        let size = job.map_or_else(
+            || director_render::render_size(options.resolution, window, self.director.d.format.aspect(), options.format),
+            |job| job.size,
+        );
+        // (during a render: what it does, not what a new one could)
+        let memory = match &self.director.films.memory {
+            Some(memory) if job.is_some() && memory.waits() => Fit::Waits,
+            _ if job.is_some() && self.director.films.behind.waiting() => Fit::WaitsFront,
+            _ if job.is_some() => Fit::Whole,
+            _ => self.director.films.fit,
         };
         crate::ui::director_output::RenderState {
             progress: job.map(|job| {
                 let (done, count) = job.progress();
                 (done, count, job.time_left(Instant::now()))
             }),
-            size: job.map_or_else(
-                || director_render::render_size(options.resolution, window, self.director.d.format.aspect(), options.format),
-                |job| job.size,
-            ),
+            size,
+            memory,
             can_render: self.director.d.can_play() && !self.director_restricted(),
             sound,
         }
@@ -702,6 +966,105 @@ mod tests {
         let [x, y, w, h] = picture_in((1920.0, 1080.0), Some(1.0));
         assert_eq!((x, y, w, h), (420.0, 0.0, 1080.0, 1080.0));
         assert_eq!(picture_in((0.0, 0.0), Some(f32::NAN)), [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_title_keeps_its_size_while_it_is_drawn_for_another_height() {
+        let title = |height| CardKey {
+            lines: vec!["Aurora".to_owned()],
+            size: 0.06f32.to_bits(),
+            place: Place::Centre,
+            height,
+        };
+        // drawn for a window 1771 pixels high, a tenth of it
+        let mut card = Card {
+            key: Some(title(1771)),
+            texture: Some(CardTexture {
+                slot: 7,
+                size: (885, 177),
+                height: 1771,
+                texels: Texels::Written,
+            }),
+            ..Default::default()
+        };
+        assert!(card.settled());
+        let height = |card: &Card, frame: (f32, f32)| {
+            let (slot, min, max) = card.placed(Place::Centre, [0.0, 0.0, frame.0, frame.1], frame).expect("a texture");
+            assert_eq!(slot, 7);
+            max[1] - min[1]
+        };
+        let tenth = 177.0 / 1771.0;
+        assert!((height(&card, (3200.0, 1771.0)) - tenth).abs() < 1e-5);
+        // a render of 1416 pixels begins: the card is drawn again, the old
+        // one shown meanwhile at the same share of the picture
+        let (_tx, rx) = std::sync::mpsc::channel();
+        card.key = Some(title(1416));
+        card.drawing = Some(rx);
+        assert!(!card.settled(), "the render waits for it");
+        assert!((height(&card, (2560.0, 1416.0)) - tenth).abs() < 1e-5);
+        assert!((height(&card, (3200.0, 1771.0)) - tenth).abs() < 1e-5);
+        // and in a picture higher than the one it was drawn for
+        assert!((height(&card, (3840.0, 2160.0)) - tenth).abs() < 1e-5);
+        // drawn, its texture refused: still waited for
+        card.drawing = None;
+        card.unplaced = Some(((1, 1, vec![255; 4]), 1416, Instant::now()));
+        assert!(!card.settled());
+        // no text to draw: nothing to wait for, nothing shown
+        let blank = Card {
+            key: Some(title(1416)),
+            ..Default::default()
+        };
+        assert!(blank.settled());
+        assert_eq!(blank.placed(Place::Centre, [0.0, 0.0, 16.0, 9.0], (16.0, 9.0)), None);
+        // not looked at yet, or its texels lost: drawn first
+        assert!(!Card::default().settled());
+    }
+
+    #[test]
+    fn a_title_is_there_for_a_render_once_its_texels_are_written() {
+        let card = |texels| Card {
+            key: Some(CardKey {
+                lines: vec!["Aurora".to_owned()],
+                size: 0.06f32.to_bits(),
+                place: Place::Centre,
+                height: 1440,
+            }),
+            texture: Some(CardTexture {
+                slot: 7,
+                size: (720, 144),
+                height: 1440,
+                texels,
+            }),
+            ..Default::default()
+        };
+        let shown = |card: &Card| card.placed(Place::Centre, [0.0, 0.0, 2560.0, 1440.0], (2560.0, 1440.0)).is_some();
+        // made this frame: the window shows it, a render waits for the
+        // answer of the frame that writes it
+        let mut sent = card(Texels::Sent);
+        sent.answered(true);
+        assert!(shown(&sent) && !sent.settled());
+        // an earlier texture of its slot was lost, or another's: not this one
+        sent.not_written(7, true);
+        sent.not_written(8, false);
+        assert!(shown(&sent) && !sent.settled());
+        sent.answered(false);
+        assert!(shown(&sent) && sent.settled());
+        // refused: neither shown, in the window nor a film, nor begun with
+        let mut refused = card(Texels::Sent);
+        refused.not_written(7, false);
+        assert!(!shown(&refused) && !refused.settled());
+        refused.answered(false);
+        assert!(!shown(&refused) && !refused.settled(), "until it is drawn again");
+    }
+
+    #[test]
+    fn the_titles_fonts_are_loaded_once_when_the_director_opens() {
+        let mut films = Films::default();
+        assert!(!films.fonts_due(false), "never opened: nothing is read");
+        assert!(films.fonts_due(true));
+        assert!(!films.fonts_due(true), "the next frame");
+        assert!(!films.fonts_due(false), "closed");
+        assert!(!films.fonts_due(true), "opened again");
     }
 
     #[test]

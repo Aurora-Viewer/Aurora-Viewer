@@ -36,6 +36,8 @@ struct HitLight {
     sun_color: vec4<f32>,
     sky_zenith: vec4<f32>,
     sky_horizon: vec4<f32>,
+    // (w: 1 while the diagnosis `AURORA_RT_AB=glowmap` takes the emissive
+    // maps out of the hits' emission, rt_common.wgsl `emissive_color`)
     ground_color: vec4<f32>,
     // A classic sky's own light, the frame's constants of common.wgsl
     // `ll_atmos_core` (rt_hit_light.rs). rgb: the sun's light on objects

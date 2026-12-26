@@ -61,6 +61,11 @@ pub struct Selection {
     pub error: Option<String>,
     pub saved: Option<Uuid>,
     requested: Option<Uuid>,
+    /// Our own avatar was the model when Add model was chosen: a file
+    /// dialog cancelled, or a file that cannot load, puts it back
+    /// (`restore_own`, which the window applies to its setting).
+    pub own_before: bool,
+    pub restore_own: bool,
 }
 
 pub(super) fn load(path: PathBuf, model_limit: u32, avatars: &AvatarLibrary) -> Result<Arc<Model>, String> {
@@ -177,11 +182,21 @@ impl Imports {
                 self.load_preferences.animation_model_last = Some(saved);
                 self.animation_models_dirty = true;
             }
-            Some(Err(error)) => selection.error = Some(error),
-            None => {}
+            Some(Err(error)) => {
+                selection.error = Some(error);
+                selection.restore_own = selection.own_before;
+            }
+            None => selection.restore_own = selection.own_before,
         }
+        selection.own_before = false;
         selection.requested = None;
         self.sync_animation_models();
+    }
+
+    /// Whether our own avatar comes back as the model (Add model gave no
+    /// file); asked once.
+    pub fn take_own_model_back(&mut self) -> bool {
+        std::mem::take(&mut self.animation_model_selection.restore_own)
     }
 
     pub(super) fn sync_animation_models(&mut self) {
@@ -303,18 +318,30 @@ impl Imports {
         jobs.discard(self.animation_model_cache.remove(&saved));
     }
 
-    pub fn animation_model_file(&mut self, id: Uuid, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context, avatars: Arc<AvatarLibrary>) {
+    /// Asks for a model file; `own`: our own avatar is the model now, and
+    /// comes back if no file loads. Returns whether the dialog opens (the
+    /// window then shows the model chosen instead of our avatar).
+    pub fn animation_model_file(
+        &mut self,
+        id: Uuid,
+        own: bool,
+        jobs: &crate::scene::jobs::Jobs,
+        ctx: &egui::Context,
+        avatars: Arc<AvatarLibrary>,
+    ) -> bool {
         if !self
             .entries
             .iter()
             .any(|e| e.id == id && matches!(e.source, Some(Source::Animation { .. })))
         {
-            return;
+            return false;
         }
         let selection = &mut self.animation_model_selection;
         if selection.pending {
-            return;
+            return false;
         }
+        selection.own_before = own;
+        selection.restore_own = false;
         selection.generation += 1;
         let generation = selection.generation;
         selection.pending = true;
@@ -333,6 +360,7 @@ impl Imports {
             let _ = tx.send(Worker::AnimationModel(generation, result));
             wake.request_repaint();
         });
+        true
     }
 }
 

@@ -131,7 +131,7 @@ pub(super) fn show(
         // window, and the slots' remove buttons with it
         ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("ao-page-hint")).small().color(p.muted)).wrap());
     });
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("ao_slots", set.id, category.index(), state.essentials))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -455,7 +455,7 @@ pub(super) fn movement(
         experimental_tag(ui, p, egui::pos2(tag.right() - 4.0, tag.center().y), false);
     });
     ui.label(RichText::new(aurora_i18n::tr!("ao-movement-intro")).color(p.muted));
-    let actions = egui::ScrollArea::vertical()
+    let actions = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("ao_movement")
         .auto_shrink([false, false])
         .show(ui, |ui| movement.show(ui, p, prefs, status))

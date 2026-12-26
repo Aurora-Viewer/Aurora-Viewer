@@ -3,6 +3,9 @@
 //   newview/skins/default/xui/en/panel_preferences_move.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Liny Odell (camera kept after teleport), nya
+//     (Exodus Viewer, mouselook combat options) and JogiTE Clip (patch
+//     provided, camera kept after teleport)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -231,7 +234,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
             cx.group(tr!("common-limits"), |cx| {
                 cx.toggle(
                     tr!("ui-options-camera-unrestricted-camera"),
-                    tr!("ui-options-camera-the-camera-can-move-beyond-the-draw-distance-below"),
+                    tr!("ui-options-camera-the-camera-can-go-below-ground-and-closer-to"),
                     &field!(camera.disable_constraints),
                 );
                 cx.toggle(

@@ -6,9 +6,11 @@
 //   newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Alexie Birman (patch, rez under land group)
 //   newview/fsfavoritegroups.cpp, newview/fsfavoritegroups.h
 //     Copyright (C) 2025, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, pinned favorite groups)
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h, newview/llagent.cpp,
 //   newview/llagent.h, newview/llgroupactions.cpp, newview/llgroupactions.h,
 //   newview/llgrouplist.cpp, newview/llgrouplist.h,
@@ -20,6 +22,14 @@
 //   llui/lltrans.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, group invitations, mute
+//     list wait, group chats spared; patch, mute all groups), PanteraPolnocy
+//     (FS:PP, ad-hoc chats ignored, notice text, group IM sound; keyword
+//     alerts after a patch by Manami Hokkigai), Beq Janus (FS:Beq, ad-hoc
+//     inviter named), Cinder Roxley (FS:CR, conversations on offline IMs),
+//     Kadah Coba (FS:KC, group notices to the IM log), Kitty Barnett
+//     (SL:KB, group chat snooze; RLVa:KB, IM checks) and Sei Lisa (patch
+//     provided, FIRE-16091 snooze timed from the button)
 //   newview/skins/default/xui/en/strings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -94,6 +104,23 @@ pub struct SessionInfo {
     pub(super) pending_messages: Vec<String>,
     /// We opened it ourselves (IM_SESSION_GROUP_START), no message did.
     pub(super) started_by_us: bool,
+    /// Its recent messages by the path they came by, to drop the second
+    /// copy of one message (#6319, `session_echo`). They belong to one
+    /// session, not to the record: emptied when it ends (`end`), never
+    /// filled while it is closed.
+    pub(super) echoes: super::session_echo::Echoes,
+}
+
+impl SessionInfo {
+    /// The session ended (the grid's close, the accepted invitation's 404, a
+    /// failed start reply, the group left, a conference whose start request
+    /// failed, `calls.rs`) and the record stays for its
+    /// conversation. A rejoin with the same id is a new session: none of
+    /// this one's messages may be taken for the other copy of its (#6319).
+    pub(super) fn end(&mut self) {
+        self.closed = true;
+        self.echoes = Default::default();
+    }
 }
 
 #[derive(Default)]
@@ -436,6 +463,45 @@ impl World {
 
     fn session_push(&mut self, session: Uuid, l: ChatLine, unread: bool) {
         self.conversation_push(session, l, unread);
+    }
+
+    /// `Some` when this copy of a message of an open group chat repeats one
+    /// that came by the other path moments ago (#6319, `session_echo`); an ad
+    /// hoc conference is never matched, as before, nor a session that ended
+    /// (`SessionInfo::end`): its late messages are not recorded. The copy is
+    /// dropped before its sound, unread count, flash and transcript line,
+    /// and raises its keyword alert only when the copy shown raised none
+    /// (`Echo::alerted`). `text` is the message as received, before the
+    /// OmniFilter replaces it and before the "(Saved …)" prefix; `sender` its
+    /// sender's UUID.
+    fn session_echo(
+        &mut self,
+        session: Uuid,
+        path: super::session_echo::Path,
+        sender: Uuid,
+        text: &str,
+    ) -> Option<super::session_echo::Echo> {
+        let echo = self
+            .groups
+            .sessions
+            .get_mut(&session)
+            .filter(|s| s.group && !s.closed)?
+            .echoes
+            .arrive(path, sender, text, Instant::now())?;
+        log::info!(
+            "chat session {session}: dropped the {} copy of a message from {sender}, already shown from its {} {} ms earlier",
+            path.name(),
+            echo.first.name(),
+            echo.gap.as_millis()
+        );
+        Some(echo)
+    }
+
+    /// The message `session_echo` just recorded raised a keyword alert.
+    fn session_echo_alerted(&mut self, session: Uuid) {
+        if let Some(s) = self.groups.sessions.get_mut(&session) {
+            s.echoes.alerted();
+        }
     }
 
     pub(super) fn session_system(&mut self, session: Uuid, text: impl Into<String>) {
@@ -788,7 +854,7 @@ impl World {
                 if self.groups.sessions.contains_key(&id) {
                     self.session_system(id, aurora_i18n::tr!("world-groups-you-no-longer-belong-to-this-group"));
                     if let Some(s) = self.groups.sessions.get_mut(&id) {
-                        s.closed = true;
+                        s.end();
                     }
                 }
             }
@@ -828,7 +894,7 @@ impl World {
                         },
                     );
                     if let Some(s) = self.groups.sessions.get_mut(&id) {
-                        s.closed = true;
+                        s.end();
                         s.failed_conference_start = starting_here;
                         s.pending_messages.clear();
                     }
@@ -899,7 +965,7 @@ impl World {
                 self.groups.restoring.remove(&session);
                 // LLIMMgr::showSessionForceClose
                 if let Some(s) = self.groups.sessions.get_mut(&session) {
-                    s.closed = true;
+                    s.end();
                     s.active = false;
                     s.failed_conference_start |= was_starting;
                     s.pending_messages.clear();
@@ -935,7 +1001,7 @@ impl World {
                             aurora_i18n::tr!("world-groups-could-not-join-the-session-it-no-longer-exists"),
                         );
                         if let Some(s) = self.groups.sessions.get_mut(&session) {
-                            s.closed = true;
+                            s.end();
                         }
                     }
                     None => {}
@@ -959,10 +1025,23 @@ impl World {
         if inv.from == self.agent_id || session.is_nil() {
             return;
         }
+        // the body as received matches it with its other copy (#6319): a
+        // rule may give two different messages the same replacement
+        let received = inv.message.clone();
         // LLIMMgr::addMessage, IM_SESSION_INVITE
         if !self.omnifilter_session_invite(&mut inv) {
             return;
         }
+        // an invitation for a chat already open (one rejoined at login can
+        // get one, #6319) may carry a message also coming as IM_SESSION_SEND;
+        // the invitation that opens a chat, and an offline one, never count.
+        // Group chats only: an ad hoc conference stays as before, both copies
+        // shown (it is never rejoined at login, and was not tested on the grid).
+        // A chat whose session ended is not open: its invitation opens a new
+        // session, and raises no keyword alert, as on main
+        let open_before =
+            self.groups.sessions.get(&session).is_some_and(|s| s.group && !s.closed) && !self.groups.restoring.contains(&session);
+        let echo_check = (open_before && !inv.offline).then_some(received);
         let in_group = self.groups.is_member(&session);
         if in_group && !self.rlva_allows_im("recvim", session) {
             return;
@@ -1011,13 +1090,43 @@ impl World {
             }
         }
         let mut opener = None;
-        if !self.mutes.text_muted(&inv.from, &inv.from_name) {
+        if let Some(received) = &echo_check {
+            log::debug!(
+                "chat session {session}: invitation for the open chat from {} ({} chars)",
+                inv.from,
+                received.chars().count()
+            );
+        }
+        let muted = self.mutes.text_muted(&inv.from, &inv.from_name);
+        let echo = if muted {
+            None
+        } else {
+            echo_check
+                .as_deref()
+                .and_then(|received| self.session_echo(session, super::session_echo::Path::Invitation, inv.from, received))
+        };
+        // the IM_SESSION_SEND copy shown raised no keyword alert: this one
+        // may, by the name its own path writes (#6319)
+        if echo.is_some_and(|echo| !echo.alerted) {
+            let open = super::attention::Open::Conversation(session);
+            self.keyword_alert(inv.from, &inv.from_name, &inv.message, false, open);
+        }
+        if !muted && echo.is_none() {
             let new = !self.groups.sessions.contains_key(&session);
             // an invitation opens the chat even when snoozed, as in the
             // Legacy Viewer (LLViewerChatterBoxInvitation does not look)
             self.groups.unsnooze(&session);
             self.info_mut(session, &inv.session_name).participants.insert(inv.from);
             self.session_sound(session, new, &inv.message);
+            // in a chat already open, this copy may be the one shown of a
+            // message whose IM_SESSION_SEND copy is dropped: it raises the
+            // keyword alert that copy would have (#6319)
+            if echo_check.is_some() {
+                let open = super::attention::Open::Conversation(session);
+                if self.keyword_alert(inv.from, &inv.from_name, &inv.message, false, open) {
+                    self.session_echo_alerted(session);
+                }
+            }
             if !inv.from_name.is_empty() {
                 self.social.names.entry(inv.from).or_insert_with(|| inv.from_name.clone());
             }
@@ -1031,10 +1140,14 @@ impl World {
             if inv.offline && new {
                 self.log_conversation(session, true);
             }
+        }
+        if !muted {
             // where the server's history stops: the invitation's timestamp,
             // else the server's own copy of this message
             // (LLIMSession::addMessagesFromServerHistory never uses the
-            // local clock)
+            // local clock). Also when this copy is dropped (#6319): its
+            // history may not be asked for yet (a snoozed chat reopening
+            // before its start reply), and the copy shown is this message.
             opener = Some(if inv.timestamp != 0 {
                 super::transcripts::Opener::At(inv.timestamp)
             } else {
@@ -1062,9 +1175,17 @@ impl World {
         }
     }
 
+    /// A session message no OmniFilter rule replaced, for the tests.
+    #[cfg(test)]
+    pub(super) fn on_session_im_unfiltered(&mut self, im: &aurora_net::InstantMessage) -> bool {
+        self.on_session_im(im, &im.message)
+    }
+
     /// IM_SESSION_SEND / IM_SESSION_INVITE over UDP (llimprocessing.cpp).
-    /// True when the message belonged to a session.
-    pub(super) fn on_session_im(&mut self, im: &aurora_net::InstantMessage) -> bool {
+    /// True when the message belonged to a session. `received` is its body
+    /// before the OmniFilter replaced it, which matches it with its other
+    /// copy (#6319); `im` carries the body shown, alerted on and logged.
+    pub(super) fn on_session_im(&mut self, im: &aurora_net::InstantMessage, received: &str) -> bool {
         if im.dialog != dialog::SESSION_SEND && im.dialog != dialog::SESSION_INVITE {
             return false;
         }
@@ -1101,6 +1222,26 @@ impl World {
         if im.from_agent_id == self.agent_id || self.mutes.text_muted(&im.from_agent_id, &im.from_name) {
             return true;
         }
+        if self.groups.sessions.get(&session).is_some_and(|s| s.group) {
+            log::debug!(
+                "group chat {session}: IM_SESSION_SEND from {} ({} chars{})",
+                im.from_agent_id,
+                im.message.chars().count(),
+                if im.offline { ", offline" } else { "" }
+            );
+        }
+        // the copy of a message its invitation already showed (#6319); it
+        // raises the keyword alert the invitation's copy did not, by the name
+        // its own path writes ("tess.touch Resident", not "tess.touch")
+        let open = super::attention::Open::Conversation(session);
+        if !im.offline
+            && let Some(echo) = self.session_echo(session, super::session_echo::Path::Im, im.from_agent_id, received)
+        {
+            if !echo.alerted {
+                self.keyword_alert(im.from_agent_id, &im.from_name, &im.message, false, open);
+            }
+            return true;
+        }
         if !im.from_name.is_empty() {
             self.social.names.entry(im.from_agent_id).or_insert_with(|| im.from_name.clone());
         }
@@ -1117,9 +1258,11 @@ impl World {
         // a snoozed chat that opens again sounds as a new one
         // (UISndNewIncomingGroupIMSession in restoreSnoozedSession)
         self.session_sound(session, reopened, &im.message);
-        // on receipt, whether or not the chat is in front (FIRE-10178)
-        let open = super::attention::Open::Conversation(session);
-        self.keyword_alert(im.from_agent_id, &im.from_name, &im.message, false, open);
+        // on receipt, whether or not the chat is in front (FIRE-10178); a
+        // live copy was recorded above, its invitation copy then raises none
+        if self.keyword_alert(im.from_agent_id, &im.from_name, &im.message, false, open) && !im.offline {
+            self.session_echo_alerted(session);
+        }
         self.session_push(session, l, true);
         true
     }
@@ -1500,12 +1643,12 @@ mod tests {
         assert!(w.social.ims.iter().all(|s| s.other != group));
         assert!(sent(&mut w).is_empty(), "the session is not left");
         // during it, nothing opens
-        assert!(w.on_session_im(&im("during")));
+        assert!(w.on_session_im_unfiltered(&im("during")));
         assert!(!w.groups.sessions.contains_key(&group), "dropped");
         assert!(sent(&mut w).is_empty());
         // once it is over, the next message opens it and joins again
         w.groups.snooze(group, Instant::now());
-        assert!(w.on_session_im(&im("after")));
+        assert!(w.on_session_im_unfiltered(&im("after")));
         assert!(w.groups.sessions.contains_key(&group));
         assert_eq!(sent(&mut w), vec![dialog::SESSION_GROUP_START]);
         let lines = w.social.ims.iter().find(|s| s.other == group).map(|s| s.lines.len());
@@ -1557,10 +1700,10 @@ mod tests {
         };
         w.im_messages.clear();
         assert!(w.snooze_group_chat(group, 3600));
-        assert!(w.on_session_im(&im("during")));
+        assert!(w.on_session_im_unfiltered(&im("during")));
         assert!(w.im_messages.is_empty(), "nothing reaches the app during the snooze");
         w.groups.snooze(group, Instant::now());
-        assert!(w.on_session_im(&im("after")));
+        assert!(w.on_session_im_unfiltered(&im("after")));
         let flashes: Vec<bool> = std::mem::take(&mut w.im_messages)
             .iter()
             .map(|m| w.message_flashes_conversations(m))

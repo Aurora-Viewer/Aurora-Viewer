@@ -43,14 +43,43 @@ pub mod vr_start_notice;
 
 const REMEMBERED_PASSWORD_MASK: &str = "••••••••••••••••";
 
+/// One read of the credential store for the login screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreRead {
+    pub id: u64,
+    /// The grid and user name it reads.
+    pub key: (String, String),
+    /// Whether it reads the remembered password (and not only the
+    /// second-factor authorization).
+    pub password: bool,
+    pub mfa: bool,
+}
+
 #[derive(Default)]
 pub struct LoginForm {
     pub accounts: Vec<crate::login_accounts::Account>,
     pub accounts_loaded: bool,
     pub remember_checked: bool,
     pub remember_mfa: bool,
+    /// The user ticked or unticked Remember 2FA for the shown account: the
+    /// store's answer no longer sets it (`remembered_mfa_choice`).
+    pub remember_mfa_touched: bool,
     pub mfa_authorization: Option<crate::credentials::MfaAuthorization>,
     pub mfa_for: Option<(String, String)>,
+    /// The store answered the read of `mfa_for`'s authorization (found or
+    /// none kept), rather than refusing it or not being asked: only then
+    /// does the form know what the store keeps for it (`may_forget_mfa`).
+    pub mfa_answered: bool,
+    /// The login being answered sent the account's remembered
+    /// authorization: a challenge then says it is no longer valid.
+    pub mfa_sent: bool,
+    /// The store's write of the old single-account 2FA value of the
+    /// settings (`migrate_legacy_mfa`), and its account, until the store
+    /// answers it: the settings keep that value until then.
+    pub mfa_migration: Option<(u64, (String, String))>,
+    /// The window got the focus back and the shown account is read again
+    /// (`focus_returned`): the reason the log gives for that read.
+    pub store_focus: bool,
     pub content_height: f32,
     pub editing: bool,
     pub adding: bool,
@@ -61,6 +90,11 @@ pub struct LoginForm {
     pub page: usize,
     pub selection_shown_for: Option<(String, String)>,
     pub pending_connect: Option<usize>,
+    /// The Cancel beside the login progress was pressed: the app cancels
+    /// the login (#5035).
+    pub cancel_login: bool,
+    /// A cancel is under way: its button waits for the session's end.
+    pub cancelling: bool,
     pub pending_since: Option<f64>,
     pub wheel_scroll: f32,
     pub wheel_time: Option<f64>,
@@ -117,6 +151,52 @@ pub struct LoginForm {
     pub stored: Option<String>,
     /// Grid and user name `stored` was read for.
     pub stored_for: Option<(String, String)>,
+    /// The credential store's read in flight for the shown account
+    /// (`credentials::request_read`, off the frame: a locked store waits on
+    /// its unlock dialog).
+    pub store_read: Option<StoreRead>,
+    /// The store did not give the remembered password (locked and its
+    /// unlock dismissed, access refused, no store running): the form says
+    /// so, and the account keeps Remember password. Kept while Remember
+    /// password is off, when the form does not say it, until Try again or
+    /// another account.
+    pub store_refused: bool,
+    /// The last read of the shown account was refused, for its password or
+    /// its authorization: the focus coming back from the store's dialog
+    /// does not read again (it would open the dialog again).
+    pub store_dismissed: bool,
+    /// "Try again" was pressed under that message.
+    pub store_retry: bool,
+    /// "Try again" was pressed under the 2FA authorization's message
+    /// (`mfa_refused`): only the authorization is read again, not a
+    /// password typed or not remembered.
+    pub store_retry_mfa: bool,
+    /// The account whose read the store refused, kept when the login screen
+    /// forgets which account it read (a login, then the screen again): it
+    /// is not read again before Try again, another account or a new start.
+    pub refused_for: Option<(String, String)>,
+    /// The reads asked and not answered yet, with their accounts (the last
+    /// few): a refusal that comes after its read stopped being waited for
+    /// (a login meanwhile) still marks its account (`store_answered`).
+    pub store_asked: Vec<(u64, (String, String))>,
+    /// The account the screen showed last, kept when it forgets which
+    /// account it read (a login, the focus back): a read of the same account
+    /// again is not fresh (`StoreStep::fresh`).
+    pub shown: Option<(String, String)>,
+    /// The account `--login` selected, or a card clicked, while its
+    /// remembered password and authorization are still being read: the
+    /// login starts once they are (`auto_login_step`).
+    pub auto_login: Option<(String, String)>,
+    /// The store refused that account's password, and the form already
+    /// waits for Try again or a typed password (`AutoLoginStep::Refused`,
+    /// given once).
+    pub auto_login_refused: bool,
+    /// The id of that button, as last drawn: while it has the keyboard
+    /// focus, Enter presses it and does not log in (`credentials_form`).
+    pub store_retry_button: Option<egui::Id>,
+    /// The saves of the passwords typed for the logins, until the store
+    /// answers (`credentials::store`): their ids and accounts.
+    pub store_saves: Vec<(u64, (String, String))>,
     /// A place given from outside (command line, a link of a web page):
     /// where the next login starts, whatever the account's choice, shown in
     /// the start menus (FSPanelLogin::onUpdateStartSLURL). Not saved.
@@ -146,6 +226,12 @@ pub struct LoginForm {
     /// The camera's limits went back on with the settings' version 33
     /// (`Settings::camera_limits_restored`).
     pub camera_limits_restored: bool,
+}
+
+/// The account the login screen's cards select when they first show,
+/// selected now, before the store is asked for it (`carousel::preselect`).
+pub fn first_selection(settings: &mut Settings, form: &mut LoginForm) -> bool {
+    carousel::preselect(settings, form)
 }
 
 impl LoginForm {
@@ -389,7 +475,561 @@ fn field(
         .inner
 }
 
+/// What the login `--login` asked for does once the store answered its
+/// account's reads (`LoginForm::auto_login_step`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum AutoLoginStep {
+    /// The remembered password was found: the login starts.
+    Start,
+    /// The store keeps none: the account waits for a typed password.
+    TypePassword,
+    /// The store refused the read: the account waits for Try again or a
+    /// typed password, and the login stays asked for.
+    Refused,
+}
+
 /// Where "Remember password" keeps the login hash on this system.
+/// What the shown account asks of the credential store at one frame
+/// (`LoginForm::store_step`), for the app to carry out.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StoreStep {
+    /// Remember password was switched off: the remembered password goes.
+    pub forget_password: bool,
+    /// Whether the remembered password is read (`password_read_wanted`).
+    pub password: bool,
+    /// The code typed stays with a read asked again (Try again).
+    pub keep_code: bool,
+    /// Try again, or another account shown: the store's thread asks the
+    /// store even for an account it saw refused (`credentials::Latch`). The
+    /// same account read again (after a login, the focus back, Remember
+    /// password) is not.
+    pub fresh: bool,
+    /// Why, for the log.
+    pub why: &'static str,
+}
+
+impl LoginForm {
+    /// The store's part of the login screen at each frame, for the shown
+    /// account `key`: what changed since the last frame (another account,
+    /// Remember password, Try again, the focus back) and what the store is
+    /// asked for (`ask_store` then asks it). `remember_password` is the
+    /// setting, set from the account's card when another account is shown.
+    /// A refused read is asked again only by Try again or another account.
+    pub fn store_step(&mut self, key: &(String, String), remember_password: &mut bool) -> StoreStep {
+        let was_checked = self.remember_checked;
+        let changed = self.stored_for.as_ref() != Some(key);
+        // another account than the one shown last: not the same one read
+        // again after a login or the focus back
+        let other = self.shown.as_ref() != Some(key);
+        self.shown = Some(key.clone());
+        let retry_mfa = std::mem::take(&mut self.store_retry_mfa);
+        let retry_password = std::mem::take(&mut self.store_retry);
+        let retry = retry_password || retry_mfa;
+        let focus = std::mem::take(&mut self.store_focus);
+        // the refused account shown again after a login keeps its mark
+        if retry_password || (changed && self.refused_for.as_ref() != Some(key)) {
+            self.store_refused = false;
+            self.store_dismissed = false;
+            self.refused_for = None;
+        } else if retry_mfa {
+            // the password is not read again: its refusal, and its Try
+            // again once the typed password is erased, stay
+            self.store_dismissed = false;
+            self.refused_for = None;
+        } else if changed {
+            self.store_dismissed = true;
+        }
+        if retry {
+            self.mfa_for = None;
+        }
+        if changed {
+            if self.stored_for.is_some() {
+                self.password.clear();
+                self.mfa_token.clear();
+            }
+            self.stored = None;
+            self.account_shown(key);
+            if !self.editing
+                && let Some(account) = self.accounts.iter().find(|a| a.key() == *key)
+            {
+                *remember_password = account.remember_password;
+            }
+            self.stored_for = Some(key.clone());
+        }
+        self.remember_checked = *remember_password;
+        let mut forget_password = false;
+        // switching Remember password off removes the password even after a
+        // refused read: the user asked for it, and a refused removal waits
+        // in the file for the exit and the next start
+        // the password's refusal stays while the switch is off (its notice
+        // hides, `store_notice`): turned on again, Try again is offered
+        // again, and nothing reads the store before it is pressed
+        if !*remember_password {
+            // switched off: forgotten even while its read still waits
+            if self.stored.take().is_some() || (was_checked && !changed) {
+                self.password_forgotten(key);
+                forget_password = true;
+            }
+        }
+        let password = Self::password_read_wanted(*remember_password, changed, was_checked, retry_password);
+        let why = if retry {
+            "Try again"
+        } else if changed && focus {
+            "window focused again"
+        } else if changed {
+            "account shown"
+        } else if password {
+            "Remember password turned on"
+        } else {
+            "its 2FA authorization not read yet"
+        };
+        StoreStep {
+            forget_password,
+            password,
+            // the code typed for the account read again goes with the
+            // request, not with its answer: a code typed while the store
+            // waits stays, and Try again keeps the one already typed
+            keep_code: retry && !changed,
+            fresh: retry || (changed && other),
+            why,
+        }
+    }
+
+    /// Asks the store (`request`, given what to read; it returns the id of
+    /// the read) for what the shown account still lacks: its remembered
+    /// password (`password`) and its second-factor authorization (until
+    /// `mfa_for` names it). A read already waiting for this account and
+    /// covering both is left to finish; otherwise a new one takes its
+    /// place, and the old answer is dropped (`store_answered`). What was
+    /// asked, if anything.
+    pub fn ask_store(
+        &mut self,
+        key: &(String, String),
+        password: bool,
+        keep_code: bool,
+        request: impl FnOnce(bool, bool) -> u64,
+    ) -> Option<(bool, bool)> {
+        // the account the store refused is not asked again, whatever asks
+        // (Remember password turned on included), before Try again or
+        // another account clear the mark (`store_step`)
+        if self.store_dismissed {
+            return None;
+        }
+        let (password, mfa) = self.store_read_needed(key, password)?;
+        if self.fresh_mfa_read(key, mfa) && !keep_code {
+            self.mfa_token.clear();
+        }
+        let id = request(password, mfa);
+        self.store_asked.push((id, key.clone()));
+        let excess = self.store_asked.len().saturating_sub(8);
+        self.store_asked.drain(..excess);
+        self.stored_for = Some(key.clone());
+        self.store_read = Some(StoreRead {
+            id,
+            key: key.clone(),
+            password,
+            mfa,
+        });
+        Some((password, mfa))
+    }
+
+    /// The store's answer to a read, for the shown account `key`: dropped
+    /// when the account or the request changed since. A refusal of either
+    /// part, the authorization alone included, marks the account dismissed:
+    /// nothing reads it again before Try again, another account or a new
+    /// start (the focus coming back from the dialog does not). A refused
+    /// password is recorded whatever Remember password says now
+    /// (`store_refused`): switched off while the read waited, then on
+    /// again, the form offers Try again, the only way back to the store;
+    /// the hash found is kept only while Remember password is on. The
+    /// authorization read, and whether the store answered it, when it was
+    /// asked: the app applies it (`App::apply_remembered_mfa`, then
+    /// `mfa_read`).
+    pub fn store_answered(
+        &mut self,
+        read: crate::credentials::LoginRead,
+        key: &(String, String),
+        remember_password: bool,
+    ) -> Option<(Option<crate::credentials::MfaAuthorization>, bool)> {
+        use crate::credentials::Read;
+        let refusal = read.password == Some(Read::Refused) || matches!(read.mfa, Some(Read::Refused));
+        let asked = self
+            .store_asked
+            .iter()
+            .position(|(id, _)| *id == read.id)
+            .map(|index| self.store_asked.remove(index).1);
+        let Some(request) = self.take_store_read(read.id, key) else {
+            // no longer waited for (a login, a wider read meanwhile): its
+            // credentials are not applied, but its refusal still keeps the
+            // account it was asked for, still shown, from the store
+            if refusal && asked.as_ref() == Some(key) {
+                self.store_dismissed = true;
+                self.refused_for = Some(key.clone());
+                // and Try again is offered for it, the only way back
+                if read.password == Some(Read::Refused) {
+                    self.store_refused = true;
+                }
+            }
+            return None;
+        };
+        // a password refused and not read since (a 2FA-only Try again, which
+        // lifted the marks to ask the store) keeps the account from being
+        // read again on its own: the focus back included
+        self.store_dismissed = refusal || (read.password.is_none() && self.store_refused);
+        self.refused_for = self.store_dismissed.then(|| key.clone());
+        if let Some(password) = read.password {
+            // recorded even with Remember password switched off while the
+            // read waited: the account is dismissed above, so without it
+            // the switch turned on again would offer no Try again
+            self.store_refused = password == Read::Refused;
+            if remember_password {
+                self.stored = match password {
+                    Read::Found(hash) => Some(hash),
+                    Read::Missing | Read::Refused => None,
+                };
+            }
+        }
+        request.mfa.then_some(match read.mfa {
+            Some(Read::Found(authorization)) => (Some(authorization), true),
+            Some(Read::Missing) => (None, true),
+            // refused, or not asked after a refused password
+            Some(Read::Refused) | None => (None, false),
+        })
+    }
+
+    /// The authorization of `key` is applied (`mfa_authorization`, which
+    /// the store `answered` or not): Remember 2FA follows it, or the
+    /// account's card, unless the user changed it meanwhile.
+    pub fn mfa_read(&mut self, key: &(String, String), answered: bool) {
+        let remembered = self.mfa_authorization.is_some()
+            || self
+                .accounts
+                .iter()
+                .find(|account| account.key() == *key)
+                .is_some_and(|account| account.remember_mfa);
+        self.remembered_mfa_choice(remembered);
+        self.mfa_for = Some(key.clone());
+        self.mfa_answered = answered;
+    }
+
+    /// Whether a login of `key` that ends with Remember 2FA off may remove
+    /// the authorization the store keeps for it, as the Second Life viewer
+    /// does (`LLLoginInstance::saveMFA` false in
+    /// `LLLoginInstance::handleLoginSuccess`). Not when the box was only
+    /// left as the card said while the store refused or never answered
+    /// the read: the form does not know what the store keeps, and the
+    /// authorization of a refused read is never deleted because of it.
+    /// Stricter than the reference viewers, which read the store at once.
+    pub fn may_forget_mfa(&self, key: &(String, String)) -> bool {
+        // and never while the account's read is refused or still waits,
+        // the user's own choice included: the removal would open the
+        // unlock dialog again (the next login removes it)
+        self.may_forget_password(key) && (self.remember_mfa_touched || (self.mfa_answered && self.mfa_for.as_ref() == Some(key)))
+    }
+
+    /// Whether a login of `key` with Remember password off removes the
+    /// password the store may still keep for it, as the reference viewers
+    /// do, and whether a refused login forgets the remembered password it
+    /// used. Not when the store refused this account's read in this session:
+    /// the removal would open its unlock dialog again; switching Remember
+    /// password off already removed it, and the next login does it.
+    pub fn may_forget_password(&self, key: &(String, String)) -> bool {
+        // nor while its read still waits: refused, the removal would come
+        // right after it
+        let waiting = self.store_read.as_ref().is_some_and(|read| read.key == *key);
+        !waiting && self.refused_for.as_ref() != Some(key)
+    }
+
+    /// Whether the shown account's remembered password is read now: with
+    /// Remember password on, for an account just shown, a switch just turned
+    /// on, or Try again. Never because the store refused it before: a
+    /// refused read is asked again only by Try again or another account.
+    pub fn password_read_wanted(remember: bool, changed: bool, was_checked: bool, retry: bool) -> bool {
+        remember && (changed || !was_checked || retry)
+    }
+
+    /// The window has the focus again: the accounts are read again from
+    /// their file, and the shown account from the store, unless the store
+    /// is still answering or refused (the focus comes back from its unlock
+    /// dialog, which must not open again until Try again). True when the
+    /// account is read again.
+    pub fn focus_returned(&mut self) -> bool {
+        self.accounts_loaded = false;
+        if self.store_read.is_some() || self.store_dismissed {
+            return false;
+        }
+        self.mfa_for = None;
+        self.stored = None;
+        self.stored_for = None;
+        self.store_focus = true;
+        true
+    }
+
+    /// The remembered password of the shown account is still being read.
+    pub fn store_waiting(&self) -> bool {
+        self.store_read.as_ref().is_some_and(|read| read.password)
+    }
+
+    /// The remembered 2FA authorization of `key` is still being read, and
+    /// a login would send it (Remember 2FA on, no code typed): the login
+    /// waits for the read, or for a code typed (`ui-login-store-mfa-code`
+    /// shows its field). Aurora's own, as the store's thread is: the
+    /// reference viewers read it at once.
+    pub fn mfa_waiting(&self, key: &(String, String)) -> bool {
+        self.remember_mfa && self.mfa_token.trim().is_empty() && self.store_read.as_ref().is_some_and(|read| read.key == *key && read.mfa)
+    }
+
+    /// The store refused the read of `key` (its 2FA authorization, or its
+    /// password before it), and the form does not offer the password's Try
+    /// again (`password_notice`: Remember password off, or a password
+    /// typed): it offers its own, for the authorization Remember 2FA would
+    /// send. Like the password's, it reads the account again only when
+    /// pressed, without turning Remember password on.
+    pub fn mfa_refused(&self, key: &(String, String), password_notice: bool) -> bool {
+        // not once its read was answered (found or none kept): the account
+        // may stay dismissed for its refused password alone
+        let answered = self.mfa_answered && self.mfa_for.as_ref() == Some(key);
+        self.remember_mfa && !password_notice && !answered && self.store_dismissed && self.refused_for.as_ref() == Some(key)
+    }
+
+    /// The old single-account 2FA value of the settings (`legacy`), once
+    /// the store answered the read of `key` (its authorization applied to
+    /// `mfa_authorization`): dropped when the store keeps one, else written
+    /// to it (`write`, which gives the write's id) and kept in the settings
+    /// until that write is answered (`legacy_mfa_written`): an exit while
+    /// the store waits loses nothing. True when the settings' value goes
+    /// now.
+    pub fn migrate_legacy_mfa(
+        &mut self,
+        key: &(String, String),
+        legacy: &str,
+        now: u64,
+        write: impl FnOnce(&crate::credentials::MfaAuthorization) -> Option<u64>,
+    ) -> bool {
+        if self.mfa_authorization.is_some() {
+            self.mfa_migration = None;
+            return true;
+        }
+        let authorization = crate::credentials::MfaAuthorization::renewed(legacy.to_owned(), None, now);
+        let written = write(&authorization);
+        self.mfa_authorization = Some(authorization);
+        match written {
+            Some(id) => {
+                self.mfa_migration = Some((id, key.clone()));
+                false
+            }
+            // nothing valid to keep: nothing to wait for
+            None => {
+                self.mfa_migration = None;
+                true
+            }
+        }
+    }
+
+    /// The store answered the 2FA write `id`: true when it is the old
+    /// settings value's (`migrate_legacy_mfa`) and the store settled it, so
+    /// that value goes now. A write not done keeps it, still waiting for
+    /// its account (a login keeping 2FA does not drop it), and the next
+    /// read the store answers for that account writes it again.
+    pub fn legacy_mfa_written(&mut self, id: u64, settled: bool) -> bool {
+        if self.mfa_migration.as_ref().is_none_or(|(write, _)| *write != id) {
+            return false;
+        }
+        if !settled {
+            log::info!("credential store: the old 2FA value was not written, kept in the settings for the next answered read");
+            return false;
+        }
+        self.mfa_migration = None;
+        true
+    }
+
+    /// A login of `key`, the old settings value's account, succeeded: true
+    /// when that value goes now, with the same decision as the store's copy
+    /// (`forgets`: Remember 2FA off, and `may_forget_mfa`, taken before the
+    /// login clears the read's state). The box left off as the card said
+    /// while the store refused or never answered is no consent: the value
+    /// stays, as the store's copy does. A login that keeps 2FA leaves it
+    /// too, its migration started or not (the read may have been refused,
+    /// and the new authorization's write may fail too): it goes once a
+    /// write of it is settled (`legacy_mfa_written`), or at a read that
+    /// finds the store holds one (`migrate_legacy_mfa`). Another account's
+    /// login leaves it.
+    pub fn legacy_mfa_done_at_login(&mut self, key: &(String, String), forgets: bool) -> bool {
+        match &self.mfa_migration {
+            Some((_, account)) if account != key => false,
+            _ if !forgets => false,
+            _ => {
+                self.mfa_migration = None;
+                true
+            }
+        }
+    }
+
+    /// A 2FA challenge answered a login of `key` that sent the old
+    /// settings value (migrated or not): no longer worth writing to the
+    /// store, it goes, and its migration's answer no longer matters.
+    pub fn legacy_mfa_invalidated(&mut self, key: &(String, String)) {
+        if self.mfa_migration.as_ref().is_some_and(|(_, account)| account == key) {
+            self.mfa_migration = None;
+        }
+    }
+
+    /// Remember 2FA as the store's answer sets it (`default`), unless the
+    /// user changed it for this account while the store was read.
+    pub fn remembered_mfa_choice(&mut self, default: bool) {
+        if !self.remember_mfa_touched {
+            self.remember_mfa = default;
+        }
+    }
+
+    /// What the login `--login` asked for does now, for the shown account
+    /// `key`: nothing while its reads wait (`None`), then the login with
+    /// the password found, or the account left waiting for a typed password
+    /// (`AutoLoginStep`). A refused read keeps the login asked for: Try
+    /// again that finds the password starts it. Another account shown
+    /// meanwhile drops it, and so does a password typed meanwhile: the user
+    /// logs in when it is whole. It never logs in without a remembered
+    /// password.
+    pub fn auto_login_step(&mut self, key: &(String, String)) -> Option<AutoLoginStep> {
+        let waiting = self.auto_login.as_ref()?;
+        if waiting != key || !self.password.is_empty() {
+            self.auto_login = None;
+            self.auto_login_refused = false;
+            return None;
+        }
+        if self.store_read.as_ref().is_some_and(|read| read.key == *key) {
+            return None;
+        }
+        if self.store_refused && self.stored.is_none() {
+            // said once; the login waits for Try again's answer
+            return (!std::mem::replace(&mut self.auto_login_refused, true)).then_some(AutoLoginStep::Refused);
+        }
+        self.auto_login = None;
+        self.auto_login_refused = false;
+        Some(if self.stored.is_some() {
+            AutoLoginStep::Start
+        } else {
+            AutoLoginStep::TypePassword
+        })
+    }
+
+    /// What the store still has to read for the shown account `key`, as
+    /// (password, authorization), or none: its remembered password when
+    /// `password` asks for it, its authorization until `mfa_for` names it.
+    /// A read already waiting for this account and covering both is left to
+    /// finish; otherwise the new one also asks for what that one asked, and
+    /// takes its place (its answer is then dropped, `take_store_read`).
+    pub fn store_read_needed(&mut self, key: &(String, String), password: bool) -> Option<(bool, bool)> {
+        let mfa = self.mfa_for.as_ref() != Some(key);
+        match self.store_read.as_ref().filter(|read| read.key == *key) {
+            Some(read) if (read.password || !password) && (read.mfa || !mfa) => None,
+            Some(read) => Some((password || read.password, mfa || read.mfa)),
+            None if !password && !mfa => {
+                self.store_read = None;
+                None
+            }
+            None => Some((password, mfa)),
+        }
+    }
+
+    /// The account `key` is shown in place of another: the other's
+    /// authorization goes at once, before this one's is read, and so does
+    /// the mark that it was read (`mfa_for`), so that an account shown again
+    /// before the other's answer reads its own anew.
+    pub fn account_shown(&mut self, key: &(String, String)) {
+        self.remember_mfa_touched = false;
+        if self.mfa_for.as_ref() != Some(key) {
+            self.mfa_authorization = None;
+            self.mfa_for = None;
+            self.mfa_answered = false;
+        }
+    }
+
+    /// A read of `key` asking for its authorization (`mfa`) where none
+    /// waiting asked for it already: the account's authorization is read
+    /// anew, and the code typed before goes (`App::request_store_read`).
+    pub fn fresh_mfa_read(&self, key: &(String, String), mfa: bool) -> bool {
+        mfa && !self.store_read.as_ref().is_some_and(|read| read.key == *key && read.mfa)
+    }
+
+    /// The request a store answer `id` belongs to, when it is still the one
+    /// waiting and for the account shown (`key`); an older or superseded
+    /// answer is dropped.
+    pub fn take_store_read(&mut self, id: u64, key: &(String, String)) -> Option<StoreRead> {
+        self.store_read.take_if(|read| read.id == id).filter(|read| read.key == *key)
+    }
+
+    /// The remembered password of `key` was just forgotten: a read still
+    /// waiting must not bring it back (the removal is queued after it), and
+    /// a later one is asked anew, after the removal.
+    pub fn password_forgotten(&mut self, key: &(String, String)) {
+        self.stored = None;
+        if let Some(read) = self.store_read.as_mut().filter(|read| read.key == *key) {
+            read.password = false;
+        }
+    }
+
+    /// The shown account's second-factor authorization was just forgotten:
+    /// a read still waiting must not bring it back, and none is read again
+    /// for this account.
+    pub fn mfa_forgotten(&mut self, key: (String, String)) {
+        self.mfa_authorization = None;
+        if let Some(read) = self.store_read.as_mut().filter(|read| read.key == key) {
+            read.mfa = false;
+        }
+        self.mfa_for = Some(key);
+    }
+}
+
+/// What the form says about the credential store, under the password,
+/// for the shown account `key`: while no password is typed, the read still
+/// waiting (the store may be showing its unlock dialog), or the store that
+/// did not give the remembered password, with Try again, while Remember
+/// password (`remember`) is on; else the 2FA authorization a login would
+/// send still being read, with a way to type a code instead, or not given,
+/// with its own Try again (`LoginForm::mfa_refused`).
+fn store_notice(ui: &mut egui::Ui, p: &Palette, form: &mut LoginForm, remember: bool, key: &(String, String)) {
+    let typed = !form.password.is_empty();
+    let retry = if !typed && form.store_waiting() {
+        ui.label(RichText::new(aurora_i18n::tr!("ui-login-store-waiting")).size(12.0).color(p.muted));
+        None
+    } else if !typed && form.store_refused && remember {
+        ui.label(RichText::new(aurora_i18n::tr!("ui-login-store-refused")).size(12.0).color(p.warn));
+        Some(widgets::flat_button(ui, p, aurora_i18n::tr!("ui-login-store-retry")))
+    } else if form.mfa_waiting(key) {
+        ui.label(
+            RichText::new(aurora_i18n::tr!("ui-login-store-waiting-mfa"))
+                .size(12.0)
+                .color(p.muted),
+        );
+        if !form.show_mfa && widgets::flat_button(ui, p, aurora_i18n::tr!("ui-login-store-mfa-code")).clicked() {
+            form.show_mfa = true;
+            // the code field takes the keyboard
+            form.focused = false;
+        }
+        None
+    } else if form.mfa_refused(key, !typed && form.store_refused && remember) {
+        ui.label(
+            RichText::new(aurora_i18n::tr!("ui-login-store-refused-mfa"))
+                .size(12.0)
+                .color(p.warn),
+        );
+        let retry = widgets::flat_button(ui, p, aurora_i18n::tr!("ui-login-store-retry"));
+        form.store_retry_button = Some(retry.id);
+        // the authorization alone: a typed password is not read over
+        form.store_retry_mfa |= retry.clicked();
+        None
+    } else {
+        None
+    };
+    if let Some(retry) = retry {
+        form.store_retry_button = Some(retry.id);
+        if retry.clicked() {
+            form.store_retry = true;
+        }
+    }
+}
+
 fn remember_password_hint() -> &'static str {
     if cfg!(windows) {
         aurora_i18n::tr!("ui-login-stored-in-windows-credential-manager-as-the-hash-sent")
@@ -870,7 +1510,7 @@ fn news_reader(ui: &mut egui::Ui, p: &Palette, icons: &Icons, info: &LoginInfo, 
     // reader could never grow to its news.
     let room = egui::Rect::from_min_size(ui.cursor().min, size);
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("login_news_reader")
             .max_height(size.y)
             .auto_shrink([false, true])
@@ -1015,6 +1655,8 @@ pub fn show(
                         &mut form.password,
                         Some(&mut form.show_password),
                     );
+                    let key = (settings.login_uri(), settings.username.trim().to_lowercase());
+                    store_notice(ui, p, form, settings.remember_password, &key);
                     let mut mfa = None;
                     if form.show_mfa {
                         ui.add_space(4.0);
@@ -1033,7 +1675,9 @@ pub fn show(
                             &mut form.mfa_token,
                             None,
                         ));
-                        widgets::checkbox(ui, p, &mut form.remember_mfa, aurora_i18n::tr!("login-accounts-remember-mfa"));
+                        if widgets::checkbox(ui, p, &mut form.remember_mfa, aurora_i18n::tr!("login-accounts-remember-mfa")).changed() {
+                            form.remember_mfa_touched = true;
+                        }
                     }
 
                     ui.add_space(6.0);
@@ -1109,7 +1753,8 @@ pub fn show(
                     ui.add_space(10.0);
                     let can = form.block_reason.is_none()
                         && !settings.username.trim().is_empty()
-                        && (!form.password.is_empty() || form.stored.is_some());
+                        && (!form.password.is_empty() || form.stored.is_some())
+                        && !form.mfa_waiting(&(settings.login_uri(), settings.username.trim().to_lowercase()));
                     let (r, resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 38.0),
                         if can { Sense::click() } else { Sense::hover() },
@@ -1175,7 +1820,7 @@ pub fn show(
                     ui.add_space(8.0);
                     widgets::divider(ui, p);
                     ui.label(RichText::new(aurora_i18n::tr!("ui-login-terms-of-service")).strong().color(p.amber));
-                    egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                    crate::ui::scroll_area::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
                         ui.label(RichText::new(&msg).size(12.0).color(p.muted));
                     });
                     if let Some(url) = terms_url(&msg, &settings.login_uri()) {
@@ -1199,7 +1844,7 @@ pub fn show(
                     ui.add_space(8.0);
                     widgets::divider(ui, p);
                     ui.label(RichText::new(aurora_i18n::tr!("ui-login-critical-message")).strong().color(p.amber));
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("critical_message")
                         .max_height(120.0)
                         .show(ui, |ui| {
@@ -1264,7 +1909,13 @@ pub fn show(
                 if let Some((msg, frac)) = progress {
                     ui.add_space(10.0);
                     widgets::progress(ui, p, "login_progress", frac, ui.available_width(), "", None);
-                    ui.label(RichText::new(msg).size(12.0).color(p.violet_pale));
+                    ui.horizontal(|ui| {
+                        let width = ui.available_width() - credentials_form::CANCEL_SIDE - ui.spacing().item_spacing.x;
+                        ui.add(widgets::elided_label(ui, RichText::new(msg).size(12.0).color(p.violet_pale), width));
+                        if form.busy {
+                            credentials_form::cancel_button(ui, p, form);
+                        }
+                    });
                 }
                 if let Some(err) = &form.error {
                     ui.add_space(8.0);
@@ -1977,5 +2628,766 @@ mod tests {
             ("synthetic.resident", "synthetic-input")
         );
         assert!(settings.remember_password);
+    }
+
+    fn key(name: &str) -> (String, String) {
+        ("https://login.test-grid.invalid/".into(), name.into())
+    }
+
+    fn requested(form: &mut LoginForm, key: &(String, String), password: bool, id: u64) -> Option<(bool, bool)> {
+        let asked = form.store_read_needed(key, password)?;
+        form.store_read = Some(StoreRead {
+            id,
+            key: key.clone(),
+            password: asked.0,
+            mfa: asked.1,
+        });
+        Some(asked)
+    }
+
+    #[test]
+    fn a_waiting_store_read_is_not_asked_again_and_a_wider_one_takes_its_place() {
+        let mut form = LoginForm::default();
+        let alpha = key("synthetic.alpha");
+        // the authorization alone (Remember password off)
+        assert_eq!(requested(&mut form, &alpha, false, 1), Some((false, true)));
+        assert!(!form.store_waiting());
+        // still waiting: nothing new each frame
+        assert_eq!(form.store_read_needed(&alpha, false), None);
+        // Remember password switched on: one read for both replaces it
+        assert_eq!(requested(&mut form, &alpha, true, 2), Some((true, true)));
+        assert!(form.store_waiting());
+        assert_eq!(form.store_read_needed(&alpha, true), None);
+        // the first answer is dropped, the second one taken
+        assert_eq!(form.take_store_read(1, &alpha), None);
+        assert_eq!(form.take_store_read(2, &alpha).map(|read| read.id), Some(2));
+        assert!(form.store_read.is_none());
+        // nothing left to read once the authorization is known
+        form.mfa_for = Some(alpha.clone());
+        assert_eq!(form.store_read_needed(&alpha, false), None);
+    }
+
+    #[test]
+    fn an_answer_for_another_account_is_dropped() {
+        let mut form = LoginForm::default();
+        let (alpha, beta) = (key("synthetic.alpha"), key("synthetic.beta"));
+        assert_eq!(requested(&mut form, &alpha, true, 1), Some((true, true)));
+        // another name typed: its own read, the first answer no longer wanted
+        assert_eq!(requested(&mut form, &beta, true, 2), Some((true, true)));
+        assert_eq!(form.take_store_read(1, &beta), None);
+        // the shown account changed while the answer travelled
+        assert_eq!(form.take_store_read(2, &alpha), None);
+        assert!(form.store_read.is_none());
+    }
+
+    #[test]
+    fn a_forgotten_authorization_is_not_brought_back_by_a_waiting_read() {
+        let mut form = LoginForm::default();
+        let alpha = key("synthetic.alpha");
+        requested(&mut form, &alpha, true, 1);
+        form.mfa_authorization = Some(crate::credentials::MfaAuthorization::renewed("synthetic-mfa".into(), None, 1_000));
+        form.mfa_forgotten(alpha.clone());
+        assert!(form.mfa_authorization.is_none());
+        let read = form.take_store_read(1, &alpha).expect("the password part still wanted");
+        assert!(read.password && !read.mfa);
+        // and it is not read again for this account
+        assert_eq!(form.store_read_needed(&alpha, false), None);
+    }
+
+    #[test]
+    fn a_forgotten_password_is_read_anew_after_its_removal() {
+        let mut form = LoginForm::default();
+        let alpha = key("synthetic.alpha");
+        requested(&mut form, &alpha, true, 1);
+        // Remember password off while the read waits, then on again
+        form.password_forgotten(&alpha);
+        assert!(!form.store_waiting());
+        assert_eq!(requested(&mut form, &alpha, true, 2), Some((true, true)));
+        assert_eq!(form.take_store_read(1, &alpha), None);
+        assert!(form.take_store_read(2, &alpha).is_some_and(|read| read.password));
+    }
+
+    #[test]
+    fn an_account_shown_again_before_the_others_answer_reads_its_authorization_anew() {
+        let mut form = LoginForm::default();
+        let (alpha, beta) = (key("synthetic.alpha"), key("synthetic.beta"));
+        form.mfa_authorization = Some(crate::credentials::MfaAuthorization::renewed("synthetic-mfa".into(), None, 1_000));
+        form.mfa_for = Some(alpha.clone());
+        // the name edited to another account: its read waits
+        form.account_shown(&beta);
+        assert!(form.mfa_authorization.is_none() && form.mfa_for.is_none());
+        assert_eq!(requested(&mut form, &beta, false, 1), Some((false, true)));
+        // and back before the answer: the first account's authorization is
+        // read again, not taken as known and empty
+        form.account_shown(&alpha);
+        assert_eq!(form.store_read_needed(&alpha, false), Some((false, true)));
+        // the account still shown keeps what it knows
+        form.mfa_for = Some(alpha.clone());
+        form.mfa_authorization = Some(crate::credentials::MfaAuthorization::renewed("synthetic-mfa".into(), None, 1_000));
+        form.account_shown(&alpha);
+        assert!(form.mfa_authorization.is_some() && form.mfa_for.is_some());
+    }
+
+    #[test]
+    fn only_a_new_read_of_the_authorization_drops_the_typed_code() {
+        let mut form = LoginForm::default();
+        let alpha = key("synthetic.alpha");
+        assert!(form.fresh_mfa_read(&alpha, true));
+        assert!(!form.fresh_mfa_read(&alpha, false));
+        requested(&mut form, &alpha, false, 1);
+        // a wider read replacing the waiting one keeps the code typed since
+        assert!(!form.fresh_mfa_read(&alpha, true));
+        assert!(form.fresh_mfa_read(&key("synthetic.beta"), true));
+    }
+
+    #[test]
+    fn a_command_line_login_waits_for_its_accounts_reads() {
+        let mut form = LoginForm::default();
+        let alpha = key("synthetic.alpha");
+        assert_eq!(form.auto_login_step(&alpha), None, "none asked");
+        form.auto_login = Some(alpha.clone());
+        requested(&mut form, &alpha, true, 1);
+        assert_eq!(form.auto_login_step(&alpha), None, "the store still reads");
+        assert!(form.auto_login.is_some());
+        // found: the login starts, once
+        let answered = form.take_store_read(1, &alpha);
+        assert!(answered.is_some());
+        form.stored = Some("$1$00000000000000000000000000000000".into());
+        assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::Start));
+        assert_eq!(form.auto_login_step(&alpha), None);
+        // not found: the account waits for a typed password
+        form.stored = None;
+        form.auto_login = Some(alpha.clone());
+        assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::TypePassword));
+        // a password being typed: the user logs in, not the store's answer
+        form.auto_login = Some(alpha.clone());
+        form.stored = Some("$1$00000000000000000000000000000000".into());
+        form.password = "par".into();
+        assert_eq!(form.auto_login_step(&alpha), None);
+        assert!(form.auto_login.is_none());
+        form.password.clear();
+        // another account shown meanwhile: dropped
+        form.auto_login = Some(alpha.clone());
+        assert_eq!(form.auto_login_step(&key("synthetic.beta")), None);
+        assert!(form.auto_login.is_none());
+    }
+
+    /// The credential store as the login screen sees it in these tests:
+    /// every read asked, and how it answers.
+    #[derive(Default)]
+    struct Store {
+        asked: Vec<(bool, bool)>,
+        /// Found or none kept (`Some(found)`), else refused.
+        answers: Option<bool>,
+    }
+
+    /// One frame of `App::sync_remembered_password`'s store part, with the
+    /// form's own code: what changed (`store_step`), then the read asked
+    /// (`ask_store`), if any.
+    fn sync_frame(form: &mut LoginForm, key: &(String, String), remember: &mut bool, store: &mut Store) -> Option<(bool, bool)> {
+        let step = form.store_step(key, remember);
+        let id = store.asked.len() as u64 + 1;
+        form.ask_store(key, step.password, step.keep_code, |password, mfa| {
+            store.asked.push((password, mfa));
+            id
+        })
+    }
+
+    /// The store answers the read waiting, and the form applies it as
+    /// `App::apply_store_read` does (`store_answered`, then `mfa_read`).
+    fn answer(form: &mut LoginForm, key: &(String, String), remember: bool, store: &Store) {
+        use crate::credentials::{LoginRead, Read};
+        let read = form.store_read.as_ref().expect("a read waiting");
+        let (id, password, mfa) = (read.id, read.password, read.mfa);
+        let read = match store.answers {
+            None => crate::credentials::refused_read(id, password, mfa),
+            Some(found) => LoginRead {
+                id,
+                password: password.then(|| {
+                    if found {
+                        Read::Found(format!("$1${}", "0".repeat(32)))
+                    } else {
+                        Read::Missing
+                    }
+                }),
+                mfa: mfa.then(|| {
+                    if found {
+                        Read::Found(crate::credentials::MfaAuthorization::renewed("synthetic-mfa".into(), None, 1))
+                    } else {
+                        Read::Missing
+                    }
+                }),
+            },
+        };
+        if let Some((authorization, answered)) = form.store_answered(read, key, remember) {
+            form.mfa_authorization = authorization;
+            form.mfa_read(key, answered);
+        }
+    }
+
+    #[test]
+    fn a_refused_read_is_asked_again_only_by_try_again_another_account_or_a_new_start() {
+        // Remember password on (password and authorization), and off (the
+        // authorization alone: the case of the locked wallet whose dialog
+        // came back after each Cancel)
+        for mut remember in [true, false] {
+            let mut form = LoginForm::default();
+            let mut store = Store::default();
+            let alpha = key("synthetic.alpha");
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((remember, true)));
+            answer(&mut form, &alpha, remember, &store);
+            assert!(form.store_dismissed);
+            // many frames, and the focus coming back from each dismissed
+            // dialog: not one more request
+            for frame in 0..200 {
+                if frame % 7 == 0 {
+                    assert!(!form.focus_returned(), "focus {frame}");
+                }
+                assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "frame {frame}");
+            }
+            assert_eq!(store.asked.len(), 1, "remember {remember}");
+            assert!(
+                !form.may_forget_mfa(&alpha),
+                "a refused authorization is never removed because of it"
+            );
+            assert!(!form.may_forget_password(&alpha), "nor the password by the login that follows");
+            assert!(form.may_forget_password(&key("synthetic.beta")));
+            // a login, then the login screen again (logout): the screen
+            // forgets the account it read, not that the store refused it
+            form.stored = None;
+            form.stored_for = None;
+            form.store_read = None;
+            for frame in 0..20 {
+                assert_eq!(
+                    sync_frame(&mut form, &alpha, &mut remember, &mut store),
+                    None,
+                    "after login {frame}"
+                );
+            }
+            assert_eq!(store.asked.len(), 1);
+            if !remember {
+                // Remember password turned on after the refusal: still nothing
+                let mut on = true;
+                for frame in 0..20 {
+                    assert_eq!(sync_frame(&mut form, &alpha, &mut on, &mut store), None, "frame {frame}");
+                }
+                assert_eq!(store.asked.len(), 1);
+                // and off again: its explicit removal is the user's, not a read
+                let step = form.store_step(&alpha, &mut remember);
+                assert!(step.forget_password);
+                assert!(
+                    form.ask_store(&alpha, step.password, step.keep_code, |_, _| unreachable!())
+                        .is_none()
+                );
+            }
+            // Try again reads once more, and a second refusal stops again
+            form.store_retry = true;
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((remember, true)));
+            answer(&mut form, &alpha, remember, &store);
+            assert!(!form.focus_returned());
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None);
+            assert_eq!(store.asked.len(), 2);
+            // another account reads its own, and coming back reads again,
+            // both fresh
+            let beta = key("synthetic.beta");
+            let mut probe = LoginForm {
+                shown: form.shown.clone(),
+                ..LoginForm::default()
+            };
+            assert!(probe.store_step(&beta, &mut remember).fresh);
+            assert_eq!(sync_frame(&mut form, &beta, &mut remember, &mut store), Some((remember, true)));
+            answer(&mut form, &beta, remember, &store);
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((remember, true)));
+            assert_eq!(store.asked.len(), 4);
+            // a new start is a new form: it reads
+            let mut fresh = Store::default();
+            assert!(sync_frame(&mut LoginForm::default(), &alpha, &mut remember, &mut fresh).is_some());
+        }
+    }
+
+    #[test]
+    fn the_focus_reads_the_shown_account_again_only_after_an_answer_that_was_not_a_refusal() {
+        for found in [true, false] {
+            let mut form = LoginForm::default();
+            let mut store = Store {
+                answers: Some(found),
+                ..Store::default()
+            };
+            let alpha = key("synthetic.alpha");
+            let mut remember = true;
+            assert!(sync_frame(&mut form, &alpha, &mut remember, &mut store).is_some());
+            assert!(!form.focus_returned(), "still answering");
+            answer(&mut form, &alpha, remember, &store);
+            assert!(!form.store_dismissed);
+            assert!(form.may_forget_mfa(&alpha), "the store answered");
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None);
+            // found or none kept: the focus reads it again, once, and says why
+            assert!(form.focus_returned());
+            let step = form.store_step(&alpha, &mut remember);
+            assert_eq!(step.why, "window focused again");
+            assert!(!step.fresh, "the same account");
+            assert!(form.ask_store(&alpha, step.password, step.keep_code, |_, _| 9).is_some());
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "the read waits");
+        }
+    }
+
+    #[test]
+    fn a_command_line_login_waits_through_a_refused_read_for_try_again() {
+        let alpha = key("synthetic.alpha");
+        let found = || Store {
+            answers: Some(true),
+            ..Store::default()
+        };
+        for retry_finds in [Some(true), Some(false), None] {
+            let mut form = LoginForm::default();
+            let mut store = Store::default();
+            let mut remember = true;
+            form.auto_login = Some(alpha.clone());
+            sync_frame(&mut form, &alpha, &mut remember, &mut store);
+            assert_eq!(form.auto_login_step(&alpha), None, "the store still reads");
+            answer(&mut form, &alpha, remember, &store);
+            // refused: said once, and the login stays asked for, without a
+            // password to log in with
+            assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::Refused));
+            for frame in 0..20 {
+                assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "frame {frame}");
+                assert_eq!(form.auto_login_step(&alpha), None, "frame {frame}");
+            }
+            assert!(form.auto_login.is_some());
+            // Remember password off and on again: no read, no login
+            let mut off = false;
+            sync_frame(&mut form, &alpha, &mut off, &mut store);
+            assert_eq!(form.auto_login_step(&alpha), None);
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None);
+            assert_eq!(form.auto_login_step(&alpha), None);
+            assert_eq!(store.asked.len(), 1);
+            // Try again: the login waits for its answer
+            store.answers = retry_finds;
+            form.store_retry = true;
+            assert!(sync_frame(&mut form, &alpha, &mut remember, &mut store).is_some());
+            assert_eq!(form.auto_login_step(&alpha), None, "Try again still reads");
+            answer(&mut form, &alpha, remember, &store);
+            let step = form.auto_login_step(&alpha);
+            match retry_finds {
+                Some(true) => assert_eq!(step, Some(AutoLoginStep::Start)),
+                Some(false) => assert_eq!(step, Some(AutoLoginStep::TypePassword)),
+                // refused again: still waiting, quietly
+                None => {
+                    assert_eq!(step, None);
+                    assert!(form.auto_login.is_some());
+                }
+            }
+        }
+        // a password typed, or another account, after the refusal drops it
+        for typed in [true, false] {
+            let mut form = LoginForm::default();
+            let mut store = Store::default();
+            let mut remember = true;
+            form.auto_login = Some(alpha.clone());
+            sync_frame(&mut form, &alpha, &mut remember, &mut store);
+            answer(&mut form, &alpha, remember, &store);
+            assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::Refused));
+            let shown = if typed {
+                form.password = "par".into();
+                alpha.clone()
+            } else {
+                key("synthetic.beta")
+            };
+            let mut beta_store = found();
+            sync_frame(&mut form, &shown, &mut remember, &mut beta_store);
+            assert_eq!(form.auto_login_step(&shown), None);
+            assert!(form.auto_login.is_none());
+            assert!(!form.auto_login_refused);
+        }
+    }
+
+    #[test]
+    fn try_again_comes_back_with_remember_password_after_a_refused_read() {
+        let alpha = key("synthetic.alpha");
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        let mut remember = true;
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        answer(&mut form, &alpha, remember, &store);
+        assert!(form.store_refused);
+        // off: the refusal stays (its notice hides), and its password is
+        // removed as the user asked
+        let mut off = false;
+        assert!(form.store_step(&alpha, &mut off).forget_password);
+        assert!(form.store_refused);
+        // on again: Try again is offered, and nothing reads before it
+        for frame in 0..20 {
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "frame {frame}");
+        }
+        assert!(form.store_refused);
+        assert_eq!(store.asked.len(), 1);
+        form.store_retry = true;
+        assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((true, true)));
+        // another account clears it
+        answer(&mut form, &alpha, remember, &store);
+        assert!(form.store_refused);
+        sync_frame(&mut form, &key("synthetic.beta"), &mut off, &mut store);
+        assert!(!form.store_refused);
+    }
+
+    #[test]
+    fn a_refusal_that_comes_after_remember_password_went_off_still_offers_try_again() {
+        let alpha = key("synthetic.alpha");
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        let mut remember = true;
+        assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((true, true)));
+        let id = form.store_read.as_ref().expect("a read waiting").id;
+        // switched off while the read waits on the unlock dialog
+        let mut off = false;
+        assert!(form.store_step(&alpha, &mut off).forget_password);
+        assert!(!form.store_refused);
+        // then the dialog is dismissed: the worker answers what it was asked
+        let late = crate::credentials::refused_read(id, true, true);
+        assert!(form.store_answered(late, &alpha, off).is_some());
+        assert!(form.store_dismissed);
+        assert!(form.store_refused, "recorded with the switch off");
+        assert!(form.stored.is_none());
+        // on again: Try again is offered, and nothing reads before it
+        for frame in 0..20 {
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "frame {frame}");
+            assert!(!form.focus_returned(), "focus {frame}");
+        }
+        assert!(form.store_refused);
+        assert!(!form.store_waiting());
+        assert_eq!(store.asked.len(), 1);
+        form.store_retry = true;
+        assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((true, true)));
+        // a password found while the switch is off clears the refusal and
+        // is not kept
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        let mut remember = true;
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        let id = form.store_read.as_ref().expect("a read waiting").id;
+        form.store_refused = true;
+        form.store_step(&alpha, &mut off);
+        let found = crate::credentials::LoginRead {
+            id,
+            password: Some(crate::credentials::Read::Found(format!("$1${}", "0".repeat(32)))),
+            mfa: Some(crate::credentials::Read::Missing),
+        };
+        form.store_answered(found, &alpha, off);
+        assert!(!form.store_refused);
+        assert!(form.stored.is_none(), "not kept with Remember password off");
+        assert!(!form.store_dismissed);
+    }
+
+    #[test]
+    fn a_password_refused_after_its_read_was_dropped_offers_try_again() {
+        // the user logs in while the read waits on the dialog, then
+        // dismisses it: back on the login screen, Try again is offered and
+        // nothing reads before it
+        let alpha = key("synthetic.alpha");
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        let mut remember = true;
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        let id = form.store_read.as_ref().expect("a read waiting").id;
+        form.stored = None;
+        form.stored_for = None;
+        form.store_read = None;
+        let late = crate::credentials::refused_read(id, true, true);
+        assert!(form.store_answered(late, &alpha, remember).is_none(), "nothing applied");
+        assert!(form.store_refused);
+        for frame in 0..20 {
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "frame {frame}");
+        }
+        assert!(form.store_refused);
+        assert_eq!(store.asked.len(), 1);
+        form.store_retry = true;
+        assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((true, true)));
+        // a dropped refusal of another account offers nothing here
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        let id = form.store_read.as_ref().expect("a read waiting").id;
+        let beta = key("synthetic.beta");
+        sync_frame(&mut form, &beta, &mut remember, &mut store);
+        form.store_answered(crate::credentials::refused_read(id, true, true), &beta, remember);
+        assert!(!form.store_refused);
+    }
+
+    #[test]
+    fn remember_password_turned_off_by_a_refused_save_removes_nothing() {
+        // `App::password_not_remembered`: the setting and the mark of the
+        // switch go off together, so the next frame sees no switch
+        let alpha = key("synthetic.alpha");
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        let mut remember = true;
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        answer(&mut form, &alpha, remember, &store);
+        remember = false;
+        form.remember_checked = false;
+        let step = form.store_step(&alpha, &mut remember);
+        assert!(!step.forget_password);
+        // the user switching it off still removes it
+        let mut on = true;
+        form.store_step(&alpha, &mut on);
+        assert!(form.store_step(&alpha, &mut remember).forget_password);
+    }
+
+    #[test]
+    fn a_refusal_that_comes_after_its_read_was_dropped_still_keeps_the_account_from_the_store() {
+        let alpha = key("synthetic.alpha");
+        // the user logs in while the read waits on the dialog, then cancels it
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        let mut remember = false;
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        let id = form.store_read.as_ref().expect("waiting").id;
+        form.stored = None;
+        form.stored_for = None;
+        form.store_read = None;
+        // the screen again before the refusal comes: the same account read
+        // again is not fresh, so the store's thread answers it as refused
+        // if the first one was (`credentials::Latch`)
+        let mut probe = LoginForm {
+            shown: form.shown.clone(),
+            ..LoginForm::default()
+        };
+        assert!(!probe.store_step(&alpha, &mut remember).fresh);
+        let late = crate::credentials::refused_read(id, false, true);
+        assert!(form.store_answered(late, &alpha, remember).is_none(), "nothing applied");
+        // the login screen again: not read
+        for frame in 0..20 {
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "frame {frame}");
+        }
+        assert_eq!(store.asked.len(), 1);
+        // a read widened by Remember password: the first one's refusal counts
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        let mut remember = false;
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        let first = form.store_read.as_ref().expect("waiting").id;
+        let mut on = true;
+        assert_eq!(sync_frame(&mut form, &alpha, &mut on, &mut store), Some((true, true)));
+        form.store_answered(crate::credentials::refused_read(first, false, true), &alpha, on);
+        assert!(form.store_dismissed);
+        // the worker answers the wider one as refused too (`Latch`)
+        answer(&mut form, &alpha, on, &store);
+        for frame in 0..20 {
+            assert_eq!(sync_frame(&mut form, &alpha, &mut on, &mut store), None, "frame {frame}");
+        }
+        assert_eq!(store.asked.len(), 2);
+        // a dropped refusal of another account does not mark the one shown
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        let first = form.store_read.as_ref().expect("waiting").id;
+        let beta = key("synthetic.beta");
+        sync_frame(&mut form, &beta, &mut remember, &mut store);
+        form.store_answered(crate::credentials::refused_read(first, false, true), &beta, remember);
+        assert!(!form.store_dismissed);
+        assert!(form.refused_for.is_none());
+    }
+
+    #[test]
+    fn a_2fa_authorization_is_removed_after_a_login_only_when_its_read_was_answered_or_the_box_changed() {
+        let alpha = key("synthetic.alpha");
+        // never answered: the read still waits, and neither the
+        // authorization nor the password is removed behind it
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        let mut remember = false;
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        assert!(!form.may_forget_mfa(&alpha));
+        assert!(!form.may_forget_password(&alpha));
+        // the user unticked Remember 2FA: their choice, once the read is
+        // answered (not while it waits)
+        form.remember_mfa_touched = true;
+        assert!(!form.may_forget_mfa(&alpha));
+        store.answers = Some(false);
+        answer(&mut form, &alpha, remember, &store);
+        assert!(form.may_forget_mfa(&alpha));
+        store.answers = None;
+        // answered, for this account only
+        let mut form = LoginForm::default();
+        store.answers = Some(false);
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        answer(&mut form, &alpha, remember, &store);
+        assert!(form.may_forget_mfa(&alpha));
+        assert!(form.may_forget_password(&alpha));
+        assert!(!form.may_forget_mfa(&key("synthetic.beta")));
+        // the wallet locked since, and the password read Remember password
+        // asks refused: no removal of either now
+        {
+            let mut form = LoginForm::default();
+            let mut store = Store {
+                answers: Some(false),
+                ..Store::default()
+            };
+            let mut off = false;
+            sync_frame(&mut form, &alpha, &mut off, &mut store);
+            answer(&mut form, &alpha, off, &store);
+            assert!(form.may_forget_mfa(&alpha));
+            store.answers = None;
+            let mut on = true;
+            assert_eq!(sync_frame(&mut form, &alpha, &mut on, &mut store), Some((true, false)));
+            answer(&mut form, &alpha, on, &store);
+            assert!(!form.may_forget_mfa(&alpha));
+            assert!(!form.may_forget_password(&alpha));
+        }
+        // another account shown: its own read decides
+        sync_frame(&mut form, &key("synthetic.beta"), &mut remember, &mut store);
+        assert!(!form.may_forget_mfa(&key("synthetic.beta")));
+    }
+
+    #[test]
+    fn remember_2fa_changed_while_the_store_reads_stays_for_its_account() {
+        let mut form = LoginForm::default();
+        let alpha = key("synthetic.alpha");
+        form.account_shown(&alpha);
+        form.remembered_mfa_choice(true);
+        assert!(form.remember_mfa);
+        form.remembered_mfa_choice(false);
+        assert!(!form.remember_mfa, "untouched: the store's answer sets it");
+        // ticked during a read: a later answer leaves it
+        form.remember_mfa = true;
+        form.remember_mfa_touched = true;
+        form.remembered_mfa_choice(false);
+        assert!(form.remember_mfa);
+        // another account: its own default again
+        form.account_shown(&key("synthetic.beta"));
+        form.remembered_mfa_choice(false);
+        assert!(!form.remember_mfa);
+    }
+
+    #[test]
+    fn try_again_reads_a_refused_2fa_authorization_alone_keeping_what_was_typed() {
+        let alpha = key("synthetic.alpha");
+        let mut form = LoginForm {
+            remember_mfa: true,
+            ..LoginForm::default()
+        };
+        let mut store = Store::default();
+        let mut remember = false;
+        assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((false, true)));
+        assert!(form.mfa_waiting(&alpha), "the login waits for it");
+        answer(&mut form, &alpha, remember, &store);
+        assert!(!form.mfa_waiting(&alpha));
+        assert!(form.store_dismissed && !form.store_refused);
+        // its own Try again, as the password's is not offered
+        form.remember_mfa = true;
+        assert!(form.mfa_refused(&alpha, false));
+        assert!(!form.mfa_refused(&alpha, true), "not beside the password's");
+        assert!(!form.mfa_refused(&key("synthetic.beta"), false));
+        // nothing reads it again on its own: frames, the focus back
+        form.password = "synthetic-typed".into();
+        form.mfa_token = "123456".into();
+        for frame in 0..50 {
+            if frame % 10 == 0 {
+                assert!(!form.focus_returned());
+            }
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "frame {frame}");
+        }
+        // Try again: the authorization alone, Remember password still off,
+        // the password and the code typed kept
+        form.store_retry_mfa = true;
+        assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((false, true)));
+        assert!(!remember);
+        assert_eq!((form.password.as_str(), form.mfa_token.as_str()), ("synthetic-typed", "123456"));
+        assert!(!form.mfa_refused(&alpha, false), "waiting again");
+        store.answers = Some(true);
+        answer(&mut form, &alpha, remember, &store);
+        assert!(form.mfa_authorization.is_some() && !form.store_dismissed);
+        assert_eq!(store.asked.len(), 2);
+        // Remember password on, both refused, then a password typed: the
+        // 2FA Try again reads the authorization alone, not the password
+        let mut both = LoginForm {
+            remember_mfa: true,
+            ..LoginForm::default()
+        };
+        let mut store = Store::default();
+        let mut remember = true;
+        assert_eq!(sync_frame(&mut both, &alpha, &mut remember, &mut store), Some((true, true)));
+        answer(&mut both, &alpha, remember, &store);
+        assert!(both.store_refused && both.store_dismissed);
+        // the account's card keeps Remember 2FA on (none in this form)
+        both.remember_mfa = true;
+        both.password = "synthetic-typed".into();
+        assert!(both.mfa_refused(&alpha, false), "the password's notice hides once one is typed");
+        both.store_retry_mfa = true;
+        assert_eq!(sync_frame(&mut both, &alpha, &mut remember, &mut store), Some((false, true)));
+        assert_eq!(both.password, "synthetic-typed");
+        // none kept: the 2FA notice goes, the password's refusal stays, and
+        // nothing reads the account again on its own (the focus back)
+        store.answers = Some(false);
+        answer(&mut both, &alpha, remember, &store);
+        assert!(!both.mfa_refused(&alpha, false), "answered");
+        assert!(both.store_dismissed, "still kept from the store");
+        for frame in 0..20 {
+            if frame % 10 == 0 {
+                assert!(!both.focus_returned());
+            }
+            assert_eq!(sync_frame(&mut both, &alpha, &mut remember, &mut store), None, "frame {frame}");
+        }
+        // the password was not read again: erased, its Try again is offered
+        both.password.clear();
+        assert!(both.store_refused, "the password's refusal stays");
+        // the password's own Try again still reads both
+        both.store_retry = true;
+        assert_eq!(sync_frame(&mut both, &alpha, &mut remember, &mut store), Some((true, true)));
+    }
+
+    #[test]
+    fn the_old_2fa_value_of_the_settings_goes_only_once_the_store_has_it() {
+        let alpha = key("synthetic.alpha");
+        let mut form = LoginForm::default();
+        // the store keeps none: written, and kept until the write answers
+        let mut written = None;
+        assert!(!form.migrate_legacy_mfa(&alpha, "synthetic-legacy", 1_000, |authorization| {
+            written = Some(authorization.hash.clone());
+            Some(41)
+        }));
+        assert_eq!(written.as_deref(), Some("synthetic-legacy"));
+        assert!(form.mfa_authorization.is_some(), "the login can send it meanwhile");
+        assert!(!form.legacy_mfa_written(40, true), "another write");
+        // not written: kept, for the next answered read, and through a
+        // login that keeps 2FA
+        assert!(!form.legacy_mfa_written(41, false));
+        assert_eq!(form.mfa_migration, Some((41, alpha.clone())));
+        // (`forgets` false: Remember 2FA on, or off only as the card said
+        // while the read was refused)
+        assert!(!form.legacy_mfa_done_at_login(&alpha, false));
+        form.mfa_authorization = None;
+        assert!(!form.migrate_legacy_mfa(&alpha, "synthetic-legacy", 1_000, |_| Some(42)));
+        // a login keeping it while the write waits keeps the old value too
+        assert!(!form.legacy_mfa_done_at_login(&alpha, false));
+        // another account's login leaves it, whatever its 2FA choice
+        assert!(
+            !form.legacy_mfa_done_at_login(&key("synthetic.beta"), false),
+            "another account's login"
+        );
+        assert!(!form.legacy_mfa_done_at_login(&key("synthetic.beta"), true));
+        assert_eq!(form.mfa_migration, Some((42, alpha.clone())));
+        assert!(form.legacy_mfa_done_at_login(&alpha, true), "a login that forgets 2FA");
+        // a login that does not forget it, before any migration began (its
+        // read refused), leaves it too
+        assert!(!form.legacy_mfa_done_at_login(&alpha, false));
+        // a server challenge to the old value sent: its migration stops
+        form.mfa_migration = Some((43, alpha.clone()));
+        form.legacy_mfa_invalidated(&key("synthetic.beta"));
+        assert!(form.mfa_migration.is_some(), "another account's");
+        form.legacy_mfa_invalidated(&alpha);
+        assert!(form.mfa_migration.is_none());
+        assert!(!form.legacy_mfa_written(43, true), "its answer no longer matters");
+        form.mfa_migration = Some((42, alpha.clone()));
+        // settled: the old value goes
+        assert!(form.legacy_mfa_written(42, true));
+        assert!(form.mfa_migration.is_none());
+        // the store already keeps one: the old value goes at once, unwritten
+        let mut kept = LoginForm {
+            mfa_authorization: Some(crate::credentials::MfaAuthorization::renewed("synthetic-kept".into(), None, 1_000)),
+            ..LoginForm::default()
+        };
+        assert!(kept.migrate_legacy_mfa(&alpha, "synthetic-legacy", 1_000, |_| unreachable!("not written")));
+        assert_eq!(kept.mfa_authorization.as_ref().map(|a| a.hash.as_str()), Some("synthetic-kept"));
     }
 }

@@ -8,6 +8,7 @@
 //   newview/pipeline.cpp, llmath/xform.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, accented objects on the map)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -69,6 +70,10 @@ pub struct RenderState {
     pub local_fit: Option<Vec3>,
     /// None applies to all faces, Some(face) overrides that face only.
     pub local_appearance: HashMap<Option<u8>, LocalAppearance>,
+    /// A local mesh preview's own look, per face (a local material each,
+    /// `Entry::local_mesh_materials`), under any local appearance dropped
+    /// on the prim.
+    pub local_mesh_materials: Option<std::sync::Arc<[Option<Uuid>]>>,
     /// Temporary material-inspector display mode, one bit per face (no
     /// simulator state changes). The Blinn-Phong tab hides only the faces it
     /// edits, so the PBR faces of the same prim keep rendering (#4467).
@@ -144,6 +149,10 @@ struct Seat {
 pub struct Object {
     pub key: ObjKey,
     pub full_id: Uuid,
+    /// Read from the object cache, and not sent by the region since
+    /// (`NetEvent::SavedObjects`): the region has named its local id and CRC
+    /// and no more.
+    pub saved: bool,
     pub parent_id: u32,
     /// Region of the parent's key: this object's own, except after its
     /// parent moved to another region and until its own update comes from
@@ -203,6 +212,12 @@ pub struct Object {
     /// not seen it yet (every update re-applies it, as LL does).
     pub sound: aurora_net::objects::AttachedSound,
     pub sound_update: bool,
+    /// When the current sound was asked for by its last AttachedSound
+    /// packet: full updates re-sending the snapshot leave it unchanged,
+    /// so a deferred restore of a one-shot can tell a stale request
+    /// from a fresh one, while a repeated packet (a second honk) does
+    /// restamp it.
+    pub sound_asked: Option<Instant>,
     /// MediaURL of the last update: "x-mv:<version>/<agent>" for media on
     /// a prim (the media data is fetched when the version grows).
     pub media_url: String,
@@ -236,6 +251,23 @@ impl Object {
         face < u64::BITS as usize && self.render.blinn_phong_faces & (1u64 << face) != 0
     }
 
+    /// A local mesh preview's own material on `face`, under no local
+    /// appearance dropped on it.
+    fn local_mesh_material(&self, face: usize) -> Option<Uuid> {
+        self.render.local_volume.as_ref()?;
+        self.render
+            .local_mesh_materials
+            .as_ref()
+            .and_then(|m| m.get(face).copied().flatten())
+    }
+
+    /// Whether the simulator's material override of `face` is drawn: not
+    /// over a local look (a dropped surface, or a local mesh preview's own
+    /// material), which is ours alone.
+    pub fn takes_simulator_override(&self, face: usize) -> bool {
+        self.local_appearance(face).and_then(LocalAppearance::surface).is_none() && self.local_mesh_material(face).is_none()
+    }
+
     pub fn visual_material(&self, face: usize) -> Option<Uuid> {
         if self.is_blinn_phong_preview(face) {
             return None;
@@ -244,6 +276,7 @@ impl Object {
             Some(LocalAppearance::Texture(_)) => None,
             Some(LocalAppearance::Material(id)) => Some(id),
             Some(LocalAppearance::Channels(_)) => None,
+            None if let Some(id) = self.local_mesh_material(face) => Some(id),
             None => self
                 .extra
                 .render_materials
@@ -316,6 +349,7 @@ impl Object {
                 local_id: u.local_id,
             },
             full_id: u.full_id,
+            saved: false,
             parent_id: u.parent_id,
             parent_region: region,
             pcode: u.pcode,
@@ -365,6 +399,7 @@ impl Object {
             },
             sound: u.sound,
             sound_update: true,
+            sound_asked: Some(Instant::now()),
             media_url: u.media_url,
         }
     }
@@ -405,11 +440,13 @@ impl Object {
             self.render.local_volume = None;
             self.render.local_scale = None;
             self.render.local_fit = None;
+            self.render.local_mesh_materials = None;
             self.render.local_appearance.clear();
             self.render.blinn_phong_faces = 0;
             self.foot_plane = None;
         }
         self.full_update_serial = self.full_update_serial.wrapping_add(1);
+        self.saved = false;
         match &u.particles {
             ParticleUpdate::Keep => {}
             p => {
@@ -419,6 +456,9 @@ impl Object {
                 };
                 self.particle_update = Some(p.clone());
             }
+        }
+        if u.sound.id != self.sound.id || u.sound.flags != self.sound.flags {
+            self.sound_asked = Some(Instant::now());
         }
         self.sound = u.sound;
         self.sound_update = true;
@@ -876,6 +916,10 @@ pub struct ObjectStore {
     /// parent key -> child indices
     children: FastMap<ObjKey, Vec<usize>>,
     count: usize,
+    /// Insertions through full updates, and among them non-avatar roots.
+    /// Count here, not from packet totals (which include retransmissions)
+    /// or the size of the store (which also reflects departures).
+    additions: [u64; 2],
     /// Removed objects whose GPU resources must be released by the scene.
     pub graveyard: Vec<Object>,
     /// Their slot indices, in removal order (a slot may be reused since).
@@ -1535,6 +1579,10 @@ impl ObjectStore {
         self.count
     }
 
+    pub(crate) fn take_additions(&mut self) -> [u64; 2] {
+        std::mem::take(&mut self.additions)
+    }
+
     pub fn get(&self, idx: usize) -> Option<&Object> {
         self.slots.get(idx).and_then(|o| o.as_ref())
     }
@@ -2049,6 +2097,43 @@ impl ObjectStore {
         }
     }
 
+    /// Whether an object of the object cache can come into the scene
+    /// (`NetEvent::SavedObjects`): not under an avatar or what it wears, nor
+    /// in the place of one that a region has sent.
+    pub fn has_room_for_saved(&self, region: RegionHandle, u: &ObjectUpdate) -> bool {
+        let at = |local_id: u32| ObjKey { region, local_id };
+        let parent = self.index_of(&at(u.parent_id)).and_then(|idx| self.get(idx));
+        let same = self.index_of_uuid(&u.full_id).and_then(|idx| self.get(idx));
+        !(u.parent_id != 0 && parent.is_some_and(|p| p.is_avatar() || p.is_attachment()))
+            && same.is_none_or(|o| o.saved || o.key == at(u.local_id))
+    }
+
+    /// Whether the object, or what it is a part of, is known from the object
+    /// cache alone.
+    pub fn is_saved(&self, mut idx: usize) -> bool {
+        for _ in 0..MAX_PARENT_DEPTH {
+            let Some(o) = self.get(idx) else { return false };
+            if o.saved {
+                return true;
+            }
+            let Some(parent) = self.parent_of(o) else { return false };
+            idx = parent;
+        }
+        false
+    }
+
+    pub fn mark_saved(&mut self, key: &ObjKey) {
+        if let Some(o) = self.index_of(key).and_then(|idx| self.get_mut(idx)) {
+            o.saved = true;
+        }
+    }
+
+    /// Whether another object took the local id of this one (`displace`):
+    /// its region has not said since where it is, if it is there at all.
+    pub fn is_displaced(&self, key: &ObjKey) -> bool {
+        (1..=self.displaced).contains(&CARRIED_LOCAL_ID.wrapping_sub(key.local_id))
+    }
+
     /// Objects whose local id another one took (`displace`).
     pub fn displaced(&self) -> u32 {
         self.displaced
@@ -2114,6 +2199,8 @@ impl ObjectStore {
             return old;
         }
         let mut obj = Object::from_update(region, u);
+        self.additions[0] += 1;
+        self.additions[1] += u64::from(obj.parent_id == 0 && !obj.is_avatar());
         if received.is_some() {
             obj.motion_time = self.report_clock(region, received);
         }
@@ -2419,6 +2506,20 @@ mod tests {
                 })
             },
         );
+    }
+
+    /// A local mesh preview's own material, like a dropped local look, is
+    /// drawn without the simulator's override of the prim under it.
+    #[test]
+    fn a_local_mesh_material_is_drawn_without_the_simulator_override() {
+        let mut object = Object::from_update(1, update(5, PRIM, ""));
+        let look = Uuid::new_v4();
+        object.render.local_mesh_materials = Some(std::sync::Arc::from(vec![Some(look), None]));
+        assert!(object.takes_simulator_override(0), "no local mesh shown: the prim's own look");
+        object.render.local_volume = Some(Box::default());
+        assert_eq!(object.visual_material(0), Some(look));
+        assert!(!object.takes_simulator_override(0));
+        assert!(object.takes_simulator_override(1), "a face with no material of its own keeps it");
     }
 
     #[test]
@@ -3043,6 +3144,18 @@ mod tests {
 
     fn key(region: RegionHandle, local_id: u32) -> ObjKey {
         ObjKey { region, local_id }
+    }
+
+    #[test]
+    fn additions_exclude_updates_and_renumbering_and_distinguish_scenery_roots() {
+        let (mut s, ..) = dressed();
+        assert_eq!(s.take_additions(), [3, 0]);
+        s.upsert(1, update(20, PRIM, ""));
+        s.upsert(1, update(20, PRIM, ""));
+        s.upsert(1, resent(21, 21, 20, PRIM));
+        s.upsert(2, resent(20, 42, 0, PRIM));
+        assert_eq!(s.take_additions(), [2, 1]);
+        assert_eq!(s.take_additions(), [0, 0]);
     }
 
     #[test]

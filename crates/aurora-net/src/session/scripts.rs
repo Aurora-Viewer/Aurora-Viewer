@@ -315,6 +315,7 @@ mod tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         };
         let login = Arc::new(LoginResponse {
             agent_id: Uuid::from_u128(1),
@@ -381,7 +382,7 @@ mod tests {
             login_arrival: false,
             agent_parcel: None,
             pending_named_tp: None,
-            object_cache: super::object_cache::ObjectCaches::new(None).0,
+            object_cache: super::object_cache::ObjectCaches::new(None, "").0,
             throttle: crate::throttle::Throttle::new(crate::throttle::DEFAULT_KBPS, Instant::now()),
             social: Default::default(),
             tasks: Default::default(),

@@ -420,9 +420,12 @@ fn a_face_without_shine_leaves_the_legacy_lighting_before_any_lookup() {
         assert!(spec.find(lookup).expect(lookup) > leaves, "{lookup} comes after the return");
     }
     // and `plain` is those two conditions, on a legacy face that is lit
+    assert!(object.contains("let pbr_lit = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;"));
     assert!(object.contains(
-        "let plain = light_skip() && (rec.flags.x & (FLAG_FULLBRIGHT | FLAG_PBR)) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;"
+        "let plain = light_skip() && !pbr_lit && (rec.flags.x & FLAG_FULLBRIGHT) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;"
     ));
+    assert!(object.contains("if (pbr_lit) {"));
+    assert!(object.contains("let legacy = !pbr_lit;"));
 }
 
 /// `shade_pbr` works its reflection out only where it shows (`read_skip`):
@@ -566,7 +569,7 @@ fn a_map_a_face_does_not_have_is_its_reserved_texel_unread() {
         assert!(body.contains(&guarded), "{read}");
         assert_eq!(body.matches(read).count(), 1, "one read of the map: {read}");
     }
-    assert!(body.contains("    let lean = read_skip();\n"));
+    assert!(body.contains("    let lean = read_skip() || ((rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w < 0.0);\n"));
     // the flat normal: perturb_normal is under the same test, and its result
     // kept, like the gloss and the variance, for a face with a normal map
     let uses: Vec<&str> = body.lines().filter(|line| line.contains("nrm_s")).map(str::trim).collect();

@@ -3,6 +3,7 @@
 //   newview/skins/default/xui/en/panel_preferences_backup.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Zi Ree (FS:Zi, settings backup)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -274,7 +275,7 @@ pub fn page(cx: &mut Cx) {
         use crate::ui::widgets::{ActionKind, action_button};
         cx.link_as("system.remove_aurora").row_with(
             tr!("ui-options-remove-aurora"),
-            tr!("ui-options-remove-aurora-help"),
+            tr!("ui-options-remove-aurora-effect"),
             &Nothing,
             |ui, _, _, r| {
                 if action_button(

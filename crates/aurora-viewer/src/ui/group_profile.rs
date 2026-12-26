@@ -696,7 +696,7 @@ impl GroupWindow {
                 revealed = true;
             }
         };
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("group_profile_classic")
             .auto_shrink([false, false])
             .show(ui, |ui| {

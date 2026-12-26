@@ -175,6 +175,7 @@ impl Scene {
                     ..
                 }) = self.geoms.remove(&key)
                 {
+                    self.idle_geometry.retire(&key);
                     for face in geometry.faces.iter().flatten() {
                         renderer.free_mesh(*face);
                     }

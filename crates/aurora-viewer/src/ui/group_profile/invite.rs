@@ -232,7 +232,7 @@ impl InviteUi {
                 .inner_margin(egui::Margin::same(4))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("group_invite_choice_list")
                         .max_height(list_h)
                         .min_scrolled_height(list_h)
@@ -472,7 +472,7 @@ impl Invitation {
             let list_h = (list.available_height() - frame.total_margin().sum().y).max(0.0);
             frame.show(&mut list, |ui| {
                 ui.set_width(ui.available_width());
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt(("group_invitees", self.group))
                     .max_height(list_h)
                     .min_scrolled_height(list_h)

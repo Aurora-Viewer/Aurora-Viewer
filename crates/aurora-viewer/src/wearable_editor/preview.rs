@@ -18,7 +18,7 @@ use crate::{
     scene::{
         Scene,
         avatar::{IMG_DEFAULT_AVATAR, IMG_INVISIBLE},
-        textures::PreviewSource,
+        textures::BakeSource,
     },
     world::World,
 };
@@ -271,7 +271,7 @@ impl Preview {
                     continue;
                 }
                 scene.textures.note_usage_boosted(&texture, f32::MAX);
-                let source = scene.textures.preview_source(&texture);
+                let source = scene.textures.bake_source(&texture);
                 revisions.insert(texture, source.bake_revision());
                 available &= source.bake_ready(texture);
                 sources.insert(texture, source);
@@ -474,7 +474,7 @@ fn prepare(
     base: &[u8],
     regions: &[usize],
     values: Vec<Wearable>,
-    sources: HashMap<Uuid, PreviewSource>,
+    sources: HashMap<Uuid, BakeSource>,
     tx: &crossbeam_channel::Sender<Reply>,
     wake: Option<&egui::Context>,
 ) -> Result<(), String> {

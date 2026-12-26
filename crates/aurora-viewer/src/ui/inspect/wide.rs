@@ -360,13 +360,15 @@ fn board_tiles(state: &mut InspectUi, ui: &mut egui::Ui, p: &Palette, frame: &mu
         height
     };
     if height > area.height() + 1.0 {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            // the area in sight: the rows take their least height, a grown
-            // tile the area's
-            let area = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), area.height()));
-            let height = draw(ui, area);
-            ui.allocate_space(Vec2::new(area.width(), height));
-        });
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // the area in sight: the rows take their least height, a grown
+                // tile the area's
+                let area = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), area.height()));
+                let height = draw(ui, area);
+                ui.allocate_space(Vec2::new(area.width(), height));
+            });
     } else {
         draw(ui, area);
         ui.advance_cursor_after_rect(area);
@@ -806,7 +808,7 @@ fn text_before(ui: &egui::Ui, right: f32, y: f32, text: &str, width: f32, size: 
 }
 
 fn scroll<R>(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(salt)
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -1969,7 +1971,7 @@ fn prims(
 fn open_prims(state: &mut InspectUi, ui: &mut egui::Ui, p: &Palette, view: &View<'_>, item: &Item) {
     let nav = board::Nav::begin(ui, "inspect_open_prims", item.prims.len(), 4);
     let height = ROW * crate::ui::fonts::scale(ui.ctx()).max(1.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("inspect_open_prims")
         .auto_shrink([false, false])
         .show_rows(ui, height, item.prims.len(), |ui, range| {

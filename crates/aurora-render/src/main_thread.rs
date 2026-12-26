@@ -106,6 +106,12 @@ pub struct GpuInfo {
     /// Whether Apple MetalFX can draw (Preferences › Graphics ›
     /// Anti-aliasing), on a Mac.
     pub metalfx: crate::MetalFxSupport,
+    /// Whether Apple MetalFX can interpolate frames (Preferences ›
+    /// Graphics › Image), on a Mac.
+    pub metalfx_fg: crate::MetalFxSupport,
+    /// Whether direct presentation is offered on this card (Preferences ›
+    /// Graphics › Smoothness; `present::direct_offered`).
+    pub direct_present: bool,
 }
 
 impl GpuInfo {
@@ -363,8 +369,11 @@ pub struct Renderer {
     pub device: wgpu::Device,
     pub info: GpuInfo,
     pub geometry: GeometryArena,
+    /// Ranges written before another face of the same mesh was refused.
+    /// Their staged copies must leave this frame before reusing them.
+    cancelled_meshes: Vec<MeshAlloc>,
     /// Copies of the streamed data staged by background jobs (upload.rs),
-    /// submitted first in the frame's submit.
+    /// submitted just before the frame.
     pub uploads: UploadQueue,
     pub records: RecordStore,
     pub textures: TextureTable,
@@ -430,7 +439,7 @@ pub struct Renderer {
     size: (u32, u32),
     /// The window is 0 x 0 (minimised): `size` keeps the last real size.
     minimised: bool,
-    vsync: bool,
+    presentation: crate::present::Presentation,
     /// `SurfaceState::fg_allowed`.
     fg_allowed: bool,
     settings: RenderSettings,
@@ -467,6 +476,10 @@ pub struct Renderer {
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
+    /// `RenderStats::probe_slots` of the last frame that said (0: none yet).
+    probe_slots_seen: u32,
+    /// `RenderStats::probe_set` of that frame.
+    probe_set_seen: u32,
     fresh: bool,
     /// Frame pacing (pacing.rs, on unless AURORA_FRAME_PACING=0): what the
     /// GPU has finished, as the backend tells it; the last wait.
@@ -502,6 +515,10 @@ pub struct Renderer {
     /// The last `wait_for_gpu`, between that input and the next, waited
     /// (the gate on).
     paced: bool,
+    /// The main and the render threads' times of the frame handed over last,
+    /// and the GPU's, then the same with the frame's length (ms): `spare_time`.
+    worked: Option<[Option<f32>; 3]>,
+    last_frame: Option<(f32, [Option<f32>; 3])>,
     spare: Vec<Spent>,
     failed: bool,
     /// The render thread has held a frame past [`STALL_AFTER`]: frames are
@@ -525,6 +542,9 @@ pub struct Renderer {
     pub capture_scene: bool,
     /// Last captured frame (width, height, RGBA8).
     pub captured: Option<(u32, u32, Vec<u8>)>,
+    /// `order_pending` of the frame `captured` shows: `last_stats` may be a
+    /// later frame's when the picture came late (`CAPTURE_WAIT`).
+    captured_order_pending: bool,
     /// A frame of a film for the next frame (film_readback.rs): not waited
     /// for, its pixels come in `films` with a later frame. A photo asked
     /// meanwhile goes first.
@@ -576,8 +596,13 @@ pub struct Renderer {
     /// The second camera's view to draw after the next frame
     /// (second_view.rs); asked again every frame the window is open.
     pub second_view: Option<crate::second_view::SecondViewJob>,
+    /// The window's present gate, for the next frame to take
+    /// ([`Renderer::set_present_gate`]).
+    present_gate: Option<Box<dyn crate::present_gate::PresentGate>>,
     /// Set by the device-lost callback (device_lost.rs).
     lost: DeviceLost,
+    /// Reads the driver's fault report at a loss; `lost` holds it weakly.
+    _fault_report: std::sync::Arc<crate::gpu_diagnostics::Recorder>,
     /// AURORA_DEMO_GPU_LOST: the frame the device is taken as lost at.
     demo_lost: Option<u64>,
     /// AURORA_DEMO_GPU_HANG: the frame a real GPU hang is submitted at, and
@@ -614,7 +639,7 @@ impl Renderer {
         window: Arc<W>,
         width: u32,
         height: u32,
-        vsync: bool,
+        presentation: crate::present::Presentation,
         gpu: &str,
         xr: bool,
         start: impl FnOnce(&GpuInfo) -> RenderSettings,
@@ -626,7 +651,7 @@ impl Renderer {
         let desc = || {
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
             desc.backends = crate::BACKENDS;
-            desc.flags = gpu_instance_flags(std::env::var_os("AURORA_GPU_VALIDATION").is_some());
+            desc.flags = gpu_instance_flags(std::env::var_os("AURORA_GPU_VALIDATION").as_deref());
             desc
         };
         // the card opened through the VR runtime, watched by the viewer
@@ -670,6 +695,11 @@ impl Renderer {
         // ---- the GPU: every adapter listed, then tried in our order
         // (adapter_choice.rs), the next one if one fails to open
         let mut adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
+        // Vulkan showed the cards only once Dozen was let back in: no driver
+        // of the card's maker at this start (the start's message says so,
+        // #6148)
+        #[allow(unused_mut)] // set only by the Windows retries below
+        let mut dozen_only = false;
         // Some AMD switchable-graphics layer versions return VK_INCOMPLETE
         // from physical-device enumeration on hybrid laptops. Preserve the
         // normal path, but try a fresh plain instance without the layer before
@@ -737,6 +767,7 @@ impl Renderer {
                     );
                 } else {
                     log::info!("Vulkan adapter enumeration recovered after allowing Dozen");
+                    dozen_only = true;
                 }
             }
         }
@@ -748,7 +779,7 @@ impl Renderer {
                 crate::vulkan_layers::physical_device_count_probe()
             );
             // The raw count above says whether the call failed or found none
-            return Err(RenderError::NoAdapter(no_adapter_listed().into()));
+            return Err(RenderError::no_card_listed());
         }
         // SAFETY: `window` goes to the host with the backend that owns the
         // surface and drops after it (`Host`'s field order and join), or
@@ -795,7 +826,10 @@ impl Renderer {
         let notice = if cfg!(target_os = "macos") {
             None
         } else {
-            crate::adapter_choice::hint(&candidates)
+            // (the loader asked only on Windows, where Optimus is)
+            crate::adapter_choice::hint(&candidates, || {
+                cfg!(windows) && crate::vulkan_layers::installed(crate::adapter_choice::OPTIMUS_LAYER)
+            })
         };
         if let Some(n) = notice {
             log::warn!("GPU: {}", n.log_line());
@@ -831,7 +865,14 @@ impl Renderer {
                 }
             }
         }
-        let (index, o) = opened.ok_or(failure)?;
+        // no card opened: the first one tried that lacks a feature Aurora
+        // needs, for the start's message (#6148), else the last error
+        let Some((index, o)) = opened else {
+            return Err(match crate::adapter_choice::lacking(&candidates, &failed, dozen_only) {
+                Some((gpu, lack, driver)) => RenderError::Lacks { gpu, lack, driver },
+                None => failure,
+            });
+        };
         let software = crate::adapter_choice::software(&candidates, &plan, index, &failed, gpu);
         if let Some(s) = &software {
             // a warning, so the crash report's GPU row skips it and its
@@ -864,6 +905,7 @@ impl Renderer {
             adapter_specific,
             max_textures,
             ray_tracing,
+            fault_report,
         } = o;
         // the runtime's own eye size, its last call of the VR step; the
         // renderer's setup after it is not the runtime's
@@ -903,7 +945,7 @@ impl Renderer {
         // GPU: said in the log, where the crash report finds it, and nothing
         // waits on the device any more (device_lost.rs). `Destroyed` is the
         // device's own end at shutdown.
-        let lost = DeviceLost::for_new_renderer();
+        let lost = DeviceLost::for_new_renderer().with_fault_report(&fault_report);
         // AURORA_GPU_START_FAIL=lost: as if the driver lost the device now
         if std::env::var("AURORA_GPU_START_FAIL").is_ok_and(|mode| mode == "lost") {
             log::error!("GPU device lost (Unknown): AURORA_GPU_START_FAIL");
@@ -951,6 +993,8 @@ impl Renderer {
             dlss: crate::dlss::support_on(&device),
             dlss_folder: crate::dlss::folder_named(),
             metalfx: crate::metalfx::support_on(&device),
+            metalfx_fg: crate::metalfx_fg::support_on(&device),
+            direct_present: crate::present::direct_offered(ainfo.vendor),
         };
 
         // ---- the scene's stores; what they write at creation is replayed
@@ -959,30 +1003,29 @@ impl Renderer {
         // (as many textures as the table has slots; `max_textures` bounds
         // the pages they are grouped in)
         let slots = crate::textures::slot_capacity(std::env::var("AURORA_TEXTURE_SLOTS").ok().as_deref());
-        let textures = TextureTable::new_with_integrated(
-            &device,
-            &mut writes,
-            slots,
-            max_textures,
-            8,
-            ainfo.device_type == wgpu::DeviceType::IntegratedGpu,
-        );
-        let geometry = GeometryArena::new(&device, alim.max_buffer_size.min(1 << 31));
+        let mut textures = TextureTable::new_with_integrated(&device, &mut writes, slots, max_textures, 8, info.integrated);
+        // (an integrated card takes its textures from the memory of the PC)
+        if !info.integrated && info.vram_mb.is_some_and(|mb| mb < crate::vram::SMALL_CARD_MB) {
+            textures.start_small();
+        }
+        let geometry = GeometryArena::open(&device);
         let records = RecordStore::new(&device);
         let cull = CullTables::new(&device);
         let palette_buffer = Self::make_palette_buffer(&device, 64 * 160);
         let prev_palette_buffer = device.create_buffer(&Self::prev_palette_desc(64 * 160));
         let skin_bind_buffer = Self::make_skin_bind_buffer(&device, 256);
-        // staging memory of the streamed uploads, created once here: fewer
-        // chunks where the CPU can map little video memory (no Resizable
-        // BAR), which the large pool would fill alone (#2171)
+        // staging memory of the streamed uploads, created once here: in the
+        // memory of the PC, or in chunks, fewer of them where the CPU can map
+        // little video memory (no Resizable BAR), which the large pool would
+        // fill alone (#2171)
         let mappable_mb = crate::vram::mappable_mb(&adapter);
         let pool_size = crate::upload::PoolSize::choose(info.integrated, info.vram_mb, mappable_mb);
-        let uploads = UploadQueue::sized(&device, pool_size);
+        let uploads = UploadQueue::for_device(&device, pool_size);
         log::info!(
-            "staging pool: {} MB in {} MB chunks (mappable video memory: {})",
+            "staging pool: {} MB in {}, largest region {} MB (mappable video memory: {})",
             uploads.pool().bytes() >> 20,
-            uploads.pool().max_region_bytes() >> 20,
+            uploads.pool().place(),
+            uploads.pool().largest_region_bytes() >> 20,
             mappable_mb.map_or_else(|| "none".to_owned(), |mb| format!("{mb} MB"))
         );
         let gpu_cull = GpuCull::supported(&device);
@@ -1039,7 +1082,7 @@ impl Renderer {
             adapter,
             width,
             height,
-            vsync,
+            presentation,
             timestamps,
             adapter_specific,
             gpu_cull,
@@ -1047,7 +1090,7 @@ impl Renderer {
             tex_layout_entries: textures.layout_entries.clone(),
             instance_flags: desc().flags,
             start: start(&info),
-            scene: scene_gpu(
+            scene: Some(scene_gpu(
                 &records,
                 &cull,
                 &textures,
@@ -1057,7 +1100,7 @@ impl Renderer {
                 &skin_bind_buffer,
                 true,
                 0,
-            ),
+            )),
             anim_clock,
             lost: lost.clone(),
         })?;
@@ -1092,6 +1135,7 @@ impl Renderer {
             device,
             info,
             geometry,
+            cancelled_meshes: Vec::new(),
             uploads,
             records,
             textures,
@@ -1125,7 +1169,7 @@ impl Renderer {
             gpu_cull,
             size: (width.max(1), height.max(1)),
             minimised: width == 0 || height == 0,
-            vsync,
+            presentation,
             fg_allowed: true,
             settings: RenderSettings::default(),
             msaa_supported,
@@ -1147,6 +1191,8 @@ impl Renderer {
             part_pick: None,
             frames: 0,
             last_stats: RenderStats::default(),
+            probe_slots_seen: 0,
+            probe_set_seen: 0,
             fresh: false,
             gpu_frames,
             gpu_waited: Duration::ZERO,
@@ -1160,6 +1206,8 @@ impl Renderer {
             handed_input: None,
             pace_until: None,
             last_input: None,
+            worked: None,
+            last_frame: None,
             paced: false,
             spare: Vec::new(),
             failed: false,
@@ -1171,6 +1219,7 @@ impl Renderer {
             capture_request: false,
             capture_scene: false,
             captured: None,
+            captured_order_pending: false,
             film_request: None,
             films: Vec::new(),
             films_sent: 0,
@@ -1188,7 +1237,9 @@ impl Renderer {
             shore_maps: Vec::new(),
             lost_textures: Vec::new(),
             second_view: None,
+            present_gate: None,
             lost,
+            _fault_report: fault_report,
             // one of the list for each renderer of the run (a recovery's
             // counts its frames from 0 again)
             demo_lost: crate::device_lost::demo_frame_of(
@@ -1484,6 +1535,12 @@ impl Renderer {
         self.device.limits().max_texture_dimension_2d
     }
 
+    /// Whether a view of `pixels` can have the lists of the exact blend order
+    /// (blend_exact.rs): a binding of the device holds them.
+    pub fn blend_lists_fit(&self, pixels: u64) -> bool {
+        crate::blend_exact::fits(pixels, self.device.limits().max_storage_buffer_binding_size)
+    }
+
     /// The window was resized: the swapchain and the render targets follow
     /// with the next frame. Minimised (0 x 0), the last real size stays and
     /// the frames stop asking the swapchain for an image until it is back.
@@ -1506,6 +1563,11 @@ impl Renderer {
     /// Supported MSAA sample counts (besides 1).
     pub fn msaa_supported(&self) -> &[u32] {
         &self.msaa_supported
+    }
+
+    /// The surface can be read back: a capture asked of it answers.
+    pub fn can_capture(&self) -> bool {
+        self.can_capture
     }
 
     /// Whether the device can draw the blended faces in the exact order of
@@ -1639,24 +1701,41 @@ impl Renderer {
         self.settings.rain_surfaces = on;
     }
 
-    pub fn set_vsync(&mut self, vsync: bool) {
-        self.vsync = vsync;
+    /// What the settings ask of the window's presentation, sent with the
+    /// next frame.
+    pub fn set_presentation(&mut self, presentation: crate::present::Presentation) {
+        self.presentation = presentation;
     }
 
-    /// DLSS frame generation may run on the next frames: only while the
-    /// window is in front, or for a timed run. Behind another workspace it
-    /// stops, and the window presents in the vsync setting's mode until it
-    /// is in front again (`Renderer::fg_on` on the render thread).
+    /// The windowing side of the window's present gate (present_gate.rs):
+    /// on a Wayland compositor without `wp_fifo_manager_v1`, a Fifo present
+    /// then waits a bounded time for the compositor instead of the driver's
+    /// unbounded wait. Sent with the next frame.
+    pub fn set_present_gate(&mut self, gate: Box<dyn crate::present_gate::PresentGate>) {
+        self.present_gate = Some(gate);
+    }
+
+    /// Frame generation may run on the next frames: only while the
+    /// window is in front, or for a timed run, and not while power saving
+    /// holds the frame rate (the viewer's `frame_generation_allowed`).
+    /// Behind another workspace DLSS's stops, and the window presents in
+    /// the vsync setting's mode until it is in front again
+    /// (`Renderer::fg_on` on the render thread).
     pub fn set_frame_generation_allowed(&mut self, allowed: bool) {
         self.fg_allowed = allowed;
     }
 
     pub fn vsync(&self) -> bool {
-        self.vsync
+        self.presentation.vsync
     }
 
-    /// Presentation mode the swapchain is configured with, as the backend
-    /// reported it with the last frame it finished (None before the first).
+    pub fn presentation(&self) -> crate::present::Presentation {
+        self.presentation
+    }
+
+    /// Presentation mode of the swapchain the window is shown by, as the
+    /// backend reported it with the last frame it finished (None before the
+    /// first).
     pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
         self.last_stats.present_mode
     }
@@ -1675,6 +1754,28 @@ impl Renderer {
         self.last_stats.snow_lying
     }
 
+    /// The probe slots to place probes in: the `asked` ones the device fits,
+    /// and no more than the backend holds while the video memory refuses a
+    /// larger set (`RenderStats::probe_slots`). When the larger set is made
+    /// after all, this grows; a smaller one made late changes nothing here
+    /// (`Self::probe_set`).
+    pub fn probe_slots_held(&self, asked: u32) -> u32 {
+        let fitted = self.fitted_probe_slots(asked);
+        match self.probe_slots_seen {
+            0 => fitted,
+            held => fitted.min(held),
+        }
+    }
+
+    /// Which probe set the last finished frame was drawn with
+    /// (`RenderStats::probe_set`): at another number than before, every probe
+    /// is to be captured again. A new set holds nothing yet, and the
+    /// window's, drawn with again after a headset session, holds none of the
+    /// captures the eyes were given.
+    pub fn probe_set(&self) -> u32 {
+        self.probe_set_seen
+    }
+
     /// The last frame the backend finished was drawn with the settings last
     /// applied: false while the pipelines for new MSAA samples, SSR,
     /// another G-buffer format or a shader path turned on (the soft or sun
@@ -1682,6 +1783,28 @@ impl Renderer {
     /// (#1746), and until the backend has seen them.
     pub fn settings_applied(&self) -> bool {
         self.last_stats.settings == Some(self.settings)
+    }
+
+    /// A photo taken now has everything the settings last applied draw:
+    /// [`Self::settings_applied`], or the pipelines still compiling would
+    /// draw the same picture (a set that only leaves unused shader paths out,
+    /// or the photo window's, made before a mirror is in the view).
+    pub fn photo_ready(&self) -> bool {
+        self.last_stats.photo_settings == Some(self.settings)
+    }
+
+    /// The last frame the backend finished had the sorted order in place of
+    /// the stochastic one, whose pipelines are still to come. Apart from
+    /// [`Self::settings_applied`] and [`Self::photo_ready`]: a photo does not
+    /// wait for them.
+    pub fn order_pending(&self) -> bool {
+        self.last_stats.order_pending
+    }
+
+    /// [`Self::order_pending`] for the frame the last picture in `captured`
+    /// shows.
+    pub fn captured_order_pending(&self) -> bool {
+        self.captured_order_pending
     }
 
     /// Enhanced water's settings last applied (the scene's camera waterline,
@@ -1715,6 +1838,12 @@ impl Renderer {
 
     pub fn free_mesh(&mut self, m: MeshAlloc) {
         self.geometry.free(m);
+    }
+
+    /// A later CPU write in the same journal would run *before* a staged
+    /// copy to this range. Wait until the copies have been handed off.
+    pub fn cancel_mesh_upload(&mut self, m: MeshAlloc) {
+        self.cancelled_meshes.push(m);
     }
 
     /// Grow the geometry arena now to hold that many vertices and indices
@@ -1753,6 +1882,13 @@ impl Renderer {
         self.textures.replace(&self.device, &mut self.writes, slot, mips)
     }
 
+    /// A streamed RGBA chain that could not be staged. On success the
+    /// frame takes the large buffers; levels up to keep_side stay readable.
+    pub fn replace_texture_streamed(&mut self, slot: u32, mips: &mut [(u32, u32, Vec<u8>)], keep_side: u32) -> bool {
+        self.textures
+            .replace_streamed(&self.device, &mut self.writes, slot, mips, keep_side)
+    }
+
     /// At the viewer's exit only, before the renderer is dropped (winit's
     /// `exiting`): the device is left to the process when destroying it
     /// would fault in the driver (`outside::device_kept_at_exit`), decided
@@ -1769,9 +1905,11 @@ impl Renderer {
     }
 
     /// Once a frame before the streamed copies: what the jobs staged so far
-    /// becomes copyable as soon as they are done writing.
-    pub fn prepare_uploads(&self) {
-        self.uploads.prepare();
+    /// becomes copyable as soon as they are done writing. `again`: later in
+    /// the same frame, for what they staged meanwhile. `starved`: textures,
+    /// or meshes, wait for that and none of them can be copied.
+    pub fn prepare_uploads(&self, again: bool, starved: bool) {
+        self.uploads.prepare_for(again, starved);
     }
 
     /// Replace a slot's texels with a mip chain staged by a background job
@@ -1798,6 +1936,13 @@ impl Renderer {
     /// list: sending that one again costs an upload, nothing more.
     pub fn take_lost_textures(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.lost_textures)
+    }
+
+    /// Whether the texels `create_texture` gave this slot may still be lost:
+    /// the frame that writes them is not answered yet, or its answer named
+    /// the slot and `take_lost_textures` was not asked since.
+    pub fn texture_pending(&self, slot: u32) -> bool {
+        self.textures.unanswered(slot) || self.lost_textures.contains(&slot)
     }
 
     /// A lost slot of the renderer's own (`take_lost_textures`): white, the
@@ -1864,6 +2009,7 @@ impl Renderer {
             self.snapshot = Some(r.captured);
         } else if let Some(c) = r.captured {
             self.captured = Some(c);
+            self.captured_order_pending = r.stats.order_pending;
             self.capture_request = false;
             self.capture_scene = false;
         }
@@ -1876,8 +2022,13 @@ impl Renderer {
         if back > 0 {
             log::debug!("{back} textures whose texels were not written show the loading placeholder until sent again");
         }
+        self.textures.still_lost(&mut r.lost_textures);
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
+        if r.stats.probe_slots != 0 {
+            self.probe_slots_seen = r.stats.probe_slots;
+            self.probe_set_seen = r.stats.probe_set;
+        }
         self.rt_made = r.rt;
         self.fresh = true;
         if self.spare.len() < SPARE_PACKETS {
@@ -1943,7 +2094,19 @@ impl Renderer {
     }
 
     pub fn render(&mut self, params: FrameParams, lists: &DrawLists, ui: Option<crate::EguiFrame>) -> RenderStats {
-        self.render_output(params, lists, ui, None)
+        self.render_with_texture_update(params, lists, ui, &mut |_| {})
+    }
+
+    /// Run the streamer's last texture decisions on this thread only
+    /// when the frame can carry the corresponding GPU copies.
+    pub fn render_with_texture_update(
+        &mut self,
+        params: FrameParams,
+        lists: &DrawLists,
+        ui: Option<crate::EguiFrame>,
+        update: &mut dyn FnMut(&mut Self),
+    ) -> RenderStats {
+        self.render_output(params, lists, ui, None, update)
     }
 
     /// A window of the interface outside the viewer's (outside.rs): a
@@ -2021,12 +2184,22 @@ impl Renderer {
     /// by the caller. Each independent view needs its own rendering history;
     /// alternating eyes through this renderer would mix temporal state.
     pub fn render_to_texture(&mut self, params: FrameParams, lists: &DrawLists, texture: wgpu::Texture) -> RenderStats {
-        self.render_output(params, lists, None, Some(texture))
+        self.render_output(params, lists, None, Some(texture), &mut |_| {})
     }
 
     /// Offline integration check of the complete world pass into an owned
     /// texture. Used only on a requested demo capture, not every frame.
     pub fn render_world_texture_capture(&mut self, params: FrameParams, lists: &DrawLists) -> RenderStats {
+        self.capture_world_with_texture_update(params, lists, &mut |_| {})
+    }
+
+    /// Same texture handoff as the window frame for an offline capture.
+    pub fn capture_world_with_texture_update(
+        &mut self,
+        params: FrameParams,
+        lists: &DrawLists,
+        update: &mut dyn FnMut(&mut Self),
+    ) -> RenderStats {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("world output integration capture"),
             size: wgpu::Extent3d {
@@ -2044,7 +2217,7 @@ impl Renderer {
         let mut world = DrawLists::default();
         world.copy_from(lists);
         world.strip_viewer_overlays();
-        self.render_to_texture(params, &world, texture)
+        self.render_output(params, &world, None, Some(texture), update)
     }
 
     fn render_output(
@@ -2053,6 +2226,7 @@ impl Renderer {
         lists: &DrawLists,
         ui: Option<crate::EguiFrame>,
         output: Option<wgpu::Texture>,
+        update_textures: &mut dyn FnMut(&mut Self),
     ) -> RenderStats {
         let t0 = Instant::now();
         let mut ui = ui;
@@ -2121,13 +2295,22 @@ impl Renderer {
             crate::skin_products::Budget::Grow
         };
         self.records.flush_frame(&self.device, &mut self.writes, budget);
+        // A busy render thread can skip several frames while the HUD and
+        // previews change. Reserve and copy only after that wait, together.
+        if !self.failed {
+            update_textures(self);
+        }
         self.textures.maintain(&self.device, &mut self.writes, &mut self.uploads, false);
         // (what the frame asks of video memory besides its passes)
         let mut memory_work = self.textures.take_work();
         memory_work.staged_bytes = self.uploads.take_copied();
         memory_work.grown_bytes = self.geometry.take_grown() + self.records.grown;
         memory_work.ui_texture_bytes = ui.as_ref().map_or(0, |ui| ui_texture_bytes(&ui.textures_delta));
-        let uploads = self.uploads.take_frame();
+        let mut uploads = self.uploads.take_frame();
+        for mesh in self.cancelled_meshes.drain(..) {
+            self.geometry.free(mesh);
+        }
+        self.geometry.end_frame(&mut uploads);
         let mut stats = RenderStats {
             memory_work,
             records_uploaded: self.records.uploaded,
@@ -2140,11 +2323,11 @@ impl Renderer {
             texture_pages: self.textures.pages(),
             texture_page_bytes: self.textures.page_bytes(),
             geometry_bytes: self.geometry.bytes(),
+            geometry_used: self.geometry.used_bytes(),
             records: self.records.live(),
             render_thread: self.host.threaded(),
             ..Default::default()
         };
-        (stats.vertex_used, stats.index_used) = self.geometry.used();
         if self.failed {
             // nobody replays any more
             self.writes.clear();
@@ -2192,6 +2375,7 @@ impl Renderer {
                         huds: film.huds,
                         photo: (width, height),
                         cube: None,
+                        id: 0,
                     });
                     Some(crate::packet::Capture::Film(film.tag, spec, film.shutter))
                 }
@@ -2241,16 +2425,25 @@ impl Renderer {
             self.window_frame = Some(index);
         }
         self.handed_input = self.frame_began;
-        // the video memory free, for Linux's frame generation to be made
-        // only with room for it (dlss.rs `fg_room_for`): the last complete
+        // the video memory free, for frame generation to be made only with
+        // room for it (dlss.rs `fg_room_for`): the last complete
         // sample, when its query began and wgpu's bytes allocated as it ran
         // (none without them), no driver call here. Each frame,
         // not only once frame generation is ready: DLSS turned on makes it
         // on its first frame
-        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
         {
             crate::dlss::fg_memory(self.video_memory.fg_reading());
         }
+        if let Some(told) = crate::ON_HANDED.get() {
+            told(index);
+        }
+        // (the last sample, no driver call)
+        let memory_free = (capture.is_some() || params.photo_job.is_some())
+            .then(|| self.video_memory.free())
+            .flatten();
+        let capture_under_way =
+            crate::packet::draws_capture(capture.as_ref(), crate::packet::in_parts(&params)) || params.film_job.is_some();
         let packet = FramePacket {
             output,
             index,
@@ -2264,7 +2457,7 @@ impl Renderer {
             surface: SurfaceState {
                 width: self.size.0,
                 height: self.size.1,
-                vsync: self.vsync,
+                presentation: self.presentation,
                 fg_allowed: self.fg_allowed,
                 minimised: self.minimised,
             },
@@ -2274,10 +2467,13 @@ impl Renderer {
             drawn: std::mem::take(&mut self.drawn_requests),
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
+            capture_under_way,
+            memory_free,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),
             second_view: self.second_view.take(),
+            present_gate: self.present_gate.take(),
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),
@@ -2381,6 +2577,7 @@ impl Renderer {
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
                 gpu_photo_ms: self.last_stats.gpu_photo_ms,
+                gpu_snapshot: self.last_stats.gpu_snapshot,
                 gpu_elements: self.last_stats.gpu_elements,
                 shadow: ShadowStats {
                     gpu_ms: self.last_stats.shadow.gpu_ms,
@@ -2418,8 +2615,7 @@ impl Renderer {
         stats.texture_pages = main.texture_pages;
         stats.texture_page_bytes = main.texture_page_bytes;
         stats.geometry_bytes = main.geometry_bytes;
-        stats.vertex_used = main.vertex_used;
-        stats.index_used = main.index_used;
+        stats.geometry_used = main.geometry_used;
         stats.records = main.records;
         stats.render_thread = main.render_thread;
         let ms = |d: Duration| d.as_secs_f32() * 1000.0;
@@ -2442,6 +2638,7 @@ impl Renderer {
             let main = ms(began.elapsed().saturating_sub(waited));
             let render = stats.thread_ms - stats.cpu_phases[0];
             on = Some(self.pace_gate.update(main, render, stats.gpu_ms, Instant::now()));
+            self.worked = Some([Some(main), Some(render), stats.gpu_ms]);
         }
         // the bound of the waits after the frame just handed over while a
         // queue drains (pacing.rs): its input and the frames' pace and a
@@ -2465,12 +2662,28 @@ impl Renderer {
         self.frame_began = Some(at);
         // the frames' pace while they do not wait for the GPU: the bound of
         // the waits once the gate turns on (pacing.rs)
-        if let Some(last) = self.last_input.replace(at)
+        let last = self.last_input.replace(at);
+        let period = last.map(|last| at.saturating_duration_since(last).as_secs_f32() * 1000.0);
+        self.last_frame = period.zip(self.worked.take());
+        if let Some(period) = period
             && !self.paced
         {
-            self.pace_gate
-                .unpaced_period(at.saturating_duration_since(last).as_secs_f32() * 1000.0);
+            self.pace_gate.unpaced_period(period);
         }
+    }
+
+    /// What the main thread could have done more in the last frame, had it
+    /// lasted `longest`, or as long as it did if that is more: the time that it
+    /// slept, less what the other stages need to follow it. `apart`: a part of
+    /// its work not to be counted. (Nothing when that frame was not built.)
+    pub fn spare_time(&self, longest: Duration, apart: Duration) -> Duration {
+        let Some((period, [Some(main), Some(render), gpu])) = self.last_frame else {
+            return Duration::ZERO;
+        };
+        let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+        let main = (main - ms(apart)).max(0.0);
+        let spare = crate::pacing::spare(period.max(ms(longest)), main, render, gpu.filter(|_| self.paced));
+        Duration::try_from_secs_f32(spare / 1000.0).unwrap_or_default()
     }
 
     /// Once a frame is handed over and the frame limiter has waited, last
@@ -2785,6 +2998,8 @@ struct OpenedDevice {
     adapter_specific: bool,
     max_textures: u32,
     ray_tracing: crate::RayTracingSupport,
+    /// Reads the driver's fault report at a loss (gpu_diagnostics).
+    fault_report: std::sync::Arc<crate::gpu_diagnostics::Recorder>,
 }
 
 /// Whether a device ray-traces: `card` has ray queries, the device was
@@ -2969,39 +3184,69 @@ fn open_device(
     // frame_gen_present.rs; a driver that refuses it opens as usual, and
     // frame generation then presents on wgpu's queue)
     crate::frame_gen_present::device_opening();
-    let open = |features: wgpu::Features| {
-        match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor(features)) {
+    crate::geometry_memory::device_opening();
+    // The driver's own report of a loss, for the crash report
+    // (gpu_diagnostics): asked for on each way the device opens, where the
+    // driver offers it; a device that does not open with it opens without.
+    let mut fault = crate::gpu_diagnostics::vulkan::Plan::query(adapter);
+    // refused with the fault report (or the geometry's queue, which the same
+    // plan asks for): without it first, the second queue and the features
+    // kept; a second queue refused without it too leaves it to the one queue,
+    // asked for again
+    let open = |features: wgpu::Features, fault: &mut crate::gpu_diagnostics::vulkan::Plan| {
+        let descriptor = descriptor(features);
+        let asked = *fault;
+        let two = loop {
+            match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault) {
+                Some(Err(e)) if fault.asks() => fault.refused(&e),
+                two => break two,
+            }
+        };
+        match two {
             Some(Ok(opened)) => return Ok(opened),
-            Some(Err(e)) => log::warn!("frame gen: the device does not open with a second queue ({e}): opened with one"),
+            Some(Err(e)) => {
+                log::warn!("frame gen: the device does not open with a second queue ({e}): opened with one");
+                *fault = asked;
+            }
             None => {}
         }
-        pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| e.to_string())
+        fault.or_without(|fault| crate::gpu_diagnostics::vulkan::open(adapter, &descriptor, fault))
     };
-    let mut request = || match open(features) {
-        Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
-            log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
-            features.remove(crate::rt_shadows::FEATURES);
-            open(features).map_err(RenderError::Device)
+    // then without ray queries, the fault report asked for again (and given
+    // up first again)
+    let mut request = |fault: &mut crate::gpu_diagnostics::vulkan::Plan| {
+        let asked = *fault;
+        match open(features, fault) {
+            Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
+                log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
+                features.remove(crate::rt_shadows::FEATURES);
+                *fault = asked;
+                open(features, fault)
+            }
+            opened => opened,
         }
-        opened => opened.map_err(RenderError::Device),
     };
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let (device, queue) = if let Some(xr) = xr {
         // (with the DLSS extensions when DLSS is set up: xr_device.rs tells
         // dlss.rs, as request_device does below)
+        // (refused with the fault report: without it before DLSS, xr_device.rs)
+        // (OpenXR makes the device: the geometry's memory grows by copies)
+        fault.without_geometry();
         let graphics = xr
-            .open(adapter, &descriptor(asked))
+            .open(adapter, &descriptor(asked), &mut fault)
             .map_err(|e| RenderError::Device(e.to_string()))?;
         log::info!("OpenXR-compatible viewer graphics device: {}", adapter.get_info().name);
         graphics
-    } else if let Some(opened) = crate::dlss::request_device(adapter, &descriptor(asked), alim.clone()) {
+    } else if let Some(opened) = crate::dlss::request_device(adapter, &descriptor(asked), alim.clone(), &fault) {
         // (the instance carries the DLSS extensions, dlss.rs)
         opened
     } else {
-        request()?
+        request(&mut fault).map_err(RenderError::Device)?
     };
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    let (device, queue) = request()?;
+    let (device, queue) = request(&mut fault).map_err(RenderError::Device)?;
+    let fault_report = crate::gpu_diagnostics::Recorder::new(&device, &fault);
     let ray_queries = ray_queries && features.contains(crate::rt_shadows::FEATURES) == asked.contains(crate::rt_shadows::FEATURES);
     Ok(OpenedDevice {
         device,
@@ -3012,13 +3257,14 @@ fn open_device(
         adapter_specific,
         max_textures,
         ray_tracing: ray_tracing_support(ray_queries, features.contains(crate::rt_shadows::FEATURES), vr),
+        fault_report,
     })
 }
 
 /// The start error when the graphics API lists no adapter at all: Metal on
 /// macOS, Vulkan elsewhere. It does not say the call failed: an empty list
 /// may also be a success with no driver installed.
-fn no_adapter_listed() -> &'static str {
+pub(crate) fn no_adapter_listed() -> &'static str {
     if cfg!(target_os = "macos") {
         "Metal lists no graphics card"
     } else {
@@ -3191,15 +3437,35 @@ fn follow_window(size: (u32, u32), width: u32, height: u32) -> ((u32, u32), bool
     }
 }
 
-fn gpu_instance_flags(validation: bool) -> wgpu::InstanceFlags {
-    if validation {
-        wgpu::InstanceFlags::debugging()
-    } else {
+/// The instance flags for `AURORA_GPU_VALIDATION`'s value. Unset: none.
+/// `gpu`: the Khronos layer's GPU-assisted checks too (out-of-bounds buffer
+/// and descriptor accesses found by instrumenting the shaders; much slower).
+/// Any other value: the layer's core checks, with its synchronization
+/// validation, which wgpu-hal turns on whenever the layer offers
+/// VK_EXT_validation_features (`vulkan/instance.rs`).
+fn gpu_instance_flags(validation: Option<&std::ffi::OsStr>) -> wgpu::InstanceFlags {
+    match validation {
         // No VALIDATION_INDIRECT_CALL: wgpu does not apply it to the GPU-culled
         // scene's multi_draw_indexed_indirect_count (cull.wgsl clamps those
         // ranges), and the CPU-built lists are range-checked when pushed.
-        wgpu::InstanceFlags::empty()
+        None => wgpu::InstanceFlags::empty(),
+        Some(value) if value.eq_ignore_ascii_case("gpu") => wgpu::InstanceFlags::advanced_debugging(),
+        Some(_) => wgpu::InstanceFlags::debugging(),
     }
+}
+
+/// The warning for a Vulkan instance made outside wgpu, which the
+/// validation layer does not reach (docs/TESTING.md, *Details*): `None`
+/// unless `AURORA_GPU_VALIDATION` asked for the layer, so a validation run
+/// says what went unchecked instead of passing silently. It names that
+/// instance only: one that finds no GPU is dropped for a plain instance,
+/// which the layer does reach.
+pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, instead: &str) -> Option<String> {
+    flags.contains(wgpu::InstanceFlags::VALIDATION).then(|| {
+        format!(
+            "AURORA_GPU_VALIDATION: {instance} is made without the validation layer, so a device opened on it is not checked; to validate, {instead}"
+        )
+    })
 }
 
 #[cfg(test)]
@@ -3307,9 +3573,43 @@ mod tests {
 
     #[test]
     fn indirect_call_validation_is_left_to_debugging() {
-        assert!(!gpu_instance_flags(false).contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL));
-        assert!(!gpu_instance_flags(false).contains(wgpu::InstanceFlags::DEBUG));
-        assert!(gpu_instance_flags(true).contains(wgpu::InstanceFlags::DEBUG));
+        assert!(!gpu_instance_flags(None).contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL));
+        assert!(!gpu_instance_flags(None).contains(wgpu::InstanceFlags::DEBUG));
+        assert!(gpu_instance_flags(Some("1".as_ref())).contains(wgpu::InstanceFlags::DEBUG));
+    }
+
+    /// `AURORA_GPU_VALIDATION=gpu` adds the layer's GPU-assisted checks; any
+    /// other value keeps the core and synchronization ones alone.
+    #[test]
+    fn gpu_assisted_validation_only_when_asked() {
+        let gpu = wgpu::InstanceFlags::GPU_BASED_VALIDATION;
+        assert!(gpu_instance_flags(Some("gpu".as_ref())).contains(gpu | wgpu::InstanceFlags::VALIDATION));
+        assert!(gpu_instance_flags(Some("GPU".as_ref())).contains(gpu));
+        assert!(!gpu_instance_flags(Some("1".as_ref())).contains(gpu));
+        assert!(gpu_instance_flags(Some("1".as_ref())).contains(wgpu::InstanceFlags::VALIDATION));
+        assert!(!gpu_instance_flags(None).contains(wgpu::InstanceFlags::VALIDATION));
+    }
+
+    /// An instance the layer does not reach is named in the log for both
+    /// validation values, and never without them.
+    #[test]
+    fn an_unchecked_instance_is_named_only_under_validation() {
+        let named = |value: Option<&str>| {
+            validation_unreached(
+                gpu_instance_flags(value.map(AsRef::as_ref)),
+                "the VR runtime's Vulkan instance",
+                "start without VR",
+            )
+        };
+        assert_eq!(named(None), None);
+        for value in ["1", "gpu"] {
+            let text = named(Some(value)).expect("validation asked for");
+            assert!(
+                text.contains("the VR runtime's Vulkan instance is made without the validation layer"),
+                "{text}"
+            );
+            assert!(text.ends_with("to validate, start without VR"), "{text}");
+        }
     }
 
     #[test]

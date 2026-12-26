@@ -40,25 +40,27 @@ fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, ba
 fn gi_shade_hit(lit: HitLight, s: Surface, ray: vec3<f32>, base: vec3<f32>, snow: f32,
                 energy: f32, r: GiRead, open: f32, ambient: vec3<f32>, direct: Direct) -> vec3<f32> {
     let around = gi_bounced(r) * energy;
+    let lod = 2.0 + log2(1.0 + length(ray));
+    let glow = emissive_color(s.record, s.uv, lod, lit.ground_color.w > 0.5) * (1.0 - snow);
     let flags = record_vec(s.record, RECORD_FLAGS).x;
     let v = -normalize(ray);
     let grazing = 1.0 - max(dot(s.normal, v), 0.0);
     let along = reflect(-v, s.normal);
-    if ((flags & FLAG_PBR) != 0u) {
-        let packed = pbr_packed(s.record, s.uv, 2.0 + log2(1.0 + length(ray)));
+    if (hit_uses_pbr(s.record, flags)) {
+        let packed = pbr_packed(s.record, s.uv, lod);
         let metallic = packed.z * (1.0 - snow);
         let mirrored = sky_mirrored(lit, along, packed.y) * open + around;
         let f0 = mix(vec3<f32>(0.04), base, metallic);
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * (1.0 - snow);
         return hit_diffuse(lit, base, metallic, true, s.normal, v, direct, ambient, open, around)
-            + fresnel * mirrored + emissive_color(s.record) * (1.0 - snow);
+            + fresnel * mirrored + glow;
     }
     var diffuse = hit_diffuse(lit, base, 0.0, false, s.normal, v, direct, ambient, open, around);
     if ((flags & FLAG_LEGACY_MAT) != 0u && snow < 1.0) {
         let m = legacy_mirror(s.record, grazing, diffuse);
         diffuse = diffuse * mix(m.w, 1.0, snow) + m.xyz * (1.0 - snow) * (sky_along(lit, along) * open + around);
     }
-    return diffuse + emissive_color(s.record) * (1.0 - snow);
+    return diffuse + glow;
 }
 
 // The light the faces around bounce onto the face of the volume's read `r`

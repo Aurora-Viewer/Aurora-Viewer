@@ -340,7 +340,7 @@ fn parcel_tab(ui: &mut egui::Ui, p: &Palette, st: &mut ScriptsUi, v: &View, worl
         .visible
         .iter()
         .position(|index| st.selected.contains(&table.rows[*index].object.id));
-    widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, 24.0)
+    widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, 24.0)
         .id_salt("land_scripts_parcel")
         .max_height(list_h)
         .min_scrolled_height(list_h)
@@ -500,7 +500,7 @@ fn mine_tab(ui: &mut egui::Ui, p: &Palette, st: &mut ScriptsUi, world: &mut Worl
     let list_h = (ui.available_height() - 40.0).max(0.0);
     let old_spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 1.0;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("land_scripts_mine")
         .max_height(list_h)
         .min_scrolled_height(list_h)

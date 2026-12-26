@@ -212,6 +212,11 @@ struct CullFrame {
     // starts to go (m; 0: none fades), y how much of one this frame adds or
     // takes (of EDGE_GONE)
     edge: vec4<f32>,
+    // Inward normals of the widened camera frustum's side planes.
+    shadow_cone: array<vec4<f32>, 4>,
+    // Minimum receiver distances for cascades 1 and 2 (zero disables
+    // the extra rejection), then their lookup margins in metres.
+    shadow_reach: vec4<f32>,
 }
 
 struct OcclParams {
@@ -345,6 +350,48 @@ fn casts_into(k: u32, c: vec3<f32>, r: f32) -> bool {
         }
     }
     return true;
+}
+
+// The caster planes start each slice at the depth of its nearest corner.
+// In the middle of the view a pixel must be farther away to read that map.
+// All possible receivers are within R of the light line through the sphere
+// centre, accounting for the filter and the normal offset. In the plane
+// perpendicular to the light, a receiver is within R of 'closest'. Its
+// distance along the light must make up the rest of the split distance.
+// Test both ends of the infinite line, independent of the depth bias.
+fn misses_receivers(k: u32, c: vec3<f32>, r: f32, depth_only: bool) -> bool {
+    // A coarser map may also read this map's opaque depths (shadow_merge).
+    if (k == 0u || (k == 1u && depth_only && frame.dist.w > 0.0)) {
+        return false;
+    }
+    let radius = r + frame.shadow_reach[k + 1u];
+    let reach = frame.shadow_reach[k - 1u];
+    if (reach <= radius) {
+        return false;
+    }
+    let m = frame.cascades[k];
+    let axis = normalize(vec3<f32>(m[0].z, m[1].z, m[2].z));
+    let v = c - frame.eye.xyz;
+    let closest = v - axis * dot(v, axis);
+    let across = length(closest) + radius;
+    let span2 = reach * reach - across * across;
+    if (span2 <= 0.0) {
+        return false;
+    }
+    let span = sqrt(span2);
+    var before = false;
+    var after = false;
+    for (var j = 0u; j < 4u; j++) {
+        let n = frame.shadow_cone[j].xyz;
+        let slope = dot(n, axis);
+        // Even the edge of the disk at the endpoint is outside a side
+        // plane and moving farther out: that half-cylinder misses the view.
+        if (dot(n, closest) + radius * length(n - axis * slope) < abs(slope) * span) {
+            before = before || slope > 0.0001;
+            after = after || slope < -0.0001;
+        }
+    }
+    return before && after;
 }
 
 // Scale of a cascade: clip units per metre across the light (orthographic:
@@ -523,8 +570,13 @@ fn face_mask(i: u32) -> u32 {
         let depth_only = (fp == PASS_OPAQUE || (fp == PASS_OPAQUE_2S && (fl & F_SHADOW_SIDES) == 0u))
             && (fl & F_SHADOW_ALPHA_ALL) == 0u;
         let bin = select(BIN_SHADOW_ALPHA, BIN_SHADOW, depth_only);
+        // Every fallback in world_sphere keeps the original radius. A
+        // matching radius on a valid pose simply keeps that caster too.
+        let flags = OBJ_RIGGED | OBJ_POSED;
+        let posed = (o.flags & flags) == flags && r != o.sphere.w;
         for (var k = 0u; k < 3u; k++) {
-            if (in_cascade(frame.cascades[k], c, r) && casts_into(k, c, r) && !(depth_only && merged_from_finer(k, c, r))) {
+            if (in_cascade(frame.cascades[k], c, r) && casts_into(k, c, r)
+                && !(depth_only && merged_from_finer(k, c, r)) && !(posed && misses_receivers(k, c, r, depth_only))) {
                 m |= 1u << (bin + k);
                 if ((fl & F_SHADOW_STATS) != 0u) {
                     atomicAdd(&wg_shadow[k], tris);

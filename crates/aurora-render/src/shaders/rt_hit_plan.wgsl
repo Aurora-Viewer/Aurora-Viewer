@@ -2,7 +2,7 @@
 // Inputs: lit, s, hit, offset, reach and lamps. The caller tests the rays
 // from start in order, then adds the visible contributions to d.
     var d = Direct(0.0, 0.0, vec3<f32>(0.0));
-    let pbr = (record_vec(s.record, RECORD_FLAGS).x & FLAG_PBR) != 0u;
+    let pbr = hit_uses_pbr(s.record, record_vec(s.record, RECORD_FLAGS).x);
     // the shadow rays (xyz the direction, w how far), and what each brings
     // if nothing stops it: one loop traces them all, for a pass pays for
     // each ray query its shader holds. The sun's is the first.

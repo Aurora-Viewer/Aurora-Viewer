@@ -823,14 +823,171 @@ fn poser_world_pins_and_imported_translations_cannot_detach_children() {
         let snapshot = pose.snapshot(rig, model).unwrap();
         assert_attached(rig, &snapshot, &base, Mat4::IDENTITY);
     }
-    let mut session = data::Session::new((*base).clone());
-    pose.locks.clear();
-    pose.positions[wrist] += Vec3::new(0.0, 0.0, -0.5);
-    session.pose = Arc::new(pose);
-    let document = document::Document::capture(rig, &session, "Old translated wrist".into(), 4);
+    // a pose file of the old formats gives the wrist's whole position
+    let position = pose.positions[wrist] + Vec3::new(0.0, 0.0, -0.5);
+    let joint = document::Joint::new("mWristLeft".into(), pose.rotations[wrist], position, rig.scale[wrist], false, false);
+    let document = document::Document::new("Old translated wrist".into(), 4, vec![joint], document::Channels::LegacyAbsolute);
     let mut destination = data::Session::new((*base).clone());
     assert!(document.apply(rig, &mut destination, document::LoadMode::All, Mat4::IDENTITY));
     assert_attached(rig, &destination.pose, &base, Mat4::IDENTITY);
+}
+/// `bone` moved with the Position controls, with "Move this joint only" when
+/// `only`: the subject's session after the drag.
+fn moved_joint(world: &World, name: &str, step: Vec3, only: bool) -> data::Session {
+    let (_, mut editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(world).unwrap();
+    editor.poser.move_joint_only = only;
+    editor.select(rig.names[name], rig, &frame);
+    editor.position += step;
+    editor.commit_poser_manipulation(rig, &frame, false);
+    editor.poser.sessions[&world.agent_id].clone()
+}
+/// Every joint of `loaded` stands and turns as in `saved`.
+fn assert_loaded_as_saved(rig: &Rig, what: &str, saved: &SubjectPose, loaded: &SubjectPose) {
+    for joint in 0..rig.len() {
+        let name = &rig.canonical_names[joint];
+        assert!(
+            near(saved.rotations[joint], loaded.rotations[joint]),
+            "{what}: the load turns {name}"
+        );
+        let (at, back) = (place(rig, saved, joint), place(rig, loaded, joint));
+        assert!(at.abs_diff_eq(back, 1e-4), "{what}: {name} saved at {at}, loaded at {back}");
+    }
+}
+#[test]
+fn a_joint_moved_by_position_comes_back_from_a_saved_pose_as_it_was() {
+    let (world, _) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let body = ["mTorso", "mChest", "mNeck", "mCollarLeft", "mHipLeft", "mTail1"];
+    let limbs = ["mShoulderLeft", "mElbowLeft", "mWristLeft", "mKneeLeft", "mAnkleLeft", "mHead"];
+    let direct = body.map(|name| (name, false)).into_iter().chain(limbs.map(|name| (name, true)));
+    // the wrist without the switch bends its arm, which saves no
+    // translation: the control
+    for (name, only) in direct.chain([("mWristLeft", false)]) {
+        for step in [Vec3::X * 0.001, Vec3::X * 0.05, Vec3::Y * 0.05, Vec3::Z * 0.05] {
+            let what = format!("{name} moved by {step}");
+            let saved = moved_joint(&world, name, step, only);
+            let bone = rig.names[name];
+            assert_eq!(
+                saved.pose.positions[bone] != saved.base.positions[bone],
+                only || name != "mWristLeft",
+                "{what}"
+            );
+            let document = document::Document::capture(rig, &saved, "Moved".into(), 4);
+            let mut loaded = data::Session::new((*saved.base).clone());
+            assert!(document.apply(rig, &mut loaded, document::LoadMode::All, Mat4::IDENTITY));
+            assert_loaded_as_saved(rig, &what, &saved.pose, &loaded.pose);
+        }
+    }
+}
+/// A saved change needs no fitting to the body it is loaded on: on longer
+/// bones it is the same move, a Firestorm file (version 4 and later) holds
+/// the same change, and a wrist held in place ends where it was held.
+#[test]
+fn a_saved_move_of_a_limb_is_the_same_move_on_another_shape_from_firestorm_and_under_a_lock() {
+    let (world, _) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let (elbow, wrist) = (rig.names["mElbowLeft"], rig.names["mWristLeft"]);
+    let step = Vec3::Z * 0.05;
+    let mut saved = moved_joint(&world, "mElbowLeft", step, true);
+    let load = |document: &document::Document, base: &SubjectPose| {
+        let mut loaded = data::Session::new(base.clone());
+        assert!(document.apply(rig, &mut loaded, document::LoadMode::All, Mat4::IDENTITY));
+        loaded.pose
+    };
+
+    let mut taller = (*saved.base).clone();
+    for bone in (0..rig.len()).filter(|b| rig.parent[*b].is_some()) {
+        taller.positions[bone] *= 1.25;
+    }
+    let mut there = taller.clone();
+    let target = place(rig, &taller, elbow) + step;
+    assert!(there.move_joint(rig, elbow, target, true));
+    let document = document::Document::capture(rig, &saved, "Moved".into(), 4);
+    assert_loaded_as_saved(rig, "another shape", &there, &load(&document, &taller));
+
+    let change = saved.pose.positions[elbow] - saved.base.positions[elbow];
+    let joint = document::Joint::new("mElbowLeft".into(), rig.local_rot[elbow], change, Vec3::ZERO, false, false);
+    let firestorm = document::Document::new("Moved".into(), 4, vec![joint], document::Channels::LegacyDelta);
+    assert_loaded_as_saved(rig, "Firestorm", &saved.pose, &load(&firestorm, &saved.base));
+
+    let held = saved.base.matrices(rig, Mat4::IDENTITY)[wrist];
+    Arc::make_mut(&mut saved.pose).locks.insert(wrist, held);
+    // Save writes the pose with its locks resolved
+    let resolved = saved.pose.snapshot(rig, Mat4::IDENTITY).unwrap();
+    saved.pose = Arc::new(resolved.clone());
+    let document = document::Document::capture(rig, &saved, "Held".into(), 4);
+    let loaded = load(&document, &saved.base);
+    assert!(loaded.locks.contains_key(&wrist));
+    assert_loaded_as_saved(rig, "a held wrist", &resolved, &loaded);
+}
+/// A joint moved by hand stays as it is when something without its position
+/// is loaded, and a position the file gives whole (an animation's, a pose
+/// file's of the old formats) never becomes the joint's own offset: here a
+/// neck at zero, which would put the neck in the chest.
+#[test]
+fn a_load_keeps_a_joint_moved_by_hand_and_the_shape_of_a_joint_with_a_whole_position() {
+    let (world, mut editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let (torso, neck) = (rig.names["mTorso"], rig.names["mNeck"]);
+    let frame = Frame::new(&world).unwrap();
+    editor.select(torso, rig, &frame);
+    editor.position += Vec3::X * 0.01;
+    editor.commit_poser_manipulation(rig, &frame, false);
+    editor.poser.move_joint_only = true;
+    editor.select(rig.names["mElbowLeft"], rig, &frame);
+    editor.position += Vec3::Z * 0.05;
+    editor.commit_poser_manipulation(rig, &frame, false);
+    let moved = editor.poser.sessions[&world.agent_id].clone();
+    let untouched = document::Document::capture(rig, &data::Session::new((*moved.base).clone()), "Rest".into(), 4);
+    for mode in [document::LoadMode::Rotations, document::LoadMode::Selective] {
+        let mut loaded = moved.clone();
+        assert!(untouched.apply(rig, &mut loaded, mode, Mat4::IDENTITY));
+        assert_eq!(loaded.pose.positions, moved.pose.positions, "{mode:?}");
+        assert!(
+            moved.pose.rotations.iter().zip(&loaded.pose.rotations).all(|(a, b)| near(*a, *b)),
+            "{mode:?} over a moved torso and elbow turns no joint"
+        );
+    }
+
+    let old = document::Joint::new("mNeck".into(), rig.local_rot[neck], Vec3::ZERO, rig.scale[neck], false, false);
+    let old = document::Document::new("Old".into(), 4, vec![old], document::Channels::LegacyAbsolute);
+    let mut from_pose = moved.clone();
+    assert!(old.apply(rig, &mut from_pose, document::LoadMode::All, Mat4::IDENTITY));
+
+    let file = std::env::temp_dir().join(format!("aurora-poser-whole-{}.bvh", Uuid::new_v4()));
+    let channels = "CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation";
+    std::fs::write(
+        &file,
+        format!(
+            "HIERARCHY ROOT hip {{ OFFSET 0 0 0 {channels} JOINT mNeck {{ OFFSET 0 0 0 {channels} \
+             End Site {{ OFFSET 0 1 0 }} }} }} MOTION Frames: 1 Frame Time: 0.1 0 0 0 0 0 0 0 0 0 0 0 0"
+        ),
+    )
+    .unwrap();
+    let (jobs, _) = Jobs::new();
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let ctx = egui::Context::default();
+    editor.poser.storage.ready = true;
+    editor.poser.storage.job = Some(storage::Job::Load(Some(file.clone()), document::LoadMode::All, world.agent_id));
+    editor.tick_pose_storage(&jobs, &ctx, &world);
+    editor.tick_pose_storage(&jobs, &ctx, &world);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(editor.poser.storage.message, None, "the file is read");
+    let from_bvh = &editor.poser.sessions[&world.agent_id];
+    assert!(!Arc::ptr_eq(&from_bvh.pose, &moved.pose), "the file is loaded");
+
+    for (what, loaded) in [("old pose file", &from_pose), ("BVH", from_bvh)] {
+        assert_eq!(
+            loaded.pose.positions[torso], moved.pose.positions[torso],
+            "{what}: the torso stays moved"
+        );
+        assert_eq!(
+            loaded.pose.positions[neck], moved.base.positions[neck],
+            "{what}: the neck keeps its length"
+        );
+    }
 }
 #[test]
 fn poser_documents_are_identity_free_and_load_modes_preserve_previously_edited_joints() {
@@ -4522,6 +4679,28 @@ fn hand_presets_turn_each_finger_as_the_legacy_viewer_does() {
             let off = (2.0 * diff.xyz().length().atan2(diff.w.abs())).to_degrees();
             assert!(off < 0.01, "{name} {joint}: {off:.1}° away from the Legacy Viewer's rotation");
         }
+    }
+}
+
+/// Its button closing the poser, full or compact, forgets that it was
+/// outside; not when it only asks about the edited joints.
+#[test]
+fn the_poser_closed_by_its_button_opens_inside_the_next_time() {
+    let ctx = egui::Context::default();
+    let mut editor = Editor::default();
+    for compact in [false, true] {
+        assert!(editor.toggle_poser(&ctx));
+        editor.poser.window_override = Some(compact);
+        let window = egui::Id::unique(window_id(compact));
+        crate::outside::want(&ctx, window, true);
+        editor.poser.edited_total = 1;
+        assert!(!editor.toggle_poser(&ctx));
+        assert!(editor.open && editor.poser.close_asked, "it asks first");
+        assert!(crate::outside::wanted(&ctx, window), "and stays where it is");
+        editor.poser.edited_total = 0;
+        assert!(!editor.toggle_poser(&ctx));
+        assert!(!editor.open);
+        assert!(!crate::outside::wanted(&ctx, window));
     }
 }
 

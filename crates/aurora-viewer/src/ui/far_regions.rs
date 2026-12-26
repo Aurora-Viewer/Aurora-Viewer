@@ -101,7 +101,7 @@ pub fn show(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
             let mut forget = None;
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show_rows(ui, ROW, shown.len(), |ui, range| {
                     for &i in &shown[range] {
