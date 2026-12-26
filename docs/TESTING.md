@@ -5034,7 +5034,7 @@ That ignored test creates and removes its own isolated profile.
   you wear but not your HUDs, stands 1 m in front of you facing you as Person
   B, with no name tag, and goes when couple mode ends. The scripted modes turn
   the view to the side once B is there. Capture from frame 1400.
-- **`AURORA_DEMO_POSER=self|frame|connected|camera|scale|hands|face|together|misc|physics|library|settings|arm|bvh|bvh-move|close|square-head|shape-change|animesh|consent-accept|consent-refuse|consent-timeout|consent-withdraw|consent-reply|bridge-starting|bridge-silent|bridge-failed|bridge-off|compact|compact-invite|compact-accept|compact-long|compact-crowd|compact-wings|compact-tail|compact-sliders|compact-options|compact-save|compact-face|compact-together|compact-body`**:
+- **`AURORA_DEMO_POSER=self|frame|connected|camera|scale|hands|face|together|misc|physics|library|settings|arm|bvh|bvh-move|close|square-head|shape-change|animesh|consent-accept|consent-refuse|consent-timeout|consent-withdraw|consent-reply|bridge-starting|bridge-silent|bridge-failed|bridge-off|compact|compact-invite|compact-accept|compact-long|compact-crowd|compact-wings|compact-tail|compact-sliders|compact-options|compact-hidden|compact-save|compact-face|compact-together|compact-body`**:
   the full handoff trial, with the real local pose layer and consent state
   machine, on a standing avatar.
   The additional `connected` mode restores a T-pose at 450 and moves the
@@ -5101,7 +5101,13 @@ That ignored test creates and removes its own isolated profile.
   mesh that uses the wing and tail bones, or the tail alone, so those parts
   are offered to Ctrl + click and listed in Other. `compact-sliders` opens
   the selected joint's Fine-tune (Handles, Values, X / Y / Z).
-  `compact-options` opens the title bar gear's options. `compact-save`
+  `compact-options` opens the title bar gear's options (Joint markers: only
+  when the cursor is over the avatar). `compact-hidden` is `compact` with
+  the armature hidden, as a click on the eye does (the saved setting
+  untouched): no bone, joint nor handle on the avatar, the eye struck
+  through and the two buttons beside it greyed; with
+  `AURORA_DEMO_SNAPSHOT=viewfinder`, the same over the photo mode.
+  `compact-save`
   types a name and opens Save's form at 490 (Save, Save as…).
   `compact-together` is `together` in the compact window: both eyes
   selected, "+ 1 joint moves with it" under the joint's row.
