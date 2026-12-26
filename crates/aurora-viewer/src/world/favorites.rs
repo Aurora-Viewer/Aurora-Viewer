@@ -193,11 +193,15 @@ impl Favorites {
 
 /// The landmark items under the Favorites folder.
 fn landmarks(inv: &Inventory) -> Vec<Uuid> {
-    let Some(root) = inv.folders.values().find(|f| f.info.type_default == FOLDER_FAVORITES && !f.library) else {
+    // `system_folder` prefers the folder directly under My Inventory and
+    // breaks ties by id: an OpenSim or hypergrid inventory can also hold a
+    // Favorites folder under My Suitcase, and a hash-order pick of that
+    // empty one changed from launch to launch.
+    let Some(root) = inv.system_folder(FOLDER_FAVORITES) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    let mut stack = vec![root.info.id];
+    let mut stack = vec![root];
     let mut depth = 0;
     while let Some(folder) = stack.pop() {
         let Some(f) = inv.folders.get(&folder) else { continue };
@@ -287,6 +291,99 @@ mod tests {
         inv.folders.insert(id(2), folder(2, 1, -1, vec![], vec![]));
         inv.generation = 1;
         inv
+    }
+
+    /// A real root with `My Inventory` children: `(folder, kind)` pairs of
+    /// the root's direct children, each folder holding the landmarks given.
+    fn rooted(folders: &[(u128, i32, &[u128])], suitcase: Option<(u128, &[(u128, &[u128])])>) -> Inventory {
+        let mut inv = Inventory {
+            root: id(100),
+            ..Inventory::default()
+        };
+        let make = |n: u128, parent: u128, kind: i32, children: Vec<Uuid>, items: Vec<Uuid>| Folder {
+            info: InvFolder {
+                id: id(n),
+                parent: id(parent),
+                type_default: kind,
+                version: 1,
+                ..Default::default()
+            },
+            children,
+            items,
+            state: FetchState::Fetched,
+            library: false,
+        };
+        let mut root_children: Vec<Uuid> = folders.iter().map(|(n, ..)| id(*n)).collect();
+        let add_items = |inv: &mut Inventory, folder: u128, marks: &[u128]| {
+            for n in marks {
+                inv.items.insert(
+                    id(*n),
+                    InvItem {
+                        id: id(*n),
+                        parent: id(folder),
+                        asset_type: ASSET_LANDMARK,
+                        ..Default::default()
+                    },
+                );
+            }
+        };
+        for (n, kind, marks) in folders {
+            add_items(&mut inv, *n, marks);
+            inv.folders
+                .insert(id(*n), make(*n, 100, *kind, vec![], marks.iter().map(|m| id(*m)).collect()));
+        }
+        if let Some((suitcase, inner)) = suitcase {
+            root_children.push(id(suitcase));
+            inv.folders.insert(
+                id(suitcase),
+                make(suitcase, 100, 100, inner.iter().map(|(n, _)| id(*n)).collect(), vec![]),
+            );
+            for (n, marks) in inner {
+                add_items(&mut inv, *n, marks);
+                inv.folders.insert(
+                    id(*n),
+                    make(*n, suitcase, FOLDER_FAVORITES, vec![], marks.iter().map(|m| id(*m)).collect()),
+                );
+            }
+        }
+        inv.folders.insert(id(100), make(100, 0, 8, root_children, vec![]));
+        inv.generation = 1;
+        inv
+    }
+
+    #[test]
+    fn my_inventory_favorites_wins_over_a_suitcase_favorites_whatever_the_ids() {
+        // the suitcase folder's id is smaller, then larger, than the real one
+        for suitcase_favorites in [5u128, 500] {
+            let inv = rooted(&[(50, FOLDER_FAVORITES, &[10, 11])], Some((60, &[(suitcase_favorites, &[])])));
+            let mut fav = Favorites::default();
+            assert_eq!(landmarks(&inv).len(), 2);
+            assert_eq!(fav.list(&inv).len(), 2, "suitcase favorites id {suitcase_favorites}");
+        }
+    }
+
+    #[test]
+    fn the_suitcase_favorites_is_not_used_when_my_inventory_has_one_with_landmarks_below() {
+        // a suitcase Favorites holding a landmark must not leak into the list
+        let inv = rooted(&[(50, FOLDER_FAVORITES, &[10])], Some((60, &[(5, &[20])])));
+        let mut fav = Favorites::default();
+        assert_eq!(fav.list(&inv), [id(10)]);
+    }
+
+    #[test]
+    fn two_favorites_under_my_inventory_pick_the_lowest_id() {
+        let inv = rooted(
+            &[
+                (70, FOLDER_FAVORITES, &[10]),
+                (30, FOLDER_FAVORITES, &[11]),
+                (90, FOLDER_FAVORITES, &[12]),
+            ],
+            None,
+        );
+        for _ in 0..8 {
+            let mut fav = Favorites::default();
+            assert_eq!(fav.list(&inv), [id(11)]);
+        }
     }
 
     #[test]
