@@ -205,7 +205,7 @@ impl Loops {
             Processor::Sse41 => &SSE41,
             #[cfg(any(target_arch = "aarch64", test))]
             Processor::Neon => &NEON,
-            Processor::Portable => &PORTABLE,
+            _ => &PORTABLE,
         }
     }
 

@@ -159,7 +159,8 @@ pub unsafe trait Register: Copy + 'static + BitAnd<Output = Self> + BitOr<Output
     /// The low half of the product, then the high one.
     fn mul_16(self, other: Self) -> Self;
     fn mul_top_16(self, other: Self) -> Self;
-    /// The product of signed halves that have 15 bits after the point, to the nearest.
+    /// The product of signed halves that have 15 bits after the point, to the nearest. Never -1 times -1, which has none: the instructions
+    /// of ARM give the nearest number, those of x86-64 go round.
     fn mul_fraction_16(self, other: Self) -> Self;
     fn mul_32(self, other: Self) -> Self;
     fn max_8(self, other: Self) -> Self;

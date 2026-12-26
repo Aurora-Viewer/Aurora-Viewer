@@ -96,7 +96,8 @@ pub trait Vector: Copy {
         // SAFETY: the caller's word.
         unsafe { if CHECK { self.saturating_add(other) } else { self.add(other) } }
     }
-    /// Times a factor on 15 bits, to the nearest: `(self * factor + 0x4000) >> 15`.
+    /// Times a factor on 15 bits, to the nearest: `(self * factor + 0x4000) >> 15`. The factor is never -32768: of its product with itself
+    /// not all processors make the same.
     unsafe fn times(self, factor: Self) -> Self;
     /// Times a whole number, then a factor on 15 bits: `(self * whole * part + 0x4000) >> 15`.
     unsafe fn scaled(self, whole: Self, part: Self) -> Self;
