@@ -1271,6 +1271,11 @@ fn a_kept_online_friendship_offer_pairs_with_a_row_recorded_after_it() {
     let kept = w.kept_friend_offers();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0].received, received + 7);
+    // closing the conversation drops the capture, not the refined time
+    w.leave_session(JANE);
+    settle(&mut w);
+    assert!(!w.chat_service.views.contains_key(&JANE));
+    assert_eq!(w.kept_friend_offers()[0].received, received + 7);
     // an offer of hers dated between its first receipt time and the refined
     // one, arriving later from the offline store, is the older one:
     // accepting it answers the kept offer, by the refined time

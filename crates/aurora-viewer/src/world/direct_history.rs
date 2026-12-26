@@ -433,6 +433,7 @@ impl World {
             self.chat_service_reply(reply);
         }
         // sessions that closed take their view along
+        self.keep_offer_times();
         let open: HashSet<Uuid> = self.social.ims.iter().map(|s| s.other).collect();
         self.chat_service.views.retain(|id, _| open.contains(id));
         if !self.chat_service.provisional_receipts.is_empty() {
@@ -645,6 +646,7 @@ impl World {
     /// Delete step 3: every IM session clearForHistoryDeletion (lines and
     /// unread counts), every view's history and the History window.
     fn clear_sessions_for_deletion(&mut self) {
+        self.keep_offer_times();
         for s in &mut self.social.ims {
             s.lines.clear();
             s.unread = 0;

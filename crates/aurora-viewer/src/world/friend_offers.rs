@@ -393,6 +393,29 @@ impl World {
         }
     }
 
+    /// Writes each waiting online offer's time, as its capture holds it, into
+    /// the offer itself: called before captures are dropped (a conversation
+    /// closed, the history deleted), which must not change which offer is the
+    /// newest or the time it is kept with.
+    pub(super) fn keep_offer_times(&mut self) {
+        let times: Vec<(u64, u32)> = self
+            .pending_friend_offers()
+            .filter_map(|v| match &v.kind {
+                InviteKind::Friendship { stamp, .. } if stamp.received != 0 => {
+                    self.offer_capture_time(v.from, ChatKind::Invite(v.id)).map(|t| (v.id, t))
+                }
+                _ => None,
+            })
+            .collect();
+        for (id, time) in times {
+            if let Some(v) = self.teleport_invites.list.iter_mut().find(|v| v.id == id)
+                && let InviteKind::Friendship { stamp, .. } = &mut v.kind
+            {
+                stamp.received = time;
+            }
+        }
+    }
+
     /// The offers still waiting for an answer, in the order they came.
     fn pending_friend_offers(&self) -> impl Iterator<Item = &Invite> {
         self.teleport_invites
