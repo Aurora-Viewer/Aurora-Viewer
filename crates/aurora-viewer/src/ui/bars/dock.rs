@@ -115,25 +115,128 @@ fn row_width(widths: &[f32], button: f32) -> f32 {
     PAD * 2.0 + widths.iter().sum::<f32>() + GAP * (widths.len() - 1) as f32
 }
 
-/// The Window tray placement item's rect and bar, recorded each time a bar
-/// lays it out; the dock reads it on the same or the next frame.
+/// A bar's row layout, enough to recompute the Window tray item's place from
+/// its order instead of keeping a fixed screen rectangle.
 #[derive(Clone, Copy)]
+enum TrayRow {
+    Horizontal { left: f32, top: f32, height: f32, gap: f32 },
+    Vertical { left: f32, top: f32, width: f32, gap: f32 },
+}
+
+/// The Window tray placement item's bar and order in it, recorded each time
+/// a bar lays out its buttons. The tray's place is recomputed from that
+/// order: the bottom dock uses its own fresh layout, other bars use the row
+/// layout recorded with the order.
+#[derive(Clone)]
 pub(crate) struct TrayAnchor {
     frame: u64,
     bar: crate::ui::toolbar::Bar,
-    rect: Rect,
+    order: usize,
+    sizes: Vec<f32>,
+    row: TrayRow,
 }
 
-pub(crate) fn record_tray_anchor(ctx: &egui::Context, bar: crate::ui::toolbar::Bar, rect: Rect) {
+impl TrayAnchor {
+    pub(crate) fn bar(&self) -> crate::ui::toolbar::Bar {
+        self.bar
+    }
+
+    pub(crate) fn order(&self) -> usize {
+        self.order
+    }
+
+    /// The placement item's rect recomputed from its order in the bar.
+    pub(crate) fn item_rect(&self) -> Rect {
+        let at = match self.row {
+            TrayRow::Horizontal { left, gap, .. } => left + self.sizes.iter().take(self.order).sum::<f32>() + gap * self.order as f32,
+            TrayRow::Vertical { top, gap, .. } => top + self.sizes.iter().take(self.order).sum::<f32>() + gap * self.order as f32,
+        };
+        let size = self.sizes.get(self.order).copied().unwrap_or(0.0);
+        match self.row {
+            TrayRow::Horizontal { top, height, .. } => Rect::from_min_size(Pos2::new(at, top), Vec2::new(size, height)),
+            TrayRow::Vertical { left, width, .. } => Rect::from_min_size(Pos2::new(left, at), Vec2::new(width, size)),
+        }
+    }
+}
+
+pub(crate) fn record_tray_anchor(ctx: &egui::Context, bar: crate::ui::toolbar::Bar, order: usize, rects: &[Rect]) {
+    let Some(first) = rects.first().copied() else {
+        return;
+    };
+    let gap = rects.windows(2).next().map_or(0.0, |pair| {
+        if bar.vertical() {
+            pair[1].top() - pair[0].bottom()
+        } else {
+            pair[1].left() - pair[0].right()
+        }
+    });
+    let (row, sizes) = if bar.vertical() {
+        (
+            TrayRow::Vertical {
+                left: first.left(),
+                top: first.top(),
+                width: first.width(),
+                gap,
+            },
+            rects.iter().map(|rect| rect.height()).collect(),
+        )
+    } else {
+        (
+            TrayRow::Horizontal {
+                left: first.left(),
+                top: first.top(),
+                height: first.height(),
+                gap,
+            },
+            rects.iter().map(|rect| rect.width()).collect(),
+        )
+    };
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    ctx.data_mut(|d| d.insert_temp(Id::unique("window_tray_anchor"), TrayAnchor { frame, bar, rect }));
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            Id::unique("window_tray_anchor"),
+            TrayAnchor {
+                frame,
+                bar,
+                order,
+                sizes,
+                row,
+            },
+        );
+    });
 }
 
-pub(crate) fn tray_anchor(ctx: &egui::Context) -> Option<(crate::ui::toolbar::Bar, Rect)> {
+pub(crate) fn tray_anchor(ctx: &egui::Context) -> Option<TrayAnchor> {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data(|d| d.get_temp::<TrayAnchor>(Id::unique("window_tray_anchor")))
         .filter(|anchor| anchor.frame + 2 >= frame)
-        .map(|anchor| (anchor.bar, anchor.rect))
+}
+
+/// A button's rect in a horizontal row from its order and the row's widths.
+pub(super) fn row_order_rect(order: usize, widths: &[f32], left: f32, top: f32, height: f32, gap: f32, fallback: f32) -> Rect {
+    let at = left + widths.iter().take(order).sum::<f32>() + gap * order as f32;
+    Rect::from_min_size(
+        Pos2::new(at, top),
+        Vec2::new(widths.get(order).copied().unwrap_or(fallback), height),
+    )
+}
+
+/// The placement item's rect from its order: the bottom dock uses its fresh
+/// widths and dock rect, other bars their recorded row layout.
+fn tray_order_anchor(anchor: &TrayAnchor, widths: &[f32], dock: Rect, height: f32, button: f32) -> Rect {
+    if anchor.bar() == crate::ui::toolbar::Bar::Bottom {
+        row_order_rect(
+            anchor.order(),
+            widths,
+            dock.left() + PAD,
+            dock.top() + V_PAD,
+            height - V_PAD * 2.0,
+            GAP,
+            button,
+        )
+    } else {
+        anchor.item_rect()
+    }
 }
 
 /// A light dashed outline at the place the tray will take while the bars
@@ -330,7 +433,7 @@ fn geometry_fixed_at(
     scopes: &[sizing::BlockSizing],
     chat_space: bool,
     tray_count: usize,
-    tray_anchor: Option<(crate::ui::toolbar::Bar, Rect)>,
+    tray_anchor: Option<TrayAnchor>,
 ) -> Geometry {
     let bottom = screen.bottom() - MARGIN;
     let left = screen.left() + MARGIN;
@@ -428,7 +531,11 @@ fn geometry_fixed_at(
     let tray_after = tray_width(tray_count, button, right - dock.right() - TRAY_GAP);
     let tray_before = tray_width(tray_count, button, dock.left() - TRAY_GAP - dock_start);
     let tray_above = tray_width(tray_count, button, right - left);
-    let tray = if let Some(rect) = tray_anchor.and_then(|(bar, anchor)| anchored_tray(bar, anchor, tray_count, button, height, screen)) {
+    let anchored = tray_anchor.and_then(|anchor| {
+        let anchor_rect = tray_order_anchor(&anchor, &widths, dock, height, button);
+        anchored_tray(anchor.bar(), anchor_rect, tray_count, button, height, screen)
+    });
+    let tray = if let Some(rect) = anchored {
         rect
     } else if tray_after > 0.0 {
         Rect::from_min_size(Pos2::new(dock.right() + TRAY_GAP, bottom - height), Vec2::new(tray_after, height))
@@ -737,8 +844,10 @@ pub fn bottom(
     });
     if row.editing
         && window_tray
-        && let Some(rect) =
-            tray_anchor(&ctx).and_then(|(bar, anchor)| anchored_tray(bar, anchor, tray_entries.len(), geo.button, geo.height, screen))
+        && let Some(rect) = tray_anchor(&ctx).and_then(|anchor| {
+            let anchor_rect = tray_order_anchor(&anchor, &geo.widths, geo.dock, geo.height, geo.button);
+            anchored_tray(anchor.bar(), anchor_rect, tray_entries.len(), geo.button, geo.height, screen)
+        })
     {
         paint_tray_preview(&ctx, p, rect);
     }
@@ -4126,5 +4235,31 @@ mod tests {
         assert!(anchored_tray(Bar::Left, edge, 4, button, height, screen).is_none());
         let right_edge = Rect::from_min_size(Pos2::new(8.0, 384.0), Vec2::new(34.0, 32.0));
         assert!(anchored_tray(Bar::Right, right_edge, 4, button, height, screen).is_none());
+    }
+
+    /// The placement item's rect follows its order in the bar, not a fixed
+    /// screen rectangle: when a button before it grows, the item moves with
+    /// the row's layout.
+    #[test]
+    fn tray_anchor_follows_the_item_order_in_the_bar() {
+        use crate::ui::toolbar::Bar;
+        let ctx = egui::Context::default();
+        let rects = [
+            Rect::from_min_size(Pos2::new(10.0, 5.0), Vec2::new(20.0, 30.0)),
+            Rect::from_min_size(Pos2::new(34.0, 5.0), Vec2::new(0.0, 30.0)),
+        ];
+        record_tray_anchor(&ctx, Bar::Top, 1, &rects);
+        let first = tray_anchor(&ctx).unwrap().item_rect();
+        assert_eq!(first, rects[1]);
+        let grown = [
+            Rect::from_min_size(Pos2::new(10.0, 5.0), Vec2::new(50.0, 30.0)),
+            Rect::from_min_size(Pos2::new(64.0, 5.0), Vec2::new(0.0, 30.0)),
+        ];
+        record_tray_anchor(&ctx, Bar::Top, 1, &grown);
+        let second = tray_anchor(&ctx).unwrap().item_rect();
+        assert_eq!(second, grown[1]);
+        assert!((second.left() - first.left() - 30.0).abs() < 0.01);
+        let row = row_order_rect(2, &[20.0, 0.0, 30.0], 100.0, 50.0, 30.0, 4.0, 28.0);
+        assert_eq!(row, Rect::from_min_size(Pos2::new(128.0, 50.0), Vec2::new(30.0, 30.0)));
     }
 }

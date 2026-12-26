@@ -287,6 +287,20 @@ fn plan_items(target: &Target, commands: &[&str], pos: Pos2, size: Vec2, screen:
         return None;
     }
     let footprint = Rect::from_center_size(pos, size);
+    // The Window tray placement item is a bar-level marker: the whole bar
+    // accepts it, with its rank from the pointer's place in the row.
+    if commands.iter().any(|command| structure::is_tray(command)) {
+        let rank = super::insertion(&target.rects, pos, target.bar.vertical());
+        return Some((
+            target.area.distance_to_pos(pos),
+            Preview {
+                bar: target.bar,
+                rank,
+                kind: Kind::Join,
+                rect: footprint.intersect(screen.shrink(2.0)),
+            },
+        ));
+    }
     let groups = groups(target, commands);
     let nearest = groups
         .iter()
@@ -565,6 +579,18 @@ mod tests {
             assert_eq!(preview.kind, Kind::Group);
             assert!(plan(&target, "radar", center + cross * 180.0, Vec2::splat(28.0), screen).is_none());
         }
+    }
+
+    #[test]
+    fn window_tray_accepts_a_drop_anywhere_on_the_bar() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::splat(800.0));
+        let target = target(Bar::Top);
+        // Far from the only button, but still on the bar.
+        let far = egui::pos2(target.area.right() - 3.0, target.area.center().y);
+        let (_, preview) = plan(&target, structure::WINDOW_TRAY, far, Vec2::splat(28.0), screen).expect("tray drop on the bar");
+        assert_eq!(preview.bar, Bar::Top);
+        assert_eq!(preview.kind, Kind::Join);
+        assert_eq!(preview.rank, 1);
     }
 
     #[test]

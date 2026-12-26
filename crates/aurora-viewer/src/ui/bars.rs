@@ -4280,7 +4280,6 @@ fn toolbar_row_dyn(
                     egui::Sense::hover()
                 },
             );
-            dock::record_tray_anchor(ui.ctx(), row.bar, rect);
             if row.editing {
                 let painter = ui.painter();
                 painter.rect_stroke(
@@ -4640,6 +4639,12 @@ fn toolbar_row_dyn(
             }
         }
     }
+    if let Some(order) = buttons
+        .iter()
+        .position(|button| super::toolbar::structure::is_tray(&button.command))
+    {
+        dock::record_tray_anchor(&ctx, row.bar, order, &rects);
+    }
     if let Some((mut painter, underlay, hung)) = underlay {
         let bounds = rects.iter().copied().filter(|rect| rect.is_positive()).reduce(egui::Rect::union);
         if let Some(bounds) = bounds {
@@ -4788,6 +4793,7 @@ pub fn bottom_bar(
         .map(|button| chrome::height(ui.ctx(), &button.command))
         .fold(row_height, f32::max);
     let bar_height = layout.bottom_bar_height.max(editor_height + 6.0).max(row_height + 6.0);
+    let mut order_anchor = None;
     let resp = egui::Panel::bottom("bottom_bar")
         .frame(
             (if editing {
@@ -4799,7 +4805,8 @@ pub fn bottom_bar(
         )
         .exact_size(bar_height)
         .show(ui, |ui| {
-            super::toolbar::edit_mode::region(ui, p, super::toolbar::Bar::Bottom, ui.max_rect(), buttons.is_empty());
+            let bar_rect = ui.max_rect();
+            super::toolbar::edit_mode::region(ui, p, super::toolbar::Bar::Bottom, bar_rect, buttons.is_empty());
             glass = Some((ui.painter().clone(), ui.painter().add(egui::Shape::Noop)));
             ui.set_min_width(ui.available_width());
             ui.horizontal_centered(|ui| {
@@ -4938,10 +4945,17 @@ pub fn bottom_bar(
                                 }
                             };
                             rects = toolbar_row(ui, p, icons, buttons, look, toolbar, panels, mic, &row, &mut action);
+                            if let Some(anchor) = dock::tray_anchor(ui.ctx())
+                                && anchor.bar() == bar
+                                && let Some(rect) = rects.get(anchor.order())
+                            {
+                                order_anchor = Some(*rect);
+                            }
                         });
                     });
+                let drop = editing.then(|| ui.interact(bar_rect, egui::Id::unique("bottom_bar_drop"), egui::Sense::hover()));
                 toolbar.drop_bar(
-                    &target,
+                    drop.as_ref().unwrap_or(&target),
                     bar,
                     display.original(),
                     &display.full_rects(&rects),
@@ -4976,8 +4990,14 @@ pub fn bottom_bar(
     // the dock does: a tray painting nothing leaves the title bars standing
     let mut painted = false;
     if width > 0.0 {
-        let anchor = dock::tray_anchor(ui.ctx());
-        let anchored = anchor.and_then(|(bar, at)| dock::anchored_tray(bar, at, entries.len(), button, bar_height, screen));
+        let anchored = dock::tray_anchor(ui.ctx()).and_then(|anchor| {
+            let at = if anchor.bar() == bar {
+                order_anchor.unwrap_or_else(|| anchor.item_rect())
+            } else {
+                anchor.item_rect()
+            };
+            dock::anchored_tray(anchor.bar(), at, entries.len(), button, bar_height, screen)
+        });
         if editing && let Some(tray) = anchored {
             // the tray hides while editing; only its placement shows
             dock::paint_tray_preview(ui.ctx(), p, tray);
