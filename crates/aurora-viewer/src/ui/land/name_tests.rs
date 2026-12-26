@@ -497,7 +497,7 @@ fn a_staged_stream_is_watched_only_once_saved() {
     harness.land.stage.update(&real, |u| u.music_url = "http://radio.example/a".into());
     harness.land.save_now = true;
     harness.frame(vec![]);
-    assert_eq!(harness.land.last_music_url, Some((7, "http://radio.example/a".into())));
+    assert_eq!(harness.land.last_music_url, Some(((10, 7), "http://radio.example/a".into())));
 }
 
 /// The viewer's own close (RLVa) keeps a name being typed on Manage: it is
@@ -611,6 +611,25 @@ fn the_stream_watch_waits_for_the_parcel_answer() {
     harness.world.land.sel.as_mut().expect("sel").properties += 1;
     harness.frame(vec![]);
     assert!(harness.land.last_music_url.is_none());
+}
+
+/// Another region has a parcel of the same number: its music is no answer.
+#[test]
+fn a_parcel_of_the_same_number_elsewhere_rejects_no_stream() {
+    let a = "http://radio.example/a";
+    let mut harness = Harness::new(false);
+    harness.streams = vec![a.into()];
+    harness.land.page = Page::Manage;
+    harness.land.manage_sec = manage::Section::Media;
+    harness.frame(vec![]);
+    let sel = harness.world.land.sel.as_ref().expect("sel");
+    let rev = sel.properties;
+    harness.land.last_music_url = Some(((sel.handle + 1, 7), a.into()));
+    harness.land.last_music_rev = rev;
+    harness.world.land.sel.as_mut().expect("sel").properties += 1;
+    harness.frame(vec![]);
+    assert_eq!(harness.streams, vec![a.to_owned()]);
+    assert!(harness.land.last_music_url.is_some(), "its own answer is still awaited");
 }
 
 /// The rejected-stream check compares the region's answer, not the stage:

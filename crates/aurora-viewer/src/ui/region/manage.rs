@@ -1,6 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterregioninfo.cpp
+//   [Firestorm] newview/llfloaterregioninfo.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] llui/llspinctrl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -323,14 +326,20 @@ pub(super) fn number(
 ) -> bool {
     editable(ui, can, |ui| {
         let mut v = f64::from(*value);
-        let r = ui.add_sized(
+        let before = v;
+        let bounds = f64::from(*range.start())..=f64::from(*range.end());
+        let mut r = ui.add_sized(
             [width, 24.0],
             egui::DragValue::new(&mut v)
-                .range(f64::from(*range.start())..=f64::from(*range.end()))
+                .range(bounds.clone())
+                // what the region has stays until it is edited
+                // (LLSpinCtrl::setValue does not clamp, #5700)
+                .clamp_existing_to_range(false)
                 .speed(speed)
                 .custom_parser(aurora_i18n::parse_number)
                 .custom_formatter(move |v, _| format!("{}{unit}", aurora_i18n::number(v, decimals))),
         );
+        widgets::keep_edit_in(&mut r, &mut v, before, bounds);
         if r.changed() {
             *value = v as f32;
         }

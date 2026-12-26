@@ -116,14 +116,16 @@ enum Step {
 /// next save may replace the file, the copy is written later from memory
 /// (`save_retry`) and once more at exit (`save_before_exit`).
 pub fn backup(path: &Path) {
+    match std::fs::read(path) {
+        Ok(bytes) => backup_bytes(path, bytes),
+        Err(error) => log::warn!("cannot keep a copy of {}: {error}", file_name(path)),
+    }
+}
+
+/// [`backup`] of the bytes already read from `path`: no second read of the
+/// file can fail.
+pub fn backup_bytes(path: &Path, bytes: Vec<u8>) {
     let target = backup_path(path);
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            log::warn!("cannot keep a copy of {}: {error}", file_name(path));
-            return;
-        }
-    };
     match OWED.write(&target, bytes) {
         Ok(()) => log::info!("kept a copy of {} as {}", file_name(path), file_name(&target)),
         Err(error) => log::warn!(

@@ -44,9 +44,12 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
     // FIRE-29157: the region answered with another URL than the one we set
     // (only checked on the parcel we set it on, unlike Firestorm which also
     // dropped it when another parcel was shown)
-    if let Some((local_id, url)) = s.last_music_url.clone()
-        && local_id == parcel.local_id
-        && world.land.sel.as_ref().is_some_and(|sel| sel.properties > s.last_music_rev)
+    if let Some((target, url)) = s.last_music_url.clone()
+        && world
+            .land
+            .sel
+            .as_ref()
+            .is_some_and(|sel| target == (sel.handle, parcel.local_id) && sel.properties > s.last_music_rev)
     {
         if parcel.music_url != url && !url.is_empty() {
             log::warn!("removing stream from saved streams list because it was rejected by the region: {url}");
@@ -187,8 +190,10 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
             u.group_av_sounds = group;
             u.obscure_moap = obscure;
         });
-        s.last_music_url = Some((parcel.local_id, music));
-        s.last_music_rev = world.land.sel.as_ref().map_or(0, |sel| sel.properties);
+        if let Some(sel) = &world.land.sel {
+            s.last_music_url = Some(((sel.handle, parcel.local_id), music));
+            s.last_music_rev = sel.properties;
+        }
     }
     streams_changed
 }

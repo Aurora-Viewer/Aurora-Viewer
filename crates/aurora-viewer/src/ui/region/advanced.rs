@@ -1,9 +1,12 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterregioninfo.cpp, newview/llfloatertelehub.cpp,
+//   [Firestorm] newview/llfloaterregioninfo.cpp, newview/llfloatertelehub.cpp,
 //   newview/llfloatertelehub.h, newview/llpbrterrainfeatures.cpp,
 //   newview/llvlcomposition.cpp, newview/llvlcomposition.h
 //     Copyright (C) 2010-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] llui/llspinctrl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -446,16 +449,21 @@ fn transforms(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, world: &mut Worl
             let field = |ui: &mut egui::Ui, value: &mut f32, range: std::ops::RangeInclusive<f64>, tip: &str| {
                 editable(ui, can, |ui| {
                     let mut v = f64::from(*value);
-                    let r = ui
+                    let before = v;
+                    let mut r = ui
                         .add_sized(
                             [72.0, 24.0],
                             egui::DragValue::new(&mut v)
-                                .range(range)
+                                .range(range.clone())
+                                // what the region has stays until it is edited
+                                // (LLSpinCtrl::setValue does not clamp, #5700)
+                                .clamp_existing_to_range(false)
                                 .speed(0.01)
                                 .custom_parser(aurora_i18n::parse_number)
                                 .custom_formatter(|v, _| aurora_i18n::number(v, 2)),
                         )
                         .on_hover_text(tip);
+                    widgets::keep_edit_in(&mut r, &mut v, before, range);
                     if r.changed() {
                         *value = v as f32;
                     }

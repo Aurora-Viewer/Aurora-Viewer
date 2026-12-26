@@ -47,11 +47,14 @@
 //! a rule also keeps the title's and group's names: a rule whose group was
 //! left is still listed by name, marked as ignored.
 
+use crate::atomic_file::Published;
 use aurora_net::NetCommand;
 use aurora_net::groups::GroupTitle;
+use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -299,10 +302,56 @@ pub enum LookupResult {
     NotFound(String),
 }
 
+fn write(path: &std::path::Path, saved: &Saved) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let bytes = serde_json::to_vec_pretty(saved).map_err(std::io::Error::other)?;
+    // whole or not at all: a viewer killed here left an empty file, and
+    // every rule was gone
+    crate::atomic_file::write(path, &bytes)
+}
+
+/// The thread that writes the rules: the write waits for the disk, and on
+/// Windows for a program that holds the file. Dropped, it finishes first.
+struct Writer {
+    rules: Option<Sender<Saved>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Writer {
+    fn start(path: PathBuf) -> Option<Self> {
+        let (rules, received) = crossbeam_channel::unbounded::<Saved>();
+        let worker = std::thread::Builder::new().name("aurora-region-titles".into()).spawn(move || {
+            crate::save_retry::write_latest("region group titles", &received, |saved| write(&path, saved));
+        });
+        match worker {
+            Ok(worker) => Some(Writer {
+                rules: Some(rules),
+                worker: Some(worker),
+            }),
+            Err(e) => {
+                log::warn!("region group titles: no writer thread ({e}), written on the spot");
+                None
+            }
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.rules.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct RegionTitles {
     pub saved: Saved,
     path: Option<PathBuf>,
+    writer: Option<Writer>,
     /// The region whose arrival was handled (mLastAppliedRegion).
     handled: Option<String>,
     /// The region handle whose name was read: the frames after it skip
@@ -318,24 +367,29 @@ pub struct RegionTitles {
 }
 
 impl RegionTitles {
-    /// loadFromDisk; a file that cannot be read starts empty.
+    /// loadFromDisk; a file that cannot be read starts empty, and its rules
+    /// are not lost to the next change: a damaged one is copied first, one
+    /// that does not open is left alone (this session's changes stay in
+    /// memory).
     pub fn load(path: PathBuf) -> Self {
-        let saved = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<Saved>(&bytes).unwrap_or_else(|e| {
+        let mut kept = Some(path.clone());
+        let saved = match crate::atomic_file::read_published(&path) {
+            Published::Bytes(bytes) => serde_json::from_slice::<Saved>(&bytes).unwrap_or_else(|e| {
                 log::warn!("region group titles unreadable ({e}): {}", path.display());
+                crate::tolerant::backup_bytes(&path, bytes);
                 Saved::default()
             }),
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!("region group titles not read ({e}): {}", path.display());
-                }
+            Published::Absent => Saved::default(),
+            Published::Refused(e) => {
+                log::warn!("region group titles not read, none saved this session ({e}): {}", path.display());
+                kept = None;
                 Saved::default()
             }
         };
         log::info!("region group titles: {} rule(s)", saved.rules.len());
         RegionTitles {
             saved,
-            path: Some(path),
+            path: kept,
             ..Default::default()
         }
     }
@@ -348,21 +402,18 @@ impl RegionTitles {
         }
     }
 
-    /// saveToDisk, after every change.
-    pub fn save(&self) {
+    /// saveToDisk, after every change; off the frame thread.
+    pub fn save(&mut self) {
         let Some(path) = &self.path else {
             return;
         };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        if self.writer.is_none() {
+            self.writer = Writer::start(path.clone());
         }
-        match serde_json::to_vec_pretty(&self.saved) {
-            Ok(bytes) => {
-                if let Err(e) = std::fs::write(path, bytes) {
-                    log::warn!("region group titles not saved ({e}): {}", path.display());
-                }
-            }
-            Err(e) => log::warn!("region group titles not encoded: {e}"),
+        if let Some(rules) = self.writer.as_ref().and_then(|w| w.rules.as_ref()) {
+            let _ = rules.send(self.saved.clone());
+        } else if let Err(e) = write(path, &self.saved) {
+            log::warn!("region group titles not saved ({e}): {}", path.display());
         }
     }
 
@@ -850,9 +901,32 @@ mod tests {
         let mut t = RegionTitles::load(path.clone());
         t.assign("North", target(G1, R1, "Builder"));
         t.set_default(target(G2, R2, "Guide"));
+        let rules = t.saved.clone();
+        drop(t); // the write is finished
         let back = RegionTitles::load(path);
-        assert_eq!(back.saved, t.saved);
+        assert_eq!(back.saved, rules);
         assert!(back.saved.use_default);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rules_that_cannot_be_read_are_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("aurora-region-titles-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // damaged: copied before the first change replaces it
+        let path = dir.join(file_name("agni"));
+        std::fs::write(&path, "{\"rules\": [").unwrap();
+        let mut t = RegionTitles::load(path.clone());
+        t.assign("North", target(G1, R1, "Builder"));
+        drop(t);
+        assert_eq!(std::fs::read(crate::tolerant::backup_path(&path)).unwrap(), b"{\"rules\": [");
+        assert_eq!(RegionTitles::load(path).saved.rules.len(), 1);
+        // there but refused (a folder of that name does not open as a file)
+        let refused = dir.join(file_name("aditi"));
+        std::fs::create_dir_all(&refused).unwrap();
+        let mut t = RegionTitles::load(refused.clone());
+        t.assign("North", target(G1, R1, "Builder"));
+        assert!(t.path.is_none() && t.writer.is_none(), "kept in memory only");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
