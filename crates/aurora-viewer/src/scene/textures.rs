@@ -5550,6 +5550,12 @@ impl TextureStreamer {
         self.card_sharing.then(|| self.gpu.get().adapter_used).flatten()
     }
 
+    /// The card's own memory and what every program holds of it, where
+    /// [`Self::card_used`] is read.
+    pub fn card_memory(&self) -> Option<(u64, u64)> {
+        self.card_total.zip(self.card_used())
+    }
+
     /// Bytes of video memory the driver counts for this viewer, as of the
     /// last budget pass (what the other viewers are told).
     pub fn video_usage(&self) -> u64 {

@@ -596,6 +596,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-j2k"
+version = "0.1.0"
+dependencies = [
+ "aurora-bc7",
+]
+
+[[package]]
 name = "aurora-llsd"
 version = "0.1.0"
 dependencies = [
