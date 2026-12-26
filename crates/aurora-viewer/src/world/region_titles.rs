@@ -47,7 +47,6 @@
 //! a rule also keeps the title's and group's names: a rule whose group was
 //! left is still listed by name, marked as ignored.
 
-use crate::atomic_file::Published;
 use aurora_net::NetCommand;
 use aurora_net::groups::GroupTitle;
 use crossbeam_channel::Sender;
@@ -365,29 +364,24 @@ pub struct RegionTitles {
 }
 
 impl RegionTitles {
-    /// loadFromDisk; a file that cannot be read starts empty, and its rules
-    /// are not lost to the next change: a damaged one is copied first, one
-    /// that does not open is left alone (this session's changes stay in
-    /// memory).
+    /// loadFromDisk; a file that cannot be read starts empty.
     pub fn load(path: PathBuf) -> Self {
-        let mut kept = Some(path.clone());
-        let saved = match crate::atomic_file::read_published(&path) {
-            Published::Bytes(bytes) => serde_json::from_slice::<Saved>(&bytes).unwrap_or_else(|e| {
+        let saved = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<Saved>(&bytes).unwrap_or_else(|e| {
                 log::warn!("region group titles unreadable ({e}): {}", path.display());
-                crate::tolerant::backup(&path);
                 Saved::default()
             }),
-            Published::Absent => Saved::default(),
-            Published::Refused(e) => {
-                log::warn!("region group titles not read, none saved this session ({e}): {}", path.display());
-                kept = None;
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("region group titles not read ({e}): {}", path.display());
+                }
                 Saved::default()
             }
         };
         log::info!("region group titles: {} rule(s)", saved.rules.len());
         RegionTitles {
             saved,
-            path: kept,
+            path: Some(path),
             ..Default::default()
         }
     }
@@ -902,27 +896,6 @@ mod tests {
         let back = RegionTitles::load(path);
         assert_eq!(back.saved, rules);
         assert!(back.saved.use_default);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn rules_that_cannot_be_read_are_not_overwritten() {
-        let dir = std::env::temp_dir().join(format!("aurora-region-titles-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        // damaged: copied before the first change replaces it
-        let path = dir.join(file_name("agni"));
-        std::fs::write(&path, "{\"rules\": [").unwrap();
-        let mut t = RegionTitles::load(path.clone());
-        t.assign("North", target(G1, R1, "Builder"));
-        drop(t);
-        assert_eq!(std::fs::read(crate::tolerant::backup_path(&path)).unwrap(), b"{\"rules\": [");
-        assert_eq!(RegionTitles::load(path).saved.rules.len(), 1);
-        // there but refused (a folder of that name does not open as a file)
-        let refused = dir.join(file_name("aditi"));
-        std::fs::create_dir_all(&refused).unwrap();
-        let mut t = RegionTitles::load(refused.clone());
-        t.assign("North", target(G1, R1, "Builder"));
-        assert!(t.path.is_none() && t.writer.is_none(), "kept in memory only");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
