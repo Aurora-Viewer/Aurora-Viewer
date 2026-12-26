@@ -6141,7 +6141,7 @@ pub fn events() -> Vec<NetEvent> {
     // from the photo mode's camera, for a studio spot's texture to be seen on
     if std::env::var("AURORA_DEMO_PLACED_LIGHTS").is_ok_and(|v| v.starts_with("texture")) {
         add(prim(
-            9731,
+            9719,
             Vec3::new(134.65, 127.32, height(cx, cy) + 2.6),
             Quat::from_rotation_z(26.5f32.to_radians()),
             Vec3::new(0.2, 8.0, 4.5),

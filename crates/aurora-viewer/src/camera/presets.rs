@@ -186,8 +186,8 @@ impl LightFrame {
         PlacedLight {
             position: kept(light.position),
             target: kept(light.target),
-            // (an image of this PC has no name another session knows it by:
-            // the spot comes back with its round beam)
+            // (without an image of this PC, the spot comes back with its
+            // round beam)
             texture: light.texture.filter(LightTexture::lasts),
             ..*light
         }

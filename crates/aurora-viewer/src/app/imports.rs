@@ -61,6 +61,27 @@ impl App {
     }
 
     pub(super) fn show_imports(&mut self, ctx: &egui::Context, palette: &Palette) {
+        self.imports_frame(ctx, palette, true);
+    }
+
+    /// The photo mode is over the windows: the importer goes on without its
+    /// own, for the local images of a studio light's texture picker to be
+    /// added, taken off and read again when their file changes. A file that
+    /// cannot be read says why at once; the importer, which it opens, comes
+    /// with the other windows.
+    pub(super) fn imports_over_photo(&mut self, ctx: &egui::Context, palette: &Palette) {
+        let before = self.imports.active.filter(|_| self.imports.open);
+        self.imports_frame(ctx, palette, false);
+        let opened = self.imports.active.filter(|id| self.imports.open && before != Some(*id));
+        let failed = opened.and_then(|id| self.imports.entries.iter().find(|e| e.id == id));
+        if let Some(crate::imports::Status::Error(why)) = failed.map(|e| &e.status) {
+            let now = ctx.input(|i| i.time);
+            self.snapshots.vf.say(why.clone(), true, now);
+        }
+    }
+
+    /// One frame of the importer, with its `windows` or without.
+    fn imports_frame(&mut self, ctx: &egui::Context, palette: &Palette, windows: bool) {
         if self.demo && !self.imports.demo_started {
             // keep a scenario's own balance (AURORA_DEMO_ACTIONS sets one)
             self.world.balance.get_or_insert(1000);
@@ -489,14 +510,18 @@ impl App {
         // a close by the window's button or Ctrl+U comes outside this frame
         let was_open = self.imports.shown_last_frame;
         self.import_own_stage(ctx);
-        let mut actions = crate::imports::ui::show(
-            ctx,
-            palette,
-            &mut self.imports,
-            &mut self.settings.imports,
-            &self.world,
-            &self.settings.inventory,
-        );
+        let mut actions = if windows {
+            crate::imports::ui::show(
+                ctx,
+                palette,
+                &mut self.imports,
+                &mut self.settings.imports,
+                &self.world,
+                &self.settings.inventory,
+            )
+        } else {
+            Vec::new()
+        };
         // The texture picker's Local tab manages the importer's local previews.
         for request in std::mem::take(&mut self.world.local_asset_requests) {
             match request {
@@ -783,7 +808,9 @@ impl App {
         }
         self.save_import_animation_models();
         self.update_import_avatar_preview();
-        self.imports.show_map_picker(ctx, palette, &mut self.world, &self.ui_images);
+        if windows {
+            self.imports.show_map_picker(ctx, palette, &mut self.world, &self.ui_images);
+        }
         let mut maps: Vec<_> = self.imports.map_picker.wanted_images.drain().collect();
         for entry in self.imports.entries.iter().filter(|entry| self.imports.entry_visible(entry.id)) {
             if let Some(Source::Material { value, images }) = &entry.source {
@@ -859,7 +886,9 @@ impl App {
             self.imports.sound_playing = None;
         }
         self.imports.save_local_registry(false);
-        self.show_local_appearance_status(ctx, palette);
+        if windows {
+            self.show_local_appearance_status(ctx, palette);
+        }
         if self.avatar_studio.active && self.avatar_studio.animation_editor && !self.imports.open {
             self.ik_editor.resume_after_upload(&self.world);
         }

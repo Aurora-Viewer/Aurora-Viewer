@@ -33,7 +33,7 @@
 //! put them there. Their spots take the first shadow maps.
 
 use super::{CullView, Scene};
-use crate::snapshot::placed_lights::{FrameLight, is_placed};
+use crate::snapshot::placed_lights::{FrameLight, is_placed, sharpen};
 use crate::world::World;
 use aurora_render::projector_shadows::MAX_PROJECTOR_SHADOWS;
 use aurora_render::{PointLight, Projector, Renderer, SpotShadow};
@@ -321,6 +321,8 @@ impl Scene {
                 // there, and when it never comes: no grey square meanwhile)
                 if !placed_idx(c.idx) || self.textures.is_settled(&id) && !self.textures.is_unavailable(&id) {
                     p.texture = slot;
+                } else {
+                    sharpen(p);
                 }
                 projecting.push(c.idx);
             }
@@ -463,16 +465,18 @@ impl Scene {
     /// Texture table slot of the texture object `idx` projects, held while
     /// the object stays in the light list.
     fn projected_texture(&mut self, renderer: &mut Renderer, idx: usize, id: Uuid) -> u32 {
-        let slot = match self.light_textures.get(&idx) {
-            Some((held, slot)) if *held == id => *slot,
-            _ => {
-                let slot = self.textures.acquire(renderer, id, super::textures::TexSource::Asset);
-                if let Some((old, _)) = self.light_textures.insert(idx, (id, slot)) {
-                    self.textures.release(&old);
-                }
-                slot
-            }
+        let held = self.light_textures.get(&idx).is_some_and(|(held, _)| *held == id);
+        // (asked again each frame: a texture met with the table full gets its
+        // slot later, a local image may change it)
+        let slot = match self.textures.drawn_slot(&id).filter(|_| held) {
+            Some(slot) => slot,
+            None => self.textures.acquire(renderer, id, super::textures::TexSource::Asset),
         };
+        if let Some((old, _)) = self.light_textures.insert(idx, (id, slot))
+            && old != id
+        {
+            self.textures.release(&old);
+        }
         let pixels = if placed_idx(idx) { PLACED_PIXELS } else { PROJECTED_PIXELS };
         self.textures.note_usage(&id, pixels);
         slot

@@ -108,12 +108,18 @@ impl TexturePick {
             self.close();
             return;
         };
-        let Some(asset) = self.picker.show_live(ctx, p, world, images) else {
+        // (not `show_live`, which knows a choice by its asset: two items may
+        // hold the same one. OK has nothing to add: each choice it could
+        // confirm was applied when it was made)
+        self.picker.show(ctx, p, world, images);
+        if self.picker.cancelled() {
+            light.texture = before;
+            return;
+        }
+        let Some(asset) = self.picker.take_preview() else {
             return;
         };
-        light.texture = if self.picker.cancelled() {
-            before
-        } else if world.local_assets.contains_key(&asset) {
+        light.texture = if world.local_assets.contains_key(&asset) {
             Some(LightTexture::Local(asset))
         } else {
             // (a link's own texture, for the light not to lose it with the
@@ -331,9 +337,12 @@ mod tests {
     const ASSET: Uuid = Uuid::from_u128(0x12);
     const NO_COPY: Uuid = Uuid::from_u128(0x13);
     const LOCAL: Uuid = Uuid::from_u128(0x14);
+    /// Another item of the texture of [`ITEM`].
+    const COPY: Uuid = Uuid::from_u128(0x16);
 
     /// Two spots, the first shown, and an inventory with a no-transfer
-    /// texture ("Blinds"), a no-copy one ("Leaves") and an image of this PC.
+    /// texture ("Blinds"), a copy of it, a no-copy one ("Leaves") and an
+    /// image of this PC.
     fn studio() -> (World, PlacedLights) {
         use crate::world::inventory::{FetchState, Folder};
         use aurora_net::inventory::{InvFolder, InvItem};
@@ -351,12 +360,13 @@ mod tests {
                 },
                 state: FetchState::Fetched,
                 children: Vec::new(),
-                items: vec![ITEM, NO_COPY],
+                items: vec![ITEM, NO_COPY, COPY],
                 library: false,
             },
         );
         for (id, name, asset_id, owner_mask) in [
             (ITEM, "Blinds", ASSET, actions::COPY),
+            (COPY, "Blinds, a copy", ASSET, actions::FULL),
             (NO_COPY, "Leaves", Uuid::from_u128(0x15), actions::TRANSFER),
         ] {
             let item = InvItem {
@@ -398,7 +408,9 @@ mod tests {
         }
         ui.settle(draw!());
         assert_eq!(lights.lights[0].texture, before, "opening changes nothing");
-        // (open on the Local tab, where the image is)
+        // (open on the Local tab, where the image is; the importer's Upload
+        // would open behind the photo mode)
+        assert!(ui.has(tr!("common-add")) && ui.has(tr!("common-remove")) && !ui.has(tr!("import-upload")));
         ui.click(tr!("picker-inventory-tab"), draw!());
         ui.settle(draw!());
         ui.click("Leaves", draw!());
@@ -406,11 +418,40 @@ mod tests {
         ui.click("Blinds", draw!());
         assert_eq!(lights.lights[0].texture, Some(LightTexture::Item(ITEM)));
         assert!(lights.lights[1].texture.is_none(), "the other light is left alone");
+        ui.click("Blinds, a copy", draw!());
+        assert_eq!(
+            lights.lights[0].texture,
+            Some(LightTexture::Item(COPY)),
+            "the same texture, another item"
+        );
         ui.click(tr!("common-none-2"), draw!());
         assert_eq!(lights.lights[0].texture, None);
         ui.click(tr!("common-cancel"), draw!());
         assert_eq!(lights.lights[0].texture, before);
         assert!(!pick.is_open());
+    }
+
+    /// A texture that is not there now (its item not loaded yet, a file taken
+    /// off) shows as none, and Cancel still gives it back.
+    #[test]
+    fn cancel_gives_back_a_texture_that_does_not_show() {
+        let mut ui = crate::ui::texture_picker::tests::PickerUi::new();
+        let (mut world, mut lights) = studio();
+        let mut pick = TexturePick::default();
+        let images = HashMap::new();
+        let before = Some(LightTexture::Item(Uuid::from_u128(0x99)));
+        lights.lights[0].texture = before;
+        pick.open(&lights.lights[0], None);
+        macro_rules! draw {
+            () => {
+                |ctx, p| pick.show(ctx, p, &mut world, &images, &mut lights, true)
+            };
+        }
+        ui.settle(draw!());
+        ui.click(tr!("common-none-2"), draw!());
+        assert_eq!(lights.lights[0].texture, None);
+        ui.click(tr!("common-cancel"), draw!());
+        assert_eq!(lights.lights[0].texture, before);
     }
 
     #[test]

@@ -3718,6 +3718,14 @@ impl TextureStreamer {
         self.entries.get(id).map(|e| e.slot).or_else(|| self.local_slots.get(id).copied())
     }
 
+    /// The slot `acquire` would give a texture that something holds already,
+    /// in its order: a built-in one, a local image, a streamed one.
+    pub(super) fn drawn_slot(&self, id: &Uuid) -> Option<u32> {
+        reserved_slot(id)
+            .or_else(|| self.local_slots.get(id).copied())
+            .or_else(|| self.entries.get(id).map(|e| e.slot))
+    }
+
     pub fn is_loaded(&self, id: &Uuid) -> bool {
         self.entries.get(id).is_some_and(|e| e.decoded.is_some())
     }
@@ -6931,10 +6939,17 @@ mod tests {
         changed.clear();
         textures.take_reslotted(&mut changed);
         assert!(changed.is_empty(), "pixel-only reloads keep the same GPU bindings");
+        // what a projector asks each frame (`Scene::projected_texture`)
+        assert_eq!(textures.drawn_slot(&ids[0]), Some(30), "the local image first");
         textures.unregister_local(&ids[0]);
         textures.take_reslotted(&mut changed);
         assert_eq!(changed, [ids[0]]);
         assert_eq!(textures.acquire_known(ids[0], &TexSource::Asset), Some(20));
+        assert_eq!(textures.drawn_slot(&ids[0]), Some(20));
+        textures.entries.get_mut(&ids[0]).unwrap().slot = 25;
+        assert_eq!(textures.drawn_slot(&ids[0]), Some(25), "the slot it was given since");
+        assert_eq!(textures.drawn_slot(&aurora_prim::te::BLANK_TEXTURE), Some(NO_SLOT));
+        assert_eq!(textures.drawn_slot(&Uuid::from_u128(1)), None);
     }
 
     #[test]

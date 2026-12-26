@@ -52,6 +52,8 @@ const SPOT_FACE: f32 = 0.1;
 /// How far down its smaller versions the most blurred texture is read (0 to
 /// 1): at 1 nothing would be left of it but its mean colour.
 const MOST_BLURRED: f32 = 0.6;
+/// Where a sharp spot's image starts to blur (m): past any reach.
+const SHARP: f32 = 1.0e6;
 /// The depth a projector's blur grows over (m, `Projector::range`): so long
 /// that a spot's texture is as blurred on the subject as on the wall behind.
 const BLUR_DEPTH: f32 = 10_000.0;
@@ -99,12 +101,13 @@ impl Default for Tint {
 pub enum LightTexture {
     /// A texture or a snapshot of the inventory, by its item.
     Item(Uuid),
-    /// An image of this PC (`World::local_assets`), for the session.
+    /// An image of this PC (`World::local_assets`).
     Local(Uuid),
 }
 
 impl LightTexture {
-    /// Whether it is still there in another session, for a camera preset.
+    /// Whether a camera preset keeps it: not an image of this PC, a file that
+    /// changes, moves, or leaves the list.
     pub fn lasts(&self) -> bool {
         matches!(self, LightTexture::Item(_))
     }
@@ -323,9 +326,7 @@ impl PlacedLight {
         let radius = self.reach * 1.5;
         let texture = texture.filter(|_| self.kind == Kind::Spot);
         let projector = (self.kind == Kind::Spot).then(|| {
-            // sharp all along: the round beam has its own soft edge, and a
-            // blurred one would show the square of the frustum
-            let params = Vec3::new(self.beam.to_radians(), radius * 2.0, 0.0);
+            let params = Vec3::new(self.beam.to_radians(), SHARP, 0.0);
             let mut projector = Projector::new(position, self.rotation(), Vec3::splat(SPOT_FACE), radius, params, beam);
             if texture.is_some() && self.blur > 0.0 {
                 projector.focus = -self.blur * MOST_BLURRED * BLUR_DEPTH;
@@ -346,6 +347,13 @@ impl PlacedLight {
             texture,
         })
     }
+}
+
+/// A spot goes back to the round beam (its texture is not there): sharp all
+/// along, as it has its own soft edge, and a blurred one would show the
+/// square of the frustum.
+pub fn sharpen(projector: &mut Projector) {
+    projector.focus = SHARP;
 }
 
 /// Whether a frame's light is a studio light's.
@@ -800,6 +808,11 @@ mod tests {
         // the round beam is never blurred: the square around it would show
         let round = drawn(&l).unwrap().projector.unwrap();
         assert_eq!(blurred(&round, 30.0), 0.0);
+        // nor while it stands in for a texture on its way
+        let mut waiting = textured(&l);
+        assert!(blurred(&waiting, 30.0) > 0.5);
+        sharpen(&mut waiting);
+        assert_eq!(blurred(&waiting, 30.0), 0.0);
         // and a bulb has no texture to project
         l.kind = Kind::Bulb;
         let bulb = l.frame_light(ORIGIN, 7, Some(ASSET)).unwrap();

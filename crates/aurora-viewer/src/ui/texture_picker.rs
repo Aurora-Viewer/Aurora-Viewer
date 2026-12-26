@@ -1349,11 +1349,15 @@ impl TexturePicker {
             let local_top = ui.cursor().top();
             if local_tab {
                 // LLFloaterTexturePicker's local mode: Add, Remove, Upload.
+                // (no Upload over the photo mode, which hides the importer it
+                // opens)
+                let upload = !self.over_photo;
                 ui.add_space(6.0);
                 let chosen_local = self.selected.filter(|asset| world.local_assets.contains_key(asset));
                 ui.horizontal(|ui| {
                     let gap = ui.spacing().item_spacing.x;
-                    let size = Vec2::new((ui.available_width() - 2.0 * gap) / 3.0, 26.0);
+                    let buttons = if upload { 3.0 } else { 2.0 };
+                    let size = Vec2::new((ui.available_width() - (buttons - 1.0) * gap) / buttons, 26.0);
                     let flat = widgets::ActionKind::Flat;
                     if widgets::action_button(ui, p, "plus", aurora_i18n::tr!("common-add"), flat, size)
                         .on_hover_text(aurora_i18n::tr!("ui-texture-picker-local-add-tip"))
@@ -1371,9 +1375,10 @@ impl TexturePicker {
                         self.selected = None;
                         self.uuid_text.clear();
                     }
-                    if widgets::action_button_if(ui, p, "file-upload-filled", aurora_i18n::tr!("import-upload"), flat, size, enabled)
-                        .on_hover_text(aurora_i18n::tr!("ui-texture-picker-local-upload-tip"))
-                        .clicked()
+                    if upload
+                        && widgets::action_button_if(ui, p, "file-upload-filled", aurora_i18n::tr!("import-upload"), flat, size, enabled)
+                            .on_hover_text(aurora_i18n::tr!("ui-texture-picker-local-upload-tip"))
+                            .clicked()
                         && let Some(id) = chosen_local
                     {
                         world.local_asset_requests.push(LocalAssetRequest::Upload(id));
