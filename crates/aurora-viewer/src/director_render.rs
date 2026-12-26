@@ -348,6 +348,9 @@ pub struct RenderJob {
     pub step: Option<Step>,
     /// The track time of the last film frame asked.
     shown: f32,
+    /// The latest of them: what moves by steps has come this far, also while
+    /// a frame is drawn again (`draw_again`).
+    stepped: f32,
     pub out: PathBuf,
     /// The HUD attachments are drawn in it.
     pub huds: bool,
@@ -382,6 +385,7 @@ impl RenderJob {
             titles_until: None,
             step: None,
             shown: 0.0,
+            stepped: 0.0,
             out,
             huds,
         }
@@ -480,10 +484,11 @@ impl RenderJob {
 
     /// The time stepped by this frame: from the last film frame (or
     /// sub-frame) asked to this one, 1 / fps without a shutter (none for
-    /// the first), none for the window's.
+    /// the first), none for the window's, nor again for the sub-frames of a
+    /// frame drawn again.
     pub fn dt(&self) -> f32 {
         match self.step {
-            Some(Step::Film { time, .. }) if self.next > 0 || self.sub > 0 => (time - self.shown).max(0.0),
+            Some(Step::Film { time, .. }) if self.next > 0 || self.sub > 0 => (time - self.stepped).max(0.0),
             _ => 0.0,
         }
     }
@@ -492,6 +497,7 @@ impl RenderJob {
     /// tag. With a shutter, a sub-frame before the last is answered by
     /// nothing: the frame is waited for once its last is asked.
     pub fn asked(&mut self, n: u64) -> u64 {
+        self.stepped = self.stepped.max(self.film_time(n, self.sub));
         self.shown = self.film_time(n, self.sub);
         match self.sub_frame(self.sub) {
             Some(s) if !s.last() => self.sub += 1,
@@ -860,6 +866,40 @@ mod tests {
             job.asked(0);
         }
         assert_eq!(index(job.plan(late)), (1, 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_frame_drawn_again_does_not_step_the_world_twice() {
+        let root = std::env::temp_dir().join(format!("aurora-render-again-dt-{}", std::process::id()));
+        let base = Instant::now() - Duration::from_secs(60);
+        // the time stepped by two frames, the first begun again after `begun`
+        // of its four sub-frames
+        let stepped = |begun: u32| {
+            let mut job = png_job(&root, Schedule::new(1.0, 10), base).with_shutter(0.05, 4);
+            let late = job.started;
+            let mut sum = 0.0;
+            let mut film = |job: &mut RenderJob, n: u64, count: u32| {
+                for _ in 0..count {
+                    assert!(matches!(job.plan(late), Step::Film { n: planned, .. } if planned == n));
+                    sum += job.dt();
+                    job.asked(n);
+                }
+            };
+            film(&mut job, 0, begun);
+            job.draw_again();
+            film(&mut job, 0, 4);
+            film(&mut job, 1, 4);
+            sum
+        };
+        let whole = stepped(0);
+        for begun in 1..4 {
+            assert!(
+                (stepped(begun) - whole).abs() < 1e-6,
+                "{begun} sub-frames: {} for {whole}",
+                stepped(begun)
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
