@@ -783,6 +783,10 @@ pub struct Controller {
     avatar_camera_armed: [bool; 6],
     flycam_speed_owner: Option<usize>,
     zoom_reset: zoom::ResetGesture,
+    /// Tests stop the reset gesture clock here, so a paused test run cannot
+    /// turn a tap into a hold.
+    #[cfg(test)]
+    gesture_clock: Option<Instant>,
 }
 
 fn finite(value: f32, fallback: f32) -> f32 {
@@ -1104,9 +1108,10 @@ impl Controller {
                     false,
                 ),
             };
-            let (reset, suppress) = self
-                .zoom_reset
-                .sample(value, press, chord, s.zoom_mode != ZoomMode::Buttons, Instant::now());
+            let now = Instant::now();
+            #[cfg(test)]
+            let now = self.gesture_clock.unwrap_or(now);
+            let (reset, suppress) = self.zoom_reset.sample(value, press, chord, s.zoom_mode != ZoomMode::Buttons, now);
             reset_zoom = reset;
             if suppress {
                 target[6] = 0.0;
@@ -1299,6 +1304,7 @@ mod tests {
         for mode in [ZoomMode::Axis, ZoomMode::Buttons, ZoomMode::HoldAxis] {
             for trigger in [false, true] {
                 let (mut snap, mut s, mut controller) = fixture();
+                controller.gesture_clock = Some(Instant::now());
                 s.zoom_mode = mode;
                 s.auto_level = false;
                 s.mapping[6] = 6;
