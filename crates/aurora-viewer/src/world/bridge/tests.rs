@@ -1058,6 +1058,69 @@ fn detachment_uses_firestorm_settle_delay_even_without_an_inventory_asset_update
     );
 }
 
+/// The bridge taken off to be saved is worn again after a teleport made
+/// while the simulator saved it.
+#[test]
+fn a_region_change_while_the_bridge_is_saved_still_wears_it_again() {
+    let mut sim = being_saved();
+    sim.world.main_region = Some(sim.world.main_region.expect("region") + 65536);
+    sim.now += Duration::from_secs(1);
+    sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    assert_eq!(sim.bridge.phase, Phase::Store, "it is in the inventory, still being saved");
+    // not before the arrival
+    sim.now += STORE_DELAY;
+    sim.world.movement_complete = false;
+    sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    assert_eq!(sim.bridge.phase, Phase::Store);
+    sim.world.movement_complete = true;
+    sim.now += Duration::from_secs(1);
+    sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    assert_eq!(sim.bridge.phase, Phase::Restore);
+    assert!(
+        sim.bridge
+            .commands
+            .iter()
+            .any(|command| matches!(command, NetCommand::RezAttachments(_)))
+    );
+}
+
+/// The bridge worn by something else during that wait is taken as it is.
+#[test]
+fn a_bridge_worn_again_while_it_is_saved_is_used_at_once() {
+    let mut sim = being_saved();
+    let item = sim.world.inventory.items.get(&sim.bridge.item).expect("saved");
+    let worn = factory::attach_request(item, sim.world.agent_id, POINT);
+    let handle = sim.world.main_region.expect("region");
+    sim.world.apply(NetEvent::ObjectUpdates {
+        handle,
+        objects: vec![crate::demo::outfit_attachment(&worn)],
+    });
+    for _ in 0..2 {
+        sim.now += Duration::from_secs(1);
+        sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    }
+    assert_eq!(sim.bridge.phase, Phase::Handshake);
+}
+
+/// The bridge taken off to be saved.
+fn being_saved() -> Simulator {
+    let mut sim = Simulator::new();
+    sim.starting();
+    sim.event(sim.demo.handshake(&sim.bridge, &sim.world).expect("first hello"));
+    sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    let command = sim.bridge.commands.pop().expect("detach");
+    let replies = sim
+        .demo
+        .reply(&sim.bridge, &sim.world, &command, false, false, false)
+        .expect("save");
+    for reply in replies {
+        sim.event(reply);
+    }
+    sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    assert_eq!(sim.bridge.phase, Phase::Store);
+    sim
+}
+
 #[test]
 fn save_delay_starts_when_detachment_is_observed_not_when_it_is_requested() {
     let mut sim = Simulator::new();
